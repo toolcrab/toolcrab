@@ -20,11 +20,27 @@ fn status(reading: bool, paused: bool) -> Status {
     }
 }
 
-fn at(text: &str) -> ReadPlace {
+/// Units of `texts`, a paragraph ending after each one marked `true`.
+fn units(texts: &[(&str, bool)]) -> Arc<[UnitText]> {
+    texts
+        .iter()
+        .map(|&(text, paragraph_end)| UnitText {
+            text: text.into(),
+            language: "ru",
+            paragraph_end,
+        })
+        .collect()
+}
+
+fn nine() -> Arc<[UnitText]> {
+    units(&[("Ещё не звучит.", true); 9])
+}
+
+fn at(texts: Arc<[UnitText]>) -> ReadPlace {
     ReadPlace {
         unit: 3,
-        units: 9,
-        text: text.into(),
+        units: texts.len(),
+        texts,
         language: "ru",
         heard: true,
     }
@@ -34,7 +50,7 @@ fn unheard(unit: usize, units: usize) -> ReadPlace {
     ReadPlace {
         unit,
         units,
-        text: "Ещё не звучит.".into(),
+        texts: nine(),
         language: "ru",
         heard: false,
     }
@@ -42,7 +58,7 @@ fn unheard(unit: usize, units: usize) -> ReadPlace {
 
 #[test]
 fn the_bar_shows_from_the_accepted_reading_to_its_end() {
-    let place = at("Первое предложение.");
+    let place = at(nine());
     assert_eq!(bar(None, None), None, "the service does not run");
     assert_eq!(bar(Some(&status(false, false)), None), None, "no reading");
     assert_eq!(
@@ -54,7 +70,8 @@ fn the_bar_shows_from_the_accepted_reading_to_its_end() {
         bar(Some(&status(true, false)), None),
         Some(Bar {
             language: None,
-            line: Line::Preparing,
+            texts: Arc::default(),
+            spoken: None,
             at: None,
             paused: false,
         }),
@@ -64,17 +81,18 @@ fn the_bar_shows_from_the_accepted_reading_to_its_end() {
         bar(Some(&status(true, false)), Some(&place)),
         Some(Bar {
             language: Some("ru"),
-            line: Line::Text("Первое предложение.".into()),
+            texts: place.texts.clone(),
+            spoken: Some(3),
             at: Some(At { unit: 3, units: 9 }),
             paused: false,
         })
     );
     let paused = bar(Some(&status(true, true)), Some(&place)).unwrap();
     assert!(paused.paused, "paused stays up");
-    assert!(
-        bar(Some(&status(true, true)), None).unwrap().paused,
-        "paused while preparing"
-    );
+    assert_eq!(paused.spoken, Some(3), "paused: the mark stays");
+    let preparing = bar(Some(&status(true, true)), None).unwrap();
+    assert!(preparing.paused, "paused while preparing");
+    assert_eq!(preparing.spoken, None, "no text yet: nothing marked");
 }
 
 #[test]
@@ -82,27 +100,37 @@ fn the_bar_prepares_until_the_speech_is_heard_then_shows_the_unit_in_place() {
     let reading = status(true, false);
     for (unit, units) in [(0, 1), (0, 9), (4, 9), (8, 9)] {
         let waiting = bar(Some(&reading), Some(&unheard(unit, units))).unwrap();
-        assert_eq!(waiting.line, Line::Preparing, "unit {unit} of {units}");
+        assert_eq!(waiting.spoken, None, "unit {unit} of {units}");
         assert_eq!(waiting.at, Some(At { unit, units }), "the place line stays");
         assert_eq!(waiting.language, Some("ru"));
+        assert_eq!(waiting.texts.len(), 9, "the text shows while preparing");
         let heard = ReadPlace {
             heard: true,
             ..unheard(unit, units)
         };
         let speaking = bar(Some(&reading), Some(&heard)).unwrap();
-        assert_eq!(speaking.line, Line::Text("Ещё не звучит.".into()));
+        assert_eq!(speaking.spoken, Some(unit));
         assert_eq!(
-            (speaking.at, speaking.language),
-            (waiting.at, waiting.language),
-            "only the line changes"
+            (speaking.at, speaking.language, &speaking.texts),
+            (waiting.at, waiting.language, &waiting.texts),
+            "only the mark changes"
         );
     }
     assert_eq!(
         bar(Some(&status(true, true)), Some(&unheard(4, 9)))
             .unwrap()
-            .line,
-        Line::Text("Ещё не звучит.".into()),
-        "paused: no sound is awaited, the unit it resumes at shows"
+            .spoken,
+        Some(4),
+        "paused: no sound is awaited, the unit it resumes at is marked"
+    );
+    let seeking = ReadPlace {
+        unit: 7,
+        ..unheard(2, 9)
+    };
+    assert_eq!(
+        bar(Some(&reading), Some(&seeking)).unwrap().spoken,
+        None,
+        "a seek waits for its unit's sound: neither the old nor the new unit is marked"
     );
     assert_eq!(
         bar(Some(&status(false, false)), Some(&unheard(0, 9))),
@@ -149,22 +177,111 @@ fn the_preparing_line_says_so_in_every_language() {
     }
 }
 
+/// The text of each unit as the flow shows it, by `locate`.
+fn located(flow: &Flow, units: usize) -> Vec<Option<(usize, &str)>> {
+    (0..units)
+        .map(|unit| {
+            flow.locate(unit).map(|(paragraph, range)| {
+                (paragraph, &flow.paragraphs[paragraph].text.as_ref()[range])
+            })
+        })
+        .collect()
+}
+
 #[test]
-fn the_text_is_one_line_of_words_cut_after_the_most_characters() {
-    assert_eq!(shown_text(""), "", "empty unit");
-    assert_eq!(shown_text("  \n\t "), "", "only white space");
-    assert_eq!(shown_text("Да."), "Да.", "very short");
-    assert_eq!(shown_text(" One.\n\nTwo  words.\t"), "One. Two words.");
-    let exact = "я".repeat(MAX_CHARS);
-    assert_eq!(shown_text(&exact), exact, "exactly the most: not cut");
-    let long = "я".repeat(MAX_CHARS + 1);
-    let cut = shown_text(&long);
+fn the_flow_keeps_paragraphs_apart_and_each_unit_in_its_words() {
+    assert_eq!(Flow::new(&[]), Flow::default(), "no units");
+    let one = Flow::new(&units(&[(" Да. ", true)]));
     assert_eq!(
-        cut.chars().count(),
-        MAX_CHARS + 1,
-        "the most and the ellipsis"
+        located(&one, 2),
+        [Some((0, "Да.")), None],
+        "one unit, past it"
     );
-    assert!(cut.ends_with("я…"), "cut on a character, not a byte");
+    let texts = units(&[
+        ("Первое\n  предложение.", false),
+        ("Второе 🙂 тут.", true),
+        ("   \n\t ", false),
+        ("Third\tone.", false),
+        ("", false),
+        ("Last.", false),
+    ]);
+    let flow = Flow::new(&texts);
+    assert_eq!(flow.paragraphs.len(), 2, "a last unit closes its paragraph");
+    assert_eq!(
+        flow.paragraphs[0].text,
+        "Первое предложение. Второе 🙂 тут."
+    );
+    assert_eq!(
+        flow.paragraphs[1].text, "Third one. Last.",
+        "no doubled space"
+    );
+    assert_eq!((flow.paragraphs[0].first, flow.paragraphs[1].first), (0, 2));
+    assert_eq!(
+        located(&flow, 7),
+        [
+            Some((0, "Первое предложение.")),
+            Some((0, "Второе 🙂 тут.")),
+            Some((1, "")),
+            Some((1, "Third one.")),
+            Some((1, "")),
+            Some((1, "Last.")),
+            None,
+        ],
+        "white space only: an empty mark; multi-byte text on character bounds"
+    );
+}
+
+#[test]
+fn a_click_on_a_unit_of_a_paragraph_goes_to_that_unit() {
+    let flow = Flow::new(&units(&[
+        ("A.", false),
+        ("B.", true),
+        ("C.", true),
+        ("D.", false),
+        ("E.", true),
+    ]));
+    assert_eq!(flow.unit_at(0, 0), Some(0), "the first");
+    assert_eq!(flow.unit_at(0, 1), Some(1));
+    assert_eq!(flow.unit_at(1, 0), Some(2), "a paragraph of one unit");
+    assert_eq!(flow.unit_at(2, 1), Some(4), "the last");
+    assert_eq!(flow.unit_at(2, 2), None, "past the paragraph's units");
+    assert_eq!(flow.unit_at(3, 0), None, "past the paragraphs");
+    for unit in 0..5 {
+        let (paragraph, range) = flow.locate(unit).unwrap();
+        let index = flow.paragraphs[paragraph]
+            .ranges
+            .iter()
+            .position(|other| *other == range)
+            .unwrap();
+        assert_eq!(flow.unit_at(paragraph, index), Some(unit), "round trip");
+    }
+}
+
+#[test]
+fn the_text_scrolls_the_marked_line_a_third_down_within_its_length() {
+    let (view, max) = (132.0, 600.0);
+    assert_eq!(
+        scroll_offset(0.0, view, max),
+        0.0,
+        "the first line: the top"
+    );
+    assert_eq!(
+        scroll_offset(30.0, view, max),
+        0.0,
+        "near the top: no scroll"
+    );
+    assert_eq!(scroll_offset(44.0, view, max), 0.0, "just a third down");
+    assert_eq!(scroll_offset(330.0, view, max), 286.0, "the middle");
+    assert_eq!(
+        scroll_offset(710.0, view, max),
+        max,
+        "the last line: the end"
+    );
+    assert_eq!(scroll_offset(f32::INFINITY, view, max), max);
+    assert_eq!(scroll_offset(100.0, view, 0.0), 0.0, "all of it fits");
+    assert_eq!(scroll_offset(100.0, view, -5.0), 0.0, "a negative length");
+    assert_eq!(scroll_offset(f32::NAN, view, max), 0.0, "not laid out");
+    assert_eq!(scroll_offset(100.0, view, f32::NAN), 0.0);
 }
 
 #[test]
@@ -254,6 +371,30 @@ fn a_move_of_the_place_notifies_only_the_player(cx: &mut gpui::TestAppContext) {
     shared.notify();
     cx.run_until_parked();
     assert_eq!(*heard.borrow(), (0, 1), "nothing changed: nobody notified");
+}
+
+#[gpui::test]
+fn the_bar_lays_out_the_whole_text_and_follows_the_marked_unit(cx: &mut gpui::TestAppContext) {
+    let shared = Arc::new(crate::Shared::default());
+    *crate::lock(&shared.model) = Some(Arc::new(crate::tests::ReadsSeven::default()));
+    *crate::lock(&shared.status) = Some(status(true, false));
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_global(test_host());
+        cx.set_global(NoSettings(Settings::default()));
+    });
+    let model = cx.update(|cx| ReadAloudModel::new(shared.clone(), cx));
+    let place = cx.update(|cx| model.read(cx).place.clone());
+    let (view, cx) = cx.add_window_view(|_, cx| PlayerView::new(model, place, cx));
+    for _ in 0..2 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.followed, Some(2), "the marked unit is followed");
+        assert_eq!(view.texts.len(), 5);
+        assert_eq!(view.flow.paragraphs.len(), 5);
+    });
 }
 
 thread_local! {

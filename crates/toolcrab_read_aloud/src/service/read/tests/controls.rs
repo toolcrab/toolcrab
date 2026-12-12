@@ -189,8 +189,8 @@ fn a_pause_at_the_first_unit_keeps_the_model_and_a_resume_plays_to_the_end() {
     );
     let place = Model::place(&*rig.model).unwrap();
     assert_eq!(
-        (place.unit, place.units, place.text.as_str()),
-        (0, 6, "One.")
+        (place.unit, place.units, place.text(), place.texts.len()),
+        (0, 6, "One.", 6)
     );
     until("the player's pause", || player_paused(&rig));
     rig.sounds.hold.store(false, Ordering::SeqCst);
@@ -232,7 +232,7 @@ fn a_pause_at_the_last_unit_never_takes_the_model_again() {
     assert_eq!(control(&rig, Control::Pause), Ok(()));
     assert!(paused(&rig));
     assert_eq!(
-        Model::place(&*rig.model).map(|place| place.text),
+        Model::place(&*rig.model).map(|place| place.text().to_owned()),
         Some("Six.".into())
     );
     assert_eq!(control(&rig, Control::Resume), Ok(()));
@@ -394,8 +394,21 @@ fn the_players_sentence_is_a_unit_of_two_sentences() {
     let id = at_second_unit(&rig, &moves, PAIRS);
     let place = Model::place(&*rig.model).unwrap();
     assert_eq!(
-        (place.units, place.text.as_str()),
+        (place.units, place.text()),
         (3, "Beta opens the second part here. Beta closes it.")
+    );
+    assert_eq!(
+        place
+            .texts
+            .iter()
+            .map(|unit| (unit.text.split(' ').next(), unit.paragraph_end))
+            .collect::<Vec<_>>(),
+        [
+            (Some("Alpha"), true),
+            (Some("Beta"), true),
+            (Some("Gamma"), true)
+        ],
+        "every unit, each closing its paragraph"
     );
     play(&rig, 2_000);
     assert_eq!(control(&rig, Control::Repeat), Ok(()));
@@ -410,6 +423,10 @@ fn the_players_sentence_is_a_unit_of_two_sentences() {
         at(&rig) == Some((0, 0)) && unit(&rig) == Some(0) && moves.count() == moved + 1
     });
     back_at_second_unit(&rig, &moves);
+    assert!(
+        Arc::ptr_eq(&Model::place(&*rig.model).unwrap().texts, &place.texts),
+        "the units are made once per reading, not per move"
+    );
     play(&rig, 2_000);
     assert_eq!(control(&rig, Control::Previous), Ok(()));
     until("unit 1's start, past the grace", || {

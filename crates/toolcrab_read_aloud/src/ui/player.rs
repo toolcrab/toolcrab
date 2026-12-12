@@ -1,17 +1,24 @@
 //! The player: a bar in the one panel place (`toolcrab_ui::panel`) from the moment a reading is
-//! accepted until it ends, with the language and the text of the unit read, a line of the place
-//! in the text (a click goes to the unit under it) with its counter, and the buttons Previous,
-//! Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the right edge.
+//! accepted until it ends, with the language and the whole text in a scrolling area that marks
+//! the unit spoken and follows it (a click on a unit goes to it), a line of the place in the text
+//! (a click goes to the unit under it) with its counter, and the buttons Previous, Repeat, Speed
+//! (a menu of the speeds), then Pause / Resume and Stop at the right edge.
 //! Its text stays in the UI: the bar has no title and nothing of it reaches a command, a log or
 //! the status.
 
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, FontFeatures, Global, Role, SharedString, Window, div, px};
+use gpui::{
+    App, Context, Entity, FontFeatures, Global, HighlightStyle, InteractiveText, Role,
+    ScrollHandle, SharedString, StyledText, TextLayout, Window, canvas, div, point, px,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::progress::Progress;
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
@@ -23,17 +30,17 @@ use toolcrab_ui::{host, key};
 use super::{
     PlaceModel, ReadAloudModel, SPEEDS, read_aloud_settings, shown_speed, speed_label, widest_text,
 };
-use crate::service::{ReadPlace, Status};
+use crate::service::{ReadPlace, Status, UnitText};
 use crate::{PAUSE, PREVIOUS, REPEAT, RESUME, SEEK, STOP};
 
-/// The bar's size in points.
-const SIZE: (f64, f64) = (640.0, 194.0);
+/// The bar's size in points: the text area holds about six lines.
+const SIZE: (f64, f64) = (640.0, 264.0);
 /// What the window grows by upward while the speed menu is open, in points: room for its items.
 const MENU_ROOM: f64 = 280.0;
-/// The most characters of a unit laid out; two lines hold far fewer.
-const MAX_CHARS: usize = 400;
-const TEXT_SIZE: f32 = 20.0;
-const LINE_HEIGHT: f32 = 26.0;
+const TEXT_SIZE: f32 = 15.0;
+const LINE_HEIGHT: f32 = 22.0;
+/// The height of the "Preparing speech…" line, in points: its spinner's.
+const STATUS_HEIGHT: f32 = 26.0;
 /// The height of the place line's click target, in points.
 const TRACK_HEIGHT: f32 = 32.0;
 /// The height of the place line's visible line, in points.
@@ -50,7 +57,11 @@ pub(crate) const FIRMNESS: Firmness = Firmness::Holds;
 pub(crate) struct Bar {
     /// The code of the language of the unit read; `None` before the text is prepared.
     pub language: Option<&'static str>,
-    pub line: Line,
+    /// Every unit of the text; empty before the text is prepared.
+    pub texts: Arc<[UnitText]>,
+    /// The unit marked as the one spoken; `None` while the speech is prepared ("Preparing
+    /// speech…"). Paused, no sound is awaited: the unit it resumes at.
+    pub spoken: Option<usize>,
     /// The place in the text; `None` before the text is prepared.
     pub at: Option<At>,
     pub paused: bool,
@@ -95,15 +106,6 @@ impl At {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(test, derive(Debug))]
-pub(crate) enum Line {
-    /// Nothing heard yet: the reading is accepted, or a seek waits for its unit's sound.
-    Preparing,
-    /// The unit read, on one line of words (`shown_text`).
-    Text(String),
-}
-
 /// The bar while the service last said `status` and the reading is at `place`; `None` while no
 /// reading runs.
 pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<Bar> {
@@ -111,12 +113,8 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
     Some(match place {
         Some(place) => Bar {
             language: Some(place.language),
-            // Paused, no sound is awaited: the unit it will resume at is shown.
-            line: if place.heard || status.paused {
-                Line::Text(shown_text(&place.text))
-            } else {
-                Line::Preparing
-            },
+            texts: place.texts.clone(),
+            spoken: (place.heard || status.paused).then_some(place.unit),
             at: Some(At {
                 unit: place.unit,
                 units: place.units,
@@ -125,21 +123,91 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
         },
         None => Bar {
             language: None,
-            line: Line::Preparing,
+            texts: Arc::default(),
+            spoken: None,
             at: None,
             paused: status.paused,
         },
     })
 }
 
-/// `text` with its runs of white space as single spaces, cut after `MAX_CHARS` with an ellipsis;
-/// the view clamps it to two lines.
-fn shown_text(text: &str) -> String {
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match words.char_indices().nth(MAX_CHARS) {
-        Some((cut, _)) => format!("{}…", &words[..cut]),
-        None => words,
+/// The text laid out for the eye: its paragraphs, each one run of its units' words.
+#[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct Flow {
+    paragraphs: Vec<Paragraph>,
+}
+
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct Paragraph {
+    /// The units' words, one space between words and between units.
+    text: SharedString,
+    /// The paragraph's first unit, from 0.
+    first: usize,
+    /// Each unit's bytes in `text`, in order; empty for a unit of no words.
+    ranges: Vec<Range<usize>>,
+}
+
+impl Flow {
+    /// `texts` split into paragraphs after each unit that ends one; a last unit that does not
+    /// still closes its paragraph.
+    fn new(texts: &[UnitText]) -> Self {
+        let mut paragraphs = Vec::new();
+        let mut text = String::new();
+        let mut ranges = Vec::new();
+        let mut first = 0;
+        for (unit, shown) in texts.iter().enumerate() {
+            let mut words = shown.text.split_whitespace().peekable();
+            if words.peek().is_some() && !text.is_empty() {
+                text.push(' ');
+            }
+            let start = text.len();
+            for (at, word) in words.enumerate() {
+                if at > 0 {
+                    text.push(' ');
+                }
+                text.push_str(word);
+            }
+            ranges.push(start..text.len());
+            if shown.paragraph_end || unit + 1 == texts.len() {
+                paragraphs.push(Paragraph {
+                    text: std::mem::take(&mut text).into(),
+                    first,
+                    ranges: std::mem::take(&mut ranges),
+                });
+                first = unit + 1;
+            }
+        }
+        Self { paragraphs }
     }
+
+    /// The paragraph of `unit` and the unit's bytes in it; `None` past the units.
+    fn locate(&self, unit: usize) -> Option<(usize, Range<usize>)> {
+        let at = self
+            .paragraphs
+            .partition_point(|paragraph| paragraph.first <= unit)
+            .checked_sub(1)?;
+        let range = self.paragraphs[at]
+            .ranges
+            .get(unit - self.paragraphs[at].first)?;
+        Some((at, range.clone()))
+    }
+
+    /// The unit of the `range`th range of paragraph `paragraph`, as a click on it gives.
+    fn unit_at(&self, paragraph: usize, range: usize) -> Option<usize> {
+        let paragraph = self.paragraphs.get(paragraph)?;
+        (range < paragraph.ranges.len()).then_some(paragraph.first + range)
+    }
+}
+
+/// The scroll offset from the top that puts a line `top` points below the text's top a third of
+/// the way down an area `view` points tall, within `0..=max`; 0 for a value not a number.
+fn scroll_offset(top: f32, view: f32, max: f32) -> f32 {
+    let offset = top - view / 3.0;
+    if offset.is_nan() {
+        return 0.0;
+    }
+    offset.clamp(0.0, max.max(0.0))
 }
 
 /// A button of the bar.
@@ -286,6 +354,14 @@ struct PlayerView {
     place: Entity<PlaceModel>,
     /// The place line, a click on which goes to the unit under it.
     track: SeekTrack,
+    /// The text area's scroll.
+    scroll: ScrollHandle,
+    /// The units `flow` was laid out from; empty while no reading runs.
+    texts: Arc<[UnitText]>,
+    flow: Rc<Flow>,
+    /// The unit marked when the text area last scrolled to it: it scrolls again only when the
+    /// mark moves, so the user's own scroll stays until then.
+    followed: Option<usize>,
 }
 
 impl PlayerView {
@@ -300,7 +376,104 @@ impl PlayerView {
             model,
             place,
             track: SeekTrack::default(),
+            scroll: ScrollHandle::new(),
+            texts: Arc::default(),
+            flow: Rc::default(),
+            followed: None,
         }
+    }
+
+    /// The text area: every paragraph, the unit `spoken` marked, and a click on a unit going to
+    /// it. When the mark moved, the area scrolls to it once its text is laid out.
+    fn text_area(&mut self, bar: &Bar, cx: &App) -> impl IntoElement + use<> {
+        if !Arc::ptr_eq(&self.texts, &bar.texts) {
+            self.texts = bar.texts.clone();
+            self.flow = Rc::new(Flow::new(&bar.texts));
+        }
+        let theme = cx.theme();
+        let marked = bar.spoken.and_then(|unit| self.flow.locate(unit));
+        let follow = marked.clone().filter(|_| self.followed != bar.spoken);
+        self.followed = bar.spoken;
+        let mark = HighlightStyle {
+            color: Some(if bar.paused {
+                theme.muted_foreground
+            } else {
+                theme.foreground
+            }),
+            background_color: Some(theme.primary.opacity(if bar.paused { 0.1 } else { 0.2 })),
+            ..HighlightStyle::default()
+        };
+        let mut layouts: Vec<TextLayout> = Vec::with_capacity(self.flow.paragraphs.len());
+        let paragraphs = self
+            .flow
+            .paragraphs
+            .iter()
+            .enumerate()
+            .map(|(at, paragraph)| {
+                let marked = marked
+                    .as_ref()
+                    .filter(|(paragraph, _)| *paragraph == at)
+                    .map(|(_, range)| (range.clone(), mark));
+                let text = StyledText::new(paragraph.text.clone()).with_highlights(marked);
+                layouts.push(text.layout().clone());
+                let flow = self.flow.clone();
+                InteractiveText::new(("read-aloud-player-paragraph", at), text).on_click(
+                    paragraph.ranges.clone(),
+                    move |range, _, cx| {
+                        if let Some(unit) = flow.unit_at(at, range) {
+                            run(Click::Seek(unit), cx);
+                        }
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        // Runs after the paragraphs are laid out in this frame; the offset is set on the next.
+        let follow = follow.map(|(paragraph, range)| {
+            let scroll = self.scroll.clone();
+            canvas(
+                move |_, window, _| {
+                    let top = layouts.first()?.bounds().top();
+                    let line = layouts.get(paragraph)?.position_for_index(range.start)?;
+                    let offset = scroll_offset(
+                        f32::from(line.y - top),
+                        f32::from(scroll.bounds().size.height),
+                        f32::from(scroll.max_offset().y),
+                    );
+                    window.on_next_frame(move |window, _| {
+                        scroll.set_offset(point(px(0.), px(-offset)));
+                        window.refresh();
+                    });
+                    Some(())
+                },
+                |_, _, _, _| {},
+            )
+        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("read-aloud-player-text")
+                    .flex_1()
+                    .min_h_0()
+                    .pr_3()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .text_size(px(TEXT_SIZE))
+                    .line_height(px(LINE_HEIGHT))
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_2()
+                            .children(paragraphs)
+                            .children(follow),
+                    ),
+            )
+            .vertical_scrollbar(&self.scroll)
     }
 }
 
@@ -308,8 +481,12 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.model.read(cx).status.as_ref();
         let Some(bar) = bar(status, self.place.read(cx).place.as_ref()) else {
+            self.texts = Arc::default();
+            self.flow = Rc::default();
+            self.followed = None;
             return div();
         };
+        let text_area = self.text_area(&bar, cx);
         let locale = toolcrab_ui::i18n::locale();
         let speed = shown_speed(&read_aloud_settings(cx));
         let pause_width = button_width(
@@ -329,13 +506,25 @@ impl Render for PlayerView {
                 .font_weight(gpui::FontWeight::BOLD)
                 .child(text)
         };
-        let line = match &bar.line {
-            Line::Preparing => {
-                toolcrab_ui::i18n::text_in(&locale, key!("read_aloud.player.preparing"), &[])
-            }
-            Line::Text(text) => text.clone(),
-        };
-        let preparing = bar.line == Line::Preparing && !bar.paused;
+        // Paused, nothing is awaited: the line says so without the spinner and its status role.
+        let spinning = bar.spoken.is_none() && !bar.paused;
+        let preparing = bar.spoken.is_none().then(|| {
+            let line =
+                toolcrab_ui::i18n::text_in(&locale, key!("read_aloud.player.preparing"), &[]);
+            h_flex()
+                .id("read-aloud-player-line")
+                .when(spinning, |row| {
+                    row.role(Role::Status).aria_label(line.clone())
+                })
+                .flex_none()
+                .h(px(STATUS_HEIGHT))
+                .gap_2()
+                .text_color(theme.muted_foreground)
+                .when(spinning, |row| {
+                    row.child(Spinner::new().color(theme.muted_foreground))
+                })
+                .child(line)
+        });
         let top = h_flex()
             .flex_1()
             .min_h_0()
@@ -346,28 +535,14 @@ impl Render for PlayerView {
                     .to_string()
                     .into())
             }))
-            .when(preparing, |row| {
-                row.child(
-                    h_flex()
-                        .flex_none()
-                        .h(px(LINE_HEIGHT))
-                        .child(Spinner::new().color(theme.muted_foreground)),
-                )
-            })
             .child(
-                div()
-                    .id("read-aloud-player-line")
-                    .when(preparing, |text| {
-                        text.role(Role::Status).aria_label(line.clone())
-                    })
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(TEXT_SIZE))
-                    .line_height(px(LINE_HEIGHT))
-                    .when(bar.paused, |text| text.text_color(theme.muted_foreground))
-                    .text_ellipsis()
-                    .line_clamp(2)
-                    .child(line),
+                    .h_full()
+                    .gap_1()
+                    .children(preparing)
+                    .child(text_area),
             )
             .when(bar.paused, |row| {
                 row.child(tag(toolcrab_ui::i18n::text_in(

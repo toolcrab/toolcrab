@@ -28,8 +28,8 @@ pre-release.
   text.
 - Read aloud: a player bar shows at the bottom centre while a reading runs, to its end, where
   the app can show floating windows. Until the first sound, and after a move until that part
-  sounds, it shows "Preparing speech…" with a spinner. It shows the language, the part being
-  read (up to two lines) and a place line with a counter such as "3 / 12"; a click on the line
+  sounds, it shows "Preparing speech…" with a spinner. It shows the language, the whole text in a scrolling area that
+  follows the part being read, marked (a click on a sentence goes to it), and a place line with a counter such as "3 / 12"; a click on the line
   goes to that part. A heading is read apart from the text under it, also on web pages. Its buttons are Previous, Repeat, Speed (a menu of the speeds of Settings),
   Pause / Resume and Stop. It never takes the keyboard focus. A reading paused for 5 minutes
   ends by itself. The CLI has `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,

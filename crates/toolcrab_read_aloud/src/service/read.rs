@@ -245,13 +245,33 @@ pub struct ReadPlace {
     pub unit: usize,
     /// The units of the text.
     pub units: usize,
-    /// The unit's text, as prepared.
-    pub text: String,
+    /// Every unit of the text in order, as prepared; made once per reading and shared.
+    pub texts: Arc<[UnitText]>,
     /// The code (`LANGUAGES`) of the language the unit is read in.
     pub language: &'static str,
     /// The speech is heard: false before the reading's player starts and after a seek until the
     /// player tells the unit it went to plays.
     pub heard: bool,
+}
+
+impl ReadPlace {
+    /// The text of the unit playing.
+    pub fn text(&self) -> &str {
+        self.texts
+            .get(self.unit)
+            .map_or("", |unit| unit.text.as_str())
+    }
+}
+
+/// One unit of a reading's text, for the user's own player only, as `ReadPlace`.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct UnitText {
+    pub text: String,
+    /// The code (`LANGUAGES`) of the language the unit is read in.
+    pub language: &'static str,
+    /// The unit is the last of its paragraph.
+    pub paragraph_end: bool,
 }
 
 /// Called when the unit playing changes, the units are known or a seek's unit plays, on the
@@ -369,7 +389,7 @@ pub(super) struct Job {
     progress: Arc<Progress>,
     /// Each unit's text and the code of the language it is read in, from the preparation to
     /// the end.
-    texts: Mutex<Vec<(String, &'static str)>>,
+    texts: Mutex<Arc<[UnitText]>>,
     clock: Arc<dyn Clock>,
     pause_limit_ms: u64,
     /// The controls still to do on the player, in order, and whether a thread does them.
@@ -430,13 +450,13 @@ impl Job {
             let played = lock(&self.progress.played);
             (played.playing, played.sounded && !played.waiting)
         };
-        let texts = lock(&self.texts);
-        texts.get(unit).map(|(text, language)| ReadPlace {
+        let texts = Arc::clone(&lock(&self.texts));
+        texts.get(unit).map(|shown| ReadPlace {
             unit,
             units: texts.len(),
-            text: text.clone(),
-            language,
+            language: shown.language,
             heard,
+            texts: Arc::clone(&texts),
         })
     }
 
@@ -1014,7 +1034,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
             .iter()
             .map(|piece| {
                 let spoken = spoken(piece.language, reading.language);
-                (piece.text.clone(), crate::code_of(spoken).unwrap_or("en"))
+                UnitText {
+                    text: piece.text.clone(),
+                    language: crate::code_of(spoken).unwrap_or("en"),
+                    paragraph_end: piece.paragraph_end,
+                }
             })
             .collect();
         (self.moved)();

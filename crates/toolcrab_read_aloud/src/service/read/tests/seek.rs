@@ -92,7 +92,7 @@ fn a_seek_past_the_window_drops_its_sound_and_never_voices_the_units_between() {
         Some(4),
         "the place moves before the sound is ready"
     );
-    assert_eq!(Model::place(&*rig.model).unwrap().text, "Five.");
+    assert_eq!(Model::place(&*rig.model).unwrap().text(), "Five.");
     assert_eq!(heard(&rig), Some(false), "the seek waits for its sound");
     let moved = moves.count();
     until("units 4 and 5 voiced", || {

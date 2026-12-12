@@ -24,7 +24,7 @@ mod read;
 
 pub use read::{
     Chosen, Control, ControlError, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError,
-    ReadPlace, Reading, Source,
+    ReadPlace, Reading, Source, UnitText,
 };
 pub(crate) use read::{Found, Sounds, Sources};
 use read::{Job, silence};

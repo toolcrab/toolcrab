@@ -804,7 +804,13 @@ impl Model for ReadsSeven {
         Some(ReadPlace {
             unit: 2,
             units: 5,
-            text: "Secret words here.".into(),
+            texts: (0..5)
+                .map(|_| crate::service::UnitText {
+                    text: "Secret words here.".into(),
+                    language: "en",
+                    paragraph_end: true,
+                })
+                .collect(),
             language: "en",
             heard: true,
         })
