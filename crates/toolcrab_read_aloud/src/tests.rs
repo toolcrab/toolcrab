@@ -811,7 +811,6 @@ impl Model for ReadsSeven {
                     paragraph_end: true,
                 })
                 .collect(),
-            language: "en",
             heard: true,
         })
     }

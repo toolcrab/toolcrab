@@ -41,7 +41,6 @@ fn at(texts: Arc<[UnitText]>) -> ReadPlace {
         unit: 3,
         units: texts.len(),
         texts,
-        language: "ru",
         heard: true,
     }
 }
@@ -51,7 +50,6 @@ fn unheard(unit: usize, units: usize) -> ReadPlace {
         unit,
         units,
         texts: nine(),
-        language: "ru",
         heard: false,
     }
 }

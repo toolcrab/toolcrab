@@ -2,11 +2,12 @@
 //! time ([`Clip`]: samples, where its sentences start, whether it ends a paragraph), and the
 //! stream ends only when the caller says so.
 //!
-//! Each unit is trimmed of silence at both ends and of a click before its speech, faded in and
-//! out over 8 ms and levelled to one loudness; then it is time-stretched to the speed (pitch
-//! kept, `wsola`; at 1x it is copied as it is) and followed by a pause of exact length, divided by the speed. A feeder thread
-//! renders into the output's ring through the same `Resampler` as the dictation player; the
-//! controls lock the same state and act at once. The audio callback only drains the ring.
+//! Each unit is trimmed of silence at both ends and of a click at either end of its speech,
+//! faded in and out over 8 ms and levelled to one loudness; then it is time-stretched to the
+//! speed (pitch kept, `wsola`; at 1x it is copied as it is) and followed by a pause of exact
+//! length, divided by the speed. A feeder thread renders into the output's ring through the
+//! same `Resampler` as the dictation player; the controls lock the same state and act at once.
+//! The audio callback only drains the ring.
 
 use std::collections::VecDeque;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -460,8 +461,8 @@ impl Unit {
 }
 
 /// The part of `d` to keep: from `KEEP_BEFORE_MS` before the first speech window to
-/// `KEEP_AFTER_MS` after the last, clicks at either end left out (`BURST_MS`); empty when all of
-/// it is silent.
+/// `KEEP_AFTER_MS` after the last, clicks at either end left out (`BURST_MS`) unless clicks are
+/// all there is; empty when all of it is silent.
 fn speech_bounds(d: &[f32], rate: u32) -> (usize, usize) {
     let window = ms(rate, TRIM_WINDOW_MS).max(1);
     let peaks: Vec<f32> = d.chunks(window).map(peak).collect();
@@ -473,9 +474,13 @@ fn speech_bounds(d: &[f32], rate: u32) -> (usize, usize) {
     );
     let first = past_clicks(speech.iter().copied(), burst, gap);
     let last = past_clicks(speech.iter().rev().copied(), burst, gap).map(|k| speech.len() - 1 - k);
-    let (Some(first), Some(last)) = (first, last) else {
+    let (Some(mut first), Some(mut last)) = (first, last) else {
         return (0, 0);
     };
+    if first > last {
+        first = speech.iter().position(|&s| s).unwrap_or(first);
+        last = speech.iter().rposition(|&s| s).unwrap_or(last);
+    }
     let from = (first * window).saturating_sub(ms(rate, KEEP_BEFORE_MS));
     let to = ((last + 1) * window + ms(rate, KEEP_AFTER_MS)).min(d.len());
     (from, to)

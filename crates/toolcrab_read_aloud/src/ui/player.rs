@@ -112,7 +112,7 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
     let status = status.filter(|status| status.reading)?;
     Some(match place {
         Some(place) => Bar {
-            language: Some(place.language),
+            language: Some(place.language()),
             texts: place.texts.clone(),
             spoken: (place.heard || status.paused).then_some(place.unit),
             at: Some(At {

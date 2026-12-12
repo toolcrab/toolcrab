@@ -229,6 +229,24 @@ fn the_trim_drops_a_click_a_long_silence_away_from_the_speech() {
         .map(|&v| f32::from(v))
         .collect();
     assert_eq!(speech_bounds(&alone, RATE), (0, 480 + 1_440));
+    // Clicks alone, 20 ms each at `at_ms` in 1 s: kept from the first to the last.
+    let clicks = |at_ms: &[usize]| -> Vec<f32> {
+        let mut d = vec![0.0f32; 24_000];
+        for &at in at_ms {
+            for (k, v) in tone(480, 8_000.0).into_iter().enumerate() {
+                d[at * 24 + k] = f32::from(v);
+            }
+        }
+        d
+    };
+    assert_eq!(
+        speech_bounds(&clicks(&[0, 500]), RATE),
+        (0, 12_000 + 480 + 1_440)
+    );
+    assert_eq!(
+        speech_bounds(&clicks(&[100, 400, 700]), RATE),
+        (2_400 - 720, 16_800 + 480 + 1_440)
+    );
 }
 
 #[test]

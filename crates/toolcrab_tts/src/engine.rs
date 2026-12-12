@@ -111,6 +111,9 @@ pub enum Error {
     NotLoaded,
     /// The engine died during this call; load again.
     HelperDied(String),
+    /// The engine died, or was stopped as hung, while it finished a unit given up on a cancel,
+    /// before this unit was sent: nothing of this unit was spoken; load again and speak it.
+    GivenUpDied(String),
     /// The unit was refused or failed (limits, missing voice file, failed synthesis); the engine
     /// stays usable.
     BadRequest(String),
@@ -128,7 +131,9 @@ impl fmt::Display for Error {
             Self::HelperMissing(path) => write!(f, "no speech helper at {}", path.display()),
             Self::LoadFailed(why) => write!(f, "cannot load the speech model: {why}"),
             Self::NotLoaded => f.write_str("the speech engine is not loaded"),
-            Self::HelperDied(why) => write!(f, "the speech engine stopped: {why}"),
+            Self::HelperDied(why) | Self::GivenUpDied(why) => {
+                write!(f, "the speech engine stopped: {why}")
+            }
             Self::BadRequest(why) => write!(f, "cannot speak this text: {why}"),
             Self::Cancelled => f.write_str("cancelled"),
             Self::Io(why) => write!(f, "speech engine I/O: {why}"),
@@ -152,8 +157,8 @@ pub trait Engine: Send + Sync {
     /// Speaks `unit`. Calls `on_audio` with each piece of PCM ([`SAMPLE_RATE`], mono) as it
     /// arrives; returns the total samples. Returns `Error::Cancelled` soon after `cancel` is set,
     /// with no `on_audio` call after the cancel is seen; the model stays loaded and no sound of
-    /// the cancelled unit reaches a later one. After `HelperDied` or `NotLoaded` the model is
-    /// gone: [`Engine::is_alive`] is false and the caller loads again.
+    /// the cancelled unit reaches a later one. After `HelperDied`, `GivenUpDied` or `NotLoaded`
+    /// the model is gone: [`Engine::is_alive`] is false and the caller loads again.
     fn speak(
         &self,
         model: &Self::Loaded,
@@ -161,6 +166,20 @@ pub trait Engine: Send + Sync {
         on_audio: &mut dyn FnMut(&[i16]),
         cancel: &AtomicBool,
     ) -> Result<usize>;
+
+    /// `speak`, calling `on_start` once when the engine begins this unit: after the rest of a
+    /// given-up one, before its sound.
+    fn speak_with_start(
+        &self,
+        model: &Self::Loaded,
+        unit: &Unit,
+        on_start: &mut dyn FnMut(),
+        on_audio: &mut dyn FnMut(&[i16]),
+        cancel: &AtomicBool,
+    ) -> Result<usize> {
+        on_start();
+        self.speak(model, unit, on_audio, cancel)
+    }
 
     /// False once the loaded model is gone; the next `speak` fails (`HelperDied` or `NotLoaded`)
     /// and the caller loads again.

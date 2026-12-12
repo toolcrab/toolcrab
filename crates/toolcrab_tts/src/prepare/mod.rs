@@ -89,13 +89,14 @@ const fn syllables_per_second(language: Language) -> Option<f64> {
     }
 }
 
-/// The pieces to speak for `text`, in order; empty when it has nothing to say. The first sentence
-/// is a piece alone, so speech starts fast; after it, pieces of two sentences, never across a
-/// paragraph or a change of language; an odd last sentence of a paragraph joins the pair before
-/// it when it fits. A [short](SHORT_UNITS) sentence is never alone in a paragraph with others: it
-/// joins the next sentence, the last one of a paragraph the one before, when they fit together.
-/// A sentence over a limit is cut after a Japanese or Chinese end mark inside it, else at a clause
-/// mark, else between words, else between characters.
+/// The pieces to speak for `text`, in order; empty when it has nothing to say. The first
+/// sentence is a piece alone, so speech starts fast, unless it is short: then it joins the next
+/// one; after it, pieces of two sentences, never across a paragraph or a change of language; an
+/// odd last sentence of a paragraph joins the pair before it when it fits. A
+/// [short](SHORT_UNITS) sentence is never alone in a paragraph with others: it joins the next
+/// sentence, the last one of a paragraph the one before, when they fit together. A sentence
+/// over a limit is cut after a Japanese or Chinese end mark inside it, else at a clause mark,
+/// else between words, else between characters.
 pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
     let speed = if options.model_speed.is_finite() {
         options.model_speed.clamp(0.5, 2.0)
@@ -407,7 +408,7 @@ struct Item {
     text: String,
     language: Language,
     source: Range<usize>,
-    /// May join a neighbour: a whole sentence, not the first of the text.
+    /// May pair with a neighbour in `group`: a whole sentence, not the first of the text.
     open: bool,
     /// Whole sentences, not a part of one.
     whole: bool,

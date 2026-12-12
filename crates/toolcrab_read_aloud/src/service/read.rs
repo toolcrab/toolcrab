@@ -49,6 +49,13 @@ const REFUSED: &str = "the speech engine refused a part of the text";
 /// Characters per second of speech of a unit without a time budget, to judge its voicing.
 const CHARS_PER_SECOND: f64 = 14.0;
 
+/// The seconds of speech of `piece`: its time budget, else judged by its characters.
+fn seconds_of(piece: &toolcrab_tts::Piece) -> f64 {
+    piece
+        .duration
+        .unwrap_or(piece.text.chars().count() as f64 / CHARS_PER_SECOND)
+}
+
 /// Whether the player's start waits for the next unit: the speech ready, `ready` seconds as
 /// heard, would end before the next unit is voiced, so a pause would follow it. The next unit's
 /// voicing is judged by the last one's: `took` seconds of wall time for `length` seconds of
@@ -247,8 +254,6 @@ pub struct ReadPlace {
     pub units: usize,
     /// Every unit of the text in order, as prepared; made once per reading and shared.
     pub texts: Arc<[UnitText]>,
-    /// The code (`LANGUAGES`) of the language the unit is read in.
-    pub language: &'static str,
     /// The speech is heard: false before the reading's player starts and after a seek until the
     /// player tells the unit it went to plays.
     pub heard: bool,
@@ -260,6 +265,11 @@ impl ReadPlace {
         self.texts
             .get(self.unit)
             .map_or("", |unit| unit.text.as_str())
+    }
+
+    /// The code (`LANGUAGES`) of the language the unit playing is read in.
+    pub fn language(&self) -> &'static str {
+        self.texts.get(self.unit).map_or("", |unit| unit.language)
     }
 }
 
@@ -451,10 +461,9 @@ impl Job {
             (played.playing, played.sounded && !played.waiting)
         };
         let texts = Arc::clone(&lock(&self.texts));
-        texts.get(unit).map(|shown| ReadPlace {
+        (unit < texts.len()).then(|| ReadPlace {
             unit,
             units: texts.len(),
-            language: shown.language,
             heard,
             texts: Arc::clone(&texts),
         })
@@ -1100,10 +1109,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 seed: DEFAULT_SEED,
             };
             let mut samples = Vec::new();
-            let began = if started { 0 } else { job.clock.now_ms() };
-            match toolcrab_tts::speak(
+            let mut began = None;
+            match toolcrab_tts::speak_with_start(
                 holder,
                 &unit,
+                &mut || began = Some(job.clock.now_ms()),
                 &mut |s| samples.extend_from_slice(s),
                 &job.cancel,
             ) {
@@ -1138,12 +1148,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
             if moved {
                 continue;
             }
-            let took = job.clock.now_ms().saturating_sub(began) as f64 / 1_000.0;
-            let next = pieces.get(n + 1).map(|piece| {
-                piece
-                    .duration
-                    .unwrap_or(piece.text.chars().count() as f64 / CHARS_PER_SECOND)
-            });
+            let now = job.clock.now_ms();
+            let took = now.saturating_sub(began.unwrap_or(now)) as f64 / 1_000.0;
+            let next = pieces.get(n + 1).map(seconds_of);
             if waits_for_next(ready as f64 / rate / speed, took, length, next) {
                 continue;
             }

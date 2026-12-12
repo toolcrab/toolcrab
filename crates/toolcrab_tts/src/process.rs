@@ -15,11 +15,14 @@
 //!   only the end of a helper already seen dead is awaited for up to `GRACE` in one wait.
 //! - **Stop:** the helper cannot abort a unit, so a set cancel flag makes `speak` give the unit
 //!   up and return `Cancelled` at once, the helper and its model kept. The next `speak` first
-//!   reads and drops the rest of that unit, up to its `End`, under the same unit timeout.
-//! - **Death:** any break of the stream, a unit (or the rest of a given-up one) with no frame for
-//!   the unit timeout (a hung helper), a panic in `on_audio` and `Drop` kill and reap the helper.
-//!   A helper that died while idle is reaped by `is_alive`, and the next `speak` reports its end.
-//!   After that the `ProcessLoaded` is dead for good: load again.
+//!   reads and drops the rest of that unit, up to its `End`, for at most the drain cap from when
+//!   it starts waiting (and the unit timeout from that unit's last frame).
+//! - **Death:** any break of the stream, a unit with no frame for the unit timeout (a hung
+//!   helper), a panic in `on_audio` and `Drop` kill and reap the helper. A drain that hits its
+//!   cap, sees the stream break or a frame out of turn does the same and returns `GivenUpDied`:
+//!   the new unit was not sent, and a fresh load can speak it. A helper that died while idle is
+//!   reaped by `is_alive`, and the next `speak` reports its end. After that the `ProcessLoaded`
+//!   is dead for good: load again.
 
 use std::io::{self, BufReader, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -39,6 +42,9 @@ pub const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// audio only once it is synthesized: at most `MAX_DURATION_SECS` (30 s) of it, slower than real
 /// time on the CPU alone, so this leaves six times that.
 pub const UNIT_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long `speak` waits for the rest of a unit given up on a cancel before it gives up on the
+/// helper; a reader waits on it after Stop.
+pub const DRAIN_CAP: Duration = Duration::from_secs(5);
 /// How often `speak` looks at the cancel flag while it waits for a frame.
 const POLL: Duration = Duration::from_millis(10);
 /// How long a dying helper gets to exit on its own and finish its stderr before it is killed.
@@ -100,6 +106,7 @@ pub struct ProcessEngine {
     helper: PathBuf,
     load_timeout: Duration,
     unit_timeout: Duration,
+    drain_cap: Duration,
 }
 
 impl ProcessEngine {
@@ -109,6 +116,7 @@ impl ProcessEngine {
             helper,
             load_timeout: LOAD_TIMEOUT,
             unit_timeout: UNIT_TIMEOUT,
+            drain_cap: DRAIN_CAP,
         }
     }
 
@@ -122,6 +130,13 @@ impl ProcessEngine {
     /// rest of a cancelled one.
     pub fn with_unit_timeout(mut self, timeout: Duration) -> Self {
         self.unit_timeout = timeout;
+        self
+    }
+
+    /// `speak` kills the helper and fails with `GivenUpDied` when the rest of a cancelled unit
+    /// has not ended within `cap` of when it starts waiting for it.
+    pub fn with_drain_cap(mut self, cap: Duration) -> Self {
+        self.drain_cap = cap;
         self
     }
 }
@@ -349,12 +364,14 @@ impl ProcessLoaded {
         })
     }
 
+    /// Speaks `unit` under the unit timeout and the drain cap of `times`.
     fn speak(
         &self,
         unit: &Unit,
+        on_start: &mut dyn FnMut(),
         on_audio: &mut dyn FnMut(&[i16]),
         cancel: &AtomicBool,
-        timeout: Duration,
+        (timeout, drain_cap): (Duration, Duration),
     ) -> Result<usize> {
         unit.check()?;
         if cancel.load(Ordering::SeqCst) {
@@ -364,7 +381,7 @@ impl ProcessLoaded {
         if self.ended.load(Ordering::SeqCst) {
             return Err(Error::NotLoaded);
         }
-        self.drain(&mut session, cancel, timeout)?;
+        self.drain(&mut session, cancel, timeout, drain_cap)?;
         // A helper seen dead may not have reached its stdout reader's end yet: wait for it.
         let wait = if self.is_alive() {
             Duration::ZERO
@@ -376,7 +393,7 @@ impl ProcessLoaded {
             Err(RecvTimeoutError::Timeout) => {
                 return Err(Error::HelperDied(self.die("the helper exited")));
             }
-            Ok(Ok(frame)) => return Err(self.out_of_turn(&frame, None)),
+            Ok(Ok(frame)) => return Err(Error::HelperDied(self.out_of_turn(&frame))),
             Ok(Err(reason)) => return Err(Error::HelperDied(self.die(&reason))),
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(Error::HelperDied(self.die("the helper reader stopped")));
@@ -394,10 +411,11 @@ impl ProcessLoaded {
                 self.die(&format!("cannot write to the helper: {e}")),
             ));
         }
+        on_start();
         let mut total = 0;
         let mut heard = Instant::now();
         loop {
-            let frame = match self.next_frame(&session.frames, cancel, heard, timeout) {
+            let frame = match self.next_frame(&session.frames, cancel, heard, timeout, None) {
                 Err(Error::Cancelled) => {
                     session.given_up = Some(GivenUp { id, heard });
                     return Err(Error::Cancelled);
@@ -421,16 +439,28 @@ impl ProcessLoaded {
                 Frame::End { id: of, result } if of == id => {
                     return result.map(|()| total).map_err(Error::BadRequest);
                 }
-                frame => return Err(self.out_of_turn(&frame, Some(id))),
+                frame => return Err(Error::HelperDied(self.out_of_turn(&frame))),
             }
         }
     }
 
-    /// Reads and drops the rest of the unit given up last, up to its `End` (an error `End` too).
-    /// `Cancelled` leaves the rest for the next call.
-    fn drain(&self, session: &mut Session, cancel: &AtomicBool, timeout: Duration) -> Result<()> {
+    /// Reads and drops the rest of the unit given up last, up to its `End` (an error `End` too),
+    /// for at most `cap` from now and `timeout` from its last frame. `Cancelled` leaves the rest
+    /// for the next call; any other failure ends the helper and is `GivenUpDied`.
+    fn drain(
+        &self,
+        session: &mut Session,
+        cancel: &AtomicBool,
+        timeout: Duration,
+        cap: Duration,
+    ) -> Result<()> {
+        let cap = Instant::now().checked_add(cap).map(|at| (at, cap));
         while let Some(GivenUp { id, heard }) = session.given_up {
-            match self.next_frame(&session.frames, cancel, heard, timeout)? {
+            let frame = match self.next_frame(&session.frames, cancel, heard, timeout, cap) {
+                Err(Error::HelperDied(why)) => return Err(Error::GivenUpDied(why)),
+                frame => frame?,
+            };
+            match frame {
                 Frame::Start { id: of } | Frame::Audio { id: of, .. } if of == id => {
                     session.given_up = Some(GivenUp {
                         id,
@@ -438,33 +468,40 @@ impl ProcessLoaded {
                     });
                 }
                 Frame::End { id: of, .. } if of == id => session.given_up = None,
-                frame => return Err(self.out_of_turn(&frame, Some(id))),
+                frame => return Err(Error::GivenUpDied(self.out_of_turn(&frame))),
             }
         }
         Ok(())
     }
 
     /// The next frame from the helper, waited for in [`POLL`] steps: `Cancelled` once `cancel`
-    /// is set, the helper left as it is; no frame within `timeout` of `heard` kills the helper,
-    /// and so does the end of the stream.
+    /// is set, the helper left as it is; no frame within `timeout` of `heard`, or by the instant
+    /// of `cap` (with its length), kills the helper, and so does the end of the stream.
     fn next_frame(
         &self,
         frames: &Receiver<Event>,
         cancel: &AtomicBool,
         heard: Instant,
         timeout: Duration,
+        cap: Option<(Instant, Duration)>,
     ) -> Result<Frame> {
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Err(Error::Cancelled);
             }
             match frames.recv_timeout(POLL) {
-                Err(RecvTimeoutError::Timeout) if heard.elapsed() < timeout => {}
+                Err(RecvTimeoutError::Timeout)
+                    if heard.elapsed() < timeout
+                        && cap.is_none_or(|(at, _)| Instant::now() < at) => {}
                 Err(RecvTimeoutError::Timeout) => {
+                    let waited = match cap {
+                        Some((at, cap)) if Instant::now() >= at => cap,
+                        _ => timeout,
+                    };
                     self.stop();
                     return Err(Error::HelperDied(format!(
                         "no sound from the helper within {} s; it was stopped",
-                        timeout.as_secs_f32()
+                        waited.as_secs_f32()
                     )));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -476,14 +513,10 @@ impl ProcessLoaded {
         }
     }
 
-    /// Ends a helper that sent `frame` out of turn, during request `during` if any. The id goes
-    /// to the debug log alone: it counts the units spoken.
-    fn out_of_turn(&self, frame: &Frame, during: Option<u64>) -> Error {
-        log::debug!(
-            "tts helper: {} out of turn during request {during:?}",
-            kind(frame)
-        );
-        Error::HelperDied(self.die(&format!("a frame out of turn: {}", kind(frame))))
+    /// Ends a helper that sent `frame` out of turn.
+    fn out_of_turn(&self, frame: &Frame) -> String {
+        log::debug!("tts helper: {} out of turn", kind(frame));
+        self.die(&format!("a frame out of turn: {}", kind(frame)))
     }
 }
 
@@ -569,7 +602,19 @@ impl Engine for ProcessEngine {
         on_audio: &mut dyn FnMut(&[i16]),
         cancel: &AtomicBool,
     ) -> Result<usize> {
-        model.speak(unit, on_audio, cancel, self.unit_timeout)
+        self.speak_with_start(model, unit, &mut || {}, on_audio, cancel)
+    }
+
+    fn speak_with_start(
+        &self,
+        model: &ProcessLoaded,
+        unit: &Unit,
+        on_start: &mut dyn FnMut(),
+        on_audio: &mut dyn FnMut(&[i16]),
+        cancel: &AtomicBool,
+    ) -> Result<usize> {
+        let times = (self.unit_timeout, self.drain_cap);
+        model.speak(unit, on_start, on_audio, cancel, times)
     }
 
     fn is_alive(&self, model: &ProcessLoaded) -> bool {

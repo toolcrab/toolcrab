@@ -32,6 +32,24 @@ fn the_start_waits_while_the_speech_ready_would_end_before_the_next_unit() {
     assert!(waits_for_next(0.0, 1.0, 0.0, Some(1.0)));
 }
 
+#[test]
+fn a_unit_without_a_time_budget_is_judged_by_its_characters() {
+    let piece = |text: &str, duration| toolcrab_tts::Piece {
+        text: text.into(),
+        language: toolcrab_tts::Language::Other,
+        duration,
+        paragraph_end: true,
+        source: 0..text.len(),
+    };
+    assert_eq!(seconds_of(&piece(&"a".repeat(28), None)), 2.0);
+    assert_eq!(
+        seconds_of(&piece("ж", None)),
+        1.0 / 14.0,
+        "by characters, not bytes"
+    );
+    assert_eq!(seconds_of(&piece(&"a".repeat(28), Some(0.5))), 0.5);
+}
+
 /// Reads `text` with unit 0 voiced in `took_ms` of the hand clock, then waits while unit 1 is
 /// being voiced.
 fn at_unit_one(rig: &Rig, hand: &controls::Hand, text: &str, took_ms: u64) -> u64 {
@@ -77,6 +95,30 @@ fn a_long_first_unit_plays_at_once() {
         rig.outcome(id) == Outcome::Speaking { cut: false }
     });
     assert_eq!(rig.arbiter.sounding(), Some(Voice::ReadAloud));
+    rig.open();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+}
+
+#[test]
+fn the_load_does_not_count_as_voicing_time() {
+    let (rig, hand, _) = controlled("hold-load", LONG.len());
+    rig.gates.load.set(Some(0));
+    rig.gates.chunk.set(Some(0));
+    let id = rig.read_text(LONG);
+    until("the load", || rig.gates.load.waits());
+    hand.ms.fetch_add(60_000, Ordering::SeqCst);
+    rig.gates.load.set(None);
+    until("unit 0 voicing", || {
+        rig.gates.chunk.waits() && rig.spoken().len() == 1
+    });
+    hand.ms.fetch_add(1_000, Ordering::SeqCst);
+    rig.gates.chunk.set(Some(CHUNKS));
+    until("unit 1 voicing", || {
+        rig.gates.chunk.waits() && rig.spoken().len() == 2
+    });
+    until("the start before unit 1 is voiced", || {
+        rig.outcome(id) == Outcome::Speaking { cut: false }
+    });
     rig.open();
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
 }

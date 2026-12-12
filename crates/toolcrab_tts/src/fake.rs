@@ -156,7 +156,7 @@ impl Engine for FakeEngine {
             state.speak_failures.pop_front()
         };
         match failure {
-            Some(error @ (Error::HelperDied(_) | Error::NotLoaded)) => {
+            Some(error @ (Error::HelperDied(_) | Error::GivenUpDied(_) | Error::NotLoaded)) => {
                 return die(error);
             }
             Some(error) => return Err(error),

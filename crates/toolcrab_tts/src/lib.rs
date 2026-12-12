@@ -18,7 +18,7 @@ pub mod tier;
 pub mod voices;
 
 pub use engine::{Engine, Error, LoadOptions, Result, SAMPLE_RATE, Unit, Voice};
-pub use hold::{Loads, ModelFiles, SpeechHolder, speak};
+pub use hold::{Loads, ModelFiles, SpeechHolder, speak, speak_with_start};
 pub use prepare::{Language, Piece, PrepareOptions, prepare};
 pub use process::{ProcessEngine, ProcessLoaded, helper_path};
 pub use tier::{Quant, Tier, tier};

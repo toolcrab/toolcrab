@@ -58,15 +58,37 @@ pub type SpeechHolder<E> = Holder<Loads<E>>;
 /// Speaks `unit` as `Engine::speak` does, on the model of `holder`, loading it first when it is
 /// not in memory. A cancel set before the turn or during the load is `Error::Cancelled` without
 /// speaking; the model, just loaded or not, stays as its `Keep` says, a cancel while it speaks
-/// too. A model gone after the unit (a death) is dropped; the next unit loads again.
+/// too. A model gone after the unit (a death) is dropped; the next unit loads again. A model
+/// that died finishing a given-up unit, before this one was sent (`GivenUpDied`), is loaded
+/// again and the unit spoken once more on it.
 pub fn speak<E: Engine + 'static>(
     holder: &SpeechHolder<E>,
     unit: &Unit,
     on_audio: &mut dyn FnMut(&[i16]),
     cancel: &AtomicBool,
 ) -> Result<usize> {
+    speak_with_start(holder, unit, &mut || {}, on_audio, cancel)
+}
+
+/// `speak`, calling `on_start` when the engine begins the unit, past the load, the wait for the
+/// turn and the rest of a given-up unit (see `Engine::speak_with_start`).
+pub fn speak_with_start<E: Engine + 'static>(
+    holder: &SpeechHolder<E>,
+    unit: &Unit,
+    on_start: &mut dyn FnMut(),
+    on_audio: &mut dyn FnMut(&[i16]),
+    cancel: &AtomicBool,
+) -> Result<usize> {
     let engine = &holder.loader().0;
-    holder.run(cancel, |model| engine.speak(model, unit, on_audio, cancel))
+    let mut once = || {
+        holder.run(cancel, |model| {
+            engine.speak_with_start(model, unit, on_start, on_audio, cancel)
+        })
+    };
+    match once() {
+        Err(Error::GivenUpDied(_)) => once(),
+        result => result,
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +223,34 @@ mod tests {
         assert_eq!(holder.state().loaded, None, "the dead helper is dropped");
         assert_eq!(say(&holder, false), Ok(24_000));
         assert_eq!(loads(&holder), 2);
+    }
+
+    #[test]
+    fn a_death_on_the_given_up_unit_loads_again_and_speaks_the_unit_once() {
+        let (_, holder) = rig();
+        say(&holder, false).unwrap();
+        holder
+            .loader()
+            .0
+            .fail_next_speak(Error::GivenUpDied("hung".into()));
+        assert_eq!(say(&holder, false), Ok(24_000));
+        assert_eq!(loads(&holder), 2, "a fresh model");
+        assert_eq!(holder.loader().0.units().len(), 3, "the unit tried twice");
+    }
+
+    #[test]
+    fn a_second_failure_after_the_reload_is_not_retried() {
+        let (_, holder) = rig();
+        say(&holder, false).unwrap();
+        let engine = &holder.loader().0;
+        engine.fail_next_speak(Error::GivenUpDied("hung".into()));
+        engine.fail_next_speak(Error::GivenUpDied("hung again".into()));
+        assert_eq!(
+            say(&holder, false),
+            Err(Error::GivenUpDied("hung again".into()))
+        );
+        assert_eq!(loads(&holder), 2, "one reload only");
+        assert_eq!(say(&holder, false), Ok(24_000));
     }
 
     #[test]
