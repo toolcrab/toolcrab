@@ -1071,21 +1071,14 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     /// The reading's thread: reads, then says how it ended (`Ending`).
     fn run(&self, job: &Arc<Job>, holder: &SpeechHolder<E>, reading: Reading) {
-        let sample = matches!(reading.source, Source::Sample(_));
-        // The end is told when `ending` drops, before the old files are swept.
-        {
-            let mut ending = Ending {
-                model: self,
-                job,
-                cut: false,
-                result: None,
-            };
-            let result = self.read_out(job, holder, reading, &mut ending.cut);
-            ending.result = Some(result);
-        }
-        if sample {
-            samples::forget_old(&self.dir);
-        }
+        let mut ending = Ending {
+            model: self,
+            job,
+            cut: false,
+            result: None,
+        };
+        let result = self.read_out(job, holder, reading, &mut ending.cut);
+        ending.result = Some(result);
     }
 
     /// Ends `job` with `result`: frees its floor and the reading, says how it ended. A reading

@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 
 use sha2::{Digest, Sha256};
@@ -118,17 +118,109 @@ fn broken_bytes_are_an_error_never_a_panic() {
     }
 }
 
-/// The tone generated here, encoded with the recorder's ffmpeg line when ffmpeg is installed;
-/// without it, the fixtures stand for that line.
+/// The offset of each page of `ogg`, a run of whole pages.
+fn pages(ogg: &[u8]) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let mut at = 0;
+    while at < ogg.len() {
+        offsets.push(at);
+        let segments = usize::from(ogg[at + 26]);
+        let table = &ogg[at + 27..at + 27 + segments];
+        at += 27 + segments + table.iter().map(|&n| usize::from(n)).sum::<usize>();
+    }
+    offsets
+}
+
+/// Sets the granule position of the page at `at` in `ogg` to `granule`, with its checksum.
+fn set_granule(ogg: &mut [u8], at: usize, granule: u64) {
+    let end = pages(ogg)
+        .into_iter()
+        .find(|&page| page > at)
+        .unwrap_or(ogg.len());
+    ogg[at + 6..at + 14].copy_from_slice(&granule.to_le_bytes());
+    ogg[at + 22..at + 26].fill(0);
+    let mut crc = 0u32;
+    for &byte in &ogg[at..end] {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            crc = match crc & 0x8000_0000 {
+                0 => crc << 1,
+                _ => (crc << 1) ^ 0x04c1_1db7,
+            };
+        }
+    }
+    ogg[at + 22..at + 26].copy_from_slice(&crc.to_le_bytes());
+}
+
+#[test]
+fn a_granule_position_is_taken_up_to_its_bound_and_refused_above() {
+    let last = *pages(TONE).last().unwrap();
+    let mut unchanged = TONE.to_vec();
+    set_granule(&mut unchanged, last, 12_032);
+    assert_eq!(unchanged, TONE, "the checksum as the encoder's");
+    for granule in [MAX_GRANULE - 1, MAX_GRANULE] {
+        let mut bytes = TONE.to_vec();
+        set_granule(&mut bytes, last, granule);
+        let units = decode(&bytes).unwrap_or_else(|error| panic!("{granule}: {error}"));
+        assert!(
+            units[0].len() >= decode(TONE).unwrap()[0].len(),
+            "{granule}"
+        );
+    }
+    for granule in [MAX_GRANULE + 1, u64::MAX - 1, u64::MAX] {
+        for at in pages(TONE) {
+            let mut bytes = TONE.to_vec();
+            bytes[at + 6..at + 14].copy_from_slice(&granule.to_le_bytes());
+            let error = decode(&bytes).unwrap_err();
+            assert!(error.contains("granule"), "{granule} at {at}: {error}");
+            let error = decode(&[TONE, &bytes].concat()).unwrap_err();
+            assert!(
+                error.contains("granule"),
+                "chained, {granule} at {at}: {error}"
+            );
+        }
+    }
+}
+
+/// Why `u64::MAX` ("no packet ends on this page") is refused too: lewton adds to it when a
+/// packet ends on that page and another page follows.
+#[test]
+#[cfg(debug_assertions)]
+fn lewton_overflows_on_a_granule_position_of_u64_max() {
+    let sample = voices::voice("en-f1").unwrap().sample;
+    let mut stream = streams(sample).unwrap()[0].to_vec();
+    let first_audio = pages(&stream)[2];
+    assert!(pages(&stream).len() > 3, "more than one audio page");
+    set_granule(&mut stream, first_audio, u64::MAX);
+    let decoded = std::panic::catch_unwind(|| decode_stream(&stream));
+    assert!(decoded.is_err(), "lewton handles it now: {decoded:?}");
+}
+
+#[test]
+fn a_stream_of_headers_only_has_no_audio() {
+    let headers = &TONE[..pages(TONE)[2]];
+    for bytes in [headers.to_vec(), [TONE, headers].concat()] {
+        assert_eq!(
+            decode(&bytes).unwrap_err(),
+            "a unit of the sample has no audio"
+        );
+    }
+}
+
+/// The tone generated here, encoded with ffmpeg from `PATH` by the recorder's ffmpeg line (keep
+/// the two equal). CI has no ffmpeg: there the committed fixtures, made with that line, are what
+/// is checked.
 #[test]
 fn a_tone_round_trips_through_the_recorders_encoder() {
-    let ffmpeg = ["ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/bin/ffmpeg"]
-        .into_iter()
-        .find(|path| Command::new(path).arg("-version").output().is_ok());
-    let Some(ffmpeg) = ffmpeg else {
+    let found = Command::new("ffmpeg")
+        .arg("-version")
+        .stdin(Stdio::null())
+        .output()
+        .is_ok();
+    if !found {
         eprintln!("skipped: no ffmpeg");
         return;
-    };
+    }
     let dir = folder("samples-round-trip");
     let tone: Vec<i16> = (0..18_000)
         .map(|n| (12_000.0 * (std::f64::consts::TAU * 330.0 * f64::from(n) / rate()).sin()) as i16)
@@ -138,11 +230,12 @@ fn a_tone_round_trips_through_the_recorders_encoder() {
         wav::encode_pcm(SAMPLE_RATE, &tone).unwrap(),
     )
     .unwrap();
-    let encoded = Command::new(ffmpeg)
+    let encoded = Command::new("ffmpeg")
         .current_dir(&dir)
-        .args(["-loglevel", "error", "-i", "in.wav", "-c:a", "vorbis"])
-        .args(["-strict", "experimental", "-af", "pan=stereo|c0=c0|c1=c0"])
-        .args(["-q:a", "5", "out.ogg"])
+        .args(["-nostdin", "-loglevel", "error", "-y", "-i", "in.wav"])
+        .args(["-c:a", "vorbis", "-strict", "experimental"])
+        .args(["-af", "pan=stereo|c0=c0|c1=c0", "-q:a", "5", "out.ogg"])
+        .stdin(Stdio::null())
         .status()
         .unwrap();
     assert!(encoded.success());
@@ -157,20 +250,6 @@ fn a_tone_round_trips_through_the_recorders_encoder() {
     );
     assert!(near(pitch(unit), 330.0, 0.03), "{}", pitch(unit));
     assert!(near(f64::from(peak(unit)), 12_000.0, 0.1), "{}", peak(unit));
-}
-
-#[test]
-fn forget_old_removes_only_the_old_cache_and_a_missing_one_is_nothing() {
-    let dir = folder("samples-forget");
-    forget_old(&dir);
-    std::fs::create_dir_all(dir.join(OLD_CACHE)).unwrap();
-    std::fs::write(dir.join(OLD_CACHE).join("a.wav"), b"x").unwrap();
-    std::fs::write(dir.join("model.gguf"), b"m").unwrap();
-    forget_old(&dir);
-    assert!(!dir.join(OLD_CACHE).exists());
-    assert!(dir.join("model.gguf").exists(), "the model stays");
-    forget_old(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Every shipped voice with its language's code and language.
@@ -235,21 +314,25 @@ impl Recording<'_> {
         field(&self.seed.to_le_bytes());
         field(&self.t_shift.to_bits().to_le_bytes());
         field(&SAMPLE_RATE.to_le_bytes());
-        hash.finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        hex(hash.finalize().as_slice())
     }
 }
 
-/// The manifest the shipped samples must match: one line per voice, its hash then its id.
-fn manifest() -> String {
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The manifest the shipped samples must match: one line per voice, the hash of what its sample
+/// is recorded from, the sha256 of its `.ogg` (`ogg` of its language's code and the voice), then
+/// its id.
+fn manifest(ogg: impl Fn(&str, &Voice) -> Vec<u8>) -> String {
     let mut text = format!(
-        "# What each voice's sample is recorded from (sha256), then the voice. Written by {RECORD}.\n"
+        "# What each voice's sample is recorded from (sha256), its .ogg (sha256), then the voice. Written by {RECORD}.\n"
     );
     for (code, language, voice) in shipped() {
         let hash = Recording::of(code, language, voice).hash();
-        writeln!(text, "{hash} {}", voice.id).unwrap();
+        let sound = hex(&Sha256::digest(ogg(code, voice)));
+        writeln!(text, "{hash} {sound} {}", voice.id).unwrap();
     }
     text
 }
@@ -326,15 +409,37 @@ fn every_shipped_voice_has_a_sample_that_plays() {
     }
 }
 
+/// The ids of the voices whose line in `expected` is not in `shipped`.
+fn stale<'a>(shipped: &str, expected: &'a str) -> Vec<&'a str> {
+    expected
+        .lines()
+        .filter(|line| !line.starts_with('#') && !shipped.lines().any(|kept| kept == *line))
+        .filter_map(|line| line.split(' ').nth(2))
+        .collect()
+}
+
+#[test]
+fn a_swapped_or_changed_sample_is_stale_by_its_voice() {
+    let shipped = manifest(|_, voice| voice.sample.to_vec());
+    let swapped = manifest(|_, voice| match voice.id {
+        "en-f1" => voices::voice("en-f2").unwrap().sample.to_vec(),
+        "en-f2" => voices::voice("en-f1").unwrap().sample.to_vec(),
+        _ => voice.sample.to_vec(),
+    });
+    assert_eq!(stale(&shipped, &swapped), ["en-f1", "en-f2"]);
+    let changed = manifest(|_, voice| match voice.id {
+        "uk-m3" => [voice.sample, b"x"].concat(),
+        _ => voice.sample.to_vec(),
+    });
+    assert_eq!(stale(&shipped, &changed), ["uk-m3"]);
+    assert!(stale(&shipped, &shipped).is_empty());
+}
+
 #[test]
 fn the_shipped_samples_match_what_they_are_recorded_from() {
     let shipped = std::fs::read_to_string(MANIFEST).unwrap_or_default();
-    let expected = manifest();
-    let stale: Vec<&str> = expected
-        .lines()
-        .filter(|line| !line.starts_with('#') && !shipped.lines().any(|kept| kept == *line))
-        .filter_map(|line| line.split(' ').nth(1))
-        .collect();
+    let expected = manifest(|_, voice| voice.sample.to_vec());
+    let stale = stale(&shipped, &expected);
     assert!(
         stale.is_empty(),
         "the samples of {} are stale: re-record them with {RECORD}",
@@ -344,7 +449,7 @@ fn the_shipped_samples_match_what_they_are_recorded_from() {
 }
 
 /// Records every voice's sample with the real model, as a reading voices it, without sound:
-/// `$TOOLCRAB_SAMPLES_OUT/<code>/<id>/<unit>.wav` and the manifest there.
+/// `$TOOLCRAB_SAMPLES_OUT/<code>/<id>/<unit>.wav`.
 #[test]
 #[ignore = "needs the real helper and model; run scripts/record-voice-samples.sh"]
 fn record_voice_samples() {
@@ -390,5 +495,20 @@ fn record_voice_samples() {
         }
         eprintln!("recorded {}", voice.id);
     }
-    std::fs::write(out.join("samples.sha256"), manifest()).unwrap();
+}
+
+/// Writes the manifest of the samples encoded into `$TOOLCRAB_SAMPLES_OUT/<code>/<id>.ogg` to
+/// `$TOOLCRAB_SAMPLES_OUT/samples.sha256`.
+#[test]
+#[ignore = "needs the encoded samples; run scripts/record-voice-samples.sh"]
+fn write_voice_samples_manifest() {
+    let out = PathBuf::from(
+        std::env::var("TOOLCRAB_SAMPLES_OUT")
+            .unwrap_or_else(|_| panic!("TOOLCRAB_SAMPLES_OUT is not set; run {RECORD}")),
+    );
+    let text = manifest(|code, voice| {
+        let path = out.join(code).join(format!("{}.ogg", voice.id));
+        std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    });
+    std::fs::write(out.join("samples.sha256"), text).unwrap();
 }

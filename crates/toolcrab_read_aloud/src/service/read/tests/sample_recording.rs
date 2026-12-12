@@ -166,22 +166,3 @@ fn a_sample_is_refused_while_a_dictation_records() {
     assert_eq!(rig.heard(), 0);
     rig.untouched();
 }
-
-#[test]
-fn the_old_cache_goes_after_a_sample_or_with_the_model() {
-    let rig = Rig::new("sample-recording-old-cache");
-    let old = rig.dir.join("samples");
-    std::fs::create_dir_all(&old).unwrap();
-    std::fs::write(old.join("0123.wav"), b"x").unwrap();
-    let id = rig.read_text("Hello there.");
-    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert!(old.exists(), "a reading of text leaves it");
-    let id = rig.read_sample("en", &[]);
-    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    until("the old cache's removal", || !old.exists());
-    assert!(rig.dir.exists(), "the model's folder stays");
-
-    std::fs::create_dir_all(&old).unwrap();
-    Model::delete(&*rig.model).unwrap();
-    until("the deletion", || !old.exists());
-}

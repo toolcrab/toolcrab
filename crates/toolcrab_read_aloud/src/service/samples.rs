@@ -1,27 +1,28 @@
 //! The voices' samples shipped in the app (`voices::Voice::sample`), decoded to the audio of
 //! each unit of the sample, so a sample plays without the model.
 
-use std::io::{self, Cursor};
-use std::path::Path;
+use std::io::Cursor;
 
 use lewton::inside_ogg::OggStreamReader;
 use toolcrab_tts::SAMPLE_RATE;
 
-/// The folder of the model's folder older versions kept the samples' audio in.
-const OLD_CACHE: &str = "samples";
+/// The highest granule position a page may carry (some 1.4 years at `SAMPLE_RATE`): lewton adds
+/// to a page's position unchecked, so a higher one, `u64::MAX` included, can overflow there.
+const MAX_GRANULE: u64 = 1 << 40;
 
 /// The units of `ogg`, a chained Ogg Vorbis with one logical stream per unit, each the mono PCM
 /// of its first channel. An error, never a panic, for anything else: bytes that are no Ogg
-/// Vorbis or end inside a page, a stream at another rate than `SAMPLE_RATE`, a unit without
-/// audio.
+/// Vorbis or end inside a page, a page's granule position above `MAX_GRANULE`, a stream at
+/// another rate than `SAMPLE_RATE`, a unit without audio.
 pub(super) fn decode(ogg: &[u8]) -> Result<Vec<Vec<i16>>, String> {
-    streams(ogg).into_iter().map(decode_stream).collect()
+    streams(ogg)?.into_iter().map(decode_stream).collect()
 }
 
 /// `ogg` cut before each page that begins a logical stream; bytes before the first such page,
 /// or that are no pages, stay with the stream before them. Each stream is decoded alone:
-/// lewton's own chaining misplaces the granule position of a stream of one audio page.
-fn streams(ogg: &[u8]) -> Vec<&[u8]> {
+/// lewton's own chaining misplaces the granule position of a stream of one audio page. An
+/// error for a page whose granule position is above `MAX_GRANULE`.
+fn streams(ogg: &[u8]) -> Result<Vec<&[u8]>, String> {
     /// The fixed part of a page's header; its last byte counts the segments that follow.
     const HEADER: usize = 27;
     const BEGINS_STREAM: u8 = 0x02;
@@ -34,6 +35,12 @@ fn streams(ogg: &[u8]) -> Vec<&[u8]> {
         let Some(table) = ogg.get(at + HEADER..at + HEADER + segments) else {
             break;
         };
+        let granule = u64::from_le_bytes(header[6..14].try_into().expect("eight bytes"));
+        if granule > MAX_GRANULE {
+            return Err(format!(
+                "the sample does not decode: a granule position above {MAX_GRANULE}"
+            ));
+        }
         if header[5] & BEGINS_STREAM != 0 && at > 0 {
             starts.push(at);
         }
@@ -41,11 +48,11 @@ fn streams(ogg: &[u8]) -> Vec<&[u8]> {
     }
     let mut ends = starts[1..].to_vec();
     ends.push(ogg.len());
-    starts
+    Ok(starts
         .iter()
         .zip(ends)
         .map(|(&from, to)| &ogg[from..to])
-        .collect()
+        .collect())
 }
 
 fn decode_stream(ogg: &[u8]) -> Result<Vec<i16>, String> {
@@ -67,19 +74,6 @@ fn decode_stream(ogg: &[u8]) -> Result<Vec<i16>, String> {
         return Err("a unit of the sample has no audio".into());
     }
     Ok(unit)
-}
-
-/// Removes the samples' audio older versions kept in `dir`, the model's folder; none kept is
-/// nothing to do.
-pub(super) fn forget_old(dir: &Path) {
-    match std::fs::remove_dir_all(dir.join(OLD_CACHE)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => log::warn!(
-            "read aloud: cannot remove the samples' old audio: {}",
-            error.kind()
-        ),
-    }
 }
 
 #[cfg(test)]

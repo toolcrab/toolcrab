@@ -3,3 +3,4 @@
 # Packed codes and sounds: a byte pair that looks like CRLF must never be converted.
 *.rvq binary
 *.wav binary
+*.ogg binary

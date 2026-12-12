@@ -613,7 +613,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let failure = match result {
             Ok(removed) => {
                 log::info!("read aloud: voice model deleted ({removed})");
-                samples::forget_old(&self.dir);
                 None
             }
             Err(error) => {
