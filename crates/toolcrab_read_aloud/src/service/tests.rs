@@ -307,7 +307,7 @@ impl Default for FakeSources {
 
 impl FakeSources {
     pub(crate) fn copy(&self, text: &str) {
-        *lock(&self.clipboard) = Ok(Found::Text(text.into()));
+        *lock(&self.clipboard) = Ok(Found::Text(text.into(), Vec::new()));
     }
 }
 

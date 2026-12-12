@@ -543,7 +543,7 @@ fn a_text_at_the_limit_is_read_whole_and_one_over_is_cut_with_the_cue_at_its_end
 #[test]
 fn the_selection_is_read_only_when_given_and_the_clipboard_is_never_touched() {
     let rig = Rig::new("read-selection");
-    *lock(&rig.sources.selection) = Ok(Found::Text("Selected words.".into()));
+    *lock(&rig.sources.selection) = Ok(Found::Text("Selected words.".into(), Vec::new()));
     let id = rig.read(Source::Selection).unwrap();
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
     assert_eq!(rig.spoken(), ["Selected words."]);
@@ -1310,7 +1310,7 @@ fn a_recording_that_begins_while_the_source_is_read_drops_the_reading_before_its
     let (on, recording) = channel();
     let arbiter = rig.arbiter.clone();
     *lock(&rig.sources.on_read) = Some(Box::new(move || on.send(arbiter.record()).unwrap()));
-    *lock(&rig.sources.selection) = Ok(Found::Text("Never read either.".into()));
+    *lock(&rig.sources.selection) = Ok(Found::Text("Never read either.".into(), Vec::new()));
     let id = rig.read(Source::Selection).unwrap();
     assert_eq!(rig.ended(id), Outcome::Stopped, "still on");
     let recording = recording.recv().unwrap();
@@ -1351,6 +1351,7 @@ fn a_refusal_outside_read_stops_the_reading_that_runs_then_tells() {
     );
 }
 
+mod blocks;
 mod controls;
 mod ducking;
 mod sample_cache;

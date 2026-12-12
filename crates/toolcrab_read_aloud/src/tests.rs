@@ -873,6 +873,8 @@ impl Model for ReadsSeven {
                     text: "Secret words here.".into(),
                     language: "en",
                     paragraph_end: true,
+                    kind: toolcrab_platform::BlockKind::Text,
+                    marker: String::new(),
                 })
                 .collect(),
             heard: true,

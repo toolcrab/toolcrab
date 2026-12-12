@@ -28,8 +28,21 @@ fn units(texts: &[(&str, bool)]) -> Arc<[UnitText]> {
             text: text.into(),
             language: "ru",
             paragraph_end,
+            kind: BlockKind::Text,
+            marker: String::new(),
         })
         .collect()
+}
+
+/// A unit of a block of `kind` with `marker`, ending a paragraph when `paragraph_end`.
+fn shaped(text: &str, paragraph_end: bool, kind: BlockKind, marker: &str) -> UnitText {
+    UnitText {
+        text: text.into(),
+        language: "en",
+        paragraph_end,
+        kind,
+        marker: marker.into(),
+    }
 }
 
 fn nine() -> Arc<[UnitText]> {
@@ -296,6 +309,63 @@ fn a_click_on_a_unit_of_a_paragraph_goes_to_that_unit() {
             .unwrap();
         assert_eq!(flow.unit_at(paragraph, index), Some(unit), "round trip");
     }
+}
+
+#[test]
+fn each_paragraph_is_drawn_as_its_block_and_units_stay_found_across_kinds() {
+    let texts = [
+        shaped("Getting started", true, BlockKind::Heading, ""),
+        shaped("Pick a mug.", false, BlockKind::Text, ""),
+        shaped("Fill it.", true, BlockKind::Text, ""),
+        shaped("Boil the water first,", false, BlockKind::ListItem, "1."),
+        shaped("then pour it.", true, BlockKind::ListItem, ""),
+        shaped("Wait", true, BlockKind::ListItem, "•"),
+        shaped("Enjoy.", true, BlockKind::Text, ""),
+    ];
+    let flow = Flow::new(&texts);
+    let drawn: Vec<_> = (flow.paragraphs.iter())
+        .map(|paragraph| {
+            (
+                paragraph.kind,
+                paragraph.marker.as_ref(),
+                paragraph.text.as_ref(),
+                paragraph.first,
+            )
+        })
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            (BlockKind::Heading, "", "Getting started", 0),
+            (BlockKind::Text, "", "Pick a mug. Fill it.", 1),
+            (
+                BlockKind::ListItem,
+                "1.",
+                "Boil the water first, then pour it.",
+                3
+            ),
+            (BlockKind::ListItem, "•", "Wait", 5),
+            (BlockKind::Text, "", "Enjoy.", 6),
+        ],
+        "the marker is drawn apart, never in the marked text"
+    );
+    assert_eq!(
+        located(&flow, 8),
+        [
+            Some((0, "Getting started")),
+            Some((1, "Pick a mug.")),
+            Some((1, "Fill it.")),
+            Some((2, "Boil the water first,")),
+            Some((2, "then pour it.")),
+            Some((3, "Wait")),
+            Some((4, "Enjoy.")),
+            None,
+        ]
+    );
+    assert_eq!(flow.unit_at(0, 0), Some(0), "the heading");
+    assert_eq!(flow.unit_at(2, 1), Some(4), "a list item's second unit");
+    assert_eq!(flow.unit_at(3, 0), Some(5), "a one-unit list item");
+    assert_eq!(flow.unit_at(3, 1), None, "past the item's units");
 }
 
 #[test]

@@ -63,6 +63,10 @@ pre-release.
   front builds the page's accessibility tree, as copy on select has it do; it is switched off
   again when the module is turned off or Toolcrab quits. In the first two seconds after the
   browser came to the front, Read selection may still find nothing selected.
+- Read aloud (macOS, Chromium browsers): a web selection is read block by block. A heading and
+  each list item are read as parts of their own, with the pause of a paragraph end after them,
+  and a list's bullet or number is not read aloud. The player shows a heading larger and bold,
+  and a list item with its bullet or number before it, its wrapped lines lined up after it.
 
 ### Changed
 

@@ -459,7 +459,7 @@ impl Sources for SystemSources {
             PasteboardRead::Content {
                 content: PasteboardContent::Text(text),
                 ..
-            } => Found::Text(text),
+            } => Found::Text(text, Vec::new()),
             _ => Found::Nothing,
         })
     }
@@ -470,7 +470,7 @@ impl Sources for SystemSources {
             .read(SelectionEnd::default())
             .map_err(|e| format!("{e:#}"))?;
         Ok(match read {
-            Some(Selected::Text(read)) => Found::Text(read.text),
+            Some(Selected::Text(read)) => Found::Text(read.text, read.blocks),
             Some(Selected::CanCopy(_)) => Found::CopyOnly,
             None => Found::Nothing,
         })

@@ -15,12 +15,14 @@
 //! removes the files no shipped voice's sample names.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use toolcrab_core::duck::DuckHold;
 use toolcrab_engine_kit::{Clock, NoRoom};
+use toolcrab_platform::{BlockKind, TextBlock};
 use toolcrab_speech::arbiter::{Arbiter, Era, Floor, Refused, Voice};
 use toolcrab_speech::cue::Cue;
 use toolcrab_speech::playback::{Output, PlayEnd};
@@ -100,7 +102,8 @@ pub enum Source {
 /// What a source holds now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Found {
-    Text(String),
+    /// The text and its blocks (`SelectionRead::blocks`); no blocks when the source tells none.
+    Text(String, Vec<TextBlock>),
     /// No text: empty, not text (an image, files) or marked secret.
     Nothing,
     /// The app in front gives its selection only through its own Copy.
@@ -253,6 +256,96 @@ fn sample_key<'a>(
     }
 }
 
+/// Each piece's block kind and list marker (`UnitText`), one per piece.
+type Shapes = Vec<(BlockKind, String)>;
+
+/// `pieces` of a text with no blocks.
+fn plain(pieces: Vec<Piece>) -> (Vec<Piece>, Shapes) {
+    let shapes = vec![(BlockKind::Text, String::new()); pieces.len()];
+    (pieces, shapes)
+}
+
+/// The pieces of `text` within `max` characters (`within_limit`), their shapes, and whether it
+/// was cut. With `blocks`, each block is a paragraph of its own, so no piece spans two, and a
+/// list item's marker is taken out of its speech. Without, the pieces of the text as written.
+pub(crate) fn prepared(
+    text: &str,
+    blocks: &[TextBlock],
+    max: usize,
+    language: Language,
+) -> (Vec<Piece>, Shapes, bool) {
+    let options = prepare_options(language);
+    let (kept, cut) = within_limit(text, max);
+    if blocks.is_empty() {
+        let (pieces, shapes) = plain(toolcrab_tts::prepare(kept, &options));
+        return (pieces, shapes, cut);
+    }
+    let mut joined = String::new();
+    // Each block's bytes in `joined`, its kind and marker.
+    let mut spans: Vec<(Range<usize>, BlockKind, &str)> = Vec::new();
+    let mut start = 0;
+    let tail = (blocks.last().is_none_or(|block| block.end < kept.len()))
+        .then_some((kept.len(), BlockKind::Text));
+    let ends = (blocks.iter().map(|block| (block.end, block.kind))).chain(tail);
+    for (end, kind) in ends {
+        let end = end.clamp(start, kept.len());
+        let body = kept.get(start..end).unwrap_or_default().trim();
+        start = end;
+        let (marker, body) = match kind {
+            BlockKind::ListItem => list_marker(body),
+            BlockKind::Text | BlockKind::Heading => ("", body),
+        };
+        if body.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push_str("\n\n");
+        }
+        spans.push((joined.len()..joined.len() + body.len(), kind, marker));
+        joined.push_str(body);
+    }
+    let pieces = toolcrab_tts::prepare(&joined, &options);
+    let mut marked = None;
+    let shapes = (pieces.iter())
+        .map(|piece| {
+            let at = spans
+                .partition_point(|(span, _, _)| span.start <= piece.source.start)
+                .saturating_sub(1);
+            let (_, kind, marker) = spans[at];
+            let first = marked.replace(at) != Some(at);
+            (kind, if first { marker.into() } else { String::new() })
+        })
+        .collect();
+    (pieces, shapes, cut)
+}
+
+/// A list item's leading marker as the page draws it ("•", "◦", "1.", "a)", "iv."), and the
+/// item's text after it; no marker when the item does not start with one.
+fn list_marker(item: &str) -> (&str, &str) {
+    let Some((head, rest)) = item.split_once(char::is_whitespace) else {
+        return ("", item);
+    };
+    let bullet = {
+        let mut chars = head.chars();
+        chars
+            .next()
+            .is_some_and(|c| !c.is_alphanumeric() && chars.next().is_none())
+    };
+    let label = head.strip_suffix(['.', ')']).is_some_and(|label| {
+        let digits = (1..=3).contains(&label.len()) && label.bytes().all(|b| b.is_ascii_digit());
+        let letter = label.len() == 1 && label.bytes().all(|b| b.is_ascii_alphabetic());
+        let roman = (1..=6).contains(&label.len())
+            && (label.bytes().all(|b| b"ivxlc".contains(&b))
+                || label.bytes().all(|b| b"IVXLC".contains(&b)));
+        digits || letter || roman
+    });
+    if bullet || label {
+        (head, rest.trim_start())
+    } else {
+        ("", item)
+    }
+}
+
 /// `text` within `max` characters, and whether it was cut: after the last sentence end or line
 /// break in the part kept, else at its last space, else at the limit.
 pub(crate) fn within_limit(text: &str, max: usize) -> (&str, bool) {
@@ -354,6 +447,11 @@ pub struct UnitText {
     pub language: &'static str,
     /// The unit is the last of its paragraph.
     pub paragraph_end: bool,
+    /// The kind of the page block the unit is of; `Text` when the source tells no blocks.
+    pub kind: BlockKind,
+    /// The marker shown before a list item ("•", "1."), on the item's first unit only; never
+    /// spoken. Empty on every other unit.
+    pub marker: String,
 }
 
 /// Called when the unit playing changes, the units are known or a seek's unit plays, on the
@@ -1103,18 +1201,20 @@ impl<E: Engine + 'static> VoiceModel<E> {
             Source::Clipboard => (self.sources.clipboard(), ReadError::EmptyClipboard),
             Source::Selection => (self.sources.selection(), ReadError::NothingSelected),
             Source::Sample(text) => (
-                Ok(Found::Text(text.into())),
+                Ok(Found::Text(text.into(), Vec::new())),
                 ReadError::Failed("the sample is empty".into()),
             ),
         };
-        let pieces = match (found.map_err(ReadError::Failed)?, reading.source) {
-            (Found::Text(text), Source::Sample(_)) => sample_pieces(&text, reading.language),
-            (Found::Text(text), _) => {
-                let (kept, was_cut) = within_limit(&text, self.max_chars);
-                *cut = was_cut;
-                toolcrab_tts::prepare(kept, &prepare_options(reading.language))
+        let (pieces, shapes) = match (found.map_err(ReadError::Failed)?, reading.source) {
+            (Found::Text(text, _), Source::Sample(_)) => {
+                plain(sample_pieces(&text, reading.language))
             }
-            (Found::Nothing, _) => Vec::new(),
+            (Found::Text(text, blocks), _) => {
+                let prepared = prepared(&text, &blocks, self.max_chars, reading.language);
+                *cut = prepared.2;
+                (prepared.0, prepared.1)
+            }
+            (Found::Nothing, _) => (Vec::new(), Vec::new()),
             (Found::CopyOnly, _) => return Err(ReadError::CopyFirst),
         };
         // Of a sample: each unit's audio file name, and its audio when kept on disk.
@@ -1136,12 +1236,15 @@ impl<E: Engine + 'static> VoiceModel<E> {
         }
         *lock(&job.texts) = pieces
             .iter()
-            .map(|piece| {
+            .zip(shapes)
+            .map(|(piece, (kind, marker))| {
                 let spoken = spoken(piece.language, reading.language);
                 UnitText {
                     text: piece.text.clone(),
                     language: crate::code_of(spoken).unwrap_or("en"),
                     paragraph_end: piece.paragraph_end,
+                    kind,
+                    marker,
                 }
             })
             .collect();

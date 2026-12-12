@@ -23,6 +23,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_platform::BlockKind;
 use toolcrab_ui::panel::{Firmness, Occupant, PanelWindow, Wanted};
 use toolcrab_ui::seek::SeekTrack;
 use toolcrab_ui::{host, key};
@@ -39,6 +40,10 @@ const SIZE: (f64, f64) = (640.0, 264.0);
 const MENU_ROOM: f64 = 280.0;
 const TEXT_SIZE: f32 = 15.0;
 const LINE_HEIGHT: f32 = 22.0;
+/// A heading's text size: gpui's `text_lg` at the default rem, fixed as `TEXT_SIZE` is.
+const HEADING_SIZE: f32 = 18.0;
+/// The least width of a list item's marker column, in points: wider markers push the text.
+const MARKER_WIDTH: f32 = 22.0;
 /// The height of the "Preparing speech…" line, in points: its spinner's.
 const STATUS_HEIGHT: f32 = 26.0;
 /// The height of the place line's click target, in points.
@@ -147,6 +152,10 @@ struct Flow {
 struct Paragraph {
     /// The units' words, one space between words and between units.
     text: SharedString,
+    /// Its first unit's: what the paragraph is drawn as.
+    kind: BlockKind,
+    /// The list marker drawn before the text, outside it: its first unit's; empty for none.
+    marker: SharedString,
     /// The paragraph's first unit, from 0.
     first: usize,
     /// Each unit's bytes in `text`, in order; empty for a unit of no words.
@@ -177,6 +186,8 @@ impl Flow {
             if shown.paragraph_end || unit + 1 == texts.len() {
                 paragraphs.push(Paragraph {
                     text: std::mem::take(&mut text).into(),
+                    kind: texts[first].kind,
+                    marker: texts[first].marker.clone().into(),
                     first,
                     ranges: std::mem::take(&mut ranges),
                 });
@@ -423,14 +434,29 @@ impl PlayerView {
                 let text = StyledText::new(paragraph.text.clone()).with_highlights(marked);
                 layouts.push(text.layout().clone());
                 let flow = self.flow.clone();
-                InteractiveText::new(("read-aloud-player-paragraph", at), text).on_click(
-                    paragraph.ranges.clone(),
-                    move |range, _, cx| {
+                let text = InteractiveText::new(("read-aloud-player-paragraph", at), text)
+                    .on_click(paragraph.ranges.clone(), move |range, _, cx| {
                         if let Some(unit) = flow.unit_at(at, range) {
                             run(Click::Seek(unit), cx);
                         }
-                    },
-                )
+                    });
+                match paragraph.kind {
+                    BlockKind::Text => div().child(text),
+                    BlockKind::Heading => div()
+                        .text_size(px(HEADING_SIZE))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(text),
+                    // The text is its own column, so its wrapped lines start after the marker.
+                    BlockKind::ListItem => div().flex().items_start().children([
+                        div()
+                            .flex_none()
+                            .min_w(px(MARKER_WIDTH))
+                            .pr_1()
+                            .child(paragraph.marker.clone())
+                            .into_any_element(),
+                        div().flex_1().min_w_0().child(text).into_any_element(),
+                    ]),
+                }
             })
             .collect::<Vec<_>>();
         // Runs after the paragraphs are laid out in this frame; the offset is set on the next.
