@@ -31,12 +31,12 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_s
 use super::ax::{self, Owned};
 use super::primary_height;
 use crate::selection_text::{
-    Kept, Reach, end_of, repair, solid_len, start_of, unrepaired, within_leaf,
+    Kept, Reach, end_of, solid_len, split_repair, start_of, unrepaired, within_leaf,
 };
 use crate::{
-    CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect, Selected,
-    SelectionEnd, SelectionGesture, SelectionHold, SelectionRead, SelectionSource, SelectionWatch,
-    WindowFrame, pump_gestures,
+    BlockKind, CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect,
+    Selected, SelectionEnd, SelectionGesture, SelectionHold, SelectionRead, SelectionSource,
+    SelectionWatch, TextBlock, WindowFrame, pump_gestures,
 };
 
 /// How many parents of the element under the pointer are asked for a selection.
@@ -890,7 +890,7 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
         if is_secure(subrole.as_deref()) {
             return Found::Secure;
         }
-        if let Some((text, route)) = selected_text(element, deadline) {
+        if let Some((text, blocks, route)) = selected_text(element, deadline) {
             if text.is_empty() {
                 return Found::Nothing;
             }
@@ -914,6 +914,7 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
                 text,
                 app,
                 editability: editability(traits),
+                blocks,
             });
         }
         let next = ax::parent(element);
@@ -922,11 +923,14 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
     Found::Nothing
 }
 
-/// The selected text of `element` and how it was read: its `AXSelectedText`, else the string of
-/// its `AXSelectedTextRange`, else of its text markers; the `AXSelectedText` and text-marker
-/// strings are [`web_repaired`] with [`blocks`] when it has text markers. Empty only when all the
-/// browser gave lay outside the selection.
-fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static str)> {
+/// The selected text of `element`, its blocks (`SelectionRead::blocks`) and how it was read: its
+/// `AXSelectedText`, else the string of its `AXSelectedTextRange`, else of its text markers; the
+/// `AXSelectedText` and text-marker strings are [`web_repaired`] with [`blocks`] when it has text
+/// markers. Empty only when all the browser gave lay outside the selection.
+fn selected_text(
+    element: &Owned,
+    deadline: Instant,
+) -> Option<(String, Vec<TextBlock>, &'static str)> {
     let found = |text: Option<String>| text.filter(|text| !text.is_empty());
     let by_markers = || {
         let markers = ax::attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
@@ -935,13 +939,13 @@ fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static
     // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
     // Outside web content this costs one attribute call that answers nothing.
     let repaired = |text: String, route| {
-        let (read, left) = web_repaired(element, &text, deadline);
+        let (read, blocks, left) = web_repaired(element, &text, deadline);
         if let Some(left) = left {
             log::debug!("selection: web text left as read: {left:?}");
         }
         match read {
-            Some(read) => (read, "text markers"),
-            None => (text, route),
+            Some(read) => (read, blocks, "text markers"),
+            None => (text, blocks, route),
         }
     };
     if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
@@ -956,7 +960,7 @@ fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static
         ax::parameterized(element, ns_string!("AXStringForRange"), &range)?.string()
     };
     if let Some(text) = found(by_range()) {
-        return Some((text, "range"));
+        return Some((text, Vec::new(), "range"));
     }
     found(by_markers()).map(|text| repaired(text, "text markers"))
 }
@@ -976,32 +980,61 @@ enum Left {
     Mismatch,
 }
 
-/// `plain` repaired with the blocks of `element`'s selection ([`blocks`], [`repair`]), `None` when
-/// it stays as it is; and why all or part of it stays. What the browser put in front of it goes
-/// on every path, all of it when nothing else was selected.
-fn web_repaired(element: &Owned, plain: &str, deadline: Instant) -> (Option<String>, Option<Left>) {
-    let (early, blocks, reach) = match blocks(element, plain, deadline) {
-        None => return (None, Some(Left::NoMarkerRange)),
-        Some(Walk::InLeaf(read)) => return (Some(read), None),
-        Some(Walk::Blocks(early, blocks, reach)) => (early, blocks, reach),
+/// `plain` repaired with the blocks of `element`'s selection ([`blocks`], [`split_repair`]),
+/// `None` when it stays as it is; the blocks of the text read ([`SelectionRead::blocks`]), empty
+/// unless the walk reached all of it and its text agrees; and why all or part of it stays. What the
+/// browser put in front of it goes on every path, all of it when nothing else was selected. Kinds
+/// are asked only once the text is read, while `deadline` lasts; [`BlockKind::Text`] past it.
+fn web_repaired(
+    element: &Owned,
+    plain: &str,
+    deadline: Instant,
+) -> (Option<String>, Vec<TextBlock>, Option<Left>) {
+    let (early, blocks, ends, reach) = match blocks(element, plain, deadline) {
+        None => return (None, Vec::new(), Some(Left::NoMarkerRange)),
+        Some(Walk::InLeaf(read, at)) => {
+            let blocks = (!read.is_empty())
+                .then(|| TextBlock {
+                    end: read.len(),
+                    kind: kind_at(element, &at, deadline),
+                })
+                .into_iter()
+                .collect();
+            return (Some(read), blocks, None);
+        }
+        Some(Walk::Blocks(early, blocks, ends, reach)) => (early, blocks, ends, reach),
     };
     let late = Instant::now() >= deadline;
-    let (read, left) = told(repair(plain, &early, &blocks, &reach), &reach, late);
-    let read = read.or_else(|| (!early.is_empty()).then(|| unrepaired(plain, &early).to_owned()));
-    (read, left)
+    let (split, left) = told(split_repair(plain, &early, &blocks, &reach), &reach, late);
+    let Some(split) = split else {
+        let read = (!early.is_empty()).then(|| unrepaired(plain, &early).to_owned());
+        return (read, Vec::new(), left);
+    };
+    let told_blocks = split
+        .ends
+        .iter()
+        .map(|&(end, block)| TextBlock {
+            end,
+            kind: ends
+                .get(block)
+                .map_or(BlockKind::Text, |at| kind_at(element, at, deadline)),
+        })
+        .collect();
+    (split.changed.then_some(split.text), told_blocks, left)
 }
 
 /// What [`blocks`] read of a selection.
 enum Walk {
-    /// Both ends lie in one text leaf: the selection's text ([`within_leaf`]).
-    InLeaf(String),
-    /// What the browser put in front of the plain text ([`start_of`]), the blocks and their reach.
-    Blocks(String, Vec<String>, Reach),
+    /// Both ends lie in one text leaf: the selection's text ([`within_leaf`]) and its start.
+    InLeaf(String, Owned),
+    /// What the browser put in front of the plain text ([`start_of`]), the blocks, the text
+    /// marker each one ends at, and their reach.
+    Blocks(String, Vec<String>, Vec<Owned>, Reach),
 }
 
 /// What [`web_repaired`] tells of a `repair` of blocks reaching `reach`, walked until the deadline
 /// when `late`.
-fn told(repair: Result<String, Kept>, reach: &Reach, late: bool) -> (Option<String>, Option<Left>) {
+fn told<T>(repair: Result<T, Kept>, reach: &Reach, late: bool) -> (Option<T>, Option<Left>) {
     let cut_short =
         (*reach == Reach::Part).then_some(if late { Left::Deadline } else { Left::Stalled });
     match repair {
@@ -1031,7 +1064,12 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
             .flatten()
     };
     if !in_time() {
-        return Some(Walk::Blocks(String::new(), Vec::new(), Reach::Part));
+        return Some(Walk::Blocks(
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+            Reach::Part,
+        ));
     }
     // Chrome's range runs from where the selection was begun: from its end when made upwards.
     let (start, end) = ax::in_order(element, &anchor, &focus).unwrap_or((anchor, focus));
@@ -1074,7 +1112,7 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
             last.offset,
         )
     {
-        return Some(Walk::InLeaf(read));
+        return Some(Walk::InLeaf(read, start));
     }
     // A last leaf of the first's text may be the first even when `ax::same` does not tell it.
     let in_front = match (&first, &last) {
@@ -1085,26 +1123,94 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
         .map(|leaf| start_of(plain, &leaf.rendered, &leaf.page, leaf.offset))
         .unwrap_or_default();
     let wanted = solid_len(plain);
-    let (mut blocks, mut held, mut empty) = (Vec::new(), 0, 0);
+    let (mut blocks, mut ends, mut held, mut empty) = (Vec::new(), Vec::new(), 0, 0);
     let mut at = start;
     while held < wanted {
         let step =
             paragraph_end(&at).or_else(|| blocks.is_empty().then(|| own_paragraph_end(&at))?);
         let Some((block, next)) = step else {
-            return Some(Walk::Blocks(early, blocks, Reach::Part));
+            return Some(Walk::Blocks(early, blocks, ends, Reach::Part));
         };
         empty = if block.is_empty() { empty + 1 } else { 0 };
         // A marker that stops moving would hold the walk until the deadline.
         if empty > MAX_EMPTY_BLOCKS || (block.is_empty() && ax::same(&next, &at)) {
-            return Some(Walk::Blocks(early, blocks, Reach::Part));
+            return Some(Walk::Blocks(early, blocks, ends, Reach::Part));
         }
         held += solid_len(&block);
         blocks.push(block);
+        ends.push(next.clone());
         at = next;
     }
     let end =
         last.and_then(|leaf| end_of(plain, &leaf.rendered, &leaf.page, leaf.offset, in_front));
-    Some(Walk::Blocks(early, blocks, Reach::All(end)))
+    Some(Walk::Blocks(early, blocks, ends, Reach::All(end)))
+}
+
+/// How many parents of the element at a block's text marker [`kind_at`] asks: enough for a
+/// heading or list item around a link or paragraph, not for the page's layout around them.
+const KIND_PARENTS: usize = 4;
+
+/// The kind of the block `marker` lies in: of the element there and its first [`KIND_PARENTS`]
+/// parents, the nearest that [`block_kind`] tells; [`BlockKind::Text`] when none does or
+/// `deadline` passes first.
+fn kind_at(element: &Owned, marker: &Owned, deadline: Instant) -> BlockKind {
+    let in_time = || Instant::now() < deadline;
+    let Some(mut at) = in_time()
+        .then(|| ax::parameterized(element, ns_string!("AXUIElementForTextMarker"), marker))
+        .flatten()
+        .and_then(|found| found.element())
+    else {
+        return BlockKind::Text;
+    };
+    for step in 0..=KIND_PARENTS {
+        if step > 0 {
+            match in_time().then(|| ax::parent(&at)).flatten() {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        if !in_time() {
+            break;
+        }
+        let role = ax::string_attribute(&at, ns_string!("AXRole"));
+        let subrole = || {
+            in_time()
+                .then(|| ax::string_attribute(&at, ns_string!("AXSubrole")))
+                .flatten()
+        };
+        match block_kind(role.as_deref(), subrole) {
+            Told::Kind(kind) => return kind,
+            Told::Stop => break,
+            Told::Nothing => {}
+        }
+    }
+    BlockKind::Text
+}
+
+/// What one element's role tells [`kind_at`].
+#[derive(Debug, PartialEq, Eq)]
+enum Told {
+    /// The block is of this kind.
+    Kind(BlockKind),
+    /// The page itself: nothing above it is of the block.
+    Stop,
+    /// Ask its parent.
+    Nothing,
+}
+
+/// What an element of `role` tells of the block a text marker lies in; `subrole` is asked only
+/// for a list. Chrome reports a heading as `AXHeading`, and a list item as an `AXGroup` whose
+/// parent is an `AXList` with subrole `AXContentList`; a paragraph, quote or table cell as an
+/// `AXGroup`, told by nothing.
+fn block_kind(role: Option<&str>, subrole: impl FnOnce() -> Option<String>) -> Told {
+    match role {
+        Some("AXHeading") => Told::Kind(BlockKind::Heading),
+        Some("AXList") if subrole().as_deref() == Some("AXContentList") => {
+            Told::Kind(BlockKind::ListItem)
+        }
+        Some("AXWebArea") => Told::Stop,
+        _ => Told::Nothing,
+    }
 }
 
 /// The text leaf a text marker lies in, and how far into it.
@@ -1262,6 +1368,42 @@ mod tests {
             subrole,
             value_settable: settable,
             editable_ancestor: false,
+        }
+    }
+
+    #[test]
+    fn a_block_kind_is_told_only_by_a_heading_a_content_list_or_the_page() {
+        let told = |role: Option<&str>, subrole: Option<&str>| {
+            let asked = std::cell::Cell::new(false);
+            let told = block_kind(role, || {
+                asked.set(true);
+                subrole.map(String::from)
+            });
+            (told, asked.get())
+        };
+        assert_eq!(
+            told(Some("AXHeading"), None),
+            (Told::Kind(BlockKind::Heading), false)
+        );
+        assert_eq!(
+            told(Some("AXList"), Some("AXContentList")),
+            (Told::Kind(BlockKind::ListItem), true)
+        );
+        assert_eq!(told(Some("AXWebArea"), None), (Told::Stop, false));
+        for (role, subrole, case) in [
+            (
+                Some("AXList"),
+                Some("AXDescriptionList"),
+                "a description list",
+            ),
+            (Some("AXList"), None, "a list that tells no subrole"),
+            (Some("AXGroup"), None, "a paragraph, quote or cell"),
+            (Some("AXStaticText"), None, "the text itself"),
+            (Some("AXListMarker"), None, "the list marker"),
+            (Some("AXHeadingX"), None, "an unknown role"),
+            (None, None, "no role"),
+        ] {
+            assert_eq!(told(role, subrole).0, Told::Nothing, "{case}");
         }
     }
 

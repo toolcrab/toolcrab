@@ -7,6 +7,7 @@
 //! selects its range on load from the URL hash (`select.js`), so no debugging port is opened, and
 //! the tree is switched on as the copy-on-select watch does it (`AXEnhancedUserInterface`). Each
 //! selection is also read as that watch reads it from the text under the pointer, at both its ends.
+//! Every read's blocks keep their bounds, and their kinds are the case's where it names them.
 //! First the flag is left to a hold (`SelectionSource::hold`), as read aloud takes it: in one test,
 //! as this process's `NSWorkspace` tells the app in front only once without a main run loop.
 
@@ -17,6 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 
 use super::*;
+use crate::BlockKind::{Heading, ListItem, Text};
 
 const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 /// How long a page may take to load, select and show its tree.
@@ -132,17 +134,17 @@ impl Chrome {
     }
 
     /// The selection as the real entry reads it, asked of this Chrome only.
-    fn read(&mut self) -> Option<String> {
+    fn read(&mut self) -> Option<SelectionRead> {
         let app = self.app();
         match MacSelection::default().read_in(&app, SelectionEnd::default()) {
-            Ok(Some(Selected::Text(read))) => Some(read.text),
+            Ok(Some(Selected::Text(read))) => Some(read),
             _ => None,
         }
     }
 
     /// The selection as the copy-on-select watch reads it from the element under the pointer
     /// ([`selection_in`]), with the text leaf at each end of the selection under it, in order.
-    fn read_under_ends(&mut self) -> Vec<Option<String>> {
+    fn read_under_ends(&mut self) -> Vec<Option<SelectionRead>> {
         let Some(focused) = ax::element_attribute(&self.app(), ns_string!("AXFocusedUIElement"))
         else {
             return vec![None, None];
@@ -163,7 +165,7 @@ impl Chrome {
                         .element()?;
                 assert_eq!(ax::pid(&leaf), Some(self.pid()), "asked another process");
                 match selection_in(&leaf, MAX_PARENTS, Instant::now() + READ_BUDGET) {
-                    Found::Text(read) => Some(read.text),
+                    Found::Text(read) => Some(read),
                     _ => None,
                 }
             })
@@ -215,6 +217,8 @@ struct Case {
     /// Starting at the end of `from` instead of at its start.
     after: bool,
     expected: String,
+    /// The kinds of its blocks (`SelectionRead::blocks`), in order.
+    kinds: &'static [BlockKind],
 }
 
 /// The page's first block.
@@ -222,6 +226,16 @@ const HEADING: &str = "Как устроен домашний огород";
 const PARAGRAPH: &str = "Расскажем, почему огород начинают с плана участка, а не с покупки \
                          семян. Сравним грядки, теплицы, компостные ящики и капельный полив, \
                          которые помогают спокойно выращивать урожай.";
+const THREE_BLOCKS: &str = "Wi-Fi-датчики как помощники садовода\nНаучитесь ставить датчики, \
+                            которые сообщают о влажности почвы через Wi-Fi-шлюз. Разберём схему \
+                            Plug-and-Play, протокол Zigbee, работу с реле, клапанами и таймерами, \
+                            а также научитесь собирать систему, удобную для ежедневного полива.\n\
+                            Осенняя и весенняя посадка";
+/// Chrome gives the list markers it draws as selected text.
+const TOOLS: &str = "Инструменты садовода\n• надёжная лопата;\n• острый секатор.";
+const SEASON: &str = "План на сезон\n1. Вскопать грядки.\n◦ Убрать сорняки.\n2. Посеять морковь.";
+/// A quote, the cells of a table and a paragraph.
+const NOTES_END: &str = "Терпение растит больше, чем удобрение.\nСвёкла\nМай\nКонец заметок.";
 
 fn cases() -> Vec<Case> {
     let case = |name, from, to, back, expected: &str| Case {
@@ -231,68 +245,131 @@ fn cases() -> Vec<Case> {
         back,
         after: false,
         expected: expected.to_owned(),
+        kinds: &[],
     };
+    let kinds = |kinds, case| Case { kinds, ..case };
     let whole = format!("{HEADING}\n{PARAGRAPH}");
     let from_middle = &PARAGRAPH[PARAGRAPH.find("почему").expect("in the paragraph")..];
+    let page = [
+        &whole,
+        THREE_BLOCKS,
+        "Освоите обрезку деревьев и кустарников, научитесь работать с перегноем, мульчированием \
+         почвы и защитой нежных (exotic) растений от заморозков.",
+        TOOLS,
+        "Метеостанция измеряет температуру воздуха, атмосферное давление и относительную \
+         влажность, а записанные наблюдения помогают планировать полив.",
+        "Под конец соберём простую метеостанцию и научимся читать её показания без спешки.",
+        SEASON,
+        NOTES_END,
+    ]
+    .join("\n");
     vec![
-        case(
-            "heading and paragraph, cold first read",
-            "Как устроен",
-            "урожай.",
-            false,
-            &whole,
+        kinds(
+            &[Heading, Text],
+            case(
+                "heading and paragraph, cold first read",
+                "Как устроен",
+                "урожай.",
+                false,
+                &whole,
+            ),
         ),
-        case(
-            "heading and paragraph selected upwards",
-            "Как устроен",
-            "урожай.",
-            true,
-            &whole,
+        kinds(
+            &[Heading, Text],
+            case(
+                "heading and paragraph selected upwards",
+                "Как устроен",
+                "урожай.",
+                true,
+                &whole,
+            ),
         ),
-        case(
-            "from the middle of a paragraph",
-            "почему огород",
-            "урожай.",
-            false,
-            from_middle,
+        kinds(
+            &[Text],
+            case(
+                "from the middle of a paragraph",
+                "почему огород",
+                "урожай.",
+                false,
+                from_middle,
+            ),
         ),
-        case(
-            "upwards from the middle of a paragraph",
-            "почему огород",
-            "урожай.",
-            true,
-            from_middle,
+        kinds(
+            &[Text],
+            case(
+                "upwards from the middle of a paragraph",
+                "почему огород",
+                "урожай.",
+                true,
+                from_middle,
+            ),
         ),
-        case(
-            "from the middle of the page's first block",
-            "устроен",
-            "урожай.",
-            false,
-            &whole[whole.find("устроен").expect("in the heading")..],
+        kinds(
+            &[Heading, Text],
+            case(
+                "from the middle of the page's first block",
+                "устроен",
+                "урожай.",
+                false,
+                &whole[whole.find("устроен").expect("in the heading")..],
+            ),
         ),
-        case(
-            "ending in the middle of a paragraph",
-            "Как устроен",
-            "компостные",
-            false,
-            &whole[..whole.find(" ящики").expect("in the paragraph")],
+        kinds(
+            &[Heading, Text],
+            case(
+                "ending in the middle of a paragraph",
+                "Как устроен",
+                "компостные",
+                false,
+                &whole[..whole.find(" ящики").expect("in the paragraph")],
+            ),
         ),
-        case(
-            "inside one paragraph",
-            "почему",
-            "участка",
-            false,
-            "почему огород начинают с плана участка",
+        kinds(
+            &[Text],
+            case(
+                "inside one paragraph",
+                "почему",
+                "участка",
+                false,
+                "почему огород начинают с плана участка",
+            ),
         ),
-        case(
-            "three blocks",
-            "Wi-Fi-датчики",
-            "посадка",
-            false,
-            "Wi-Fi-датчики как помощники садовода\nНаучитесь ставить датчики, которые сообщают о \
-             влажности почвы через Wi-Fi-шлюз. Разберём схему Plug-and-Play, протокол Zigbee, \
-             работу с реле, клапанами и таймерами, а также научитесь собирать систему, удобную \
-             для ежедневного полива.\nОсенняя и весенняя посадка",
+        kinds(
+            &[Heading, Text, Heading],
+            case(
+                "three blocks",
+                "Wi-Fi-датчики",
+                "посадка",
+                false,
+                THREE_BLOCKS,
+            ),
+        ),
+        kinds(
+            &[Heading, ListItem, ListItem, ListItem],
+            case(
+                "a numbered list with a nested item",
+                "План на сезон",
+                "морковь.",
+                false,
+                SEASON,
+            ),
+        ),
+        kinds(
+            &[Text, Text, Text, Text],
+            case(
+                "a quote, a table and a paragraph",
+                "Терпение",
+                "заметок.",
+                false,
+                NOTES_END,
+            ),
+        ),
+        kinds(
+            &[
+                Heading, Text, Heading, Text, Heading, Text, Heading, ListItem, ListItem, Text,
+                Text, Heading, ListItem, ListItem, ListItem, Text, Text, Text, Text,
+            ],
+            case("the whole page", "Как устроен", "заметок.", false, &page),
         ),
         case(
             "from mid-word after one drawn hyphen",
@@ -373,17 +450,20 @@ fn cases() -> Vec<Case> {
             false,
             " и к",
         ),
-        // Chrome gives the list markers it draws as selected text.
-        case(
-            "heading and list",
-            "Инструменты",
-            "острый секатор.",
-            false,
-            "Инструменты садовода\n• надёжная лопата;\n• острый секатор.",
+        kinds(
+            &[Heading, ListItem, ListItem],
+            case(
+                "heading and list",
+                "Инструменты",
+                "острый секатор.",
+                false,
+                TOOLS,
+            ),
         ),
         // From the end of a paragraph with drawn hyphens into the next block.
         Case {
             after: true,
+            kinds: &[Heading],
             ..case(
                 "from the end of a paragraph into the next block",
                 "урожай.",
@@ -392,12 +472,15 @@ fn cases() -> Vec<Case> {
                 "Wi-Fi-датчики",
             )
         },
-        case(
-            "from the word part after a paragraph's last drawn hyphen into the next block",
-            "ивать урожай.",
-            "датчики",
-            false,
-            "ивать урожай.\nWi-Fi-датчики",
+        kinds(
+            &[Text, Heading],
+            case(
+                "from the word part after a paragraph's last drawn hyphen into the next block",
+                "ивать урожай.",
+                "датчики",
+                false,
+                "ивать урожай.\nWi-Fi-датчики",
+            ),
         ),
         case(
             "from past the drawn text Chrome reports into the next block",
@@ -484,12 +567,24 @@ fn web_selections_are_read_repaired_through_the_real_entry() {
         eprintln!("  under its start and end {under:?}");
         if std::iter::once(&read)
             .chain(&under)
-            .any(|read| read.as_deref() != Some(case.expected.as_str()))
+            .any(|read| !read.as_ref().is_some_and(|read| reads_as(read, case)))
         {
             failed.push(case.name);
         }
     }
     assert!(failed.is_empty(), "not repaired: {failed:?}");
+}
+
+/// Whether `read` is `case`'s text, its blocks keep their bounds and, where `case` names kinds,
+/// they are its blocks' kinds.
+fn reads_as(read: &SelectionRead, case: &Case) -> bool {
+    let ends: Vec<usize> = read.blocks.iter().map(|block| block.end).collect();
+    let bounded = ends.is_empty()
+        || (ends.windows(2).all(|pair| pair[0] < pair[1])
+            && ends.iter().all(|&end| read.text.is_char_boundary(end))
+            && ends.last() == Some(&read.text.len()));
+    let kinds: Vec<BlockKind> = read.blocks.iter().map(|block| block.kind).collect();
+    read.text == case.expected && bounded && (case.kinds.is_empty() || kinds == case.kinds)
 }
 
 /// Whether `flag` is on in `app`.
@@ -522,10 +617,9 @@ fn a_hold_alone_makes_the_selection_readable_and_lets_go(chrome: &mut Chrome, ca
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert_eq!(
-        read.as_deref(),
-        Some(case.expected.as_str()),
-        "read through the hold"
+    assert!(
+        read.as_ref().is_some_and(|read| reads_as(read, case)),
+        "read through the hold: {read:?}"
     );
     let asked: Vec<i32> = lock(&TREES).asked.iter().copied().collect();
     assert_eq!(

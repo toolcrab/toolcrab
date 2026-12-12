@@ -1,9 +1,9 @@
 //! A web selection's text as the page shows it: blocks apart, words whole. An OS layer that reads
 //! the selection's plain text and, separately, the text of each block it spans (macOS: Chrome's
 //! `AXSelectedText` and its text markers walked paragraph by paragraph) passes both to
-//! [`repair`], which keeps the plain text but for the block breaks it lost, the hyphens the
+//! [`split_repair`], which keeps the plain text but for the block breaks it lost, the hyphens the
 //! browser only drew, the characters the browser cut off its end ([`end_of`]) and those it put in
-//! front of its start ([`start_of`]). Both ends are told by the page text of the leaf they lie in,
+//! front of its start ([`start_of`]), and tells where each block ends in it. Both ends are told by the page text of the leaf they lie in,
 //! which the OS layer passes only once it proved the browser counts its offsets in that text; a
 //! selection with both ends in one leaf is that leaf's page text between them ([`within_leaf`]).
 
@@ -327,7 +327,7 @@ fn fits(plain: &[char], from: usize, text: &[char]) -> bool {
     held > 0 && (used == plain.len() || held == text.len())
 }
 
-/// What is left to read of `plain` when [`repair`] keeps it: all but `early`, what the browser
+/// What is left to read of `plain` when [`split_repair`] fails: all but `early`, what the browser
 /// put in front of it ([`start_of`]).
 pub(crate) fn unrepaired<'a>(plain: &'a str, early: &str) -> &'a str {
     plain.strip_prefix(early).unwrap_or(plain)
@@ -342,7 +342,7 @@ pub(crate) enum Reach {
     Part,
 }
 
-/// Why [`repair`] keeps a selection's plain text as it is.
+/// Why [`split_repair`] keeps a selection's plain text as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kept {
     /// Nothing in it needs repair.
@@ -351,8 +351,23 @@ pub(crate) enum Kept {
     Mismatch,
 }
 
-/// `plain`, a selection's text, with what `blocks` tells about it; why not ([`Kept`]) when nothing
-/// changes or the blocks are of another text.
+/// What [`split_repair`] made of a selection's plain text.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Split {
+    /// The text read: `plain` itself when not `changed`.
+    pub(crate) text: String,
+    /// Whether the blocks changed anything in `plain`.
+    pub(crate) changed: bool,
+    /// For each block holding a solid character of `text`, in order: the byte offset into `text`
+    /// where it ends (right before the next block's first solid character; `text.len()` for the
+    /// last) and its index in the blocks passed. Empty with [`Reach::Part`]: the part past the
+    /// blocks walked is of no known block.
+    pub(crate) ends: Vec<(usize, usize)>,
+}
+
+/// `plain`, a selection's text, with what `blocks` tells about it, and where each block ends in
+/// it; why not ([`Kept`]) when the blocks are of another text or `plain` holds no solid character
+/// once `early` is dropped.
 ///
 /// - A `\n` goes where one block ends and the next starts, when `plain` has no whitespace there:
 ///   Chromium joins a heading and the paragraph under it, or two list items, with nothing.
@@ -366,12 +381,12 @@ pub(crate) enum Kept {
 ///
 /// Each block is the text of one paragraph as the browser reports it, the first one starting
 /// where the selection starts.
-pub(crate) fn repair(
+pub(crate) fn split_repair(
     plain: &str,
     early: &str,
     blocks: &[String],
     reach: &Reach,
-) -> Result<String, Kept> {
+) -> Result<Split, Kept> {
     let early: Vec<char> = early.chars().collect();
     let mut plain: Vec<char> = plain.chars().collect();
     let mut changed = !early.is_empty() && plain.starts_with(&early);
@@ -382,14 +397,24 @@ pub(crate) fn repair(
         return Err(Kept::Unchanged);
     }
     let mut whole: Vec<char> = Vec::new();
+    // Where each block starts in `whole`.
+    let mut starts = Vec::with_capacity(blocks.len());
     for (n, block) in blocks.iter().enumerate() {
         let block: Vec<char> = block.chars().collect();
         if !whole.is_empty() {
             whole.push('\n');
         }
+        starts.push(whole.len());
         let shifted = n == 0 && changed && block.starts_with(&early);
         whole.extend(&block[if shifted { early.len() } else { 0 }..]);
     }
+    let block_at = |at: usize| {
+        starts
+            .partition_point(|&start| start <= at)
+            .saturating_sub(1)
+    };
+    let mut ends = Vec::new();
+    let mut current: Option<usize> = None;
     let end = match reach {
         Reach::All(end) => end.as_ref(),
         Reach::Part => None,
@@ -434,7 +459,11 @@ pub(crate) fn repair(
                 changed = true;
             }
             out.extend(&plain[i..]);
-            return changed.then_some(out).ok_or(Kept::Unchanged);
+            return Ok(Split {
+                text: out,
+                changed,
+                ends: Vec::new(),
+            });
         }
         if whole.get(at) != Some(&c) {
             return Err(Kept::Mismatch);
@@ -443,6 +472,11 @@ pub(crate) fn repair(
             out.push('\n');
             changed = true;
         }
+        let block = block_at(at);
+        if let Some(previous) = current.filter(|&previous| previous != block) {
+            ends.push((out.len(), previous));
+        }
+        current = Some(block);
         spaced = false;
         out.push(c);
         at += 1;
@@ -451,7 +485,30 @@ pub(crate) fn repair(
         changed |= !end.cut.is_empty();
         out.push_str(&end.cut);
     }
-    changed.then_some(out).ok_or(Kept::Unchanged)
+    let ends = match (reach, current) {
+        (Reach::All(_), Some(last)) => {
+            ends.push((out.len(), last));
+            ends
+        }
+        _ => Vec::new(),
+    };
+    Ok(Split {
+        text: out,
+        changed,
+        ends,
+    })
+}
+
+/// [`split_repair`]'s text, `Err(Kept::Unchanged)` when it changes nothing.
+#[cfg(test)]
+pub(crate) fn repair(
+    plain: &str,
+    early: &str,
+    blocks: &[String],
+    reach: &Reach,
+) -> Result<String, Kept> {
+    let split = split_repair(plain, early, blocks, reach)?;
+    split.changed.then_some(split.text).ok_or(Kept::Unchanged)
 }
 
 /// [`repair`], `None` when it keeps the plain text.
@@ -1757,5 +1814,122 @@ mod tests {
         ] {
             assert_eq!(within_leaf(plain, rendered, page, 0, 2), None, "{case}");
         }
+    }
+
+    /// The text of each block [`split_repair`] tells, trimmed, with its block's index, after
+    /// checking the ends: strictly ascending in text and blocks, on char boundaries, the last one
+    /// the text's end.
+    fn split_blocks(split: &Split) -> Vec<(&str, usize)> {
+        let text = &split.text;
+        if let Some(&(last, _)) = split.ends.last() {
+            assert_eq!(last, text.len(), "the last block ends the text");
+        }
+        let mut from = 0;
+        let mut previous = None;
+        split
+            .ends
+            .iter()
+            .map(|&(end, block)| {
+                assert!(end > from, "ends ascend: {:?}", split.ends);
+                assert!(text.is_char_boundary(end), "{end} in {text:?}");
+                assert!(previous.is_none_or(|previous| block > previous));
+                let part = text[from..end].trim();
+                (from, previous) = (end, Some(block));
+                part
+            })
+            .zip(split.ends.iter().map(|&(_, block)| block))
+            .collect()
+    }
+
+    fn split(plain: &str, early: &str, marked: &str, reach: &Reach) -> Split {
+        split_repair(plain, early, &blocks(marked), reach).expect("blocks of the same text")
+    }
+
+    #[test]
+    fn each_block_ends_before_the_next_one_starts_in_the_text_read() {
+        let mix = split(MIX_PLAIN, "", MIX_BLOCKS, &cut(""));
+        assert_eq!(mix.text, MIX_WHOLE);
+        let expected: Vec<(&str, usize)> = MIX_WHOLE.split('\n').zip(0..).collect();
+        assert_eq!(
+            split_blocks(&mix),
+            expected,
+            "every block, the list items apart"
+        );
+
+        // One block: its end is the text's end.
+        let one = split("почему огород", "", "почему огород начинают", &cut(""));
+        assert_eq!(split_blocks(&one), [("почему огород", 0)]);
+
+        // Already apart: the text stays the app's and its blocks are still told.
+        let kept = split("Заголовок\n\nТекст", "", "Заголовок\nТекст", &cut(""));
+        assert!(!kept.changed);
+        assert_eq!(kept.text, "Заголовок\n\nТекст");
+        assert_eq!(
+            kept.ends,
+            [("Заголовок\n\n".len(), 0), (kept.text.len(), 1)]
+        );
+
+        // Whitespace around goes with the block it follows; the first block takes what leads.
+        let spaced = split(" Заголовок Текст ", "", "Заголовок\nТекст", &cut(""));
+        assert_eq!(
+            spaced.ends,
+            [(" Заголовок ".len(), 0), (spaced.text.len(), 1)]
+        );
+    }
+
+    #[test]
+    fn blocks_without_a_character_of_the_selection_are_not_told() {
+        // An empty paragraph between two: its index is skipped.
+        let gap = split("АБ", "", "А\n\nБ", &cut(""));
+        assert_eq!(gap.text, "А\nБ");
+        assert_eq!(split_blocks(&gap), [("А", 0), ("Б", 2)]);
+        // A selection begun at a paragraph's end: the first block holds nothing of it.
+        let after = split("Wi-Fi-датчики", "", "\nWi-Fi-датчики как", &cut(""));
+        assert_eq!(split_blocks(&after), [("Wi-Fi-датчики", 1)]);
+    }
+
+    #[test]
+    fn block_ends_hold_after_the_start_is_dropped_and_the_end_put_back() {
+        let dropped = split("щи‐ки иЗаголовок", "щи‐", "щи‐ки и\nЗаголовок", &cut(""));
+        assert_eq!(dropped.text, "ки и\nЗаголовок");
+        assert_eq!(split_blocks(&dropped), [("ки и", 0), ("Заголовок", 1)]);
+
+        let restored = split(A_PLAIN_480, "", A_BLOCKS_480, &cut("."));
+        assert_eq!(restored.text, A_WHOLE);
+        let (heading, paragraph) = A_WHOLE.split_once('\n').unwrap();
+        assert_eq!(
+            split_blocks(&restored),
+            [(heading, 0), (paragraph, 1)],
+            "the cut put back is the last block's"
+        );
+
+        // Hyphens told by the end's leaf: the drawn one goes, the typed one and the cut stay.
+        let (rendered, page) = ("ко‐тик уг‐ла из‐", "котик угла из‐за");
+        let plain = "Сад\nко‐тик уг‐ла из‐";
+        let end = end_of(plain, rendered, page, page.encode_utf16().count(), 0);
+        let ended = split(plain, "", "Сад\nко‐тик уг‐ла из‐за", &Reach::All(end));
+        assert_eq!(split_blocks(&ended), [("Сад", 0), ("котик угла из‐за", 1)]);
+    }
+
+    #[test]
+    fn a_walk_cut_short_or_of_another_text_tells_no_blocks() {
+        let part = split(TWO_PLAIN_600, "", B_BLOCKS_600, &Reach::Part);
+        assert!(part.changed && part.text.starts_with(B_WHOLE));
+        assert!(
+            part.ends.is_empty(),
+            "the part past the walk is of no known block"
+        );
+        // Walked all of it, still short of time.
+        let all_walked = split(B_PLAIN_600, "", B_BLOCKS_600, &Reach::Part);
+        assert!(all_walked.ends.is_empty());
+
+        let another = split_repair("Другой текст", "", &blocks("Заголовок\nТекст"), &cut(""));
+        assert_eq!(another, Err(Kept::Mismatch));
+        let nothing = split_repair("щи‐ ", "щи‐", &blocks("щи‐ки"), &cut(""));
+        assert_eq!(
+            nothing,
+            Err(Kept::Unchanged),
+            "nothing left past the early part"
+        );
     }
 }

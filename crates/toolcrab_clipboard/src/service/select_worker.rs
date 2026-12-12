@@ -760,6 +760,7 @@ fn judge_change(
         text: text.to_owned(),
         app: press.app.clone(),
         editability: press.editability,
+        blocks: Vec::new(),
     };
     if !ends.is_new(press.end, &selected) {
         return undo("it is the selection judged last again");
@@ -1143,6 +1144,7 @@ mod tests {
                 text: text.into(),
                 app: Some(AppId::parse(app)),
                 editability,
+                blocks: Vec::new(),
             }));
         }
 
@@ -1921,6 +1923,7 @@ mod tests {
             text: "hello world".into(),
             app: Some(AppId::parse("com.apple.Safari")),
             editability: Editability::ReadOnly,
+            blocks: Vec::new(),
         }));
         assert!(source.fake.end(end_at(1.0)));
         assert!(wait(|| copier.ends.handled.load(Ordering::SeqCst) == 1));

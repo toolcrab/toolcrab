@@ -1605,6 +1605,30 @@ pub struct SelectionRead {
     /// The app the text is selected in; `None` when unknown.
     pub app: Option<AppId>,
     pub editability: Editability,
+    /// The page blocks `text` spans, in order, as the app's accessibility tells them; empty when
+    /// the source tells no structure. When not empty: ends strictly ascending, each on a char
+    /// boundary of `text`, the last one `text.len()`.
+    pub blocks: Vec<TextBlock>,
+}
+
+/// One block of a selection's text (`SelectionRead::blocks`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextBlock {
+    /// Byte offset into `SelectionRead::text` where the block ends. Its text runs from the
+    /// previous block's end (0 for the first) to here, the whitespace before the next block
+    /// included.
+    pub end: usize,
+    pub kind: BlockKind,
+}
+
+/// What a block of a page is, as the app's accessibility reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockKind {
+    /// Anything not told to be one of the others.
+    Text,
+    Heading,
+    /// An item of a list; the marker the app gives as text stays in its text.
+    ListItem,
 }
 
 /// What `SelectionSource::read` found.
@@ -3163,6 +3187,7 @@ mod tests {
             text: "two words".into(),
             app: None,
             editability: Editability::ReadOnly,
+            blocks: Vec::new(),
         };
         fake.select(Some(selected.clone()));
         let (sent, ended) = std::sync::mpsc::channel();
