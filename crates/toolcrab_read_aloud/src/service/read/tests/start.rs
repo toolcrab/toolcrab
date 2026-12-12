@@ -13,23 +13,37 @@ const SHORT_FIRST: &str = "Hello to you all.\n\nThis second part is a good deal 
 #[test]
 fn the_start_waits_while_the_speech_ready_would_end_before_the_next_unit() {
     // The measured sample: 1.12 s of speech voiced in 2.3 s, the next unit 3.9 s.
-    assert!(waits_for_next(1.12, 2.3, 1.12, Some(3.9)));
+    assert!(waits_for_next(1, 1.12, 2.3, 1.12, Some(3.9)));
     // A long first unit, a shorter next one.
-    assert!(!waits_for_next(7.96, 5.0, 7.96, Some(1.0)));
+    assert!(!waits_for_next(1, 7.96, 5.0, 7.96, Some(1.0)));
     // No unit left.
-    assert!(!waits_for_next(0.5, 10.0, 0.5, None));
+    assert!(!waits_for_next(1, 0.5, 10.0, 0.5, None));
     // A shorter next unit is judged as long as the last one took, never shorter.
-    assert!(waits_for_next(1.99, 2.0, 2.0, Some(0.5)));
-    assert!(!waits_for_next(2.0, 2.0, 2.0, Some(0.5)));
+    assert!(waits_for_next(1, 1.99, 2.0, 2.0, Some(0.5)));
+    assert!(!waits_for_next(1, 2.0, 2.0, 2.0, Some(0.5)));
     // A longer one by its share.
-    assert!(waits_for_next(3.99, 1.0, 1.0, Some(4.0)));
-    assert!(!waits_for_next(4.0, 1.0, 1.0, Some(4.0)));
+    assert!(waits_for_next(1, 3.99, 1.0, 1.0, Some(4.0)));
+    assert!(!waits_for_next(1, 4.0, 1.0, 1.0, Some(4.0)));
     // Speech ready of several units counts whole.
-    assert!(!waits_for_next(6.0, 2.0, 1.0, Some(3.0)));
+    assert!(!waits_for_next(1, 6.0, 2.0, 1.0, Some(3.0)));
     // An engine that took no time never holds; a unit of no sound waits for the next one.
-    assert!(!waits_for_next(0.5, 0.0, 0.5, Some(30.0)));
-    assert!(!waits_for_next(0.0, 0.0, 0.0, Some(1.0)));
-    assert!(waits_for_next(0.0, 1.0, 0.0, Some(1.0)));
+    assert!(!waits_for_next(1, 0.5, 0.0, 0.5, Some(30.0)));
+    assert!(!waits_for_next(1, 0.0, 0.0, 0.0, Some(1.0)));
+    assert!(waits_for_next(1, 0.0, 1.0, 0.0, Some(1.0)));
+}
+
+#[test]
+fn the_start_waits_for_one_more_unit_at_most() {
+    // Voicing three times slower than the speech: one unit held waits, two never do.
+    assert!(waits_for_next(1, 3.0, 9.0, 3.0, Some(6.0)));
+    assert!(!waits_for_next(2, 9.0, 18.0, 6.0, Some(6.0)));
+    assert!(!waits_for_next(3, 9.0, 18.0, 6.0, Some(6.0)));
+    // A unit of no sound held twice: the start no longer waits.
+    assert!(!waits_for_next(2, 0.0, 1.0, 0.0, Some(1.0)));
+    // Fast voicing starts with one unit; no unit left starts at any count.
+    assert!(!waits_for_next(1, 3.0, 0.5, 3.0, Some(6.0)));
+    assert!(!waits_for_next(1, 3.0, 9.0, 3.0, None));
+    assert!(!waits_for_next(2, 9.0, 18.0, 6.0, None));
 }
 
 #[test]
@@ -85,6 +99,24 @@ fn a_short_first_unit_waits_for_the_next_and_both_play() {
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
     assert_eq!(told(&progress), [0, 1, 2]);
     assert_eq!(rig.spoken().len(), 3);
+}
+
+#[test]
+fn slow_voicing_starts_the_player_with_the_second_unit_voiced() {
+    let (rig, hand, _) = controlled("hold-slow", SHORT_FIRST.len());
+    let id = at_unit_one(&rig, &hand, SHORT_FIRST, 10_000);
+    holds(&rig, id);
+    // Unit 1 voiced far slower than it speaks; unit 2 stays held at its first piece of sound.
+    hand.ms.fetch_add(60_000, Ordering::SeqCst);
+    rig.gates.chunk.set(Some(CHUNKS));
+    until("the start before unit 2 is voiced", || {
+        rig.outcome(id) == Outcome::Speaking { cut: false }
+    });
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::ReadAloud));
+    let progress = job_of(&rig).progress.clone();
+    rig.open();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(told(&progress), [0, 1, 2]);
 }
 
 #[test]

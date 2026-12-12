@@ -1,8 +1,8 @@
 //! A reading: text from the clipboard or the selection, cut to `MAX_READ_CHARS`, prepared into
 //! pieces (`toolcrab_tts::prepare`), each spoken on the voice model's holder and played by
 //! `speech_player::read_aloud` on the app's arbiter. One reading at a time: a new one stops the
-//! one before; its player starts once the speech voiced lasts until the next piece is voiced
-//! (`waits_for_next`). Everything but the refusal of an unready model runs on the reading's own
+//! one before; its player starts once the speech voiced lasts until the next piece is voiced, or
+//! at the latest with the second piece voiced (`waits_for_next`). Everything but the refusal of an unready model runs on the reading's own
 //! thread; cues tell each end the user would otherwise have to see. No text leaves the reading.
 //! The model stays in memory until the last piece is spoken (a `Hold`), unloaded then by
 //! `Keep::AtOnce` while the player plays the rest. A reading that a recording, the other voice or
@@ -56,13 +56,18 @@ fn seconds_of(piece: &toolcrab_tts::Piece) -> f64 {
         .unwrap_or(piece.text.chars().count() as f64 / CHARS_PER_SECOND)
 }
 
+/// The most units voiced before the player starts: on a machine voicing slower than it speaks
+/// a longer hold only lengthens the first silence, the later pauses stay.
+const MAX_HELD: usize = 2;
+
 /// Whether the player's start waits for the next unit: the speech ready, `ready` seconds as
 /// heard, would end before the next unit is voiced, so a pause would follow it. The next unit's
 /// voicing is judged by the last one's: `took` seconds of wall time for `length` seconds of
 /// speech, at least as long again and longer by its share for a longer unit. `next`: the next
-/// unit's seconds of speech, `None` when no unit is left.
-fn waits_for_next(ready: f64, took: f64, length: f64, next: Option<f64>) -> bool {
-    next.is_some_and(|next| ready < took * (next / length).max(1.0))
+/// unit's seconds of speech, `None` when no unit is left. `held`: the units voiced for this
+/// start; at `MAX_HELD` the start waits no longer.
+fn waits_for_next(held: usize, ready: f64, took: f64, length: f64, next: Option<f64>) -> bool {
+    held < MAX_HELD && next.is_some_and(|next| ready < took * (next / length).max(1.0))
 }
 
 /// The last reading number given, of every service: a number is never given twice while the app
@@ -1151,7 +1156,13 @@ impl<E: Engine + 'static> VoiceModel<E> {
             let now = job.clock.now_ms();
             let took = now.saturating_sub(began.unwrap_or(now)) as f64 / 1_000.0;
             let next = pieces.get(n + 1).map(seconds_of);
-            if waits_for_next(ready as f64 / rate / speed, took, length, next) {
+            if waits_for_next(
+                held.1.len(),
+                ready as f64 / rate / speed,
+                took,
+                length,
+                next,
+            ) {
                 continue;
             }
             if !self.take_floor(job, *cut)? {
