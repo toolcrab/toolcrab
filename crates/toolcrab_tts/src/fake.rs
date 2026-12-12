@@ -1,6 +1,6 @@
 //! A scripted engine for the tests of other crates: sound, failures and delays without a process
-//! or a model. It follows the real engine's rules: the same unit checks, and a cancel or a death
-//! leaves the loaded model dead.
+//! or a model. It follows the real engine's rules: the same unit checks, a cancel keeps the loaded
+//! model, and a death leaves it dead.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -89,8 +89,8 @@ impl FakeEngine {
         self.state().load_failures.push_back(error);
     }
 
-    /// A later `speak` (in order) fails with `error` before any sound; `HelperDied`, `Cancelled`
-    /// and `NotLoaded` also leave the model dead.
+    /// A later `speak` (in order) fails with `error` before any sound; `HelperDied` and
+    /// `NotLoaded` also leave the model dead.
     pub fn fail_next_speak(&self, error: Error) {
         self.state().speak_failures.push_back(error);
     }
@@ -145,7 +145,7 @@ impl Engine for FakeEngine {
             Err(error)
         };
         if cancel.load(Ordering::SeqCst) {
-            return die(Error::Cancelled);
+            return Err(Error::Cancelled);
         }
         if !self.is_alive(model) {
             return Err(Error::NotLoaded);
@@ -156,7 +156,7 @@ impl Engine for FakeEngine {
             state.speak_failures.pop_front()
         };
         match failure {
-            Some(error @ (Error::HelperDied(_) | Error::Cancelled | Error::NotLoaded)) => {
+            Some(error @ (Error::HelperDied(_) | Error::NotLoaded)) => {
                 return die(error);
             }
             Some(error) => return Err(error),
@@ -169,11 +169,11 @@ impl Engine for FakeEngine {
         let sound = vec![LEVEL; total];
         for chunk in sound.chunks(total.div_ceil(CHUNKS)) {
             if cancel.load(Ordering::SeqCst) {
-                return die(Error::Cancelled);
+                return Err(Error::Cancelled);
             }
             self.clock.sleep(self.chunk_delay);
             if cancel.load(Ordering::SeqCst) {
-                return die(Error::Cancelled);
+                return Err(Error::Cancelled);
             }
             on_audio(chunk);
         }
@@ -308,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_during_a_delay_stops_and_kills() {
+    fn cancel_during_a_delay_stops_and_keeps_the_model() {
         let (clock, engine, model) = setup();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
@@ -320,7 +320,14 @@ mod tests {
         let (pieces, result) = speak(&engine, &model, &unit("a", Some(1.0)), &cancel);
         assert_eq!(pieces, [6000]);
         assert_eq!(result, Err(Error::Cancelled));
-        assert!(!engine.is_alive(&model));
+        assert!(engine.is_alive(&model));
+        let (pieces, result) = speak(
+            &engine,
+            &model,
+            &unit("b", Some(1.0)),
+            &AtomicBool::new(false),
+        );
+        assert_eq!((pieces, result), (vec![6000; 4], Ok(24_000)));
     }
 
     #[test]
@@ -331,7 +338,7 @@ mod tests {
         let (pieces, result) = speak(&engine, &model, &unit("a", None), &cancel);
         assert!(pieces.is_empty());
         assert_eq!(result, Err(Error::Cancelled));
-        assert!(!engine.is_alive(&model));
+        assert!(engine.is_alive(&model));
         assert_eq!(engine.state().speak_failures.len(), 1);
     }
 

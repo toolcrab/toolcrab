@@ -13,11 +13,13 @@
 //!   frame. `speak`
 //!   waits on the channel in short steps, so a blocked read never delays Stop during a request;
 //!   only the end of a helper already seen dead is awaited for up to `GRACE` in one wait.
-//! - **Stop and death:** a set cancel flag kills and reaps the helper; so does any break of the
-//!   stream, a unit with no frame for the unit timeout (a hung helper), a panic in `on_audio`
-//!   and `Drop`. A helper that died while idle is reaped by
-//!   `is_alive`, and the next `speak` reports its end. After that the `ProcessLoaded` is dead for
-//!   good: load again.
+//! - **Stop:** the helper cannot abort a unit, so a set cancel flag makes `speak` give the unit
+//!   up and return `Cancelled` at once, the helper and its model kept. The next `speak` first
+//!   reads and drops the rest of that unit, up to its `End`, under the same unit timeout.
+//! - **Death:** any break of the stream, a unit (or the rest of a given-up one) with no frame for
+//!   the unit timeout (a hung helper), a panic in `on_audio` and `Drop` kill and reap the helper.
+//!   A helper that died while idle is reaped by `is_alive`, and the next `speak` reports its end.
+//!   After that the `ProcessLoaded` is dead for good: load again.
 
 use std::io::{self, BufReader, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -116,7 +118,8 @@ impl ProcessEngine {
         self
     }
 
-    /// `speak` kills the helper and fails after `timeout` without a frame of its unit.
+    /// `speak` kills the helper and fails after `timeout` without a frame of its unit, or of the
+    /// rest of a cancelled one.
     pub fn with_unit_timeout(mut self, timeout: Duration) -> Self {
         self.unit_timeout = timeout;
         self
@@ -130,6 +133,15 @@ struct Session {
     stdin: ChildStdin,
     frames: Receiver<Event>,
     next_id: u64,
+    given_up: Option<GivenUp>,
+}
+
+/// A unit `speak` gave up on a cancel whose `End` is not read yet.
+#[derive(Clone, Copy)]
+struct GivenUp {
+    id: u64,
+    /// When its last frame came, for the unit timeout.
+    heard: Instant,
 }
 
 /// The helper's stderr during the load.
@@ -346,13 +358,13 @@ impl ProcessLoaded {
     ) -> Result<usize> {
         unit.check()?;
         if cancel.load(Ordering::SeqCst) {
-            self.stop();
             return Err(Error::Cancelled);
         }
         let mut session = lock(&self.session);
         if self.ended.load(Ordering::SeqCst) {
             return Err(Error::NotLoaded);
         }
+        self.drain(&mut session, cancel, timeout)?;
         // A helper seen dead may not have reached its stdout reader's end yet: wait for it.
         let wait = if self.is_alive() {
             Duration::ZERO
@@ -385,12 +397,69 @@ impl ProcessLoaded {
         let mut total = 0;
         let mut heard = Instant::now();
         loop {
+            let frame = match self.next_frame(&session.frames, cancel, heard, timeout) {
+                Err(Error::Cancelled) => {
+                    session.given_up = Some(GivenUp { id, heard });
+                    return Err(Error::Cancelled);
+                }
+                frame => frame?,
+            };
+            heard = Instant::now();
+            match frame {
+                Frame::Start { id: of } if of == id => {}
+                Frame::Audio { id: of, pcm } if of == id => {
+                    if cancel.load(Ordering::SeqCst) {
+                        session.given_up = Some(GivenUp { id, heard });
+                        return Err(Error::Cancelled);
+                    }
+                    total += pcm.len();
+                    if let Err(panic) = catch_unwind(AssertUnwindSafe(|| on_audio(&pcm))) {
+                        self.stop();
+                        resume_unwind(panic);
+                    }
+                }
+                Frame::End { id: of, result } if of == id => {
+                    return result.map(|()| total).map_err(Error::BadRequest);
+                }
+                frame => return Err(self.out_of_turn(&frame, Some(id))),
+            }
+        }
+    }
+
+    /// Reads and drops the rest of the unit given up last, up to its `End` (an error `End` too).
+    /// `Cancelled` leaves the rest for the next call.
+    fn drain(&self, session: &mut Session, cancel: &AtomicBool, timeout: Duration) -> Result<()> {
+        while let Some(GivenUp { id, heard }) = session.given_up {
+            match self.next_frame(&session.frames, cancel, heard, timeout)? {
+                Frame::Start { id: of } | Frame::Audio { id: of, .. } if of == id => {
+                    session.given_up = Some(GivenUp {
+                        id,
+                        heard: Instant::now(),
+                    });
+                }
+                Frame::End { id: of, .. } if of == id => session.given_up = None,
+                frame => return Err(self.out_of_turn(&frame, Some(id))),
+            }
+        }
+        Ok(())
+    }
+
+    /// The next frame from the helper, waited for in [`POLL`] steps: `Cancelled` once `cancel`
+    /// is set, the helper left as it is; no frame within `timeout` of `heard` kills the helper,
+    /// and so does the end of the stream.
+    fn next_frame(
+        &self,
+        frames: &Receiver<Event>,
+        cancel: &AtomicBool,
+        heard: Instant,
+        timeout: Duration,
+    ) -> Result<Frame> {
+        loop {
             if cancel.load(Ordering::SeqCst) {
-                self.stop();
                 return Err(Error::Cancelled);
             }
-            let frame = match session.frames.recv_timeout(POLL) {
-                Err(RecvTimeoutError::Timeout) if heard.elapsed() < timeout => continue,
+            match frames.recv_timeout(POLL) {
+                Err(RecvTimeoutError::Timeout) if heard.elapsed() < timeout => {}
                 Err(RecvTimeoutError::Timeout) => {
                     self.stop();
                     return Err(Error::HelperDied(format!(
@@ -402,27 +471,7 @@ impl ProcessLoaded {
                     return Err(Error::HelperDied(self.die("the helper reader stopped")));
                 }
                 Ok(Err(reason)) => return Err(Error::HelperDied(self.die(&reason))),
-                Ok(Ok(frame)) => frame,
-            };
-            heard = Instant::now();
-            match frame {
-                Frame::Start { id: of } if of == id => {}
-                Frame::Audio { id: of, pcm } if of == id => {
-                    if cancel.load(Ordering::SeqCst) {
-                        self.stop();
-                        return Err(Error::Cancelled);
-                    }
-                    total += pcm.len();
-                    // This unit's later frames would reach the next unit: stop the helper.
-                    if let Err(panic) = catch_unwind(AssertUnwindSafe(|| on_audio(&pcm))) {
-                        self.stop();
-                        resume_unwind(panic);
-                    }
-                }
-                Frame::End { id: of, result } if of == id => {
-                    return result.map(|()| total).map_err(Error::BadRequest);
-                }
-                frame => return Err(self.out_of_turn(&frame, Some(id))),
+                Ok(Ok(frame)) => return Ok(frame),
             }
         }
     }
@@ -494,6 +543,7 @@ impl Engine for ProcessEngine {
                 stdin,
                 frames,
                 next_id: 1,
+                given_up: None,
             }),
             dead: Arc::new(AtomicBool::new(false)),
             ended: AtomicBool::new(false),

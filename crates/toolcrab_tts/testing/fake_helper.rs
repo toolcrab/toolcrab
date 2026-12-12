@@ -15,8 +15,9 @@
 //!   the reply), then the usual reply; `quit`: the usual reply, then one stderr line and exit 5;
 //!   `stray`: `Start`, an `Audio` frame of request id + 4000, exit 8; `stray-after`: the usual
 //!   reply, then an `End` frame of request id + 4000; `slow`: `Start`, then `SLOW_FRAMES` frames
-//!   of 100 samples, each `SLOW_GAP` after the one before, and `End`; any other text: `duration`
-//!   × 24 kHz samples (else 100) in 1 s frames.
+//!   of 100 samples, each `SLOW_GAP` after the one before, and `End`; `stall-mid`: `Start`, one
+//!   `Audio` frame of 100 samples, then sleeps forever; `die-mid`: the same frame, then exit 9
+//!   `SLOW_GAP` later; any other text: `duration` × 24 kHz samples (else 100) in 1 s frames.
 //!
 //! A request must carry exactly the fields the lib sends (unknown fields are refused, as by the
 //! real helper); the limits are not checked.
@@ -162,6 +163,17 @@ fn main() {
                 out.write_all(&id.to_le_bytes()).unwrap();
                 out.write_all(&u32::MAX.to_le_bytes()).unwrap();
                 out.flush().unwrap();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(3600));
+                }
+            }
+            "stall-mid" | "die-mid" => {
+                frame(&mut out, 2, id, &pcm[..200]).unwrap();
+                out.flush().unwrap();
+                if text == "die-mid" {
+                    std::thread::sleep(SLOW_GAP);
+                    std::process::exit(9);
+                }
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(3600));
                 }

@@ -21,7 +21,8 @@
 //! the audio is the raw decode (no loudness rescale). With `duration`, its length is that time
 //! rounded down to whole 40 ms codec frames ([`FRAME_SAMPLES`] samples), at least one frame
 //! ([`duration_frames`]). Sampling stays at the engine defaults (guidance 2.0, t_shift 0.1). On
-//! stdin EOF the helper exits with 0. Stop = kill the process; there is no cancel message.
+//! stdin EOF the helper exits with 0. There is no cancel message: a unit, once read, runs to
+//! its `End`.
 //!
 //! # Limits
 //!

@@ -150,9 +150,10 @@ pub trait Engine: Send + Sync {
     fn load(&self, model: &Path, codec: &Path, options: &LoadOptions) -> Result<Self::Loaded>;
 
     /// Speaks `unit`. Calls `on_audio` with each piece of PCM ([`SAMPLE_RATE`], mono) as it
-    /// arrives; returns the total samples. Returns `Error::Cancelled` soon after `cancel` is set.
-    /// After `Cancelled`, `HelperDied` or `NotLoaded` the model is gone: [`Engine::is_alive`] is
-    /// false and the caller loads again.
+    /// arrives; returns the total samples. Returns `Error::Cancelled` soon after `cancel` is set,
+    /// with no `on_audio` call after the cancel is seen; the model stays loaded and no sound of
+    /// the cancelled unit reaches a later one. After `HelperDied` or `NotLoaded` the model is
+    /// gone: [`Engine::is_alive`] is false and the caller loads again.
     fn speak(
         &self,
         model: &Self::Loaded,

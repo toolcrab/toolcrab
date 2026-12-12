@@ -57,8 +57,8 @@ pub type SpeechHolder<E> = Holder<Loads<E>>;
 
 /// Speaks `unit` as `Engine::speak` does, on the model of `holder`, loading it first when it is
 /// not in memory. A cancel set before the turn or during the load is `Error::Cancelled` without
-/// speaking, and a model just loaded stays as its `Keep` says. A model gone after the unit (a cancel while it speaks,
-/// a death) is dropped; the next unit loads again.
+/// speaking; the model, just loaded or not, stays as its `Keep` says, a cancel while it speaks
+/// too. A model gone after the unit (a death) is dropped; the next unit loads again.
 pub fn speak<E: Engine + 'static>(
     holder: &SpeechHolder<E>,
     unit: &Unit,
@@ -204,14 +204,14 @@ mod tests {
     }
 
     #[test]
-    fn a_cancel_during_a_unit_drops_the_model_and_the_next_unit_loads_again() {
+    fn a_cancel_during_a_unit_keeps_the_model_for_the_next_unit() {
         let (_, holder) = rig();
         say(&holder, false).unwrap();
         holder.loader().0.fail_next_speak(Error::Cancelled);
         assert_eq!(say(&holder, false), Err(Error::Cancelled));
-        assert_eq!(holder.state().loaded, None, "the killed helper is dropped");
+        assert_eq!(holder.state().loaded, Some(files()), "the helper stays");
         assert_eq!(say(&holder, false), Ok(24_000));
-        assert_eq!(loads(&holder), 2);
+        assert_eq!(loads(&holder), 1, "no second load");
     }
 
     /// An engine clock whose first sleep sets `cancel`.

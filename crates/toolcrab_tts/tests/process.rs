@@ -1,6 +1,6 @@
 //! `ProcessEngine` against the scripted helper (`testing/fake_helper.rs`): the `Ready` frame,
-//! replies, errors, broken streams, death, Stop, a stderr flood, and the helper reaped after a
-//! death, a Stop and a drop, and the holder ending it on unload.
+//! replies, errors, broken streams, death, Stop (the helper kept, the rest of the unit dropped), a
+//! stderr flood, the helper reaped after a death and a drop, and the holder ending it on unload.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +50,68 @@ fn speak(
     let mut pieces = Vec::new();
     let result = engine.speak(model, unit, &mut |pcm| pieces.push(pcm.len()), cancel);
     (pieces, result)
+}
+
+/// Speaks `unit`, setting the cancel flag in `on_audio` at its `at`-th piece (from 1): the
+/// pieces, the result and how long `speak` took to return after the flag was set.
+fn speak_cancelled_at(
+    engine: &ProcessEngine,
+    model: &ProcessLoaded,
+    unit: &Unit,
+    at: usize,
+) -> (Vec<usize>, toolcrab_tts::Result<usize>, Duration) {
+    let cancel = no();
+    let mut pieces = Vec::new();
+    let mut set = None;
+    let result = engine.speak(
+        model,
+        unit,
+        &mut |pcm| {
+            pieces.push(pcm.len());
+            if pieces.len() == at {
+                cancel.store(true, Ordering::SeqCst);
+                set = Some(Instant::now());
+            }
+        },
+        &cancel,
+    );
+    let took = set.map_or(Duration::ZERO, |set| set.elapsed());
+    (pieces, result, took)
+}
+
+/// A holder over the fake helper with model `ok`, kept while running.
+fn holder() -> (Arc<SpeechHolder<ProcessEngine>>, ModelFiles) {
+    struct Still;
+    impl toolcrab_engine_kit::Clock for Still {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+    }
+    let holder =
+        SpeechHolder::<ProcessEngine>::start(Loads(engine()), Arc::new(Still), "test-speech")
+            .unwrap();
+    let files = ModelFiles {
+        model: "ok".into(),
+        codec: "codec.gguf".into(),
+        options: LoadOptions { threads: Some(2) },
+    };
+    holder.configure(files.clone(), Keep::WhileRunning);
+    (holder, files)
+}
+
+fn held_pid(holder: &SpeechHolder<ProcessEngine>) -> u32 {
+    holder.run(&no(), |model| Ok(model.pid())).unwrap()
+}
+
+/// `toolcrab_tts::speak` with the cancel flag set in `on_audio` at its first piece.
+fn held_cancelled(holder: &SpeechHolder<ProcessEngine>, text: &str) -> toolcrab_tts::Result<usize> {
+    let cancel = no();
+    toolcrab_tts::speak(
+        holder,
+        &unit(text, None),
+        &mut |_| cancel.store(true, Ordering::SeqCst),
+        &cancel,
+    )
 }
 
 /// True once no process has this id: it exited and was reaped.
@@ -189,7 +251,7 @@ fn a_helper_that_dies_mid_unit_is_reported_and_reaped() {
 }
 
 #[test]
-fn cancel_while_the_helper_hangs_kills_it_at_once() {
+fn cancel_while_the_helper_hangs_returns_at_once_and_keeps_it() {
     let engine = engine();
     let model = load(&engine, "ok").unwrap();
     let pid = model.pid();
@@ -207,8 +269,156 @@ fn cancel_while_the_helper_hangs_kills_it_at_once() {
     eprintln!("cancel to return: {took:?}");
     assert_eq!(result, Err(Error::Cancelled));
     assert!(took < Duration::from_millis(500), "{took:?}");
+    assert!(engine.is_alive(&model));
+    assert!(!gone(pid));
+    drop(model);
     assert!(gone(pid));
-    assert!(!engine.is_alive(&model));
+}
+
+#[test]
+fn a_cancel_mid_unit_keeps_the_helper_and_the_next_unit_hears_none_of_the_rest() {
+    let engine = engine();
+    let model = load(&engine, "ok").unwrap();
+    let pid = model.pid();
+    let (pieces, result, took) = speak_cancelled_at(&engine, &model, &unit("slow", None), 1);
+    assert_eq!(result, Err(Error::Cancelled));
+    assert_eq!(pieces, [100], "no piece after the cancel");
+    assert!(
+        took < Duration::from_millis(250),
+        "not until the unit ends: {took:?}"
+    );
+    assert!(engine.is_alive(&model));
+    let (pieces, result) = speak(&engine, &model, &unit("ok", Some(1.0)), &no());
+    assert_eq!(result, Ok(24_000));
+    assert_eq!(
+        pieces,
+        [24_000],
+        "none of the slow unit's last three pieces"
+    );
+    assert_eq!(model.pid(), pid);
+    assert!(engine.is_alive(&model) && !gone(pid));
+}
+
+#[test]
+fn a_cancel_at_the_last_piece_leaves_only_the_end_to_drop() {
+    let engine = engine();
+    let model = load(&engine, "ok").unwrap();
+    let (pieces, result, _) = speak_cancelled_at(&engine, &model, &unit("slow", None), 4);
+    assert_eq!(result, Err(Error::Cancelled));
+    assert_eq!(pieces, [100; 4]);
+    assert_eq!(
+        speak(&engine, &model, &unit("error", None), &no()),
+        (vec![], Err(Error::BadRequest("fake error".into()))),
+        "the slow unit's End is not taken for this one's"
+    );
+    assert_eq!(
+        speak(&engine, &model, &unit("ok", Some(0.5)), &no()),
+        (vec![12_000], Ok(12_000))
+    );
+    assert!(engine.is_alive(&model));
+}
+
+#[test]
+fn a_cancel_while_the_rest_drains_keeps_the_rest_for_the_next_unit() {
+    let engine = engine();
+    let model = load(&engine, "ok").unwrap();
+    let pid = model.pid();
+    let (_, result, _) = speak_cancelled_at(&engine, &model, &unit("slow", None), 1);
+    assert_eq!(result, Err(Error::Cancelled));
+    assert_eq!(
+        speak(
+            &engine,
+            &model,
+            &unit("ok", Some(1.0)),
+            &AtomicBool::new(true)
+        ),
+        (vec![], Err(Error::Cancelled)),
+        "a cancel set before the call"
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let setter = {
+        let flag = cancel.clone();
+        thread::spawn(move || {
+            // Well inside the 0.9 s the slow unit still sends after its first piece.
+            thread::sleep(Duration::from_millis(100));
+            flag.store(true, Ordering::SeqCst);
+            Instant::now()
+        })
+    };
+    let result = speak(&engine, &model, &unit("ok", Some(1.0)), &cancel);
+    let took = setter.join().unwrap().elapsed();
+    assert_eq!(result, (vec![], Err(Error::Cancelled)), "during the drain");
+    assert!(took < Duration::from_millis(250), "{took:?}");
+    assert!(engine.is_alive(&model));
+    assert_eq!(
+        speak(&engine, &model, &unit("ok", Some(1.0)), &no()),
+        (vec![24_000], Ok(24_000))
+    );
+    assert_eq!(model.pid(), pid);
+}
+
+#[test]
+fn a_helper_that_stalls_in_the_rest_of_a_cancelled_unit_is_killed_at_the_unit_timeout() {
+    let engine = engine().with_unit_timeout(Duration::from_millis(300));
+    let model = load(&engine, "ok").unwrap();
+    let pid = model.pid();
+    let (pieces, result, _) = speak_cancelled_at(&engine, &model, &unit("stall-mid", None), 1);
+    assert_eq!((pieces, result), (vec![100], Err(Error::Cancelled)));
+    assert!(engine.is_alive(&model));
+    let (pieces, result) = speak(&engine, &model, &unit("ok", Some(1.0)), &no());
+    assert!(pieces.is_empty());
+    let Err(Error::HelperDied(why)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        why.contains("no sound from the helper within 0.3 s"),
+        "{why}"
+    );
+    assert!(gone(pid), "killed and reaped");
+    assert_eq!(
+        speak(&engine, &model, &unit("ok", None), &no()).1,
+        Err(Error::NotLoaded)
+    );
+}
+
+#[test]
+fn a_cancel_mid_unit_keeps_the_held_helper_until_the_unload() {
+    let (holder, files) = holder();
+    let first = held_pid(&holder);
+    assert_eq!(held_cancelled(&holder, "slow"), Err(Error::Cancelled));
+    assert_eq!(holder.state().loaded, Some(files.clone()), "kept");
+    assert_eq!(held_pid(&holder), first, "the same helper");
+    assert_eq!(
+        toolcrab_tts::speak(&holder, &unit("ok", Some(0.5)), &mut |_| {}, &no()),
+        Ok(12_000)
+    );
+    assert_eq!(held_cancelled(&holder, "slow"), Err(Error::Cancelled));
+    holder.configure(files, Keep::AtOnce);
+    assert_eq!(holder.state().loaded, None);
+    assert!(
+        gone(first),
+        "the unload ended the helper with a unit left to drop"
+    );
+}
+
+#[test]
+fn a_helper_that_dies_in_the_rest_of_a_cancelled_unit_is_loaded_again() {
+    let (holder, _) = holder();
+    let first = held_pid(&holder);
+    assert_eq!(held_cancelled(&holder, "die-mid"), Err(Error::Cancelled));
+    assert_eq!(held_pid(&holder), first, "alive until it dies");
+    let result = toolcrab_tts::speak(&holder, &unit("ok", Some(0.5)), &mut |_| {}, &no());
+    let Err(Error::HelperDied(why)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(why.contains('9') && why.ends_with(')'), "{why}");
+    assert_eq!(holder.state().loaded, None, "the dead helper is dropped");
+    assert!(gone(first));
+    assert_eq!(
+        toolcrab_tts::speak(&holder, &unit("ok", Some(0.5)), &mut |_| {}, &no()),
+        Ok(12_000)
+    );
+    assert_ne!(held_pid(&holder), first, "a new helper");
 }
 
 #[test]
@@ -410,8 +620,8 @@ fn a_panic_in_on_audio_stops_the_helper() {
 }
 
 #[test]
-fn a_cancel_set_before_speak_returns_without_waiting_for_a_busy_helper() {
-    let engine = Arc::new(engine());
+fn a_cancel_set_before_speak_returns_without_waiting_for_a_busy_helper_nor_ending_it() {
+    let engine = Arc::new(engine().with_unit_timeout(Duration::from_secs(2)));
     let model = Arc::new(load(&engine, "ok").unwrap());
     let pid = model.pid();
     let busy = {
@@ -423,7 +633,12 @@ fn a_cancel_set_before_speak_returns_without_waiting_for_a_busy_helper() {
     let result = speak(&engine, &model, &unit("ok", None), &AtomicBool::new(true)).1;
     assert_eq!(result, Err(Error::Cancelled));
     assert!(started.elapsed() < Duration::from_millis(500));
-    assert!(matches!(busy.join().unwrap(), Err(Error::HelperDied(_))));
+    assert!(engine.is_alive(&model), "nothing of it reached the helper");
+    let busy = busy.join().unwrap();
+    assert!(
+        matches!(&busy, Err(Error::HelperDied(why)) if why.contains("within 2 s")),
+        "the busy unit ran to its own timeout: {busy:?}"
+    );
     assert!(gone(pid));
 }
 
@@ -439,22 +654,8 @@ fn an_unbounded_load_timeout_works() {
 
 #[test]
 fn the_holder_ends_the_helper_on_unload_and_starts_a_new_one_for_the_next_unit() {
-    struct Still;
-    impl toolcrab_engine_kit::Clock for Still {
-        fn now_ms(&self) -> u64 {
-            0
-        }
-    }
-    let holder =
-        SpeechHolder::<ProcessEngine>::start(Loads(engine()), Arc::new(Still), "test-speech")
-            .unwrap();
-    let files = ModelFiles {
-        model: "ok".into(),
-        codec: "codec.gguf".into(),
-        options: LoadOptions { threads: Some(2) },
-    };
-    holder.configure(files.clone(), Keep::WhileRunning);
-    let pid = || holder.run(&no(), |model| Ok(model.pid())).unwrap();
+    let (holder, files) = holder();
+    let pid = || held_pid(&holder);
     let first = pid();
     assert_eq!(
         toolcrab_tts::speak(&holder, &unit("ok", Some(0.5)), &mut |_| {}, &no()),
