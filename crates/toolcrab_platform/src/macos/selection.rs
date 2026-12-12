@@ -5,7 +5,7 @@
 //! enabled, which `press_copy` presses, unless the gesture's press worked a control
 //! (`on_control`). The window server's window list (`on_screen_windows`) tells the gesture
 //! whether a window moved under it. Apps that show no tree to a reader get the switch that
-//! builds it (`TreeFlag`) while a watch is alive, as soon as they come to the front.
+//! builds it (`TreeFlag`) while a watch or a hold is alive, as soon as they come to the front.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -13,7 +13,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -33,8 +33,8 @@ use super::primary_height;
 use crate::selection_text::{End, Kept, Reach, end_of, repair, solid_len, start_of};
 use crate::{
     CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect, Selected,
-    SelectionEnd, SelectionGesture, SelectionRead, SelectionSource, SelectionWatch, WindowFrame,
-    pump_gestures,
+    SelectionEnd, SelectionGesture, SelectionHold, SelectionRead, SelectionSource, SelectionWatch,
+    WindowFrame, pump_gestures,
 };
 
 /// How many parents of the element under the pointer are asked for a selection.
@@ -96,18 +96,18 @@ impl TreeFlag {
     }
 }
 
-/// The tree flags while a watch is alive: each app asked once, and those we switched it on
-/// in (it was off), switched off again when the last watch stops.
+/// The tree flags while a holder (a watch or a hold) is alive: each app asked once, and those
+/// we switched it on in (it was off), switched off again when the last holder stops.
 #[derive(Default)]
 struct Trees {
-    watches: usize,
+    holders: usize,
     asked: HashSet<i32>,
     /// When we set about switching the flag on, per app, while it may be ours.
     since: HashMap<i32, Instant>,
     switched: Vec<(i32, TreeFlag)>,
     /// Handed out by `stop` and not yet switched off (`switched_off`).
     stopping: Vec<(i32, TreeFlag)>,
-    /// Each app's Copy menu item found while a watch is alive.
+    /// Each app's Copy menu item found while a holder is alive.
     copy_items: HashMap<i32, MenuItem>,
 }
 
@@ -119,13 +119,13 @@ unsafe impl Send for MenuItem {}
 
 impl Trees {
     fn start(&mut self) {
-        self.watches += 1;
+        self.holders += 1;
     }
 
-    /// Whether `pid` may be asked now: a watch is alive, it was not asked before and its flag
+    /// Whether `pid` may be asked now: a holder is alive, it was not asked before and its flag
     /// is not still being switched off (it would read as on, not ours).
     fn can_ask(&self, pid: i32) -> bool {
-        self.watches > 0
+        self.holders > 0
             && !self.asked.contains(&pid)
             && !self.stopping.iter().any(|(stopping, _)| *stopping == pid)
     }
@@ -156,21 +156,21 @@ impl Trees {
         self.stopping.retain(|&stopping| stopping != (pid, flag));
     }
 
-    /// Records that we switched `flag` on in `pid`; `false` when the last watch stopped
+    /// Records that we switched `flag` on in `pid`; `false` when the last holder stopped
     /// meanwhile, so the caller switches it off at once.
     fn switched_on(&mut self, pid: i32, flag: TreeFlag) -> bool {
-        if self.watches == 0 {
+        if self.holders == 0 {
             return false;
         }
         self.switched.push((pid, flag));
         true
     }
 
-    /// Ends a watch: the flags to switch off again, all of them when it was the last; each is
+    /// Ends a holder: the flags to switch off again, all of them when it was the last; each is
     /// reported back with `switched_off`.
     fn stop(&mut self) -> Vec<(i32, TreeFlag)> {
-        self.watches = self.watches.saturating_sub(1);
-        if self.watches > 0 {
+        self.holders = self.holders.saturating_sub(1);
+        if self.holders > 0 {
             return Vec::new();
         }
         self.asked.clear();
@@ -183,6 +183,9 @@ impl Trees {
 }
 
 type SharedTrees = Arc<Mutex<Trees>>;
+
+/// The process's one `Trees`, so every source's watches and holds count together.
+static TREES: LazyLock<SharedTrees> = LazyLock::new(SharedTrees::default);
 
 /// Tree flags being switched in other apps, which `finish_tree_work` waits out.
 static TREE_WORK: Pending = Pending::new();
@@ -243,21 +246,26 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The system's selections through Accessibility; reading needs the Accessibility permission.
-/// While a watch is alive, switches `TreeFlag`s on in other apps as `SelectionSource` tells:
-/// when an app comes to the front (and in the app in front when the watch starts), or at a
-/// read that finds no focused element; off again when the last watch is dropped.
-#[derive(Default)]
+/// While a watch or a hold of any source is alive, switches `TreeFlag`s on in other apps as
+/// `SelectionSource` tells: when an app comes to the front (and in the app in front when the
+/// holder starts), or at a read that finds no focused element; off again when the last holder
+/// is dropped.
 pub(crate) struct MacSelection(SharedTrees);
+
+impl Default for MacSelection {
+    fn default() -> Self {
+        Self(TREES.clone())
+    }
+}
 
 /// The way into `pump_gestures`; emptied when the watch stops.
 type Events = Rc<RefCell<Option<Sender<(GestureInput, Instant)>>>>;
 
 struct MacSelectionWatch {
     monitor: Option<Retained<AnyObject>>,
-    /// Of the workspace's notification center: apps coming to the front.
-    activations: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     events: Events,
-    trees: SharedTrees,
+    /// Dropped after the monitor is removed.
+    _hold: MacSelectionHold,
 }
 
 impl SelectionWatch for MacSelectionWatch {}
@@ -268,14 +276,54 @@ impl Drop for MacSelectionWatch {
             // SAFETY: the object was returned by `addGlobalMonitor…` and is removed once.
             unsafe { NSEvent::removeMonitor(&monitor) };
         }
+        // Ends `pump_gestures` even while AppKit still holds the handler.
+        self.events.borrow_mut().take();
+    }
+}
+
+/// One holder of the trees: follows apps coming to the front until dropped.
+struct MacSelectionHold {
+    /// Of the workspace's notification center: apps coming to the front.
+    activations: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    trees: SharedTrees,
+}
+
+impl SelectionHold for MacSelectionHold {}
+
+impl MacSelectionHold {
+    /// Counts a holder of `trees`, warms the app in front and each app that comes to the front.
+    fn start(trees: &SharedTrees) -> Self {
+        lock(trees).start();
+        let activated_trees = trees.clone();
+        let on_activate = RcBlock::new(move |_: NonNull<NSNotification>| warm_up(&activated_trees));
+        // SAFETY: the name is an AppKit constant; no object filter; a null queue runs the block
+        // on the posting thread, the main thread for the workspace's notifications.
+        let activations = unsafe {
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .addObserverForName_object_queue_usingBlock(
+                    Some(NSWorkspaceDidActivateApplicationNotification),
+                    None,
+                    None,
+                    &on_activate,
+                )
+        };
+        warm_up(trees);
+        Self {
+            activations,
+            trees: trees.clone(),
+        }
+    }
+}
+
+impl Drop for MacSelectionHold {
+    fn drop(&mut self) {
         // SAFETY: the observer was returned by `addObserverForName…` and is removed once.
         unsafe {
             NSWorkspace::sharedWorkspace()
                 .notificationCenter()
                 .removeObserver(AsRef::<AnyObject>::as_ref(&*self.activations))
         };
-        // Ends `pump_gestures` even while AppKit still holds the handler.
-        self.events.borrow_mut().take();
         let switched = lock(&self.trees).stop();
         if switched.is_empty() {
             return;
@@ -332,28 +380,15 @@ impl SelectionSource for MacSelection {
         if monitor.is_none() {
             bail!("macOS did not let Toolcrab watch the mouse");
         }
-        lock(&self.0).start();
-        let activated_trees = self.0.clone();
-        let on_activate = RcBlock::new(move |_: NonNull<NSNotification>| warm_up(&activated_trees));
-        // SAFETY: the name is an AppKit constant; no object filter; a null queue runs the block
-        // on the posting thread, the main thread for the workspace's notifications.
-        let activations = unsafe {
-            NSWorkspace::sharedWorkspace()
-                .notificationCenter()
-                .addObserverForName_object_queue_usingBlock(
-                    Some(NSWorkspaceDidActivateApplicationNotification),
-                    None,
-                    None,
-                    &on_activate,
-                )
-        };
-        warm_up(&self.0);
         Ok(Box::new(MacSelectionWatch {
             monitor,
-            activations,
             events,
-            trees: self.0.clone(),
+            _hold: MacSelectionHold::start(&self.0),
         }))
+    }
+
+    fn hold(&self) -> Box<dyn SelectionHold> {
+        Box::new(MacSelectionHold::start(&self.0))
     }
 
     fn read(&self, end: SelectionEnd) -> Result<Option<Selected>> {
@@ -486,7 +521,7 @@ impl MacSelection {
     }
 
     /// Whether the Copy menu item of `pid` is enabled; `None` without one. The item is looked
-    /// up once per watch and again when it no longer answers.
+    /// up once while a holder is alive and again when it no longer answers.
     fn copy_enabled(&self, pid: i32, deadline: Instant) -> Option<bool> {
         let cached = lock(&self.0)
             .copy_items
@@ -501,13 +536,13 @@ impl MacSelection {
         let item = find_copy_item(pid, deadline)?;
         let enabled = ax::attribute(&item, ns_string!("AXEnabled"))?;
         let mut trees = lock(&self.0);
-        if trees.watches > 0 {
+        if trees.holders > 0 {
             trees.copy_items.insert(pid, MenuItem(item));
         }
         Some(ax::is_true(&enabled))
     }
 
-    /// Switches the tree flag on in the frontmost app, once per process while a watch is
+    /// Switches the tree flag on in the frontmost app, once per process while a holder is
     /// alive; whether an Electron app just took it, so its tree is worth waiting for (a
     /// browser's takes about 2 s).
     fn build_frontmost_tree(&self) -> bool {
@@ -690,7 +725,7 @@ fn warm_up(trees: &SharedTrees) {
         });
 }
 
-/// Whether app `pid`, come to the front at `now`, gets `flag` switched on: once per watch, and
+/// Whether app `pid`, come to the front at `now`, gets `flag` switched on: once per holder, and
 /// an app other than a Chromium browser only while it tells no focused element (`focus`).
 fn to_warm(
     trees: &Mutex<Trees>,
@@ -1454,7 +1489,7 @@ mod tests {
             vec![(1, TreeFlag::Manual), (2, TreeFlag::Enhanced)]
         );
         assert!(trees.stop().is_empty(), "restored once");
-        assert_eq!(trees.watches, 0, "an extra stop does not underflow");
+        assert_eq!(trees.holders, 0, "an extra stop does not underflow");
     }
 
     #[test]
@@ -1497,6 +1532,67 @@ mod tests {
         );
         trees.switched_off(1, TreeFlag::Manual);
         assert!(trees.stopping.is_empty());
+    }
+
+    // A watch owns a hold, so a hold and a watch are one holder each here.
+    #[test]
+    fn a_hold_and_a_watch_count_together_whichever_starts_first() {
+        let mut trees = Trees::default();
+        trees.start();
+        assert!(trees.ask(1, now()) && trees.switched_on(1, TreeFlag::Enhanced));
+        trees.start();
+        assert!(!trees.ask(1, now()), "asked once over both");
+        assert!(trees.ask(2, now()) && trees.switched_on(2, TreeFlag::Manual));
+        assert!(trees.stop().is_empty(), "one holder is still alive");
+        assert!(!trees.ask(1, now()), "still asked");
+        assert!(trees.ask(3, now()), "the one left still asks");
+        assert_eq!(
+            trees.stop(),
+            vec![(1, TreeFlag::Enhanced), (2, TreeFlag::Manual)],
+            "the last switches off what either switched on"
+        );
+        assert!(trees.stop().is_empty(), "once");
+        assert!(!trees.ask(4, now()), "no holder");
+    }
+
+    #[test]
+    fn a_flag_found_on_under_a_hold_stays_on_after_a_watch_joins_and_both_stop() {
+        let mut trees = Trees::default();
+        trees.start();
+        // Pid 10 had it on already: asked, not switched, never recorded.
+        assert!(trees.ask(10, now()));
+        trees.not_switched(10);
+        trees.start();
+        assert!(!trees.ask(10, now()), "the watch does not ask it again");
+        assert!(trees.ask(11, now()) && trees.switched_on(11, TreeFlag::Enhanced));
+        assert!(trees.stop().is_empty());
+        assert_eq!(trees.stop(), vec![(11, TreeFlag::Enhanced)]);
+    }
+
+    #[test]
+    fn a_hold_started_before_a_watchs_flags_are_off_asks_those_apps_only_once_they_are() {
+        let mut trees = Trees::default();
+        trees.start();
+        assert!(trees.ask(1, now()) && trees.switched_on(1, TreeFlag::Enhanced));
+        assert_eq!(trees.stop(), vec![(1, TreeFlag::Enhanced)]);
+        trees.start();
+        assert!(!trees.ask(1, now()), "still being switched off");
+        trees.switched_off(1, TreeFlag::Enhanced);
+        assert!(trees.ask(1, now()) && trees.switched_on(1, TreeFlag::Enhanced));
+        trees.start();
+        assert!(
+            trees.stop().is_empty(),
+            "a watch joined and left; the hold remains"
+        );
+        assert_eq!(trees.stop(), vec![(1, TreeFlag::Enhanced)]);
+    }
+
+    #[test]
+    fn every_source_shares_the_process_trees() {
+        assert!(Arc::ptr_eq(
+            &MacSelection::default().0,
+            &MacSelection::default().0
+        ));
     }
 
     fn watched() -> Mutex<Trees> {

@@ -7,6 +7,8 @@
 //! selects its range on load from the URL hash (`select.js`), so no debugging port is opened, and
 //! the tree is switched on as the copy-on-select watch does it (`AXEnhancedUserInterface`). Each
 //! selection is also read as that watch reads it from the text under the pointer, at both its ends.
+//! First the flag is left to a hold (`SelectionSource::hold`), as read aloud takes it: in one test,
+//! as this process's `NSWorkspace` tells the app in front only once without a main run loop.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -389,6 +391,7 @@ fn web_selections_are_read_repaired_through_the_real_entry() {
     let cases = cases();
     let mut chrome = Chrome::launch(&url(&cases[0], "/ready-0"));
     wait_ready(&told, "/ready-0");
+    a_hold_alone_makes_the_selection_readable_and_lets_go(&mut chrome, &cases[0]);
     let app = chrome.app();
     ax::set_flag(&app, TreeFlag::Enhanced.name(), true);
     let mut failed = Vec::new();
@@ -425,4 +428,58 @@ fn web_selections_are_read_repaired_through_the_real_entry() {
         }
     }
     assert!(failed.is_empty(), "not repaired: {failed:?}");
+}
+
+/// Whether `flag` is on in `app`.
+fn flag_on(app: &Owned, flag: TreeFlag) -> bool {
+    ax::attribute(app, flag.name()).is_some_and(|on| ax::is_true(&on))
+}
+
+/// With `chrome`, which shows `case` selected, in front and its flag off: a hold switches the
+/// flag on, the real entry then reads the repaired text, and the flag is off again without it.
+fn a_hold_alone_makes_the_selection_readable_and_lets_go(chrome: &mut Chrome, case: &Case) {
+    let until = Instant::now() + LOAD_WAIT;
+    while frontmost().map(|(pid, _)| pid) != Some(chrome.pid()) {
+        assert!(
+            Instant::now() < until,
+            "the test's Chrome never came to the front"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let app = chrome.app();
+    assert!(
+        !flag_on(&app, TreeFlag::Enhanced),
+        "a fresh Chrome has its flag off"
+    );
+
+    let hold = MacSelection::default().hold();
+    let read = loop {
+        let read = chrome.read();
+        if read.is_some() || Instant::now() >= until {
+            break read;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        read.as_deref(),
+        Some(case.expected.as_str()),
+        "read through the hold"
+    );
+    let asked: Vec<i32> = lock(&TREES).asked.iter().copied().collect();
+    assert_eq!(
+        asked,
+        vec![chrome.pid()],
+        "the hold asked the test's Chrome only"
+    );
+    assert!(
+        flag_on(&app, TreeFlag::Enhanced),
+        "the hold switched the flag on"
+    );
+
+    drop(hold);
+    finish_tree_work(LOAD_WAIT);
+    assert!(
+        !flag_on(&chrome.app(), TreeFlag::Enhanced),
+        "off again with the hold"
+    );
 }

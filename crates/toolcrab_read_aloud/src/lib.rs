@@ -26,6 +26,7 @@ use toolcrab_fetch::UreqHttp;
 use toolcrab_fetch::set::{HttpFetch, ModelState};
 use toolcrab_platform::{
     Capability, Pasteboard, PasteboardContent, PasteboardRead, Selected, SelectionEnd,
+    SelectionHold,
 };
 use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_speech::cue::{Cue, play_cue};
@@ -623,6 +624,8 @@ pub struct ReadAloudFeature {
     /// Lowers other apps while a reading sounds.
     ducking: Ducking,
     start_model: Box<StartModel>,
+    /// Keeps other apps' selections readable while the feature runs.
+    hold: Option<Box<dyn SelectionHold>>,
 }
 
 impl Default for ReadAloudFeature {
@@ -633,8 +636,20 @@ impl Default for ReadAloudFeature {
             arbiter: Arbiter::default(),
             ducking: Ducking::default(),
             start_model: Box::new(start_system),
+            hold: None,
         }
     }
+}
+
+/// The system's hold on selections (`SelectionSource::hold`); none in this crate's tests, where
+/// it would switch the app in front's Accessibility tree on.
+fn hold_selections() -> Option<Box<dyn SelectionHold>> {
+    if cfg!(test) {
+        return None;
+    }
+    toolcrab_platform::system_selection()
+        .ok()
+        .map(|source| source.hold())
 }
 
 impl ReadAloudFeature {
@@ -864,6 +879,7 @@ impl Feature for ReadAloudFeature {
                 let settings = lock(&self.shared.settings);
                 model.set_duck(settings.duck_level());
                 *lock(&self.shared.model) = Some(model);
+                self.hold = hold_selections();
                 Ok(())
             }
             Err(error) => {
@@ -875,6 +891,7 @@ impl Feature for ReadAloudFeature {
     }
 
     fn stop(&mut self) {
+        self.hold = None;
         let model = lock(&self.shared.model).take();
         if let Some(model) = model {
             model.stop();

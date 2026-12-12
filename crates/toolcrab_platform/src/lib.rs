@@ -1647,17 +1647,22 @@ pub enum CopyFocus {
 /// An active selection watch; dropping it stops it.
 pub trait SelectionWatch {}
 
+/// Keeps other apps' selections readable (`SelectionSource::hold`); dropping it lets go.
+pub trait SelectionHold {}
+
+impl SelectionHold for () {}
+
 /// Text selections in other apps, for copy on select: when the user finished one and what it
 /// holds. Never sends a key press; on macOS `press_copy` presses another app's own Copy menu
 /// item through Accessibility. Offered where `selection_copy` is.
 ///
-/// macOS changes other apps while a watch is alive, once per process: an app gets an app-wide
-/// switch that builds its Accessibility tree when it comes to the front (or is in front when
-/// the watch starts), a Chromium browser always and any other app when it tells no focused
-/// element, and again at a read that finds no focused element. A Chromium browser gets
-/// `AXEnhancedUserInterface`, any other app `AXManualAccessibility` (Electron). A switch that
-/// was already on is left alone; those it switched on are switched off when the last watch
-/// stops.
+/// macOS changes other apps while a watch or a hold is alive in the process, once per process:
+/// an app gets an app-wide switch that builds its Accessibility tree when it comes to the front
+/// (or is in front when the watch or hold starts), a Chromium browser always and any other app
+/// when it tells no focused element, and again at a read that finds no focused element. A
+/// Chromium browser gets `AXEnhancedUserInterface`, any other app `AXManualAccessibility`
+/// (Electron). A switch that was already on is left alone; those it switched on are switched
+/// off when the last watch or hold stops.
 pub trait SelectionSource: Send + Sync {
     /// Calls `on_gesture`, on a thread of the watch's own, after each finished selection gesture
     /// (a drag, a double or triple click, a Shift-click: `SelectGesture`; X11: a new PRIMARY
@@ -1667,6 +1672,13 @@ pub trait SelectionSource: Send + Sync {
         &self,
         on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
     ) -> Result<Box<dyn SelectionWatch>>;
+
+    /// Keeps selections readable by `read` while the hold lives, as a watch does, without
+    /// watching any gesture (macOS: the tree switches above, apps coming to the front followed
+    /// through the main run loop). Elsewhere nothing is needed (the default).
+    fn hold(&self) -> Box<dyn SelectionHold> {
+        Box::new(())
+    }
 
     /// The text selected now, looked up from `end` (the focused element, else the one at
     /// `end.at` and its parents; macOS: its selected text, else the string of its selected

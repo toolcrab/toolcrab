@@ -59,6 +59,11 @@ pre-release.
   break between them, without the hyphens the page draws at line ends and with its last word
   whole, also when the mouse button is released over the heading.
 - Read aloud: a silence longer than 0.8 s inside a part is shortened.
+- Read aloud on macOS: Read selection reads a web selection in Chrome, Edge, Brave and other
+  Chromium browsers also while copy on select is off. While the module is on, the browser in
+  front builds the page's accessibility tree, as copy on select has it do; it is switched off
+  again when the module is turned off or Toolcrab quits. In the first two seconds after the
+  browser came to the front, Read selection may still find nothing selected.
 
 ### Changed
 
