@@ -27,8 +27,9 @@ pre-release.
   `read_aloud.model_delete` and `read_aloud.stop`; they can never start a reading or see the
   text.
 - Read aloud: a player bar shows at the bottom centre while a reading runs, to its end, where
-  the app can show floating windows. Until the first sound, and after a move until that part
-  sounds, it shows "Preparing speech…" with a spinner. It shows the language, the whole text in
+  the app can show floating windows. Until the first sound, after a move until that part
+  sounds, and when the sound ran out before the next part is made (the part heard stays marked),
+  it shows "Preparing speech…" with a spinner. It shows the language, the whole text in
   a scrolling area that follows the part being read, marked (a click on a sentence goes to the
   part it is in), and a place line with a counter such as "3 / 12"; a click on the line goes to
   that part. A heading is read apart from the text under it, also on web pages. Its buttons are

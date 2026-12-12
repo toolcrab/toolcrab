@@ -317,9 +317,12 @@ pub struct ReadPlace {
     pub units: usize,
     /// Every unit of the text in order, as prepared; made once per reading and shared.
     pub texts: Arc<[UnitText]>,
-    /// The speech is heard: false before the reading's player starts and after a seek until the
-    /// player tells the unit it went to plays.
+    /// The speech is heard: false before the reading's player starts, after a seek until the
+    /// player tells the unit it went to plays, and while `stalled`.
     pub heard: bool,
+    /// The player played every unit it was given and waits for the next one to be voiced:
+    /// `unit` is the last one heard. Never with `heard`.
+    pub stalled: bool,
 }
 
 impl ReadPlace {
@@ -384,12 +387,17 @@ struct Played {
     over: bool,
     /// A player started: the speech sounds from then until the reading ends.
     sounded: bool,
+    /// The player told it played every unit it was given (`SpeechEvent::Waiting`).
+    dry: bool,
     /// The level other apps play at while the speech sounds (`DuckHold::set`); `None`: as
     /// they are.
     duck_level: Option<f32>,
     /// Each unit the player told it plays, in order.
     #[cfg(test)]
     told: Vec<usize>,
+    /// Each `SpeechEvent::Waiting` the player told, in order.
+    #[cfg(test)]
+    waits: Vec<bool>,
 }
 
 #[derive(Default)]
@@ -399,7 +407,7 @@ struct Progress {
 }
 
 impl Progress {
-    /// Whether the unit playing changed.
+    /// Whether the place the user sees changed: the unit playing, or whether it is heard.
     fn heard(&self, event: SpeechEvent) -> bool {
         let moved = {
             let mut played = lock(&self.played);
@@ -416,6 +424,11 @@ impl Progress {
                     let moved = played.playing != unit || reached || waited;
                     played.playing = unit;
                     moved
+                }
+                SpeechEvent::Waiting(dry) => {
+                    #[cfg(test)]
+                    played.waits.push(dry);
+                    std::mem::replace(&mut played.dry, dry) != dry
                 }
                 SpeechEvent::End(end) => {
                     played.end = Some(end);
@@ -519,15 +532,17 @@ impl Job {
     }
 
     fn place(&self) -> Option<ReadPlace> {
-        let (unit, heard) = {
+        let (unit, heard, stalled) = {
             let played = lock(&self.progress.played);
-            (played.playing, played.sounded && !played.waiting)
+            let sounds = played.sounded && !played.waiting;
+            (played.playing, sounds && !played.dry, sounds && played.dry)
         };
         let texts = Arc::clone(&lock(&self.texts));
         (unit < texts.len()).then(|| ReadPlace {
             unit,
             units: texts.len(),
             heard,
+            stalled,
             texts: Arc::clone(&texts),
         })
     }
@@ -761,6 +776,7 @@ impl Job {
         played.stale = false;
         played.jump = None;
         played.spent = false;
+        played.dry = false;
         drop(played);
         Turn::Reopen(floor.take())
     }

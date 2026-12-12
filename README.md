@@ -76,8 +76,9 @@ there is nothing to read or it failed, and a third at the end when the text was 
 20,000 characters). When a reading is refused or fails, a system notification also says why, so
 VoiceOver reads the reason. Read selection reads the text selected in the app you were in; an
 app that gives its text only through Copy needs Copy first, then Read clipboard. While a reading
-runs, a player bar shows at the bottom centre to the end; until the first sound, and after a
-move until that part sounds, it shows "Preparing speech…" with a spinner. A heading is read
+runs, a player bar shows at the bottom centre to the end; until the first sound, after a move
+until that part sounds, and when the sound ran out before the next part is made, it shows
+"Preparing speech…" with a spinner. A heading is read
 apart from the text under it, also on web pages. The bar shows the language, the whole text in a
 scrolling area that follows the part being read, marked (a click on a sentence goes to the part
 it is in), and a place line with a counter such as "3 / 12"; a click on the line goes to that

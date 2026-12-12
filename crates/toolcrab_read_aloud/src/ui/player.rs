@@ -59,9 +59,12 @@ pub(crate) struct Bar {
     pub language: Option<&'static str>,
     /// Every unit of the text; empty before the text is prepared.
     pub texts: Arc<[UnitText]>,
-    /// The unit marked as the one spoken; `None` while the speech is prepared ("Preparing
-    /// speech…"). Paused, no sound is awaited: the unit it resumes at.
+    /// The unit marked as the one spoken; `None` while the speech is prepared. While the next
+    /// unit is voiced after the last one heard, that one. Paused, no sound is awaited: the unit
+    /// it resumes at.
     pub spoken: Option<usize>,
+    /// Sound is awaited: "Preparing speech…" shows, and the mark is dimmed.
+    pub preparing: bool,
     /// The place in the text; `None` before the text is prepared.
     pub at: Option<At>,
     pub paused: bool,
@@ -114,7 +117,8 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
         Some(place) => Bar {
             language: Some(place.language()),
             texts: place.texts.clone(),
-            spoken: (place.heard || status.paused).then_some(place.unit),
+            spoken: (place.heard || place.stalled || status.paused).then_some(place.unit),
+            preparing: !place.heard && !status.paused,
             at: Some(At {
                 unit: place.unit,
                 units: place.units,
@@ -125,6 +129,7 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
             language: None,
             texts: Arc::default(),
             spoken: None,
+            preparing: true,
             at: None,
             paused: status.paused,
         },
@@ -394,13 +399,14 @@ impl PlayerView {
         let marked = bar.spoken.and_then(|unit| self.flow.locate(unit));
         let follow = marked.clone().filter(|_| self.followed != bar.spoken);
         self.followed = bar.spoken;
+        let dimmed = bar.paused || bar.preparing;
         let mark = HighlightStyle {
-            color: Some(if bar.paused {
+            color: Some(if dimmed {
                 theme.muted_foreground
             } else {
                 theme.foreground
             }),
-            background_color: Some(theme.primary.opacity(if bar.paused { 0.1 } else { 0.2 })),
+            background_color: Some(theme.primary.opacity(if dimmed { 0.1 } else { 0.2 })),
             ..HighlightStyle::default()
         };
         let mut layouts: Vec<TextLayout> = Vec::with_capacity(self.flow.paragraphs.len());
@@ -507,8 +513,8 @@ impl Render for PlayerView {
                 .child(text)
         };
         // Paused, nothing is awaited: the line says so without the spinner and its status role.
-        let spinning = bar.spoken.is_none() && !bar.paused;
-        let preparing = bar.spoken.is_none().then(|| {
+        let spinning = bar.preparing && !bar.paused;
+        let preparing = bar.preparing.then(|| {
             let line =
                 toolcrab_ui::i18n::text_in(&locale, key!("read_aloud.player.preparing"), &[]);
             h_flex()

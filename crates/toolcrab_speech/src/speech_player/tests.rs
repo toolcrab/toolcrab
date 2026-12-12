@@ -126,7 +126,7 @@ fn ends(events: &[SpeechEvent]) -> Vec<&PlayEnd> {
         .iter()
         .filter_map(|e| match e {
             SpeechEvent::End(end) => Some(end),
-            SpeechEvent::Sentence(_) => None,
+            SpeechEvent::Sentence(_) | SpeechEvent::Waiting(_) => None,
         })
         .collect()
 }
@@ -136,7 +136,7 @@ fn sentences(events: &[SpeechEvent]) -> Vec<(usize, usize)> {
         .iter()
         .filter_map(|e| match e {
             SpeechEvent::Sentence(s) => Some((s.unit, s.sentence)),
-            SpeechEvent::End(_) => None,
+            SpeechEvent::End(_) | SpeechEvent::Waiting(_) => None,
         })
         .collect()
 }
@@ -246,6 +246,82 @@ fn the_trim_drops_a_click_a_long_silence_away_from_the_speech() {
     assert_eq!(
         speech_bounds(&clicks(&[100, 400, 700]), RATE),
         (2_400 - 720, 16_800 + 480 + 1_440)
+    );
+}
+
+/// The tone amplitude at which a breath of `ms` after 1 s of tone at 8000 is exactly at
+/// `BREATH_RMS` of the speech windows' RMS, the breath's own windows counted.
+fn breath_limit(ms: usize) -> f32 {
+    let (speech, breath) = (100.0, ms as f32 / 10.0);
+    let share = BREATH_RMS * BREATH_RMS;
+    8_000.0 * (share * speech / (speech + breath * (1.0 - share))).sqrt()
+}
+
+#[test]
+fn the_trim_drops_a_quiet_breath_a_long_silence_away_and_the_silence_with_it() {
+    let f =
+        |parts: &[Vec<i16>]| -> Vec<f32> { parts.concat().iter().map(|&v| f32::from(v)).collect() };
+    let n = |ms: usize| ms * RATE as usize / 1_000;
+    // The take that read "…реализации." with a long pause after it: 1.34 s of silence, then a
+    // 340 ms breath.
+    let tail = |quiet_ms: usize, breath: Vec<i16>| {
+        f(&[
+            zeros(12_000),
+            tone(24_000, 8_000.0),
+            zeros(n(quiet_ms)),
+            breath,
+            zeros(2_400),
+        ])
+    };
+    let speech_end = 36_000 + 1_440;
+    let quiet = |ms: usize, scale: f32| tone(n(ms), breath_limit(ms) * scale);
+    assert_eq!(
+        speech_bounds(&tail(1_340, quiet(340, 0.5)), RATE),
+        (11_280, speech_end)
+    );
+    // Its edges: 500 ms long, just under the level, at the gap of a click.
+    assert_eq!(
+        speech_bounds(&tail(150, quiet(500, 0.97)), RATE),
+        (11_280, speech_end)
+    );
+    // A breath with a short dip in it is one run.
+    let dipped = [quiet(200, 0.5), zeros(n(100)), quiet(130, 0.5)].concat();
+    assert_eq!(
+        speech_bounds(&tail(1_000, dipped), RATE),
+        (11_280, speech_end)
+    );
+    // Kept: louder than the level, longer than 500 ms, or too near the speech.
+    for (quiet_ms, breath) in [
+        (1_340, quiet(340, 1.03)),
+        (1_340, quiet(510, 0.5)),
+        (140, quiet(340, 0.5)),
+        (1_340, tone(n(200), 8_000.0)),
+    ] {
+        let len = breath.len();
+        assert_eq!(
+            speech_bounds(&tail(quiet_ms, breath), RATE),
+            (11_280, 36_000 + n(quiet_ms) + len + 1_440),
+            "{quiet_ms} ms, {len} samples"
+        );
+    }
+    // At the start too.
+    let head = f(&[
+        zeros(2_400),
+        quiet(240, 0.5),
+        zeros(n(410)),
+        tone(24_000, 8_000.0),
+        zeros(2_400),
+    ]);
+    let speech_at = 2_400 + n(240) + n(410);
+    assert_eq!(
+        speech_bounds(&head, RATE),
+        (speech_at - 720, speech_at + 24_000 + 1_440)
+    );
+    // A breath alone is what there is: kept.
+    let alone = f(&[zeros(2_400), quiet(300, 0.5), zeros(2_400)]);
+    assert_eq!(
+        speech_bounds(&alone, RATE),
+        (2_400 - 720, 2_400 + n(300) + 1_440)
     );
 }
 
@@ -522,6 +598,82 @@ fn an_underrun_plays_silence_and_waits_and_the_end_comes_once_after_the_last_uni
     player.pause();
     assert!(player.resume().is_ok());
     assert!(!player.next_sentence());
+    player.stop();
+}
+
+fn waits(events: &[SpeechEvent]) -> Vec<bool> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SpeechEvent::Waiting(waiting) => Some(*waiting),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The events of a feeder round run here and those the feeder sent so far.
+fn round(player: &SpeechPlayer, rx: &mpsc::Receiver<SpeechEvent>) -> Vec<SpeechEvent> {
+    let mut events: Vec<_> = rx.try_iter().collect();
+    tick(player);
+    events.extend(rx.try_iter());
+    events
+}
+
+/// The events until one is `Waiting(waiting)`, that one included; 30 s is a guard.
+fn until_waiting(rx: &mpsc::Receiver<SpeechEvent>, waiting: bool) -> Vec<SpeechEvent> {
+    let mut events = Vec::new();
+    while !waits(&events).contains(&waiting) {
+        events.push(
+            rx.recv_timeout(Duration::from_secs(30))
+                .expect("no wait told"),
+        );
+    }
+    events
+}
+
+#[test]
+fn the_player_tells_when_it_played_all_it_has_and_when_it_sounds_again() {
+    let output = FakeOutput::new(RATE);
+    let (player, rx) = start(&output, 1.0);
+    assert!(waits(&round(&player, &rx)).is_empty(), "no unit yet");
+    player.push(clip(&[framed()], &[], false));
+    // The planned pause after a unit is not a wait: all but its last sample.
+    output.take(FRAMED_LEN + UNIT_PAUSE - 1);
+    assert!(waits(&round(&player, &rx)).is_empty(), "in the pause");
+    output.take(1);
+    assert_eq!(waits(&until_waiting(&rx, true)), [true]);
+    assert!(waits(&round(&player, &rx)).is_empty(), "told once");
+    // Paused, nothing is awaited; resumed with no unit, it waits again.
+    player.pause();
+    assert_eq!(waits(&until_waiting(&rx, false)), [false]);
+    assert!(player.resume().is_ok());
+    assert_eq!(waits(&until_waiting(&rx, true)), [true]);
+    // The next unit sounds: its sentence, then the wait is over.
+    player.push(clip(&[framed()], &[], false));
+    let events = until_waiting(&rx, false);
+    assert_eq!(sentences(&events), [(1, 0)]);
+    assert_eq!(waits(&events), [false]);
+    // A restart while waiting sounds again with no new sentence.
+    output.take(FRAMED_LEN + UNIT_PAUSE);
+    until_waiting(&rx, true);
+    player.restart_sentence();
+    let events = until_waiting(&rx, false);
+    assert!(sentences(&events).is_empty(), "{events:?}");
+    // The last unit and the end: no wait after it.
+    player.push(clip(&[framed()], &[], true));
+    player.end();
+    let (_, events) = play_to_end(&output, &rx);
+    assert!(waits(&events).is_empty(), "{events:?}");
+    assert_eq!(ends(&events), [&PlayEnd::Finished]);
+    // A clear while waiting ends the wait; an empty player does not wait.
+    let output = FakeOutput::new(RATE);
+    let (player, rx) = start(&output, 1.0);
+    player.push(clip(&[framed()], &[], false));
+    output.take(FRAMED_LEN + UNIT_PAUSE);
+    until_waiting(&rx, true);
+    assert!(player.clear());
+    assert_eq!(waits(&until_waiting(&rx, false)), [false]);
+    assert!(waits(&round(&player, &rx)).is_empty());
     player.stop();
 }
 

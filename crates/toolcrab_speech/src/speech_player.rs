@@ -2,8 +2,8 @@
 //! time ([`Clip`]: samples, where its sentences start, whether it ends a paragraph), and the
 //! stream ends only when the caller says so.
 //!
-//! Each unit is trimmed of silence at both ends and of a click at either end of its speech,
-//! faded in and out over 8 ms and levelled to one loudness; then it is time-stretched to the
+//! Each unit is trimmed of silence at both ends and of a click or a breath at either end of its
+//! speech, faded in and out over 8 ms and levelled to one loudness; then it is time-stretched to the
 //! speed (pitch kept, `wsola`; at 1x it is copied as it is) and followed by a pause of exact
 //! length, divided by the speed. A feeder thread renders into the output's ring through the
 //! same `Resampler` as the dictation player; the controls lock the same state and act at once.
@@ -41,6 +41,10 @@ const KEEP_AFTER_MS: u32 = 60;
 /// away from more speech, is a click of the model, not speech: the trim drops it.
 const BURST_MS: u32 = 50;
 const GAP_MS: u32 = 150;
+/// Such a run at most `BREATH_MS` long whose RMS is under `BREATH_RMS` of the speech windows'
+/// RMS is a breath the model adds: the trim drops it, and the silence it would keep with it.
+const BREATH_MS: u32 = 500;
+const BREATH_RMS: f32 = 0.45;
 const FADE_MS: u32 = 8;
 /// Loudness: the RMS of a unit goes to 2600 of 16-bit full scale unless that would lift its
 /// peak above 30000 (so it never clips) or the gain above `MAX_GAIN` (a near-silent unit stays
@@ -110,6 +114,11 @@ pub enum SpeechEvent {
     /// The playback is now in this sentence: it crossed into it (each sentence crossed is
     /// reported, in order) or jumped to it.
     Sentence(Sentence),
+    /// `true`: every unit given was played, the pause after the last one too, and no `end`
+    /// came: silence plays until the next unit. `false`: that is over, as sound plays again, the
+    /// player paused or was cleared. Told on each change, never `true` while paused or before a
+    /// unit came.
+    Waiting(bool),
     /// The playback ended by itself, once: everything up to `end` was played, or the output
     /// failed. Nothing is reported after it.
     End(PlayEnd),
@@ -174,6 +183,7 @@ impl SpeechPlayer {
             made: 0,
             segments: VecDeque::new(),
             reported: None,
+            waiting: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let (state, stopped) = (inner.clone(), stop.clone());
@@ -461,61 +471,94 @@ impl Unit {
 }
 
 /// The part of `d` to keep: from `KEEP_BEFORE_MS` before the first speech window to
-/// `KEEP_AFTER_MS` after the last, clicks at either end left out (`BURST_MS`) unless clicks are
-/// all there is; empty when all of it is silent.
+/// `KEEP_AFTER_MS` after the last, clicks (`BURST_MS`) and breaths (`BREATH_MS`) at either end
+/// left out unless they are all there is; empty when all of it is silent.
 fn speech_bounds(d: &[f32], rate: u32) -> (usize, usize) {
     let window = ms(rate, TRIM_WINDOW_MS).max(1);
     let peaks: Vec<f32> = d.chunks(window).map(peak).collect();
     let level = peaks.iter().copied().fold(0.0f32, f32::max) * TRIM_LEVEL;
-    let speech: Vec<bool> = peaks.iter().map(|&p| p > level).collect();
-    let (burst, gap) = (
-        (ms(rate, BURST_MS) / window).max(1),
-        (ms(rate, GAP_MS) / window).max(1),
-    );
-    let first = past_clicks(speech.iter().copied(), burst, gap);
-    let last = past_clicks(speech.iter().rev().copied(), burst, gap).map(|k| speech.len() - 1 - k);
+    let windows: Vec<(bool, f32)> = d
+        .chunks(window)
+        .zip(&peaks)
+        .map(|(chunk, &p)| (p > level, power(chunk)))
+        .collect();
+    let speech_power = {
+        let (sum, n) = windows
+            .iter()
+            .filter(|w| w.0)
+            .fold((0.0, 0usize), |(sum, n), w| (sum + w.1, n + 1));
+        sum / n.max(1) as f32
+    };
+    let ends = Ends {
+        burst: (ms(rate, BURST_MS) / window).max(1),
+        gap: (ms(rate, GAP_MS) / window).max(1),
+        breath: (ms(rate, BREATH_MS) / window).max(1),
+        quiet: speech_power * BREATH_RMS * BREATH_RMS,
+    };
+    let first = ends.past_noise(windows.iter().copied());
+    let last = ends
+        .past_noise(windows.iter().rev().copied())
+        .map(|k| windows.len() - 1 - k);
     let (Some(mut first), Some(mut last)) = (first, last) else {
         return (0, 0);
     };
     if first > last {
-        first = speech.iter().position(|&s| s).unwrap_or(first);
-        last = speech.iter().rposition(|&s| s).unwrap_or(last);
+        first = windows.iter().position(|w| w.0).unwrap_or(first);
+        last = windows.iter().rposition(|w| w.0).unwrap_or(last);
     }
     let from = (first * window).saturating_sub(ms(rate, KEEP_BEFORE_MS));
     let to = ((last + 1) * window + ms(rate, KEEP_AFTER_MS)).min(d.len());
     (from, to)
 }
 
-/// The index of the first speech window of `speech` (window by window, from an end) that is not
-/// a click: a run of at most `burst` windows with `gap` silent ones or more before more speech.
-/// A click with no speech after it is kept, as all there is; `None` when nothing speaks.
-fn past_clicks(speech: impl Iterator<Item = bool>, burst: usize, gap: usize) -> Option<usize> {
-    let mut first = None;
-    let (mut run, mut quiet) = (0, 0);
-    for (k, speaks) in speech.enumerate() {
-        match (speaks, first) {
-            (true, None) => {
-                first = Some(k);
-                run = 1;
-            }
-            (true, Some(start)) if quiet == 0 => {
-                run += 1;
-                if run > burst {
-                    return Some(start);
+/// What the trim leaves out at an end, in trim windows: a click is a run of at most `burst`,
+/// a breath one of at most `breath` whose mean power is under `quiet`; either with `gap`
+/// silent windows or more before more speech. A run's silent windows shorter than `gap` are
+/// part of it.
+struct Ends {
+    burst: usize,
+    gap: usize,
+    breath: usize,
+    quiet: f32,
+}
+
+impl Ends {
+    /// The index of the first speech window of `windows` (speech, mean power; from an end) that
+    /// is neither a click nor a breath. When nothing else speaks, the last one left out is
+    /// kept, as all there is; `None` when nothing speaks.
+    fn past_noise(&self, windows: impl Iterator<Item = (bool, f32)>) -> Option<usize> {
+        let mut left_out = None;
+        let mut run: Option<usize> = None;
+        let (mut last, mut quiet, mut sum, mut speaking) = (0, 0, 0.0, 0);
+        for (k, (speaks, power)) in windows.enumerate() {
+            let Some(start) = run else {
+                if speaks {
+                    (run, last, quiet, sum, speaking) = (Some(k), k, 0, power, 1);
                 }
-            }
-            (true, Some(start)) => {
-                if quiet < gap {
-                    return Some(start);
+                continue;
+            };
+            if speaks {
+                (last, quiet) = (k, 0);
+                sum += power;
+                speaking += 1;
+                if k - start >= self.burst.max(self.breath) {
+                    return run;
                 }
-                first = Some(k);
-                (run, quiet) = (1, 0);
+                continue;
             }
-            (false, Some(_)) => quiet += 1,
-            (false, None) => {}
+            quiet += 1;
+            if quiet < self.gap {
+                continue;
+            }
+            let length = last - start + 1;
+            let breath = length <= self.breath && sum / (speaking as f32) < self.quiet;
+            if length > self.burst && !breath {
+                return run;
+            }
+            left_out = run.take();
         }
+        run.or(left_out)
     }
-    first
 }
 
 /// Linear fade over `len` samples at both ends: the first and the last sample become 0.
@@ -529,6 +572,11 @@ fn fade(d: &mut [f32], len: usize) {
 
 fn peak(d: &[f32]) -> f32 {
     d.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+}
+
+/// The mean square of `d`; 0 when empty.
+fn power(d: &[f32]) -> f32 {
+    d.iter().map(|v| v * v).sum::<f32>() / d.len().max(1) as f32
 }
 
 fn level(d: &mut [f32]) {
@@ -631,6 +679,8 @@ struct Inner {
     made: u64,
     segments: VecDeque<Segment>,
     reported: Option<Sentence>,
+    /// The last `SpeechEvent::Waiting` told.
+    waiting: bool,
 }
 
 impl Inner {
@@ -648,15 +698,20 @@ impl Inner {
             self.segments.pop_front();
         }
         self.report(events);
-        let rendered_all = self.ended && self.cursor.unit >= self.units.len();
-        if played_out(
-            rendered_all,
+        let played_all = played_out(
+            self.cursor.unit >= self.units.len(),
             &self.pending,
             self.sent,
             &self.signals,
             self.made,
-        ) {
+        );
+        if self.ended && played_all {
             return self.finish(PlayEnd::Finished, events);
+        }
+        let waiting = played_all && !self.paused && !self.units.is_empty();
+        if waiting != self.waiting {
+            self.waiting = waiting;
+            events.push(SpeechEvent::Waiting(waiting));
         }
         false
     }

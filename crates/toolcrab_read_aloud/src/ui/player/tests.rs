@@ -42,6 +42,7 @@ fn at(texts: Arc<[UnitText]>) -> ReadPlace {
         units: texts.len(),
         texts,
         heard: true,
+        stalled: false,
     }
 }
 
@@ -51,6 +52,7 @@ fn unheard(unit: usize, units: usize) -> ReadPlace {
         units,
         texts: nine(),
         heard: false,
+        stalled: false,
     }
 }
 
@@ -70,6 +72,7 @@ fn the_bar_shows_from_the_accepted_reading_to_its_end() {
             language: None,
             texts: Arc::default(),
             spoken: None,
+            preparing: true,
             at: None,
             paused: false,
         }),
@@ -81,6 +84,7 @@ fn the_bar_shows_from_the_accepted_reading_to_its_end() {
             language: Some("ru"),
             texts: place.texts.clone(),
             spoken: Some(3),
+            preparing: false,
             at: Some(At { unit: 3, units: 9 }),
             paused: false,
         })
@@ -134,6 +138,45 @@ fn the_bar_prepares_until_the_speech_is_heard_then_shows_the_unit_in_place() {
         bar(Some(&status(false, false)), Some(&unheard(0, 9))),
         None,
         "stopped while preparing: the bar goes"
+    );
+}
+
+#[test]
+fn a_stall_prepares_again_with_the_last_unit_heard_marked() {
+    let reading = status(true, false);
+    for (unit, units) in [(0, 1), (0, 9), (4, 9), (8, 9)] {
+        let stalled = ReadPlace {
+            stalled: true,
+            ..unheard(unit, units)
+        };
+        let bar_now = bar(Some(&reading), Some(&stalled)).unwrap();
+        assert_eq!(bar_now.spoken, Some(unit), "unit {unit} of {units}");
+        assert!(bar_now.preparing);
+        assert_eq!(bar_now.at, Some(At { unit, units }));
+        // The next unit sounds.
+        let heard = ReadPlace {
+            unit: (unit + 1).min(units - 1),
+            heard: true,
+            ..unheard(unit, units)
+        };
+        let speaking = bar(Some(&reading), Some(&heard)).unwrap();
+        assert_eq!(speaking.spoken, Some(heard.unit));
+        assert!(!speaking.preparing);
+    }
+    // Paused in a stall: the paused look, nothing awaited.
+    let stalled = ReadPlace {
+        stalled: true,
+        ..unheard(4, 9)
+    };
+    let paused = bar(Some(&status(true, true)), Some(&stalled)).unwrap();
+    assert_eq!((paused.spoken, paused.preparing), (Some(4), false));
+    // Before anything is heard and after a seek, preparing marks nothing, as before.
+    let waiting = bar(Some(&reading), Some(&unheard(4, 9))).unwrap();
+    assert_eq!((waiting.spoken, waiting.preparing), (None, true));
+    assert_eq!(
+        bar(Some(&status(false, false)), Some(&stalled)),
+        None,
+        "stopped"
     );
 }
 

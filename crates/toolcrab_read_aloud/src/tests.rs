@@ -812,6 +812,7 @@ impl Model for ReadsSeven {
                 })
                 .collect(),
             heard: true,
+            stalled: false,
         })
     }
 }

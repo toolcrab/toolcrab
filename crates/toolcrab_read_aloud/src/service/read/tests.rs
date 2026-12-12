@@ -1355,4 +1355,5 @@ mod controls;
 mod ducking;
 mod sample_cache;
 mod seek;
+mod stall;
 mod start;
