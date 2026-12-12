@@ -1,7 +1,7 @@
 //! The Read aloud `FeatureUi`: its quick-strip buttons (`quick`), the player bar while a reading
-//! runs (`player`, where overlay windows can show), its Settings page (the voice
-//! model's state, how long it stays in memory, how it reads) and its `[read_aloud]` settings,
-//! given to the feature at start and after every change.
+//! other than a sample runs (`player`, where overlay windows can show), its Settings page (the
+//! voice model's state, how long it stays in memory, how it reads) and its `[read_aloud]`
+//! settings, given to the feature at start and after every change.
 
 mod player;
 mod quick;
@@ -477,8 +477,8 @@ fn sample_of_row(sampled: Option<Sampled>, code: &str, shown: &str) -> Option<u6
         .map(|sampled| sampled.reading)
 }
 
-/// The voice dropdown of `code` with `options`, `width` points wide, and its sample button,
-/// enabled while the model `speaks`; a Stop button while its sample sounds (`sampled`).
+/// The voice dropdown of `code` with `options`, `width` points wide, and its sample button
+/// (`sample_button`).
 fn voice_row(
     code: &'static str,
     options: &[(SharedString, SharedString)],
@@ -515,29 +515,21 @@ fn voice_row(
                 )
             })
         });
-    let playing = sample_of_row(sampled, code, &shown);
-    let (icon, name) = match playing {
-        Some(_) => (Lucide::Square, t!("settings.read_aloud.stop_sample")),
-        None => (Lucide::Play, t!("settings.read_aloud.play_sample")),
-    };
-    let tooltip = if speaks {
-        name.clone()
-    } else {
-        t!("read_aloud.voices.sample_unavailable")
-    };
+    let button = sample_button(code, &shown, speaks, sample_of_row(sampled, code, &shown));
+    let command = button.command;
     let play = Button::new(id("sample"))
-        .icon(icon)
+        .icon(button.icon)
         .outline()
-        .accessibility_label(format!("{}: {name}", speech_language_name(code)))
-        .tooltip(toolcrab_ui::tooltip::text(tooltip))
+        .accessibility_label(format!(
+            "{}: {}",
+            speech_language_name(code),
+            t!(button.name)
+        ))
+        .tooltip(toolcrab_ui::tooltip::text(t!(button.tooltip)))
         .with_size(render.size())
-        .disabled(!speaks)
+        .disabled(button.disabled)
         .on_click(move |_, _, cx| {
-            let command = match playing {
-                Some(reading) => Command::new(STOP, json!({ "reading": reading })),
-                None => Command::new(PLAY_SAMPLE, json!({ "language": code, "voice": shown })),
-            };
-            host::dispatch(command, cx);
+            host::dispatch(command.clone(), cx);
         });
     h_flex()
         .gap_2()
@@ -545,6 +537,46 @@ fn voice_row(
         .items_center()
         .child(dropdown)
         .child(play)
+}
+
+/// A voice row's sample button: `name` and `tooltip` are translation keys.
+struct SampleButton {
+    icon: Lucide,
+    name: &'static str,
+    command: Command,
+    disabled: bool,
+    tooltip: &'static str,
+}
+
+/// The sample button of `code` in the voice `shown`: Stop for the reading `playing` while its
+/// sample sounds, which stays enabled whatever the model's state, else Play, enabled only while
+/// the model `speaks`.
+fn sample_button(code: &str, shown: &str, speaks: bool, playing: Option<u64>) -> SampleButton {
+    let (icon, name, command) = match playing {
+        Some(reading) => (
+            Lucide::Square,
+            key!("settings.read_aloud.stop_sample"),
+            Command::new(STOP, json!({ "reading": reading })),
+        ),
+        None => (
+            Lucide::Play,
+            key!("settings.read_aloud.play_sample"),
+            Command::new(PLAY_SAMPLE, json!({ "language": code, "voice": shown })),
+        ),
+    };
+    let disabled = playing.is_none() && !speaks;
+    let tooltip = if disabled {
+        key!("read_aloud.voices.sample_unavailable")
+    } else {
+        name
+    };
+    SampleButton {
+        icon,
+        name,
+        command,
+        disabled,
+        tooltip,
+    }
 }
 
 /// What a voice dropdown adds to its label: padding, the caret and its gap, the border and
@@ -733,6 +765,37 @@ mod tests {
         );
         assert_eq!(sample_of_row(uk, "ru", "uk-m3"), None);
         assert_eq!(sample_of_row(None, "uk", "uk-m3"), None, "nothing sounds");
+    }
+
+    #[test]
+    fn a_rows_stop_stays_enabled_while_its_sample_sounds_and_play_needs_the_model() {
+        let play = Command::new(PLAY_SAMPLE, json!({ "language": "de", "voice": "de-f2" }));
+        let stop = Command::new(STOP, json!({ "reading": 7 }));
+        for (speaks, playing, stops, disabled) in [
+            (true, None, false, false),
+            (false, None, false, true),
+            (true, Some(7), true, false),
+            (false, Some(7), true, false),
+        ] {
+            let button = sample_button("de", "de-f2", speaks, playing);
+            let case = format!("speaks {speaks}, playing {playing:?}");
+            if stops {
+                assert!(matches!(button.icon, Lucide::Square), "{case}");
+                assert_eq!(button.name, "settings.read_aloud.stop_sample", "{case}");
+                assert_eq!(button.command, stop, "{case}");
+            } else {
+                assert!(matches!(button.icon, Lucide::Play), "{case}");
+                assert_eq!(button.name, "settings.read_aloud.play_sample", "{case}");
+                assert_eq!(button.command, play, "{case}");
+            }
+            assert_eq!(button.disabled, disabled, "{case}");
+            let tooltip = if disabled {
+                "read_aloud.voices.sample_unavailable"
+            } else {
+                button.name
+            };
+            assert_eq!(button.tooltip, tooltip, "{case}");
+        }
     }
 
     #[test]

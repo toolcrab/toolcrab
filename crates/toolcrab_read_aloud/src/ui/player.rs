@@ -1,8 +1,9 @@
-//! The player: a bar in the one panel place (`toolcrab_ui::panel`) from the moment a reading is
-//! accepted until it ends, with the language and the whole text in a scrolling area that marks
-//! the unit spoken and follows it (a click on a unit goes to it), a line of the place in the text
-//! (a click goes to the unit under it) with its counter, and the buttons Previous, Repeat, Speed
-//! (a menu of the speeds), then Pause / Resume and Stop at the right edge.
+//! The player: a bar in the one panel place (`toolcrab_ui::panel`) from the moment a reading
+//! other than a sample is accepted until it ends, with the language and the whole text in a
+//! scrolling area that marks the unit spoken and follows it (a click on a unit goes to it), a
+//! line of the place in the text (a click goes to the unit under it) with its counter, and the
+//! buttons Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the
+//! right edge.
 //! Its text stays in the UI: the bar has no title and nothing of it reaches a command, a log or
 //! the status.
 
@@ -340,7 +341,8 @@ fn shown(cx: &App) -> Option<Bar> {
     bar(status, player.place.read(cx).place.as_ref())
 }
 
-/// Claims the one panel place while a reading runs and shows the bar while it holds it.
+/// Claims the one panel place while a reading other than a sample runs and shows the bar while
+/// it holds it.
 fn place(cx: &mut App) {
     let up = shown(cx).is_some();
     toolcrab_ui::panel::claim(Occupant::Player, up.then_some(FIRMNESS), cx);

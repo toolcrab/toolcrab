@@ -1,7 +1,7 @@
 //! The quick-strip buttons of Read aloud, in the panel the tray icon opens and in the island:
 //! Read selection and Read clipboard, which open the setup while the voice model is missing,
 //! disabled with the reason while the voice model cannot read otherwise, and Pause / Resume and
-//! Stop reading, which show by themselves while a reading runs.
+//! Stop reading, which show by themselves while a reading other than a sample runs.
 
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Subscription, Window};
@@ -86,14 +86,14 @@ impl Action {
         }
     }
 
-    /// Shows only by itself, while a reading runs.
+    /// Shows only by itself, while a reading other than a sample runs.
     fn while_reading(self) -> bool {
         matches!(self, Action::Pause | Action::Stop)
     }
 }
 
 /// The buttons of the strips, after dictation's (45). Pause and Stop are automatic-only: they
-/// show by themselves while a reading runs and are never chosen.
+/// show by themselves while a reading other than a sample runs and are never chosen.
 pub(crate) fn specs() -> Vec<QuickSpec> {
     Action::ALL
         .into_iter()

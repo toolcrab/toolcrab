@@ -1264,7 +1264,7 @@ fn a_read_command_answers_a_poll_until_the_speech_and_never_the_text() {
 }
 
 #[test]
-fn play_sample_reads_the_languages_sentence_in_the_voice_asked_at_normal_speed() {
+fn play_sample_reads_the_languages_sentence_in_the_voice_asked() {
     let model = Arc::new(ReadsSeven::default());
     let mut feature = seven_over(model.clone(), Arc::default());
     feature.shared.set_settings(ReadAloudSettings {
@@ -1280,7 +1280,7 @@ fn play_sample_reads_the_languages_sentence_in_the_voice_asked_at_normal_speed()
     );
     let reading = *lock(&model.readings).last().unwrap();
     assert_eq!(reading.source, Source::Sample(sample("uk")));
-    assert_eq!((reading.speed, reading.language), (1.0, Language::Uk));
+    assert_eq!(reading.language, Language::Uk);
     let chosen: Vec<&str> = reading.voices.iter().flatten().map(|v| v.id).collect();
     assert_eq!(chosen, ["uk-mlow"], "the row's voice, not the stored one");
 
@@ -1306,18 +1306,13 @@ fn play_sample_reads_the_languages_sentence_in_the_voice_asked_at_normal_speed()
 }
 
 #[test]
-fn a_sample_ignores_the_speed_set_and_keeps_it_for_the_next_reading() {
+fn a_sample_keeps_the_speed_set_for_the_next_reading() {
     let model = Arc::new(ReadsSeven::default());
     let mut feature = seven_over(model.clone(), Arc::default());
     for percent in [MIN_SPEED_PERCENT, 75, 100, MAX_SPEED_PERCENT] {
         feature.shared.set_settings(at_speed(&feature, percent));
         let args = json!({ "language": "en", "voice": "auto" });
         feature.handle(Command::new(PLAY_SAMPLE, args)).unwrap();
-        assert_eq!(
-            lock(&model.readings).last().unwrap().speed,
-            1.0,
-            "{percent}"
-        );
         assert_eq!(lock(&feature.shared.settings).speed_percent, percent);
         run(&mut feature, READ_CLIPBOARD).unwrap();
         let speed = lock(&model.readings).last().unwrap().speed;

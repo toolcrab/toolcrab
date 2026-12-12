@@ -8,8 +8,9 @@
 //! `Keep::AtOnce` while the player plays the rest. A reading that a recording, the other voice or
 //! a newer reading overtakes before it sounds is dropped: it would sound after them or silence a
 //! newer one. The user may pause, go back, repeat and change the speed of the reading that runs
-//! (`Control`); a pause longer than the limit ends it as a stop. Each unit's text is kept for the
-//! user's player (`ReadPlace`) until the reading ends; it reaches no answer, log or notice.
+//! (`Control`), a speed change on a sample doing nothing; a pause longer than the limit ends it
+//! as a stop. Each unit's text is kept for the user's player (`ReadPlace`) until the reading
+//! ends; it reaches no answer, log or notice.
 //! The hold starts with the first piece the reading voices. A sample plays its voice's recording
 //! shipped in the app (`samples`), never the model, always at 1.0 and with no player.
 
@@ -144,7 +145,7 @@ pub(crate) trait Sounds: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reading {
     pub source: Source,
-    /// The player's speed, 1.0 at the voice's own pace; a sample plays at 1.0 whatever it says.
+    /// The player's speed, 1.0 at the voice's own pace.
     pub speed: f32,
     /// The language of text whose own cannot be told, and the language whose voice (chosen, else
     /// recommended) reads a language without voices.

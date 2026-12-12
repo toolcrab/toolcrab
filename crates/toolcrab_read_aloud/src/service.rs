@@ -165,9 +165,9 @@ pub trait Model: Send + Sync {
     /// A read the app refused before asking for it, for `error`, as a refused `read`: the
     /// reading that runs stops, then the user is told.
     fn refuse(&self, error: ReadError);
-    /// Does `control` on the reading that runs; refused when none runs. The status shows the
-    /// pause asked for at once; the sound follows shortly, and an output that cannot start
-    /// again ends the reading as failed.
+    /// Does `control` on the reading that runs; refused when none runs, and a speed change on a
+    /// sample does nothing. The status shows the pause asked for at once; the sound follows
+    /// shortly, and an output that cannot start again ends the reading as failed.
     fn control(&self, control: Control) -> Result<(), ControlError>;
     /// Where the reading that runs is, for the user's player only; `None` until its text is
     /// prepared and once it ended.

@@ -1045,9 +1045,9 @@ impl Feature for ReadAloudFeature {
             CommandSpec {
                 name: PLAY_SAMPLE.into(),
                 description: "Read the app's sample sentence aloud in a language and voice. \
-                              It reads at the reading speed, as a reading: it stops a reading \
-                              that runs and answers as read_aloud.read_clipboard does. The \
-                              user's only: an agent never makes the computer speak."
+                              It plays at normal speed, whatever the speed set; it stops a \
+                              reading that runs and answers as read_aloud.read_clipboard does. \
+                              The user's only: an agent never makes the computer speak."
                     .into(),
                 params: json!({
                     "type": "object",
@@ -1140,7 +1140,7 @@ impl Feature for ReadAloudFeature {
                 let voices: Chosen = LANGUAGES.map(|(known, _)| chosen.filter(|_| known == code));
                 let reading = Reading {
                     source: Source::Sample(sample(code)),
-                    speed: 1.0,
+                    speed: lock(&self.shared.settings).speed(),
                     language: language_of(code),
                     voices,
                 };
