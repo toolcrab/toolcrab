@@ -29,9 +29,10 @@ impl Clock for RealClock {
 pub const SAMPLES_PER_CHAR: usize = 1440;
 /// Pieces a unit's sound is delivered in.
 pub const CHUNKS: usize = 4;
-/// The size of every sample: a steady 600 Hz square wave at 24 kHz, not silence. Its sign
-/// flips every [`HALF_PERIOD`] samples (from +): a steady level would be a drift below hearing.
+/// The size of every sample of the fake's square wave, not silence: its sign flips every
+/// [`HALF_PERIOD`] samples (from +), as a steady level would be a drift below hearing.
 pub const LEVEL: i16 = 1000;
+/// Samples per half period: 600 Hz at the fake's 24 kHz.
 pub const HALF_PERIOD: usize = 20;
 
 /// A model loaded by `FakeEngine`.

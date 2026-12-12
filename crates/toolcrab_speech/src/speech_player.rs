@@ -31,8 +31,8 @@ use crate::wav::{I16_FULL_SCALE, i16_to_f32};
 pub const MIN_SPEED: f32 = 0.5;
 pub const MAX_SPEED: f32 = 2.0;
 
-/// The silence trim looks at windows this long; a window is speech when its peak is above
-/// `TRIM_LEVEL` of the loudest window's peak. It keeps `KEEP_BEFORE_MS` before the first
+/// The silence trim looks at windows this long; which windows are speech is told by
+/// [`speech_windows`] (`TRIM_LEVEL`, `HIGH_PASS_HZ`). It keeps `KEEP_BEFORE_MS` before the first
 /// speech window and `KEEP_AFTER_MS` after the last.
 const TRIM_WINDOW_MS: u32 = 10;
 const TRIM_LEVEL: f32 = 0.02;
@@ -450,9 +450,8 @@ struct Unit {
 
 impl Unit {
     fn new(clip: Clip, rate: u32) -> Self {
-        let raw: Vec<f32> = clip.samples.iter().map(|&v| i16_to_f32(v)).collect();
-        let (from, to) = speech_bounds(&raw, rate);
-        let cuts = inner_silences(&raw[from..to], rate);
+        let raw = floats(&clip.samples);
+        let (from, to, cuts) = trim(&raw, rate);
         let mut samples = cut_out(&raw[from..to], &cuts, ms(rate, FADE_MS));
         fade(&mut samples, ms(rate, FADE_MS));
         level(&mut samples);
@@ -481,6 +480,23 @@ impl Unit {
     fn len(&self) -> u32 {
         self.samples.len() as u32
     }
+}
+
+/// The length in samples of a unit's `samples` (mono at `rate`) as the player plays it: what
+/// its trim keeps.
+pub fn played_len(samples: &[i16], rate: u32) -> usize {
+    let (from, to, cuts) = trim(&floats(samples), rate);
+    to - from - cuts.iter().map(ExactSizeIterator::len).sum::<usize>()
+}
+
+fn floats(samples: &[i16]) -> Vec<f32> {
+    samples.iter().map(|&v| i16_to_f32(v)).collect()
+}
+
+/// What the trim keeps of `raw`: `from..to`, without the cuts inside (relative to `from`).
+fn trim(raw: &[f32], rate: u32) -> (usize, usize, Vec<std::ops::Range<usize>>) {
+    let (from, to) = speech_bounds(raw, rate);
+    (from, to, inner_silences(&raw[from..to], rate))
 }
 
 /// The part of `d` to keep: from `KEEP_BEFORE_MS` before the first speech window to

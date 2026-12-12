@@ -25,7 +25,7 @@ use toolcrab_speech::arbiter::{Arbiter, Era, Floor, Refused, Voice};
 use toolcrab_speech::cue::Cue;
 use toolcrab_speech::playback::{Output, PlayEnd};
 use toolcrab_speech::speech_player::{
-    Clip, MAX_SPEED, MIN_SPEED, Pauses, SpeechEvent, SpeechPlayer, read_aloud,
+    Clip, MAX_SPEED, MIN_SPEED, Pauses, SpeechEvent, SpeechPlayer, played_len, read_aloud,
 };
 use toolcrab_tts::engine::DEFAULT_SEED;
 use toolcrab_tts::models::ModelSet;
@@ -1148,8 +1148,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let mut hold = None;
         let mut voices = HashMap::new();
         let mut started = false;
-        // Before the player starts: the clips voiced from unit `held.0` on, for one start.
-        let mut held: (usize, Vec<Clip>) = (0, Vec::new());
+        // Before the player starts: the clips voiced from unit `held.0` on, for one start, each
+        // with the samples of it the player plays.
+        let mut held: (usize, Vec<(Clip, usize)>) = (0, Vec::new());
         loop {
             let ahead = |played: &Played| {
                 played.end.is_some()
@@ -1247,9 +1248,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 continue;
             }
             let rate = f64::from(SAMPLE_RATE);
+            // Raw, as `next` is: it measures the voicing's pace, not what is heard.
             let length = clip.samples.len() as f64 / rate;
-            held.1.push(clip);
-            let ready: usize = held.1.iter().map(|clip| clip.samples.len()).sum();
+            let audible = played_len(&clip.samples, SAMPLE_RATE);
+            held.1.push((clip, audible));
+            let ready: usize = held.1.iter().map(|held| held.1).sum();
             let (speed, moved) = {
                 let played = lock(&job.progress.played);
                 (f64::from(played.speed), played.next != held.0)
@@ -1274,7 +1277,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             }
             started = true;
             let first = held.0;
-            for (k, clip) in std::mem::take(&mut held.1).into_iter().enumerate() {
+            for (k, (clip, _)) in std::mem::take(&mut held.1).into_iter().enumerate() {
                 if !job.push(first + k, clip) {
                     return Ok(Ended::Stopped);
                 }

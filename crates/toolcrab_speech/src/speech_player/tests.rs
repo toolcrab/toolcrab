@@ -370,8 +370,9 @@ fn the_trim_takes_a_drift_below_hearing_for_silence() {
 }
 
 #[test]
-fn a_silence_inside_a_unit_over_800_ms_is_cut_to_800_ms_and_the_marks_follow() {
+fn a_silence_inside_a_unit_over_the_cap_is_cut_to_it_and_the_marks_follow() {
     let n = |ms: usize| ms * RATE as usize / 1_000;
+    let cap = MAX_INNER_SILENCE_MS as usize;
     // 0.5 s of tone, `quiet_ms` of silence, 0.5 s of tone; a mark at the second tone and one in
     // the silence 100 ms before it.
     let unit = |quiet_ms: usize| {
@@ -390,7 +391,13 @@ fn a_silence_inside_a_unit_over_800_ms_is_cut_to_800_ms_and_the_marks_follow() {
         )
     };
     let tones = 2 * n(500);
-    for (quiet_ms, kept_ms) in [(0, 0), (150, 150), (800, 800), (810, 800), (3_100, 800)] {
+    for (quiet_ms, kept_ms) in [
+        (0, 0),
+        (150, 150),
+        (cap, cap),
+        (cap + 10, cap),
+        (3_100, cap),
+    ] {
         let u = unit(quiet_ms);
         assert_eq!(u.len() as usize, tones + n(kept_ms), "{quiet_ms} ms");
         let second = n(500) + n(kept_ms);
@@ -402,9 +409,9 @@ fn a_silence_inside_a_unit_over_800_ms_is_cut_to_800_ms_and_the_marks_follow() {
     }
     // The join is faded: no step, the tones untouched.
     let heard: Vec<f32> = unit(3_100).samples.iter().map(|&v| i16_to_f32(v)).collect();
-    let at = n(500) + n(400);
-    assert_eq!(peak(&heard[n(500) + FADE..at + n(400) - FADE]), 0.0);
-    assert!(peak(&heard[..n(500)]) > 0.1 && peak(&heard[at + n(400)..]) > 0.1);
+    let at = n(500) + n(cap / 2);
+    assert_eq!(peak(&heard[n(500) + FADE..at + n(cap / 2) - FADE]), 0.0);
+    assert!(peak(&heard[..n(500)]) > 0.1 && peak(&heard[at + n(cap / 2)..]) > 0.1);
     // A drift counts as silence inside too.
     let drifting = Unit::new(
         clip(
@@ -418,9 +425,9 @@ fn a_silence_inside_a_unit_over_800_ms_is_cut_to_800_ms_and_the_marks_follow() {
         ),
         RATE,
     );
-    assert_eq!(drifting.len() as usize, tones + n(800));
+    assert_eq!(drifting.len() as usize, tones + n(cap));
     let heard: Vec<f32> = drifting.samples.iter().map(|&v| i16_to_f32(v)).collect();
-    let join = n(500) + n(400);
+    let join = n(500) + n(cap / 2);
     assert!(
         max_step(&heard[join - FADE..join + FADE]) < 0.01,
         "faded join"
@@ -440,10 +447,53 @@ fn inner_silences_cuts_only_between_speech() {
         zeros(n(1_000)),
         tone(n(500), 8_000.0),
     ]);
+    let keep = n(MAX_INNER_SILENCE_MS as usize / 2);
     assert_eq!(
         inner_silences(&two, RATE),
-        vec![n(500) + n(400)..n(1_500) - n(400)]
+        vec![n(500) + keep..n(1_500) - keep]
     );
+}
+
+#[test]
+fn the_played_length_is_the_length_of_the_unit_the_player_makes() {
+    let n = |ms: usize| ms * RATE as usize / 1_000;
+    let cap = MAX_INNER_SILENCE_MS as usize;
+    let cases = [
+        vec![],
+        zeros(n(500)),
+        framed(),
+        // No trim: speech from the first sample to the last.
+        tone(n(1_000), 8_000.0),
+        // Long padding and a long silence inside, as the model fills a generous budget.
+        [
+            zeros(n(1_000)),
+            tone(n(500), 8_000.0),
+            zeros(n(2_000)),
+            tone(n(500), 8_000.0),
+            zeros(n(1_000)),
+        ]
+        .concat(),
+        // A silence inside just at the cap and one over it.
+        [tone(n(500), 8_000.0), zeros(n(cap)), tone(n(500), 8_000.0)].concat(),
+        [
+            tone(n(500), 8_000.0),
+            zeros(n(cap + 10)),
+            tone(n(500), 8_000.0),
+        ]
+        .concat(),
+    ];
+    for samples in cases {
+        let made = Unit::new(clip(std::slice::from_ref(&samples), &[], false), RATE).len() as usize;
+        assert_eq!(
+            played_len(&samples, RATE),
+            made,
+            "{} samples",
+            samples.len()
+        );
+    }
+    assert_eq!(played_len(&framed(), RATE), FRAMED_LEN);
+    assert_eq!(played_len(&tone(n(1_000), 8_000.0), RATE), n(1_000));
+    assert_eq!(played_len(&zeros(n(500)), RATE), 0);
 }
 
 #[test]

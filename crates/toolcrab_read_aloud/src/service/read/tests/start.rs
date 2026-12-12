@@ -1,7 +1,8 @@
 //! The player's start: held for the next unit while the speech ready would end before it is
 //! voiced.
 
-use toolcrab_tts::fake::CHUNKS;
+use toolcrab_speech::speech_player::played_len;
+use toolcrab_tts::fake::{CHUNKS, HALF_PERIOD, LEVEL};
 
 use super::controls::{LONG, control, controlled, paused, player_paused};
 use super::*;
@@ -44,6 +45,54 @@ fn the_start_waits_for_one_more_unit_at_most() {
     assert!(!waits_for_next(1, 3.0, 0.5, 3.0, Some(6.0)));
     assert!(!waits_for_next(1, 3.0, 9.0, 3.0, None));
     assert!(!waits_for_next(2, 9.0, 18.0, 6.0, None));
+}
+
+/// `silent_s` of silence, `speech_s` of the fake's square wave, `silent_s` of silence.
+fn padded(silent_s: f64, speech_s: f64) -> Vec<i16> {
+    let n = |s: f64| (s * f64::from(SAMPLE_RATE)).round() as usize;
+    let wave = (0..n(speech_s)).map(|i| {
+        if (i / HALF_PERIOD).is_multiple_of(2) {
+            LEVEL
+        } else {
+            -LEVEL
+        }
+    });
+    let quiet = || std::iter::repeat_n(0, n(silent_s));
+    quiet().chain(wave).chain(quiet()).collect()
+}
+
+/// Seconds of `samples` as the start judges them: raw, and as the player plays them.
+fn raw_and_played(samples: &[i16]) -> (f64, f64) {
+    let rate = f64::from(SAMPLE_RATE);
+    let played = played_len(samples, SAMPLE_RATE) as f64 / rate;
+    (samples.len() as f64 / rate, played)
+}
+
+#[test]
+fn the_start_judges_the_speech_ready_by_what_will_play() {
+    // A 3 s unit, 2 s of it padding, voiced in 2 s; the next unit as long.
+    let (raw, played) = raw_and_played(&padded(1.0, 1.0));
+    assert!(played < 1.2, "padding trimmed: {played}");
+    assert!(
+        !waits_for_next(1, raw, 2.0, raw, Some(raw)),
+        "raw would start"
+    );
+    assert!(waits_for_next(1, played, 2.0, raw, Some(raw)), "it waits");
+    // The cap still ends the wait.
+    assert!(!waits_for_next(MAX_HELD, played, 2.0, raw, Some(raw)));
+    // A unit with no padding plays all of it: the same numbers as raw.
+    let (raw, played) = raw_and_played(&padded(0.0, 2.0));
+    assert_eq!(played, raw);
+    assert!(!waits_for_next(1, played, 2.0, raw, Some(raw)));
+    assert!(waits_for_next(1, played, 2.5, raw, Some(raw)));
+}
+
+#[test]
+fn played_speech_exactly_as_long_as_the_next_voicing_starts_at_once() {
+    let (raw, played) = raw_and_played(&padded(1.0, 1.0));
+    // The next unit, as long, is judged to take `played` seconds to voice: ready meets it.
+    assert!(!waits_for_next(1, played, played, raw, Some(raw)));
+    assert!(waits_for_next(1, played, played + 0.001, raw, Some(raw)));
 }
 
 #[test]
