@@ -443,37 +443,6 @@ fn each_language_is_read_in_its_chosen_voice_else_its_recommended_one() {
 }
 
 #[test]
-fn a_sample_is_read_whole_in_its_language_and_voice_and_replaces_a_reading() {
-    let rig = Rig::new("read-sample");
-    let first = rig.speaking();
-    // Russian-looking text read as Ukrainian: a sample is never detected anew.
-    let sample = rig
-        .read_with(
-            Source::Sample("Это был очень хороший день."),
-            Language::Uk,
-            &["uk-m3"],
-        )
-        .unwrap();
-    assert_eq!(rig.outcome(first), Outcome::Replaced);
-    rig.open();
-    assert_eq!(rig.ended(sample), Outcome::Finished { cut: false });
-    assert_eq!(rig.spoken().last().unwrap(), "Это был очень хороший день.");
-    assert_eq!(rig.voices_used().last().unwrap(), "uk-m3.rvq");
-    assert_eq!(
-        rig.sources.clipboard_reads.load(Ordering::SeqCst),
-        1,
-        "only the first"
-    );
-
-    let again = rig
-        .read_with(Source::Sample("Hello!"), Language::En, &[])
-        .unwrap();
-    assert_eq!(rig.ended(again), Outcome::Finished { cut: false });
-    assert_eq!(rig.voices_used().last().unwrap(), "en-f1.rvq", "auto");
-    rig.silent();
-}
-
-#[test]
 fn a_sample_without_the_model_is_refused_as_a_reading_is() {
     let rig = Rig::with("sample-no-model", false, |_| {});
     let no_model = State::Unready(Reason::NoModel);
@@ -1354,7 +1323,7 @@ fn a_refusal_outside_read_stops_the_reading_that_runs_then_tells() {
 mod blocks;
 mod controls;
 mod ducking;
-mod sample_cache;
+mod sample_recording;
 mod seek;
 mod stall;
 mod start;

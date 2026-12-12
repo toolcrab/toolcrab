@@ -44,8 +44,10 @@ pre-release.
 - Read aloud: Settings → Read aloud → Voices chooses one voice per language, Automatic or a
   built-in voice, with a play button (Play sample) at the right of each row to hear it first; it
   is greyed out until the voice model is ready. A new voice applies from the next reading.
-- Read aloud: a voice's sample is kept once it was played and then plays at once, without loading
-  the voice model; deleting the voice model removes the samples kept.
+- Read aloud: every voice's sample is recorded with the voice model and built into the app, so
+  Play sample plays at once, the first time too, without loading the voice model. The samples an
+  earlier build kept beside the voice model are removed after the next sample played or with the
+  voice model.
 - Read aloud: a word or two such as "Hello!" is read with the sentence next to it, and a reading
   waits to start until it can go on without a pause after its first part.
 - Read aloud: the voice model voices speech about twice as fast, and a breath the voice adds

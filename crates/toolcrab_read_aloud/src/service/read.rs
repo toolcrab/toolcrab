@@ -10,11 +10,10 @@
 //! newer one. The user may pause, go back, repeat and change the speed of the reading that runs
 //! (`Control`); a pause longer than the limit ends it as a stop. Each unit's text is kept for the
 //! user's player (`ReadPlace`) until the reading ends; it reaches no answer, log or notice.
-//! The hold starts with the first piece the reading voices. A sample's units are kept on disk
-//! once voiced (`samples`) and played from there without the model; the reading that stored one
-//! removes the files no shipped voice's sample names.
+//! The hold starts with the first piece the reading voices. A sample plays its voice's recording
+//! shipped in the app (`samples`), never the model.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -30,13 +29,12 @@ use toolcrab_speech::speech_player::{
     Clip, MAX_SPEED, MIN_SPEED, Pauses, SpeechEvent, SpeechPlayer, played_len, read_aloud,
 };
 use toolcrab_tts::engine::DEFAULT_SEED;
-use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::voices::{self, recommended_voice};
 use toolcrab_tts::{
     Engine, Error, Language, Piece, PrepareOptions, SAMPLE_RATE, SpeechHolder, Unit,
 };
 
-use super::samples::{self, Key, SAMPLES_DIR};
+use super::samples;
 use super::{Inner, Reason, State, VoiceModel, lock};
 
 /// The most characters one reading takes; longer text is cut (`within_limit`). About 20 minutes
@@ -217,44 +215,12 @@ fn prepare_options(language: Language) -> PrepareOptions {
 
 /// The pieces of sample `text` in `language`: each read in it, as a short sample may look like a
 /// neighbour language.
-fn sample_pieces(text: &str, language: Language) -> Vec<Piece> {
+pub(super) fn sample_pieces(text: &str, language: Language) -> Vec<Piece> {
     let mut pieces = toolcrab_tts::prepare(text, &prepare_options(language));
     for piece in &mut pieces {
         piece.language = language;
     }
     pieces
-}
-
-/// The audio file names of every unit of every language's sample in each of its shipped voices,
-/// voiced with `set` in `steps`.
-fn sample_names(set: &'static ModelSet, steps: u32) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for &(code, language) in &crate::LANGUAGES {
-        let pieces = sample_pieces(crate::sample(code), language);
-        for voice in voices::voices(language) {
-            for piece in &pieces {
-                names.insert(sample_key(set, voice, piece, steps).name());
-            }
-        }
-    }
-    names
-}
-
-fn sample_key<'a>(
-    set: &'static ModelSet,
-    voice: &'static voices::Voice,
-    piece: &'a Piece,
-    steps: u32,
-) -> Key<'a> {
-    Key {
-        app: env!("CARGO_PKG_VERSION"),
-        set,
-        voice,
-        text: &piece.text,
-        duration: piece.duration,
-        steps,
-        seed: DEFAULT_SEED,
-    }
 }
 
 /// Each piece's block kind and list marker (`UnitText`), one per piece.
@@ -1105,7 +1071,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     /// The reading's thread: reads, then says how it ended (`Ending`).
     fn run(&self, job: &Arc<Job>, holder: &SpeechHolder<E>, reading: Reading) {
-        let mut stored = false;
+        let sample = matches!(reading.source, Source::Sample(_));
         // The end is told when `ending` drops, before the old files are swept.
         {
             let mut ending = Ending {
@@ -1114,12 +1080,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 cut: false,
                 result: None,
             };
-            let result = self.read_out(job, holder, reading, &mut ending.cut, &mut stored);
+            let result = self.read_out(job, holder, reading, &mut ending.cut);
             ending.result = Some(result);
         }
-        if stored {
-            let keep = sample_names(self.set, self.steps);
-            samples::keep_only(&self.dir.join(SAMPLES_DIR), &keep);
+        if sample {
+            samples::forget_old(&self.dir);
         }
     }
 
@@ -1167,7 +1132,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
         holder: &SpeechHolder<E>,
         reading: Reading,
         cut: &mut bool,
-        stored: &mut bool,
     ) -> Result<Ended, ReadError> {
         let (found, nothing) = match reading.source {
             Source::Clipboard => (self.sources.clipboard(), ReadError::EmptyClipboard),
@@ -1190,15 +1154,15 @@ impl<E: Engine + 'static> VoiceModel<E> {
             (Found::Nothing, _) => (Vec::new(), Vec::new()),
             (Found::CopyOnly, _) => return Err(ReadError::CopyFirst),
         };
-        // Of a sample: each unit's audio file name, and its audio when kept on disk.
-        let mut kept: Vec<(String, Option<Vec<i16>>)> = Vec::new();
+        // Of a sample: each unit's recorded audio.
+        let mut recorded = Vec::new();
         if let Source::Sample(_) = reading.source {
-            let dir = self.dir.join(SAMPLES_DIR);
-            for piece in &pieces {
-                let voice = self.chosen(piece.language, &reading)?;
-                let name = sample_key(self.set, voice, piece, self.steps).name();
-                let audio = samples::load(&dir, &name);
-                kept.push((name, audio));
+            let voice = self.chosen(reading.language, &reading)?;
+            recorded = samples::decode(voice.sample).map_err(ReadError::Failed)?;
+            if recorded.len() != pieces.len() {
+                return Err(ReadError::Failed(
+                    "the sample's recording does not match its text".into(),
+                ));
             }
         }
         if job.cancelled() {
@@ -1271,7 +1235,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             }
             let piece = &pieces[n];
             let mut began = None;
-            let samples = if let Some((_, Some(audio))) = kept.get(n) {
+            let samples = if let Some(audio) = recorded.get(n) {
                 audio.clone()
             } else {
                 if hold.is_none() {
@@ -1300,21 +1264,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 }
                 if job.cancelled() {
                     return Ok(Ended::Stopped);
-                }
-                if let Some((name, audio)) = kept.get_mut(n) {
-                    match samples::store(&self.dir.join(SAMPLES_DIR), name, &samples) {
-                        Ok(true) => {
-                            *audio = Some(samples.clone());
-                            *stored = true;
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            log::warn!(
-                                "read aloud: cannot keep a sample's audio: {}",
-                                error.kind()
-                            );
-                        }
-                    }
                 }
                 samples
             };

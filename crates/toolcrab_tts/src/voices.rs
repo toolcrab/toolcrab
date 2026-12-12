@@ -1,6 +1,7 @@
 //! The reference voices the app ships: a fixed set per reading language, each a pre-encoded
 //! `.rvq` (made with `omnivoice-tokenizer-Q8_0.gguf`) and the exact text spoken in it, embedded
-//! from `voices/<language>/<id>.{rvq,txt}`. No display names here.
+//! from `voices/<language>/<id>.{rvq,txt}`, with its recorded sample (`<id>.ogg`, made by
+//! `scripts/record-voice-samples.sh`). No display names here.
 
 use std::fs;
 use std::io;
@@ -37,6 +38,10 @@ pub struct Voice {
     pub rvq: &'static [u8],
     /// What is spoken in the reference, the engine's `voice_text`; no trailing whitespace.
     pub text: &'static str,
+    /// The voice reading its language's sample (`toolcrab_read_aloud`), recorded with the model:
+    /// a chained Ogg Vorbis, one logical stream per unit of the sample, stereo with both
+    /// channels equal, at [`crate::SAMPLE_RATE`].
+    pub sample: &'static [u8],
 }
 
 macro_rules! voice {
@@ -49,6 +54,7 @@ macro_rules! voice {
             rvq: include_bytes!(concat!("../voices/", $dir, "/", $dir, "-", $name, ".rvq")),
             text: include_str!(concat!("../voices/", $dir, "/", $dir, "-", $name, ".txt"))
                 .trim_ascii_end(),
+            sample: include_bytes!(concat!("../voices/", $dir, "/", $dir, "-", $name, ".ogg")),
         }
     };
 }

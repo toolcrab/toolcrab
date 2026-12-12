@@ -19,6 +19,7 @@ app, the Windows installer, the `.deb` and the AppImage) carries this file, the 
 | omnivoice.cpp a650381 (text to speech, in the `toolcrab-tts` helper program, not in the app binary) | Vendored in `vendor/omnivoice.cpp/` from <https://github.com/ServeurpersoCom/omnivoice.cpp>, with the changes in `vendor/omnivoice.cpp.patch`; built from source | MIT, Copyright (c) 2023-2026 The omnivoice.cpp authors (`vendor/omnivoice.cpp/LICENSE`) |
 | ggml fork ef4555b (the runtime of omnivoice.cpp, separate from the app's ggml) | Vendored in `vendor/omnivoice.cpp/ggml/` from <https://github.com/ServeurpersoCom/ggml>; built from source | MIT, Copyright (c) 2023-2026 The ggml authors (`vendor/omnivoice.cpp/ggml/LICENSE`) |
 | Unicode CLDR number spellout rules, tag `release-49` (numbers as words for read-aloud) | Vendored as plain text in `crates/toolcrab_tts/data/rbnf/` from <https://github.com/unicode-org/cldr> | Unicode-3.0, Copyright © Unicode, Inc. (`crates/toolcrab_tts/data/rbnf/LICENSE-UNICODE.txt`, also at the end of `THIRD-PARTY-LICENSES.txt`) |
+| `ogg` 0.8.0 (the container of the voices' recorded samples, read through `lewton` 0.10.2, which is MIT OR Apache-2.0) | crates.io | BSD-3-Clause |
 | `webpki-roots` 1.0.12 (the root certificates `ureq` trusts when it downloads a model) | crates.io | CDLA-Permissive-2.0 |
 
 ## Downloaded at run time, not shipped
@@ -38,7 +39,7 @@ licence and terms.
 | Gemma 4 E2B (text actions) | `gemma-4-E2B-it-Q4_K_M.gguf` | <https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF> | See the model's page |
 | Gemma 4 E4B (the default text model) | `gemma-4-E4B-it-Q4_K_M.gguf` | <https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF> | See the model's page |
 | Gemma 4 12B | `gemma-4-12b-it-Q4_K_M.gguf` | <https://huggingface.co/unsloth/gemma-4-12b-it-GGUF> | See the model's page |
-| OmniVoice voice model `omnivoice-q8` or `omnivoice-q4` (Read aloud; the computer gets one set, the model with its audio tokenizer) | `omnivoice-base-Q8_0.gguf` + `omnivoice-tokenizer-Q8_0.gguf`, or `omnivoice-base-Q4_K_M.gguf` + `omnivoice-tokenizer-Q4_K_M.gguf` | <https://huggingface.co/Serveurperso/OmniVoice-GGUF> (GGUF of <https://huggingface.co/k2-fsa/OmniVoice>) | Weights CC BY-NC 4.0, non-commercial use only; the audio tokenizer under the Boson Higgs Audio 2 Community License. The reference voices built into the app (`crates/toolcrab_tts/voices/`) are outputs of this model |
+| OmniVoice voice model `omnivoice-q8` or `omnivoice-q4` (Read aloud; the computer gets one set, the model with its audio tokenizer) | `omnivoice-base-Q8_0.gguf` + `omnivoice-tokenizer-Q8_0.gguf`, or `omnivoice-base-Q4_K_M.gguf` + `omnivoice-tokenizer-Q4_K_M.gguf` | <https://huggingface.co/Serveurperso/OmniVoice-GGUF> (GGUF of <https://huggingface.co/k2-fsa/OmniVoice>) | Weights CC BY-NC 4.0, non-commercial use only; the audio tokenizer under the Boson Higgs Audio 2 Community License. The reference voices built into the app and their recorded samples (`crates/toolcrab_tts/voices/`, the `.rvq` and `.ogg` files) are outputs of this model |
 
 The exact URLs, sizes and checksums are in `crates/toolcrab_speech/src/models.rs` (speech),
 `crates/toolcrab_dictation/src/service/text_model.rs` (text) and `crates/toolcrab_tts/src/models.rs`

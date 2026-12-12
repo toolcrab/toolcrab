@@ -4,8 +4,8 @@
 //! the disk, the search for the helper, a download, a deletion, the drop of the holder) runs on
 //! a thread of its own; the calls of the feature only read and change the cached state. Each
 //! change is published as a `Status`. At quit, `finish_stops` waits for the holders a stop drops.
-//! `read` reads text aloud with the model; `samples` keeps the audio of the app's samples, removed
-//! with the model.
+//! `read` reads text aloud with the model; `samples` decodes the voices' samples shipped in the
+//! app.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -613,7 +613,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let failure = match result {
             Ok(removed) => {
                 log::info!("read aloud: voice model deleted ({removed})");
-                samples::forget(&self.dir.join(samples::SAMPLES_DIR));
+                samples::forget_old(&self.dir);
                 None
             }
             Err(error) => {
