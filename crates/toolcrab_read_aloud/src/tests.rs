@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
@@ -287,6 +288,7 @@ fn feature(dir: &std::path::Path, budget: &Arc<Budget>) -> (ReadAloudFeature, St
             *lock(&slot) = Some(model.clone());
             Ok(model as Arc<dyn Model>)
         }),
+        hold_selections: Holds::default().source(),
         ..ReadAloudFeature::default()
     }
     .with_budget(budget.clone());
@@ -469,8 +471,68 @@ fn a_keep_changed_after_the_start_reaches_the_holder() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Counts the selection holds a feature took and how many of them it still keeps.
+#[derive(Clone, Default)]
+struct Holds {
+    taken: Arc<AtomicUsize>,
+    kept: Arc<AtomicUsize>,
+}
+
+struct FakeHold(Arc<AtomicUsize>);
+
+impl SelectionHold for FakeHold {}
+
+impl Drop for FakeHold {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Holds {
+    fn source(&self) -> Box<HoldSelections> {
+        let holds = self.clone();
+        Box::new(move || {
+            holds.taken.fetch_add(1, Ordering::SeqCst);
+            holds.kept.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(FakeHold(holds.kept.clone())) as Box<dyn SelectionHold>)
+        })
+    }
+
+    /// How many were taken and how many are kept.
+    fn count(&self) -> (usize, usize) {
+        (
+            self.taken.load(Ordering::SeqCst),
+            self.kept.load(Ordering::SeqCst),
+        )
+    }
+}
+
+#[test]
+fn the_selection_hold_is_kept_from_a_start_to_its_stop_only() {
+    let holds = Holds::default();
+    let mut feature = ReadAloudFeature {
+        start_model: Box::new(|_, _, _, _, _, _, _| {
+            Ok(Arc::new(ReadsSeven::default()) as Arc<dyn Model>)
+        }),
+        hold_selections: holds.source(),
+        ..ReadAloudFeature::default()
+    };
+    assert_eq!(holds.count(), (0, 0), "none before the start");
+    feature.start().unwrap();
+    assert_eq!(holds.count(), (1, 1), "taken on the start");
+    feature.stop();
+    assert_eq!(holds.count(), (1, 0), "dropped on the stop");
+    feature.stop();
+    assert_eq!(holds.count(), (1, 0), "a second stop drops nothing more");
+    feature.start().unwrap();
+    assert_eq!(holds.count(), (2, 1), "taken anew on a new start");
+    drop(feature);
+    assert_eq!(holds.count(), (2, 0), "dropped with the feature");
+}
+
 #[test]
 fn a_failed_start_leaves_no_status_behind() {
+    let holds = Holds::default();
     let mut feature = ReadAloudFeature {
         start_model: Box::new(|_, _, _, _, publish, _, _| {
             publish(Status {
@@ -484,12 +546,14 @@ fn a_failed_start_leaves_no_status_behind() {
             });
             Err(anyhow!("no thread for the start"))
         }),
+        hold_selections: holds.source(),
         ..ReadAloudFeature::default()
     };
     assert_eq!(
         feature.start().unwrap_err().to_string(),
         "no thread for the start"
     );
+    assert_eq!(holds.count(), (0, 0), "no hold without a model");
     assert!(feature.shared().status().is_none());
     assert_eq!(
         run(&mut feature, STATUS).unwrap_err().to_string(),
@@ -829,6 +893,7 @@ fn seven_over(model: Arc<ReadsSeven>, tell: Arc<Mutex<Option<Tell>>>) -> ReadAlo
             *lock(&tell) = Some(given);
             Ok(model.clone() as Arc<dyn Model>)
         }),
+        hold_selections: Holds::default().source(),
         ..ReadAloudFeature::default()
     };
     feature.start().unwrap();
@@ -1104,6 +1169,7 @@ fn reading_feature(
             };
             Ok(service::start(deps, keep, publish)? as Arc<dyn Model>)
         }),
+        hold_selections: Holds::default().source(),
         ..ReadAloudFeature::default()
     };
     feature.start().unwrap();

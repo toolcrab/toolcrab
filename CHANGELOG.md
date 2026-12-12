@@ -53,13 +53,8 @@ pre-release.
 - Read aloud: a word a web page splits with a hyphen at a line end is read as one word, and the
   last word of a web selection is read whole, whichever way the selection was dragged and also
   when it starts in the middle of a paragraph.
-- Read aloud: a web selection that starts in the middle of a paragraph, after a word the page
-  splits at a line end, starts where it was selected instead of a few letters earlier.
-- Clipboard: copy on select copies a web selection of a heading and a paragraph with the line
-  break between them, without the hyphens the page draws at line ends and with its last word
-  whole, also when the mouse button is released over the heading.
 - Read aloud: a silence longer than 0.8 s inside a part is shortened.
-- Read aloud on macOS: Read selection reads a web selection in Chrome, Edge, Brave and other
+- Read aloud (macOS): Read selection reads a web selection in Chrome, Edge, Brave and other
   Chromium browsers also while copy on select is off. While the module is on, the browser in
   front builds the page's accessibility tree, as copy on select has it do; it is switched off
   again when the module is turned off or Toolcrab quits. In the first two seconds after the
@@ -78,6 +73,16 @@ pre-release.
   yourself.
 - The dictation panel and the player bar now follow Hide from screen capture
   (`[general] hide_from_capture`), like the other windows.
+
+### Fixed
+
+- Read aloud and Clipboard (copy on select): a web selection that starts in the middle of a
+  paragraph, after a word the page splits at a line end, starts where it was selected instead of
+  a few letters earlier; a short selection there, or one that starts with a space, holds nothing
+  from outside it.
+- Clipboard: copy on select also repairs a web selection when the mouse button is released over
+  its heading or the text under the pointer (line break kept, drawn hyphens dropped, last word
+  whole).
 
 ## [0.2.2] - 2026-12-06
 

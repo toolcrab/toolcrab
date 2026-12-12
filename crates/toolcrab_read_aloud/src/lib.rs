@@ -523,6 +523,9 @@ type StartModel = dyn Fn(
     Moved,
 ) -> Result<Arc<dyn Model>>;
 
+/// Takes the hold that keeps other apps' selections readable (`ReadAloudFeature::hold_selections`).
+type HoldSelections = dyn Fn() -> Option<Box<dyn SelectionHold>>;
+
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
 /// Gets each refusal or failure of a reading the user is told of in a notice, from any thread.
@@ -624,6 +627,7 @@ pub struct ReadAloudFeature {
     /// Lowers other apps while a reading sounds.
     ducking: Ducking,
     start_model: Box<StartModel>,
+    hold_selections: Box<HoldSelections>,
     /// Keeps other apps' selections readable while the feature runs.
     hold: Option<Box<dyn SelectionHold>>,
 }
@@ -636,17 +640,14 @@ impl Default for ReadAloudFeature {
             arbiter: Arbiter::default(),
             ducking: Ducking::default(),
             start_model: Box::new(start_system),
+            hold_selections: Box::new(hold_system_selections),
             hold: None,
         }
     }
 }
 
-/// The system's hold on selections (`SelectionSource::hold`); none in this crate's tests, where
-/// it would switch the app in front's Accessibility tree on.
-fn hold_selections() -> Option<Box<dyn SelectionHold>> {
-    if cfg!(test) {
-        return None;
-    }
+/// The system's hold on selections (`SelectionSource::hold`).
+fn hold_system_selections() -> Option<Box<dyn SelectionHold>> {
     toolcrab_platform::system_selection()
         .ok()
         .map(|source| source.hold())
@@ -875,11 +876,13 @@ impl Feature for ReadAloudFeature {
         );
         match started {
             Ok(model) => {
-                // Under `settings`, so a change made meanwhile reaches the model after this.
-                let settings = lock(&self.shared.settings);
-                model.set_duck(settings.duck_level());
-                *lock(&self.shared.model) = Some(model);
-                self.hold = hold_selections();
+                {
+                    // Under `settings`, so a change made meanwhile reaches the model after this.
+                    let settings = lock(&self.shared.settings);
+                    model.set_duck(settings.duck_level());
+                    *lock(&self.shared.model) = Some(model);
+                }
+                self.hold = (self.hold_selections)();
                 Ok(())
             }
             Err(error) => {

@@ -341,6 +341,22 @@ fn cases() -> Vec<Case> {
             false,
             "щики и капельный",
         ),
+        // Chrome gives "к", all of it before the word, as the selection after three drawn hyphens.
+        case(
+            "a word shorter than the drawn hyphens before it",
+            "и капель",
+            "и",
+            false,
+            "и",
+        ),
+        // Chrome gives "‐ки ": what is left past the part before it is a space.
+        case(
+            "starting with a space after drawn hyphens",
+            " и к",
+            "к",
+            false,
+            " и к",
+        ),
         // Chrome gives the list markers it draws as selected text.
         case(
             "heading and list",

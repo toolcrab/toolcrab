@@ -30,7 +30,9 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_s
 
 use super::ax::{self, Owned};
 use super::primary_height;
-use crate::selection_text::{End, Kept, Reach, end_of, repair, solid_len, start_of};
+use crate::selection_text::{
+    Kept, Reach, end_of, repair, solid_len, start_of, unrepaired, within_leaf,
+};
 use crate::{
     CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect, Selected,
     SelectionEnd, SelectionGesture, SelectionHold, SelectionRead, SelectionSource, SelectionWatch,
@@ -889,6 +891,9 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
             return Found::Secure;
         }
         if let Some((text, route)) = selected_text(element, deadline) {
+            if text.is_empty() {
+                return Found::Nothing;
+            }
             let role = ax::string_attribute(element, ns_string!("AXRole"));
             let traits = Traits {
                 role: role.as_deref(),
@@ -917,9 +922,10 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
     Found::Nothing
 }
 
-/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText`, else
-/// the string of its `AXSelectedTextRange`, else of its text markers; the first and the last
-/// [`web_repaired`] with [`blocks`] when it has text markers.
+/// The selected text of `element` and how it was read: its `AXSelectedText`, else the string of
+/// its `AXSelectedTextRange`, else of its text markers; the `AXSelectedText` and text-marker
+/// strings are [`web_repaired`] with [`blocks`] when it has text markers. Empty only when all the
+/// browser gave lay outside the selection.
 fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static str)> {
     let found = |text: Option<String>| text.filter(|text| !text.is_empty());
     let by_markers = || {
@@ -971,13 +977,26 @@ enum Left {
 }
 
 /// `plain` repaired with the blocks of `element`'s selection ([`blocks`], [`repair`]), `None` when
-/// it stays as it is; and why all or part of it stays.
+/// it stays as it is; and why all or part of it stays. What the browser put in front of it goes
+/// on every path, all of it when nothing else was selected.
 fn web_repaired(element: &Owned, plain: &str, deadline: Instant) -> (Option<String>, Option<Left>) {
-    let Some((early, blocks, reach)) = blocks(element, plain, deadline) else {
-        return (None, Some(Left::NoMarkerRange));
+    let (early, blocks, reach) = match blocks(element, plain, deadline) {
+        None => return (None, Some(Left::NoMarkerRange)),
+        Some(Walk::InLeaf(read)) => return (Some(read), None),
+        Some(Walk::Blocks(early, blocks, reach)) => (early, blocks, reach),
     };
     let late = Instant::now() >= deadline;
-    told(repair(plain, &early, &blocks, &reach), &reach, late)
+    let (read, left) = told(repair(plain, &early, &blocks, &reach), &reach, late);
+    let read = read.or_else(|| (!early.is_empty()).then(|| unrepaired(plain, &early).to_owned()));
+    (read, left)
+}
+
+/// What [`blocks`] read of a selection.
+enum Walk {
+    /// Both ends lie in one text leaf: the selection's text ([`within_leaf`]).
+    InLeaf(String),
+    /// What the browser put in front of the plain text ([`start_of`]), the blocks and their reach.
+    Blocks(String, Vec<String>, Reach),
 }
 
 /// What [`web_repaired`] tells of a `repair` of blocks reaching `reach`, walked until the deadline
@@ -992,12 +1011,12 @@ fn told(repair: Result<String, Kept>, reach: &Reach, late: bool) -> (Option<Stri
     }
 }
 
-/// What the browser put in front of `plain` ([`start_of_selection`]), the paragraphs `element`'s
-/// selection spans, from where it starts, as many as hold all of `plain`, each as the browser
-/// draws it, and how far they reach ([`Reach`]); `None` without text markers. When `deadline`
-/// passes or the browser stops answering mid-walk, the paragraphs read so far, with
-/// [`Reach::Part`].
-fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(String, Vec<String>, Reach)> {
+/// The text of `element`'s selection when both its ends lie in one text leaf ([`within_leaf`]);
+/// else what the browser put in front of `plain` ([`start_of`]), the paragraphs the selection
+/// spans, from where it starts, as many as hold all of `plain`, each as the browser draws it, and
+/// how far they reach ([`Reach`]). `None` without text markers. When `deadline` passes or the
+/// browser stops answering mid-walk, the paragraphs read so far, with [`Reach::Part`].
+fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
     let range = asked_again_if_timed_out(
         || ax::attribute(element, ns_string!("AXSelectedTextMarkerRange")),
         Instant::now,
@@ -1012,7 +1031,7 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(String, Ve
             .flatten()
     };
     if !in_time() {
-        return Some((String::new(), Vec::new(), Reach::Part));
+        return Some(Walk::Blocks(String::new(), Vec::new(), Reach::Part));
     }
     // Chrome's range runs from where the selection was begun: from its end when made upwards.
     let (start, end) = ax::in_order(element, &anchor, &focus).unwrap_or((anchor, focus));
@@ -1043,7 +1062,23 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(String, Ve
         )?;
         Some((string(from, &next)?, next))
     };
-    let early = start_of_selection(element, &start, plain, deadline);
+    let first = leaf_at(element, &start, deadline);
+    let last = leaf_at(element, &end, deadline);
+    if let (Some(first), Some(last)) = (&first, &last)
+        && ax::same(&first.element, &last.element)
+        && let Some(read) = within_leaf(
+            plain,
+            &first.rendered,
+            &first.page,
+            first.offset,
+            last.offset,
+        )
+    {
+        return Some(Walk::InLeaf(read));
+    }
+    let early = first
+        .map(|leaf| start_of(plain, &leaf.rendered, &leaf.page, leaf.offset))
+        .unwrap_or_default();
     let wanted = solid_len(plain);
     let (mut blocks, mut held, mut empty) = (Vec::new(), 0, 0);
     let mut at = start;
@@ -1051,41 +1086,25 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(String, Ve
         let step =
             paragraph_end(&at).or_else(|| blocks.is_empty().then(|| own_paragraph_end(&at))?);
         let Some((block, next)) = step else {
-            return Some((early, blocks, Reach::Part));
+            return Some(Walk::Blocks(early, blocks, Reach::Part));
         };
         empty = if block.is_empty() { empty + 1 } else { 0 };
         // A marker that stops moving would hold the walk until the deadline.
         if empty > MAX_EMPTY_BLOCKS || (block.is_empty() && ax::same(&next, &at)) {
-            return Some((early, blocks, Reach::Part));
+            return Some(Walk::Blocks(early, blocks, Reach::Part));
         }
         held += solid_len(&block);
         blocks.push(block);
         at = next;
     }
-    Some((
-        early,
-        blocks,
-        Reach::All(end_of_selection(element, &end, plain, deadline)),
-    ))
-}
-
-/// How `plain` ends in the text leaf where the selection ends at marker `end` ([`end_of`]);
-/// `None` when [`leaf_at`] tells nothing.
-fn end_of_selection(element: &Owned, end: &Owned, plain: &str, deadline: Instant) -> Option<End> {
-    let leaf = leaf_at(element, end, deadline)?;
-    end_of(plain, &leaf.rendered, &leaf.page, leaf.offset)
-}
-
-/// What the browser put in front of `plain` in the text leaf where the selection starts at marker
-/// `start` ([`start_of`]); empty when [`leaf_at`] tells nothing.
-fn start_of_selection(element: &Owned, start: &Owned, plain: &str, deadline: Instant) -> String {
-    leaf_at(element, start, deadline)
-        .map(|leaf| start_of(plain, &leaf.rendered, &leaf.page, leaf.offset))
-        .unwrap_or_default()
+    let end = last.and_then(|leaf| end_of(plain, &leaf.rendered, &leaf.page, leaf.offset));
+    Some(Walk::Blocks(early, blocks, Reach::All(end)))
 }
 
 /// The text leaf a text marker lies in, and how far into it.
 struct Leaf {
+    /// The leaf itself.
+    element: Owned,
     /// The page's text (`AXValue`), without the hyphens the browser draws.
     page: String,
     /// The text as the browser draws it, as far as it reports it.
@@ -1094,8 +1113,8 @@ struct Leaf {
     offset: usize,
 }
 
-/// The text leaf `marker` lies in; `None` when it is neither in a text leaf nor at the end of a
-/// paragraph of one leaf, when the browser's index of the leaf's own end is not the length of its
+/// The text leaf `marker` lies in; `None` when it is neither in a text leaf nor in a paragraph of
+/// one leaf, when the browser's index of the leaf's own end is not the length of its
 /// page text, so that the marker's offset is not proven counted in page text, or when `deadline`
 /// passes first.
 fn leaf_at(element: &Owned, marker: &Owned, deadline: Instant) -> Option<Leaf> {
@@ -1112,7 +1131,7 @@ fn leaf_at(element: &Owned, marker: &Owned, deadline: Instant) -> Option<Leaf> {
     };
     let mut leaf = ask(ns_string!("AXUIElementForTextMarker"), marker)?.element()?;
     if !is_text(&leaf) {
-        // A selection to a paragraph's end ends in the paragraph, counted in its leaves' text.
+        // A marker at a paragraph's edge lies in the paragraph, counted in its leaves' text.
         let [only] = <[Owned; 1]>::try_from(in_time().then(|| ax::children(&leaf))?).ok()?;
         leaf = only;
         if !is_text(&leaf) {
@@ -1133,6 +1152,7 @@ fn leaf_at(element: &Owned, marker: &Owned, deadline: Instant) -> Option<Leaf> {
     }
     let rendered = ask(ns_string!("AXStringForTextMarkerRange"), &drawn)?.string()?;
     Some(Leaf {
+        element: leaf,
         page,
         rendered,
         offset,
@@ -1536,7 +1556,7 @@ mod tests {
 
     // A watch owns a hold, so a hold and a watch are one holder each here.
     #[test]
-    fn a_hold_and_a_watch_count_together_whichever_starts_first() {
+    fn two_holders_count_together_and_the_last_switches_off_what_either_switched_on() {
         let mut trees = Trees::default();
         trees.start();
         assert!(trees.ask(1, now()) && trees.switched_on(1, TreeFlag::Enhanced));
