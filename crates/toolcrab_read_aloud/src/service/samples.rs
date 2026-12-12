@@ -8,6 +8,7 @@ use std::io;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
+use toolcrab_platform::owner_only::write_atomically;
 use toolcrab_speech::wav;
 use toolcrab_tts::SAMPLE_RATE;
 use toolcrab_tts::models::ModelSet;
@@ -17,9 +18,13 @@ use toolcrab_tts::voices::Voice;
 pub(super) const SAMPLES_DIR: &str = "samples";
 /// Changed when the audio kept or the key's layout changes, so older files are never read.
 const LAYOUT: &[u8] = b"toolcrab-sample-1";
+/// The suffix `write_atomically` gives a file while it is written.
+const TEMP: &str = ".tmp";
 
 /// Everything one unit of a sample is voiced from.
 pub(super) struct Key<'a> {
+    /// The app's version: an update may voice the same unit otherwise.
+    pub app: &'a str,
     pub set: &'static ModelSet,
     pub voice: &'static Voice,
     pub text: &'a str,
@@ -37,6 +42,7 @@ impl Key<'_> {
             hash.update(bytes);
         };
         field(LAYOUT);
+        field(self.app.as_bytes());
         field(self.set.model.sha256.as_bytes());
         field(self.set.codec.sha256.as_bytes());
         field(self.voice.id.as_bytes());
@@ -66,18 +72,22 @@ pub(super) fn load(dir: &Path, name: &str) -> Option<Vec<i16>> {
         .filter(|samples| !samples.is_empty())
 }
 
-/// Keeps `samples` as `name` in `dir`, which is made when missing. Written beside it and moved
-/// over it, so a crash never leaves a part under the name.
-pub(super) fn store(dir: &Path, name: &str, samples: &[i16]) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let part = dir.join(format!("{name}.part"));
-    wav::write_pcm(&part, SAMPLE_RATE, samples)?;
-    std::fs::rename(&part, dir.join(name)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })
+/// Keeps `samples` as `name` in `dir` (`write_atomically`), made when missing; false, with
+/// nothing written, when the folder `dir` is in is gone (the model was deleted).
+pub(super) fn store(dir: &Path, name: &str, samples: &[i16]) -> io::Result<bool> {
+    if !dir.parent().is_some_and(Path::is_dir) {
+        return Ok(false);
+    }
+    let bytes = wav::encode_pcm(SAMPLE_RATE, samples)?;
+    write_atomically(&dir.join(name), &bytes).map_err(|error| {
+        let kind = error.downcast_ref::<io::Error>().map(io::Error::kind);
+        io::Error::from(kind.unwrap_or(io::ErrorKind::Other))
+    })?;
+    Ok(true)
 }
 
-/// Removes every file of `dir` not named in `keep`; a folder missing is nothing to do.
+/// Removes every file of `dir` not named in `keep`, but a file being written; a folder missing
+/// is nothing to do.
 pub(super) fn keep_only(dir: &Path, keep: &HashSet<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -86,7 +96,7 @@ pub(super) fn keep_only(dir: &Path, keep: &HashSet<String>) {
         let kept = entry
             .file_name()
             .to_str()
-            .is_some_and(|name| keep.contains(name));
+            .is_some_and(|name| keep.contains(name) || name.ends_with(TEMP));
         if !kept && let Err(error) = std::fs::remove_file(entry.path()) {
             log::warn!(
                 "read aloud: cannot remove a sample's old audio: {}",
@@ -118,6 +128,7 @@ mod tests {
 
     fn key(text: &str) -> Key<'_> {
         Key {
+            app: "1.2.3",
             set: ModelSet::of(Quant::Q8),
             voice: voice("en-f1").unwrap(),
             text,
@@ -157,6 +168,10 @@ mod tests {
                 ..key("Hello!")
             },
             Key {
+                app: "1.2.4",
+                ..key("Hello!")
+            },
+            Key {
                 steps: 17,
                 ..key("Hello!")
             },
@@ -175,9 +190,9 @@ mod tests {
         let dir = folder("samples-store").join(SAMPLES_DIR);
         assert_eq!(load(&dir, "a.wav"), None, "no folder");
         let audio = [i16::MIN, -1, 0, 1, i16::MAX];
-        store(&dir, "a.wav", &audio).unwrap();
+        assert!(store(&dir, "a.wav", &audio).unwrap());
         assert_eq!(load(&dir, "a.wav").as_deref(), Some(&audio[..]));
-        assert!(!dir.join("a.wav.part").exists(), "no part left");
+        assert!(!dir.join("a.wav.tmp").exists(), "no temp file left");
         let whole = std::fs::read(dir.join("a.wav")).unwrap();
         let mut wrong = whole.clone();
         wrong[8..12].copy_from_slice(b"AVI ");
@@ -198,11 +213,20 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_stored_once_the_models_folder_is_gone() {
+        let model = folder("samples-gone");
+        std::fs::remove_dir_all(&model).unwrap();
+        let dir = model.join(SAMPLES_DIR);
+        assert!(!store(&dir, "a.wav", &[1, 2]).unwrap());
+        assert!(!model.exists(), "nothing made");
+    }
+
+    #[test]
     fn only_the_files_kept_stay_and_forget_removes_the_folder() {
         let dir = folder("samples-keep").join(SAMPLES_DIR);
         keep_only(&dir, &HashSet::new());
         forget(&dir);
-        for name in ["a.wav", "b.wav", "a.wav.part", "c"] {
+        for name in ["a.wav", "b.wav", "c.wav.tmp", "d.wav.part", "e"] {
             store(&dir, "x.wav", &[1]).unwrap();
             std::fs::rename(dir.join("x.wav"), dir.join(name)).unwrap();
         }
@@ -215,7 +239,7 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["a.wav"]);
+        assert_eq!(left, ["a.wav", "c.wav.tmp"], "a file being written stays");
         forget(&dir);
         assert!(!dir.exists());
         assert!(dir.parent().unwrap().exists(), "the model's folder stays");

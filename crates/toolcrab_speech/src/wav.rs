@@ -3,7 +3,7 @@
 //! The format is fixed: 16 kHz mono 16-bit PCM with the data chunk last. Readers take the
 //! sample count from the file size, so a file whose header was not fixed before a crash still
 //! reads up to its last write. `decode` reads an in-memory wav of that layout at another rate;
-//! `write_pcm` and `read_pcm` keep a whole wav at any rate, read only when not cut short.
+//! `encode_pcm` and `read_pcm` keep a whole wav at any rate, read only when not cut short.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -155,15 +155,15 @@ fn invalid(rate: u32, what: &str) -> io::Error {
 fn open(path: &Path) -> io::Result<(File, u64, u32)> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
-    let (start, count) = locate(&mut file, len, SAMPLE_RATE)?;
+    let (start, count, _) = locate(&mut file, len, SAMPLE_RATE)?;
     Ok((file, start, count))
 }
 
-/// The offset of the first sample and the sample count (from `len`) of `wav`, a mono 16-bit PCM
-/// wav at `rate` read from its start; an empty one has none.
-fn locate(wav: &mut (impl Read + Seek), len: u64, rate: u32) -> io::Result<(u64, u32)> {
+/// The offset of the first sample, the sample count (from `len`) and the data size its header
+/// declares of `wav`, a mono 16-bit PCM wav at `rate` read from its start; an empty one has none.
+fn locate(wav: &mut (impl Read + Seek), len: u64, rate: u32) -> io::Result<(u64, u32, u64)> {
     if len == 0 {
-        return Ok((0, 0));
+        return Ok((0, 0, 0));
     }
     let mut riff = [0u8; 12];
     wav.read_exact(&mut riff)
@@ -198,7 +198,7 @@ fn locate(wav: &mut (impl Read + Seek), len: u64, rate: u32) -> io::Result<(u64,
             }
             b"data" if format_ok => {
                 let count = ((len - body) / 2).min(u64::from(u32::MAX)) as u32;
-                return Ok((body, count));
+                return Ok((body, count, size));
             }
             b"data" => return Err(invalid(rate, "data before fmt")),
             _ => {}
@@ -210,7 +210,7 @@ fn locate(wav: &mut (impl Read + Seek), len: u64, rate: u32) -> io::Result<(u64,
 
 /// All samples of an in-memory wav: mono 16-bit PCM at `rate`, data chunk last.
 pub(crate) fn decode(wav: &[u8], rate: u32) -> io::Result<Vec<i16>> {
-    let (start, _) = locate(&mut io::Cursor::new(wav), wav.len() as u64, rate)?;
+    let (start, _, _) = locate(&mut io::Cursor::new(wav), wav.len() as u64, rate)?;
     Ok(wav[start as usize..]
         .as_chunks::<2>()
         .0
@@ -219,8 +219,8 @@ pub(crate) fn decode(wav: &[u8], rate: u32) -> io::Result<Vec<i16>> {
         .collect())
 }
 
-/// Writes `samples` as a whole mono 16-bit wav at `rate` to `path`, replacing it.
-pub fn write_pcm(path: &Path, rate: u32, samples: &[i16]) -> io::Result<()> {
+/// `samples` as a whole mono 16-bit wav at `rate`; refused when too long for a wav.
+pub fn encode_pcm(rate: u32, samples: &[i16]) -> io::Result<Vec<u8>> {
     let count = u32::try_from(samples.len())
         .ok()
         .filter(|&count| count <= (u32::MAX - 36) / 2)
@@ -230,29 +230,19 @@ pub fn write_pcm(path: &Path, rate: u32, samples: &[i16]) -> io::Result<()> {
     for s in samples {
         bytes.extend_from_slice(&s.to_le_bytes());
     }
-    std::fs::write(path, bytes)
+    Ok(bytes)
 }
 
-/// All samples of a whole mono 16-bit wav at `rate`, as `write_pcm` writes it: refused when the
+/// All samples of a whole mono 16-bit wav at `rate`, as `encode_pcm` makes it: refused when the
 /// size its data chunk declares is not what follows, as in a file cut short or grown.
 pub fn read_pcm(path: &Path, rate: u32) -> io::Result<Vec<i16>> {
     let bytes = std::fs::read(path)?;
     let len = bytes.len() as u64;
-    let (start, _) = locate(&mut io::Cursor::new(&bytes), len, rate)?;
-    let start = usize::try_from(start).map_err(|_| invalid(rate, "too long"))?;
-    let declared = start
-        .checked_sub(4)
-        .and_then(|at| bytes.get(at..start))
-        .map(|size| u64::from(u32::from_le_bytes(size.try_into().unwrap())));
-    if declared != Some(len - start as u64) || declared.is_some_and(|size| size % 2 != 0) {
+    let (start, _, declared) = locate(&mut io::Cursor::new(&bytes), len, rate)?;
+    if start == 0 || declared != len - start || declared % 2 != 0 {
         return Err(invalid(rate, "the data is not the size its header says"));
     }
-    Ok(bytes[start..]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&s| i16::from_le_bytes(s))
-        .collect())
+    decode(&bytes, rate)
 }
 
 /// Samples in the file, from its size; a trailing odd byte is ignored.
@@ -578,11 +568,11 @@ pub(crate) mod tests {
         let dir = TempDir::new("wav-pcm");
         let path = dir.file("a.wav");
         let samples = [i16::MIN, -1, 0, 1, i16::MAX];
-        write_pcm(&path, 24_000, &samples).unwrap();
+        std::fs::write(&path, encode_pcm(24_000, &samples).unwrap()).unwrap();
         assert_eq!(read_pcm(&path, 24_000).unwrap(), samples);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), HEADER + 10);
         assert!(read_pcm(&path, SAMPLE_RATE).is_err(), "another rate");
-        write_pcm(&path, 24_000, &[]).unwrap();
+        std::fs::write(&path, encode_pcm(24_000, &[]).unwrap()).unwrap();
         assert_eq!(read_pcm(&path, 24_000).unwrap(), [0i16; 0], "no samples");
     }
 
@@ -590,7 +580,7 @@ pub(crate) mod tests {
     fn a_pcm_wav_not_its_declared_size_is_refused() {
         let dir = TempDir::new("wav-pcm-size");
         let path = dir.file("a.wav");
-        write_pcm(&path, 24_000, &[1, 2, 3]).unwrap();
+        std::fs::write(&path, encode_pcm(24_000, &[1, 2, 3]).unwrap()).unwrap();
         let whole = std::fs::read(&path).unwrap();
         for cut in [0, 12, HEADER as usize - 1, HEADER as usize, whole.len() - 1] {
             std::fs::write(&path, &whole[..cut]).unwrap();

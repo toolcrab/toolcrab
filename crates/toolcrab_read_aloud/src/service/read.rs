@@ -10,8 +10,9 @@
 //! newer one. The user may pause, go back, repeat and change the speed of the reading that runs
 //! (`Control`); a pause longer than the limit ends it as a stop. Each unit's text is kept for the
 //! user's player (`ReadPlace`) until the reading ends; it reaches no answer, log or notice.
-//! A sample's units are kept on disk once voiced (`samples`) and played from there without the
-//! model; the reading that stored one removes the files no shipped voice's sample names.
+//! The hold starts with the first piece the reading voices. A sample's units are kept on disk
+//! once voiced (`samples`) and played from there without the model; the reading that stored one
+//! removes the files no shipped voice's sample names.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -236,6 +237,7 @@ fn sample_key<'a>(
     steps: u32,
 ) -> Key<'a> {
     Key {
+        app: env!("CARGO_PKG_VERSION"),
         set,
         voice,
         text: &piece.text,
@@ -1012,6 +1014,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
     /// The reading's thread: reads, then says how it ended (`Ending`).
     fn run(&self, job: &Arc<Job>, holder: &SpeechHolder<E>, reading: Reading) {
         let mut stored = false;
+        // The end is told when `ending` drops, before the old files are swept.
         {
             let mut ending = Ending {
                 model: self,
@@ -1201,12 +1204,16 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 }
                 if let Some((name, audio)) = kept.get_mut(n) {
                     match samples::store(&self.dir.join(SAMPLES_DIR), name, &samples) {
-                        Ok(()) => {
+                        Ok(true) => {
                             *audio = Some(samples.clone());
                             *stored = true;
                         }
+                        Ok(false) => {}
                         Err(error) => {
-                            log::warn!("read aloud: cannot keep a sample's audio: {error}")
+                            log::warn!(
+                                "read aloud: cannot keep a sample's audio: {}",
+                                error.kind()
+                            );
                         }
                     }
                 }

@@ -10,6 +10,11 @@ fn english() -> &'static str {
     crate::sample("en")
 }
 
+/// The samples of the player's pause after the last unit, which adds to the audio kept.
+fn end_pause() -> u64 {
+    (Pauses::default().paragraph * f64::from(SAMPLE_RATE)).round() as u64
+}
+
 impl Rig {
     fn samples_dir(&self) -> PathBuf {
         self.dir.join(SAMPLES_DIR)
@@ -45,7 +50,7 @@ impl Rig {
     fn keep(&self, audio: &[i16]) -> Vec<String> {
         let names = self.names(english(), Language::En, "en-f1");
         for name in &names {
-            samples::store(&self.samples_dir(), name, audio).unwrap();
+            assert!(samples::store(&self.samples_dir(), name, audio).unwrap());
         }
         names
     }
@@ -71,10 +76,8 @@ fn a_sample_is_voiced_once_kept_and_then_played_from_disk_alike() {
         .iter()
         .flat_map(|name| samples::load(&rig.samples_dir(), name).unwrap())
         .collect();
-    // The player's pause after the last unit adds to the audio kept.
-    let pause = u64::from(SAMPLE_RATE) * 55 / 100;
     assert_eq!(
-        kept.len() as u64 + pause,
+        kept.len() as u64 + end_pause(),
         heard,
         "all the audio played is kept"
     );
@@ -100,8 +103,10 @@ fn a_kept_sample_plays_without_loading_the_model() {
     assert!(!rig.loaded());
     assert_eq!(rig.budget.in_use(), 0, "the budget is not taken");
     assert!(rig.spoken().is_empty());
-    let pause = u64::from(SAMPLE_RATE) * 55 / 100;
-    assert_eq!(rig.heard(), (audio.len() * names.len()) as u64 + pause);
+    assert_eq!(
+        rig.heard(),
+        (audio.len() * names.len()) as u64 + end_pause()
+    );
     assert_eq!(rig.cues(), [Cue::Accepted]);
     let place = rig
         .published
