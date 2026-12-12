@@ -53,14 +53,17 @@ fn solids(text: &str) -> Vec<Solid> {
 }
 
 /// `plain` repaired with `marked`, another reading of the same selection; `None` when nothing
-/// changes or the two differ in their solid characters (neither whitespace nor [`INVISIBLE`]).
+/// changes or the two differ in their solid characters (neither whitespace nor [`INVISIBLE`])
+/// other than by wrap hyphens.
 ///
 /// - A `\n` goes between two solid characters that `plain` glues together with no whitespace
 ///   while `marked` has a line break between them, right before the second, after any invisible
 ///   characters. Chromium's `AXSelectedText` can join a heading and the paragraph under it.
 /// - A [`WRAP_HYPHENS`] hyphen between two letters that only one string has is a hyphen drawn at
-///   a line wrap, not text: dropped from `plain` with the line breaks after it, and no break is
-///   inserted inside that word. A hyphen both strings have is kept, whatever wraps after it.
+///   a line wrap, not text, when the other string has nothing but line breaks and invisible
+///   characters between those letters: dropped from `plain` with the line breaks after it, and
+///   no break is inserted inside that word. A hyphen both strings have is kept, whatever wraps
+///   after it.
 ///
 /// All of `plain` else is kept as it is.
 pub(crate) fn repaired(plain: &str, marked: &str) -> Option<String> {
@@ -101,7 +104,9 @@ pub(crate) fn repaired(plain: &str, marked: &str) -> Option<String> {
                 .take_while(|&&c| !solid(c))
                 .any(|&c| c.is_whitespace() && !LINE_BREAKS.contains(&c));
             let after = rest.iter().copied().find(|&c| solid(c));
-            if !blank && wrap(c, after) && here.is_some_and(|m| Some(m.c) == after && m.glued()) {
+            // A real hyphen is in the marker string too, so letters only a line break apart there
+            // ("кто\nто" for "кто-то") mean a wrap.
+            if !blank && wrap(c, after) && here.is_some_and(|m| Some(m.c) == after && !m.blank) {
                 changed = true;
                 joined = true;
                 continue;
@@ -312,6 +317,95 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_hyphen_where_the_marker_string_breaks_the_word_is_a_wrap() {
+        let mut cases = Vec::new();
+        for gap in ["\n", "\u{AD}", "\u{AD}\n", "\r\n", "\n\u{200B}"] {
+            let marked = |text: &str| text.replace('|', gap);
+            cases.extend([
+                (
+                    "инвариан-ты стратегии".to_string(),
+                    marked("инвариан|ты стратегии"),
+                    Some("инварианты стратегии"),
+                    "at the start",
+                ),
+                (
+                    "Изучите инвариан-ты, стратегии".to_string(),
+                    marked("Изучите инвариан|ты, стратегии"),
+                    Some("Изучите инварианты, стратегии"),
+                    "in the middle",
+                ),
+                (
+                    "Изучите инвариан-ты".to_string(),
+                    marked("Изучите инвариан|ты"),
+                    Some("Изучите инварианты"),
+                    "at the end",
+                ),
+                (
+                    "Изучите инвариан-\nты".to_string(),
+                    marked("Изучите инвариан|ты"),
+                    Some("Изучите инварианты"),
+                    "with the plain text's own line break",
+                ),
+                (
+                    "inva-riants and con-tracts".to_string(),
+                    marked("inva|riants and con|tracts"),
+                    Some("invariants and contracts"),
+                    "two wrapped words",
+                ),
+                (
+                    "ТитулИнвариан-ты".to_string(),
+                    marked("Титул\nИнвариан|ты"),
+                    Some("Титул\nИнварианты"),
+                    "right after a needed break",
+                ),
+                (
+                    "Инвариан-тыТитул".to_string(),
+                    marked("Инвариан|ты\nТитул"),
+                    Some("Инварианты\nТитул"),
+                    "right before a needed break",
+                ),
+                (
+                    "ab-cd".to_string(),
+                    marked("ab| |cd"),
+                    None,
+                    "a space in the marker gap",
+                ),
+                (
+                    "ab-cd".to_string(),
+                    marked("ab|\t|cd"),
+                    None,
+                    "a tab in the marker gap",
+                ),
+                (
+                    "ab-cd".to_string(),
+                    marked("ab|x|cd"),
+                    None,
+                    "a solid character in the marker gap",
+                ),
+                (
+                    "2024-12".to_string(),
+                    marked("2024|12"),
+                    None,
+                    "between digits",
+                ),
+                (
+                    "ab—cd".to_string(),
+                    marked("ab|cd"),
+                    None,
+                    "a dash is never a wrap hyphen",
+                ),
+            ]);
+        }
+        for (plain, marked, expected, case) in &cases {
+            assert_eq!(
+                repaired(plain, marked).as_deref(),
+                *expected,
+                "{case}: {marked:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_hyphen_both_strings_have_or_not_between_letters_is_text() {
         check(&[
             (
@@ -327,6 +421,13 @@ mod tests {
                 "a wrap after a real hyphen inserts no break inside the word",
             ),
             ("2024-1201", "20241201", None, "between digits"),
+            ("COVID-19", "COVID\n19", None, "before a digit"),
+            (
+                "кто-то",
+                "кто-\nто",
+                None,
+                "a real hyphen the marker string wraps after",
+            ),
             ("ab -cd", "ab cd", None, "after a space"),
             ("ab- cd", "ab cd", None, "before a space"),
             ("-abc", "abc", None, "at the start"),

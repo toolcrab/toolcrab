@@ -846,7 +846,7 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
         if is_secure(subrole.as_deref()) {
             return Found::Secure;
         }
-        if let Some((text, route)) = selected_text(element) {
+        if let Some((text, route)) = selected_text(element, deadline) {
             let role = ax::string_attribute(element, ns_string!("AXRole"));
             let traits = Traits {
                 role: role.as_deref(),
@@ -877,9 +877,9 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
 
 /// The selected text of `element`, never empty, and how it was read: its `AXSelectedText`
 /// ([`repaired`] with the string of its WebKit `AXSelectedTextMarkerRange`, when it has one,
-/// asked once more when the first ask timed out), else the string of its `AXSelectedTextRange`,
-/// else of its text markers.
-fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
+/// asked once more by [`asked_again_if_timed_out`] until `deadline`), else the string of its
+/// `AXSelectedTextRange`, else of its text markers.
+fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static str)> {
     let found = |text: Option<String>| text.filter(|text| !text.is_empty());
     let by_markers = || {
         let markers = ax::attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
@@ -888,11 +888,7 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
     if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
         // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
         // Outside web content this costs one attribute call that answers nothing.
-        let asked = Instant::now();
-        let mut marked = found(by_markers());
-        if marked.is_none() && timed_out(asked.elapsed()) {
-            marked = found(by_markers());
-        }
+        let marked = asked_again_if_timed_out(by_markers, Instant::now, deadline);
         let marked = marked.and_then(|marked| repaired(&text, &marked));
         return Some(match marked {
             Some(marked) => (marked, "text markers"),
@@ -918,6 +914,26 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
 /// the answer.
 fn timed_out(took: Duration) -> bool {
     took >= Duration::from_secs_f32(ax::TIMEOUT)
+}
+
+/// The non-empty answer of `ask`, asked a second time only when the first ask [`timed_out`] by
+/// the clock `now` and a second full timeout still ends by `deadline`.
+fn asked_again_if_timed_out(
+    mut ask: impl FnMut() -> Option<String>,
+    now: impl Fn() -> Instant,
+    deadline: Instant,
+) -> Option<String> {
+    let found = |text: Option<String>| text.filter(|text| !text.is_empty());
+    let asked = now();
+    let first = found(ask());
+    let answered = now();
+    if first.is_some()
+        || !timed_out(answered.saturating_duration_since(asked))
+        || answered + Duration::from_secs_f32(ax::TIMEOUT) > deadline
+    {
+        return first;
+    }
+    found(ask())
 }
 
 /// The part of selected range `(location, length)` worth asking the string of, within the
@@ -1417,6 +1433,87 @@ mod tests {
         assert!(!timed_out(timeout - Duration::from_millis(1)));
         assert!(timed_out(timeout), "exactly the timeout");
         assert!(timed_out(timeout * 2), "both questions of the pair");
+    }
+
+    #[test]
+    fn the_marker_ask_is_repeated_once_and_only_inside_the_deadline() {
+        let timeout = Duration::from_secs_f32(ax::TIMEOUT);
+        let start = now();
+        // Each answer: how long the ask takes and what it says.
+        let run = |answers: &[(Duration, Option<&str>)], deadline: Duration| {
+            let clock = std::cell::Cell::new(start);
+            let asks = std::cell::Cell::new(0);
+            let got = asked_again_if_timed_out(
+                || {
+                    let (took, answer) = answers[asks.get()];
+                    asks.set(asks.get() + 1);
+                    clock.set(clock.get() + took);
+                    answer.map(String::from)
+                },
+                || clock.get(),
+                start + deadline,
+            );
+            (got, asks.get())
+        };
+        let budget = Duration::from_millis(500);
+        let fast = Duration::from_millis(1);
+        type Answers<'a> = &'a [(Duration, Option<&'a str>)];
+        type Outcome<'a> = (Option<&'a str>, usize);
+        let cases: [(Answers, Duration, Outcome, &str); 9] = [
+            (&[(fast, None)], budget, (None, 1), "a quick refusal"),
+            (
+                &[(fast, Some(""))],
+                budget,
+                (None, 1),
+                "a quick empty answer",
+            ),
+            (
+                &[(timeout, None), (fast, Some("b"))],
+                budget,
+                (Some("b"), 2),
+                "a full timeout, then an answer",
+            ),
+            (
+                &[(timeout, None), (timeout, None)],
+                budget,
+                (None, 2),
+                "two timeouts: no third ask",
+            ),
+            (
+                &[(timeout, Some("a"))],
+                budget,
+                (Some("a"), 1),
+                "a slow answer is kept",
+            ),
+            (
+                &[(fast, Some("a"))],
+                budget,
+                (Some("a"), 1),
+                "a quick answer",
+            ),
+            (
+                &[(timeout, None), (fast, Some("b"))],
+                timeout * 2,
+                (Some("b"), 2),
+                "the second timeout ends exactly at the deadline",
+            ),
+            (
+                &[(timeout, None)],
+                timeout * 2 - fast,
+                (None, 1),
+                "the second timeout would end just past the deadline",
+            ),
+            (
+                &[(timeout * 3, None)],
+                budget,
+                (None, 1),
+                "the deadline already used up",
+            ),
+        ];
+        for (answers, deadline, (text, asks), case) in cases {
+            let (got, asked) = run(answers, deadline);
+            assert_eq!((got.as_deref(), asked), (text, asks), "{case}");
+        }
     }
 
     #[test]
