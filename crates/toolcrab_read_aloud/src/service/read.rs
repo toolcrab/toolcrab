@@ -1,9 +1,10 @@
 //! A reading: text from the clipboard or the selection, cut to `MAX_READ_CHARS`, prepared into
 //! pieces (`toolcrab_tts::prepare`), each spoken on the voice model's holder and played by
 //! `speech_player::read_aloud` on the app's arbiter. One reading at a time: a new one stops the
-//! one before. Everything but the refusal of an unready model runs on the reading's own thread;
-//! cues tell each end the user would otherwise have to see. No text leaves the reading. The
-//! model stays in memory until the last piece is spoken (a `Hold`), unloaded then by
+//! one before; its player starts once the speech voiced lasts until the next piece is voiced
+//! (`waits_for_next`). Everything but the refusal of an unready model runs on the reading's own
+//! thread; cues tell each end the user would otherwise have to see. No text leaves the reading.
+//! The model stays in memory until the last piece is spoken (a `Hold`), unloaded then by
 //! `Keep::AtOnce` while the player plays the rest. A reading that a recording, the other voice or
 //! a newer reading overtakes before it sounds is dropped: it would sound after them or silence a
 //! newer one. The user may pause, go back, repeat and change the speed of the reading that runs
@@ -45,6 +46,17 @@ const BROKE: &str = "the reading broke off";
 pub const PAUSE_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// The failure of a unit the engine refused: its own reason would tell the text's length.
 const REFUSED: &str = "the speech engine refused a part of the text";
+/// Characters per second of speech of a unit without a time budget, to judge its voicing.
+const CHARS_PER_SECOND: f64 = 14.0;
+
+/// Whether the player's start waits for the next unit: the speech ready, `ready` seconds as
+/// heard, would end before the next unit is voiced, so a pause would follow it. The next unit's
+/// voicing is judged by the last one's: `took` seconds of wall time for `length` seconds of
+/// speech, at least as long again and longer by its share for a longer unit. `next`: the next
+/// unit's seconds of speech, `None` when no unit is left.
+fn waits_for_next(ready: f64, took: f64, length: f64, next: Option<f64>) -> bool {
+    next.is_some_and(|next| ready < took * (next / length).max(1.0))
+}
 
 /// The last reading number given, of every service: a number is never given twice while the app
 /// runs, so an old number never reads a newer reading.
@@ -1014,6 +1026,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let mut hold = Some(holder.hold());
         let mut voices = HashMap::new();
         let mut started = false;
+        // Before the player starts: the clips voiced from unit `held.0` on, for one start.
+        let mut held: (usize, Vec<Clip>) = (0, Vec::new());
         loop {
             let ahead = |played: &Played| {
                 played.end.is_some()
@@ -1032,7 +1046,14 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 Turn::End(PlayEnd::Finished) => return Ok(Ended::Finished),
                 Turn::End(PlayEnd::Failed(why)) => return Err(ReadError::Failed(why)),
             }
-            let n = lock(&job.progress.played).next;
+            let mut n = lock(&job.progress.played).next;
+            if !started {
+                // A seek moved the place: the clips held are of the old one.
+                if held.0 != n {
+                    held = (n, Vec::new());
+                }
+                n += held.1.len();
+            }
             if n >= units {
                 // The player keeps every unit voiced: the model is free for others while the
                 // rest plays. A seek out of the units it holds takes it again.
@@ -1055,6 +1076,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 seed: DEFAULT_SEED,
             };
             let mut samples = Vec::new();
+            let began = if started { 0 } else { job.clock.now_ms() };
             match toolcrab_tts::speak(
                 holder,
                 &unit,
@@ -1070,19 +1092,46 @@ impl<E: Engine + 'static> VoiceModel<E> {
             if job.cancelled() {
                 return Ok(Ended::Stopped);
             }
-            if !started {
-                if !self.take_floor(job, *cut)? {
-                    return Ok(Ended::Stopped);
-                }
-                started = true;
-            }
             let clip = Clip {
                 samples,
                 sentences: Vec::new(),
                 paragraph_end: piece.paragraph_end,
             };
-            if !job.push(n, clip) {
+            if started {
+                if !job.push(n, clip) {
+                    return Ok(Ended::Stopped);
+                }
+                continue;
+            }
+            let rate = f64::from(SAMPLE_RATE);
+            let length = clip.samples.len() as f64 / rate;
+            held.1.push(clip);
+            let ready: usize = held.1.iter().map(|clip| clip.samples.len()).sum();
+            let (speed, moved) = {
+                let played = lock(&job.progress.played);
+                (f64::from(played.speed), played.next != held.0)
+            };
+            if moved {
+                continue;
+            }
+            let took = job.clock.now_ms().saturating_sub(began) as f64 / 1_000.0;
+            let next = pieces.get(n + 1).map(|piece| {
+                piece
+                    .duration
+                    .unwrap_or(piece.text.chars().count() as f64 / CHARS_PER_SECOND)
+            });
+            if waits_for_next(ready as f64 / rate / speed, took, length, next) {
+                continue;
+            }
+            if !self.take_floor(job, *cut)? {
                 return Ok(Ended::Stopped);
+            }
+            started = true;
+            let first = held.0;
+            for (k, clip) in std::mem::take(&mut held.1).into_iter().enumerate() {
+                if !job.push(first + k, clip) {
+                    return Ok(Ended::Stopped);
+                }
             }
         }
     }

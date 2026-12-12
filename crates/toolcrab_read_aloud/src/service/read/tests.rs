@@ -334,7 +334,7 @@ fn the_limit_keeps_text_up_to_it_whole_and_cuts_longer_text_at_a_sentence_end() 
 #[test]
 fn a_text_is_read_with_a_cue_first_in_the_settings_voice_and_frees_the_floor() {
     let rig = Rig::new("read-plain");
-    let id = rig.read_text("Hello there. This is a test.\n\nA second paragraph.");
+    let id = rig.read_text("Hello there, friend. This is a test.\n\nA second paragraph.");
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
     assert_eq!(
         rig.cues(),
@@ -343,7 +343,11 @@ fn a_text_is_read_with_a_cue_first_in_the_settings_voice_and_frees_the_floor() {
     );
     assert_eq!(
         rig.spoken(),
-        ["Hello there.", "This is a test.", "A second paragraph."]
+        [
+            "Hello there, friend.",
+            "This is a test.",
+            "A second paragraph."
+        ]
     );
     let unit = rig.engine().loader().0.units()[0].clone();
     assert_eq!(unit.steps, 1, "the tier's steps");
@@ -1350,3 +1354,4 @@ fn a_refusal_outside_read_stops_the_reading_that_runs_then_tells() {
 mod controls;
 mod ducking;
 mod seek;
+mod start;

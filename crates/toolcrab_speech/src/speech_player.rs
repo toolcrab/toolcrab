@@ -2,9 +2,9 @@
 //! time ([`Clip`]: samples, where its sentences start, whether it ends a paragraph), and the
 //! stream ends only when the caller says so.
 //!
-//! Each unit is trimmed of silence at both ends, faded in and out over 8 ms and levelled to one
-//! loudness; then it is time-stretched to the speed (pitch kept, `wsola`; at 1x it is copied
-//! as it is) and followed by a pause of exact length, divided by the speed. A feeder thread
+//! Each unit is trimmed of silence at both ends and of a click before its speech, faded in and
+//! out over 8 ms and levelled to one loudness; then it is time-stretched to the speed (pitch
+//! kept, `wsola`; at 1x it is copied as it is) and followed by a pause of exact length, divided by the speed. A feeder thread
 //! renders into the output's ring through the same `Resampler` as the dictation player; the
 //! controls lock the same state and act at once. The audio callback only drains the ring.
 
@@ -36,6 +36,10 @@ const TRIM_WINDOW_MS: u32 = 10;
 const TRIM_LEVEL: f32 = 0.02;
 const KEEP_BEFORE_MS: u32 = 30;
 const KEEP_AFTER_MS: u32 = 60;
+/// A run of speech windows at an end at most `BURST_MS` long, at least `GAP_MS` of silence
+/// away from more speech, is a click of the model, not speech: the trim drops it.
+const BURST_MS: u32 = 50;
+const GAP_MS: u32 = 150;
 const FADE_MS: u32 = 8;
 /// Loudness: the RMS of a unit goes to 2600 of 16-bit full scale unless that would lift its
 /// peak above 30000 (so it never clips) or the gain above `MAX_GAIN` (a near-silent unit stays
@@ -456,19 +460,57 @@ impl Unit {
 }
 
 /// The part of `d` to keep: from `KEEP_BEFORE_MS` before the first speech window to
-/// `KEEP_AFTER_MS` after the last; empty when all of it is silent.
+/// `KEEP_AFTER_MS` after the last, clicks at either end left out (`BURST_MS`); empty when all of
+/// it is silent.
 fn speech_bounds(d: &[f32], rate: u32) -> (usize, usize) {
     let window = ms(rate, TRIM_WINDOW_MS).max(1);
     let peaks: Vec<f32> = d.chunks(window).map(peak).collect();
     let level = peaks.iter().copied().fold(0.0f32, f32::max) * TRIM_LEVEL;
-    let first = peaks.iter().position(|&p| p > level);
-    let last = peaks.iter().rposition(|&p| p > level);
+    let speech: Vec<bool> = peaks.iter().map(|&p| p > level).collect();
+    let (burst, gap) = (
+        (ms(rate, BURST_MS) / window).max(1),
+        (ms(rate, GAP_MS) / window).max(1),
+    );
+    let first = past_clicks(speech.iter().copied(), burst, gap);
+    let last = past_clicks(speech.iter().rev().copied(), burst, gap).map(|k| speech.len() - 1 - k);
     let (Some(first), Some(last)) = (first, last) else {
         return (0, 0);
     };
     let from = (first * window).saturating_sub(ms(rate, KEEP_BEFORE_MS));
     let to = ((last + 1) * window + ms(rate, KEEP_AFTER_MS)).min(d.len());
     (from, to)
+}
+
+/// The index of the first speech window of `speech` (window by window, from an end) that is not
+/// a click: a run of at most `burst` windows with `gap` silent ones or more before more speech.
+/// A click with no speech after it is kept, as all there is; `None` when nothing speaks.
+fn past_clicks(speech: impl Iterator<Item = bool>, burst: usize, gap: usize) -> Option<usize> {
+    let mut first = None;
+    let (mut run, mut quiet) = (0, 0);
+    for (k, speaks) in speech.enumerate() {
+        match (speaks, first) {
+            (true, None) => {
+                first = Some(k);
+                run = 1;
+            }
+            (true, Some(start)) if quiet == 0 => {
+                run += 1;
+                if run > burst {
+                    return Some(start);
+                }
+            }
+            (true, Some(start)) => {
+                if quiet < gap {
+                    return Some(start);
+                }
+                first = Some(k);
+                (run, quiet) = (1, 0);
+            }
+            (false, Some(_)) => quiet += 1,
+            (false, None) => {}
+        }
+    }
+    first
 }
 
 /// Linear fade over `len` samples at both ends: the first and the last sample become 0.

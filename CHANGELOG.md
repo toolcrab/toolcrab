@@ -41,6 +41,8 @@ pre-release.
 - Read aloud: Settings → Read aloud → Voices chooses one voice per language, Automatic or a
   built-in voice, with a play button (Play sample) at the right of each row to hear it first; it
   is greyed out until the voice model is ready. A new voice applies from the next reading.
+- Read aloud: a word or two such as "Hello!" is read with the sentence next to it, and a reading
+  waits to start until it can go on without a pause after its first part.
 
 ### Changed
 

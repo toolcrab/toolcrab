@@ -69,6 +69,9 @@ const PASS_UNITS: usize = 300;
 /// The weight of a [`wide`] letter against a letter of an alphabet: in length units, and in the
 /// count of letters that picks a sentence's script.
 const WIDE_UNITS: usize = 3;
+/// Length units of a short sentence at most: a word or two, under a second of speech. Alone, it
+/// sounds abrupt and plays out before the model voices the next piece.
+const SHORT_UNITS: usize = 12;
 
 /// Syllables per second of pure speech at model speed 1.0, for a budgeted language. Calibrated for
 /// ru only; uk and en reuse the ru value.
@@ -89,8 +92,10 @@ const fn syllables_per_second(language: Language) -> Option<f64> {
 /// The pieces to speak for `text`, in order; empty when it has nothing to say. The first sentence
 /// is a piece alone, so speech starts fast; after it, pieces of two sentences, never across a
 /// paragraph or a change of language; an odd last sentence of a paragraph joins the pair before
-/// it when it fits. A sentence over a limit is cut after a Japanese or Chinese end mark inside it,
-/// else at a clause mark, else between words, else between characters.
+/// it when it fits. A [short](SHORT_UNITS) sentence is never alone in a paragraph with others: it
+/// joins the next sentence, the last one of a paragraph the one before, when they fit together.
+/// A sentence over a limit is cut after a Japanese or Chinese end mark inside it, else at a clause
+/// mark, else between words, else between characters.
 pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
     let speed = if options.model_speed.is_finite() {
         options.model_speed.clamp(0.5, 2.0)
@@ -404,6 +409,14 @@ struct Item {
     source: Range<usize>,
     /// May join a neighbour: a whole sentence, not the first of the text.
     open: bool,
+    /// Whole sentences, not a part of one.
+    whole: bool,
+}
+
+impl Item {
+    fn short(&self) -> bool {
+        self.whole && Measure::of(&self.text).units <= SHORT_UNITS
+    }
 }
 
 /// What a budget is made of.
@@ -495,6 +508,7 @@ fn cut(text: &str, language: Language, chars: &[Ch], first: bool, speed: f64) ->
             language,
             source: source_at(part.start)..source_at(part.end),
             open: whole && !first,
+            whole,
         })
         .collect()
 }
@@ -548,7 +562,7 @@ fn parts(text: &str, language: Language, speed: f64) -> Vec<Range<usize>> {
 /// The items of one paragraph grouped into pieces, appended to `pieces`.
 fn group(items: Vec<Item>, speed: f64, pieces: &mut Vec<Piece>) {
     let mut drafts: Vec<Item> = Vec::new();
-    let mut items = items.into_iter().peekable();
+    let mut items = without_lone_short(items, speed).into_iter().peekable();
     while let Some(item) = items.next() {
         if item.open {
             if let Some(pair) = items.peek().and_then(|next| join(&item, next, speed)) {
@@ -580,9 +594,45 @@ fn group(items: Vec<Item>, speed: f64, pieces: &mut Vec<Piece>) {
     }));
 }
 
+/// The items of one paragraph with each [`Item::short`] one joined to the item after it, else
+/// to the one before, where they [`merge`].
+fn without_lone_short(items: Vec<Item>, speed: f64) -> Vec<Item> {
+    let mut kept: Vec<Item> = Vec::with_capacity(items.len());
+    for item in items {
+        if let Some(last) = kept.last_mut().filter(|last| last.short())
+            && let Some(both) = merge(last, &item, speed)
+        {
+            *last = both;
+        } else {
+            kept.push(item);
+        }
+    }
+    let mut i = 1;
+    while i < kept.len() {
+        if kept[i].short()
+            && let Some(both) = merge(&kept[i - 1], &kept[i], speed)
+        {
+            kept[i - 1] = both;
+            kept.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    kept
+}
+
 /// `a` and `b` as one item, when both may join, share a language and fit the limits together.
 fn join(a: &Item, b: &Item, speed: f64) -> Option<Item> {
-    if !(a.open && b.open && a.language == b.language) {
+    if !(a.open && b.open) {
+        return None;
+    }
+    merge(a, b, speed)
+}
+
+/// `a` and `b` as one item, when they share a language and fit the limits together; it may join
+/// a neighbour when both may.
+fn merge(a: &Item, b: &Item, speed: f64) -> Option<Item> {
+    if a.language != b.language {
         return None;
     }
     // Japanese and Chinese put no space between sentences.
@@ -596,7 +646,8 @@ fn join(a: &Item, b: &Item, speed: f64) -> Option<Item> {
         text,
         language: a.language,
         source: a.source.start..b.source.end,
-        open: true,
+        open: a.open && b.open,
+        whole: a.whole && b.whole,
     })
 }
 
@@ -714,6 +765,8 @@ pub(crate) mod tests {
 
     #[test]
     fn grouping_and_left_over() {
+        // Each "Раз." becomes "Раз — это фраза.", too long to be short.
+        let long = |text: &str| text.replace('.', " — это фраза.");
         let cases: [(&str, &[&str]); 6] = [
             ("Раз.", &["Раз."]),
             ("Раз. Два.", &["Раз.", "Два."]),
@@ -727,9 +780,10 @@ pub(crate) mod tests {
             ("Раз.\n\nДва. Три. Четыре.", &["Раз.", "Два. Три. Четыре."]),
         ];
         for (text, expected) in cases {
-            assert_eq!(texts(&prepared(text, &RU)), expected, "{text}");
+            let expected: Vec<String> = expected.iter().map(|piece| long(piece)).collect();
+            assert_eq!(texts(&prepared(&long(text), &RU)), expected, "{text}");
         }
-        let flags: Vec<bool> = prepared("Раз. Два.\n\nТри. Четыре. Пять. Шесть.", &RU)
+        let flags: Vec<bool> = prepared(&long("Раз. Два.\n\nТри. Четыре. Пять. Шесть."), &RU)
             .iter()
             .map(|piece| piece.paragraph_end)
             .collect();
@@ -737,14 +791,76 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn languages_do_not_share_a_piece() {
-        let pieces = prepared("Раз. Два. Hello there. Три.", &RU);
-        assert_eq!(texts(&pieces), ["Раз.", "Два.", "Hello there.", "Три."]);
-        let languages: Vec<Language> = pieces.iter().map(|piece| piece.language).collect();
-        assert_eq!(
-            languages,
-            [Language::Ru, Language::Ru, Language::En, Language::Ru]
+    fn a_short_sentence_joins_a_neighbour_in_its_paragraph() {
+        let (a, b, c) = (
+            "Это первая длинная фраза.",
+            "Это вторая длинная фраза.",
+            "Это третья длинная фраза.",
         );
+        let cases: [(String, &[&str]); 9] = [
+            // The first sentence of the text, joined to the next: one piece, no pause inside.
+            (
+                "Привет! Вот так звучит мой голос.".into(),
+                &["Привет! Вот так звучит мой голос."],
+            ),
+            // The last of a paragraph joins the one before, the first of the text too.
+            (format!("{a} Конец."), &["Это первая длинная фраза. Конец."]),
+            // In the middle: to the next one, then paired as any other.
+            (
+                format!("{a} {b} Да. {c}"),
+                &[a, "Это вторая длинная фраза. Да. Это третья длинная фраза."],
+            ),
+            // Two in a row join each other and the next.
+            (
+                format!("{a} Да. Нет. {b}"),
+                &[a, "Да. Нет. Это вторая длинная фраза."],
+            ),
+            // All short: one piece.
+            ("Да. Нет. Ага.".into(), &["Да. Нет. Ага."]),
+            // A heading and a paragraph of one sentence stay alone.
+            (format!("Привет!\n\n{a}"), &["Привет!", a]),
+            (format!("{a}\n\nДа.\n\n{b}"), &[a, "Да.", b]),
+            // 12 length units is short, 13 is not.
+            (
+                format!("Ну и что же? {a}"),
+                &["Ну и что же? Это первая длинная фраза."],
+            ),
+            (format!("Ну и что это? {a}"), &["Ну и что это?", a]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(texts(&prepared(&text, &RU)), expected, "{text}");
+        }
+        // Wide letters count three units each: two are short, five are not.
+        let pieces = prepared("はい。これは長い文です。", &JA);
+        assert_eq!(texts(&pieces), ["はい。これは長い文です。"]);
+        let pieces = prepared("そうですね。これは長い文です。", &JA);
+        assert_eq!(texts(&pieces), ["そうですね。", "これは長い文です。"]);
+        assert_eq!(Measure::of("Ну и что же?").units, SHORT_UNITS);
+        assert_eq!(Measure::of("Ну и что это?").units, SHORT_UNITS + 1);
+    }
+
+    #[test]
+    fn a_short_sentence_stays_alone_when_a_join_is_over_a_limit() {
+        // 500 characters: at the limit alone, over it with "Да." before it.
+        let long = format!("{}.", words("встр", 100));
+        assert_eq!(long.chars().count(), MAX_TEXT_CHARS);
+        let pieces = prepared(&format!("Да. {long}"), &RU);
+        assert_eq!(texts(&pieces), ["Да.", long.as_str()]);
+        // It joins the one before instead.
+        let pieces = prepared(&format!("Вот начало текста. Да. {long}"), &RU);
+        assert_eq!(texts(&pieces), ["Вот начало текста. Да.", long.as_str()]);
+        // Neither fits: alone.
+        let pieces = prepared(&format!("{long} Да. {long}"), &RU);
+        assert_eq!(texts(&pieces), [long.as_str(), "Да.", long.as_str()]);
+    }
+
+    #[test]
+    fn languages_do_not_share_a_piece() {
+        // A short sentence does not join one in another language either.
+        let pieces = prepared("Раз. Два. Hello there. Три.", &RU);
+        assert_eq!(texts(&pieces), ["Раз. Два.", "Hello there.", "Три."]);
+        let languages: Vec<Language> = pieces.iter().map(|piece| piece.language).collect();
+        assert_eq!(languages, [Language::Ru, Language::En, Language::Ru]);
     }
 
     #[test]
@@ -779,20 +895,23 @@ pub(crate) mod tests {
         // "встр" × 60: 300 characters, no syllables; two: within 30 s but 601 characters.
         for (word, count) in [("аура", 30), ("встр", 60)] {
             let one = format!("{}.", words(word, count));
-            let pieces = prepared(&format!("Старт. {one} {one}"), &RU);
-            assert_eq!(texts(&pieces), ["Старт.", one.as_str(), one.as_str()]);
+            let pieces = prepared(&format!("Вот начало текста. {one} {one}"), &RU);
+            assert_eq!(
+                texts(&pieces),
+                ["Вот начало текста.", one.as_str(), one.as_str()]
+            );
         }
     }
 
     #[test]
     fn one_sentence_over_a_limit_is_cut() {
         let (head, long) = (words("слово", 30), vec!["слово"; 30].join(" "));
-        let text = format!("Старт. {head}, {long}; {long}.");
+        let text = format!("Вот начало текста. {head}, {long}; {long}.");
         let pieces = prepared(&text, &RU);
         assert_eq!(
             texts(&pieces),
             [
-                "Старт.".to_owned(),
+                "Вот начало текста.".to_owned(),
                 format!("{head}, {long};"),
                 format!("{long}."),
             ]
@@ -804,7 +923,7 @@ pub(crate) mod tests {
         );
 
         // No clause mark: cut between words, at the last that fits.
-        let text = format!("Старт. {}", sentence(200));
+        let text = format!("Вот начало текста. {}", sentence(200));
         let pieces = prepared(&text, &RU);
         assert!(pieces.len() > 2);
         for piece in &pieces[1..] {
@@ -853,11 +972,18 @@ pub(crate) mod tests {
         // 499 characters: with the tail the sentence is over the limit, cut at the last space.
         let long = words("встр", 100);
         for tail in ["—", "👍"] {
-            let pieces = prepared(&format!("Старт. {long} {tail}"), &RU);
-            assert_eq!(texts(&pieces), ["Старт.", long.as_str()], "{tail}");
+            let pieces = prepared(&format!("Вот начало текста. {long} {tail}"), &RU);
+            assert_eq!(
+                texts(&pieces),
+                ["Вот начало текста.", long.as_str()],
+                "{tail}"
+            );
         }
         // A tail that fits joins the part before it.
-        let pieces = prepared(&format!("Старт. Слово, 👍 {}", "ж".repeat(600)), &RU);
+        let pieces = prepared(
+            &format!("Вот начало текста. Слово, 👍 {}", "ж".repeat(600)),
+            &RU,
+        );
         assert_eq!(pieces[1].text, "Слово, 👍");
     }
 
@@ -1033,18 +1159,21 @@ pub(crate) mod tests {
 
         // Cut after the last 、 that fits.
         let clause = "これは長い文の一部です、";
-        let text = format!("始め。{}終わり。", clause.repeat(20));
+        let text = format!("これが始めの文です。{}終わり。", clause.repeat(20));
         let pieces = prepared(&text, &JA);
         assert!(pieces.len() > 3, "{pieces:?}");
         for piece in &pieces[1..pieces.len() - 1] {
             assert!(piece.text.ends_with('、'), "{piece:?}");
             assert_eq!(piece.text.chars().count() % clause.chars().count(), 0);
         }
-        assert_eq!(texts(&pieces[1..]).concat(), &text["始め。".len()..]);
+        assert_eq!(
+            texts(&pieces[1..]).concat(),
+            &text["これが始めの文です。".len()..]
+        );
 
         // Quoted speech is one sentence: cut after `。」`, never inside the quote.
         let quote = "彼は「はい。」と言った";
-        let text = format!("始め。{}。", quote.repeat(80));
+        let text = format!("これが始めの文です。{}。", quote.repeat(80));
         let pieces = prepared(&text, &JA);
         assert!(pieces.len() > 3, "{pieces:?}");
         for (i, piece) in pieces[1..pieces.len() - 1].iter().enumerate() {
@@ -1054,18 +1183,24 @@ pub(crate) mod tests {
             assert!(Measure::of(&piece.text).units <= PASS_UNITS, "{piece:?}");
         }
         assert!(pieces.last().unwrap().text.ends_with("と言った。"));
-        assert_eq!(texts(&pieces[1..]).concat(), &text["始め。".len()..]);
+        assert_eq!(
+            texts(&pieces[1..]).concat(),
+            &text["これが始めの文です。".len()..]
+        );
         // An end mark beats a later clause mark; `？` and `』` count too.
         for unit in ["「ああ。」いい、", "『ああ？』いい、", "（ああ！）いい、"]
         {
-            let text = format!("始め。{}", unit.repeat(60));
+            let text = format!("これが始めの文です。{}", unit.repeat(60));
             let pieces = prepared(&text, &JA);
             assert!(pieces.len() > 2, "{pieces:?}");
             let close = unit.chars().nth(4).unwrap();
             for piece in &pieces[1..pieces.len() - 1] {
                 assert!(piece.text.ends_with(close), "{piece:?}");
             }
-            assert_eq!(texts(&pieces[1..]).concat(), &text["始め。".len()..]);
+            assert_eq!(
+                texts(&pieces[1..]).concat(),
+                &text["これが始めの文です。".len()..]
+            );
         }
 
         // Digits weigh like kana: 100 per piece.
@@ -2573,7 +2708,7 @@ pub(crate) mod tests {
             "{}.",
             ["Der Laden hat heute geöffnet und verkauft frisches Brot"; 12].join(" und ")
         );
-        let text = format!("Start. {sentence}");
+        let text = format!("Here the text starts. {sentence}");
         let pieces = prepared(&text, &DE);
         assert!(pieces.len() > 3, "{pieces:?}");
         for piece in &pieces[1..] {
@@ -2583,7 +2718,7 @@ pub(crate) mod tests {
         assert_eq!(texts(&pieces[1..]).join(" "), sentence);
         // Two sentences that fit alone but not together stay apart.
         let half = format!("{}.", ["Der Laden hat heute geöffnet"; 6].join(" und "));
-        let pieces = prepared(&format!("Start. {half} {half}"), &DE);
+        let pieces = prepared(&format!("Here the text starts. {half} {half}"), &DE);
         assert_eq!(texts(&pieces)[1..], [half.as_str(), half.as_str()]);
     }
 
@@ -2593,12 +2728,15 @@ pub(crate) mod tests {
             default_language: Language::En,
             ..RU
         };
-        let pieces = prepared("Start. Really？ Yes. Ok！ Fine.", &en);
-        assert_eq!(texts(&pieces), ["Start.", "Really？ Yes.", "Ok！ Fine."]);
+        let pieces = prepared("Here the text starts. Really？ Yes. Ok！ Fine.", &en);
+        assert_eq!(
+            texts(&pieces),
+            ["Here the text starts.", "Really？ Yes. Ok！ Fine."]
+        );
         let pieces = prepared("始め。「行こう。」と彼は言った。それで？「はい。」", &JA);
         assert_eq!(
             texts(&pieces),
-            ["始め。", "「行こう。」と彼は言った。それで？「はい。」"]
+            ["始め。「行こう。」と彼は言った。", "それで？「はい。」"]
         );
     }
 

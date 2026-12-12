@@ -170,6 +170,68 @@ fn the_trim_keeps_30_ms_before_and_60_ms_after_the_speech_windows() {
 }
 
 #[test]
+fn the_trim_drops_a_click_a_long_silence_away_from_the_speech() {
+    // `burst_ms` of tone, `quiet_ms` of silence, 1 s of tone, 0.5 s of silence.
+    let unit = |burst_ms: usize, quiet_ms: usize| -> Vec<f32> {
+        let n = |ms: usize| ms * RATE as usize / 1_000;
+        [
+            tone(n(burst_ms), 8_000.0),
+            zeros(n(quiet_ms)),
+            tone(24_000, 8_000.0),
+            zeros(12_000),
+        ]
+        .concat()
+        .iter()
+        .map(|&v| f32::from(v))
+        .collect()
+    };
+    let speech_at = |burst_ms: usize, quiet_ms: usize| (burst_ms + quiet_ms) * 24 - 720;
+    // A click up to 50 ms before 150 ms of silence or more is dropped.
+    for (burst, quiet) in [(10, 150), (50, 150), (50, 1_000), (20, 400)] {
+        let (from, to) = speech_bounds(&unit(burst, quiet), RATE);
+        assert_eq!(from, speech_at(burst, quiet), "{burst} {quiet}");
+        assert_eq!(to, speech_at(burst, quiet) + 720 + 24_000 + 1_440);
+    }
+    // Longer speech, or a shorter silence after it (a stop before its vowel), is kept.
+    for (burst, quiet) in [(60, 150), (100, 1_000), (50, 140), (10, 40)] {
+        assert_eq!(
+            speech_bounds(&unit(burst, quiet), RATE).0,
+            0,
+            "{burst} {quiet}"
+        );
+    }
+    // Two clicks: both dropped.
+    let mut two = unit(20, 200);
+    two.splice(0..0, unit(20, 200)[..240 * 22].iter().copied());
+    assert_eq!(speech_bounds(&two, RATE).0, 2 * 220 * 24 - 720);
+    // At the end too: 1 s of tone at 0.5 s, then a click 20 ms long after `quiet_ms`.
+    let tail = |quiet_ms: usize| -> Vec<f32> {
+        [
+            zeros(12_000),
+            tone(24_000, 8_000.0),
+            zeros(quiet_ms * 24),
+            tone(480, 8_000.0),
+            zeros(12_000),
+        ]
+        .concat()
+        .iter()
+        .map(|&v| f32::from(v))
+        .collect()
+    };
+    assert_eq!(speech_bounds(&tail(300), RATE), (11_280, 37_440));
+    assert_eq!(speech_bounds(&tail(150), RATE), (11_280, 37_440));
+    let kept = 36_000 + 140 * 24 + 480 + 1_440;
+    assert_eq!(speech_bounds(&tail(140), RATE), (11_280, kept));
+    // A click alone is what there is: kept.
+    let alone: Vec<f32> = [tone(480, 8_000.0), zeros(12_000)]
+        .concat()
+        .iter()
+        .map(|&v| f32::from(v))
+        .collect();
+    assert_eq!(speech_bounds(&alone, RATE), (0, 480 + 1_440));
+}
+
+#[test]
 fn the_fade_is_8_ms_linear_at_both_ends() {
     let mut d = vec![1.0f32; 1_000];
     fade(&mut d, FADE);
