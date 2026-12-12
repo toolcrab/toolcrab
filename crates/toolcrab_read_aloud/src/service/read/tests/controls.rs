@@ -10,13 +10,13 @@ use super::*;
 const LIMIT: Duration = Duration::from_millis(1_000);
 
 /// Three units, each long enough to play more than a second at 1x.
-pub(super) const LONG: &str = "Alpha runs on through the first part of this text, far longer than one second \
+pub(super) const LONG: &str = "Alpha runs on through the first part of this text and is far longer than one second \
                     of speech.\n\nBeta runs on through the second part of this text, far longer \
                     than one second of speech.\n\nGamma ends it.";
 
 /// Three units, the first one sentence (as prepare makes it), the others two; each plays more
 /// than a second at 1x.
-const PAIRS: &str = "Alpha opens the text, far longer than one second of speech.\n\nBeta opens \
+const PAIRS: &str = "Alpha opens the text and is far longer than one second of speech.\n\nBeta opens \
                      the second part here. Beta closes it.\n\nGamma opens the last one. Gamma \
                      ends it.";
 

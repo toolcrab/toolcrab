@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::clean::{Ch, LINK};
-use super::{END_MARKS, WIDE_END_MARKS, wide};
+use super::{END_MARKS, WIDE_END_MARKS, says_something, wide};
 
 /// Words that end with a dot inside a sentence: lower case, without the dot. Single letters are
 /// the ends of "т. д.", "т. п.", "т. е.", "т. к.", "т. ч.", "г.", "р.", "e.g.", "i.e."; an upper-case
@@ -60,6 +60,68 @@ pub(super) fn sentences(chars: &[Ch]) -> Vec<Range<usize>> {
         out.push(start..chars.len());
     }
     out
+}
+
+/// Words before the mark [`first_clause`] cuts at: fewer sound clipped and voice no faster, as a
+/// unit's voicing takes the same time up to about 3 s of speech; more leave too little to gain.
+const HEAD_WORDS: std::ops::RangeInclusive<usize> = 3..=12;
+/// Words after that mark at least: the time gained is about 0.07 s per second of speech left
+/// after it, so less than about 3 s of speech gains nothing heard.
+const REST_WORDS: usize = 6;
+
+/// Where `chars`, the first sentence of a text, is cut so its start is voiced and heard sooner:
+/// after the first clause mark that has [`HEAD_WORDS`] words before it and [`REST_WORDS`] after
+/// it. A clause mark is `,`, `;` or `:` before a space, or a dash (`—`, `–`, `-`) with a space on
+/// each side; never one inside quotes or brackets (`¿…?` and `¡…!` count as brackets), or between
+/// digits ("10, 20"). Gives the end of the first part (after the mark) and the start of the
+/// rest; `None` when no mark fits, or the sentence holds a [`wide`] letter.
+pub(super) fn first_clause(chars: &[Ch]) -> Option<(usize, usize)> {
+    if chars.iter().any(|ch| wide(ch.c)) {
+        return None;
+    }
+    let total = words(chars);
+    let (mut brackets, mut inverted, mut quoted) = (0usize, 0usize, false);
+    for (i, ch) in chars.iter().enumerate() {
+        match ch.c {
+            '(' | '[' | '{' | '«' => brackets += 1,
+            ')' | ']' | '}' | '»' => brackets = brackets.saturating_sub(1),
+            '¿' | '¡' => inverted += 1,
+            '?' | '!' => inverted = inverted.saturating_sub(1),
+            '"' | '“' => quoted = !quoted,
+            '„' => quoted = true,
+            '”' => quoted = false,
+            _ => {}
+        }
+        let spaced = |k: usize| chars.get(k).is_some_and(|ch| ch.c == ' ');
+        let mark = match ch.c {
+            ',' | ';' | ':' => spaced(i + 1),
+            '—' | '–' | '-' => i > 0 && spaced(i - 1) && spaced(i + 1),
+            _ => false,
+        };
+        if !mark || brackets > 0 || inverted > 0 || quoted {
+            continue;
+        }
+        let head = words(&chars[..=i]);
+        if head > *HEAD_WORDS.end() {
+            return None;
+        }
+        let digits = i > 0
+            && chars[i - 1].c.is_numeric()
+            && chars.get(i + 2).is_some_and(|ch| ch.c.is_numeric());
+        if HEAD_WORDS.contains(&head) && total - head >= REST_WORDS && !digits {
+            let rest = i + 1 + chars[i + 1..].iter().take_while(|ch| ch.c == ' ').count();
+            return Some((i + 1, rest));
+        }
+    }
+    None
+}
+
+/// Words of `chars` that say something.
+fn words(chars: &[Ch]) -> usize {
+    chars
+        .split(|ch| ch.c == ' ')
+        .filter(|word| word.iter().any(|ch| says_something(ch.c)))
+        .count()
 }
 
 fn end_mark(c: char) -> bool {

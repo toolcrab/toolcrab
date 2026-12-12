@@ -91,8 +91,10 @@ const fn syllables_per_second(language: Language) -> Option<f64> {
 
 /// The pieces to speak for `text`, in order; empty when it has nothing to say. The first
 /// sentence is a piece alone, so speech starts fast, unless it is short: then it joins the next
-/// one; after it, pieces of two sentences, never across a paragraph or a change of language; an
-/// odd last sentence of a paragraph joins the pair before it when it fits. A
+/// one. A first sentence with a clause mark that [`split::first_clause`] takes is two pieces
+/// instead, cut after that mark, never joined to another. After it, pieces of two sentences,
+/// never across a paragraph or a change of language; an odd last sentence of a paragraph joins
+/// the pair before it when it fits. A
 /// [short](SHORT_UNITS) sentence is never alone in a paragraph with others: it joins the next
 /// sentence, the last one of a paragraph the one before, when they fit together. A sentence
 /// over a limit is cut after a Japanese or Chinese end mark inside it, else at a clause mark,
@@ -114,13 +116,24 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
         let mut items = Vec::new();
         while let Some((_, chars, language)) = rest.next_if(|(index, _, _)| *index == paragraph) {
             let chars = clean::name_links(&chars, language);
-            let written = clean::text(&chars);
-            let spoken = if options.expand {
-                expand::sentence(&written, language)
-            } else {
-                written
+            let clause = first.then(|| split::first_clause(&chars)).flatten();
+            let halves = match clause {
+                Some((end, rest)) => vec![&chars[..end], &chars[rest..]],
+                None => vec![&chars[..]],
             };
-            items.extend(cut(&spoken, language, &chars, first, speed));
+            for chars in halves {
+                let written = clean::text(chars);
+                let spoken = if options.expand {
+                    expand::sentence(&written, language)
+                } else {
+                    written
+                };
+                let mut parts = cut(&spoken, language, chars, first, speed);
+                if clause.is_some() {
+                    parts.iter_mut().for_each(|part| part.whole = false);
+                }
+                items.extend(parts);
+            }
             first = false;
         }
         group(items, speed, &mut pieces);
@@ -841,6 +854,208 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_first_sentence_is_cut_after_its_first_clause() {
+        let cases: [(&str, &[&str]); 21] = [
+            (
+                "Утром мы проверили новую сборку, и почти все функции заработали без ошибки. Потом все ушли домой.",
+                &[
+                    "Утром мы проверили новую сборку,",
+                    "и почти все функции заработали без ошибки.",
+                    "Потом все ушли домой.",
+                ],
+            ),
+            // One sentence; a spaced dash, a colon.
+            (
+                "After a long week of careful testing, the team finally shipped the new version.",
+                &[
+                    "After a long week of careful testing,",
+                    "the team finally shipped the new version.",
+                ],
+            ),
+            (
+                "Новая версия приложения — это большой шаг вперёд для всей нашей команды.",
+                &[
+                    "Новая версия приложения —",
+                    "это большой шаг вперёд для всей нашей команды.",
+                ],
+            ),
+            (
+                "We checked three things: the cart, the checkout and the emails for buyers.",
+                &[
+                    "We checked three things:",
+                    "the cart, the checkout and the emails for buyers.",
+                ],
+            ),
+            // No clause mark; a hyphen inside a word is none.
+            (
+                "Утром кто-то из нас проверил новую сборку и почти все функции заработали.",
+                &["Утром кто-то из нас проверил новую сборку и почти все функции заработали."],
+            ),
+            // Too early (an introductory word, two words), then the next mark that fits.
+            (
+                "Да, мы проверили новую сборку и все функции заработали без ошибки.",
+                &["Да, мы проверили новую сборку и все функции заработали без ошибки."],
+            ),
+            (
+                "Ну вот, мы проверили новую сборку и все функции заработали без ошибки.",
+                &["Ну вот, мы проверили новую сборку и все функции заработали без ошибки."],
+            ),
+            (
+                "Да, когда солнце поднялось над холмами, деревня медленно проснулась и наполнилась голосами.",
+                &[
+                    "Да, когда солнце поднялось над холмами,",
+                    "деревня медленно проснулась и наполнилась голосами.",
+                ],
+            ),
+            // Three words before the mark at least, twelve at most, six after it at least.
+            (
+                "Утром мы проверили, и почти все функции заработали без ошибки.",
+                &[
+                    "Утром мы проверили,",
+                    "и почти все функции заработали без ошибки.",
+                ],
+            ),
+            (
+                "Мы долго и очень внимательно проверяли каждую новую страницу большого интернет магазина, а потом ушли домой отдыхать до утра.",
+                &[
+                    "Мы долго и очень внимательно проверяли каждую новую страницу большого интернет магазина,",
+                    "а потом ушли домой отдыхать до утра.",
+                ],
+            ),
+            (
+                "Мы долго и очень внимательно проверяли каждую новую страницу большого интернет магазина вчера, а потом ушли домой отдыхать до утра.",
+                &[
+                    "Мы долго и очень внимательно проверяли каждую новую страницу большого интернет магазина вчера, а потом ушли домой отдыхать до утра.",
+                ],
+            ),
+            (
+                "Утром мы проверили новую сборку, и всё сразу заработало хорошо.",
+                &["Утром мы проверили новую сборку, и всё сразу заработало хорошо."],
+            ),
+            // Inside quotes or brackets, and between numbers.
+            (
+                "Он сказал «мы придём завтра, если будет хорошая погода» и ушёл домой без лишних слов.",
+                &[
+                    "Он сказал «мы придём завтра, если будет хорошая погода» и ушёл домой без лишних слов.",
+                ],
+            ),
+            (
+                "She wrote “we will come tomorrow, if the weather is good” and left the office early.",
+                &[
+                    "She wrote “we will come tomorrow, if the weather is good” and left the office early.",
+                ],
+            ),
+            (
+                "Новая версия (она вышла вчера, поздно вечером) работает быстрее всех прошлых версий.",
+                &[
+                    "Новая версия (она вышла вчера, поздно вечером) работает быстрее всех прошлых версий.",
+                ],
+            ),
+            (
+                "¿Sabes lo que pasó ayer en la oficina, cuando llegó el nuevo jefe del equipo?",
+                &["¿Sabes lo que pasó ayer en la oficina, cuando llegó el nuevo jefe del equipo?"],
+            ),
+            (
+                "Мы ждали 10, 20 или даже 30 гостей на этом большом празднике в субботу.",
+                &[
+                    "Мы ждали десять, двадцать или даже тридцать гостей на этом большом празднике в субботу.",
+                ],
+            ),
+            // Only the first sentence of the text: not one after a heading.
+            (
+                "Привет!\n\nУтром мы проверили новую сборку, и почти все функции заработали без ошибки.",
+                &[
+                    "Привет!",
+                    "Утром мы проверили новую сборку, и почти все функции заработали без ошибки.",
+                ],
+            ),
+            (
+                "Коли ми закінчили роботу ввечері, усі пішли додому та добре відпочили.",
+                &[
+                    "Коли ми закінчили роботу ввечері,",
+                    "усі пішли додому та добре відпочили.",
+                ],
+            ),
+            (
+                "Als wir gestern Abend fertig waren, gingen alle zufrieden nach Hause zurück.",
+                &[
+                    "Als wir gestern Abend fertig waren,",
+                    "gingen alle zufrieden nach Hause zurück.",
+                ],
+            ),
+            (
+                "Quand nous avons fini le travail, tout le monde est rentré à la maison.",
+                &[
+                    "Quand nous avons fini le travail,",
+                    "tout le monde est rentré à la maison.",
+                ],
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(texts(&prepared(text, &RU)), expected, "{text}");
+        }
+        for (text, head, rest) in [
+            (
+                "Cuando terminamos el trabajo anoche, todos volvieron a casa muy contentos.",
+                "Cuando terminamos el trabajo anoche,",
+                "todos volvieron a casa muy contentos.",
+            ),
+            (
+                "Quando abbiamo finito il lavoro ieri, tutti sono tornati a casa contenti.",
+                "Quando abbiamo finito il lavoro ieri,",
+                "tutti sono tornati a casa contenti.",
+            ),
+            (
+                "Quando terminamos o trabalho ontem, todos voltaram para casa muito felizes.",
+                "Quando terminamos o trabalho ontem,",
+                "todos voltaram para casa muito felizes.",
+            ),
+        ] {
+            assert_eq!(texts(&prepared(text, &RU)), [head, rest], "{text}");
+        }
+    }
+
+    #[test]
+    fn the_first_clause_is_a_piece_of_its_own() {
+        let text = "Утром мы проверили новую сборку, и почти все функции заработали сразу. Да.\n\nВторой абзац.";
+        let pieces = prepared(text, &RU);
+        assert_eq!(
+            texts(&pieces),
+            [
+                "Утром мы проверили новую сборку,",
+                "и почти все функции заработали сразу. Да.",
+                "Второй абзац.",
+            ]
+        );
+        // Each covers its own words of the input; the rest of the sentence ends the paragraph.
+        assert_eq!(
+            &text[pieces[0].source.clone()],
+            "Утром мы проверили новую сборку,"
+        );
+        assert_eq!(
+            &text[pieces[1].source.clone()],
+            "и почти все функции заработали сразу. Да."
+        );
+        let ends: Vec<bool> = pieces.iter().map(|piece| piece.paragraph_end).collect();
+        assert_eq!(ends, [false, true, true]);
+        // A clause pause in the first piece's budget, no sentence end.
+        assert!((pieces[0].duration.unwrap() - budget(12.0, 0.0, 1.0, 1.0)).abs() < 1e-9);
+        // Japanese and Chinese are never cut there; neither is text written as is.
+        let pieces = prepared("そうですね、これは長い文ですが、まだ続きます。", &JA);
+        assert_eq!(pieces.len(), 1);
+        let as_written = PrepareOptions {
+            expand: false,
+            ..RU
+        };
+        for text in [
+            "В среднем 1,5 человека на каждую задачу работали над этим проектом весь год.",
+            "About 10,000 people visited the new store during its very first week open.",
+        ] {
+            assert_eq!(texts(&prepared(text, &as_written)), [text]);
+        }
+    }
+
+    #[test]
     fn a_short_sentence_stays_alone_when_a_join_is_over_a_limit() {
         // 500 characters: at the limit alone, over it with "Да." before it.
         let long = format!("{}.", words("встр", 100));
@@ -1527,10 +1742,10 @@ pub(crate) mod tests {
             (
                 "Our team has 12 people and 3 interns, we meet in room 4. Frau Schmidt leitet das Treffen.",
                 ALL,
-                &[(
-                    "Our team has 12 people and 3 interns, we meet in room 4. Frau Schmidt leitet das Treffen.",
-                    Other,
-                )],
+                &[
+                    ("Our team has 12 people and 3 interns,", Other),
+                    ("we meet in room 4. Frau Schmidt leitet das Treffen.", Other),
+                ],
             ),
             (
                 "Der Kunde schrieb uns gestern eine kurze Nachricht. We need 2 more boxes by Friday, ideally 3. Herr Müller hat sofort geantwortet.",

@@ -67,14 +67,20 @@ fn seconds_of(piece: &toolcrab_tts::Piece) -> f64 {
 /// a longer hold only lengthens the first silence, the later pauses stay.
 const MAX_HELD: usize = 2;
 
+/// The fixed part of a unit's voicing, as seconds of speech voiced in the same time: a unit takes
+/// as long as `FIXED_VOICING` plus its own seconds at one pace. Measured with 16 steps on an
+/// Apple GPU: 0.43 s fixed plus 0.068 s per second of speech.
+const FIXED_VOICING: f64 = 6.0;
+
 /// Whether the player's start waits for the next unit: the speech ready, `ready` seconds as
 /// heard, would end before the next unit is voiced, so a pause would follow it. The next unit's
 /// voicing is judged by the last one's: `took` seconds of wall time for `length` seconds of
-/// speech, at least as long again and longer by its share for a longer unit. `next`: the next
-/// unit's seconds of speech, `None` when no unit is left. `held`: the units voiced for this
-/// start; at `MAX_HELD` the start waits no longer.
+/// speech, each with [`FIXED_VOICING`] added; at least as long again, longer by its share for a
+/// longer unit. `next`: the next unit's seconds of speech, `None` when no unit is left. `held`:
+/// the units voiced for this start; at `MAX_HELD` the start waits no longer.
 fn waits_for_next(held: usize, ready: f64, took: f64, length: f64, next: Option<f64>) -> bool {
-    held < MAX_HELD && next.is_some_and(|next| ready < took * (next / length).max(1.0))
+    let share = |next: f64| ((FIXED_VOICING + next) / (FIXED_VOICING + length)).max(1.0);
+    held < MAX_HELD && next.is_some_and(|next| ready < took * share(next))
 }
 
 /// The last reading number given, of every service: a number is never given twice while the app

@@ -22,15 +22,26 @@ fn the_start_waits_while_the_speech_ready_would_end_before_the_next_unit() {
     // A shorter next unit is judged as long as the last one took, never shorter.
     assert!(waits_for_next(1, 1.99, 2.0, 2.0, Some(0.5)));
     assert!(!waits_for_next(1, 2.0, 2.0, 2.0, Some(0.5)));
-    // A longer one by its share.
-    assert!(waits_for_next(1, 3.99, 1.0, 1.0, Some(4.0)));
-    assert!(!waits_for_next(1, 4.0, 1.0, 1.0, Some(4.0)));
+    // A longer one by its share, the fixed part of a voicing added to both: (6 + 4) / (6 + 1).
+    assert!(waits_for_next(1, 1.42, 1.0, 1.0, Some(4.0)));
+    assert!(!waits_for_next(1, 1.43, 1.0, 1.0, Some(4.0)));
     // Speech ready of several units counts whole.
     assert!(!waits_for_next(1, 6.0, 2.0, 1.0, Some(3.0)));
     // An engine that took no time never holds; a unit of no sound waits for the next one.
     assert!(!waits_for_next(1, 0.5, 0.0, 0.5, Some(30.0)));
     assert!(!waits_for_next(1, 0.0, 0.0, 0.0, Some(1.0)));
     assert!(waits_for_next(1, 0.0, 1.0, 0.0, Some(1.0)));
+}
+
+#[test]
+fn a_short_first_clause_starts_without_the_rest_of_its_sentence() {
+    // Measured, 16 steps: a 1.68 s clause voiced in 0.58 s, 1.4 s of it heard; the rest of
+    // its sentence, 4.52 s, took 0.78 s. Judged by its share alone it would wait (1.56 s).
+    assert!(!waits_for_next(1, 1.4, 0.58, 1.68, Some(4.52)));
+    // A longer rest of up to 12.5 s still starts it; a slower voicing does not.
+    assert!(!waits_for_next(1, 1.4, 0.58, 1.68, Some(12.5)));
+    assert!(waits_for_next(1, 1.4, 0.58, 1.68, Some(13.0)));
+    assert!(waits_for_next(1, 1.4, 1.2, 1.68, Some(4.52)));
 }
 
 #[test]

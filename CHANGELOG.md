@@ -54,6 +54,10 @@ pre-release.
   last word of a web selection is read whole, whichever way the selection was dragged and also
   when it starts in the middle of a paragraph.
 - Read aloud: a silence longer than 0.8 s inside a part is shortened.
+- Read aloud: the first sound comes about a third of a second sooner. A first sentence with a
+  comma, semicolon, colon or dash after its first 3 to 12 words, and at least 6 words after it,
+  is read as two parts: up to that mark, then the rest. The player counts the first part as a
+  part of its own.
 - Read aloud (macOS): Read selection reads a web selection in Chrome, Edge, Brave and other
   Chromium browsers also while copy on select is off. While the module is on, the browser in
   front builds the page's accessibility tree, as copy on select has it do; it is switched off
