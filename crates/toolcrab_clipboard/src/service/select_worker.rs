@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use toolcrab_core::selection::{
@@ -29,6 +29,10 @@ use super::store::Store;
 use super::{
     Entry, EntryKind, Shared, content, copied_notice, lock, password_skipped_notice, save, unix_now,
 };
+
+/// How long a selection copy waits, by the real time, for another feature's awaited press of an
+/// app's Copy to end before it is skipped.
+const FOREIGN_PRESS_WAIT: Duration = Duration::from_millis(100);
 
 /// Copy on select for one run of the clipboard: a reading thread from `start` on, a watch while
 /// `set_watching(true)`. Main thread only; dropping it stops both without waiting for a read.
@@ -259,8 +263,9 @@ fn handle(
 /// Writes `selected` as plain text when `decide` says so and records it, as one own write the
 /// watcher leaves alone: in the history marked `Origin::Selection` with "Copied", or, when it
 /// looks like a password, concealed and out of the history. Nothing is written or recorded
-/// once the copier or the service stopped. Whether it was judged for good: written, or skipped
-/// for a reason other than the clipboard's state, which may change.
+/// once the copier or the service stopped, nor while another feature's press of an app's Copy
+/// is still awaited after `FOREIGN_PRESS_WAIT`. Whether it was judged for good: written, or
+/// skipped for a reason other than the clipboard's state, which may change.
 fn copy(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -271,9 +276,17 @@ fn copy(
     let store = shared.store()?;
     let text = PasteboardContent::Text(selected.text.clone());
     let kind = content::kind_for(&text, "");
+    let bound = Instant::now() + FOREIGN_PRESS_WAIT;
+    while shared.press_awaited(shared.now()) && Instant::now() < bound {
+        thread::sleep(PRESS_POLL);
+    }
     let keep_out_of_history = {
         // Held until the write is remembered, so the watcher cannot take it for a copy.
         let mut own = lock(&shared.own_write);
+        if own.press_awaited(shared.now()) {
+            log::debug!("copy on select: skipped, another press of an app's Copy is awaited");
+            return Ok(false);
+        }
         let count = pasteboard.change_count();
         let prepared = Prepared::read(pasteboard, count, own.at(count).is_some())?;
         let current = current(
@@ -1046,6 +1059,37 @@ mod tests {
         assert!(
             !rig.source.fake.end(end_at(1.0)),
             "dropping it stops the watch"
+        );
+    }
+
+    #[test]
+    fn a_selection_copy_waits_for_another_features_awaited_press_and_skips_past_the_wait() {
+        let rig = Rig::new("select-foreign-press", ON);
+        let awaited = |on: bool| {
+            lock(&rig.shared.own_write).press_until = on.then(|| Instant::now() + PRESS_PENDING);
+        };
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        awaited(true);
+        rig.end_and_settle();
+        assert!(rig.writes().is_empty(), "still awaited after the wait");
+        awaited(false);
+        rig.end_and_settle();
+        assert_eq!(rig.writes(), [written("hello world", false)], "read again");
+
+        rig.select("second words", "com.apple.Safari", Editability::ReadOnly);
+        awaited(true);
+        let handled = rig.handled();
+        assert!(rig.end());
+        thread::sleep(FOREIGN_PRESS_WAIT / 5);
+        awaited(false);
+        assert!(wait(|| rig.handled() > handled));
+        assert_eq!(
+            rig.writes(),
+            [
+                written("hello world", false),
+                written("second words", false)
+            ],
+            "the press ended within the wait"
         );
     }
 

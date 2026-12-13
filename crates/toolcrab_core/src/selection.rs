@@ -1,9 +1,11 @@
 //! Selections in other apps for the features that listen to them: one `SelectionHub` for the
 //! app makes one source and one watch, hands every gesture to each `Listener` that watches, and
 //! shares a read in flight with every listener asking for the same end (`Inbox::read`); nothing
-//! read is kept once the read ends. What a listener judged or pressed before stays with it.
-//! `PressEngine` presses an app's own Copy for any feature (`press`). The selected text is never
-//! logged.
+//! read is kept once the read ends. What a listener judged or pressed before stays with it, but
+//! for the text an app's pressed Copy gave: while a listener fetches (`Listener::set_fetching`),
+//! the hub keeps it for the gesture it was pressed at, until the next gesture or until it is
+//! taken. `PressEngine` presses an app's own Copy for any feature (`press`, `fetch_text`). The
+//! selected text is never logged.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,7 +23,7 @@ mod press;
 
 pub use apps::{is_own_app, is_protected};
 pub use press::{
-    ChangeBy, Judged, Marks, NotPressed, OwnWrite, OwnWrites, PRESS_PENDING, PRESS_POLL,
+    ChangeBy, Fetched, Judged, Marks, NotPressed, OwnWrite, OwnWrites, PRESS_PENDING, PRESS_POLL,
     PRESS_WAIT, Prepared, Press, PressEngine, PressVerdict, Pressing, SNAPSHOT_CAP, Waited,
     read_clipboard,
 };
@@ -94,6 +96,39 @@ struct Hub {
     /// The end being read and its read, while that read is in flight and no gesture came since.
     reading: Mutex<Option<(SelectionEnd, Arc<Slot>)>>,
     gestures: AtomicU64,
+    /// What a press of an app's Copy gave for the gesture it was made at, for the fetchers.
+    copied: Mutex<Copied>,
+}
+
+/// The listeners that fetch, and what a press gave while one does.
+#[derive(Default)]
+struct Copied {
+    fetchers: usize,
+    /// The gesture count the press was made at, and what it gave.
+    slot: Option<(u64, CopiedText)>,
+}
+
+/// What a press of an app's Copy gave (`PressEngine::fetch_text`). No `Debug`: it holds text.
+enum CopiedText {
+    /// The press `owner` is awaited until the time given.
+    Awaited { owner: u64, until: Instant },
+    /// Its plain text, and whether its copy was kept on the clipboard.
+    Text { text: String, kept: bool },
+    /// It ended with no plain text.
+    NoText,
+}
+
+/// What the hub keeps of a press of an app's Copy for the current gesture (`Inbox::copied`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopiedState {
+    /// Nothing was pressed while a listener fetched, or what was pressed was taken.
+    Empty,
+    /// A press is awaited.
+    Awaited,
+    /// A press gave plain text.
+    Text,
+    /// A press ended with no plain text.
+    NoText,
 }
 
 /// One listener's newest finished selection not taken yet, and whether it stopped.
@@ -117,6 +152,7 @@ pub struct Listener {
     hub: SelectionHub,
     inbox: Inbox,
     watching: bool,
+    fetching: bool,
 }
 
 /// A listener's side for its own thread: its finished selections and their reads.
@@ -162,6 +198,7 @@ impl SelectionHub {
                 watching: Mutex::default(),
                 reading: Mutex::default(),
                 gestures: AtomicU64::new(0),
+                copied: Mutex::default(),
             }),
             watch: Rc::default(),
         }
@@ -194,6 +231,7 @@ impl SelectionHub {
                 source,
             },
             watching: false,
+            fetching: false,
         })
     }
 }
@@ -210,6 +248,7 @@ impl Hub {
     fn take(&self, gesture: SelectionGesture) {
         self.gestures.fetch_add(1, Ordering::SeqCst);
         *lock(&self.reading) = None;
+        lock(&self.copied).slot = None;
         let watching = lock(&self.watching).clone();
         for waiting in &watching {
             match gesture {
@@ -219,6 +258,45 @@ impl Hub {
                 }
                 SelectionGesture::Click => (waiting.on_click)(),
             }
+        }
+    }
+
+    /// Keeps the press `owner`, made at the gesture count `gestures`, as awaited until `until`,
+    /// while a listener fetches and no gesture came since.
+    fn copy_awaited(&self, gestures: u64, owner: u64, until: Instant) {
+        let mut copied = lock(&self.copied);
+        if copied.fetchers > 0 && self.gestures.load(Ordering::SeqCst) == gestures {
+            copied.slot = Some((gestures, CopiedText::Awaited { owner, until }));
+        }
+    }
+
+    /// Ends the awaited press `owner` made at `gestures` with its text and whether it was kept
+    /// (`None`: no plain text); nothing when the hub does not keep that press as awaited.
+    fn copy_ended(&self, gestures: u64, owner: u64, text: Option<(String, bool)>) {
+        let mut copied = lock(&self.copied);
+        let awaited = matches!(
+            copied.slot,
+            Some((at, CopiedText::Awaited { owner: by, .. })) if at == gestures && by == owner
+        );
+        if awaited {
+            let ended = text.map_or(CopiedText::NoText, |(text, kept)| CopiedText::Text {
+                text,
+                kept,
+            });
+            copied.slot = Some((gestures, ended));
+        }
+    }
+
+    /// What a press made at `gestures` gave, if the hub keeps it; a text is taken out.
+    fn take_copied(&self, gestures: u64) -> Option<CopiedText> {
+        let mut copied = lock(&self.copied);
+        match copied.slot {
+            Some((at, _)) if at != gestures => None,
+            Some((_, CopiedText::Awaited { owner, until })) => {
+                Some(CopiedText::Awaited { owner, until })
+            }
+            Some((_, CopiedText::NoText)) => Some(CopiedText::NoText),
+            _ => copied.slot.take().map(|(_, text)| text),
         }
     }
 }
@@ -281,8 +359,34 @@ impl Listener {
         }
     }
 
-    /// Stops watching for good and ends `Inbox::next`, as dropping the listener does.
+    /// Whether this listener fetches.
+    pub fn fetching(&self) -> bool {
+        self.fetching
+    }
+
+    /// Starts (`on`) or stops this listener's fetching: while one listener fetches, the hub
+    /// keeps what a press of an app's Copy gives for the gesture it was made at
+    /// (`PressEngine::fetch_text`); once none does, it drops it and keeps nothing.
+    pub fn set_fetching(&mut self, on: bool) {
+        if on == self.fetching {
+            return;
+        }
+        let mut copied = lock(&self.hub.hub.copied);
+        if on {
+            copied.fetchers += 1;
+        } else {
+            copied.fetchers -= 1;
+            if copied.fetchers == 0 {
+                copied.slot = None;
+            }
+        }
+        self.fetching = on;
+    }
+
+    /// Stops watching and fetching for good and ends `Inbox::next`, as dropping the listener
+    /// does.
     pub fn stop(&mut self) {
+        self.set_fetching(false);
         let _ = self.set_watching(false);
         lock(&self.inbox.waiting.state).1 = true;
         self.inbox.waiting.wake.notify_one();
@@ -337,6 +441,25 @@ impl Inbox {
     /// Whether the listener was dropped.
     pub fn stopped(&self) -> bool {
         lock(&self.waiting.state).1
+    }
+
+    /// What the hub keeps of a press of an app's Copy for the current gesture, without taking
+    /// its text.
+    pub fn copied(&self) -> CopiedState {
+        let copied = lock(&self.hub.copied);
+        match &copied.slot {
+            Some((at, text)) if *at == self.gestures() => match text {
+                CopiedText::Awaited { .. } => CopiedState::Awaited,
+                CopiedText::Text { .. } => CopiedState::Text,
+                CopiedText::NoText => CopiedState::NoText,
+            },
+            _ => CopiedState::Empty,
+        }
+    }
+
+    /// Drops what the hub keeps of a press of an app's Copy: the fetcher no longer wants it.
+    pub fn forget_copied(&self) {
+        lock(&self.hub.copied).slot = None;
     }
 
     /// Waits for the next end (a newer one replaces one not taken), until `until` at most

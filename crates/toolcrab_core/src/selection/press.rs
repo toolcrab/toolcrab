@@ -3,8 +3,8 @@
 //! clipboard's watcher reads), Copy pressed, the change awaited and told apart (`change_by`),
 //! then kept or put back exactly as the caller's verdict says. Only the press that set the mark
 //! clears it, however that press ends (judged, timed out, or its `Press` dropped). Whether to
-//! press and what to do with the copied text stay with the caller. The copied text is never
-//! logged.
+//! press and what to do with the copied text stay with the caller; a second caller of the same
+//! gesture gets the text of its one press (`fetch_text`). The copied text is never logged.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,7 @@ use toolcrab_platform::{
     SelectionEnd,
 };
 
-use super::{Inbox, lock};
+use super::{CopiedText, Hub, Inbox, lock};
 
 /// How long `PressEngine::first_wait` waits for the clipboard to change after a press before
 /// the caller goes on.
@@ -59,6 +59,11 @@ impl OwnWrites {
         self.press_owner += 1;
         self.press_until = Some(until);
         self.press_owner
+    }
+
+    /// Whether the press `owner` set the mark last: no press came after it.
+    fn owns(&self, owner: u64) -> bool {
+        self.press_owner == owner
     }
 
     /// Clears the mark when the press `owner` set it.
@@ -169,6 +174,8 @@ pub enum PressVerdict<T> {
     Keep(T),
     /// Kept, written again concealed so other clipboard managers skip it.
     KeepConcealed(T),
+    /// Kept with no own-write mark, so the clipboard's watcher records it as the user's copy.
+    KeepAsUsers(T),
     /// Put back what the clipboard held before, for the reason given.
     PutBack(String),
 }
@@ -177,7 +184,8 @@ pub enum PressVerdict<T> {
 pub enum Judged<T> {
     /// It is not the press's: left alone.
     LeftAlone(ChangeBy),
-    /// The clipboard changed again while it was read, or the caller stopped: left alone.
+    /// The clipboard changed again while it was read, the caller stopped, or a later press
+    /// took the mark: left alone.
     Overtaken,
     /// Kept, as the verdict said.
     Kept(T),
@@ -197,6 +205,34 @@ impl<T> fmt::Debug for Judged<T> {
             Self::Kept(_) => f.debug_tuple("Kept").finish_non_exhaustive(),
             Self::PutBack(why) => f.debug_tuple("PutBack").field(why).finish(),
             Self::NotPutBack(why) => f.debug_tuple("NotPutBack").field(why).finish(),
+        }
+    }
+}
+
+/// What `PressEngine::fetch_text` got for a gesture. `Debug` gives the text's length alone.
+pub enum Fetched {
+    /// The plain text the app's Copy gave; `kept`: its copy stays on the clipboard, else what
+    /// the clipboard held before is back, or the clipboard changed meanwhile.
+    Text { text: String, kept: bool },
+    /// The gesture's press ended with no plain text, or its change was not the press's.
+    NoText,
+    /// Copy was not pressed, for that reason.
+    NotPressed(NotPressed),
+    /// The listener stopped, a newer gesture came or `alive` failed first.
+    Gone,
+}
+
+impl fmt::Debug for Fetched {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text { text, kept } => f
+                .debug_struct("Text")
+                .field("chars", &text.chars().count())
+                .field("kept", kept)
+                .finish(),
+            Self::NoText => f.write_str("NoText"),
+            Self::NotPressed(why) => f.debug_tuple("NotPressed").field(why).finish(),
+            Self::Gone => f.write_str("Gone"),
         }
     }
 }
@@ -234,16 +270,26 @@ impl fmt::Debug for Press {
     }
 }
 
-/// A press's own mark in `marks` (`OwnWrites::start_press`), cleared when dropped.
+/// A press's own mark in `marks` (`OwnWrites::start_press`) and what the hub keeps of it for
+/// the gesture count `gestures`, both ended when dropped.
 struct PressMark {
     marks: Marks,
     owner: u64,
+    hub: Arc<Hub>,
+    gestures: u64,
 }
 
 impl PressMark {
-    /// Clears the mark, if this press still owns it; locks `marks`.
+    /// Clears the mark, if this press still owns it, then ends what the hub keeps of it with no
+    /// text; locks `marks`, then the hub's.
     fn end(&self) {
         lock(&self.marks).end_press(self.owner);
+        self.gave(None);
+    }
+
+    /// Ends what the hub keeps of this press with its text and whether it was kept.
+    fn gave(&self, text: Option<(String, bool)>) {
+        self.hub.copy_ended(self.gestures, self.owner, text);
     }
 }
 
@@ -372,7 +418,7 @@ impl PressEngine {
         };
         let now = self.now();
         let until = now + PRESS_PENDING;
-        let owner = {
+        let (owner, gestures) = {
             let mut own = lock(&self.marks);
             if own.press_awaited(now) {
                 return not(NotPressed::Busy);
@@ -380,13 +426,19 @@ impl PressEngine {
             if pasteboard.change_count() != prepared.count || !alive() {
                 return not(NotPressed::Changed);
             }
-            own.start_press(until)
+            let owner = own.start_press(until);
+            let gestures = inbox.gestures();
+            // Under the marks, so a caller that finds the press busy finds it in the hub too.
+            inbox.hub.copy_awaited(gestures, owner, until);
+            (owner, gestures)
         };
         let mark = PressMark {
             marks: self.marks.clone(),
             owner,
+            hub: inbox.hub.clone(),
+            gestures,
         };
-        let gestures = inbox.gestures();
+        log::debug!("selection: pressing Copy at gesture {gestures}");
         let pressed = inbox.source().press_copy(offer);
         if !matches!(pressed, Ok(true)) {
             drop(mark);
@@ -438,9 +490,11 @@ impl PressEngine {
     /// alone when Toolcrab or the user made it (`change_by`), or when it changed again or
     /// `alive` fails meanwhile; plain text alone (no files, no image) goes to `verdict`, called
     /// with no lock of the engine held, and is kept (`OwnWrites::last`, written again concealed
-    /// for `KeepConcealed`) or put back; anything else is put back. Put back is
-    /// `Pasteboard::restore_snapshot`, while the clipboard still holds the change. Every
-    /// outcome ends the press; an error leaves that to dropping it.
+    /// for `KeepConcealed`, no mark for `KeepAsUsers`) or put back; anything else is put back.
+    /// Put back is `Pasteboard::restore_snapshot`, while the clipboard still holds the change.
+    /// Every outcome ends the press, and the hub keeps its text for the fetchers; an error
+    /// leaves that to dropping it. Once a later press took the mark (this one's time ran out),
+    /// nothing is touched: `Overtaken`.
     pub fn judge<T>(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -458,17 +512,27 @@ impl PressEngine {
         };
         thread::sleep(PRESS_SETTLE);
         let copied = pasteboard.change_count();
-        signs.toolcrab = lock(&self.marks).at(copied).is_some();
+        let owner = press.mark.owner;
+        {
+            let own = lock(&self.marks);
+            if !own.owns(owner) {
+                return Ok(Judged::Overtaken);
+            }
+            signs.toolcrab = own.at(copied).is_some();
+        }
         let by = change_by(signs);
         if by != ChangeBy::Press {
             press.mark.end();
             return Ok(Judged::LeftAlone(by));
         }
-        let undo = |why: Option<String>| -> Result<Judged<T>> {
-            let mut own = lock(&self.marks);
-            own.end_press(press.mark.owner);
-            let before = press.before.as_ref().map(|(content, rich)| (content, rich));
-            Ok(
+        let undo = |text: Option<&str>, why: Option<String>| -> Result<Judged<T>> {
+            let judged = {
+                let mut own = lock(&self.marks);
+                if !own.owns(owner) {
+                    return Ok(Judged::Overtaken);
+                }
+                own.end_press(owner);
+                let before = press.before.as_ref().map(|(content, rich)| (content, rich));
                 if pasteboard.restore_snapshot(&press.earlier, before, copied)? {
                     own.last = Some(OwnWrite {
                         count: pasteboard.change_count(),
@@ -477,8 +541,10 @@ impl PressEngine {
                     Judged::PutBack(why)
                 } else {
                     Judged::NotPutBack(why)
-                },
-            )
+                }
+            };
+            press.mark.gave(text.map(|text| (text.to_owned(), false)));
+            Ok(judged)
         };
         let read = pasteboard.read()?;
         if pasteboard.change_count() != copied || !alive() {
@@ -486,37 +552,187 @@ impl PressEngine {
             return Ok(Judged::Overtaken);
         }
         let Some(text) = copied_text(&read) else {
-            return undo(None);
+            return undo(None, None);
         };
-        let (kept, concealed) = match verdict(text) {
-            PressVerdict::Keep(kept) => (kept, false),
-            PressVerdict::KeepConcealed(kept) => (kept, true),
-            PressVerdict::PutBack(why) => return undo(Some(why)),
+        // `Some(concealed)`: marked as Toolcrab's own write.
+        let (kept, mark) = match verdict(text) {
+            PressVerdict::Keep(kept) => (kept, Some(false)),
+            PressVerdict::KeepConcealed(kept) => (kept, Some(true)),
+            PressVerdict::KeepAsUsers(kept) => (kept, None),
+            PressVerdict::PutBack(why) => return undo(Some(text), Some(why)),
         };
-        let mut own = lock(&self.marks);
-        own.end_press(press.mark.owner);
-        own.last = Some(OwnWrite {
-            count: copied,
-            recorded: true,
-        });
-        if concealed {
-            let text = PasteboardContent::Text(text.to_owned());
-            pasteboard.write(&text, &RichText::default(), true)?;
-            if pasteboard.change_count() == copied + 1 {
+        {
+            let mut own = lock(&self.marks);
+            if !own.owns(owner) {
+                return Ok(Judged::Overtaken);
+            }
+            own.end_press(owner);
+            if let Some(concealed) = mark {
                 own.last = Some(OwnWrite {
-                    count: copied + 1,
+                    count: copied,
                     recorded: true,
                 });
+                if concealed {
+                    let text = PasteboardContent::Text(text.to_owned());
+                    pasteboard.write(&text, &RichText::default(), true)?;
+                    if pasteboard.change_count() == copied + 1 {
+                        own.last = Some(OwnWrite {
+                            count: copied + 1,
+                            recorded: true,
+                        });
+                    }
+                }
             }
         }
+        press.mark.gave(Some((text.to_owned(), true)));
         Ok(Judged::Kept(kept))
+    }
+
+    /// The plain text an app's Copy gives for the gesture counted `gestures` (`Inbox::gestures`
+    /// when its end came), pressing `offer` at most once per gesture for every caller: the text
+    /// the hub keeps of that gesture's press when there is one (the caller must fetch,
+    /// `Listener::set_fetching`), after waiting for that press while it is awaited; else
+    /// `prepare`, `press`, the waits and `judge`, whose copy is kept as the user's (`keep`,
+    /// `PressVerdict::KeepAsUsers`) or put back. Gives up once `alive` fails, `inbox` stops or a
+    /// newer gesture comes. The text is the caller's once returned: the hub keeps it no more, so
+    /// a second call for that gesture presses again. Blocks up to `PRESS_PENDING` and
+    /// `PRESS_WAIT` more: never call it on the UI thread.
+    pub fn fetch_text(
+        &self,
+        pasteboard: &dyn Pasteboard,
+        inbox: &Inbox,
+        offer: &CopyOffer,
+        gestures: u64,
+        keep: bool,
+        alive: impl Fn() -> bool,
+    ) -> Result<Fetched> {
+        let started = Instant::now();
+        let live = || alive() && !inbox.stopped() && inbox.gestures() == gestures;
+        let (how, fetched) = self.fetch(pasteboard, inbox, offer, gestures, keep, &live)?;
+        log::debug!(
+            "selection: fetch for gesture {gestures} {how}, got {fetched:?} after {} ms",
+            started.elapsed().as_millis()
+        );
+        Ok(fetched)
+    }
+
+    /// `fetch_text`, with how it went for the log.
+    fn fetch(
+        &self,
+        pasteboard: &dyn Pasteboard,
+        inbox: &Inbox,
+        offer: &CopyOffer,
+        gestures: u64,
+        keep: bool,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(&'static str, Fetched)> {
+        if !live() {
+            return Ok(("gave up before it began", Fetched::Gone));
+        }
+        if let Some(found) = self.kept_for(inbox, gestures, live) {
+            return Ok(found);
+        }
+        let prepared = self.prepare(pasteboard)?;
+        let pressing = self.press(
+            pasteboard,
+            inbox,
+            prepared,
+            offer,
+            SelectionEnd::default(),
+            live,
+        )?;
+        let press = match pressing {
+            Pressing::Pressed(press) => *press,
+            Pressing::NotPressed(NotPressed::Busy) => {
+                let busy = ("did not press", Fetched::NotPressed(NotPressed::Busy));
+                return Ok(self.kept_for(inbox, gestures, live).unwrap_or(busy));
+            }
+            Pressing::NotPressed(why) => return Ok(("did not press", Fetched::NotPressed(why))),
+        };
+        let mut waited = self.first_wait(pasteboard, press);
+        let press = loop {
+            let press = match waited {
+                Waited::Changed(press) => break press,
+                Waited::Awaited(press) => press,
+            };
+            if !live() {
+                return Ok(("pressed Copy, then gave up", Fetched::Gone));
+            }
+            thread::sleep(PRESS_POLL);
+            waited = match self.check(pasteboard, inbox, press) {
+                Some(waited) => waited,
+                None if live() => return Ok(("pressed Copy, nothing copied", Fetched::NoText)),
+                None => return Ok(("pressed Copy, then gave up", Fetched::Gone)),
+            };
+        };
+        let mut copied = None;
+        let judged = self.judge(pasteboard, inbox, &press, live, |text| {
+            copied = Some(text.to_owned());
+            if keep {
+                PressVerdict::KeepAsUsers(())
+            } else {
+                PressVerdict::PutBack("the fetcher keeps no copy".into())
+            }
+        })?;
+        drop(press);
+        inbox.hub.take_copied(gestures);
+        let fetched = match (judged, copied) {
+            (Judged::Kept(()), Some(text)) => Fetched::Text { text, kept: true },
+            (Judged::PutBack(_) | Judged::NotPutBack(_), Some(text)) => {
+                Fetched::Text { text, kept: false }
+            }
+            (Judged::Overtaken, _) if !live() => Fetched::Gone,
+            _ => Fetched::NoText,
+        };
+        Ok(("pressed Copy", fetched))
+    }
+
+    /// What the hub keeps of the press made at `gestures`, if it does: its text, its end with
+    /// none, or, while it is awaited, what it gives by its time and `PRESS_WAIT` more.
+    fn kept_for(
+        &self,
+        inbox: &Inbox,
+        gestures: u64,
+        live: &dyn Fn() -> bool,
+    ) -> Option<(&'static str, Fetched)> {
+        let until = match inbox.hub.take_copied(gestures)? {
+            CopiedText::Text { text, kept } => {
+                return Some((
+                    "took the text of the gesture's press",
+                    Fetched::Text { text, kept },
+                ));
+            }
+            CopiedText::NoText => {
+                return Some(("found the gesture's press gave no text", Fetched::NoText));
+            }
+            CopiedText::Awaited { until, .. } => until,
+        };
+        let deadline = until + PRESS_WAIT;
+        let waited = "waited for the gesture's press";
+        loop {
+            if !live() {
+                return Some((waited, Fetched::Gone));
+            }
+            if self.now() >= deadline {
+                return Some((waited, Fetched::NoText));
+            }
+            thread::sleep(PRESS_POLL);
+            match inbox.hub.take_copied(gestures) {
+                Some(CopiedText::Awaited { .. }) => {}
+                Some(CopiedText::Text { text, kept }) => {
+                    return Some((waited, Fetched::Text { text, kept }));
+                }
+                Some(CopiedText::NoText) => return Some((waited, Fetched::NoText)),
+                None => return Some((waited, Fetched::Gone)),
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::selection::{Listener, SelectionHub};
+    use crate::selection::{CopiedState, Listener, SelectionHub};
     use toolcrab_platform::{
         CopyFocus, Pid, Selected, SelectionGesture, SelectionSource, SelectionWatch,
     };
@@ -594,6 +810,7 @@ mod tests {
         unreadable: bool,
         inexact: bool,
         copies_nothing: bool,
+        presses: usize,
     }
 
     impl Board {
@@ -686,6 +903,7 @@ mod tests {
         }
 
         fn press_copy(&self, _offer: &CopyOffer) -> Result<bool> {
+            self.board.0.lock().unwrap().presses += 1;
             if !self.board.state(|state| state.copies_nothing) {
                 self.board.copy(self.copies, false);
             }
@@ -1001,5 +1219,237 @@ mod tests {
             .unwrap();
         assert!(matches!(&judged, Judged::Kept(text) if text == "chat words"));
         assert!(!format!("{judged:?}").contains("chat words"), "{judged:?}");
+    }
+
+    /// A rig whose listener fetches, and its inbox.
+    fn fetching(copies: &'static str) -> (PressEngine, Board, Listener, Inbox) {
+        let (engine, board, mut listener) = rig(copies);
+        listener.set_fetching(true);
+        let inbox = listener.inbox();
+        (engine, board, listener, inbox)
+    }
+
+    fn presses(board: &Board) -> usize {
+        board.state(|state| state.presses)
+    }
+
+    /// What a second caller fetches for the current gesture.
+    fn fetch(engine: &PressEngine, board: &Board, inbox: &Inbox, keep: bool) -> Fetched {
+        engine
+            .fetch_text(board, inbox, &offer(), inbox.gestures(), keep, || true)
+            .unwrap()
+    }
+
+    fn text_of(fetched: Fetched) -> (String, bool) {
+        match fetched {
+            Fetched::Text { text, kept } => (text, kept),
+            other => panic!("no text: {other:?}"),
+        }
+    }
+
+    /// Presses and judges at once with `verdict`, as copy on select does.
+    fn press_and_judge(
+        engine: &PressEngine,
+        board: &Board,
+        inbox: &Inbox,
+        verdict: PressVerdict<()>,
+    ) {
+        let Waited::Changed(press) = engine.first_wait(board, press(engine, board, inbox)) else {
+            panic!("the app copied");
+        };
+        let judged = engine.judge(board, inbox, &press, || true, |_| verdict);
+        assert!(
+            matches!(judged, Ok(Judged::Kept(()) | Judged::PutBack(_))),
+            "{judged:?}"
+        );
+    }
+
+    #[test]
+    fn a_fetch_takes_the_text_the_gestures_press_gave_and_presses_nothing() {
+        let (copier, board, _listener, inbox) = fetching("chat words");
+        press_and_judge(&copier, &board, &inbox, PressVerdict::Keep(()));
+        assert_eq!(inbox.copied(), CopiedState::Text);
+        let fetched = fetch(&copier.clone(), &board, &inbox, false);
+        assert_eq!(text_of(fetched), ("chat words".into(), true));
+        assert_eq!(presses(&board), 1, "the copier's press alone");
+        assert_eq!(inbox.copied(), CopiedState::Empty, "taken");
+    }
+
+    #[test]
+    fn a_fetch_after_a_press_with_no_text_gives_no_text_and_presses_nothing() {
+        let (copier, board, _listener, inbox) = fetching("chat words");
+        set(&board, |state| state.copies_nothing = true);
+        drop(press(&copier, &board, &inbox));
+        assert_eq!(inbox.copied(), CopiedState::NoText);
+        let fetched = fetch(&copier.clone(), &board, &inbox, false);
+        assert!(matches!(fetched, Fetched::NoText), "{fetched:?}");
+        assert_eq!(presses(&board), 1);
+    }
+
+    #[test]
+    fn a_fetch_during_an_awaited_press_waits_for_its_text() {
+        let (copier, board, _listener, inbox) = fetching("chat words");
+        let pill = copier.clone();
+        set(&board, |state| state.copies_nothing = true);
+        let press = press(&copier, &board, &inbox);
+        assert_eq!(inbox.copied(), CopiedState::Awaited);
+        let fetched = thread::scope(|scope| {
+            let fetching = scope.spawn(|| fetch(&pill, &board, &inbox, false));
+            thread::sleep(Duration::from_millis(50));
+            board.copy("chat words", false);
+            let Some(Waited::Changed(press)) = copier.check(&board, &inbox, press) else {
+                panic!("the app copied");
+            };
+            let judged = copier.judge(
+                &board,
+                &inbox,
+                &press,
+                || true,
+                |_| PressVerdict::<()>::PutBack("why".into()),
+            );
+            assert!(matches!(judged, Ok(Judged::PutBack(_))), "{judged:?}");
+            fetching.join().unwrap()
+        });
+        assert_eq!(text_of(fetched), ("chat words".into(), false));
+        assert_eq!(presses(&board), 1, "never pressed again");
+    }
+
+    #[test]
+    fn an_awaited_press_that_ends_with_no_text_gives_no_text_and_no_second_press() {
+        let (copier, board, _listener, inbox) = fetching("chat words");
+        let pill = copier.clone();
+        set(&board, |state| state.copies_nothing = true);
+        let press = press(&copier, &board, &inbox);
+        let fetched = thread::scope(|scope| {
+            let fetching = scope.spawn(|| fetch(&pill, &board, &inbox, false));
+            thread::sleep(Duration::from_millis(50));
+            drop(press);
+            fetching.join().unwrap()
+        });
+        assert!(matches!(fetched, Fetched::NoText), "{fetched:?}");
+        let again = fetch(&pill, &board, &inbox, false);
+        assert!(matches!(again, Fetched::NoText), "{again:?}");
+        assert_eq!(presses(&board), 1);
+    }
+
+    #[test]
+    fn a_fetch_waiting_for_a_press_gives_up_at_a_new_gesture() {
+        let (copier, board, _listener, inbox) = fetching("chat words");
+        set(&board, |state| state.copies_nothing = true);
+        let _press = press(&copier, &board, &inbox);
+        let gestures = inbox.gestures();
+        let fetched = thread::scope(|scope| {
+            let fetching = scope
+                .spawn(|| copier.fetch_text(&board, &inbox, &offer(), gestures, false, || true));
+            thread::sleep(Duration::from_millis(50));
+            inbox.hub.take(SelectionGesture::Click);
+            fetching.join().unwrap().unwrap()
+        });
+        assert!(matches!(fetched, Fetched::Gone), "{fetched:?}");
+        assert_eq!(presses(&board), 1);
+    }
+
+    #[test]
+    fn a_fetch_with_nothing_pressed_presses_once_and_puts_back_or_keeps_as_the_users() {
+        let (pill, board, _listener, inbox) = fetching("chat words");
+        let fetched = fetch(&pill, &board, &inbox, false);
+        assert_eq!(text_of(fetched), ("chat words".into(), false));
+        assert_eq!(presses(&board), 1);
+        board.state(|state| assert!(state.text == "earlier" && state.restores == 1));
+        assert_eq!(inbox.copied(), CopiedState::Empty, "taken");
+        let own = lock(&pill.marks);
+        assert_eq!(own.press_until, None);
+        assert_eq!(
+            own.at(board.change_count()).map(|own| own.recorded),
+            Some(true)
+        );
+        drop(own);
+
+        let (pill, board, _listener, inbox) = fetching("chat words");
+        let fetched = fetch(&pill, &board, &inbox, true);
+        assert_eq!(text_of(fetched), ("chat words".into(), true));
+        assert_eq!(presses(&board), 1);
+        board.state(|state| assert!(state.text == "chat words" && state.restores == 0));
+        let own = lock(&pill.marks);
+        assert_eq!((own.press_until, own.last), (None, None));
+    }
+
+    #[test]
+    fn kept_as_the_users_leaves_no_own_write_mark() {
+        let (outcome, own, board) = judged("chat words", PressVerdict::KeepAsUsers(()));
+        assert!(matches!(outcome, Judged::Kept(())), "{outcome:?}");
+        assert_eq!((own.press_until, own.last), (None, None));
+        board.state(|state| assert!(state.text == "chat words" && !state.concealed));
+    }
+
+    #[test]
+    fn the_hub_keeps_a_presss_text_only_for_a_fetcher_and_the_gesture() {
+        let (engine, board, mut listener) = rig("chat words");
+        let inbox = listener.inbox();
+        let kept = || lock(&inbox.hub.copied).slot.is_some();
+        press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
+        assert!(!kept(), "no fetcher");
+        assert_eq!(inbox.copied(), CopiedState::Empty);
+
+        listener.set_fetching(true);
+        press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
+        assert_eq!(inbox.copied(), CopiedState::Text);
+        inbox.hub.take(SelectionGesture::Click);
+        assert!(!kept(), "a new gesture");
+
+        press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
+        inbox.forget_copied();
+        assert!(!kept(), "no longer wanted");
+
+        press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
+        listener.set_fetching(false);
+        assert!(!kept(), "the fetcher stopped fetching");
+
+        listener.set_fetching(true);
+        press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
+        listener.stop();
+        assert!(!kept(), "the fetcher stopped");
+    }
+
+    #[test]
+    fn an_expired_press_whose_successor_pressed_is_overtaken_and_touches_nothing() {
+        let (engine, board, _listener, inbox) = fetching("chat words");
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let (a, b) = (timed(&engine, &now), timed(&engine, &now));
+        set(&board, |state| state.copies_nothing = true);
+        let first = press(&a, &board, &inbox);
+        *now.lock().unwrap() += PRESS_PENDING;
+        set(&board, |state| state.copies_nothing = false);
+        let second = press(&b, &board, &inbox);
+        let mark = lock(&b.marks).press_until;
+        let judged = a.judge(
+            &board,
+            &inbox,
+            &first,
+            || true,
+            |_| -> PressVerdict<()> { panic!("no verdict asked") },
+        );
+        assert!(matches!(judged, Ok(Judged::Overtaken)), "{judged:?}");
+        drop(first);
+        board.state(|state| assert!(state.text == "chat words" && state.restores == 0));
+        assert_eq!(lock(&b.marks).press_until, mark, "the successor's mark");
+        assert_eq!(lock(&b.marks).last, None);
+        assert_eq!(inbox.copied(), CopiedState::Awaited, "the successor's");
+        let Waited::Changed(second) = b.first_wait(&board, second) else {
+            panic!("the app copied");
+        };
+        let judged = b.judge(&board, &inbox, &second, || true, |_| PressVerdict::Keep(()));
+        assert!(matches!(judged, Ok(Judged::Kept(()))), "{judged:?}");
+    }
+
+    #[test]
+    fn debug_of_a_fetched_text_prints_its_length_alone() {
+        let fetched = Fetched::Text {
+            text: "chat words".into(),
+            kept: true,
+        };
+        let printed = format!("{fetched:?}");
+        assert!(!printed.contains("chat words"), "{printed}");
+        assert!(printed.contains("10"), "{printed}");
     }
 }

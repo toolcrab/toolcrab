@@ -487,9 +487,15 @@ clipboard, marks the press as awaited in the app's one `OwnWrites` (which the cl
 watcher reads, so it leaves the change alone), presses Copy, waits, tells whose change it is
 (`change_by`), then keeps the copy or puts the old clipboard back exactly, one press at a time
 for the app. Only the press that set the mark clears it, however it ends (judged, timed out, or
-its `Press` dropped), and a mark past its time stops no other press. Whether to press, and
-whether to keep the copied text (the caller's verdict), stay with the feature. Read aloud does
-not listen to the hub: it reads and holds a selection through a source of its own.
+its `Press` dropped), and a mark past its time stops no other press; a press judged after a
+later one took the mark touches nothing (`Overtaken`). Whether to press, and whether to keep the
+copied text (the caller's verdict), stay with the feature; a copy kept as the user's
+(`KeepAsUsers`) gets no mark, so the watcher records it as an ordinary copy. A second feature
+of the same gesture presses no second time: while a listener fetches (`set_fetching`), the hub
+keeps what the gesture's press gave (awaited, its text, or no text) until the next gesture, and
+`PressEngine::fetch_text` takes that text, waits for that press, or presses itself when nobody
+did. Copy on select skips its own write while another feature's press stays awaited. Read
+aloud does not listen to the hub: it reads and holds a selection through a source of its own.
 
 **One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
 and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A
