@@ -905,7 +905,8 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
 }
 
 /// What `ask` first gives for `element`, else for the nearest of its next `parents` parents;
-/// `None` when none gives anything before `deadline`, which is checked before each element.
+/// `None` when none gives anything before `deadline`, which is checked before each ask of
+/// `ask` or of a parent.
 fn walk_up<T>(
     element: &Owned,
     parents: usize,
@@ -924,6 +925,9 @@ fn walk_up<T>(
         }
         if let Some(found) = ask(element) {
             return Some(found);
+        }
+        if Instant::now() >= deadline {
+            break;
         }
         parent = ax::parent(element);
     }

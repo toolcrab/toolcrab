@@ -4,7 +4,8 @@
 //! `place` opens, resizes or closes the window to match (`window_step`). Helpers read the app in
 //! front (`watch_front`) and the caret (`read_caret`) off the main thread. The panels share one
 //! place: each says how firmly it claims it (`claim`) and shows only while it `holds` it. A
-//! popup at a text selection (`PopupWindow`) has a window of its own outside that place.
+//! popup at a text selection (`PopupWindow`, its frame by `selection_frame`) has a window of
+//! its own outside that place.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -22,7 +23,7 @@ pub const MARGIN: f64 = 24.0;
 /// Space between the panel and the caret's line.
 pub const CARET_GAP: f64 = 8.0;
 /// Space between a popup at a selection and the selection (or the pointer).
-pub const SELECTION_GAP: f64 = 8.0;
+const SELECTION_GAP: f64 = 8.0;
 /// How often `watch_front` reads the app in front.
 const FRONT_POLL: Duration = Duration::from_millis(250);
 
@@ -73,34 +74,32 @@ pub enum Anchor {
         visible: ScreenRect,
         side: CaretSide,
     },
-    /// By a text selection (`near_selection`): `selection` is its rect when the app gives one,
-    /// `pointer` where the selecting button went up, `visible` the visible area of the display
-    /// holding `pointer` (all global points).
-    Selection {
-        selection: Option<ScreenRect>,
-        pointer: (f64, f64),
-        visible: ScreenRect,
-    },
 }
 
-/// The selection anchor on the display holding `pointer`, or on the primary display (the first
-/// of `displays`) when it is off every display; `None` without a display.
-pub fn selection_anchor(
+/// The frame of a popup of `size` points by a text selection (`near_selection`): `selection` is
+/// its rect when the app gives one, `pointer` where the selecting button went up (global
+/// points). It is on the display holding `pointer`, or on the primary display (the first of
+/// `displays`) when it is off every display; `None` without a display.
+pub fn selection_frame(
     selection: Option<ScreenRect>,
     pointer: (f64, f64),
     displays: &[Display],
-) -> Option<Anchor> {
+    size: (f64, f64),
+) -> Option<ScreenRect> {
     let at = ScreenRect {
         x: pointer.0,
         y: pointer.1,
         width: 0.0,
         height: 0.0,
     };
-    Some(Anchor::Selection {
+    let visible = toolcrab_platform::display_under(at, displays)?.visible;
+    Some(toolcrab_platform::near_selection(
         selection,
         pointer,
-        visible: toolcrab_platform::display_under(at, displays)?.visible,
-    })
+        visible,
+        size,
+        SELECTION_GAP,
+    ))
 }
 
 /// The caret anchor on the display holding the caret, clear of its one-line field when there
@@ -134,11 +133,6 @@ pub fn frame(anchor: Anchor, size: (f64, f64)) -> ScreenRect {
             visible,
             side,
         } => toolcrab_platform::near_caret(caret, visible, size, CARET_GAP, side),
-        Anchor::Selection {
-            selection,
-            pointer,
-            visible,
-        } => toolcrab_platform::near_selection(selection, pointer, visible, size, SELECTION_GAP),
     }
 }
 
@@ -376,7 +370,7 @@ pub fn place<S: Copy + PartialEq>(
             };
             match open_window(frame(anchor, wanted.size), view, cx) {
                 Ok((window, _)) => slot(cx).open = Some((window, wanted.shape)),
-                Err(error) => log_once(slot, &error, name, cx),
+                Err(error) => log_once(&mut slot(cx).logged, &error, name),
             }
         }
         WindowStep::Resize => {
@@ -385,21 +379,16 @@ pub fn place<S: Copy + PartialEq>(
             };
             match put(window, frame(anchor, wanted.size), cx) {
                 Ok(()) => slot(cx).open = Some((window, wanted.shape)),
-                Err(error) => log_once(slot, &error, name, cx),
+                Err(error) => log_once(&mut slot(cx).logged, &error, name),
             }
         }
     }
 }
 
-fn log_once<S>(
-    slot: fn(&mut App) -> &mut PanelWindow<S>,
-    error: &anyhow::Error,
-    name: &str,
-    cx: &mut App,
-) {
-    let current = slot(cx);
-    if !current.logged {
-        current.logged = true;
+/// Logs the failure to show the window `name` unless `logged` says one was.
+fn log_once(logged: &mut bool, error: &anyhow::Error, name: &str) {
+    if !*logged {
+        *logged = true;
         log::error!("cannot show the {name}: {error:#}");
     }
 }
@@ -421,17 +410,25 @@ struct Popup {
 }
 
 impl PopupWindow {
-    /// Shows `view` at `frame` (global points, as `frame` gives); while it is up, the same
-    /// window moves there and shows `view` instead. Where the window cannot be opened or placed
-    /// it is closed; the first such failure is logged, naming the popup `name`.
+    /// Shows `view` at `frame` (global points, as `selection_frame` gives); while it is up, the
+    /// same window moves there and shows `view` instead, and a window that cannot be placed
+    /// (closed from outside) gives way to a new one. Where no window can be opened or placed it
+    /// is closed; the first such failure is logged, naming the popup `name`. Not to be called
+    /// from a handler of the popup's own window, where that window cannot be placed.
     pub fn show(&mut self, frame: ScreenRect, view: AnyView, name: &str, cx: &mut App) {
-        let shown = match &self.open {
+        let shown = match self.open.take() {
             Some(open) => {
                 open.shell.update(cx, |shell, cx| {
-                    shell.view = view;
+                    shell.view = view.clone();
                     cx.notify();
                 });
-                put(open.window, frame, cx).map(|()| (open.window, open.shell.clone()))
+                match put(open.window, frame, cx) {
+                    Ok(()) => Ok((open.window, open.shell)),
+                    Err(_) => {
+                        cx.defer(move |cx| remove(open.window, cx));
+                        open_window(frame, view, cx)
+                    }
+                }
             }
             None => open_window(frame, view, cx),
         };
@@ -443,20 +440,16 @@ impl PopupWindow {
                     frame,
                 })
             }
-            Err(error) => {
-                self.close(cx);
-                if !self.logged {
-                    self.logged = true;
-                    log::error!("cannot show the {name}: {error:#}");
-                }
-            }
+            Err(error) => log_once(&mut self.logged, &error, name),
         }
     }
 
-    /// Closes the window if it is up.
+    /// Closes the window if it is up. It may be called from the popup's own handlers: the window
+    /// goes away at the end of the current update.
     pub fn close(&mut self, cx: &mut App) {
         if let Some(open) = self.open.take() {
-            remove(open.window, cx);
+            // GPUI holds a window out of reach while it handles that window's event.
+            cx.defer(move |cx| remove(open.window, cx));
         }
     }
 
@@ -464,13 +457,8 @@ impl PopupWindow {
     pub fn contains(&self, at: (f64, f64)) -> bool {
         self.open
             .as_ref()
-            .is_some_and(|open| inside(open.frame, at))
+            .is_some_and(|open| open.frame.contains(at))
     }
-}
-
-/// Whether `(x, y)` is in `frame`: its left and top edges count, the right and bottom ones not.
-fn inside(frame: ScreenRect, (x, y): (f64, f64)) -> bool {
-    x >= frame.x && x < frame.x + frame.width && y >= frame.y && y < frame.y + frame.height
 }
 
 /// Opens a panel window showing `view` at `frame`, with the shell around the view; a window
@@ -535,7 +523,9 @@ impl Render for Shell {
 }
 
 fn remove(window: WindowHandle<Root>, cx: &mut App) {
-    let _ = window.update(cx, |_, window, _| window.remove_window());
+    if let Err(error) = window.update(cx, |_, window, _| window.remove_window()) {
+        log::warn!("cannot close a panel window: {error:#}");
+    }
 }
 
 /// Places `window` at `frame` and lays it out for its new size.
@@ -827,69 +817,52 @@ mod tests {
     }
 
     #[test]
-    fn the_selection_anchor_takes_the_display_holding_the_pointer_else_the_primary() {
+    fn the_selection_frame_is_on_the_display_holding_the_pointer_else_the_primary() {
         let desk = [
             display(1, rect(0.0, 0.0, 1280.0, 800.0)),
             display(2, rect(-1920.0, -280.0, 1920.0, 1080.0)),
         ];
         let lines = Some(rect(-900.0, 300.0, 400.0, 36.0));
+        // On the primary the selection would count as none and the frame be pushed to x 0.
         assert_eq!(
-            selection_anchor(lines, (-700.0, 320.0), &desk),
-            Some(Anchor::Selection {
-                selection: lines,
-                pointer: (-700.0, 320.0),
-                visible: desk[1].visible,
-            })
+            selection_frame(lines, (-700.0, 320.0), &desk, (180.0, 36.0)),
+            Some(rect(-790.0, 256.0, 180.0, 36.0))
         );
         assert_eq!(
-            selection_anchor(None, (5000.0, 300.0), &desk),
-            Some(Anchor::Selection {
-                selection: None,
-                pointer: (5000.0, 300.0),
-                visible: desk[0].visible,
-            }),
+            selection_frame(None, (5000.0, 300.0), &desk, (180.0, 36.0)),
+            Some(rect(1100.0, 256.0, 180.0, 36.0)),
             "off every display: the primary"
         );
-        assert_eq!(selection_anchor(lines, (10.0, 10.0), &[]), None);
+        assert_eq!(
+            selection_frame(lines, (10.0, 10.0), &[], (180.0, 36.0)),
+            None
+        );
     }
 
     #[test]
     fn by_a_selection_the_frame_sits_above_it_at_the_pointer_in_either_size() {
-        let visible = rect(0.0, 25.0, 1280.0, 775.0);
-        let at = |selection, pointer| Anchor::Selection {
-            selection,
-            pointer,
-            visible,
-        };
+        let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
+        assert_eq!(desk[0].visible, rect(0.0, 25.0, 1280.0, 775.0));
+        let at = |selection, pointer, size| selection_frame(selection, pointer, &desk, size);
         let lines = Some(rect(300.0, 400.0, 600.0, 40.0));
         assert_eq!(
-            frame(at(lines, (500.0, 420.0)), (180.0, 36.0)),
-            rect(410.0, 356.0, 180.0, 36.0)
+            at(lines, (500.0, 420.0), (180.0, 36.0)),
+            Some(rect(410.0, 356.0, 180.0, 36.0))
         );
         assert_eq!(
-            frame(at(lines, (500.0, 420.0)), (260.0, 52.0)),
-            rect(370.0, 340.0, 260.0, 52.0)
+            at(lines, (500.0, 420.0), (260.0, 52.0)),
+            Some(rect(370.0, 340.0, 260.0, 52.0))
         );
         assert_eq!(
-            frame(at(None, (1275.0, 30.0)), (180.0, 36.0)),
-            rect(1100.0, 38.0, 180.0, 36.0),
+            at(None, (1275.0, 30.0), (180.0, 36.0)),
+            Some(rect(1100.0, 38.0, 180.0, 36.0)),
             "no room above the pointer: below it, pushed in from the right edge"
         );
     }
 
     #[test]
-    fn a_point_is_inside_the_popup_from_its_left_and_top_edges_up_to_the_others() {
-        let pill = rect(100.0, 200.0, 180.0, 36.0);
-        assert!(inside(pill, (100.0, 200.0)));
-        assert!(inside(pill, (279.5, 235.5)));
-        assert!(!inside(pill, (280.0, 210.0)), "the right edge");
-        assert!(!inside(pill, (150.0, 236.0)), "the bottom edge");
-        assert!(!inside(pill, (99.5, 210.0)));
-        assert!(!inside(pill, (150.0, 199.5)));
-        assert!(
-            !PopupWindow::default().contains((150.0, 210.0)),
-            "nothing is inside a popup that is not up"
-        );
+    fn nothing_is_inside_a_popup_that_is_not_up() {
+        assert!(!PopupWindow::default().contains((150.0, 210.0)));
     }
 
     struct Blank;
@@ -901,7 +874,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_popup_claims_nothing_and_a_show_that_fails_leaves_no_window(
+    fn a_show_that_cannot_place_the_popup_leaves_no_window_logs_once_and_claims_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
         // The test platform's windows have no native handle, so placing one fails.
