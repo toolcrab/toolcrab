@@ -33,8 +33,14 @@ pre-release.
   a scrolling area that follows the part being read, marked (a click on a sentence goes to the
   part it is in), and a place line with a counter such as "3 / 12"; a click on the line goes to
   that part. A heading is read apart from the text under it, also on web pages. Its buttons are
-  Previous, Repeat, Speed (a menu of the speeds of Settings), Pause / Resume and Stop. It never
-  takes the keyboard focus. A reading paused for 5 minutes ends by itself. The CLI has
+  Previous, Repeat, Speed (a menu of the speeds of Settings), Pause / Resume and Stop, and a
+  Close button sits at the top right over the text, as in the dictation panel. It never takes
+  the keyboard focus. When a reading ends (at its end, by Stop or by a stop from elsewhere)
+  while the pointer is over the bar, the bar stays with its text: Repeat reads it again from
+  the start, Speed works, and Previous, Pause and Stop are dimmed; it goes 2 seconds after the
+  pointer left it. Close stops a reading or takes the ended bar away, and so does Escape,
+  pressed in any app while the bar shows (in other apps it needs the Accessibility permission;
+  the key still reaches the app). A reading paused for 5 minutes ends by itself. The CLI has
   `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`, `read_aloud.repeat`,
   `read_aloud.seek` (a part, from 0) and `read_aloud.play_sample`; like the read commands they
   are the user's only, and an agent never learns whether a reading runs.
@@ -72,11 +78,33 @@ pre-release.
   not read aloud; words of the item itself always are. The player shows a heading larger and bold,
   and a list item with its bullet or number before it, its wrapped lines lined up after it.
 - Settings → Selection (macOS), right after Clipboard: what happens by itself when you select
-  text. Its Quick action is Nothing (at first) or Copy, which is copy on select as before: the
-  selection goes to the clipboard at once, as if you had copied it. Copy works while the
-  Clipboard module is on; with Copy chosen while it is off, the page says to turn it on in
-  Modules. "Text that cannot be edited", "Text in text fields" and the per-app list (now "Quick
-  action per app") moved here from Settings → Clipboard and work as before.
+  text. Its Quick action is Nothing (at first), Copy or Read aloud (`[selection] quick_action`
+  `"nothing"`, `"copy"` or `"read_aloud"`). Copy is copy on select as before: the selection
+  goes to the clipboard at once, as if you had copied it. Read aloud reads each new selection
+  aloud at once, once. Copy works while the Clipboard module is on, Read aloud while its module
+  is on and its voice model is ready; while the chosen action cannot run, the page says what it
+  waits for. "Text that cannot be edited", "Text in text fields" and the per-app list (now
+  "Quick action per app") moved here from Settings → Clipboard and apply to both actions, as
+  do the per-app rules of `[clipboard.apps]`; text that looks like a password or a token is
+  never read aloud. While a quick action is chosen or the buttons at a selection are on, the
+  page has one Permission row for the Accessibility permission.
+- Buttons at a selection (macOS): when you select text in another app, a small row of buttons
+  shows next to it: Read aloud (while Read aloud can read) and Copy, then a toggle for each
+  quick action that can run now (Copy every selection, Read aloud every selection), which
+  chooses or clears the quick action of Settings → Selection, and Close. Read aloud and Copy act
+  once on the text selected; Copy puts it on the clipboard. Where an app gives its selected
+  text only through its own Copy, a click presses that Copy, and for Read aloud puts the
+  clipboard back as it was; when no text comes, the island says so. The buttons never take
+  the keyboard focus, and each has a tooltip. They close by themselves after 6 seconds: a thin
+  ring around Close shows the time left, stands while the pointer is over the buttons and runs
+  on when it leaves, with at least 2 seconds left. They also close at a click elsewhere, a new
+  selection or a switch of apps. They do not show for a selection of fewer than 2 characters,
+  in Toolcrab's own windows or after dragging a window, and password fields are never read.
+  They show for every app and kind of text: the per-app list and the kinds of text of the
+  Selection page apply to the quick action only. `[selection] buttons` (on by default) turns
+  them off and `[selection] button_size` is `compact` (at first) or `large`; both are on
+  Settings → Selection. Like copy on select they need the Accessibility permission: after a
+  read failed for want of it, the attention items and the Permissions page show it.
 
 ### Changed
 
@@ -90,7 +118,7 @@ pre-release.
   has a top-level `config_version`, which the app writes.
 - Dictation: the dictation panel and the read-aloud player bar share one place on the screen.
   The player bar takes the place of a dictation's review. While the review is hidden, switching
-  apps does not close it yet. The place comes back when the reading ends, or when the dictation
+  apps does not close it yet. The place comes back when the player bar goes, or when the dictation
   hotkey stops the reading (nothing is pasted then). At that moment the usual rule for a switch
   of apps applies. If the app you dictated into, or Toolcrab, is in front, the review comes back
   with its text. If another app is in front by then, the review closes as on a switch of apps,

@@ -105,12 +105,16 @@ privacy = false                # hide every entry's content until you point at i
 
 [selection]                    # what happens by itself when you select text (Settings →
                                # Selection); macOS only in this version
-quick_action = "nothing"       # "nothing", or "copy": the selection goes to the clipboard
-                               # at once, as if you had copied it (needs the Clipboard
-                               # module on)
+quick_action = "nothing"       # "nothing"; "copy": the selection goes to the clipboard at
+                               # once, as if you had copied it (needs the Clipboard module
+                               # on); or "read_aloud": the selection is read aloud at once
+                               # (needs the Read aloud module on with its voice model)
 read_only = true               # with a quick action: text that cannot be edited, in every
                                # app
 fields = false                 # with a quick action: text in text fields, in every app
+buttons = true                 # Read aloud and Copy buttons next to the text you select,
+                               # in every app; they close by themselves after 6 seconds
+button_size = "compact"        # those buttons: "compact" or "large"
 
 [selection.apps]               # the quick action per app, keyed like [clipboard.apps]:
 "com.apple.Terminal" = "everywhere"      # every selection there, in text fields too

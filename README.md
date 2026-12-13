@@ -82,11 +82,14 @@ until that part sounds, and when the sound ran out before the next part is made,
 apart from the text under it, also on web pages. The bar shows the language, the whole text in a
 scrolling area that follows the part being read, marked (a click on a sentence goes to the part
 it is in), and a place line with a counter such as "3 / 12"; a click on the line goes to that
-part. Its buttons are Previous, Repeat, Speed (the speeds of Settings), Pause / Resume and Stop.
-The bar never takes the keyboard focus. It takes the place of a dictation's review. When the
-reading ends, the review comes back with its text if the app you dictated into (or Toolcrab) is
-in front; if another app is in front by then, the review closes as on a switch of apps, and the
-text stays in the dictation list. A new recording ends the reading. A reading paused for 5
+part. Its buttons are Previous, Repeat, Speed (the speeds of Settings), Pause / Resume and Stop,
+with Close at the top right. The bar never takes the keyboard focus. A reading that ends while
+the pointer is over the bar leaves it up with its text, for Repeat, until 2 seconds after the
+pointer left it; Close or Escape takes it away (Escape in other apps needs Accessibility). It
+takes the place of a dictation's review. When the bar goes, the review comes back with its text
+if the app you dictated into (or Toolcrab) is in front; if another app is in front by then, the
+review closes as on a switch of apps, and the text stays in the dictation list. A new recording
+ends the reading. A reading paused for 5
 minutes ends by itself. While a reading sounds, other apps play quieter (Lower other apps while
 reading aloud, with Per-app audio on). Settings → Read aloud also sets how long the voice model
 stays in memory, the reading speed (0.5× to 2×), the language of text whose own cannot be told
@@ -208,7 +211,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 
 | OS | Permission | Needed for | Without it |
 | --- | --- | --- | --- |
-| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret; Read selection | choosing an entry only copies it; the media buttons say what they need; Read selection sounds its error cue and a notification says why |
+| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret; Read selection; the buttons at a selection and the quick action of Settings → Selection | choosing an entry only copies it; the media buttons say what they need; Read selection sounds its error cue and a notification says why; the buttons and the quick action do nothing and the island warns |
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |

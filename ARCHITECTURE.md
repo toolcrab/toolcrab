@@ -110,12 +110,12 @@ Rules the diagram encodes:
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`). Outside `features.rs` it names only the clipboard, for the agent guard around its content |
+| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`) |
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
-| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`) |
+| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
@@ -254,7 +254,12 @@ exception: the clipboard crate also owns `[selection]` (`toolcrab_clipboard::SEL
 routes the section there) and gives the groups of the Selection page
 (`ui::contract::selection_groups`), which the binary declares (`app_pages::selection_page`), as
 no feature declares that page. `settings_window::section_needs` gives the page and its settings
-the `selection_copy` capability.
+the `selection_copy` capability. `[selection]` has a second owner, the binary's buttons at a
+selection (`pill/settings.rs`: `buttons`, `button_size`, read as `PillSettings`):
+`settings_commands` adds its specs to the registry beside the clipboard's and routes their
+changes to `pill::apply`; a change of `quick_action` reaches both owners. `selection_groups`
+takes `buttons` from the app for the one Permission row, and `selection_page` adds the pill's
+group after the clipboard's.
 
 ## 5. Command flow
 
@@ -484,7 +489,8 @@ takes its own holder (`Ducking::holder`), so one feature's release never lifts a
 
 **Selections** (`toolcrab_core::selection`). One `SelectionHub` and one `PressEngine` are made
 in `features.rs` and handed to the clipboard (`with_selection`), whose copy on select listens to
-the hub. The hub makes the
+the hub, and to the binary's pill (`pill.rs`), which listens to it as a fetcher while
+`[selection] buttons` is on or the quick action is Read aloud. The hub makes the
 `SelectionSource` at the first `listen` and keeps one watch while any listener watches; each
 gesture goes to every watching listener (an end to its `Inbox`, a click to its callback). A
 read of a finished selection (`Inbox::read`, with the retries while an app builds its tree) is
@@ -508,7 +514,12 @@ the last fetcher stops fetching; a press whose Copy was not pressed leaves nothi
 presses itself when nobody did, so a fetcher presses no second time after another press of the
 same gesture. Copy on select does not read what the hub keeps: it skips a gesture whose Copy a
 fetcher's press still awaits, and may press itself after a fetcher's press ended. Read aloud
-does not listen to the hub: it reads and holds a selection through a source of its own.
+does not listen to the hub: its Read selection reads and holds a selection through a source of
+its own. The pill shows its buttons in a `PopupWindow` at `selection_frame`, with its tooltips
+in `popup_tip` windows, and runs Read aloud's selection action for a button or the quick action,
+the latter behind the quick action Copy's gates (`select_copy::decide`, `may_press`). A read
+that failed for want of Accessibility counts in `permissions::needs_accessibility` beside the
+features' needs.
 
 **One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
 and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A
@@ -622,10 +633,11 @@ Modules are under `crates/toolcrab_platform/src/`.
 macOS offers every function except per-app playback, the output level and `delayed_boost`
 (and `model_gpu` on an Intel Mac).
 Linux has no capture hiding, caret position or `delayed_boost`. Windows has no Homebrew and no
-terminal opening. Reading selections in other apps (`selection_copy`: copy on select, the
-Selection page, Read selection) is offered on macOS only for now: Linux answers it absent until
-the selection features work well on macOS, and keeps its X11 reader (`linux/primary.rs`) and
-rule (`linux::selection_copy_for`) for its return; Windows never had it.
+terminal opening. Reading selections in other apps (`selection_copy`: the quick actions and
+the buttons at a selection, the Selection page, Read selection) is offered on macOS only for
+now: Linux answers it absent until the selection features work well on macOS, and keeps its
+X11 reader (`linux/primary.rs`) and rule (`linux::selection_copy_for`) for its return; Windows
+never had it.
 
 ### Portable types
 
@@ -761,7 +773,11 @@ at the start of a reading; `read_aloud.play_sample` (user only) plays the sample
 one. The player bar (`ui/player`, only where overlay windows are usable) claims the one panel
 place (`toolcrab_ui::panel`) over a dictation review and under a dictation at work; the
 dictation hotkey on a hidden review asks the place back (`panel::ask_back`), which the player
-answers with Stop. Its text stays in the UI.
+answers as its Close does. A reading that ends while the pointer is over the bar leaves it up,
+ended (`Stay`, the player's own state; the service does not change), until 2 seconds after the
+pointer left it; Repeat then reads its units again through `Shared::read_text`. While the bar
+shows it holds the platform's `watch_escape`, and Escape does what Close does. Its text stays
+in the UI.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.
