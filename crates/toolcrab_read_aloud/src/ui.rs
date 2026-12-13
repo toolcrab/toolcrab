@@ -1,7 +1,7 @@
-//! The Read aloud `FeatureUi`: its quick-strip buttons (`quick`), the player bar while a reading
-//! other than a sample runs (`player`, where overlay windows can show), its Settings page (the
-//! voice model's state, how long it stays in memory, how it reads) and its `[read_aloud]`
-//! settings, given to the feature at start and after every change.
+//! The Read aloud `FeatureUi`: its quick-strip buttons (`quick`), its action on a selected text,
+//! the player bar while a reading other than a sample runs (`player`, where overlay windows can
+//! show), its Settings page (the voice model's state, how long it stays in memory, how it reads)
+//! and its `[read_aloud]` settings, given to the feature at start and after every change.
 
 mod player;
 mod quick;
@@ -23,7 +23,7 @@ use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_fetch::set::ModelState;
 use toolcrab_ui::attention::Tone;
-use toolcrab_ui::feature::{Automatic, FeatureUi, HasUi, OnChange, QuickSpec};
+use toolcrab_ui::feature::{Automatic, FeatureUi, HasUi, OnChange, QuickSpec, SelectionAction};
 use toolcrab_ui::follow;
 use toolcrab_ui::i18n::{bytes, speech_language_name};
 use toolcrab_ui::model_block::{self, ModelView};
@@ -188,6 +188,10 @@ impl FeatureUi for ReadAloudUi {
         quick::specs()
     }
 
+    fn selection_actions(&self) -> Vec<SelectionAction> {
+        vec![read_given_action(self.shared.clone())]
+    }
+
     fn build_quick(&self, ids: &[&str], _: &ShowSection, cx: &mut App) -> Vec<QuickItem> {
         quick::build(ids, cx)
     }
@@ -225,6 +229,28 @@ impl FeatureUi for ReadAloudUi {
             key if key.starts_with("voice_") => Some(apply),
             _ => None,
         }
+    }
+}
+
+/// The id of Read aloud's action on a selected text.
+const READ_GIVEN: &str = "read_aloud.read_given";
+
+/// Read aloud on a selected text, ready while the module runs with its voice model ready.
+fn read_given_action(shared: Arc<Shared>) -> SelectionAction {
+    let asked = shared.clone();
+    SelectionAction {
+        id: READ_GIVEN,
+        group: ID,
+        title_key: key!("settings.pages.read_aloud"),
+        icon: Lucide::TextQuote,
+        ready: Rc::new(move |_| {
+            asked
+                .status()
+                .is_some_and(|status| status.state == State::Ready)
+        }),
+        run: Rc::new(move |given, _| {
+            shared.read_text(given.text);
+        }),
     }
 }
 
@@ -1487,5 +1513,73 @@ mod tests {
             );
             assert!(!shown.title.is_empty() && !shown.title.starts_with("settings."));
         }
+    }
+
+    /// Read aloud's actions on a selection over `shared`.
+    fn actions(shared: Arc<Shared>) -> Vec<SelectionAction> {
+        ReadAloudUi { shared }.selection_actions()
+    }
+
+    #[test]
+    fn read_aloud_offers_one_action_on_a_selection_in_a_group_of_its_own() {
+        let actions = actions(Arc::default());
+        assert_eq!(actions.len(), 1);
+        let action = &actions[0];
+        assert_eq!(action.id, "read_aloud.read_given");
+        assert_eq!(action.group, ID);
+        assert_eq!(action.title_key, "settings.pages.read_aloud");
+        assert_eq!(action.icon, Lucide::TextQuote);
+    }
+
+    #[gpui::test]
+    fn the_action_is_ready_only_while_the_module_runs_with_the_voice_model_ready(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let shared = Arc::new(Shared::default());
+        let action = actions(shared.clone()).remove(0);
+        let ready = || cx.update(|cx| (action.ready)(cx));
+        assert!(!ready(), "the module is off");
+        for reason in [
+            Reason::Starting,
+            Reason::NoModel,
+            Reason::Downloading { done: 1, total: 2 },
+            Reason::DownloadFailed(failure()),
+            Reason::EngineFailed("no Metal device".into()),
+        ] {
+            shared.publish(Some(unready(reason.clone(), ModelState::Missing)));
+            assert!(!ready(), "{reason:?}");
+        }
+        shared.publish(Some(status(State::Ready, ModelState::Ready)));
+        assert!(ready());
+        shared.publish(None);
+        assert!(!ready(), "switched off");
+    }
+
+    #[gpui::test]
+    fn the_action_reads_the_text_it_is_handed_with_the_settings(cx: &mut gpui::TestAppContext) {
+        let model = Arc::new(crate::tests::ReadsSeven::default());
+        let shared = Arc::new(Shared {
+            model: std::sync::Mutex::new(Some(model.clone())),
+            ..Default::default()
+        });
+        shared.set_settings(ReadAloudSettings {
+            speed_percent: 150,
+            default_language: "de".into(),
+            ..ReadAloudSettings::default()
+        });
+        let action = actions(shared).remove(0);
+        let given = toolcrab_ui::feature::Given {
+            text: "Quokka marmalade.".into(),
+            app: None,
+            editability: toolcrab_platform::Editability::ReadOnly,
+        };
+        cx.update(|cx| (action.run)(given, cx));
+        let handed = crate::lock(&model.given);
+        assert_eq!(handed.len(), 1);
+        assert_eq!(handed[0].0, "Quokka marmalade.");
+        let reading = handed[0].1;
+        assert_eq!(reading.source, crate::service::Source::Given);
+        assert_eq!(reading.speed, 1.5);
+        assert_eq!(reading.language, Language::De);
     }
 }

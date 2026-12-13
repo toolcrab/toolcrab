@@ -1,8 +1,8 @@
 //! The UI side of a feature (`FeatureUi`): what it shows in the popover, the island and the
-//! main window, its quick items and widgets, its attention items and its settings page. Each
-//! feature crate implements it next to its `Feature`; the app keeps them in a `UiRegistry` and
-//! names no feature itself. Declarations (ids, keys, ranks) are plain data; the builders run
-//! with a `cx` once `install` made the feature's models.
+//! main window, its quick items and widgets, its actions on a selected text, its attention items
+//! and its settings page. Each feature crate implements it next to its `Feature`; the app keeps
+//! them in a `UiRegistry` and names no feature itself. Declarations (ids, keys, ranks) are plain
+//! data; the builders run with a `cx` once `install` made the feature's models.
 
 use std::rc::Rc;
 
@@ -11,7 +11,9 @@ use toolcrab_core::setting::SettingSpec;
 
 use crate::attention::Item;
 use crate::settings_page::PageSpec;
-use crate::{CloseSection, DebugLog, Presentation, QuickItem, QuickShape, Section, ShowSection};
+use crate::{
+    CloseSection, DebugLog, Lucide, Presentation, QuickItem, QuickShape, Section, ShowSection,
+};
 
 /// A feature's section: its tab in the popover and the island, its tool in the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +80,34 @@ pub struct WidgetSpec {
 /// Redraws or rebuilds what depends on a feature's state.
 pub type OnChange = Rc<dyn Fn(&mut App)>;
 
+/// What a selection action is handed, owned. No `Debug`: the text must never reach a log.
+pub struct Given {
+    /// The selected text.
+    pub text: String,
+    /// The app it is selected in; `None` when unknown.
+    pub app: Option<toolcrab_platform::AppId>,
+    pub editability: toolcrab_platform::Editability,
+}
+
+/// An action a feature offers on a selected text (`FeatureUi::selection_actions`).
+#[derive(Clone)]
+pub struct SelectionAction {
+    /// Stable id, `<feature>.<what>`.
+    pub id: &'static str,
+    /// The service it belongs to: the actions of one group are shown together.
+    pub group: &'static str,
+    /// The key of its title (`key!(…)`).
+    pub title_key: &'static str,
+    pub icon: Lucide,
+    /// Whether it can run now; asked each time the actions are shown, on the main thread.
+    pub ready: Rc<dyn Fn(&App) -> bool>,
+    /// Runs it on the text, on the main thread; it must not block.
+    pub run: RunOnGiven,
+}
+
+/// Runs a selection action on what it is handed (`SelectionAction::run`).
+pub type RunOnGiven = Rc<dyn Fn(Given, &mut App)>;
+
 /// The UI of one feature. Every method has a default, so a feature declares only what it shows.
 pub trait FeatureUi {
     /// The feature id (`Feature::id`).
@@ -134,6 +164,11 @@ pub trait FeatureUi {
     }
 
     fn quick_items(&self) -> Vec<QuickSpec> {
+        Vec::new()
+    }
+
+    /// The actions it offers on a selected text, ready or not.
+    fn selection_actions(&self) -> Vec<SelectionAction> {
         Vec::new()
     }
 
@@ -305,5 +340,23 @@ impl UiRegistry {
         self.0
             .iter()
             .find(|ui| ui.quick_items().iter().any(|item| item.id == id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Bare;
+
+    impl FeatureUi for Bare {
+        fn id(&self) -> &'static str {
+            "bare"
+        }
+    }
+
+    #[test]
+    fn a_feature_offers_no_selection_action_unless_it_says_so() {
+        assert!(Bare.selection_actions().is_empty());
     }
 }

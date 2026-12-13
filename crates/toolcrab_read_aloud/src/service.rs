@@ -157,6 +157,9 @@ pub trait Model: Send + Sync {
     /// there is text, then the speech. Its number for `outcome`, unique while the app runs, or
     /// why it cannot start now (with its cue). Never blocks.
     fn read(&self, reading: Reading) -> Result<u64, ReadError>;
+    /// `read` of `text`, handed over in the app, with `reading`'s settings: read as a selection
+    /// is (its cut, its "nothing selected"); `reading.source` is taken as `Source::Given`.
+    fn read_given(&self, text: String, reading: Reading) -> Result<u64, ReadError>;
     /// Where reading `id` is; `None` for a number not given yet, and for 0.
     fn outcome(&self, id: u64) -> Option<Outcome>;
     /// Stops the reading at once, a load or a speech under way too; nothing when none runs, and
@@ -743,7 +746,15 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
     }
 
     fn read(&self, reading: Reading) -> Result<u64, ReadError> {
-        self.begin(reading)
+        self.begin(reading, None)
+    }
+
+    fn read_given(&self, text: String, reading: Reading) -> Result<u64, ReadError> {
+        let reading = Reading {
+            source: Source::Given,
+            ..reading
+        };
+        self.begin(reading, Some(text))
     }
 
     fn outcome(&self, id: u64) -> Option<Outcome> {

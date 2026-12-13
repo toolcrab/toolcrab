@@ -1,8 +1,9 @@
 //! Read aloud: text read in a voice of the voice model on this machine. Its voice model (the set
 //! of files this machine's quality tier gets, its download and deletion, the holder that keeps it
 //! in memory within the app's memory budget), its `[read_aloud]` settings, `read_aloud.status`,
-//! and the reading of the clipboard or the selection or a sample in a chosen voice, with cues for
-//! every end and a system notification with the reason when a reading is refused or fails.
+//! and the reading of the clipboard, the selection, a text handed over in the app (a selection
+//! action) or a sample in a chosen voice, with cues for every end and a system notification with
+//! the reason when a reading is refused or fails.
 //! Offered only where `toolcrab_tts::tier` gives a tier. `service` holds the logic and must not
 //! import gpui; `ui` holds the quick-strip buttons, the notifications and the Settings page.
 //!
@@ -612,6 +613,25 @@ impl Shared {
         }
     }
 
+    /// A reading of `source` as the saved settings say now.
+    fn reading(&self, source: Source) -> Reading {
+        let settings = lock(&self.settings);
+        Reading {
+            source,
+            speed: settings.speed(),
+            language: language_of(settings.language(&toolcrab_ui::i18n::locale())),
+            voices: settings.chosen_voices(),
+        }
+    }
+
+    /// Reads `text`, handed over in the app, as a read command reads a selection: it replaces
+    /// the reading that runs, and a refusal is told as `begin` tells it. The reading's number;
+    /// `None` when refused or while the service does not run.
+    pub(crate) fn read_text(&self, text: String) -> Option<u64> {
+        let model = lock(&self.model).clone()?;
+        model.read_given(text, self.reading(Source::Given)).ok()
+    }
+
     fn publish(&self, status: Option<Status>) {
         *lock(&self.status) = status;
         self.notify();
@@ -1114,16 +1134,7 @@ impl Feature for ReadAloudFeature {
                     READ_CLIPBOARD => Source::Clipboard,
                     _ => Source::Selection,
                 };
-                let reading = {
-                    let settings = lock(&self.shared.settings);
-                    Reading {
-                        source,
-                        speed: settings.speed(),
-                        language: language_of(settings.language(&toolcrab_ui::i18n::locale())),
-                        voices: settings.chosen_voices(),
-                    }
-                };
-                read(&*model, reading)
+                read(&*model, self.shared.reading(source))
             }
             PLAY_SAMPLE => {
                 let Some(code) = command.args["language"].as_str().and_then(read_code) else {

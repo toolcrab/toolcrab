@@ -97,6 +97,8 @@ pub enum Source {
     Selection,
     /// A sample of the app's own, read whole in the reading's `language`.
     Sample(&'static str),
+    /// A text handed over in the app (`Model::read_given`), read as a selection is.
+    Given,
 }
 
 /// The sample a reading plays, for the user's own Settings only: never in an answer, the
@@ -960,8 +962,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
     }
 
     /// Starts reading `reading` on a thread; its number, or why not now (told with `tell`).
-    pub(super) fn begin(&self, reading: Reading) -> Result<u64, ReadError> {
-        let begun = self.begin_job(reading);
+    /// `given`: the text of `Source::Given`.
+    pub(super) fn begin(&self, reading: Reading, given: Option<String>) -> Result<u64, ReadError> {
+        let begun = self.begin_job(reading, given);
         if let Err(error) = &begun {
             self.tell(error);
         }
@@ -979,7 +982,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         }
     }
 
-    fn begin_job(&self, reading: Reading) -> Result<u64, ReadError> {
+    fn begin_job(&self, reading: Reading, given: Option<String>) -> Result<u64, ReadError> {
         // Before the look at the recording: one that begins between them changes the era.
         let era = self.arbiter.era();
         let recording = self.arbiter.recording();
@@ -1012,7 +1015,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 let run = job.clone();
                 std::thread::Builder::new()
                     .name("toolcrab-read-aloud".into())
-                    .spawn(move || me.run(&run, &holder, reading))
+                    .spawn(move || me.run(&run, &holder, reading, given))
                     .map(|_| job)
                     .map_err(|error| ReadError::Failed(format!("cannot start reading: {error}")))
             }
@@ -1098,14 +1101,20 @@ impl<E: Engine + 'static> VoiceModel<E> {
     }
 
     /// The reading's thread: reads, then says how it ended (`Ending`).
-    fn run(&self, job: &Arc<Job>, holder: &SpeechHolder<E>, reading: Reading) {
+    fn run(
+        &self,
+        job: &Arc<Job>,
+        holder: &SpeechHolder<E>,
+        reading: Reading,
+        given: Option<String>,
+    ) {
         let mut ending = Ending {
             model: self,
             job,
             cut: false,
             result: None,
         };
-        let result = self.read_out(job, holder, reading, &mut ending.cut);
+        let result = self.read_out(job, holder, reading, given, &mut ending.cut);
         ending.result = Some(result);
     }
 
@@ -1152,11 +1161,16 @@ impl<E: Engine + 'static> VoiceModel<E> {
         job: &Arc<Job>,
         holder: &SpeechHolder<E>,
         reading: Reading,
+        given: Option<String>,
         cut: &mut bool,
     ) -> Result<Ended, ReadError> {
         let (found, nothing) = match reading.source {
             Source::Clipboard => (self.sources.clipboard(), ReadError::EmptyClipboard),
             Source::Selection => (self.sources.selection(), ReadError::NothingSelected),
+            Source::Given => (
+                Ok(given.map_or(Found::Nothing, |text| Found::Text(text, Vec::new()))),
+                ReadError::NothingSelected,
+            ),
             Source::Sample(text) => (
                 Ok(Found::Text(text.into(), Vec::new())),
                 ReadError::Failed("the sample is empty".into()),

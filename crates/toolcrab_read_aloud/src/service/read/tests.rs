@@ -197,6 +197,17 @@ impl Rig {
         self.read(Source::Clipboard).unwrap()
     }
 
+    /// Reads `text` handed over in the app; the clipboard named as its source is not read.
+    fn read_given(&self, text: &str) -> u64 {
+        let reading = Reading {
+            source: Source::Clipboard,
+            speed: 1.0,
+            language: Language::En,
+            voices: Chosen::default(),
+        };
+        Model::read_given(&*self.model, text.into(), reading).unwrap()
+    }
+
     fn outcome(&self, id: u64) -> Outcome {
         Model::outcome(&*self.model, id).unwrap()
     }
@@ -588,6 +599,81 @@ fn a_stop_during_the_speech_silences_it_at_once_and_no_unit_is_spoken_after_it()
         "nothing heard after it"
     );
     assert_eq!(rig.outcome(id), Outcome::Stopped);
+    assert_eq!(rig.cues(), [Cue::Accepted]);
+}
+
+#[test]
+fn a_given_text_is_read_with_the_limit_and_nothing_of_a_selection_and_no_source_is_read() {
+    let rig = Rig::new("read-given");
+    rig.sources.copy("Copied words.");
+    *lock(&rig.sources.on_read) = Some(Box::new(|| panic!("a source was read")));
+    let id = rig.read_given("Given words.");
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken(), ["Given words."]);
+    assert_eq!(rig.cues(), [Cue::Accepted]);
+
+    lock(&rig.sounds.cues).clear();
+    let over = format!("{}Words.", "Word word. ".repeat(5));
+    let id = rig.read_given(&over);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: true });
+    assert!(!rig.spoken().concat().contains("Words"));
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Cut]);
+
+    for text in ["", " \n\t  ", "."] {
+        lock(&rig.sounds.cues).clear();
+        let id = rig.read_given(text);
+        assert_eq!(
+            rig.ended(id),
+            Outcome::Failed(ReadError::NothingSelected),
+            "{text:?}"
+        );
+        assert_eq!(rig.cues(), [Cue::NothingToRead], "{text:?}");
+    }
+    assert!(
+        rig.sounds.notices().is_empty(),
+        "nothing selected has its cue only"
+    );
+    assert_eq!(rig.sources.clipboard_reads.load(Ordering::SeqCst), 0);
+}
+
+/// Reads `text` handed over in the app, of two units or more, and waits while the second is
+/// being spoken and the first plays.
+fn speaking_given(rig: &Rig, text: &str) -> u64 {
+    rig.gates.chunk.set(Some(toolcrab_tts::fake::CHUNKS));
+    let id = rig.read_given(text);
+    until("the given text's second unit", || {
+        rig.gates.chunk.waits() && rig.spoken().len() == 2
+    });
+    assert_eq!(rig.outcome(id), Outcome::Speaking { cut: false });
+    id
+}
+
+#[test]
+fn a_given_text_shows_in_the_player_and_a_second_one_replaces_it() {
+    let rig = Rig::new("read-given-twice");
+    let first = speaking_given(&rig, "First one here. Second one here.");
+    let status = rig.model.status();
+    assert!(status.reading && status.sample.is_none(), "{status:?}");
+    let place = Model::place(&*rig.model).unwrap();
+    assert_eq!(place.texts[0].text, "First one here.");
+    let second = rig.read_given("The next text.");
+    assert!(second > first);
+    assert_eq!(rig.outcome(first), Outcome::Replaced);
+    rig.open();
+    assert_eq!(rig.ended(second), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken().last().unwrap(), "The next text.");
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Accepted]);
+    rig.silent();
+}
+
+#[test]
+fn a_stop_silences_a_given_text_at_once() {
+    let rig = Rig::roomy("stop-given");
+    let id = speaking_given(&rig, SIX);
+    assert_eq!(Model::stop_reading(&*rig.model, None), Some(id));
+    assert!(!rig.reading());
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    rig.silent();
     assert_eq!(rig.cues(), [Cue::Accepted]);
 }
 
