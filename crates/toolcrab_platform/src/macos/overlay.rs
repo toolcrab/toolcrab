@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use std::ffi::CString;
 
-use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{Encode, msg_send, sel};
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags,
@@ -24,7 +24,7 @@ use objc2_foundation::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{main_queue, primary_height, to_top_left};
+use super::{Observer, main_queue, primary_height, to_top_left};
 use crate::{
     ActivationWatch, Display, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect,
     ScreenWatch, TopOfScreen,
@@ -396,52 +396,35 @@ pub(crate) fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<d
     Ok(Box::new(MacPointerWatch { global, local }))
 }
 
-struct MacScreenWatch(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+struct MacScreenWatch {
+    _observer: Observer,
+}
 
 impl ScreenWatch for MacScreenWatch {}
-
-impl Drop for MacScreenWatch {
-    fn drop(&mut self) {
-        // SAFETY: the observer was returned by `addObserverForName…` and is removed once.
-        unsafe {
-            NSNotificationCenter::defaultCenter()
-                .removeObserver(AsRef::<AnyObject>::as_ref(&*self.0))
-        };
-    }
-}
 
 /// Calls `on_change` (on the main thread) when screens are added, removed or change
 /// resolution, which also moves or removes the notch. Dropping the result stops it.
 pub(crate) fn watch_screens(on_change: Box<dyn Fn()>) -> Result<Box<dyn ScreenWatch>> {
     MainThreadMarker::new().context("screens are watched from the main thread")?;
     let block = RcBlock::new(move |_: NonNull<NSNotification>| on_change());
-    // SAFETY: the name is an AppKit constant; no object filter; a null queue runs the block on
-    // the posting thread, which for this notification is the main thread.
+    // SAFETY: an AppKit constant, posted on the main thread, where the block may run.
     let observer = unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(NSApplicationDidChangeScreenParametersNotification),
-            None,
-            None,
+        Observer::new(
+            NSNotificationCenter::defaultCenter(),
+            NSApplicationDidChangeScreenParametersNotification,
             &block,
         )
     };
-    Ok(Box::new(MacScreenWatch(observer)))
+    Ok(Box::new(MacScreenWatch {
+        _observer: observer,
+    }))
 }
 
-struct MacActivationWatch(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+struct MacActivationWatch {
+    _observer: Observer,
+}
 
 impl ActivationWatch for MacActivationWatch {}
-
-impl Drop for MacActivationWatch {
-    fn drop(&mut self) {
-        // SAFETY: the observer was returned by `addObserverForName…` and is removed once.
-        unsafe {
-            NSWorkspace::sharedWorkspace()
-                .notificationCenter()
-                .removeObserver(AsRef::<AnyObject>::as_ref(&*self.0))
-        };
-    }
-}
 
 /// Calls `on_activate` (on the main thread) when an app other than Toolcrab becomes the active
 /// app, from the workspace's notification. Dropping the result stops it.
@@ -453,19 +436,18 @@ pub(crate) fn watch_activations(on_activate: Box<dyn Fn()>) -> Box<dyn Activatio
             on_activate();
         }
     });
-    // SAFETY: the name is an AppKit constant; no object filter; a null queue runs the block on
-    // the posting thread, the main thread for the workspace's notifications.
+    // SAFETY: an AppKit constant; the workspace posts its notifications on the main thread,
+    // where the block may run.
     let observer = unsafe {
-        NSWorkspace::sharedWorkspace()
-            .notificationCenter()
-            .addObserverForName_object_queue_usingBlock(
-                Some(NSWorkspaceDidActivateApplicationNotification),
-                None,
-                None,
-                &block,
-            )
+        Observer::new(
+            NSWorkspace::sharedWorkspace().notificationCenter(),
+            NSWorkspaceDidActivateApplicationNotification,
+            &block,
+        )
     };
-    Box::new(MacActivationWatch(observer))
+    Box::new(MacActivationWatch {
+        _observer: observer,
+    })
 }
 
 /// The process of the app an activation notification names.

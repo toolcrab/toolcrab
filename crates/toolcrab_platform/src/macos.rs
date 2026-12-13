@@ -2,18 +2,22 @@
 //! Objective-C target object; a right click shows the tray menu.
 
 use std::path::Path;
+use std::ptr::NonNull;
 
 use anyhow::{Context, Result, bail};
-use block2::RcBlock;
+use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool, NSObject};
+use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSBezierPath, NSColor, NSEventMask, NSEventType, NSImage, NSLineCapStyle,
     NSMenu, NSMenuItem, NSScreen, NSStatusBar, NSStatusBarButton, NSStatusItem,
     NSVariableStatusItemLength, NSView,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSNotificationName, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString, ns_string,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::{
@@ -57,7 +61,7 @@ pub(crate) use about::{machine_facts, user_full_name, user_name};
 pub(crate) use audio::MacAudioSource;
 pub(crate) use awake::keep_awake;
 pub(crate) use backup::exclude_from_backup;
-pub(crate) use caret::{caret, selection_bounds};
+pub(crate) use caret::caret;
 pub(crate) use color::pick_color;
 pub(crate) use devices::headset_call_mode;
 pub(crate) use hotkey::register_hotkey;
@@ -81,7 +85,7 @@ pub(crate) use paste::{
 };
 pub(crate) use pasteboard::MacPasteboard;
 pub(crate) use processes::{listening_ports, process, process_args, user_processes, working_dir};
-pub(crate) use selection::{MacSelection, finish_tree_work};
+pub(crate) use selection::{MacSelection, finish_tree_work, selection_bounds};
 pub(crate) use sound::play_system_sound;
 pub(crate) use thumbnail::file_thumbnail;
 
@@ -514,6 +518,43 @@ pub(crate) fn to_top_left(rect: NSRect, primary_height: f64) -> ScreenRect {
         y: primary_height - (rect.origin.y + rect.size.height),
         width: rect.size.width,
         height: rect.size.height,
+    }
+}
+
+/// A block registered with a notification centre; dropping it removes it.
+struct Observer {
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    centre: Retained<NSNotificationCenter>,
+}
+
+impl Observer {
+    /// Runs `block` for each `name` notification `centre` posts, from any object, on the
+    /// posting thread.
+    ///
+    /// # Safety
+    /// `block` must be fit to run on the thread that posts `name`.
+    unsafe fn new(
+        centre: Retained<NSNotificationCenter>,
+        name: &NSNotificationName,
+        block: &DynBlock<dyn Fn(NonNull<NSNotification>)>,
+    ) -> Self {
+        // SAFETY: no object filter; a null queue runs the block on the posting thread, which the
+        // caller vouches for.
+        let token = unsafe {
+            centre.addObserverForName_object_queue_usingBlock(Some(name), None, None, block)
+        };
+        Self { token, centre }
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        // SAFETY: the token was returned by `addObserverForName…` of this centre and is removed
+        // once.
+        unsafe {
+            self.centre
+                .removeObserver(AsRef::<AnyObject>::as_ref(&*self.token))
+        };
     }
 }
 

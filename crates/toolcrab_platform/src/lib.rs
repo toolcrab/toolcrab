@@ -1181,13 +1181,15 @@ pub fn caret() -> Option<Caret> {
 /// answer slowly: not for the main thread.
 pub fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     #[cfg(target_os = "macos")]
-    return macos::selection_bounds(at);
+    let rect = macos::selection_bounds(at);
 
     #[cfg(not(target_os = "macos"))]
-    {
+    let rect = {
         let _ = at;
         None
-    }
+    };
+
+    rect.filter(|rect: &ScreenRect| geometry::solid(*rect))
 }
 
 /// Whether `caret` needs `accessibility` (macOS); elsewhere it needs no permission or is
@@ -1559,23 +1561,16 @@ pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<d
 /// An active app-activation watch; dropping it stops it.
 pub trait ActivationWatch {}
 
-#[cfg(not(target_os = "macos"))]
-struct NoActivationWatch;
-
-#[cfg(not(target_os = "macos"))]
-impl ActivationWatch for NoActivationWatch {}
-
 /// Calls `on_activate` on the main thread each time an app other than Toolcrab becomes the
-/// active app, as the system announces it (macOS). Elsewhere it never calls and the handle
-/// watches nothing.
-pub fn watch_activations(on_activate: Box<dyn Fn() + Send>) -> Box<dyn ActivationWatch> {
+/// active app, as the system announces it (macOS); `Unsupported` elsewhere.
+pub fn watch_activations(on_activate: Box<dyn Fn() + Send>) -> Result<Box<dyn ActivationWatch>> {
     #[cfg(target_os = "macos")]
-    return macos::watch_activations(on_activate);
+    return Ok(macos::watch_activations(on_activate));
 
     #[cfg(not(target_os = "macos"))]
     {
         let _ = on_activate;
-        Box::new(NoActivationWatch)
+        Err(Unsupported("app activation watching").into())
     }
 }
 

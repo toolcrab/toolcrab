@@ -1,18 +1,16 @@
 //! The text caret of the focused app through the Accessibility API (`ax`): the system-wide
 //! focused element, the start of its selected text range, the bounds of that range on screen
-//! and the element's own frame. Also the bounds of the whole selection on screen.
+//! and the element's own frame. `rect_value` reads such a bounds value for the selection reader
+//! too.
 
 use std::ffi::c_void;
 use std::ptr;
-use std::time::Instant;
 
 use objc2_foundation::ns_string;
 
 use super::ax::{
-    AX_SUCCESS, AXError, CFTypeRef, Owned, attribute, element_at, element_attribute, key,
-    parameterized, parent, system_wide,
+    AX_SUCCESS, AXError, CFTypeRef, Owned, attribute, element_attribute, key, system_wide,
 };
-use super::selection::{MAX_PARENTS, READ_BUDGET};
 use crate::{Caret, ScreenRect};
 
 /// `CFRange`: `CFIndex` is a signed long.
@@ -145,7 +143,7 @@ fn bounds(element: &Owned, range: CFRange) -> Option<ScreenRect> {
     if error != AX_SUCCESS {
         return None;
     }
-    Some(screen(value(&result)?))
+    rect_value(&result)
 }
 
 /// An Accessibility rect as it is: both are global points from the primary screen's top-left
@@ -159,69 +157,9 @@ fn screen(rect: CGRect) -> ScreenRect {
     }
 }
 
-/// The rect of the selected text on screen in global top-left points, as the app reports it:
-/// of the focused element, else of the element at `at` (where the selecting button went up) or
-/// one of its `MAX_PARENTS` parents, the first that gives a `solid` one within `READ_BUDGET`;
-/// `None` without the permission or when none does.
-pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
-    if !super::paste::accessibility_granted() {
-        return None;
-    }
-    let deadline = Instant::now() + READ_BUDGET;
-    let system = system_wide()?;
-    let focused = element_attribute(&system, ns_string!("AXFocusedUIElement"));
-    if let Some(rect) = focused.as_ref().and_then(selected_bounds) {
-        return Some(rect);
-    }
-    let mut next = at.and_then(|at| element_at(&system, at));
-    for _ in 0..=MAX_PARENTS {
-        let element = next.take()?;
-        if Instant::now() >= deadline {
-            return None;
-        }
-        if let Some(rect) = selected_bounds(&element) {
-            return Some(rect);
-        }
-        next = parent(&element);
-    }
-    None
-}
-
-/// The rect of `element`'s selected text: by its text marker range (web content, Electron),
-/// else by its selected character range (native text views).
-fn selected_bounds(element: &Owned) -> Option<ScreenRect> {
-    first_solid([&|| marker_bounds(element), &|| range_bounds(element)])
-}
-
-fn marker_bounds(element: &Owned) -> Option<ScreenRect> {
-    let markers = attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
-    let rect = parameterized(element, ns_string!("AXBoundsForTextMarkerRange"), &markers)?;
-    Some(screen(value(&rect)?))
-}
-
-fn range_bounds(element: &Owned) -> Option<ScreenRect> {
-    let selected = attribute(element, ns_string!("AXSelectedTextRange"))?;
-    let range: CFRange =
-        value(&selected).filter(|range: &CFRange| range.location >= 0 && range.length > 0)?;
-    bounds(element, range)
-}
-
-/// The first `solid` rect `sources` give, in order; a source is asked only when the ones before
-/// it gave none.
-fn first_solid(sources: [&dyn Fn() -> Option<ScreenRect>; 2]) -> Option<ScreenRect> {
-    sources
-        .into_iter()
-        .find_map(|source| source().filter(|rect| solid(*rect)))
-}
-
-/// Whether `rect` can be a selection's on screen: finite, wider and taller than 0 (apps that
-/// do not know give an empty rect).
-fn solid(rect: ScreenRect) -> bool {
-    [rect.x, rect.y, rect.width, rect.height]
-        .iter()
-        .all(|value| value.is_finite())
-        && rect.width > 0.0
-        && rect.height > 0.0
+/// The rect `object` holds when it is a rect AXValue, taken as `screen` takes it.
+pub(super) fn rect_value(object: &Owned) -> Option<ScreenRect> {
+    Some(screen(value(object)?))
 }
 
 /// What `object` holds when it is an AXValue of `T`'s kind.
@@ -294,51 +232,5 @@ mod tests {
             height: 36.0,
         };
         assert_eq!(screen(given), rect(-1200.5, 40.25, 600.0, 36.0));
-    }
-
-    #[test]
-    fn only_a_finite_rect_with_an_area_is_a_selections() {
-        assert!(solid(rect(300.0, 400.0, 600.0, 40.0)));
-        assert!(
-            solid(rect(-1000.0, -150.0, 1.0, 1.0)),
-            "left of and above the primary"
-        );
-        for empty in [
-            rect(0.0, 0.0, 0.0, 0.0),
-            rect(300.0, 400.0, 0.0, 18.0),
-            rect(300.0, 400.0, 600.0, 0.0),
-            rect(300.0, 400.0, -600.0, 18.0),
-            rect(f64::NAN, 400.0, 600.0, 18.0),
-            rect(300.0, f64::INFINITY, 600.0, 18.0),
-        ] {
-            assert!(!solid(empty), "{empty:?}");
-        }
-    }
-
-    #[test]
-    fn the_marker_rect_wins_and_the_range_is_asked_only_without_a_solid_one() {
-        use std::cell::Cell;
-        let lines = rect(300.0, 400.0, 600.0, 40.0);
-        let word = rect(320.0, 410.0, 60.0, 18.0);
-        let asked = Cell::new(0);
-        let range = || {
-            asked.set(asked.get() + 1);
-            Some(word)
-        };
-        assert_eq!(first_solid([&|| Some(lines), &range]), Some(lines));
-        assert_eq!(asked.get(), 0, "the range is not asked");
-        assert_eq!(first_solid([&|| None, &range]), Some(word));
-        assert_eq!(
-            first_solid([&|| Some(rect(0.0, 0.0, 0.0, 0.0)), &range]),
-            Some(word),
-            "an empty marker rect"
-        );
-        assert_eq!(asked.get(), 2);
-        assert_eq!(first_solid([&|| None, &|| None]), None);
-        assert_eq!(
-            first_solid([&|| None, &|| Some(rect(320.0, 410.0, 0.0, 18.0))]),
-            None,
-            "an empty range rect"
-        );
     }
 }

@@ -6,6 +6,8 @@
 //! (`on_control`). The window server's window list (`on_screen_windows`) tells the gesture
 //! whether a window moved under it. Apps that show no tree to a reader get the switch that
 //! builds it (`TreeFlag`) while a watch or a hold is alive, as soon as they come to the front.
+//! `selection_bounds` reads the selection's rect on screen by the same walk up from the element
+//! under the release point (`walk_up`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -21,15 +23,15 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
-use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWorkspace,
     NSWorkspaceDidActivateApplicationNotification,
 };
-use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_string};
+use objc2_foundation::{NSNotification, NSPoint, NSString, ns_string};
 
 use super::ax::{self, Owned};
-use super::primary_height;
+use super::{Observer, primary_height};
+use crate::geometry::solid;
 use crate::selection_text::{
     Kept, Reach, end_of, solid_len, split_repair, start_of, unrepaired, within_leaf,
 };
@@ -40,9 +42,9 @@ use crate::{
 };
 
 /// How many parents of the element under the pointer are asked for a selection.
-pub(super) const MAX_PARENTS: usize = 5;
+const MAX_PARENTS: usize = 5;
 /// The longest a read keeps asking a slow app, over all its questions.
-pub(super) const READ_BUDGET: Duration = Duration::from_millis(500);
+const READ_BUDGET: Duration = Duration::from_millis(500);
 /// How many empty paragraphs in a row a block walk goes on through.
 const MAX_EMPTY_BLOCKS: usize = 32;
 /// How long an Electron app gets to build its tree after `AXManualAccessibility` is set.
@@ -285,8 +287,8 @@ impl Drop for MacSelectionWatch {
 
 /// One holder of the trees: follows apps coming to the front until dropped.
 struct MacSelectionHold {
-    /// Of the workspace's notification center: apps coming to the front.
-    activations: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    /// Of the workspace's notification centre: apps coming to the front. Removed first on drop.
+    activations: Option<Observer>,
     trees: SharedTrees,
 }
 
@@ -298,21 +300,18 @@ impl MacSelectionHold {
         lock(trees).start();
         let activated_trees = trees.clone();
         let on_activate = RcBlock::new(move |_: NonNull<NSNotification>| warm_up(&activated_trees));
-        // SAFETY: the name is an AppKit constant; no object filter; a null queue runs the block
-        // on the posting thread, the main thread for the workspace's notifications.
+        // SAFETY: an AppKit constant; the workspace posts its notifications on the main thread,
+        // where the block may run.
         let activations = unsafe {
-            NSWorkspace::sharedWorkspace()
-                .notificationCenter()
-                .addObserverForName_object_queue_usingBlock(
-                    Some(NSWorkspaceDidActivateApplicationNotification),
-                    None,
-                    None,
-                    &on_activate,
-                )
+            Observer::new(
+                NSWorkspace::sharedWorkspace().notificationCenter(),
+                NSWorkspaceDidActivateApplicationNotification,
+                &on_activate,
+            )
         };
         warm_up(trees);
         Self {
-            activations,
+            activations: Some(activations),
             trees: trees.clone(),
         }
     }
@@ -320,12 +319,7 @@ impl MacSelectionHold {
 
 impl Drop for MacSelectionHold {
     fn drop(&mut self) {
-        // SAFETY: the observer was returned by `addObserverForName…` and is removed once.
-        unsafe {
-            NSWorkspace::sharedWorkspace()
-                .notificationCenter()
-                .removeObserver(AsRef::<AnyObject>::as_ref(&*self.activations))
-        };
+        drop(self.activations.take());
         let switched = lock(&self.trees).stop();
         if switched.is_empty() {
             return;
@@ -876,6 +870,48 @@ enum Found {
 
 /// The selection of `element`, else of the nearest of its next `parents` parents with one.
 fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
+    walk_up(element, parents, deadline, |element| {
+        let subrole = ax::string_attribute(element, ns_string!("AXSubrole"));
+        if is_secure(subrole.as_deref()) {
+            return Some(Found::Secure);
+        }
+        let (text, blocks, route) = selected_text(element, deadline)?;
+        if text.is_empty() {
+            return Some(Found::Nothing);
+        }
+        let role = ax::string_attribute(element, ns_string!("AXRole"));
+        let traits = Traits {
+            role: role.as_deref(),
+            subrole: subrole.as_deref(),
+            value_settable: ax::settable(element, ns_string!("AXValue")),
+            editable_ancestor: ax::attribute(element, ns_string!("AXEditableAncestor")).is_some(),
+        };
+        let app = ax::pid(element)
+            .and_then(|pid| super::owning_app(Pid(pid as u32)))
+            .and_then(|app| app.app_id);
+        log::debug!(
+            "copy on select: read by {route} in {}",
+            app.as_ref()
+                .map_or_else(|| "an unknown app".into(), ToString::to_string),
+        );
+        Some(Found::Text(SelectionRead {
+            text,
+            app,
+            editability: editability(traits),
+            blocks,
+        }))
+    })
+    .unwrap_or(Found::Nothing)
+}
+
+/// What `ask` first gives for `element`, else for the nearest of its next `parents` parents;
+/// `None` when none gives anything before `deadline`, which is checked before each element.
+fn walk_up<T>(
+    element: &Owned,
+    parents: usize,
+    deadline: Instant,
+    mut ask: impl FnMut(&Owned) -> Option<T>,
+) -> Option<T> {
     let mut parent: Option<Owned> = None;
     for step in 0..=parents {
         let element = match &parent {
@@ -886,41 +922,65 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
         if Instant::now() >= deadline {
             break;
         }
-        let subrole = ax::string_attribute(element, ns_string!("AXSubrole"));
-        if is_secure(subrole.as_deref()) {
-            return Found::Secure;
+        if let Some(found) = ask(element) {
+            return Some(found);
         }
-        if let Some((text, blocks, route)) = selected_text(element, deadline) {
-            if text.is_empty() {
-                return Found::Nothing;
-            }
-            let role = ax::string_attribute(element, ns_string!("AXRole"));
-            let traits = Traits {
-                role: role.as_deref(),
-                subrole: subrole.as_deref(),
-                value_settable: ax::settable(element, ns_string!("AXValue")),
-                editable_ancestor: ax::attribute(element, ns_string!("AXEditableAncestor"))
-                    .is_some(),
-            };
-            let app = ax::pid(element)
-                .and_then(|pid| super::owning_app(Pid(pid as u32)))
-                .and_then(|app| app.app_id);
-            log::debug!(
-                "copy on select: read by {route} in {}",
-                app.as_ref()
-                    .map_or_else(|| "an unknown app".into(), ToString::to_string),
-            );
-            return Found::Text(SelectionRead {
-                text,
-                app,
-                editability: editability(traits),
-                blocks,
-            });
-        }
-        let next = ax::parent(element);
-        parent = next;
+        parent = ax::parent(element);
     }
-    Found::Nothing
+    None
+}
+
+/// The rect of the selected text on screen in global top-left points, as the app reports it:
+/// of the focused element, else of the element at `at` (where the selecting button went up) or
+/// one of its `MAX_PARENTS` parents, the first that gives a `solid` one within `READ_BUDGET`;
+/// `None` without the permission or when none does.
+pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
+    if !super::paste::accessibility_granted() {
+        return None;
+    }
+    let deadline = Instant::now() + READ_BUDGET;
+    let in_time = || Instant::now() < deadline;
+    let system = ax::system_wide()?;
+    let focused = in_time()
+        .then(|| ax::element_attribute(&system, ns_string!("AXFocusedUIElement")))
+        .flatten();
+    if let Some(rect) = focused.and_then(|focused| selected_bounds(&focused, deadline)) {
+        return Some(rect);
+    }
+    let under = at
+        .filter(|_| in_time())
+        .and_then(|at| ax::element_at(&system, at))?;
+    walk_up(&under, MAX_PARENTS, deadline, |element| {
+        selected_bounds(element, deadline)
+    })
+}
+
+/// The `solid` rect of `element`'s selected text, asked while `deadline` lasts: by its text
+/// marker range (web content, Electron), else by its selected character range (native text
+/// views).
+fn selected_bounds(element: &Owned, deadline: Instant) -> Option<ScreenRect> {
+    let in_time = || Instant::now() < deadline;
+    let by_markers = || {
+        let markers = in_time()
+            .then(|| ax::attribute(element, ns_string!("AXSelectedTextMarkerRange")))??;
+        let rect = in_time().then(|| {
+            ax::parameterized(element, ns_string!("AXBoundsForTextMarkerRange"), &markers)
+        })??;
+        super::caret::rect_value(&rect)
+    };
+    let by_range = || {
+        let selected =
+            in_time().then(|| ax::attribute(element, ns_string!("AXSelectedTextRange")))??;
+        let (location, length) =
+            ax::range(&selected).filter(|(location, length)| *location >= 0 && *length > 0)?;
+        let range = ax::range_value(location, length)?;
+        let rect = in_time()
+            .then(|| ax::parameterized(element, ns_string!("AXBoundsForRange"), &range))??;
+        super::caret::rect_value(&rect)
+    };
+    by_markers()
+        .filter(|rect| solid(*rect))
+        .or_else(|| by_range().filter(|rect| solid(*rect)))
 }
 
 /// The selected text of `element`, its blocks (`SelectionRead::blocks`) and how it was read: its
