@@ -127,7 +127,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl SelectionHub {
     /// A hub over the source `make` makes at the first `listen`; made again at a `listen`
-    /// after a failure or after every listener was dropped.
+    /// after a failure, or once no listener nor its `Inbox` holds it any more.
     pub fn new(
         make: impl Fn() -> Result<Box<dyn SelectionSource>> + Send + Sync + 'static,
     ) -> Self {

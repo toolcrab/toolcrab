@@ -414,8 +414,8 @@ impl Shared {
             .map(|own| own.recorded)
     }
 
-    /// The time copy on select goes by (the wait for a pressed Copy, the retries of an empty
-    /// read): `Instant::now()`, or what a test set (`hold_time`).
+    /// The time copy on select goes by (the wait for a pressed Copy; in tests also the hub's
+    /// retries of an empty read): `Instant::now()`, or what a test set (`hold_time`).
     fn now(&self) -> Instant {
         #[cfg(test)]
         if let Some(held) = *lock(&self.held_time) {
