@@ -1,8 +1,9 @@
 //! Selections in other apps for the features that listen to them: one `SelectionHub` for the
 //! app makes one source and one watch, hands every gesture to each `Listener` that watches, and
 //! shares a read in flight with every listener asking for the same end (`Inbox::read`); nothing
-//! read is kept once the read ends. What a listener judged or pressed before stays with it. The
-//! selected text is never logged.
+//! read is kept once the read ends. What a listener judged or pressed before stays with it.
+//! `PressEngine` presses an app's own Copy for any feature (`press`). The selected text is never
+//! logged.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,8 +17,14 @@ use toolcrab_platform::{
 };
 
 mod apps;
+mod press;
 
 pub use apps::{is_own_app, is_protected};
+pub use press::{
+    ChangeBy, Judged, Marks, NotPressed, OwnWrite, OwnWrites, PRESS_PENDING, PRESS_POLL,
+    PRESS_WAIT, Prepared, Press, PressEngine, Pressing, SNAPSHOT_CAP, Verdict, Waited,
+    read_clipboard,
+};
 
 /// The fewest characters (without the surrounding whitespace) a copied selection has.
 pub const MIN_CHARS: usize = 2;

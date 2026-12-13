@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use toolcrab_core::selection::SelectionHub;
+use toolcrab_core::selection::{PressEngine, SelectionHub};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::{AppId, Capability, Pasteboard};
@@ -341,8 +341,9 @@ pub struct ClipboardFeature {
     /// Copy on select while running where the session offers it; the handle turns its watch
     /// on and off with `copy_on_select`.
     select: Rc<RefCell<Option<SelectionCopier>>>,
-    /// The app's selections, which copy on select listens to; none: no copy on select.
-    selection: Option<SelectionHub>,
+    /// The app's selections, which copy on select listens to, and the app's press engine;
+    /// none: no copy on select.
+    selection: Option<(SelectionHub, PressEngine)>,
     /// Tests start the service on a fake pasteboard and a temp dir instead of the system ones.
     #[cfg(test)]
     fake: Option<(test_support::FakePasteboard, PathBuf)>,
@@ -355,9 +356,13 @@ impl ClipboardFeature {
         self
     }
 
-    /// Copies selections from `hub` while running where the session offers it.
-    pub fn with_selection(mut self, hub: SelectionHub) -> Self {
-        self.selection = Some(hub);
+    /// Copies selections from `hub` while running where the session offers it, pressing an
+    /// app's own Copy through `press`, whose marks the watcher reads. Before `clipboard_handle`.
+    pub fn with_selection(mut self, hub: SelectionHub, press: PressEngine) -> Self {
+        Arc::get_mut(&mut self.shared)
+            .expect("with_selection comes before any clipboard_handle")
+            .set_marks(press.marks());
+        self.selection = Some((hub, press));
         self
     }
 
@@ -371,8 +376,13 @@ impl ClipboardFeature {
 
     /// Starts copy on select on `hub`, writing to `pasteboard`; it watches while the switch is
     /// on. Errs when the hub has no source.
-    fn start_selection(&self, hub: &SelectionHub, pasteboard: Box<dyn Pasteboard>) -> Result<()> {
-        let mut copier = SelectionCopier::start(hub, pasteboard, self.shared.clone())?;
+    fn start_selection(
+        &self,
+        (hub, press): &(SelectionHub, PressEngine),
+        pasteboard: Box<dyn Pasteboard>,
+    ) -> Result<()> {
+        let mut copier =
+            SelectionCopier::start(hub, press.clone(), pasteboard, self.shared.clone())?;
         copier.set_watching(self.shared.select_switches().on);
         *self.select.borrow_mut() = Some(copier);
         Ok(())
@@ -606,8 +616,8 @@ impl Feature for ClipboardFeature {
             );
             self.service = Some(service);
             self.writer = Some(Box::new(pasteboard.clone()));
-            if let Some(hub) = &self.selection {
-                self.start_selection(hub, Box::new(pasteboard.clone()))?;
+            if let Some(selection) = &self.selection {
+                self.start_selection(selection, Box::new(pasteboard.clone()))?;
             }
             return Ok(());
         }
@@ -621,11 +631,11 @@ impl Feature for ClipboardFeature {
             self.shared.clone(),
             toolcrab_platform::exclude_from_backup,
         ));
-        if let Some(hub) = &self.selection
+        if let Some(selection) = &self.selection
             && toolcrab_platform::capabilities().offers(Some(Capability::SelectionCopy))
         {
             let started = toolcrab_platform::system_pasteboard()
-                .and_then(|pasteboard| self.start_selection(hub, pasteboard));
+                .and_then(|pasteboard| self.start_selection(selection, pasteboard));
             if let Err(error) = started {
                 log::error!("copy on select is unavailable: {error:#}");
             }
@@ -807,12 +817,15 @@ mod tests {
         let dir = test_dir("feat-select-watch");
         let feature = ClipboardFeature {
             fake: Some((pasteboard.clone(), dir.to_path_buf())),
-            selection: Some(SelectionHub::new({
+            ..ClipboardFeature::default()
+        }
+        .with_selection(
+            SelectionHub::new({
                 let selection = selection.clone();
                 move || Ok(Box::new(selection.clone()))
-            })),
-            ..ClipboardFeature::default()
-        };
+            }),
+            PressEngine::default(),
+        );
         let handle = feature.clipboard_handle();
         let mut registry = Registry::default();
         registry.register(Box::new(feature));

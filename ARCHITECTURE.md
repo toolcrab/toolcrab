@@ -109,7 +109,7 @@ Rules the diagram encodes:
 | Crate | Responsibility |
 | --- | --- |
 | `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`). Outside `features.rs` it names only the clipboard, for the agent guard around its content |
-| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps (`selection`) |
+| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`) |
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
@@ -470,15 +470,22 @@ while it records or sounds) and to the audio feature (which lowers other apps to
 level any holder holds), so neither crate depends on the other. A feature that lowers other apps
 takes its own holder (`Ducking::holder`), so one feature's release never lifts another's duck.
 
-**Selections** (`toolcrab_core::selection`). One `SelectionHub` is made in `features.rs` and
-handed to the clipboard (`with_selection`), whose copy on select listens to it. The hub makes the
+**Selections** (`toolcrab_core::selection`). One `SelectionHub` and one `PressEngine` are made
+in `features.rs` and handed to the clipboard (`with_selection`), whose copy on select listens to
+the hub. The hub makes the
 `SelectionSource` at the first `listen` and keeps one watch while any listener watches; each
 gesture goes to every watching listener (an end to its `Inbox`, a click to its callback). A
 read of a finished selection (`Inbox::read`, with the retries while an app builds its tree) is
 shared with every listener asking for the same end while it is in flight and no gesture came
 since; once it ends the hub keeps nothing, and a later ask reads again. What a feature judged or
-pressed before stays in the feature. Read aloud does not listen to the hub: it reads and holds a
-selection through a source of its own.
+pressed before stays in the feature. Where an app gives no text but offers its own Copy, the
+`PressEngine` (`selection/press.rs`) does the mechanics once for every feature: it snapshots the
+clipboard, marks the press as awaited in the app's one `OwnWrites` (which the clipboard's
+watcher reads, so it leaves the change alone), presses Copy, waits, tells whose change it is
+(`change_by`), then keeps the copy or puts the old clipboard back exactly, one press at a time
+for the app. Whether to press, and whether to keep the copied text (the caller's verdict), stay
+with the feature. Read aloud does not listen to the hub: it reads and holds a selection through
+a source of its own.
 
 **One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
 and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A

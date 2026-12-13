@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use toolcrab_core::acting_agent;
 use toolcrab_core::notice::{Glyph, Label, Notice, Notifier};
+use toolcrab_core::selection::{Marks, OwnWrite};
 use toolcrab_platform::{
     AppId, BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, RichText,
 };
@@ -200,8 +201,8 @@ pub struct Shared {
     live: AtomicBool,
     on_change: Mutex<Option<OnChange>>,
     /// Toolcrab's own last write and an app's pressed Copy still awaited (see `own_write`,
-    /// `select_worker`).
-    own_write: Mutex<OwnWrites>,
+    /// `PressEngine`): the app's press engine's marks once copy on select is wired.
+    own_write: Marks,
     /// The last selection read failed for want of a permission (see `selection_denied`).
     selection_denied: AtomicBool,
     notifier: Mutex<Notifier>,
@@ -222,24 +223,6 @@ pub struct Shared {
     /// The time `now` answers while a test holds it.
     #[cfg(test)]
     held_time: Mutex<Option<Instant>>,
-}
-
-/// What the watcher leaves alone, as Toolcrab caused it.
-#[derive(Debug, Default)]
-struct OwnWrites {
-    last: Option<OwnWrite>,
-    /// Until when the copy of an app's pressed Copy is awaited: every change before then is
-    /// the copier's to judge (`select_worker`).
-    press_until: Option<Instant>,
-}
-
-/// A pasteboard write of Toolcrab's own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct OwnWrite {
-    /// The change count right after it.
-    count: i64,
-    /// Its writer recorded it (a selection copy), so the watcher must not.
-    recorded: bool,
 }
 
 /// The kind of the "Copied" notice on the closed island.
@@ -414,8 +397,14 @@ impl Shared {
             .map(|own| own.recorded)
     }
 
-    /// The time copy on select goes by (the wait for a pressed Copy; in tests also the hub's
-    /// retries of an empty read): `Instant::now()`, or what a test set (`hold_time`).
+    /// Makes the watcher read `marks`, the press engine's (`PressEngine::marks`).
+    pub(crate) fn set_marks(&mut self, marks: Marks) {
+        self.own_write = marks;
+    }
+
+    /// The time the watcher tells an awaited press by (in tests also the hub's retries of an
+    /// empty read and the press engine's waits): `Instant::now()`, or what a test set
+    /// (`hold_time`).
     fn now(&self) -> Instant {
         #[cfg(test)]
         if let Some(held) = *lock(&self.held_time) {
@@ -430,7 +419,7 @@ impl Shared {
         *lock(&self.held_time) = at;
     }
 
-    /// Whether a change seen `now` is left to the copier, which awaits a pressed Copy.
+    /// Whether a change seen `now` is left to the feature that awaits a pressed Copy.
     fn press_awaited(&self, now: Instant) -> bool {
         lock(&self.own_write)
             .press_until
@@ -1460,6 +1449,16 @@ mod tests {
     use toolcrab_core::as_agent;
 
     const POLL: Duration = Duration::from_millis(5);
+
+    #[test]
+    fn the_watcher_reads_the_marks_of_the_apps_press_engine() {
+        let press = toolcrab_core::selection::PressEngine::default();
+        let feature = crate::ClipboardFeature::default().with_selection(
+            toolcrab_core::selection::SelectionHub::new(|| Err(anyhow::anyhow!("no source"))),
+            press.clone(),
+        );
+        assert!(Arc::ptr_eq(&feature.shared.own_write, &press.marks()));
+    }
 
     #[test]
     fn only_a_source_app_the_os_fully_reports_counts_as_known() {
