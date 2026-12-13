@@ -552,7 +552,7 @@ pub fn selection_groups(settings: &Settings) -> Vec<Group> {
     let section = host::read_section::<SelectionSettings>(settings, SELECTION).0;
     vec![quick_action_group(
         section.quick_action,
-        settings.feature_enabled(ID),
+        QuickAction::Copy.can_run(settings),
         toolcrab_platform::selection_tells_editability(),
     )]
 }
@@ -572,7 +572,7 @@ fn quick_action_group(action: QuickAction, clipboard_on: bool, tells_editability
         .map(|action| {
             (
                 SharedString::from(action.as_config()),
-                SharedString::from(quick_action_label(action)),
+                SharedString::from(t!(action.label_key())),
             )
         })
         .collect();
@@ -627,11 +627,30 @@ fn quick_action_group(action: QuickAction, clipboard_on: bool, tells_editability
         .rows(permission)
 }
 
-/// The quick action's name in its dropdown, in the user's language.
-fn quick_action_label(action: QuickAction) -> String {
-    match action {
-        QuickAction::Nothing => t!("settings.selection.nothing"),
-        QuickAction::Copy => t!("settings.selection.copy"),
+impl QuickAction {
+    /// The locale key of its name.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            QuickAction::Nothing => key!("settings.selection.nothing"),
+            QuickAction::Copy => key!("settings.selection.copy"),
+        }
+    }
+
+    /// Its icon; Nothing's is never shown.
+    pub fn icon(self) -> Lucide {
+        match self {
+            QuickAction::Nothing => Lucide::X,
+            QuickAction::Copy => Lucide::Copy,
+        }
+    }
+
+    /// Whether it runs with `settings`: Copy runs in the clipboard, so only while that module
+    /// is on.
+    pub fn can_run(self, settings: &Settings) -> bool {
+        match self {
+            QuickAction::Nothing => true,
+            QuickAction::Copy => settings.feature_enabled(ID),
+        }
     }
 }
 

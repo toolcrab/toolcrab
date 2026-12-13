@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use futures::channel::mpsc::{self, UnboundedReceiver};
+use gpui::{App, Global};
+use serde_json::Value;
 use toolcrab_core::selection::{Inbox, Listener, Press, PressEngine, Pressing, SelectionHub};
 use toolcrab_platform::{
     AppId, CopyFocus, CopyOffer, Editability, FakeSelection, Pasteboard, PasteboardContent,
@@ -15,6 +17,7 @@ use toolcrab_platform::{
 };
 use toolcrab_ui::Lucide;
 use toolcrab_ui::feature::SelectionAction;
+use toolcrab_ui::host::Host;
 
 use super::act::{Clicks, OpenBoard};
 use super::{Events, Msg, PillSource};
@@ -257,4 +260,44 @@ pub fn clicked(receiver: &mut UnboundedReceiver<Msg>) -> bool {
         got.push(matches!(msg, Msg::Clicked));
     }
     got == [true]
+}
+
+/// What the test host stored, in order: the setting's name and its value.
+#[derive(Default)]
+pub struct Stored(pub Vec<(String, Value)>);
+
+impl Global for Stored {}
+
+/// Installs a host whose `store` keeps each value in `Stored` and puts a word into the app's
+/// settings (`section.key`), then redraws the windows, as the Settings window's store does.
+pub fn install_host(cx: &mut App) {
+    cx.set_global(Stored::default());
+    cx.set_global(Host {
+        settings: crate::settings::get,
+        log_problems: crate::settings::log_problems,
+        update: |cx, change| crate::settings::update(cx, |settings| change(settings)),
+        store: |name, value, cx| {
+            let (section, key) = name.split_once('.').unwrap();
+            let word = value.as_str().unwrap().to_owned();
+            crate::settings::update(cx, |settings| settings.set_key(section, key, word));
+            cx.global_mut::<Stored>().0.push((name.into(), value));
+            cx.refresh_windows();
+        },
+        dispatch: |_, _| true,
+        leaves_panels: |_| false,
+        is_running: |_, _| true,
+        show_tool: |_, _| {},
+        show_settings: |_, _| {},
+        close_panels: |_| {},
+        config_path: |_| None,
+        loaded_at_start: |_| true,
+        config_unread: |_| false,
+        expected_width: |_, _| 0.0,
+        rebind_hotkeys: |_| {},
+    });
+}
+
+/// The values the test host stored.
+pub fn stored(cx: &App) -> Vec<(String, Value)> {
+    cx.global::<Stored>().0.clone()
 }

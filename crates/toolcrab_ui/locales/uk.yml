@@ -1886,6 +1886,7 @@ processes:
 pill:
   notice:
     no_text: "Не вдалося отримати виділений текст"
+  quick_action: "%{action} кожне виділення"
 
 read_aloud:
   voices:

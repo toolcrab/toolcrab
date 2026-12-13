@@ -1798,6 +1798,7 @@ processes:
 pill:
   notice:
     no_text: "Markierter Text nicht abgerufen"
+  quick_action: "%{action} bei jeder Markierung"
 
 read_aloud:
   voices:

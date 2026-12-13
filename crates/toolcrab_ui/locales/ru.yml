@@ -1886,6 +1886,7 @@ processes:
 pill:
   notice:
     no_text: "Не удалось получить выделенный текст"
+  quick_action: "%{action} каждое выделение"
 
 read_aloud:
   voices:

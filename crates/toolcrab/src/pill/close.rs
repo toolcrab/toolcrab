@@ -1,6 +1,6 @@
 //! When a shown pill closes: a press outside it, a newer gesture, another app coming to the
-//! front, its time running out while the pointer is not over it, the switch going off, or one
-//! of its buttons clicked. Pure: the time is passed in.
+//! front, its time running out while the pointer is not over it, the switch going off, one of
+//! its buttons clicked, or its Close button. Pure: the time is passed in.
 
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ pub enum CloseReason {
     SwitchedOff,
     /// One of its buttons was clicked.
     Clicked,
+    /// Its Close button was clicked.
+    Dismissed,
 }
 
 impl CloseReason {
@@ -36,6 +38,7 @@ impl CloseReason {
             Self::Timeout => "its time ran out",
             Self::SwitchedOff => "switched off",
             Self::Clicked => "a button clicked",
+            Self::Dismissed => "dismissed",
         }
     }
 
@@ -61,6 +64,7 @@ pub enum Event {
     Tick,
     SwitchedOff,
     Clicked,
+    Dismissed,
 }
 
 /// A pill that closed.
@@ -138,6 +142,7 @@ impl Closer {
             }
             Event::SwitchedOff => CloseReason::SwitchedOff,
             Event::Clicked => CloseReason::Clicked,
+            Event::Dismissed => CloseReason::Dismissed,
             Event::Pressed(_) | Event::Counted(_) | Event::Tick => return None,
         };
         self.close(reason, now)
@@ -258,6 +263,7 @@ mod tests {
             (Event::AppSwitched, CloseReason::AppSwitch),
             (Event::SwitchedOff, CloseReason::SwitchedOff),
             (Event::Clicked, CloseReason::Clicked),
+            (Event::Dismissed, CloseReason::Dismissed),
         ] {
             let mut closer = shown(start);
             assert_eq!(closer.on(event, start + ms(7)), closed(reason, ms(7)));
@@ -277,6 +283,7 @@ mod tests {
         ];
         let forgets: Vec<bool> = reasons.iter().map(|reason| reason.forgets()).collect();
         assert_eq!(forgets, [true, true, true, true, true, false]);
+        assert!(Dismissed.forgets(), "a Close leaves no button to fetch it");
     }
 
     #[test]
@@ -339,6 +346,7 @@ mod tests {
             Event::Tick,
             Event::SwitchedOff,
             Event::Clicked,
+            Event::Dismissed,
         ] {
             assert_eq!(closer.on(event, now + TIMEOUT * 2), None, "{event:?}");
         }
@@ -352,5 +360,19 @@ mod tests {
         assert!(closer.on(Event::AppSwitched, start).is_some());
         assert_eq!(closer.on(Event::Pressed(OUTSIDE), start), None);
         assert_eq!(closer.on(Event::Tick, start + TIMEOUT), None);
+        assert_eq!(closer.on(Event::Dismissed, start), None);
+    }
+
+    #[test]
+    fn a_close_click_closes_over_the_pill_and_with_its_time_stopped() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        assert_eq!(closer.on(Event::Moved(INSIDE), start + ms(5)), None);
+        assert_eq!(closer.deadline(), None, "stopped over it");
+        assert_eq!(
+            closer.on(Event::Dismissed, start + ms(9)),
+            closed(CloseReason::Dismissed, ms(9))
+        );
+        assert_eq!((closer.shown(), closer.deadline()), (None, None));
     }
 }

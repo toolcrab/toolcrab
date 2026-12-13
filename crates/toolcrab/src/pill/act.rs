@@ -1,17 +1,21 @@
 //! What the pill's buttons are and what a click on one does: the selection actions ready when
 //! the pill shows (`FeatureUi::selection_actions`), then Copy. A click closes the pill first
-//! (`Msg::Clicked`), then acts on the pill's source. The selected text is never logged.
+//! (`Msg::Clicked`), then acts on the pill's source. Beside them, a toggle per quick action that
+//! can run switches `[selection] quick_action` and leaves the pill open, and Close closes it.
+//! The selected text is never logged.
 
 use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _};
+use serde_json::json;
+use toolcrab_clipboard::{QuickAction, SELECTION, SelectionSettings};
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::selection::{Fetched, Inbox, PressEngine};
 use toolcrab_platform::{CopyOffer, Pasteboard, PasteboardContent, PasteboardRead, Pid};
 use toolcrab_ui::feature::{Given, SelectionAction, UiRegistry};
-use toolcrab_ui::{Lucide, key};
+use toolcrab_ui::{Lucide, host, key};
 
 use super::{Events, Msg, PillSource};
 use crate::island::Notices;
@@ -66,6 +70,20 @@ pub fn buttons(actions: Vec<SelectionAction>, cx: &App) -> Vec<PillButton> {
         .map(PillButton::Action)
         .chain([PillButton::Copy])
         .collect()
+}
+
+/// The quick actions offered as toggles now: each that does something and can run.
+pub fn toggles(cx: &App) -> Vec<QuickAction> {
+    let settings = crate::settings::get(cx);
+    QuickAction::ALL
+        .into_iter()
+        .filter(|action| *action != QuickAction::Nothing && action.can_run(settings))
+        .collect()
+}
+
+/// The global quick action now; an app's own rule in `[selection.apps]` does not change it.
+pub fn quick_action(cx: &App) -> QuickAction {
+    crate::settings::section::<SelectionSettings>(cx, SELECTION).quick_action
 }
 
 /// Opens the pasteboard Copy writes to; a fake in tests.
@@ -131,6 +149,31 @@ impl Clicks {
                 self.fetch(button.clone(), offer.clone(), cx);
             }
         }
+    }
+
+    /// A click on Close: the pill closes (`Msg::Dismissed`) and nothing acts.
+    pub fn dismiss(&self) {
+        log::debug!("pill: gesture {} clicked close", self.gestures);
+        self.events.send(Msg::Dismissed);
+    }
+
+    /// A click on the toggle of `action`: the global quick action becomes `action`, or nothing
+    /// when it is `action` already, stored the way a Settings control stores it after the
+    /// click's turn. The pill stays open and a button still acts.
+    pub fn toggle(&self, action: QuickAction, cx: &mut App) {
+        let old = quick_action(cx);
+        let new = if old == action {
+            QuickAction::Nothing
+        } else {
+            action
+        };
+        log::debug!(
+            "pill: gesture {} quick action {} -> {}",
+            self.gestures,
+            old.as_config(),
+            new.as_config()
+        );
+        cx.defer(move |cx| host::store("selection.quick_action", json!(new.as_config()), cx));
     }
 
     fn log_click(&self, button: &PillButton, len: Option<usize>) {

@@ -1798,6 +1798,7 @@ processes:
 pill:
   notice:
     no_text: "Seçili metin alınamadı"
+  quick_action: "Her seçimde: %{action}"
 
 read_aloud:
   voices:

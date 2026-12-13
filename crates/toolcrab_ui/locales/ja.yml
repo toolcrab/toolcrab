@@ -1754,6 +1754,7 @@ processes:
 pill:
   notice:
     no_text: "選択したテキストを取得できませんでした"
+  quick_action: "選択するたびに%{action}"
 
 read_aloud:
   voices:

@@ -79,6 +79,8 @@ pub enum Msg {
     Tick,
     /// One of the pill's buttons was clicked; its copied text stays for the button.
     Clicked,
+    /// The pill's Close button was clicked.
+    Dismissed,
 }
 
 /// The way into the pill's main-thread loop, from any thread.
@@ -322,6 +324,7 @@ impl Pill {
                 self.close_with(Event::Tick, cx);
             }
             Msg::Clicked => self.close_with(Event::Clicked, cx),
+            Msg::Dismissed => self.close_with(Event::Dismissed, cx),
         }
         self.schedule(cx);
     }
@@ -687,6 +690,27 @@ mod tests {
             CopiedState::Awaited,
             "kept for the button"
         );
+    }
+
+    #[gpui::test]
+    fn a_close_click_closes_the_pill_and_forgets_the_copied_text(cx: &mut TestAppContext) {
+        let rig = on(cx);
+        assert_eq!(rig.shown(cx), 1);
+        send(Msg::Dismissed, cx);
+        assert_eq!(
+            rig.told().last(),
+            Some(&Told::Closed(CloseReason::Dismissed))
+        );
+        assert!(!cx.update(|cx| cx.global::<Pill>().shown.load(Ordering::SeqCst)));
+        assert_eq!(rig.shown(cx), 2, "the next selection shows a pill again");
+        let _press = rig.press(cx);
+        assert_eq!(inbox(cx).copied(), CopiedState::Awaited);
+        send(Msg::Dismissed, cx);
+        assert_eq!(
+            rig.told().last(),
+            Some(&Told::Closed(CloseReason::Dismissed))
+        );
+        assert_eq!(inbox(cx).copied(), CopiedState::Empty, "forgotten");
     }
 
     #[gpui::test]

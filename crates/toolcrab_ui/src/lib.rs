@@ -624,7 +624,8 @@ gpui_kit_assets::icon_assets!(
         Trash,
         TextCursor,
         TextQuote,
-        ClipboardType
+        ClipboardType,
+        Zap
     ]
 );
 

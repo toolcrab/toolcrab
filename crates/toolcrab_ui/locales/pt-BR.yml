@@ -1842,6 +1842,7 @@ processes:
 pill:
   notice:
     no_text: "Não foi possível obter o texto selecionado"
+  quick_action: "%{action} cada seleção"
 
 read_aloud:
   voices:

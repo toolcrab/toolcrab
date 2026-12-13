@@ -1,6 +1,8 @@
-//! The pill's window: one row of buttons (`act::buttons`) in a `PopupWindow` that never takes
-//! the focus, in the theme's popover colours. Its size is laid out from the titles' widths in
-//! the current language before the frame is placed (`WindowSink::size`).
+//! The pill's window: one row in a `PopupWindow` that never takes the focus, in the theme's
+//! popover colours: the buttons (`act::buttons`); after a divider a mark and an icon-only toggle
+//! per quick action that can run (`act::toggles`); after another divider an icon-only Close.
+//! Its size is laid out from the titles' widths in the current language before the frame is
+//! placed (`WindowSink::size`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -8,10 +10,11 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{App, Context, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, h_flex};
+use toolcrab_clipboard::QuickAction;
 use toolcrab_core::selection::{Inbox, PressEngine};
-use toolcrab_ui::i18n;
 use toolcrab_ui::panel::PopupWindow;
+use toolcrab_ui::{Lucide, i18n, key, tooltip};
 
 use super::act::{self, Clicks, OpenBoard, PillButton};
 use super::{Closed, Events, PillSink, PillSource, Shown, log_closed, log_shown, settings};
@@ -57,6 +60,10 @@ pub const LARGE: Metrics = Metrics {
 
 /// The pill's border, each side.
 const BORDER: f64 = 1.0;
+/// The width of the lines between the buttons, the toggles and Close.
+const DIVIDER: f64 = 1.0;
+/// The id of the Close button.
+const CLOSE: &str = "pill.close";
 
 /// A button as laid out: its title in the language shown and its width.
 #[derive(Clone)]
@@ -66,17 +73,31 @@ pub struct Laid {
     pub width: f64,
 }
 
-/// The pill's buttons as laid out in `metrics`, and the pill's size for them.
+/// A quick action's toggle: a square of the button height.
+#[derive(Clone)]
+pub struct Toggle {
+    pub action: QuickAction,
+    /// What a click does, for its tooltip and its accessibility label.
+    pub label: SharedString,
+}
+
+/// The pill's buttons, toggles and Close as laid out in `metrics`, and the pill's size for
+/// them.
 pub struct Layout {
     pub buttons: Vec<Laid>,
+    pub toggles: Vec<Toggle>,
+    /// Close's accessibility label and tooltip.
+    pub close: SharedString,
     pub metrics: &'static Metrics,
     pub size: (f64, f64),
 }
 
 /// Lays `buttons` out with their titles in `locale`, each as wide as its icon and its title
-/// measured in the theme's font, so no title is cut.
+/// measured in the theme's font, so no title is cut; then, with any `toggles`, a divider, the
+/// mark and a square per toggle; then a divider and a square Close.
 pub fn layout(
     buttons: Vec<PillButton>,
+    toggles: Vec<QuickAction>,
     locale: &str,
     metrics: &'static Metrics,
     cx: &App,
@@ -98,11 +119,38 @@ pub fn layout(
             }
         })
         .collect();
-    let gaps = (laid.len() + 1) as f64 * metrics.gap;
-    let width = laid.iter().map(|laid| laid.width).sum::<f64>() + gaps + 2.0 * BORDER;
+    let toggles: Vec<Toggle> = toggles
+        .into_iter()
+        .map(|action| {
+            let name = i18n::text_in(locale, action.label_key(), &[]);
+            let label = i18n::text_in(locale, key!("pill.quick_action"), &[("action", &name)]);
+            Toggle {
+                action,
+                label: label.into(),
+            }
+        })
+        .collect();
+    let quick = if toggles.is_empty() {
+        Vec::new()
+    } else {
+        [DIVIDER, metrics.icon]
+            .into_iter()
+            .chain(toggles.iter().map(|_| metrics.button))
+            .collect()
+    };
+    let widths: Vec<f64> = laid
+        .iter()
+        .map(|laid| laid.width)
+        .chain(quick)
+        .chain([DIVIDER, metrics.button])
+        .collect();
+    let gaps = (widths.len() + 1) as f64 * metrics.gap;
+    let width = widths.iter().sum::<f64>() + gaps + 2.0 * BORDER;
     let height = metrics.button + 2.0 * metrics.gap + 2.0 * BORDER;
     Layout {
         buttons: laid,
+        toggles,
+        close: i18n::text_in(locale, key!("menus.window.close"), &[]).into(),
         metrics,
         size: (width.ceil(), height),
     }
@@ -121,9 +169,11 @@ fn title_width(title: &str, metrics: &Metrics, cx: &App) -> f64 {
     f64::from(width.ceil())
 }
 
-/// The pill's view: its buttons in one row. No `Debug`: its clicks hold the selected text.
+/// The pill's view: its row as laid out. No `Debug`: its clicks hold the selected text.
 pub struct PillView {
     buttons: Vec<Laid>,
+    toggles: Vec<Toggle>,
+    close: SharedString,
     metrics: &'static Metrics,
     clicks: Rc<Clicks>,
 }
@@ -132,10 +182,34 @@ impl PillView {
     pub fn new(layout: Layout, clicks: Clicks) -> Self {
         Self {
             buttons: layout.buttons,
+            toggles: layout.toggles,
+            close: layout.close,
             metrics: layout.metrics,
             clicks: Rc::new(clicks),
         }
     }
+}
+
+/// An icon-only square button of `metrics`, labelled and with a tooltip.
+fn square(id: String, icon: Lucide, label: &SharedString, metrics: &Metrics) -> Button {
+    Button::new(SharedString::from(id))
+        .ghost()
+        .small()
+        .w(px(metrics.button as f32))
+        .h(px(metrics.button as f32))
+        .p_0()
+        .accessibility_label(label.clone())
+        .tooltip(tooltip::text(label))
+        .child(Icon::from(icon).size(px(metrics.icon as f32)).flex_none())
+}
+
+/// The thin line between the groups of the row.
+fn divider(metrics: &Metrics, cx: &App) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(DIVIDER as f32))
+        .h(px(metrics.icon as f32))
+        .bg(cx.theme().border)
 }
 
 impl Render for PillView {
@@ -174,6 +248,41 @@ impl Render for PillView {
                         .on_click(move |_, _, cx| clicks.click(&button, cx)),
                 )
         });
+        let active = (!self.toggles.is_empty()).then(|| act::quick_action(cx));
+        let quick = active.map(|active| {
+            let toggles = self.toggles.iter().map(|toggle| {
+                let (clicks, action) = (self.clicks.clone(), toggle.action);
+                let id = format!("pill.quick.{}", action.as_config());
+                div()
+                    .flex_none()
+                    .debug_selector(|| format!("pill-{id}"))
+                    .child(
+                        square(id.clone(), action.icon(), &toggle.label, metrics)
+                            .selected(active == action)
+                            .on_click(move |_, _, cx| clicks.toggle(action, cx)),
+                    )
+            });
+            let mark = div()
+                .flex_none()
+                .debug_selector(|| "pill-mark".into())
+                .text_color(theme.muted_foreground)
+                .child(Icon::from(Lucide::Zap).size(px(metrics.icon as f32)));
+            [
+                divider(metrics, cx).into_any_element(),
+                mark.into_any_element(),
+            ]
+            .into_iter()
+            .chain(toggles.map(IntoElement::into_any_element))
+            .collect::<Vec<_>>()
+        });
+        let clicks = self.clicks.clone();
+        let close = div()
+            .flex_none()
+            .debug_selector(|| format!("pill-{CLOSE}"))
+            .child(
+                square(CLOSE.into(), Lucide::X, &self.close, metrics)
+                    .on_click(move |_, _, _| clicks.dismiss()),
+            );
         h_flex()
             .size_full()
             .p(px(metrics.gap as f32))
@@ -184,6 +293,9 @@ impl Render for PillView {
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .children(buttons)
+            .children(quick.into_iter().flatten())
+            .child(divider(metrics, cx))
+            .child(close)
     }
 }
 
@@ -204,11 +316,12 @@ impl WindowSink {
         }
     }
 
-    /// The layout of the pill's buttons now, in the current language and the size set.
+    /// The layout of the pill now: its buttons and toggles, in the current language and the
+    /// size set.
     fn layout_now(cx: &App) -> Layout {
         let buttons = act::buttons(act::registered_actions(cx), cx);
         let metrics = settings::read(cx).button_size.metrics();
-        layout(buttons, &i18n::locale(), metrics, cx)
+        layout(buttons, act::toggles(cx), &i18n::locale(), metrics, cx)
     }
 
     /// The view `shown` gets; `engine` and `inbox` fetch the text of an offered Copy.
@@ -273,7 +386,9 @@ mod tests {
     use toolcrab_core::testing::{capture_logs, logged};
     use toolcrab_platform::ScreenRect;
 
-    use super::super::test_support::{Runs, Writes, action, clicked, clicks, offer, text_source};
+    use super::super::test_support::{
+        Runs, Writes, action, clicked, clicks, install_host, offer, stored, text_source,
+    };
     use super::*;
 
     /// A window of the pill's size holding it.
@@ -303,8 +418,8 @@ mod tests {
         let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
         cx.update(|cx| {
             gpui_component::init(cx);
-            let one = layout(vec![PillButton::Copy], "en", &COMPACT, cx);
-            let two = layout(two_buttons(&ready, &runs), "en", &COMPACT, cx);
+            let one = layout(vec![PillButton::Copy], Vec::new(), "en", &COMPACT, cx);
+            let two = layout(two_buttons(&ready, &runs), Vec::new(), "en", &COMPACT, cx);
             assert_eq!(one.size.1, 36.0, "28 pt buttons inside");
             assert_eq!(two.size.1, one.size.1);
             assert!(two.size.0 > one.size.0 + two.buttons[0].width);
@@ -314,19 +429,32 @@ mod tests {
     #[gpui::test]
     fn every_title_fits_its_button_in_every_language_and_size(cx: &mut TestAppContext) {
         let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
-        cx.update(gpui_component::init);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+        });
         let locales = i18n::available();
         assert_eq!(locales.len(), 12);
         for (locale, metrics) in locales
             .iter()
             .flat_map(|locale| [(locale, &COMPACT), (locale, &LARGE)])
         {
-            let laid = cx.update(|cx| layout(two_buttons(&ready, &runs), locale, metrics, cx));
+            let toggles = vec![QuickAction::Copy];
+            let laid =
+                cx.update(|cx| layout(two_buttons(&ready, &runs), toggles, locale, metrics, cx));
             let size = laid.size;
             let widths: Vec<f64> = laid.buttons.iter().map(|laid| laid.width).collect();
             for button in &laid.buttons {
                 assert_ne!(button.title.as_ref(), button.button.title_key(), "{locale}");
             }
+            let close_key = key!("menus.window.close");
+            assert_ne!(laid.close.as_ref(), close_key, "{locale}");
+            let label = laid.toggles[0].label.as_ref();
+            assert!(!label.contains("pill.quick_action") && !label.contains("%{"));
+            assert!(
+                label.contains(&i18n::text_in(locale, QuickAction::Copy.label_key(), &[])),
+                "{locale}: {label}"
+            );
             let (clicks, _receiver, _listener) =
                 clicks(text_source("one two"), Writes::default().open());
             let (_, window) = cx.add_window_view(|_, cx| Frame {
@@ -348,7 +476,131 @@ mod tests {
                     "{locale}: {selector} inside the pill"
                 );
             }
+            for selector in ["pill-pill.quick.copy", "pill-pill.close"] {
+                let bounds = window.debug_bounds(selector).expect("drawn");
+                let side = (bounds.size.width, bounds.size.height);
+                let side = (f64::from(f32::from(side.0)), f64::from(f32::from(side.1)));
+                assert_eq!(
+                    side,
+                    (metrics.button, metrics.button),
+                    "{locale}: {selector}"
+                );
+            }
+            let mark = window.debug_bounds("pill-mark").expect("drawn");
+            assert_eq!(f64::from(f32::from(mark.size.width)), metrics.icon);
+            let close = window.debug_bounds("pill-pill.close").expect("drawn");
+            assert!(
+                (f64::from(f32::from(close.right())) - right).abs() <= 0.5,
+                "{locale}: Close ends the row, the size counted every element"
+            );
         }
+    }
+
+    /// Clicks the centre of the element drawn as `selector`.
+    fn click_on(window: &mut VisualTestContext, selector: &'static str) {
+        let at = window.debug_bounds(selector).expect("drawn").center();
+        window.simulate_click(at, Modifiers::none());
+        window.run_until_parked();
+    }
+
+    fn selected_quick_action(window: &mut VisualTestContext) -> QuickAction {
+        window.update(|_, cx| act::quick_action(cx))
+    }
+
+    #[gpui::test]
+    fn a_toggle_click_switches_the_quick_action_and_leaves_the_pill_to_act(
+        cx: &mut TestAppContext,
+    ) {
+        capture_logs();
+        let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
+        let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
+        let laid = cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            install_host(cx);
+            layout(
+                two_buttons(&ready, &runs),
+                act::toggles(cx),
+                "en",
+                &COMPACT,
+                cx,
+            )
+        });
+        assert_eq!(laid.toggles.len(), 1, "Copy, with the Clipboard module on");
+        assert_eq!(laid.toggles[0].label.as_ref(), "Copy every selection");
+        let size = laid.size;
+        let pill = cx.new(|_| PillView::new(laid, clicks));
+        let (_, window) = cx.add_window_view(|_, _| Frame {
+            size,
+            pill: pill.clone(),
+        });
+        window.run_until_parked();
+        click_on(window, "pill-pill.quick.copy");
+        assert_eq!(selected_quick_action(window), QuickAction::Copy);
+        click_on(window, "pill-pill.quick.copy");
+        assert_eq!(selected_quick_action(window), QuickAction::Nothing);
+        let word = |word: &str| ("selection.quick_action".to_owned(), serde_json::json!(word));
+        assert_eq!(
+            window.update(|_, cx| stored(cx)),
+            [word("copy"), word("nothing")]
+        );
+        assert!(receiver.try_recv().is_err(), "no Clicked, the pill stays");
+        assert!(!window.update(|_, cx| pill.read(cx).clicks.acted.get()));
+        let lines = logged();
+        for line in [
+            "pill: gesture 0 quick action nothing -> copy",
+            "pill: gesture 0 quick action copy -> nothing",
+        ] {
+            assert!(lines.iter().any(|logged| logged.contains(line)), "{line}");
+        }
+        click_on(window, "pill-pill.copy");
+        assert!(clicked(&mut receiver), "a button still acts");
+        assert_eq!(board.written(), [("one two".into(), false, false)]);
+    }
+
+    #[gpui::test]
+    fn a_close_click_dismisses_the_pill_and_acts_on_nothing(cx: &mut TestAppContext) {
+        let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
+        let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
+        let laid = cx.update(|cx| {
+            gpui_component::init(cx);
+            layout(two_buttons(&ready, &runs), Vec::new(), "en", &COMPACT, cx)
+        });
+        let size = laid.size;
+        let (_, window) = cx.add_window_view(|_, cx| Frame {
+            size,
+            pill: cx.new(|_| PillView::new(laid, clicks)),
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("pill-mark").is_none(), "no toggle");
+        click_on(window, "pill-pill.close");
+        let got: Vec<bool> = std::iter::from_fn(|| receiver.try_recv().ok())
+            .map(|msg| matches!(msg, super::super::Msg::Dismissed))
+            .collect();
+        assert_eq!(got, [true], "one Dismissed, no Clicked");
+        assert!(runs.borrow().is_empty());
+        assert!(board.written().is_empty());
+    }
+
+    #[gpui::test]
+    fn no_toggle_is_offered_while_the_clipboard_module_is_off(cx: &mut TestAppContext) {
+        let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
+        let (inbox, events, engine) = (clicks.inbox, clicks.events, PressEngine::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let mut sizes = Vec::new();
+            for on in [true, false] {
+                let mut settings = Settings::default();
+                settings.features.insert("clipboard".into(), on);
+                crate::settings::store_for_test(cx, settings);
+                let mut sink = WindowSink::new(Writes::default().open());
+                sizes.push(sink.size(&text_source("x"), cx).0);
+                let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
+                assert_eq!(view.toggles.len(), usize::from(on), "{on}");
+            }
+            let quick = DIVIDER + COMPACT.icon + COMPACT.button + 3.0 * COMPACT.gap;
+            assert_eq!(sizes[0] - sizes[1], quick, "no toggle, divider nor mark");
+        });
     }
 
     #[gpui::test]
@@ -357,7 +609,7 @@ mod tests {
         let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
         let laid = cx.update(|cx| {
             gpui_component::init(cx);
-            layout(vec![PillButton::Copy], "en", &COMPACT, cx)
+            layout(vec![PillButton::Copy], Vec::new(), "en", &COMPACT, cx)
         });
         let size = laid.size;
         let (_, window): (_, &mut VisualTestContext) = cx.add_window_view(|_, cx| Frame {
