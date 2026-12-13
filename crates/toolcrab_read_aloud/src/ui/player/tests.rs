@@ -17,6 +17,7 @@ fn status(reading: bool, paused: bool) -> Status {
         reading,
         paused,
         sample: None,
+        reading_number: reading.then_some(1),
         no_room: None,
     }
 }
@@ -52,6 +53,7 @@ fn nine() -> Arc<[UnitText]> {
 
 fn at(texts: Arc<[UnitText]>) -> ReadPlace {
     ReadPlace {
+        reading: 1,
         unit: 3,
         units: texts.len(),
         texts,
@@ -62,6 +64,7 @@ fn at(texts: Arc<[UnitText]>) -> ReadPlace {
 
 fn unheard(unit: usize, units: usize) -> ReadPlace {
     ReadPlace {
+        reading: 1,
         unit,
         units,
         texts: nine(),
@@ -1073,6 +1076,53 @@ fn an_ended_bar_goes_once_the_pointer_left_for_a_while_and_stays_while_it_is_bac
     assert!(dispatched().is_empty());
 }
 
+/// Opens the speed menu by a click on Speed in a window of the bar.
+fn open_speed_menu(model: &Entity<ReadAloudModel>, cx: &mut gpui::TestAppContext) {
+    let place = cx.update(|cx| model.read(cx).place.clone());
+    let (_, window) =
+        cx.add_window_view(|_, cx| Framed(cx.new(|cx| PlayerView::new(model.clone(), place, cx))));
+    window.run_until_parked();
+    let speed = window
+        .debug_bounds("read-aloud-player-Speed")
+        .expect("drawn");
+    window.simulate_click(speed.center(), gpui::Modifiers::none());
+    window.run_until_parked();
+    assert!(window.update(|_, cx| cx.global::<Player>().stay.menu_open));
+}
+
+#[gpui::test]
+fn a_speed_menu_open_as_the_window_goes_holds_no_later_window(cx: &mut gpui::TestAppContext) {
+    let model = player(false, cx);
+    cx.update(gpui_component::init);
+    let size = |cx: &mut gpui::TestAppContext| cx.update(|cx| settle(cx).size);
+    for way in ["Close", "Escape", "a recording asks the place back"] {
+        set_place(&model, Some(at(nine())), cx);
+        assert!(settle_at(&model, Some(status(true, false)), cx));
+        open_speed_menu(&model, cx);
+        assert_eq!(size(cx), (SIZE.0, SIZE.1 + MENU_ROOM), "{way}: room for it");
+        match way {
+            "Close" => cx.update(|cx| run(Click::Close, cx)),
+            "Escape" => press_escape(cx),
+            _ => cx.update(|cx| {
+                toolcrab_ui::panel::claim(Occupant::Dictation, Some(Firmness::Yields), cx);
+                assert!(toolcrab_ui::panel::ask_back(Occupant::Dictation, cx));
+            }),
+        }
+        cx.run_until_parked();
+        set_place(&model, None, cx);
+        assert!(!settle_at(&model, Some(status(false, false)), cx), "{way}");
+        cx.update(|cx| toolcrab_ui::panel::claim(Occupant::Dictation, None, cx));
+
+        set_place(&model, Some(at(nine())), cx);
+        assert!(settle_at(&model, Some(status(true, false)), cx));
+        assert_eq!(size(cx), SIZE, "{way}: the next window at the bar's size");
+        end_under_the_pointer(&model, cx);
+        point(false, cx);
+        advance(ENDED_STAY.as_millis() as u64, cx);
+        assert_eq!(ended(cx), None, "{way}: the ended bar times out");
+    }
+}
+
 #[gpui::test]
 fn repeat_on_an_ended_bar_reads_its_text_again_from_the_start(cx: &mut gpui::TestAppContext) {
     let (model, reads) = player_reading(false, cx);
@@ -1191,6 +1241,52 @@ fn a_new_reading_replaces_an_ended_bar_and_a_recording_asking_the_place_closes_i
     assert!(cx.update(|cx| toolcrab_ui::panel::holds(Occupant::Dictation, cx)));
     assert!(dispatched().is_empty(), "nothing to stop");
     assert_eq!(watches(), (1, 0));
+}
+
+#[gpui::test]
+fn a_reading_that_replaces_another_and_stops_before_its_text_shows_no_earlier_text(
+    cx: &mut gpui::TestAppContext,
+) {
+    let model = player(false, cx);
+    let second = Status {
+        reading_number: Some(2),
+        ..status(true, false)
+    };
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    point(true, cx);
+    // The status may tell the new reading before the old one's place is gone.
+    assert!(settle_at(&model, Some(second.clone()), cx));
+    let running = cx.update(|cx| shown(cx)).unwrap();
+    assert!(
+        running.texts.is_empty() && running.preparing,
+        "not the earlier text"
+    );
+    set_place(&model, None, cx);
+    assert!(settle_at(&model, Some(second.clone()), cx));
+    assert!(
+        !settle_at(&model, Some(status(false, false)), cx),
+        "stopped before its text, under the pointer: no ended bar"
+    );
+    assert_eq!(ended(cx), None);
+
+    set_place(
+        &model,
+        Some(ReadPlace {
+            reading: 2,
+            ..at(nine())
+        }),
+        cx,
+    );
+    assert!(settle_at(&model, Some(second), cx));
+    point(true, cx);
+    set_place(&model, None, cx);
+    assert!(settle_at(&model, Some(status(false, false)), cx));
+    assert_eq!(
+        ended(cx).map(|bar| bar.texts),
+        Some(nine()),
+        "its own text stays"
+    );
 }
 
 #[gpui::test]

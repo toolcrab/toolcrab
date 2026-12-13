@@ -7470,7 +7470,6 @@ name = "toolcrab_dictation"
 version = "0.2.2"
 dependencies = [
  "anyhow",
- "futures",
  "gpui-component",
  "gpui-pre",
  "icu_normalizer",

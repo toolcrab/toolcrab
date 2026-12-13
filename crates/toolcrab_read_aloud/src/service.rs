@@ -92,6 +92,8 @@ pub struct Status {
     pub delete_failure: Option<DeleteFailure>,
     /// A reading runs: from its command until its speech ends or it is stopped.
     pub reading: bool,
+    /// The number of the reading that runs (`Model::read`'s); `None` while none runs.
+    pub reading_number: Option<u64>,
     /// The reading that runs is paused.
     pub paused: bool,
     /// The sample the reading that runs plays, which shows no player; for the app's own
@@ -513,6 +515,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             model,
             delete_failure: inner.delete_failure.clone(),
             reading: inner.job.is_some(),
+            reading_number: inner.job.as_ref().map(|job| job.id),
             paused: inner.job.as_ref().is_some_and(|job| job.paused()),
             sample: inner.job.as_ref().and_then(|job| job.sample),
             no_room: inner.no_room,

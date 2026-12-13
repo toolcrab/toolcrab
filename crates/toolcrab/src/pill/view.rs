@@ -228,14 +228,7 @@ fn toggle_id(action: QuickAction) -> String {
 /// The width of `title` in the theme's font at the titles' size, rounded up: the sum of each
 /// char shaped alone, which kerning only narrows.
 fn title_width(title: &str, metrics: &Metrics, cx: &App) -> f64 {
-    let text_system = cx.text_system();
-    let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
-    let size = px(metrics.text as f32);
-    let width: f32 = title
-        .chars()
-        .map(|ch| f32::from(text_system.layout_width(font, size, ch)))
-        .sum();
-    f64::from(width.ceil())
+    toolcrab_ui::text_width(title, px(metrics.text as f32), cx).ceil()
 }
 
 /// The pill's view: its row as laid out. No `Debug`: its clicks hold the selected text.

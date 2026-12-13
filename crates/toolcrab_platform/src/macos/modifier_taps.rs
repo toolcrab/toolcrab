@@ -3,8 +3,9 @@
 //! taps is seen through the event source's time of the last key press, which needs no
 //! permission (a global key-down monitor would need Accessibility). Which of a modifier's two
 //! keys is held comes from the flags' device bits: a `flagsChanged`'s key code names the key
-//! that changed, not whether it went down while the other one is held. Escape is watched the
-//! same way, on key-downs.
+//! that changed, not whether it went down while the other one is held. Escape is watched the same
+//! way, a global and a local monitor, on key-downs; that global key-down monitor needs
+//! Accessibility, and without it other apps' Escape goes unseen.
 
 use std::cell::RefCell;
 use std::ptr::NonNull;

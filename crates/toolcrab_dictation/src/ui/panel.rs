@@ -21,8 +21,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt;
-use futures::channel::mpsc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, Focusable, FontFeatures, Global,
@@ -41,6 +39,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability};
 use toolcrab_speech::recorder::BANDS;
+use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::i18n::speech_language_name;
 use toolcrab_ui::panel::{Anchor, Firmness, Occupant, PanelWindow, Wanted, reads_caret};
 use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, languages_icon, t};
@@ -1091,12 +1090,8 @@ struct Panel {
     review_width: Option<u32>,
     /// The menu of the automatic actions is open; the recording window makes room for it.
     auto_open: bool,
-    /// Escape taken from every app while `takes_escape`; dropping it gives the key back.
-    escape: Option<Box<dyn toolcrab_platform::HotkeyRegistration>>,
-    /// Where the taken Escape's presses go (`install`).
-    escape_presses: Option<mpsc::UnboundedSender<()>>,
-    /// A failure to take Escape was logged; later ones are not.
-    escape_logged: bool,
+    /// Escape taken from every app while `takes_escape` (`install`); none before.
+    escape: Option<EscapeHold>,
     shared: Option<Arc<Shared>>,
     /// Whether the window was last said to be on screen (`Shared::review_on_screen`).
     on_screen: Option<bool>,
@@ -1106,18 +1101,17 @@ impl Global for Panel {}
 
 /// Opens and closes the panel with `model`'s phase for the rest of the app's life. Call once.
 pub fn install(model: Entity<DictationModel>, shared: Arc<Shared>, cx: &mut App) {
-    let (presses, mut pressed) = mpsc::unbounded();
+    let escape = EscapeHold::new(
+        toolcrab_platform::grab_escape,
+        "Escape does not reach the dictation panel",
+        escape,
+        cx,
+    );
     cx.set_global(Panel {
-        escape_presses: Some(presses),
+        escape: Some(escape),
         shared: Some(shared.clone()),
         ..Panel::default()
     });
-    cx.spawn(async move |cx| {
-        while pressed.next().await.is_some() {
-            cx.update(escape);
-        }
-    })
-    .detach();
     let turned = model.clone();
     toolcrab_ui::panel::on_turn(
         Occupant::Dictation,
@@ -1192,7 +1186,10 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
         }
         let kept = cx.global_mut::<Panel>();
         kept.review_width = panel.review_width;
-        (kept.escape_presses, kept.escape_logged) = (panel.escape_presses, panel.escape_logged);
+        kept.escape = panel.escape.take().map(|mut escape| {
+            escape.set(false);
+            escape
+        });
         (kept.shared, kept.on_screen) = (panel.shared, panel.on_screen);
         panel.window.close(cx);
         cx.global_mut::<Panel>().window = panel.window;
@@ -1289,27 +1286,8 @@ fn follow_escape(phase: Phase, cx: &mut App) {
     let panel = cx.global::<Panel>();
     let wanted = toolcrab_platform::escape_grab_offered()
         && takes_escape(phase, panel.window.handle().is_some());
-    if wanted == panel.escape.is_some() {
-        return;
-    }
-    if !wanted {
-        cx.global_mut::<Panel>().escape = None;
-        return;
-    }
-    let Some(presses) = panel.escape_presses.clone() else {
-        return;
-    };
-    match toolcrab_platform::grab_escape(Box::new(move || {
-        let _ = presses.unbounded_send(());
-    })) {
-        Ok(grab) => cx.global_mut::<Panel>().escape = Some(grab),
-        Err(error) => {
-            let panel = cx.global_mut::<Panel>();
-            if !panel.escape_logged {
-                panel.escape_logged = true;
-                log::warn!("Escape does not reach the dictation panel: {error:#}");
-            }
-        }
+    if let Some(escape) = &mut cx.global_mut::<Panel>().escape {
+        escape.set(wanted);
     }
 }
 
@@ -5460,6 +5438,114 @@ mod tests {
             Some(json!({ "id": "a", "text": "kept" })),
             "given back with another app in front: closed as today"
         );
+    }
+
+    use std::cell::{Cell, RefCell};
+
+    type OnEscape = Box<dyn Fn() + Send>;
+
+    thread_local! {
+        /// `(opened, live, failing)` of the fake Escape grab.
+        static GRABS: Cell<(usize, usize, bool)> = const { Cell::new((0, 0, false)) };
+        static PRESSES: RefCell<Vec<OnEscape>> = RefCell::default();
+        static HANDLED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct FakeGrab;
+
+    impl toolcrab_platform::HotkeyRegistration for FakeGrab {}
+
+    impl Drop for FakeGrab {
+        fn drop(&mut self) {
+            GRABS.with(|grabs| {
+                let (opened, live, failing) = grabs.get();
+                grabs.set((opened, live - 1, failing));
+            });
+        }
+    }
+
+    fn grab_fake(
+        on_press: OnEscape,
+    ) -> anyhow::Result<Box<dyn toolcrab_platform::HotkeyRegistration>> {
+        let (opened, live, failing) = GRABS.with(|grabs| grabs.get());
+        if failing {
+            GRABS.with(|grabs| grabs.set((opened + 1, live, failing)));
+            anyhow::bail!("held by another app");
+        }
+        GRABS.with(|grabs| grabs.set((opened + 1, live + 1, failing)));
+        PRESSES.with(|presses| presses.borrow_mut().push(on_press));
+        Ok(Box::new(FakeGrab))
+    }
+
+    /// `(tries to take Escape, takes held)` so far.
+    fn grabs() -> (usize, usize) {
+        let (opened, live, _) = GRABS.with(|grabs| grabs.get());
+        (opened, live)
+    }
+
+    /// A panel whose Escape is the fake grab, taken as `follow_escape` takes it.
+    fn panel_with_fake_escape(failing: bool, cx: &mut gpui::TestAppContext) {
+        GRABS.with(|grabs| grabs.set((0, 0, failing)));
+        HANDLED.with(|handled| handled.set(0));
+        cx.update(|cx| {
+            let escape = EscapeHold::new(
+                grab_fake,
+                "Escape does not reach the dictation panel",
+                |_| HANDLED.with(|handled| handled.set(handled.get() + 1)),
+                cx,
+            );
+            cx.set_global(Panel {
+                escape: Some(escape),
+                ..Panel::default()
+            })
+        });
+    }
+
+    fn hold(wanted: bool, cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.global_mut::<Panel>()
+                .escape
+                .as_mut()
+                .unwrap()
+                .set(wanted)
+        });
+    }
+
+    #[gpui::test]
+    fn escape_is_taken_once_while_wanted_and_given_back_when_not(cx: &mut gpui::TestAppContext) {
+        panel_with_fake_escape(false, cx);
+        hold(false, cx);
+        assert_eq!(grabs(), (0, 0), "not wanted: not taken");
+        for _ in 0..3 {
+            hold(true, cx);
+        }
+        assert_eq!(grabs(), (1, 1), "taken once");
+        PRESSES.with(|presses| presses.borrow().iter().for_each(|press| press()));
+        cx.run_until_parked();
+        assert_eq!(
+            HANDLED.with(|handled| handled.get()),
+            1,
+            "a press reaches the panel"
+        );
+        hold(false, cx);
+        assert_eq!(grabs(), (1, 0), "given back");
+        hold(true, cx);
+        assert_eq!(grabs(), (2, 1), "taken again");
+    }
+
+    #[gpui::test]
+    fn a_take_of_escape_that_fails_is_logged_once_and_tried_again(cx: &mut gpui::TestAppContext) {
+        panel_with_fake_escape(true, cx);
+        hold(true, cx);
+        assert!(
+            cx.update(|cx| cx.global::<Panel>().escape.as_ref().unwrap().warned),
+            "logged"
+        );
+        hold(true, cx);
+        assert_eq!(grabs(), (2, 0), "tried again while wanted");
+        GRABS.with(|grabs| grabs.set((2, 0, false)));
+        hold(true, cx);
+        assert_eq!(grabs(), (3, 1), "taken once it can be");
     }
 
     #[gpui::test]

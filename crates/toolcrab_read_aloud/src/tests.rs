@@ -544,6 +544,7 @@ fn a_failed_start_leaves_no_status_behind() {
                 reading: false,
                 paused: false,
                 sample: None,
+                reading_number: None,
                 no_room: None,
             });
             Err(anyhow!("no thread for the start"))
@@ -694,6 +695,7 @@ fn the_status_answers_every_reason_and_names_no_path() {
             reading: false,
             paused: false,
             sample: None,
+            reading_number: None,
             no_room: None,
         };
         let mut expected = json!({
@@ -726,6 +728,7 @@ fn the_status_gives_the_stored_speed_and_language_and_the_language_in_use() {
         reading: false,
         paused: false,
         sample: None,
+        reading_number: None,
         no_room: None,
     };
     for (speed, language, ui, in_use) in [
@@ -827,6 +830,7 @@ impl Model for ReadsSeven {
             reading: !self.stopped.load(std::sync::atomic::Ordering::SeqCst),
             paused: self.paused.load(std::sync::atomic::Ordering::SeqCst),
             sample: None,
+            reading_number: (!self.stopped.load(std::sync::atomic::Ordering::SeqCst)).then_some(1),
             no_room: *lock(&self.no_room),
         }
     }
@@ -885,6 +889,7 @@ impl Model for ReadsSeven {
     }
     fn place(&self) -> Option<ReadPlace> {
         Some(ReadPlace {
+            reading: 1,
             unit: 2,
             units: 5,
             texts: (0..5)
@@ -1407,6 +1412,7 @@ fn no_room_shows_as_its_own_reason_in_the_status_and_a_reading_as_reading() {
         reading: false,
         paused: false,
         sample: None,
+        reading_number: None,
         no_room: Some(toolcrab_engine_kit::NoRoom {
             needs: 1_400_000_000,
             busy: 3_000_000_001,
@@ -1423,6 +1429,7 @@ fn no_room_shows_as_its_own_reason_in_the_status_and_a_reading_as_reading() {
     let reading = Status {
         reading: true,
         paused: false,
+        reading_number: None,
         no_room: None,
         ..status
     };

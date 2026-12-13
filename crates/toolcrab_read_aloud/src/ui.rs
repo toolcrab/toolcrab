@@ -709,6 +709,7 @@ mod tests {
             reading: false,
             paused: false,
             sample: None,
+            reading_number: None,
             no_room: None,
         }
     }

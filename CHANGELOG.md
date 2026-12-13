@@ -81,13 +81,16 @@ pre-release.
   text. Its Quick action is Nothing (at first), Copy or Read aloud (`[selection] quick_action`
   `"nothing"`, `"copy"` or `"read_aloud"`). Copy is copy on select as before: the selection
   goes to the clipboard at once, as if you had copied it. Read aloud reads each new selection
-  aloud at once, once. Copy works while the Clipboard module is on, Read aloud while its module
-  is on and its voice model is ready; while the chosen action cannot run, the page says what it
-  waits for. "Text that cannot be edited", "Text in text fields" and the per-app list (now
-  "Quick action per app") moved here from Settings → Clipboard and apply to both actions, as
-  do the per-app rules of `[clipboard.apps]`; text that looks like a password or a token is
-  never read aloud. While a quick action is chosen or the buttons at a selection are on, the
-  page has one Permission row for the Accessibility permission.
+  aloud at once, once. Where an app gives its selected text only through its own Copy, Read
+  aloud presses that Copy and puts the clipboard back, but only while the clipboard is empty,
+  holds what Toolcrab put there or holds something the clipboard history keeps (with the
+  Clipboard module off it keeps nothing). Copy works while the Clipboard module is on, Read
+  aloud while its module is on and its voice model is ready; while the chosen action cannot
+  run, the page says what it waits for. "Text that cannot be edited", "Text in text fields"
+  and the per-app list (now "Quick action per app") moved here from Settings → Clipboard and
+  apply to both actions, as do the per-app rules of `[clipboard.apps]`; text that looks like a
+  password or a token is never read aloud. While a quick action is chosen or the buttons at a
+  selection are on, the page has one Permission row for the Accessibility permission.
 - Buttons at a selection (macOS): when you select text in another app, a small row of buttons
   shows next to it: Read aloud (while Read aloud can read) and Copy, then a toggle for each
   quick action that can run now (Copy every selection, Read aloud every selection), which

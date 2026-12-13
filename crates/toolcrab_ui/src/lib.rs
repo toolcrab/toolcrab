@@ -29,6 +29,7 @@ macro_rules! primary {
 pub mod attention;
 pub mod calendar;
 pub mod capture;
+pub mod escape;
 pub mod feature;
 pub mod follow;
 pub mod host;
@@ -54,7 +55,7 @@ use std::rc::Rc;
 
 use gpui::IntoElement;
 use gpui::prelude::*;
-use gpui::{AnyView, App, AssetSource, ElementId, SharedString, Styled, Window, div, px};
+use gpui::{AnyView, App, AssetSource, ElementId, Pixels, SharedString, Styled, Window, div, px};
 use gpui_component::Icon;
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
@@ -203,8 +204,19 @@ pub fn icon_button(
         .tooltip(crate::tooltip::text(tooltip.into()))
 }
 
+/// The width in points of `text` on one line in the theme's font at `size`: the sum of each
+/// char shaped alone, which kerning only narrows.
+pub fn text_width(text: &str, size: Pixels, cx: &App) -> f64 {
+    let text_system = cx.text_system();
+    let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
+    text.chars()
+        .map(|ch| f64::from(f32::from(text_system.layout_width(font, size, ch))))
+        .sum()
+}
+
 /// The row at the top of a floating panel, over its text, `tokens::PANEL_TOP_ROW` tall: its
-/// icon buttons in a line, [`panel_close_button`] last at the right end after a spacer.
+/// icon buttons in a line. The caller adds a spacer, then [`panel_close_button`] at the right
+/// end.
 pub fn panel_top_row() -> gpui::Div {
     h_flex()
         .flex_none()

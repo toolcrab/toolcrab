@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use toolcrab_platform::ScreenRect;
 
-/// How long a pill stays while the pointer is not over it.
+/// The time a pill has when it shows; after the pointer leaves it, the time left runs on, at
+/// least `FLOOR`.
 pub const TIMEOUT: Duration = Duration::from_secs(6);
 
 /// The least time a pill has when the pointer leaves it.

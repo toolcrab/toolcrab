@@ -363,6 +363,8 @@ pub enum ControlError {
 /// the status, a log or a notice, as it is the user's text.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReadPlace {
+    /// The reading's number (`Model::read`'s).
+    pub reading: u64,
     /// The unit playing (one or two sentences), from 0.
     pub unit: usize,
     /// The units of the text.
@@ -605,6 +607,7 @@ impl Job {
         };
         let texts = Arc::clone(&lock(&self.texts));
         (unit < texts.len()).then(|| ReadPlace {
+            reading: self.id,
             unit,
             units: texts.len(),
             heard,

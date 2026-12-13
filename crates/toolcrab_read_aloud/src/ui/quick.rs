@@ -299,6 +299,7 @@ mod tests {
             reading,
             paused: false,
             sample: None,
+            reading_number: None,
             no_room: None,
         }
     }
@@ -438,6 +439,7 @@ mod tests {
             );
         }
         let no_room = Status {
+            reading_number: None,
             no_room: Some(toolcrab_engine_kit::NoRoom {
                 needs: 900_000_000,
                 busy: 2_000_000_000,

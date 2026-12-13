@@ -4,20 +4,18 @@
 //! line of the place in the text (a click goes to the unit under it) with its counter, and the
 //! buttons Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the
 //! right edge; Close sits at the right end of a row over the text, as in the dictation panel. A
-//! reading that ends, for any reason, while the pointer is over the window
+//! reading that ends by itself or by Stop while the pointer is over the window
 //! leaves the bar up, ended (`Stay`): its text stays, Repeat reads it again, and it goes
 //! `ENDED_STAY` after the pointer left. While its window shows, Escape pressed anywhere does
 //! what Close does.
 //! Its text stays in the UI: the bar has no title and nothing of it reaches a command, a log or
 //! the status.
 
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt;
-use futures::channel::mpsc::{self, UnboundedSender};
 use gpui::prelude::*;
 use gpui::{
     App, Context, Entity, FontFeatures, Global, HighlightStyle, HoverListenerMode, InteractiveText,
@@ -32,6 +30,7 @@ use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{BlockKind, HotkeyRegistration, TextBlock};
+use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::panel::{Firmness, Occupant, PanelWindow, Wanted};
 use toolcrab_ui::seek::SeekTrack;
 use toolcrab_ui::{host, key};
@@ -131,9 +130,10 @@ impl At {
 }
 
 /// The bar while the service last said `status` and the reading is at `place`; `None` while no
-/// reading runs, and for a sample.
+/// reading runs, and for a sample. A place of another reading than the status's counts as none.
 pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<Bar> {
     let status = status.filter(|status| status.reading && status.sample.is_none())?;
+    let place = place.filter(|place| Some(place.reading) == status.reading_number);
     Some(match place {
         Some(place) => Bar {
             language: Some(place.language()),
@@ -162,8 +162,8 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
 /// What the bar shows once its reading ended, and whether the pointer is over its window.
 #[derive(Default)]
 pub(crate) struct Stay {
-    /// The last bar with a text of the reading that runs.
-    last: Option<Bar>,
+    /// The last bar with a text of the reading that runs, and that reading's number.
+    last: Option<(Option<u64>, Bar)>,
     /// The bar shown ended; `None` while a reading runs and once it went.
     ended: Option<Bar>,
     /// The pointer is over the window, as its root tells.
@@ -176,18 +176,21 @@ pub(crate) struct Stay {
 }
 
 impl Stay {
-    /// The bar to show while `running` is the bar of the reading that runs (`bar`): that one;
-    /// once it ended, its last bar with a text, ended, while the pointer is over the window when
-    /// it ended and Close did not end it; else none.
-    fn next(&mut self, running: Option<Bar>) -> Option<Bar> {
+    /// The bar to show while `running` is the bar of reading `number` that runs (`bar`): that
+    /// one; once it ended, its last bar with a text, ended, while the pointer is over the window
+    /// when it ended and Close did not end it; else none.
+    fn next(&mut self, running: Option<Bar>, number: Option<u64>) -> Option<Bar> {
         if let Some(running) = running {
             self.ended = None;
             if !running.texts.is_empty() {
-                self.last = Some(running.clone());
+                self.last = Some((number, running.clone()));
+            } else if self.last.as_ref().is_some_and(|(of, _)| *of != number) {
+                // A new reading before its text: an earlier one's never shows as its end.
+                self.last = None;
             }
             return Some(running);
         }
-        if let Some(last) = self.last.take()
+        if let Some((_, last)) = self.last.take()
             && self.over()
             && !self.closing
         {
@@ -441,6 +444,12 @@ fn give_up(cx: &mut App) {
     run(Click::Close, cx);
 }
 
+/// The speed menu opened or closed: the window makes room for it, and it holds an ended bar.
+fn speed_menu(open: bool, cx: &mut App) {
+    cx.global_mut::<Player>().stay.menu_open = open;
+    cx.defer(place);
+}
+
 /// The pointer came over the bar's window or left it.
 fn hover(hovered: bool, cx: &mut App) {
     if !cx.has_global::<Player>() {
@@ -486,64 +495,39 @@ impl Global for Player {}
 type OpenEscape = fn(Box<dyn Fn()>) -> anyhow::Result<Box<dyn HotkeyRegistration>>;
 
 /// The Escape watch, held while the bar's window shows.
-struct Escape {
-    /// `toolcrab_platform::watch_escape`; a fake in tests.
-    open: OpenEscape,
-    held: Option<Box<dyn HotkeyRegistration>>,
-    /// Whether the window showed at the last `hold_escape`.
-    shown: bool,
-    pressed: UnboundedSender<()>,
-    /// A failure to open the watch was logged; later ones are not.
-    warned: bool,
-}
+struct Escape(EscapeHold);
 
 impl Global for Escape {}
 
-/// Makes the Escape watch global, unheld; a press while it is held runs Close.
-fn install_escape(open: OpenEscape, cx: &mut App) {
-    let (pressed, mut presses) = mpsc::unbounded();
-    cx.set_global(Escape {
-        open,
-        held: None,
-        shown: false,
-        pressed,
-        warned: false,
-    });
-    cx.spawn(async move |cx| {
-        while presses.next().await.is_some() {
-            cx.update(|cx| {
-                // A press queued before the window hid is dropped.
-                if cx.global::<Escape>().held.is_some() {
-                    run(Click::Close, cx);
-                }
-            });
-        }
-    })
-    .detach();
+impl Deref for Escape {
+    type Target = EscapeHold;
+
+    fn deref(&self) -> &EscapeHold {
+        &self.0
+    }
 }
 
-/// Holds the Escape watch while the window is `shown`, drops it once it is not.
-fn hold_escape(shown: bool, cx: &mut App) {
-    let escape = cx.global_mut::<Escape>();
-    if escape.shown == shown {
-        return;
+impl DerefMut for Escape {
+    fn deref_mut(&mut self) -> &mut EscapeHold {
+        &mut self.0
     }
-    escape.shown = shown;
-    if !shown {
-        escape.held = None;
-        return;
-    }
-    let pressed = escape.pressed.clone();
-    match (escape.open)(Box::new(move || {
-        let _ = pressed.unbounded_send(());
-    })) {
-        Ok(watch) => escape.held = Some(watch),
-        Err(error) if !escape.warned => {
-            escape.warned = true;
-            log::warn!("Escape cannot close the read aloud player: {error:#}");
-        }
-        Err(_) => {}
-    }
+}
+
+/// Makes the Escape watch of `open` (`toolcrab_platform::watch_escape`; a fake in tests)
+/// global, unheld; a press while it is held runs Close.
+fn install_escape(open: OpenEscape, cx: &mut App) {
+    let hold = EscapeHold::new(
+        move |press| open(press),
+        "Escape cannot close the read aloud player",
+        |cx| {
+            // A press queued before the window hid is dropped.
+            if cx.global::<Escape>().held.is_some() {
+                run(Click::Close, cx);
+            }
+        },
+        cx,
+    );
+    cx.set_global(Escape(hold));
 }
 
 /// Shows the bar while `model` says a reading runs, for the rest of the app's life. Call once,
@@ -573,6 +557,12 @@ fn shown(cx: &App) -> Option<Bar> {
     bar(status, player.place.read(cx).place.as_ref())
 }
 
+/// The number of the reading that runs, as the service last said.
+fn running_number(cx: &App) -> Option<u64> {
+    let player = cx.global::<Player>();
+    player.model.read(cx).status.as_ref()?.reading_number
+}
+
 /// Claims the one panel place while a reading other than a sample runs or the bar stays ended,
 /// and shows the bar while it holds it.
 fn place(cx: &mut App) {
@@ -584,8 +574,12 @@ fn place(cx: &mut App) {
 /// Claims the place as `place` does, holds Escape while the window is to show, times an ended
 /// bar out while the pointer is away, and gives what the window is to be.
 fn settle(cx: &mut App) -> Wanted<bool> {
-    let running = shown(cx);
-    let up = cx.global_mut::<Player>().stay.next(running).is_some();
+    let (running, number) = (shown(cx), running_number(cx));
+    let up = cx
+        .global_mut::<Player>()
+        .stay
+        .next(running, number)
+        .is_some();
     toolcrab_ui::panel::claim(Occupant::Player, up.then_some(FIRMNESS), cx);
     let menu_open = up && cx.global::<Player>().stay.menu_open;
     let wanted = Wanted {
@@ -595,9 +589,11 @@ fn settle(cx: &mut App) -> Wanted<bool> {
         caret: None,
         caret_pending: false,
     };
-    hold_escape(wanted.visible, cx);
-    // A hidden window tells no leave.
-    cx.global_mut::<Player>().stay.hovered &= wanted.visible;
+    cx.global_mut::<Escape>().set(wanted.visible);
+    let stay = &mut cx.global_mut::<Player>().stay;
+    // A hidden window tells no leave, and its speed menu went with it unclosed.
+    stay.hovered &= wanted.visible;
+    stay.menu_open &= wanted.visible;
     time_out(cx);
     wanted
 }
@@ -807,7 +803,7 @@ impl Render for PlayerView {
                 })
                 .child(line)
         });
-        let top = h_flex()
+        let body = h_flex()
             .flex_1()
             .min_h_0()
             .gap_3()
@@ -925,10 +921,7 @@ impl Render for PlayerView {
                                 )
                             })
                         })
-                        .on_open_change(|open, _, cx| {
-                            cx.global_mut::<Player>().stay.menu_open = *open;
-                            cx.defer(place);
-                        })
+                        .on_open_change(|open, _, cx| speed_menu(*open, cx))
                         .into_any_element(),
                 };
                 div()
@@ -966,7 +959,7 @@ impl Render for PlayerView {
                     .px_3()
                     .pb_3()
                     .gap_3()
-                    .child(top)
+                    .child(body)
                     .child(place_row)
                     .child(buttons),
             );
