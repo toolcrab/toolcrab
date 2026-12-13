@@ -1,20 +1,23 @@
-//! Copy on select while the clipboard runs: the selection watch, made and dropped on the main
-//! thread, and a thread that reads each finished selection, asks `select_copy::decide` and
-//! writes the text to the pasteboard; where the text cannot be read but the app offers its own
-//! Copy, it presses that and keeps or undoes the app's copy (`copy_by_menu`), also when the copy
-//! comes late (`await_press`). The selected text is never logged.
+//! Copy on select while the clipboard runs: a listener on the app's `SelectionHub`, watching
+//! while the switch is on, and a thread that takes each finished selection, has the hub read it,
+//! asks `select_copy::decide` and writes the text to the pasteboard; where the text cannot be
+//! read but the app offers its own Copy, it presses that and keeps or undoes the app's copy
+//! (`copy_by_menu`), also when the copy comes late (`await_press`). The selected text is never
+//! logged.
 
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use toolcrab_core::selection::{Inbox, Listener, SelectionHub, Stopped, gesture_may_press};
 use toolcrab_platform::{
     AppId, CopyOffer, DRAG_MIN, Editability, Pasteboard, PasteboardContent, PasteboardRead,
-    PasteboardSnapshot, Pid, RichText, Selected, SelectionEnd, SelectionGesture, SelectionRead,
-    SelectionSource, SelectionWatch,
+    PasteboardSnapshot, Pid, RichText, Selected, SelectionEnd, SelectionRead, SelectionSource,
 };
 
 use super::history::History;
@@ -29,22 +32,9 @@ use super::{
 /// `set_watching(true)`. Main thread only; dropping it stops both without waiting for a read.
 pub struct SelectionCopier {
     shared: Arc<Shared>,
-    /// The one source that watches and reads.
-    source: Arc<dyn SelectionSource>,
+    listener: Listener,
     ends: Arc<Ends>,
-    watch: Option<Box<dyn SelectionWatch>>,
 }
-
-/// How long after its tree was switched on an app may still be building it, so a read that
-/// finds nothing there is tried again.
-const WARMING_FOR: Duration = Duration::from_secs(3);
-/// When an empty read is tried again in an app whose tree is being built, counted from it.
-const RETRIES: [Duration; 4] = [
-    Duration::from_millis(300),
-    Duration::from_millis(800),
-    Duration::from_millis(1500),
-    Duration::from_millis(2500),
-];
 
 /// How long the reading thread waits for the copy of an app's pressed Copy before it goes on.
 const PRESS_WAIT: Duration = Duration::from_millis(300);
@@ -58,34 +48,18 @@ const PRESS_POLL: Duration = Duration::from_millis(10);
 /// How long after its first change the app may still be writing the clipboard.
 const PRESS_SETTLE: Duration = Duration::from_millis(20);
 
-/// When try `attempt` (from 0) reads again after an empty read in an app whose tree was set
-/// about `warming` before it, counted from that read; `None`: give up.
-fn retry_at(warming: Duration, attempt: usize) -> Option<Duration> {
-    if warming > WARMING_FOR {
-        return None;
-    }
-    RETRIES.get(attempt).copied()
-}
-
-/// The newest finished selection not read yet (a newer one replaces it), and whether the
-/// copier stopped; the selection judged last and the gesture that pressed Copy last, while
-/// watching; and how many gestures came.
-#[derive(Default)]
+/// The copier's side of the hub, and, while watching, the selection judged last and the gesture
+/// that pressed Copy last.
 struct Ends {
-    state: Mutex<(Option<SelectionEnd>, bool)>,
-    wake: Condvar,
-    seen: Mutex<Option<Seen>>,
-    pressed: Mutex<Option<(Pid, SelectionEnd)>>,
-    gestures: AtomicU64,
+    inbox: Inbox,
+    seen: Arc<Mutex<Option<Seen>>>,
+    pressed: Arc<Mutex<Option<(Pid, SelectionEnd)>>>,
     /// Keyed per copier, so `Seen` tells nothing outside this run.
     hasher: RandomState,
     /// How many ends the reading thread dealt with (read, then copied, skipped or pressed).
     #[cfg(test)]
     handled: AtomicU64,
 }
-
-/// The copier stopped (`Ends::next`).
-struct Stopped;
 
 /// A selection read: a hash of its text (never the text itself) and its app.
 #[derive(PartialEq)]
@@ -95,34 +69,13 @@ struct Seen {
 }
 
 impl Ends {
-    fn put(&self, end: SelectionEnd) {
-        lock(&self.state).0 = Some(end);
-        self.wake.notify_one();
-    }
-
-    /// Takes what a watch reports: an end waits to be read; a click (most often a deselection)
-    /// forgets the selection judged last and the gesture pressed last, so selecting the same
-    /// text again copies it.
-    fn take(&self, gesture: SelectionGesture) {
-        self.gestures.fetch_add(1, Ordering::SeqCst);
-        match gesture {
-            SelectionGesture::Selected(end) => self.put(end),
-            SelectionGesture::Click => {
-                *lock(&self.seen) = None;
-                *lock(&self.pressed) = None;
-            }
-        }
-    }
-
     /// How many gestures came so far.
     fn gestures(&self) -> u64 {
-        self.gestures.load(Ordering::SeqCst)
+        self.inbox.gestures()
     }
 
-    /// Forgets the selection waiting to be read, the one judged last and the gesture pressed
-    /// last.
-    fn drop_waiting(&self) {
-        lock(&self.state).0 = None;
+    /// Forgets the selection judged last and the gesture pressed last.
+    fn forget(&self) {
         *lock(&self.seen) = None;
         *lock(&self.pressed) = None;
     }
@@ -164,83 +117,49 @@ impl Ends {
         *lock(&self.seen) = Some(self.seen(read));
     }
 
-    /// Waits until `now` reaches `until` unless a newer end or the stop comes first (`true`).
-    fn newer_before(&self, until: Instant, now: impl Fn() -> Instant) -> bool {
-        let mut state = lock(&self.state);
-        loop {
-            if state.1 || state.0.is_some() {
-                return true;
-            }
-            let left = until.saturating_duration_since(now());
-            if left.is_zero() {
-                return false;
-            }
-            // A time a test holds moves without waking this wait.
-            #[cfg(test)]
-            let left = left.min(Duration::from_millis(1));
-            state = self
-                .wake
-                .wait_timeout(state, left)
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .0;
-        }
-    }
-
-    fn stop(&self) {
-        lock(&self.state).1 = true;
-        self.wake.notify_one();
-    }
-
     fn stopped(&self) -> bool {
-        lock(&self.state).1
-    }
-
-    /// Waits for the next end, until `until` at most (`Ok(None)`); `Err` once stopped.
-    fn next(&self, until: Option<Instant>) -> Result<Option<SelectionEnd>, Stopped> {
-        let mut state = lock(&self.state);
-        loop {
-            if state.1 {
-                return Err(Stopped);
-            }
-            if let Some(end) = state.0.take() {
-                return Ok(Some(end));
-            }
-            state = match until {
-                None => self
-                    .wake
-                    .wait(state)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                Some(until) => {
-                    let Some(left) = until.checked_duration_since(Instant::now()) else {
-                        return Ok(None);
-                    };
-                    self.wake
-                        .wait_timeout(state, left)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .0
-                }
-            };
-        }
+        self.inbox.stopped()
     }
 }
 
 impl SelectionCopier {
-    /// Starts the thread that reads from `source` and writes to `pasteboard` (one read at a
-    /// time); nothing is watched until `set_watching(true)`. `shared` is the running service's.
+    /// Listens on `hub` and starts the thread that has it read and writes to `pasteboard` (one
+    /// read at a time); nothing is watched until `set_watching(true)`. A click forgets the
+    /// selection judged last and the gesture pressed last, so selecting the same text again
+    /// copies it. `shared` is the running service's. Errs when the hub has no source.
     pub fn start(
-        source: Box<dyn SelectionSource>,
+        hub: &SelectionHub,
         pasteboard: Box<dyn Pasteboard>,
         shared: Arc<Shared>,
-    ) -> Self {
-        let source: Arc<dyn SelectionSource> = Arc::from(source);
-        let ends = Arc::new(Ends::default());
-        let (reader, waiting, worker_shared) = (source.clone(), ends.clone(), shared.clone());
+    ) -> Result<Self> {
+        let (seen, pressed) = (Arc::<Mutex<_>>::default(), Arc::<Mutex<_>>::default());
+        let listener = {
+            let (seen, pressed) = (seen.clone(), pressed.clone());
+            hub.listen(move || {
+                *lock(&seen) = None;
+                *lock(&pressed) = None;
+            })?
+        };
+        let ends = Arc::new(Ends {
+            inbox: listener.inbox(),
+            seen,
+            pressed,
+            hasher: RandomState::new(),
+            #[cfg(test)]
+            handled: AtomicU64::new(0),
+        });
+        let (waiting, worker_shared) = (ends.clone(), shared.clone());
         thread::spawn(move || {
-            let (shared, pasteboard, reader) =
-                (worker_shared.as_ref(), pasteboard.as_ref(), reader.as_ref());
+            let (shared, pasteboard, reader) = (
+                worker_shared.as_ref(),
+                pasteboard.as_ref(),
+                waiting.inbox.source(),
+            );
             let mut awaited: Option<Press> = None;
             loop {
-                let next = waiting.next(awaited.as_ref().map(|_| Instant::now() + PRESS_POLL));
+                let next = waiting
+                    .inbox
+                    .next(awaited.as_ref().map(|_| Instant::now() + PRESS_POLL));
                 if let Some(press) = awaited.take() {
                     awaited = await_press(shared, pasteboard, reader, &waiting, press);
                 }
@@ -253,7 +172,7 @@ impl SelectionCopier {
                 if awaited.take().is_some() {
                     end_press(shared, None);
                 }
-                let read = read_warm(shared, reader, &waiting, end);
+                let read = waiting.inbox.read(end);
                 if waiting.stopped() {
                     break;
                 }
@@ -265,36 +184,29 @@ impl SelectionCopier {
                 end_press(shared, None);
             }
         });
-        Self {
+        Ok(Self {
             shared,
-            source,
+            listener,
             ends,
-            watch: None,
-        }
+        })
     }
 
     /// Starts (`on`) or stops watching for finished selections; stopping drops a selection
     /// waiting to be read and the permission need.
     pub fn set_watching(&mut self, on: bool) {
-        if on == self.watch.is_some() {
+        if on == self.listener.watching() {
             return;
         }
         if !on {
-            self.watch = None;
-            self.ends.drop_waiting();
+            // Never fails when stopping.
+            let _ = self.listener.set_watching(false);
+            self.ends.forget();
             self.shared.set_selection_denied(false);
             log::info!("copy on select: stopped watching selections");
             return;
         }
-        let ends = self.ends.clone();
-        match self
-            .source
-            .watch(Box::new(move |gesture| ends.take(gesture)))
-        {
-            Ok(watch) => {
-                self.watch = Some(watch);
-                log::info!("copy on select: watching selections");
-            }
+        match self.listener.set_watching(true) {
+            Ok(()) => log::info!("copy on select: watching selections"),
             Err(error) => log::error!("copy on select cannot watch selections: {error:#}"),
         }
     }
@@ -302,52 +214,9 @@ impl SelectionCopier {
 
 impl Drop for SelectionCopier {
     fn drop(&mut self) {
-        self.watch = None;
-        self.ends.stop();
+        // Dropping the listener after this body stops its watching and its thread's wait.
         self.shared.set_selection_denied(false);
     }
-}
-
-/// Reads `end`; when no text is found in an app whose tree is being built, reads again at
-/// `retry_at` (by `Shared::now`) until text is found, a newer end comes, or the app leaves the
-/// front; then the last read.
-fn read_warm(
-    shared: &Shared,
-    source: &dyn SelectionSource,
-    ends: &Ends,
-    end: SelectionEnd,
-) -> Result<Option<Selected>> {
-    let mut read = source.read(end);
-    // Before `warming`, which tests wait for to move the time they hold.
-    let missed = shared.now();
-    let (Ok(None | Some(Selected::CanCopy(_))), Some((app, warming))) = (&read, source.warming())
-    else {
-        return read;
-    };
-    for attempt in 0.. {
-        let Some(after) = retry_at(warming, attempt) else {
-            break;
-        };
-        if ends.newer_before(missed + after, || shared.now()) {
-            log::debug!("copy on select: no more tries, a newer selection came");
-            break;
-        }
-        if source.warming().map(|(front, _)| front) != Some(app) {
-            log::debug!("copy on select: no more tries, the app left the front");
-            break;
-        }
-        read = source.read(end);
-        let found = matches!(read, Ok(Some(Selected::Text(_))) | Err(_));
-        log::debug!(
-            "copy on select: try {} found {}",
-            attempt + 1,
-            if found { "an answer" } else { "no text" }
-        );
-        if found {
-            return read;
-        }
-    }
-    read
 }
 
 /// What the reading thread does with one read: an error is a missing permission. Nothing is
@@ -588,7 +457,7 @@ fn copy_by_menu(
             app_name(offer.app.as_ref())
         );
     };
-    if let Some(why) = select_copy::gesture_may_press(end.window, ends.again(offer.pid, end)) {
+    if let Some(why) = gesture_may_press(end.window, ends.again(offer.pid, end)) {
         note(&format!("not pressed, the gesture is {why:?}"));
         return Ok(None);
     }
@@ -879,18 +748,22 @@ fn current(
 mod tests {
     use super::*;
     use crate::service::content::MAX_TEXT_CHARS;
-    use crate::service::select_copy::{MIN_CHARS, SelectAppRule, SelectSwitches};
+    use crate::service::select_copy::{SelectAppRule, SelectSwitches};
     use crate::service::{
         AppRule, COPIED_NOTICE, ClipboardService, Origin, PASSWORD_NOTICE, PasswordMode,
         SecretSettings, english,
     };
     use crate::test_dir;
     use crate::test_support::{FakePasteboard, PATIENCE, excluded, text_from};
+    use std::sync::Condvar;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
+    use toolcrab_core::selection::{MIN_CHARS, RETRIES, WARMING_FOR};
     use toolcrab_core::testing::TempDir;
-    use toolcrab_platform::{AppId, CopyFocus, Editability, FakeSelection, Pid};
+    use toolcrab_platform::{
+        AppId, CopyFocus, Editability, FakeSelection, Pid, SelectionGesture, SelectionWatch,
+    };
 
     const POLL: Duration = Duration::from_millis(5);
     const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
@@ -1074,6 +947,7 @@ mod tests {
         shared: Arc<Shared>,
         pasteboard: FakePasteboard,
         source: Source,
+        hub: SelectionHub,
         copier: SelectionCopier,
         notices: Arc<Mutex<Vec<Notice>>>,
         changes: Arc<AtomicUsize>,
@@ -1120,17 +994,16 @@ mod tests {
             );
             assert!(wait(|| changes.load(Ordering::SeqCst) > 0), "loaded");
             let source = Source::default();
-            let mut copier = SelectionCopier::start(
-                Box::new(source.clone()),
-                Box::new(pasteboard.clone()),
-                shared.clone(),
-            );
+            let hub = hub(&source, &shared);
+            let mut copier =
+                SelectionCopier::start(&hub, Box::new(pasteboard.clone()), shared.clone()).unwrap();
             copier.set_watching(switches.on);
             Self {
                 _real_time: RealTime(shared.clone()),
                 shared,
                 pasteboard,
                 source,
+                hub,
                 copier,
                 notices,
                 changes,
@@ -1150,11 +1023,8 @@ mod tests {
 
         /// Replaces the copier with one that writes through `board`.
         fn copy_through(&mut self, board: Board) {
-            self.copier = SelectionCopier::start(
-                Box::new(self.source.clone()),
-                Box::new(board),
-                self.shared.clone(),
-            );
+            self.copier =
+                SelectionCopier::start(&self.hub, Box::new(board), self.shared.clone()).unwrap();
             self.copier.set_watching(true);
         }
 
@@ -1202,6 +1072,12 @@ mod tests {
                 .map(|notice| notice.kind)
                 .collect()
         }
+    }
+
+    /// A hub over `source`, timed by the copier's time (`Shared::now`).
+    fn hub(source: &Source, shared: &Arc<Shared>) -> SelectionHub {
+        let (source, shared) = (source.clone(), shared.clone());
+        SelectionHub::with_clock(move || Ok(Box::new(source.clone())), move || shared.now())
     }
 
     /// Gives the real time back when dropped: a held time keeps a copier waiting for a press.
@@ -1713,29 +1589,6 @@ mod tests {
         assert!(!saved.contains("hello world"));
     }
 
-    #[test]
-    fn retries_follow_a_tree_switched_on_up_to_its_window_and_their_count() {
-        let window = WARMING_FOR;
-        let ms = Duration::from_millis;
-        for warming in [Duration::ZERO, ms(1), window / 2, window] {
-            let tries: Vec<_> = (0..)
-                .map_while(|attempt| retry_at(warming, attempt))
-                .collect();
-            assert_eq!(tries, RETRIES, "{warming:?}");
-        }
-        for warming in [window + ms(1), window * 2, Duration::MAX] {
-            assert_eq!(retry_at(warming, 0), None, "{warming:?}: built by now");
-        }
-        assert_eq!(retry_at(Duration::ZERO, 0), Some(ms(300)), "the first");
-        assert_eq!(retry_at(Duration::ZERO, 3), Some(ms(2500)), "the last");
-        assert_eq!(retry_at(Duration::ZERO, 4), None, "no more");
-        assert_eq!(retry_at(Duration::ZERO, usize::MAX), None);
-        assert!(
-            RETRIES.windows(2).all(|pair| pair[0] < pair[1]),
-            "later each time"
-        );
-    }
-
     fn warming(rig: &Rig, pid: u32) {
         *rig.source.warming.lock().unwrap() = Some((Pid(pid), Duration::ZERO));
     }
@@ -1914,10 +1767,11 @@ mod tests {
         );
         let source = Source::default();
         let mut copier = SelectionCopier::start(
-            Box::new(source.clone()),
+            &hub(&source, &shared),
             Box::new(pasteboard.clone()),
             shared.clone(),
-        );
+        )
+        .unwrap();
         copier.set_watching(true);
         source.fake.select(Some(SelectionRead {
             text: "hello world".into(),

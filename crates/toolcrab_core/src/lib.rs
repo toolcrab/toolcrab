@@ -13,6 +13,7 @@ mod files;
 pub mod lease;
 mod migrate;
 pub mod notice;
+pub mod selection;
 pub mod setting;
 mod settings;
 #[cfg(any(test, feature = "test-support"))]

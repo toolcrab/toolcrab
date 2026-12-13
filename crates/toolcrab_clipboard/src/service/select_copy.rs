@@ -3,10 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use toolcrab_core::selection::{MIN_CHARS, is_own_app};
 pub use toolcrab_platform::Editability;
-use toolcrab_platform::{
-    AppId, CopyFocus, OsWords, PasteboardContent, PasteboardRead, PressWindow,
-};
+use toolcrab_platform::{AppId, CopyFocus, OsWords, PasteboardContent, PasteboardRead};
 
 use super::apps::{self, AppRule, AppRules};
 use super::content::MAX_TEXT_CHARS;
@@ -111,9 +110,6 @@ pub enum Verdict {
     Skip(Skip),
 }
 
-/// The fewest characters (without the surrounding whitespace) a copied selection has.
-pub const MIN_CHARS: usize = 2;
-
 /// Whether `selection` goes to the clipboard. The first reason that holds wins, in this order:
 /// feature off, Toolcrab itself, the app's `Off`, a clipboard `Never` rule (for an unknown app
 /// any `Never` rule in `clip_rules`), blank, too short, too long, the same text, a clipboard
@@ -178,28 +174,6 @@ pub fn may_press(
         return Some(Skip::ClipboardNotKept);
     }
     place_gate(switches, rule, editability)
-}
-
-/// Why a gesture never presses an app's own Copy, whatever the app and the switches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoPress {
-    /// A window under the press moved or changed size: a window drag or resize.
-    WindowMoved,
-    /// The press was on a window's title bar: a window drag, or a double click that zooms.
-    TitleBar,
-    /// The same press and release in the same app as the last press, with no click between:
-    /// the same selection again.
-    Again,
-}
-
-/// Whether a finished gesture may press an app's Copy (`None`, else why not), from where its
-/// press landed (`window`) and whether it is the last pressed gesture again (`again`).
-pub fn gesture_may_press(window: PressWindow, again: bool) -> Option<NoPress> {
-    match window {
-        PressWindow::Moved => Some(NoPress::WindowMoved),
-        PressWindow::TitleBar => Some(NoPress::TitleBar),
-        PressWindow::Content | PressWindow::Unknown => again.then_some(NoPress::Again),
-    }
 }
 
 /// The text an app's pressed Copy left on the clipboard (`read`), when that is plain text
@@ -272,7 +246,7 @@ fn app_gate(
     if !switches.on {
         return Err(Skip::FeatureOff);
     }
-    if app.is_some_and(apps::is_own_app) {
+    if app.is_some_and(is_own_app) {
         return Err(Skip::OwnApp);
     }
     let rule = app.and_then(|app| select_rules.get(app)).copied();
@@ -1134,28 +1108,6 @@ mod tests {
             ],
             "unknown words are left out, the presets are not added"
         );
-    }
-
-    #[test]
-    fn a_moved_window_or_a_title_bar_never_presses_and_the_same_gesture_not_twice() {
-        use PressWindow::{Content, Moved, TitleBar, Unknown};
-        let cases = [
-            (Moved, false, Some(NoPress::WindowMoved)),
-            (Moved, true, Some(NoPress::WindowMoved)),
-            (TitleBar, false, Some(NoPress::TitleBar)),
-            (TitleBar, true, Some(NoPress::TitleBar)),
-            (Content, false, None),
-            (Content, true, Some(NoPress::Again)),
-            (Unknown, false, None),
-            (Unknown, true, Some(NoPress::Again)),
-        ];
-        for (window, again, expected) in cases {
-            assert_eq!(
-                gesture_may_press(window, again),
-                expected,
-                "{window:?} again {again}"
-            );
-        }
     }
 
     #[test]

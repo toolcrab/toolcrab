@@ -5,8 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use crate::service::apps::{fallback_name, is_own_app, is_protected};
+use crate::service::apps::fallback_name;
 use crate::service::{AgentDelete, AppRule, EntryKind, SelectAppRule};
+use toolcrab_core::selection::{is_own_app, is_protected};
 use toolcrab_platform::AppId;
 use toolcrab_ui::{t, tn};
 

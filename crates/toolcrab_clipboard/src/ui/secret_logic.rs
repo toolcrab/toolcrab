@@ -2,10 +2,10 @@
 //! the text it shows, its remaining time, the actions it offers, and the bar of a held
 //! password. Pure functions, no GPUI.
 
-use crate::service::apps::is_protected;
 use crate::service::{
     AppRules, Entry, EntryKind, HeldCopy, LIKELY_SECRET_LIFETIME_SECS, PasswordMode,
 };
+use toolcrab_core::selection::is_protected;
 
 use super::apps_logic::{Banner, offers_never_save, shows_never_save_button};
 use toolcrab_platform::AppId;

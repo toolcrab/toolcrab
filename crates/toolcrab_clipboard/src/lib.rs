@@ -17,9 +17,10 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{Value, json};
+use toolcrab_core::selection::SelectionHub;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
-use toolcrab_platform::{AppId, Capability, Pasteboard, SelectionSource};
+use toolcrab_platform::{AppId, Capability, Pasteboard};
 
 use service::select_copy::{self, SelectSwitches};
 use service::{
@@ -340,18 +341,23 @@ pub struct ClipboardFeature {
     /// Copy on select while running where the session offers it; the handle turns its watch
     /// on and off with `copy_on_select`.
     select: Rc<RefCell<Option<SelectionCopier>>>,
+    /// The app's selections, which copy on select listens to; none: no copy on select.
+    selection: Option<SelectionHub>,
     /// Tests start the service on a fake pasteboard and a temp dir instead of the system ones.
     #[cfg(test)]
     fake: Option<(test_support::FakePasteboard, PathBuf)>,
-    /// With `fake`: copy on select reads this source.
-    #[cfg(test)]
-    fake_selection: Option<toolcrab_platform::FakeSelection>,
 }
 
 impl ClipboardFeature {
     /// Posts "Copied" to `notifier` when another app copies something.
     pub fn with_notifier(self, notifier: toolcrab_core::notice::Notifier) -> Self {
         self.shared.set_notifier(notifier);
+        self
+    }
+
+    /// Copies selections from `hub` while running where the session offers it.
+    pub fn with_selection(mut self, hub: SelectionHub) -> Self {
+        self.selection = Some(hub);
         self
     }
 
@@ -363,12 +369,13 @@ impl ClipboardFeature {
         }
     }
 
-    /// Starts copy on select on `source`, writing to `pasteboard`; it watches while the
-    /// switch is on.
-    fn start_selection(&self, source: Box<dyn SelectionSource>, pasteboard: Box<dyn Pasteboard>) {
-        let mut copier = SelectionCopier::start(source, pasteboard, self.shared.clone());
+    /// Starts copy on select on `hub`, writing to `pasteboard`; it watches while the switch is
+    /// on. Errs when the hub has no source.
+    fn start_selection(&self, hub: &SelectionHub, pasteboard: Box<dyn Pasteboard>) -> Result<()> {
+        let mut copier = SelectionCopier::start(hub, pasteboard, self.shared.clone())?;
         copier.set_watching(self.shared.select_switches().on);
         *self.select.borrow_mut() = Some(copier);
+        Ok(())
     }
 }
 
@@ -599,8 +606,8 @@ impl Feature for ClipboardFeature {
             );
             self.service = Some(service);
             self.writer = Some(Box::new(pasteboard.clone()));
-            if let Some(selection) = &self.fake_selection {
-                self.start_selection(Box::new(selection.clone()), Box::new(pasteboard.clone()));
+            if let Some(hub) = &self.selection {
+                self.start_selection(hub, Box::new(pasteboard.clone()))?;
             }
             return Ok(());
         }
@@ -614,12 +621,13 @@ impl Feature for ClipboardFeature {
             self.shared.clone(),
             toolcrab_platform::exclude_from_backup,
         ));
-        if toolcrab_platform::capabilities().offers(Some(Capability::SelectionCopy)) {
-            let parts = toolcrab_platform::system_selection()
-                .and_then(|source| Ok((source, toolcrab_platform::system_pasteboard()?)));
-            match parts {
-                Ok((source, pasteboard)) => self.start_selection(source, pasteboard),
-                Err(error) => log::error!("copy on select is unavailable: {error:#}"),
+        if let Some(hub) = &self.selection
+            && toolcrab_platform::capabilities().offers(Some(Capability::SelectionCopy))
+        {
+            let started = toolcrab_platform::system_pasteboard()
+                .and_then(|pasteboard| self.start_selection(hub, pasteboard));
+            if let Err(error) = started {
+                log::error!("copy on select is unavailable: {error:#}");
             }
         }
         Ok(())
@@ -799,7 +807,10 @@ mod tests {
         let dir = test_dir("feat-select-watch");
         let feature = ClipboardFeature {
             fake: Some((pasteboard.clone(), dir.to_path_buf())),
-            fake_selection: Some(selection.clone()),
+            selection: Some(SelectionHub::new({
+                let selection = selection.clone();
+                move || Ok(Box::new(selection.clone()))
+            })),
             ..ClipboardFeature::default()
         };
         let handle = feature.clipboard_handle();

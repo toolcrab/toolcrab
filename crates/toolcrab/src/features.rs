@@ -7,6 +7,7 @@ use std::sync::Arc;
 use gpui::{App, Global};
 use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
+use toolcrab_core::selection::SelectionHub;
 use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
 use toolcrab_engine_kit::Budget;
 use toolcrab_platform::Capability;
@@ -76,6 +77,7 @@ fn memory_budget(memory: Option<u64>) -> u64 {
 pub fn all_features() -> AppFeatures {
     let notifier = Notifier::default();
     let ducking = Ducking::default();
+    let selection = SelectionHub::new(toolcrab_platform::system_selection);
     let arbiter = Arbiter::default();
     let budget = Arc::new(Budget::new(memory_budget(
         toolcrab_platform::machine_facts().memory,
@@ -85,7 +87,11 @@ pub fn all_features() -> AppFeatures {
         uis: UiRegistry::default(),
         notifier: notifier.clone(),
     };
-    app.add(toolcrab_clipboard::ClipboardFeature::default().with_notifier(notifier.clone()));
+    app.add(
+        toolcrab_clipboard::ClipboardFeature::default()
+            .with_notifier(notifier.clone())
+            .with_selection(selection),
+    );
     app.add(
         toolcrab_audio::AudioFeature::default()
             .with_notifier(notifier.clone())
