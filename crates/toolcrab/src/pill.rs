@@ -2,7 +2,9 @@
 //! listener on the app's `SelectionHub` (the one copy on select listens to) and a worker thread
 //! find the gestures worth one (`trigger`); the main thread checks them once more, places the
 //! pill and hands it to a `PillSink`, and closes it by the rules of `close`. Every event reaches
-//! the main thread through one channel, in order. The selected text is never logged.
+//! the main thread through one channel, in order. The quick action Read aloud reads such a
+//! selection by itself (`act::quick_read`), with or without the pill's window. The selected
+//! text is never logged.
 
 mod act;
 mod close;
@@ -20,10 +22,12 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedSender};
 use gpui::{App, BorrowAppContext, Global, Task};
+use toolcrab_clipboard::QuickAction;
 use toolcrab_core::selection::{CopiedState, Inbox, Listener, PressEngine, SelectionHub};
 use toolcrab_platform::{ActivationWatch, Display, Pid, PointerEvent, PointerWatch, ScreenRect};
 use toolcrab_ui::panel::selection_frame;
 
+use act::{OpenBoard, QuickRead};
 pub use act::{read_aloud_readiness, ready_action};
 pub use close::Closed;
 use close::{Closer, Event};
@@ -110,6 +114,8 @@ pub struct Platform {
     pub calm: Duration,
     /// Starts the worker of run `run` on `inbox` (`spawn_worker`).
     pub worker: fn(Trigger, Inbox, Events, u64) -> std::io::Result<()>,
+    /// The clipboard an offered Copy is pressed on for the quick action.
+    pub board: OpenBoard,
 }
 
 impl Platform {
@@ -120,6 +126,7 @@ impl Platform {
             watch: system_watches,
             calm: trigger::CALM,
             worker: spawn_worker,
+            board: act::system_board(),
         }
     }
 }
@@ -166,7 +173,8 @@ fn system_watches(events: &Events, shown: &Arc<AtomicBool>) -> Watches {
 }
 
 /// The pill, a global: the listener, the worker and the watches while on, and the pill shown.
-/// Main thread only.
+/// They run while its window is wanted (`[selection] buttons`) or the quick action Read aloud
+/// is. Main thread only.
 pub struct Pill {
     hub: SelectionHub,
     engine: PressEngine,
@@ -183,6 +191,12 @@ pub struct Pill {
     tick: Option<(Instant, Task<()>)>,
     /// Whether the last read of a selection failed for want of the permission.
     denied: Arc<AtomicBool>,
+    /// The pill's window shows at a selection (`[selection] buttons`).
+    window: bool,
+    /// The quick action Read aloud reads each selection.
+    reads: bool,
+    /// The last gesture the quick action read, so it reads one at most once.
+    read_at: Option<u64>,
 }
 
 impl Global for Pill {}
@@ -195,18 +209,22 @@ struct Running {
 }
 
 /// Starts the pill on `hub` with `engine`, the ones copy on select has, switched on as
-/// `[selection] buttons` says.
+/// `[selection] buttons` and `quick_action` say.
 pub fn start(hub: SelectionHub, engine: PressEngine, cx: &mut App) {
-    let sink = view::WindowSink::new(act::system_board());
-    install(hub, engine, Platform::system(), Box::new(sink), cx);
+    let platform = Platform::system();
+    let sink = view::WindowSink::new(platform.board.clone());
+    install(hub, engine, platform, Box::new(sink), cx);
     apply(cx);
 }
 
-/// Switches the pill as `[selection] buttons` says, after a change of it or of `button_size`
-/// (read at each show); nothing where the pill was never started.
+/// Switches the pill as `[selection] buttons` (its window) and `quick_action` (Read aloud)
+/// say, after a change of one of them or of `button_size` (read at each show); nothing where
+/// the pill was never started.
 pub fn apply(cx: &mut App) {
     if cx.has_global::<Pill>() {
-        set_on(settings::read(cx).buttons, cx);
+        let window = settings::read(cx).buttons;
+        let reads = act::quick_action(cx) == QuickAction::ReadAloud;
+        cx.update_global::<Pill, _>(|pill, cx| pill.want(window, reads, cx));
     }
 }
 
@@ -231,6 +249,9 @@ fn install(
         shown: Arc::default(),
         tick: None,
         denied: Arc::default(),
+        window: true,
+        reads: false,
+        read_at: None,
     });
     cx.spawn(async move |cx| {
         while let Some(msg) = receiver.next().await {
@@ -246,6 +267,17 @@ pub fn set_on(on: bool, cx: &mut App) {
 }
 
 impl Pill {
+    /// Wants the window (`window`) and the quick action Read aloud (`reads`); runs while one
+    /// is wanted. Without the window a shown pill closes, its run going on.
+    fn want(&mut self, window: bool, reads: bool, cx: &mut App) {
+        (self.window, self.reads) = (window, reads);
+        if !window {
+            self.close_with(Event::SwitchedOff, cx);
+            self.schedule(cx);
+        }
+        self.set_on(window || reads, cx);
+    }
+
     /// On: the listener watches and fetches, the worker and the watches run. Off: all of
     /// that stopped and a shown pill closed. A listener that cannot start warns once.
     fn set_on(&mut self, on: bool, cx: &mut App) {
@@ -330,23 +362,26 @@ impl Pill {
         self.schedule(cx);
     }
 
-    /// The main thread's last check of `candidate`, then the pill at its place.
+    /// The main thread's last check of `candidate`, the quick action Read aloud on it, then
+    /// the pill at its place while its window is wanted.
     fn found(&mut self, candidate: Candidate, cx: &mut App) {
         let Some(running) = &self.running else {
             return;
         };
         let inbox = running.inbox.clone();
         let gestures = candidate.gestures;
-        let checked = recheck(true, &candidate, inbox.gestures(), inbox.source().front());
-        let frame = checked.and_then(|()| {
-            let displays = (self.platform.displays)();
-            let size = self.sink.size(&candidate.source, cx);
-            selection_frame(candidate.rect, candidate.pointer, &displays, size)
-                .ok_or(NoPill::NoDisplay)
-        });
-        let frame = match frame {
-            Ok(frame) => frame,
-            Err(why) => return decline(&inbox, gestures, why),
+        if let Err(why) = recheck(true, &candidate, inbox.gestures(), inbox.source().front()) {
+            return decline(&inbox, gestures, why);
+        }
+        self.quick_read(&candidate, &inbox, cx);
+        if !self.window {
+            return decline(&inbox, gestures, NoPill::Off);
+        }
+        let displays = (self.platform.displays)();
+        let size = self.sink.size(&candidate.source, cx);
+        let frame = match selection_frame(candidate.rect, candidate.pointer, &displays, size) {
+            Some(frame) => frame,
+            None => return decline(&inbox, gestures, NoPill::NoDisplay),
         };
         let now = Instant::now();
         if let Some(closed) = self.closer.show(gestures, frame, now) {
@@ -363,6 +398,24 @@ impl Pill {
         };
         self.sink
             .show(shown, &self.engine, &inbox, &self.events, cx);
+    }
+
+    /// The quick action Read aloud on `candidate` while it is wanted, once per gesture.
+    fn quick_read(&mut self, candidate: &Candidate, inbox: &Inbox, cx: &mut App) {
+        if !self.reads || self.read_at == Some(candidate.gestures) {
+            return;
+        }
+        self.read_at = Some(candidate.gestures);
+        let read = QuickRead {
+            gestures: candidate.gestures,
+            source: candidate.source.clone(),
+            app: candidate.app.clone(),
+            editability: candidate.editability,
+            inbox: inbox.clone(),
+            engine: self.engine.clone(),
+            board: self.platform.board.clone(),
+        };
+        act::quick_read(read, cx);
     }
 
     /// Takes `event` now, closing the pill shown when it says so.
@@ -452,8 +505,17 @@ mod tests {
     use gpui::TestAppContext;
     use toolcrab_platform::{DisplayId, FakeSelection};
 
+    use toolcrab_clipboard::SELECTION;
+    use toolcrab_platform::{
+        CopyFocus, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, RichText,
+    };
+    use toolcrab_ui::feature::read_given;
+
+    use super::act::{Clicks, PillButton};
     use super::close::CloseReason;
-    use super::test_support::{APP, Board, end, press, read_of};
+    use super::test_support::{
+        APP, Board, Runs, Writes, action, end, offer, press, read_of, register,
+    };
     use super::*;
 
     /// What the sink was told.
@@ -517,7 +579,7 @@ mod tests {
         LIVE_WATCHES.with(Cell::get)
     }
 
-    fn platform() -> Platform {
+    fn platform(board: OpenBoard) -> Platform {
         Platform {
             bounds: |_| None,
             displays: || {
@@ -541,6 +603,7 @@ mod tests {
             calm: Duration::ZERO,
             // The test drives the worker's steps itself: the test scheduler allows one thread.
             worker: |_, _, _, _| Ok(()),
+            board,
         }
     }
 
@@ -549,6 +612,8 @@ mod tests {
         engine: PressEngine,
         board: Board,
         told: Recorder,
+        /// The clipboard the pill presses an offered Copy on, holding "earlier".
+        writes: Writes,
     }
 
     /// A pill on a fake selection of "hello world" in `APP`, switched on.
@@ -561,8 +626,10 @@ mod tests {
             move || Ok(Box::new(selection.clone()))
         });
         let (engine, told) = (PressEngine::default(), Recorder::default());
+        let writes = Writes::holding("earlier");
+        let platform = platform(writes.open());
         cx.update(|cx| {
-            install(hub, engine.clone(), platform(), Box::new(told.clone()), cx);
+            install(hub, engine.clone(), platform, Box::new(told.clone()), cx);
             set_on(true, cx);
         });
         Rig {
@@ -570,6 +637,7 @@ mod tests {
             engine,
             board: Board::default(),
             told,
+            writes,
         }
     }
 
@@ -580,6 +648,16 @@ mod tests {
 
         /// A gesture's end in the app, taken through the worker's steps, and the pill it shows.
         fn shown(&self, cx: &mut TestAppContext) -> u64 {
+            self.gesture(cx);
+            match self.told().last() {
+                Some(Told::Shown { gestures, .. }) => *gestures,
+                other => panic!("not shown: {other:?}"),
+            }
+        }
+
+        /// A gesture's end in the app, taken through the worker's steps; the run and the
+        /// candidate sent to the pill.
+        fn gesture(&self, cx: &mut TestAppContext) -> (u64, Candidate) {
             assert!(self.selection.end(end()), "watched");
             let (inbox, run) = (inbox(cx), run(cx));
             let (end, gestures) = inbox.next(Some(Instant::now())).unwrap().unwrap();
@@ -590,12 +668,12 @@ mod tests {
                 denied: Arc::default(),
             };
             match trigger.consider(&inbox, end, gestures, Instant::now()) {
-                trigger::Considered::Show(candidate) => send(Msg::Found { run, candidate }, cx),
+                trigger::Considered::Show(candidate) => {
+                    let found = candidate.clone();
+                    send(Msg::Found { run, candidate }, cx);
+                    (run, found)
+                }
                 other => panic!("no candidate: {other:?}"),
-            }
-            match self.told().last() {
-                Some(Told::Shown { gestures, .. }) => *gestures,
-                other => panic!("not shown: {other:?}"),
             }
         }
 
@@ -790,6 +868,8 @@ mod tests {
                 text: "hello world".into(),
                 blocks: Vec::new(),
             },
+            app: None,
+            editability: Editability::Editable,
             rect: None,
             pointer: test_support::AT,
         }
@@ -844,5 +924,282 @@ mod tests {
             cx,
         );
         assert!(matches!(rig.told()[..], [Told::Shown { .. }]));
+    }
+
+    /// `[selection]` with `buttons` and `quick_action`.
+    fn selection(buttons: bool, quick: &str) -> toolcrab_core::Settings {
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(SELECTION, "buttons", buttons);
+        settings.set_key(SELECTION, "quick_action", quick);
+        settings
+    }
+
+    /// Stores `settings` as the app's and applies them to the pill.
+    fn apply_settings(settings: toolcrab_core::Settings, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::settings::store_for_test(cx, settings);
+            apply(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// A pill on a read-only "hello world", with Read aloud's action registered and ready, and
+    /// what it ran on.
+    fn reader(cx: &mut TestAppContext) -> (Rig, Rc<Cell<bool>>, Runs) {
+        cx.update(gpui_component::init);
+        let rig = on(cx);
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        cx.update(|cx| register(vec![action(read_given::ID, &ready, &runs)], cx));
+        rig.select("hello world", None, Editability::ReadOnly);
+        (rig, ready, runs)
+    }
+
+    impl Rig {
+        fn select(&self, text: &str, app: Option<toolcrab_platform::AppId>, at: Editability) {
+            self.selection
+                .select(Some(toolcrab_platform::SelectionRead {
+                    editability: at,
+                    ..read_of(text, app)
+                }));
+        }
+
+        /// The app in front offers its Copy with `focus`, which copies "app words".
+        fn offer_copy(&self, focus: CopyFocus) -> CopyOffer {
+            let offered = CopyOffer {
+                pid: APP,
+                focus,
+                ..offer(None)
+            };
+            let board = self.writes.board.clone();
+            self.selection.offer_copy(offered.clone(), move || {
+                let text = PasteboardContent::Text("app words".into());
+                board.write(&text, &RichText::default(), false).unwrap();
+            });
+            offered
+        }
+
+        /// The clicks of the pill shown for `candidate`, as its window makes them.
+        fn clicks(&self, candidate: Candidate, cx: &mut TestAppContext) -> Clicks {
+            Clicks {
+                gestures: candidate.gestures,
+                pid: candidate.pid,
+                source: candidate.source,
+                inbox: inbox(cx),
+                events: cx.update(|cx| cx.global::<Pill>().events.clone()),
+                board: self.writes.open(),
+                engine: self.engine.clone(),
+                acted: std::cell::Cell::new(false),
+            }
+        }
+    }
+
+    fn running(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| cx.global::<Pill>().running.is_some())
+    }
+
+    fn ran(runs: &Runs) -> Vec<String> {
+        runs.borrow().iter().map(|(text, _)| text.clone()).collect()
+    }
+
+    #[gpui::test]
+    fn read_aloud_alone_runs_the_listener_and_reads_each_selection_without_a_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, _ready, runs) = reader(cx);
+        apply_settings(selection(false, "nothing"), cx);
+        assert!(!running(cx), "neither wanted");
+        apply_settings(selection(false, "read_aloud"), cx);
+        assert!(running(cx), "the listener runs for Read aloud");
+        assert_eq!(live_watches(), 2);
+        let before = run(cx);
+        rig.gesture(cx);
+        assert_eq!(ran(&runs), ["hello world"], "read by itself");
+        assert_eq!(rig.told(), [], "no pill without its window");
+        apply_settings(selection(false, "nothing"), cx);
+        assert!(!running(cx), "stopped");
+        assert_eq!(live_watches(), 0);
+        assert_eq!(run(cx), before + 1, "a new run when it stops");
+    }
+
+    #[gpui::test]
+    fn the_buttons_off_close_the_shown_pill_and_keep_the_run_for_read_aloud(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, _ready, runs) = reader(cx);
+        apply_settings(selection(true, "read_aloud"), cx);
+        assert_eq!(rig.shown(cx), 1);
+        let before = run(cx);
+        apply_settings(selection(false, "read_aloud"), cx);
+        assert_eq!(
+            rig.told().last(),
+            Some(&Told::Closed(CloseReason::SwitchedOff))
+        );
+        assert!(running(cx), "still listening");
+        assert_eq!(run(cx), before, "the same run");
+        rig.gesture(cx);
+        assert_eq!(ran(&runs).len(), 2, "still read");
+        assert_eq!(rig.told().len(), 2, "no pill shown since");
+    }
+
+    #[gpui::test]
+    fn with_the_buttons_a_selection_is_read_once_and_gets_its_pill(cx: &mut TestAppContext) {
+        let (rig, _ready, runs) = reader(cx);
+        apply_settings(selection(true, "read_aloud"), cx);
+        let (run, candidate) = rig.gesture(cx);
+        assert!(matches!(rig.told()[..], [Told::Shown { gestures: 1, .. }]));
+        assert_eq!(ran(&runs), ["hello world"]);
+        send(Msg::Found { run, candidate }, cx);
+        assert_eq!(ran(&runs).len(), 1, "a gesture is read once");
+    }
+
+    #[gpui::test]
+    fn each_gate_of_the_quick_action_keeps_a_selection_from_being_read(cx: &mut TestAppContext) {
+        const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+        toolcrab_core::testing::capture_logs();
+        let skipped = |gestures: u64, why: &str| {
+            let line = format!("pill: gesture {gestures} quick read aloud skipped {why}");
+            toolcrab_core::testing::logged().contains(&line)
+        };
+        let (rig, ready, runs) = reader(cx);
+        let app = toolcrab_platform::AppId::bundle("com.example.Reader");
+        let mut app_off = selection(true, "read_aloud");
+        let rules = toml::Table::from_iter([(app.to_string(), toml::Value::from("off"))]);
+        app_off.set_key(SELECTION, "apps", rules);
+        let mut no_detection = selection(true, "read_aloud");
+        no_detection.set_key("clipboard", "passwords", "off");
+        let cases = [
+            (
+                "as Field",
+                selection(true, "read_aloud"),
+                None,
+                "hello world",
+            ),
+            ("as AppOff", app_off, Some(app.clone()), "hello world"),
+            ("as a likely password", no_detection, None, TOKEN),
+            (
+                "quick action copy",
+                selection(true, "copy"),
+                None,
+                "hello world",
+            ),
+            (
+                "quick action nothing",
+                selection(true, "nothing"),
+                None,
+                "hello world",
+            ),
+        ];
+        for (name, settings, app, text) in cases {
+            let editability = if name == "as Field" {
+                Editability::Editable
+            } else {
+                Editability::ReadOnly
+            };
+            rig.select(text, app, editability);
+            apply_settings(settings, cx);
+            let (_, candidate) = rig.gesture(cx);
+            assert_eq!(ran(&runs), Vec::<String>::new(), "{name}");
+            let gate = name.starts_with("as ");
+            assert_eq!(
+                skipped(candidate.gestures, name),
+                gate,
+                "{name}: its reason"
+            );
+        }
+        apply_settings(selection(true, "read_aloud"), cx);
+        rig.select("hello world", None, Editability::ReadOnly);
+        ready.set(false);
+        let (_, candidate) = rig.gesture(cx);
+        assert!(ran(&runs).is_empty(), "not ready");
+        assert!(skipped(candidate.gestures, "Read aloud is not ready"));
+        ready.set(true);
+        rig.gesture(cx);
+        assert_eq!(ran(&runs), ["hello world"], "and the same selection passes");
+    }
+
+    #[gpui::test]
+    fn an_offered_copy_the_gates_refuse_is_never_pressed(cx: &mut TestAppContext) {
+        let (rig, _ready, runs) = reader(cx);
+        apply_settings(selection(false, "read_aloud"), cx);
+        rig.offer_copy(CopyFocus::Field);
+        rig.gesture(cx);
+        assert_eq!(rig.selection.presses(), 0, "a text field without `fields`");
+        assert!(runs.borrow().is_empty());
+        assert!(rig.writes.written().is_empty());
+    }
+
+    #[gpui::test]
+    fn an_offered_copy_is_read_through_one_put_back_press_and_a_click_still_acts(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, _ready, runs) = reader(cx);
+        apply_settings(selection(true, "read_aloud"), cx);
+        rig.offer_copy(CopyFocus::EmptyField);
+        let (_, candidate) = rig.gesture(cx);
+        assert_eq!(rig.selection.presses(), 1);
+        assert_eq!(ran(&runs), ["app words"], "read by itself");
+        assert!(matches!(rig.told()[..], [Told::Shown { .. }]), "and shown");
+        let pressed = PasteboardRead::Content {
+            content: PasteboardContent::Text("app words".into()),
+            source_app: None,
+            rich: RichText::default(),
+        };
+        assert_ne!(
+            rig.writes.read().unwrap(),
+            pressed,
+            "the app's copy is put back"
+        );
+        assert!(rig.writes.written().is_empty(), "the pill wrote nothing");
+        assert_eq!(inbox(cx).copied(), CopiedState::Text, "kept for a click");
+
+        let clicks = rig.clicks(candidate, cx);
+        cx.update(|cx| clicks.click(&PillButton::Copy, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            rig.selection.presses(),
+            1,
+            "Copy pressed once for the gesture"
+        );
+        assert_eq!(rig.writes.written(), [("app words".into(), false, false)]);
+
+        let (_, candidate) = rig.gesture(cx);
+        assert_eq!(rig.selection.presses(), 2);
+        let clicks = rig.clicks(candidate, cx);
+        let read = PillButton::Action(action(read_given::ID, &Rc::new(Cell::new(true)), &runs));
+        cx.update(|cx| clicks.click(&read, cx));
+        cx.run_until_parked();
+        assert_eq!(rig.selection.presses(), 2, "the click takes the kept text");
+        assert_eq!(ran(&runs), ["app words", "app words", "app words"]);
+    }
+
+    #[gpui::test]
+    fn a_change_of_the_quick_action_reaches_the_clipboard_and_the_pill(cx: &mut TestAppContext) {
+        use toolcrab_clipboard::ui::ClipboardModel;
+        use toolcrab_clipboard::ui::contract::ClipboardUi;
+        cx.update(gpui_component::init);
+        cx.update(test_support::install_host);
+        let _rig = on(cx);
+        let handle = toolcrab_clipboard::ClipboardFeature::default().clipboard_handle();
+        cx.update(|cx| {
+            let model = ClipboardModel::new(handle.clone(), cx);
+            cx.set_global(ClipboardUi(model));
+        });
+        let live = crate::settings_commands::live(SELECTION, "quick_action").unwrap();
+        for (quick, copies, reads) in [
+            ("copy", true, false),
+            ("read_aloud", false, true),
+            ("nothing", false, false),
+        ] {
+            cx.update(|cx| {
+                crate::settings::store_for_test(cx, selection(false, quick));
+                live(cx);
+            });
+            assert_eq!(
+                handle.select_switches().on,
+                copies,
+                "{quick}: the clipboard"
+            );
+            assert_eq!(running(cx), reads, "{quick}: the pill");
+        }
     }
 }

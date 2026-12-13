@@ -8,10 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use toolcrab_clipboard::service::select_copy::offered_editability;
 use toolcrab_core::selection::{
     CopiedState, Inbox, NoPress, Stopped, gesture_may_press, is_own_app, too_short,
 };
-use toolcrab_platform::{CopyOffer, Pid, ScreenRect, Selected, SelectionEnd, TextBlock};
+use toolcrab_platform::{
+    AppId, CopyOffer, Editability, Pid, ScreenRect, Selected, SelectionEnd, TextBlock,
+};
 
 /// How long after a gesture's end the pill waits before it shows, so a quick newer gesture
 /// (a double click that becomes a triple click) shows one pill.
@@ -57,6 +60,10 @@ pub struct Candidate {
     /// The app in front at the read.
     pub pid: Option<Pid>,
     pub source: PillSource,
+    /// The app it was selected in, when known; for the quick action's gates.
+    pub app: Option<AppId>,
+    /// Where it was selected, as the read or the offered Copy's focus tells.
+    pub editability: Editability,
     /// The selection's rect, when the app tells one.
     pub rect: Option<ScreenRect>,
     /// Where the selecting button went up.
@@ -110,8 +117,18 @@ impl NoPill {
     }
 }
 
-/// What a read gives the pill: its source, the app in front and where the gesture ended.
-pub type Found = (PillSource, Option<Pid>, (f64, f64));
+/// What a read gives the pill.
+#[derive(Debug)]
+pub struct Found {
+    pub source: PillSource,
+    /// The app in front.
+    pub pid: Option<Pid>,
+    /// The app it was selected in and where (`Candidate`).
+    pub app: Option<AppId>,
+    pub editability: Editability,
+    /// Where the gesture ended.
+    pub pointer: (f64, f64),
+}
 
 /// The selection's rect for a gesture that ended at the point given.
 pub type Bounds = Box<dyn Fn(Option<(f64, f64)>) -> Option<ScreenRect> + Send>;
@@ -140,7 +157,7 @@ pub fn judge(
         return Err(NoPill::Gesture(why));
     }
     let pointer = end.at.ok_or(NoPill::NoPointer)?;
-    let (source, app, pid) = match selected.ok_or(NoPill::Nothing)? {
+    let (source, app, pid, editability) = match selected.ok_or(NoPill::Nothing)? {
         Selected::Text(read) => (
             PillSource::Text {
                 text: read.text,
@@ -148,10 +165,12 @@ pub fn judge(
             },
             read.app,
             front,
+            read.editability,
         ),
         Selected::CanCopy(offer) => {
             let (app, pid) = (offer.app.clone(), Some(offer.pid));
-            (PillSource::CanCopy(offer), app, pid)
+            let editability = offered_editability(offer.focus);
+            (PillSource::CanCopy(offer), app, pid, editability)
         }
     };
     if app.as_ref().is_some_and(is_own_app) {
@@ -160,7 +179,13 @@ pub fn judge(
     if matches!(&source, PillSource::Text { text, .. } if too_short(text)) {
         return Err(NoPill::TooShort);
     }
-    Ok((source, pid, pointer))
+    Ok(Found {
+        source,
+        pid,
+        app,
+        editability,
+        pointer,
+    })
 }
 
 /// What the hub keeps of a press of the app's Copy for the gesture, once the calm is over.
@@ -224,11 +249,11 @@ impl Trigger {
             decline(inbox, gestures, why);
             Considered::Skip(why)
         };
-        let (source, pid, pointer) = match judge(end, read, front) {
+        let found = match judge(end, read, front) {
             Ok(found) => found,
             Err(why) => return skip(why),
         };
-        let rect = (self.bounds)(Some(pointer));
+        let rect = (self.bounds)(Some(found.pointer));
         match inbox.next(Some(came + self.calm)) {
             Ok(Some(newer)) => {
                 decline(inbox, gestures, NoPill::Newer);
@@ -245,10 +270,12 @@ impl Trigger {
         }
         Considered::Show(Candidate {
             gestures,
-            pid,
-            source,
+            pid: found.pid,
+            source: found.source,
+            app: found.app,
+            editability: found.editability,
             rect,
-            pointer,
+            pointer: found.pointer,
         })
     }
 
@@ -322,7 +349,19 @@ mod tests {
             }],
             ..read_of("hello", Some(AppId::bundle("com.google.Chrome")))
         });
-        let (source, pid, pointer) = judge(end(), Ok(Some(text)), Some(APP)).unwrap();
+        let Found {
+            source,
+            pid,
+            app,
+            editability,
+            pointer,
+        } = judge(end(), Ok(Some(text)), Some(APP)).unwrap();
+        assert_eq!(
+            app,
+            Some(AppId::bundle("com.google.Chrome")),
+            "the read's app"
+        );
+        assert_eq!(editability, Editability::Editable, "the read's");
         assert_eq!(
             source,
             PillSource::Text {
@@ -337,7 +376,17 @@ mod tests {
         );
         assert_eq!((pid, pointer), (Some(APP), AT));
         let offered = Selected::CanCopy(offer(None));
-        let (source, pid, _) = judge(end(), Ok(Some(offered)), Some(APP)).unwrap();
+        let Found {
+            source,
+            pid,
+            editability,
+            ..
+        } = judge(end(), Ok(Some(offered)), Some(APP)).unwrap();
+        assert_eq!(
+            editability,
+            Editability::Unknown,
+            "a focused field may hold it"
+        );
         assert_eq!(source, PillSource::CanCopy(offer(None)));
         assert_eq!(pid, Some(Pid(7)), "the offer's app");
         let unknown = SelectionEnd {
@@ -406,6 +455,8 @@ mod tests {
             gestures: 5,
             pid: Some(APP),
             source: PillSource::CanCopy(offer(None)),
+            app: None,
+            editability: Editability::Unknown,
             rect: None,
             pointer: AT,
         }
@@ -518,6 +569,8 @@ mod tests {
                     text: "hello".into(),
                     blocks: Vec::new()
                 },
+                app: None,
+                editability: Editability::Editable,
                 rect: Some(RECT),
                 pointer: AT,
             })

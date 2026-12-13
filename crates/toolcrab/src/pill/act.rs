@@ -10,11 +10,15 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _};
 use serde_json::json;
-use toolcrab_clipboard::{QuickAction, Readiness, SELECTION, SelectionSettings};
+use toolcrab_clipboard::service::select_copy::{self, Current, Selection, Verdict};
+use toolcrab_clipboard::service::{AppRules, PasswordMode, SelectAppRules, SelectSwitches};
+use toolcrab_clipboard::{ClipboardSettings, QuickAction, Readiness, SELECTION, SelectionSettings};
 use toolcrab_core::Settings;
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::selection::{Fetched, Inbox, PressEngine};
-use toolcrab_platform::{CopyOffer, Pasteboard, PasteboardContent, PasteboardRead, Pid};
+use toolcrab_platform::{
+    AppId, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, Pid,
+};
 use toolcrab_ui::feature::{Given, SelectionAction, UiRegistry, read_given};
 use toolcrab_ui::{Lucide, host, key};
 
@@ -174,7 +178,9 @@ impl Clicks {
                                 blocks: blocks.clone(),
                             },
                         );
-                        cx.defer(move |cx| run_if_ready(&action, given, cx));
+                        cx.defer(move |cx| {
+                            run_if_ready(&action, given, cx);
+                        });
                     }
                     PillButton::Copy => self.copy(text.clone(), cx),
                 }
@@ -245,21 +251,16 @@ impl Clicks {
     /// text: a forget before the fetch would make it press Copy again.
     fn fetch(&self, button: PillButton, offer: CopyOffer, cx: &mut App) {
         let copy = matches!(button, PillButton::Copy);
-        let (engine, inbox, board, gestures) = (
-            self.engine.clone(),
-            self.inbox.clone(),
-            self.board.clone(),
-            self.gestures,
-        );
+        let gestures = self.gestures;
+        let fetch = Fetch {
+            engine: self.engine.clone(),
+            inbox: self.inbox.clone(),
+            board: self.board.clone(),
+            offer,
+            gestures,
+        };
         let worked = cx.background_spawn(async move {
-            let (board, fetched) = match board() {
-                Ok(board) => {
-                    let fetched =
-                        engine.fetch_text(board.as_ref(), &inbox, &offer, gestures, copy, || true);
-                    (Some(board), fetched)
-                }
-                Err(error) => (None, Err(error)),
-            };
+            let (board, fetched) = fetch.run(copy);
             let kind = fetched_kind(&fetched);
             let outcome = outcome(copy, fetched);
             let wrote = match (&outcome, board) {
@@ -301,6 +302,195 @@ impl Clicks {
         })
         .detach();
     }
+}
+
+/// A fetch of an offered Copy's text for one gesture, for the background executor.
+struct Fetch {
+    engine: PressEngine,
+    inbox: Inbox,
+    board: OpenBoard,
+    offer: CopyOffer,
+    gestures: u64,
+}
+
+impl Fetch {
+    /// The text through the app's Copy (`PressEngine::fetch_text`), its copy kept on the
+    /// clipboard (`keep`) or put back, and the board it was fetched on. Blocks: never on the UI
+    /// thread.
+    fn run(self, keep: bool) -> (Option<Box<dyn Pasteboard>>, anyhow::Result<Fetched>) {
+        match (self.board)() {
+            Ok(board) => {
+                let fetched = self.engine.fetch_text(
+                    board.as_ref(),
+                    &self.inbox,
+                    &self.offer,
+                    self.gestures,
+                    keep,
+                    || true,
+                );
+                (Some(board), fetched)
+            }
+            Err(error) => (None, Err(error)),
+        }
+    }
+}
+
+/// What the quick action Read aloud reads at one gesture (`quick_read`).
+pub struct QuickRead {
+    pub gestures: u64,
+    pub source: PillSource,
+    /// The app it was selected in and where (`Candidate`).
+    pub app: Option<AppId>,
+    pub editability: Editability,
+    /// Fetch the text of an offered Copy.
+    pub inbox: Inbox,
+    pub engine: PressEngine,
+    pub board: OpenBoard,
+}
+
+/// The gates of the quick action Copy, for the quick action Read aloud: the same `[selection]`
+/// switches and app rules and the clipboard's app rules.
+struct Gates {
+    switches: SelectSwitches,
+    select_rules: SelectAppRules,
+    clip_rules: AppRules,
+}
+
+impl Gates {
+    fn now(cx: &App) -> Self {
+        let selection = crate::settings::section::<SelectionSettings>(cx, SELECTION);
+        let clipboard = crate::settings::section::<ClipboardSettings>(cx, "clipboard");
+        Self {
+            switches: SelectSwitches {
+                on: true,
+                ..selection.select_switches()
+            },
+            select_rules: selection.select_app_rules(),
+            clip_rules: clipboard.app_rules(),
+        }
+    }
+
+    /// Whether an offered Copy may be pressed for a selection in `app` (`may_press`).
+    fn may_press(&self, app: Option<&AppId>, editability: Editability) -> Result<(), String> {
+        match select_copy::may_press(
+            self.switches,
+            &self.select_rules,
+            &self.clip_rules,
+            app,
+            editability,
+            CLIPBOARD_KEPT,
+        ) {
+            None => Ok(()),
+            Some(skip) => Err(format!("as {skip:?}")),
+        }
+    }
+
+    /// Whether `text` is read (`decide`): never a likely password or token, whatever the
+    /// clipboard's password mode.
+    fn decide(
+        &self,
+        text: &str,
+        app: Option<&AppId>,
+        editability: Editability,
+    ) -> Result<(), String> {
+        let selection = Selection {
+            text,
+            app,
+            editability,
+        };
+        let current = Current {
+            same_text: false,
+            kept: CLIPBOARD_KEPT,
+        };
+        match select_copy::decide(
+            self.switches,
+            &self.select_rules,
+            &self.clip_rules,
+            &selection,
+            PasswordMode::Skip,
+            current,
+        ) {
+            Verdict::Copy {
+                keep_out_of_history: false,
+            } => Ok(()),
+            Verdict::Copy {
+                keep_out_of_history: true,
+            } => Err("as a likely password".into()),
+            Verdict::Skip(skip) => Err(format!("as {skip:?}")),
+        }
+    }
+}
+
+/// `Current::kept` for the quick action Read aloud, which writes nothing the user keeps: the
+/// clipboard history is the clipboard crate's alone.
+const CLIPBOARD_KEPT: bool = true;
+
+/// The quick action Read aloud on `read`, once: its action runs on the text when it is ready
+/// and the text passes the quick action's gates (`Gates`). An offered Copy is pressed only
+/// when `may_press` allows it, its copy put back, and the text it gave is gated as a read
+/// one; the hub keeps it for a click on the pill. Anything else is a debug line.
+pub fn quick_read(read: QuickRead, cx: &mut App) {
+    let gestures = read.gestures;
+    let Some(action) = ready_action(QuickAction::ReadAloud, cx) else {
+        return quick_skipped(gestures, "Read aloud is not ready");
+    };
+    let gates = Gates::now(cx);
+    match read.source {
+        PillSource::Text { text, blocks } => {
+            if let Err(why) = gates.decide(&text, read.app.as_ref(), read.editability) {
+                return quick_skipped(gestures, &why);
+            }
+            cx.defer(move |cx| quick_run(gestures, &action, Given { text, blocks }, cx));
+        }
+        PillSource::CanCopy(offer) => {
+            if let Err(why) = gates.may_press(read.app.as_ref(), read.editability) {
+                return quick_skipped(gestures, &format!("not pressed {why}"));
+            }
+            let fetch = Fetch {
+                engine: read.engine,
+                inbox: read.inbox,
+                board: read.board,
+                offer,
+                gestures,
+            };
+            let fetched = cx.background_spawn(async move { fetch.run(false).1 });
+            let (app, editability) = (read.app, read.editability);
+            cx.spawn(async move |cx| {
+                let fetched = fetched.await;
+                cx.update(|cx| match fetched {
+                    _ if quick_action(cx) != QuickAction::ReadAloud => {
+                        quick_skipped(gestures, "as the quick action changed");
+                    }
+                    Ok(Fetched::Text { text, .. }) => {
+                        match gates.decide(&text, app.as_ref(), editability) {
+                            Ok(()) => {
+                                let given = Given {
+                                    text,
+                                    blocks: Vec::new(),
+                                };
+                                quick_run(gestures, &action, given, cx);
+                            }
+                            Err(why) => quick_skipped(gestures, &why),
+                        }
+                    }
+                    other => quick_skipped(gestures, &format!("fetched {}", fetched_kind(&other))),
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+/// Runs the quick action Read aloud's `action` on `given` while it is ready.
+fn quick_run(gestures: u64, action: &SelectionAction, given: Given, cx: &mut App) {
+    let len = given.text.len();
+    if run_if_ready(action, given, cx) {
+        log::debug!("pill: gesture {gestures} quick read aloud ran ({len} bytes)");
+    }
+}
+
+fn quick_skipped(gestures: u64, why: &str) {
+    log::debug!("pill: gesture {gestures} quick read aloud skipped {why}");
 }
 
 fn pid_text(pid: Option<Pid>) -> String {
@@ -369,13 +559,15 @@ fn notice_no_text(cx: &App) {
     }
 }
 
-/// Runs `action` on `given` while it is ready; else nothing but a debug line.
-fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) {
-    if (action.ready)(cx) {
+/// Runs `action` on `given` while it is ready, else nothing but a debug line; whether it ran.
+fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) -> bool {
+    let ready = (action.ready)(cx);
+    if ready {
         (action.run)(given, cx);
     } else {
         log::debug!("pill: {} is no longer ready, not run", action.id);
     }
+    ready
 }
 
 /// `copy_text`, for the log: what became of the copy.

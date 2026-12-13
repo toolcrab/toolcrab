@@ -682,7 +682,8 @@ mod tests {
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
     use toolcrab_core::selection::{
-        MIN_CHARS, PRESS_PENDING, PRESS_WAIT, RETRIES, SNAPSHOT_CAP, WARMING_FOR, read_clipboard,
+        Fetched, MIN_CHARS, PRESS_PENDING, PRESS_WAIT, RETRIES, SNAPSHOT_CAP, WARMING_FOR,
+        read_clipboard,
     };
     use toolcrab_core::testing::TempDir;
     use toolcrab_platform::{
@@ -2357,6 +2358,41 @@ mod tests {
             [COPIED_NOTICE],
             "no notice for its own write"
         );
+    }
+
+    #[test]
+    fn a_fetchers_put_back_press_leaves_the_clipboard_and_the_history_as_they_were() {
+        // Copy on select off, as while the quick action is Read aloud.
+        let rig = Rig::new("menu-fetch-put-back", SelectSwitches::default());
+        rig.user_copy("the user's copy");
+        let offered = in_messages();
+        rig.offer(offered.clone(), Some(plain_text("chat words")));
+        let mut listener = rig.hub.listen(|| {}).unwrap();
+        listener.set_fetching(true);
+        let inbox = listener.inbox();
+        let fetched = engine(&rig.shared)
+            .fetch_text(
+                &rig.pasteboard,
+                &inbox,
+                &offered,
+                inbox.gestures(),
+                false,
+                || true,
+            )
+            .unwrap();
+        assert!(
+            matches!(&fetched, Fetched::Text { text, kept: false } if text == "chat words"),
+            "{fetched:?}"
+        );
+        assert_eq!(rig.source.fake.presses(), 1);
+        assert_eq!(
+            rig.put_back_now(),
+            Some(PasteboardContent::Text("the user's copy".into())),
+            "put back"
+        );
+        rig.watcher_saw();
+        assert_eq!(rig.shared.entries().len(), 1, "never in the history");
+        assert_eq!(rig.notice_kinds(), [COPIED_NOTICE], "nor told");
     }
 
     #[test]

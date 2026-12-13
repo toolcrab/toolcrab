@@ -1047,7 +1047,7 @@ fn note(restart: Option<&str>, saved: bool, held: Option<settings::Held>) -> Str
 /// alike: the app's own sections here, a feature's sections by its `FeatureUi::live`. `None`: no
 /// apply function is known (a new setting without one; a test keeps this from happening).
 /// `[features]` goes through `set_feature_enabled` instead.
-fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
+pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
     let nothing: fn(&mut App) = |_| {};
     Some(match (section, key) {
         // `settings::update` applies a new theme; every window is redrawn after a change,
@@ -1077,7 +1077,17 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
             |cx| crate::widgets::apply(crate::widgets::Place::Home, cx)
         }
         (toolcrab_clipboard::SELECTION, "buttons" | "button_size") => crate::pill::apply,
-        // The clipboard owns the rest of `[selection]`: it runs the quick action.
+        // The clipboard runs the quick action Copy, the pill Read aloud.
+        (toolcrab_clipboard::SELECTION, "quick_action") => |cx| {
+            if let Some(apply) = crate::features::uis()
+                .get("clipboard")
+                .and_then(|clipboard| clipboard.live("quick_action"))
+            {
+                apply(cx);
+            }
+            crate::pill::apply(cx);
+        },
+        // The clipboard owns the rest of `[selection]`: the quick action's gates.
         (toolcrab_clipboard::SELECTION, key) => {
             return crate::features::uis().get("clipboard")?.live(key);
         }
