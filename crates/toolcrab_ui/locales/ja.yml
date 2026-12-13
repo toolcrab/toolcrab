@@ -1742,6 +1742,10 @@ processes:
     force_needed: "終了を依頼できません。強制停止でのみ停止できます。"
     survived_force: "強制停止後もまだ実行中です。"
 
+pill:
+  notice:
+    no_text: "選択したテキストを取得できませんでした"
+
 read_aloud:
   voices:
     sample_unavailable: "音声モデルの準備ができると、サンプルを再生できます。"

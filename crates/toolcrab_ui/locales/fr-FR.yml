@@ -1830,6 +1830,10 @@ processes:
     force_needed: "Impossible de lui demander de se fermer ; seul un arrêt forcé l’arrête."
     survived_force: "Il est toujours en cours d’exécution après un arrêt forcé."
 
+pill:
+  notice:
+    no_text: "Impossible d'obtenir le texte sélectionné"
+
 read_aloud:
   voices:
     sample_unavailable: "L’extrait se lit dès que le modèle vocal est prêt."

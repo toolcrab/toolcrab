@@ -1812,6 +1812,10 @@ processes:
     force_needed: "It cannot be asked to close; only a force stop ends it."
     survived_force: It is still running after a force stop.
 
+pill:
+  notice:
+    no_text: "Could not get the selected text"
+
 read_aloud:
   voices:
     sample_unavailable: "The sample plays once the voice model is ready."

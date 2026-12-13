@@ -531,6 +531,15 @@ pub trait Pasteboard: Send {
     /// changed nothing says so (`is_pasteboard_untouched`).
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()>;
 
+    /// `write` of `text` as plain text, with no formatting.
+    fn write_text(&self, text: &str, concealed: bool) -> Result<()> {
+        self.write(
+            &PasteboardContent::Text(text.to_string()),
+            &RichText::default(),
+            concealed,
+        )
+    }
+
     /// Empties the pasteboard, so it reads as `PasteboardRead::Empty` and nothing pastes. Bumps
     /// the change count like a write. Fails where unsupported (the default).
     fn clear(&self) -> Result<()> {

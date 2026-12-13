@@ -1830,6 +1830,10 @@ processes:
     force_needed: "Não é possível pedir que ele feche; só forçar o encerramento o encerra."
     survived_force: "Ele continua em execução após forçar o encerramento."
 
+pill:
+  notice:
+    no_text: "Não foi possível obter o texto selecionado"
+
 read_aloud:
   voices:
     sample_unavailable: "A amostra toca quando o modelo de voz estiver pronto."

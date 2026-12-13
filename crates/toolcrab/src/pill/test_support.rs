@@ -75,6 +75,12 @@ impl Pasteboard for Board {
         Ok(())
     }
 
+    fn clear(&self) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        *state = (state.0 + 1, String::new());
+        Ok(())
+    }
+
     fn snapshot(&self, _cap: usize) -> Result<Option<PasteboardSnapshot>> {
         Ok(Some(PasteboardSnapshot { items: Vec::new() }))
     }
@@ -148,6 +154,10 @@ impl Pasteboard for Writes {
         self.board.write(content, rich, concealed)
     }
 
+    fn clear(&self) -> Result<()> {
+        self.board.clear()
+    }
+
     fn snapshot(&self, cap: usize) -> Result<Option<PasteboardSnapshot>> {
         self.board.snapshot(cap)
     }
@@ -168,12 +178,49 @@ pub fn text_source(text: &str) -> PillSource {
 }
 
 /// The clicks of a pill shown for gesture 0 in `APP` on `source`, writing to `board`, and what
-/// they send; the listener holds the inbox's source.
+/// they send; the listener fetches and holds the inbox's source.
 pub fn clicks(source: PillSource, board: OpenBoard) -> (Clicks, UnboundedReceiver<Msg>, Listener) {
+    clicks_in(&FakeSelection::default(), source, board)
+}
+
+/// `clicks` on a `CanCopy` source in `APP`, whose Copy puts `copies` on `board` (nothing when
+/// `None`), with the app's selection.
+pub fn copy_clicks(
+    board: &Writes,
+    copies: Option<&'static str>,
+) -> (Clicks, UnboundedReceiver<Msg>, Listener, FakeSelection) {
     let selection = FakeSelection::default();
+    let app_board = board.board.clone();
+    let offer = CopyOffer {
+        pid: APP,
+        ..offer(None)
+    };
+    selection.offer_copy(offer.clone(), move || {
+        if let Some(text) = copies {
+            app_board
+                .write(
+                    &PasteboardContent::Text(text.into()),
+                    &RichText::default(),
+                    false,
+                )
+                .unwrap();
+        }
+    });
+    let (clicks, receiver, listener) =
+        clicks_in(&selection, PillSource::CanCopy(offer), board.open());
+    (clicks, receiver, listener, selection)
+}
+
+fn clicks_in(
+    selection: &FakeSelection,
+    source: PillSource,
+    board: OpenBoard,
+) -> (Clicks, UnboundedReceiver<Msg>, Listener) {
     selection.bring_to_front(Some(APP));
+    let selection = selection.clone();
     let hub = SelectionHub::new(move || Ok(Box::new(selection.clone())));
-    let listener = hub.listen(|| {}).unwrap();
+    let mut listener = hub.listen(|| {}).unwrap();
+    listener.set_fetching(true);
     let (sender, receiver) = mpsc::unbounded();
     let clicks = Clicks {
         gestures: 0,
@@ -182,6 +229,8 @@ pub fn clicks(source: PillSource, board: OpenBoard) -> (Clicks, UnboundedReceive
         inbox: listener.inbox(),
         events: Events(sender),
         board,
+        engine: PressEngine::default(),
+        acted: Cell::new(false),
     };
     (clicks, receiver, listener)
 }

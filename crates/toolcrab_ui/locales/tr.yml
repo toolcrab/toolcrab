@@ -1786,6 +1786,10 @@ processes:
     force_needed: "Kapanması istenemiyor; yalnızca zorla durdurma onu durdurur."
     survived_force: "Zorla durdurulduktan sonra hâlâ çalışıyor."
 
+pill:
+  notice:
+    no_text: "Seçili metin alınamadı"
+
 read_aloud:
   voices:
     sample_unavailable: "Örnek, ses modeli hazır olduğunda çalınır."

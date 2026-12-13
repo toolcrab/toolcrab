@@ -1833,6 +1833,10 @@ processes:
     force_needed: "Non gli si può chiedere di chiudersi; solo un arresto forzato lo ferma."
     survived_force: È ancora in esecuzione dopo un arresto forzato.
 
+pill:
+  notice:
+    no_text: "Impossibile ottenere il testo selezionato"
+
 read_aloud:
   voices:
     sample_unavailable: "L’esempio si ascolta quando il modello vocale è pronto."

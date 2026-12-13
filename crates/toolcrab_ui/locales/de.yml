@@ -1786,6 +1786,10 @@ processes:
     force_needed: "Er kann nicht zum Schließen aufgefordert werden; nur sofortiges Beenden beendet ihn."
     survived_force: "Er läuft nach dem sofortigen Beenden noch."
 
+pill:
+  notice:
+    no_text: "Markierter Text nicht abgerufen"
+
 read_aloud:
   voices:
     sample_unavailable: "Die Probe spielt, sobald das Stimmmodell bereit ist."

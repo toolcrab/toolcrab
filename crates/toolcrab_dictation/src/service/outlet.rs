@@ -131,7 +131,7 @@ fn earlier(pasteboard: &dyn Pasteboard, count: i64) -> Earlier {
 fn copy_keeping(pasteboard: &dyn Pasteboard, text: &str) -> Result<Kept> {
     let found = pasteboard.change_count();
     let earlier = earlier(pasteboard, found);
-    write_text(pasteboard, text, true)?;
+    pasteboard.write_text(text, true)?;
     Ok(Kept {
         earlier,
         text: text.to_string(),
@@ -157,12 +157,7 @@ fn unconceal(pasteboard: &dyn Pasteboard, kept: &Kept) -> Result<()> {
     if pasteboard.changed_since(kept.count) {
         return Ok(());
     }
-    write_text(pasteboard, &kept.text, false)
-}
-
-fn write_text(pasteboard: &dyn Pasteboard, text: &str, concealed: bool) -> Result<()> {
-    let content = PasteboardContent::Text(text.to_string());
-    pasteboard.write(&content, &RichText::default(), concealed)
+    pasteboard.write_text(&kept.text, false)
 }
 
 /// The real system, through `toolcrab_platform`.
@@ -196,7 +191,7 @@ impl Outlet for SystemOutlet {
     }
 
     fn copy(&self, text: &str) -> Result<()> {
-        write_text(self.pasteboard.as_ref(), text, false)
+        self.pasteboard.write_text(text, false)
     }
 
     fn copy_keeping(&self, text: &str) -> Result<Kept> {
@@ -251,7 +246,7 @@ mod fake {
         AppId, KeysDone, Pasteboard, PasteboardContent, PasteboardRead, RichText,
     };
 
-    use super::{Earlier, Kept, Outlet, copy_keeping, put_back, unconceal, write_text};
+    use super::{Earlier, Kept, Outlet, copy_keeping, put_back, unconceal};
 
     /// What the service asked of a `FakeOutlet`.
     #[derive(Debug, Clone, PartialEq)]
@@ -490,7 +485,7 @@ mod fake {
 
         fn copy(&self, text: &str) -> Result<()> {
             self.call(Call::Copy(text.to_string()))?;
-            write_text(self.board.as_ref(), text, false)
+            self.board.write_text(text, false)
         }
 
         fn copy_keeping(&self, text: &str) -> Result<Kept> {
@@ -681,7 +676,7 @@ mod tests {
             KEEP_READ_LIMIT <= Duration::from_millis(500),
             "a few hundred ms"
         );
-        write_text(&board, "Copied.", false).unwrap();
+        board.write_text("Copied.", false).unwrap();
         assert_eq!(board.read_limits.lock().unwrap().len(), 1);
     }
 

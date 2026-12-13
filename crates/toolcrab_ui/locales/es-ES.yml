@@ -1830,6 +1830,10 @@ processes:
     force_needed: "No se le puede pedir que se cierre; solo forzar la detención lo detiene."
     survived_force: "Sigue en ejecución después de forzar la detención."
 
+pill:
+  notice:
+    no_text: "No se pudo obtener el texto seleccionado"
+
 read_aloud:
   voices:
     sample_unavailable: "La muestra se escucha cuando el modelo de voz esté listo."

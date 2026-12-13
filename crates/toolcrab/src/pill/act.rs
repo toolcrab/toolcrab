@@ -2,15 +2,19 @@
 //! the pill shows (`FeatureUi::selection_actions`), then Copy. A click closes the pill first
 //! (`Msg::Clicked`), then acts on the pill's source. The selected text is never logged.
 
+use std::cell::Cell;
+use std::fmt;
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _};
-use toolcrab_core::selection::Inbox;
-use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, Pid, RichText};
+use toolcrab_core::notice::{Glyph, Label, Notice};
+use toolcrab_core::selection::{Fetched, Inbox, PressEngine};
+use toolcrab_platform::{CopyOffer, Pasteboard, PasteboardContent, PasteboardRead, Pid};
 use toolcrab_ui::feature::{Given, SelectionAction, UiRegistry};
 use toolcrab_ui::{Lucide, key};
 
 use super::{Events, Msg, PillSource};
+use crate::island::Notices;
 
 /// The id of the built-in Copy button.
 pub const COPY: &str = "pill.copy";
@@ -83,16 +87,31 @@ pub struct Clicks {
     pub inbox: Inbox,
     pub events: Events,
     pub board: OpenBoard,
+    /// Presses the app's Copy for a `CanCopy` source.
+    pub engine: PressEngine,
+    /// Set by the first click: a pill acts once.
+    pub acted: Cell<bool>,
 }
 
 impl Clicks {
-    /// A click on `button`: the pill closes (`Msg::Clicked`), then `button` acts on the source.
-    /// An action runs after the caller's turn, so it may open or close windows.
+    /// A click on `button`: the pill closes (`Msg::Clicked`), then `button` acts on the source;
+    /// a later click does nothing. An action runs after the caller's turn, so it may open or
+    /// close windows. For `CanCopy` the text is fetched through the app's Copy on the background
+    /// executor, then acted on (`outcome`) on the main thread.
     pub fn click(&self, button: &PillButton, cx: &mut App) {
+        if self.acted.replace(true) {
+            log::debug!(
+                "pill: gesture {} clicked {} after a click, not acted on",
+                self.gestures,
+                button.id()
+            );
+            return;
+        }
         self.events.send(Msg::Clicked);
         match &self.source {
             PillSource::Text { text, blocks } => {
-                self.log_click(button, text.len());
+                self.log_click(button, Some(text.len()));
+                self.inbox.forget_copied(self.gestures);
                 match button {
                     PillButton::Action(action) => {
                         let (action, given) = (
@@ -107,24 +126,22 @@ impl Clicks {
                     PillButton::Copy => self.copy(text.clone(), cx),
                 }
             }
-            PillSource::CanCopy(_) => log::debug!(
-                "pill: gesture {} clicked {}, the app's Copy is not served yet",
-                self.gestures,
-                button.id()
-            ),
+            PillSource::CanCopy(offer) => {
+                self.log_click(button, None);
+                self.fetch(button.clone(), offer.clone(), cx);
+            }
         }
     }
 
-    fn log_click(&self, button: &PillButton, len: usize) {
-        let pid = |pid: Option<Pid>| pid.map_or_else(|| "unknown".into(), |pid| pid.0.to_string());
+    fn log_click(&self, button: &PillButton, len: Option<usize>) {
+        let text = len.map_or_else(String::new, |len| format!(", text of {len} bytes"));
         log::debug!(
-            "pill: gesture {} clicked {}, gestures now {}, front pid {} (shown for pid {}), \
-             text of {len} bytes",
+            "pill: gesture {} clicked {}, gestures now {}, front pid {} (shown for pid {}){text}",
             self.gestures,
             button.id(),
             self.inbox.gestures(),
-            pid(self.inbox.source().front()),
-            pid(self.pid),
+            pid_text(self.inbox.source().front()),
+            pid_text(self.pid),
         );
     }
 
@@ -133,19 +150,144 @@ impl Clicks {
     fn copy(&self, text: String, cx: &mut App) {
         let (board, gestures) = (self.board.clone(), self.gestures);
         cx.background_spawn(async move {
-            match board().and_then(|board| copy_text(board.as_ref(), &text)) {
-                Ok(wrote) => log::debug!(
-                    "pill: gesture {gestures} copy {}",
-                    if wrote {
-                        "written"
-                    } else {
-                        "skipped, the clipboard holds the text"
-                    }
-                ),
-                Err(error) => log::error!("the pill cannot copy the selection: {error:#}"),
-            }
+            let did = match board() {
+                Ok(board) => copy_logged(board.as_ref(), &text),
+                Err(error) => {
+                    log::error!("the pill cannot copy the selection: {error:#}");
+                    "copy failed"
+                }
+            };
+            log::debug!("pill: gesture {gestures} {did}");
         })
         .detach();
+    }
+
+    /// Fetches the text through the app's Copy (and writes a copy the press did not keep) on the
+    /// background executor, then acts on it on the main thread and forgets the gesture's copied
+    /// text: a forget before the fetch would make it press Copy again.
+    fn fetch(&self, button: PillButton, offer: CopyOffer, cx: &mut App) {
+        let copy = matches!(button, PillButton::Copy);
+        let (engine, inbox, board, gestures) = (
+            self.engine.clone(),
+            self.inbox.clone(),
+            self.board.clone(),
+            self.gestures,
+        );
+        let worked = cx.background_spawn(async move {
+            let (board, fetched) = match board() {
+                Ok(board) => {
+                    let fetched =
+                        engine.fetch_text(board.as_ref(), &inbox, &offer, gestures, copy, || true);
+                    (Some(board), fetched)
+                }
+                Err(error) => (None, Err(error)),
+            };
+            let kind = fetched_kind(&fetched);
+            let outcome = outcome(copy, fetched);
+            let wrote = match (&outcome, board) {
+                (Outcome::Write(text), Some(board)) => copy_logged(board.as_ref(), text),
+                _ => "",
+            };
+            (kind, outcome, wrote)
+        });
+        let (inbox, shown_for) = (self.inbox.clone(), self.pid);
+        cx.spawn(async move |cx| {
+            let (kind, outcome, wrote) = worked.await;
+            cx.update(|cx| {
+                let did = match (outcome, &button) {
+                    (Outcome::Run(text), PillButton::Action(action)) => {
+                        let given = Given {
+                            text,
+                            blocks: Vec::new(),
+                        };
+                        run_if_ready(action, given, cx);
+                        "ran the action"
+                    }
+                    (Outcome::Write(_), _) => wrote,
+                    (Outcome::Done, _) => "done, the app's copy stays",
+                    (Outcome::Notice, _) => {
+                        notice_no_text(cx);
+                        "notice"
+                    }
+                    (Outcome::Run(_) | Outcome::Silent, _) => "silent",
+                };
+                inbox.forget_copied(gestures);
+                log::debug!(
+                    "pill: gesture {gestures} fetched {kind}, gestures now {}, front pid {} \
+                     (shown for pid {}), {did}",
+                    inbox.gestures(),
+                    pid_text(inbox.source().front()),
+                    pid_text(shown_for),
+                );
+            });
+        })
+        .detach();
+    }
+}
+
+fn pid_text(pid: Option<Pid>) -> String {
+    pid.map_or_else(|| "unknown".into(), |pid| pid.0.to_string())
+}
+
+/// The kind of a fetch's result for the log: a text's length alone.
+fn fetched_kind(fetched: &anyhow::Result<Fetched>) -> String {
+    match fetched {
+        Ok(Fetched::Text { text, kept }) => format!("Text of {} bytes, kept {kept}", text.len()),
+        Ok(other) => format!("{other:?}"),
+        Err(error) => format!("error {error:#}"),
+    }
+}
+
+/// What a click does once the app's Copy was asked for the text (`PressEngine::fetch_text`
+/// with `keep` = `copy`). No `Debug` of the text.
+#[derive(PartialEq)]
+pub enum Outcome {
+    /// Run the action on the text.
+    Run(String),
+    /// Write the text as a plain copy (`copy_text`): the press did not keep it.
+    Write(String),
+    /// Nothing more: the press kept the app's copy.
+    Done,
+    /// Tell the user the text could not be got.
+    Notice,
+    /// Nothing: a newer gesture came or the pill stopped.
+    Silent,
+}
+
+impl fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Run(text) => write!(f, "Run({} bytes)", text.len()),
+            Self::Write(text) => write!(f, "Write({} bytes)", text.len()),
+            Self::Done => f.write_str("Done"),
+            Self::Notice => f.write_str("Notice"),
+            Self::Silent => f.write_str("Silent"),
+        }
+    }
+}
+
+/// What Copy (`copy`) or an action does with `fetched`.
+pub fn outcome(copy: bool, fetched: anyhow::Result<Fetched>) -> Outcome {
+    match (copy, fetched) {
+        (_, Ok(Fetched::Gone)) => Outcome::Silent,
+        (_, Ok(Fetched::NoText | Fetched::NotPressed(_)) | Err(_)) => Outcome::Notice,
+        (false, Ok(Fetched::Text { text, .. })) => Outcome::Run(text),
+        (true, Ok(Fetched::Text { kept: true, .. })) => Outcome::Done,
+        (true, Ok(Fetched::Text { text, kept: false })) => Outcome::Write(text),
+    }
+}
+
+/// The kind of the notice that the selected text could not be got.
+const NO_TEXT_NOTICE: &str = "pill.no_text";
+
+/// Tells on the closed island that the selected text could not be got.
+fn notice_no_text(cx: &App) {
+    // With the island off nothing is connected and the notifier drops the notice.
+    if let Some(notices) = cx.try_global::<Notices>() {
+        let text = Label::key("pill.notice.no_text");
+        notices
+            .0
+            .notice(Notice::new(NO_TEXT_NOTICE, Glyph::Clipboard, text));
     }
 }
 
@@ -155,6 +297,18 @@ fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) {
         (action.run)(given, cx);
     } else {
         log::debug!("pill: {} is no longer ready, not run", action.id);
+    }
+}
+
+/// `copy_text`, for the log: what became of the copy.
+fn copy_logged(board: &dyn Pasteboard, text: &str) -> &'static str {
+    match copy_text(board, text) {
+        Ok(true) => "copy written",
+        Ok(false) => "copy skipped, the clipboard holds the text",
+        Err(error) => {
+            log::error!("the pill cannot copy the selection: {error:#}");
+            "copy failed"
+        }
     }
 }
 
@@ -168,21 +322,215 @@ pub fn copy_text(board: &dyn Pasteboard, text: &str) -> anyhow::Result<bool> {
     if held {
         return Ok(false);
     }
-    let content = PasteboardContent::Text(text.to_string());
-    board.write(&content, &RichText::default(), false)?;
+    board.write_text(text, false)?;
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::Mutex;
 
     use gpui::TestAppContext;
+    use toolcrab_core::notice::{Glance, Notifier};
+    use toolcrab_core::selection::{CopiedState, NotPressed};
     use toolcrab_core::testing::{capture_logs, logged};
 
-    use super::super::test_support::{Runs, Writes, action, clicked, clicks, text_source};
+    use super::super::test_support::{
+        Runs, Writes, action, clicked, clicks, copy_clicks, press, text_source,
+    };
     use super::*;
+
+    /// The kinds of the notices posted from now on.
+    fn notices(cx: &mut TestAppContext) -> Arc<Mutex<Vec<&'static str>>> {
+        let (notifier, kinds) = (Notifier::default(), Arc::new(Mutex::new(Vec::new())));
+        let seen = kinds.clone();
+        notifier.connect(Box::new(move |glance| {
+            if let Glance::Notice(notice) = glance {
+                seen.lock().unwrap().push(notice.kind);
+            }
+        }));
+        cx.update(|cx| cx.set_global(Notices(notifier)));
+        kinds
+    }
+
+    /// The text `board` holds.
+    fn held(board: &Writes) -> String {
+        match board.read() {
+            Ok(PasteboardRead::Content {
+                content: PasteboardContent::Text(text),
+                ..
+            }) => text,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn an_action_runs_on_a_fetched_text_and_tells_of_none() {
+        let text = |kept| {
+            Ok(Fetched::Text {
+                text: "words".into(),
+                kept,
+            })
+        };
+        for kept in [false, true] {
+            assert_eq!(outcome(false, text(kept)), Outcome::Run("words".into()));
+        }
+        assert_eq!(outcome(false, Ok(Fetched::NoText)), Outcome::Notice);
+        let busy = Ok(Fetched::NotPressed(NotPressed::Busy));
+        assert_eq!(outcome(false, busy), Outcome::Notice);
+        assert_eq!(outcome(false, Err(anyhow::anyhow!("x"))), Outcome::Notice);
+        assert_eq!(outcome(false, Ok(Fetched::Gone)), Outcome::Silent);
+    }
+
+    #[test]
+    fn copy_writes_a_fetched_text_its_press_did_not_keep_and_tells_of_none() {
+        let text = |kept| {
+            Ok(Fetched::Text {
+                text: "words".into(),
+                kept,
+            })
+        };
+        assert_eq!(outcome(true, text(true)), Outcome::Done);
+        assert_eq!(outcome(true, text(false)), Outcome::Write("words".into()));
+        assert_eq!(outcome(true, Ok(Fetched::NoText)), Outcome::Notice);
+        let busy = Ok(Fetched::NotPressed(NotPressed::NotExact));
+        assert_eq!(outcome(true, busy), Outcome::Notice);
+        assert_eq!(outcome(true, Err(anyhow::anyhow!("x"))), Outcome::Notice);
+        assert_eq!(outcome(true, Ok(Fetched::Gone)), Outcome::Silent);
+        assert_eq!(
+            format!("{:?}", Outcome::Write("words".into())),
+            "Write(5 bytes)"
+        );
+    }
+
+    #[gpui::test]
+    fn an_action_on_the_apps_copy_runs_on_the_text_it_copied_then_forgets_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (ready, runs, board) = (
+            Rc::new(Cell::new(true)),
+            Runs::default(),
+            Writes::holding("earlier"),
+        );
+        let kinds = notices(cx);
+        let (clicks, mut receiver, _listener, selection) = copy_clicks(&board, Some("app words"));
+        let button = PillButton::Action(action("a.read", &ready, &runs));
+        cx.update(|cx| clicks.click(&button, cx));
+        assert!(clicked(&mut receiver), "told at the click");
+        assert_eq!(selection.presses(), 0, "not fetched on the main thread");
+        cx.run_until_parked();
+        assert_eq!(*runs.borrow(), [("app words".into(), Vec::new())]);
+        assert_eq!(selection.presses(), 1);
+        assert_ne!(held(&board), "app words", "the app's copy is not kept");
+        assert!(board.written().is_empty(), "the pill writes nothing");
+        assert_eq!(clicks.inbox.copied(), CopiedState::Empty, "forgotten");
+        assert!(kinds.lock().unwrap().is_empty());
+    }
+
+    #[gpui::test]
+    fn copy_on_the_apps_copy_keeps_what_the_app_copied(cx: &mut TestAppContext) {
+        let board = Writes::holding("earlier");
+        let (clicks, mut receiver, _listener, selection) = copy_clicks(&board, Some("app words"));
+        cx.update(|cx| clicks.click(&PillButton::Copy, cx));
+        cx.run_until_parked();
+        assert!(clicked(&mut receiver));
+        assert_eq!(selection.presses(), 1);
+        assert_eq!(held(&board), "app words");
+        assert!(board.written().is_empty(), "nothing written over it");
+        assert_eq!(clicks.inbox.copied(), CopiedState::Empty, "forgotten");
+    }
+
+    #[gpui::test]
+    fn copy_writes_the_text_a_put_back_press_gave_and_forgets_only_after_its_fetch(
+        cx: &mut TestAppContext,
+    ) {
+        let board = Writes::holding("earlier");
+        let (clicks, mut receiver, _listener, selection) = copy_clicks(&board, Some("app words"));
+        let PillSource::CanCopy(offer) = &clicks.source else {
+            unreachable!()
+        };
+        let first = clicks
+            .engine
+            .fetch_text(&board, &clicks.inbox, offer, 0, false, || true)
+            .unwrap();
+        assert_eq!(outcome(true, Ok(first)), Outcome::Write("app words".into()));
+        cx.update(|cx| clicks.click(&PillButton::Copy, cx));
+        cx.run_until_parked();
+        assert!(clicked(&mut receiver));
+        assert_eq!(
+            selection.presses(),
+            1,
+            "the gesture's one press: no forget before"
+        );
+        assert_eq!(board.written(), [("app words".into(), false, false)]);
+        assert_eq!(clicks.inbox.copied(), CopiedState::Empty, "forgotten after");
+    }
+
+    #[gpui::test]
+    fn no_text_from_the_apps_copy_is_told_in_a_notice(cx: &mut TestAppContext) {
+        let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
+        let kinds = notices(cx);
+        let (clicks, mut receiver, _listener, selection) = copy_clicks(&board, None);
+        drop(press(
+            &clicks.engine,
+            &board.board,
+            &selection,
+            &clicks.inbox,
+        ));
+        assert_eq!(clicks.inbox.copied(), CopiedState::NoText);
+        let button = PillButton::Action(action("a.read", &ready, &runs));
+        cx.update(|cx| clicks.click(&button, cx));
+        cx.run_until_parked();
+        assert!(clicked(&mut receiver));
+        assert_eq!(*kinds.lock().unwrap(), [NO_TEXT_NOTICE]);
+        assert!(runs.borrow().is_empty());
+        assert_eq!(selection.presses(), 1, "no second press");
+        assert_eq!(clicks.inbox.copied(), CopiedState::Empty, "forgotten");
+    }
+
+    #[gpui::test]
+    fn a_pill_acts_on_its_first_click_alone(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        let read = PillButton::Action(action("a.read", &ready, &runs));
+        let board = Writes::holding("earlier");
+        let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
+        cx.update(|cx| {
+            clicks.click(&read, cx);
+            clicks.click(&read, cx);
+            clicks.click(&PillButton::Copy, cx);
+        });
+        cx.run_until_parked();
+        assert!(clicked(&mut receiver), "one Clicked");
+        assert_eq!(runs.borrow().len(), 1);
+        assert!(board.written().is_empty());
+
+        let (copies, mut receiver, _listener, selection) = copy_clicks(&board, Some("app words"));
+        cx.update(|cx| {
+            copies.click(&PillButton::Copy, cx);
+            copies.click(&read, cx);
+        });
+        cx.run_until_parked();
+        assert!(clicked(&mut receiver), "one Clicked");
+        assert_eq!(selection.presses(), 1);
+        assert_eq!(runs.borrow().len(), 1, "no second run");
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_read_text_forgets_the_gestures_copied_text(cx: &mut TestAppContext) {
+        let board = Writes::default();
+        let (clicks, _receiver, _listener) = clicks(text_source("one two"), board.open());
+        let selection = toolcrab_platform::FakeSelection::default();
+        drop(press(
+            &clicks.engine,
+            &board.board,
+            &selection,
+            &clicks.inbox,
+        ));
+        assert_eq!(clicks.inbox.copied(), CopiedState::NoText);
+        cx.update(|cx| clicks.click(&PillButton::Copy, cx));
+        assert_eq!(clicks.inbox.copied(), CopiedState::Empty, "at the click");
+    }
 
     fn ids(buttons: &[PillButton]) -> Vec<&'static str> {
         buttons.iter().map(PillButton::id).collect()
@@ -283,14 +631,25 @@ mod tests {
             "no Debug of the text"
         );
         for held in ["", MARKER] {
-            let (clicks, _receiver, _listener) =
-                clicks(source.clone(), Writes::holding(held).open());
-            cx.update(|cx| {
-                clicks.click(&PillButton::Action(action("a.read", &ready, &runs)), cx);
-                clicks.click(&PillButton::Copy, cx);
-            });
-            cx.run_until_parked();
+            let (board, apps_board) = (Writes::holding(held), Writes::holding(held));
+            for button in [
+                PillButton::Action(action("a.read", &ready, &runs)),
+                PillButton::Copy,
+            ] {
+                let (clicks, _receiver, _listener) = clicks(source.clone(), board.open());
+                cx.update(|cx| clicks.click(&button, cx));
+                cx.run_until_parked();
+                let (copies, _receiver, _listener, _selection) =
+                    copy_clicks(&apps_board, Some(MARKER));
+                cx.update(|cx| copies.click(&button, cx));
+                cx.run_until_parked();
+            }
         }
+        assert!(
+            logged()
+                .iter()
+                .any(|line| line.starts_with("pill: gesture 0 fetched Text of"))
+        );
         let lines = logged();
         assert!(
             lines

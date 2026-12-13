@@ -2,6 +2,7 @@
 //! the focus, in the theme's popover colours. Its size is laid out from the titles' widths in
 //! the current language before the frame is placed (`WindowSink::size`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
@@ -191,22 +192,16 @@ impl WindowSink {
         layout(buttons, &i18n::locale(), &COMPACT, cx)
     }
 
-    /// The view `shown` gets; `None` for a source the pill does not serve yet.
+    /// The view `shown` gets; `engine` and `inbox` fetch the text of an offered Copy.
     pub fn view(
         &mut self,
         shown: &Shown,
+        engine: &PressEngine,
         inbox: &Inbox,
         events: &Events,
         cx: &App,
-    ) -> Option<PillView> {
+    ) -> PillView {
         let layout = self.laid.take().unwrap_or_else(|| Self::layout_now(cx));
-        if let PillSource::CanCopy(_) = shown.source {
-            log::debug!(
-                "pill: gesture {}, the app's Copy is not served yet",
-                shown.gestures
-            );
-            return None;
-        }
         let clicks = Clicks {
             gestures: shown.gestures,
             pid: shown.pid,
@@ -214,8 +209,10 @@ impl WindowSink {
             inbox: inbox.clone(),
             events: events.clone(),
             board: self.board.clone(),
+            engine: engine.clone(),
+            acted: Cell::new(false),
         };
-        Some(PillView::new(layout, &COMPACT, clicks))
+        PillView::new(layout, &COMPACT, clicks)
     }
 }
 
@@ -230,19 +227,15 @@ impl PillSink for WindowSink {
     fn show(
         &mut self,
         shown: Shown,
-        _: &PressEngine,
+        engine: &PressEngine,
         inbox: &Inbox,
         events: &Events,
         cx: &mut App,
     ) {
         log_shown(&shown);
-        match self.view(&shown, inbox, events, cx) {
-            Some(view) => {
-                let view = cx.new(|_| view);
-                self.popup.show(shown.frame, view.into(), "pill", cx);
-            }
-            None => self.popup.close(cx),
-        }
+        let view = self.view(&shown, engine, inbox, events, cx);
+        let view = cx.new(|_| view);
+        self.popup.show(shown.frame, view.into(), "pill", cx);
     }
 
     fn close(&mut self, closed: Closed, cx: &mut App) {
@@ -380,46 +373,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_apps_copy_gets_no_window_yet(cx: &mut TestAppContext) {
+    fn a_read_text_and_the_apps_copy_both_get_the_pills_window(cx: &mut TestAppContext) {
         capture_logs();
         let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
-        let (inbox, events) = (clicks.inbox, clicks.events);
-        let can_copy = PillSource::CanCopy(offer(None));
+        let (inbox, events, engine) = (clicks.inbox, clicks.events, PressEngine::default());
         cx.update(|cx| {
             gpui_component::init(cx);
-            let mut sink = WindowSink::new(Writes::default().open());
-            sink.size(&can_copy, cx);
-            assert!(
-                sink.view(&shown(can_copy.clone()), &inbox, &events, cx)
-                    .is_none()
-            );
-            assert!(
-                sink.view(&shown(text_source("x")), &inbox, &events, cx)
-                    .is_some()
-            );
-            let before = failed_shows();
-            sink.show(
-                shown(can_copy),
-                &PressEngine::default(),
-                &inbox,
-                &events,
-                cx,
-            );
-            assert_eq!(failed_shows(), before, "no window tried");
-            let mut sink = WindowSink::new(Writes::default().open());
-            sink.show(
-                shown(text_source("x")),
-                &PressEngine::default(),
-                &inbox,
-                &events,
-                cx,
-            );
-            assert_eq!(failed_shows(), before + 1, "one tried for a text");
+            for source in [PillSource::CanCopy(offer(None)), text_source("x")] {
+                let mut sink = WindowSink::new(Writes::default().open());
+                let size = sink.size(&source, cx);
+                let view = sink.view(&shown(source.clone()), &engine, &inbox, &events, cx);
+                assert_eq!(view.buttons.len(), 1, "Copy");
+                assert_eq!(view.clicks.source, source);
+                assert!(sink.laid.is_none(), "the view took the layout `size` made");
+                assert_eq!(size.1, 36.0);
+                let before = failed_shows();
+                sink.show(shown(source), &engine, &inbox, &events, cx);
+                assert_eq!(failed_shows(), before + 1, "a window tried");
+            }
         });
-        assert!(
-            logged()
-                .iter()
-                .any(|line| line == "pill: gesture 3, the app's Copy is not served yet")
-        );
     }
 }
