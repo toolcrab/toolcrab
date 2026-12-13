@@ -240,7 +240,6 @@ fn read_given_action(shared: Arc<Shared>) -> SelectionAction {
     let asked = shared.clone();
     SelectionAction {
         id: READ_GIVEN,
-        group: ID,
         title_key: key!("settings.pages.read_aloud"),
         icon: Lucide::TextQuote,
         ready: Rc::new(move |_| {
@@ -249,7 +248,7 @@ fn read_given_action(shared: Arc<Shared>) -> SelectionAction {
                 .is_some_and(|status| status.state == State::Ready)
         }),
         run: Rc::new(move |given, _| {
-            shared.read_text(given.text);
+            shared.read_text(given.text, given.blocks);
         }),
     }
 }
@@ -1521,12 +1520,11 @@ mod tests {
     }
 
     #[test]
-    fn read_aloud_offers_one_action_on_a_selection_in_a_group_of_its_own() {
+    fn read_aloud_offers_one_action_on_a_selection() {
         let actions = actions(Arc::default());
         assert_eq!(actions.len(), 1);
         let action = &actions[0];
         assert_eq!(action.id, "read_aloud.read_given");
-        assert_eq!(action.group, ID);
         assert_eq!(action.title_key, "settings.pages.read_aloud");
         assert_eq!(action.icon, Lucide::TextQuote);
     }
@@ -1556,7 +1554,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_action_reads_the_text_it_is_handed_with_the_settings(cx: &mut gpui::TestAppContext) {
+    fn the_action_reads_the_text_and_blocks_it_is_handed_with_the_settings(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let model = Arc::new(crate::tests::ReadsSeven::default());
         let shared = Arc::new(Shared {
             model: std::sync::Mutex::new(Some(model.clone())),
@@ -1568,16 +1568,21 @@ mod tests {
             ..ReadAloudSettings::default()
         });
         let action = actions(shared).remove(0);
+        let blocks = vec![toolcrab_platform::TextBlock {
+            end: "Quokka marmalade.".len(),
+            kind: toolcrab_platform::BlockKind::Heading,
+            marker: 0,
+        }];
         let given = toolcrab_ui::feature::Given {
             text: "Quokka marmalade.".into(),
-            app: None,
-            editability: toolcrab_platform::Editability::ReadOnly,
+            blocks: blocks.clone(),
         };
         cx.update(|cx| (action.run)(given, cx));
         let handed = crate::lock(&model.given);
         assert_eq!(handed.len(), 1);
         assert_eq!(handed[0].0, "Quokka marmalade.");
-        let reading = handed[0].1;
+        assert_eq!(handed[0].1, blocks);
+        let reading = handed[0].2;
         assert_eq!(reading.source, crate::service::Source::Given);
         assert_eq!(reading.speed, 1.5);
         assert_eq!(reading.language, Language::De);

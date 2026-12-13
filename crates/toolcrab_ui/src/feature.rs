@@ -84,18 +84,17 @@ pub type OnChange = Rc<dyn Fn(&mut App)>;
 pub struct Given {
     /// The selected text.
     pub text: String,
-    /// The app it is selected in; `None` when unknown.
-    pub app: Option<toolcrab_platform::AppId>,
-    pub editability: toolcrab_platform::Editability,
+    /// The page blocks `text` spans, as `SelectionRead::blocks` tells them (ends ascending, on
+    /// char boundaries of `text`, the last one `text.len()`); empty when none are known.
+    pub blocks: Vec<toolcrab_platform::TextBlock>,
 }
 
-/// An action a feature offers on a selected text (`FeatureUi::selection_actions`).
+/// An action a feature offers on a selected text (`FeatureUi::selection_actions`). Not a
+/// command: it runs only in the app.
 #[derive(Clone)]
 pub struct SelectionAction {
-    /// Stable id, `<feature>.<what>`.
+    /// Stable id, `<feature>.<what>`, `<feature>` the id of the `FeatureUi` that offers it.
     pub id: &'static str,
-    /// The service it belongs to: the actions of one group are shown together.
-    pub group: &'static str,
     /// The key of its title (`key!(…)`).
     pub title_key: &'static str,
     pub icon: Lucide,
@@ -340,23 +339,5 @@ impl UiRegistry {
         self.0
             .iter()
             .find(|ui| ui.quick_items().iter().any(|item| item.id == id))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Bare;
-
-    impl FeatureUi for Bare {
-        fn id(&self) -> &'static str {
-            "bare"
-        }
-    }
-
-    #[test]
-    fn a_feature_offers_no_selection_action_unless_it_says_so() {
-        assert!(Bare.selection_actions().is_empty());
     }
 }

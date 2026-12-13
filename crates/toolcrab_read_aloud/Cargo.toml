@@ -26,3 +26,4 @@ toolcrab_ui.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 rtrb.workspace = true
 sha2.workspace = true
+toolcrab_core = { workspace = true, features = ["test-support"] }

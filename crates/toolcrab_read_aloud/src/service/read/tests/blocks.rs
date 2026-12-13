@@ -7,7 +7,7 @@ use super::*;
 
 /// A page's text and blocks from its blocks' texts and kinds, in order. A `|` in a block's text
 /// is not text: the marker the app reports ends there.
-fn page(blocks: &[(&str, BlockKind)]) -> (String, Vec<TextBlock>) {
+pub(super) fn page(blocks: &[(&str, BlockKind)]) -> (String, Vec<TextBlock>) {
     let mut text = String::new();
     let blocks = blocks
         .iter()

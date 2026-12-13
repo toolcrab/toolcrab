@@ -197,15 +197,16 @@ impl Rig {
         self.read(Source::Clipboard).unwrap()
     }
 
-    /// Reads `text` handed over in the app; the clipboard named as its source is not read.
-    fn read_given(&self, text: &str) -> u64 {
+    /// Reads `text` and its `blocks` handed over in the app; the clipboard named as its source is
+    /// not read.
+    fn read_given(&self, text: &str, blocks: Vec<TextBlock>) -> u64 {
         let reading = Reading {
             source: Source::Clipboard,
             speed: 1.0,
             language: Language::En,
             voices: Chosen::default(),
         };
-        Model::read_given(&*self.model, text.into(), reading).unwrap()
+        Model::read_given(&*self.model, text.into(), blocks, reading).unwrap()
     }
 
     fn outcome(&self, id: u64) -> Outcome {
@@ -607,21 +608,21 @@ fn a_given_text_is_read_with_the_limit_and_nothing_of_a_selection_and_no_source_
     let rig = Rig::new("read-given");
     rig.sources.copy("Copied words.");
     *lock(&rig.sources.on_read) = Some(Box::new(|| panic!("a source was read")));
-    let id = rig.read_given("Given words.");
+    let id = rig.read_given("Given words.", Vec::new());
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
     assert_eq!(rig.spoken(), ["Given words."]);
     assert_eq!(rig.cues(), [Cue::Accepted]);
 
     lock(&rig.sounds.cues).clear();
     let over = format!("{}Words.", "Word word. ".repeat(5));
-    let id = rig.read_given(&over);
+    let id = rig.read_given(&over, Vec::new());
     assert_eq!(rig.ended(id), Outcome::Finished { cut: true });
     assert!(!rig.spoken().concat().contains("Words"));
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Cut]);
 
     for text in ["", " \n\t  ", "."] {
         lock(&rig.sounds.cues).clear();
-        let id = rig.read_given(text);
+        let id = rig.read_given(text, Vec::new());
         assert_eq!(
             rig.ended(id),
             Outcome::Failed(ReadError::NothingSelected),
@@ -636,11 +637,30 @@ fn a_given_text_is_read_with_the_limit_and_nothing_of_a_selection_and_no_source_
     assert_eq!(rig.sources.clipboard_reads.load(Ordering::SeqCst), 0);
 }
 
+#[test]
+fn a_given_text_with_blocks_is_spoken_as_the_same_selection_is() {
+    let rig = Rig::new("read-given-blocks");
+    let (text, blocks) = blocks::page(&[
+        ("Tea\n", BlockKind::Heading),
+        ("• |Boil\n", BlockKind::ListItem),
+        ("• |Pour\n", BlockKind::ListItem),
+    ]);
+    *lock(&rig.sources.selection) = Ok(Found::Text(text.clone(), blocks.clone()));
+    let id = rig.read(Source::Selection).unwrap();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    let selected = rig.spoken();
+    assert_eq!(selected, ["Tea", "Boil", "Pour"]);
+    let id = rig.read_given(&text, blocks);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken()[selected.len()..], selected);
+    rig.silent();
+}
+
 /// Reads `text` handed over in the app, of two units or more, and waits while the second is
 /// being spoken and the first plays.
 fn speaking_given(rig: &Rig, text: &str) -> u64 {
     rig.gates.chunk.set(Some(toolcrab_tts::fake::CHUNKS));
-    let id = rig.read_given(text);
+    let id = rig.read_given(text, Vec::new());
     until("the given text's second unit", || {
         rig.gates.chunk.waits() && rig.spoken().len() == 2
     });
@@ -656,7 +676,7 @@ fn a_given_text_shows_in_the_player_and_a_second_one_replaces_it() {
     assert!(status.reading && status.sample.is_none(), "{status:?}");
     let place = Model::place(&*rig.model).unwrap();
     assert_eq!(place.texts[0].text, "First one here.");
-    let second = rig.read_given("The next text.");
+    let second = rig.read_given("The next text.", Vec::new());
     assert!(second > first);
     assert_eq!(rig.outcome(first), Outcome::Replaced);
     rig.open();

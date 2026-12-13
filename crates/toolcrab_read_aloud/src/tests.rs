@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use std::path::PathBuf;
 
 use toolcrab_core::setting::validate;
+use toolcrab_core::testing::{capture_logs, logged};
 use toolcrab_fetch::set::{DownloadFailure, FailureCause};
 use toolcrab_platform::{Capabilities, Support};
 use toolcrab_tts::models::{Q4, Q8};
@@ -11,7 +12,7 @@ use toolcrab_tts::{Quant, tier};
 
 use super::*;
 use crate::service::DeleteFailure;
-use crate::service::tests::{FakeFetch, FakeSources, SET, deps, folder, install};
+use crate::service::tests::{FakeFetch, FakeSources, SET, deps, folder, install, until};
 
 const GIB: u64 = 1 << 30;
 
@@ -812,8 +813,8 @@ pub(crate) struct ReadsSeven {
     paused: std::sync::atomic::AtomicBool,
     ducks: Mutex<Vec<Option<f32>>>,
     readings: Mutex<Vec<Reading>>,
-    /// The texts `read_given` was handed, with their readings.
-    pub(crate) given: Mutex<Vec<(String, Reading)>>,
+    /// The texts `read_given` was handed, with their blocks and readings.
+    pub(crate) given: Mutex<Vec<(String, Vec<TextBlock>, Reading)>>,
 }
 
 impl Model for ReadsSeven {
@@ -845,8 +846,13 @@ impl Model for ReadsSeven {
         lock(&self.readings).push(reading);
         Ok(7)
     }
-    fn read_given(&self, text: String, reading: Reading) -> std::result::Result<u64, ReadError> {
-        lock(&self.given).push((text, reading));
+    fn read_given(
+        &self,
+        text: String,
+        blocks: Vec<TextBlock>,
+        reading: Reading,
+    ) -> std::result::Result<u64, ReadError> {
+        lock(&self.given).push((text, blocks, reading));
         Ok(7)
     }
     fn outcome(&self, _: u64) -> Option<Outcome> {
@@ -1519,37 +1525,15 @@ fn a_reading_number_is_never_given_again_by_a_model_started_anew() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Every log line of this test binary once `capture_logs` ran.
-static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct Capture;
-
-impl log::Log for Capture {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
-    }
-    fn log(&self, record: &log::Record) {
-        lock(&LOGGED).push(record.args().to_string());
-    }
-    fn flush(&self) {}
-}
-
-static CAPTURE: Capture = Capture;
-
-fn capture_logs() {
-    if log::set_logger(&CAPTURE).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
 #[test]
-fn a_given_text_is_read_and_never_shows_in_an_answer_a_status_a_log_or_a_debug() {
+fn a_given_text_is_read_and_never_shows_in_an_answer_a_status_or_a_log() {
     capture_logs();
+    let from = logged().len();
     let secret = "Quokka marmalade on the windowsill.";
     let (mut feature, dir) = reading_feature("feature-given", true, Arc::default());
     wait_for_state(&mut feature, "ready");
     let shared = feature.shared();
-    let id = shared.read_text(secret.into()).unwrap();
+    let id = shared.read_text(secret.into(), Vec::new()).unwrap();
     let asked = feature
         .handle(Command::new(READ_RESULT, json!({ "reading": id })))
         .unwrap();
@@ -1559,21 +1543,33 @@ fn a_given_text_is_read_and_never_shows_in_an_answer_a_status_a_log_or_a_debug()
         "{ended}"
     );
     let status = run(&mut feature, STATUS).unwrap();
-    let nothing = shared.read_text(".".into()).unwrap();
+    let nothing = shared.read_text(".".into(), Vec::new()).unwrap();
     let asked = feature.handle(Command::new(READ_RESULT, json!({ "reading": nothing })));
     let refused = asked
         .and_then(|asked| follow(&mut feature, asked))
         .unwrap_err()
         .to_string();
     assert_eq!(refused, "Nothing is selected.");
+
+    let replaced = shared.read_text(secret.into(), Vec::new()).unwrap();
+    let last = shared.read_text("Other words here.".into(), Vec::new());
+    assert!(last.is_some_and(|last| last > replaced));
+    let replaced = feature
+        .handle(Command::new(READ_RESULT, json!({ "reading": replaced })))
+        .unwrap();
+    assert_eq!(replaced["state"], "replaced", "{replaced}");
+    let model = Arc::downgrade(&lock(&shared.model).clone().unwrap());
+    feature.stop();
+    // Each reading's thread holds the model until it has ended and logged its end.
+    until("the readings' threads", || model.strong_count() == 0);
+
     let said = [
         ended.to_string(),
         status.to_string(),
         refused,
-        format!("{:?}", shared.reading(Source::Given)),
-        format!("{:?}", shared.status()),
+        replaced.to_string(),
     ];
-    let logged = lock(&LOGGED).clone();
+    let logged = logged().split_off(from);
     assert!(
         logged.iter().any(|line| line.contains("NothingSelected")),
         "the reading's end is logged: {logged:?}"
@@ -1581,14 +1577,19 @@ fn a_given_text_is_read_and_never_shows_in_an_answer_a_status_a_log_or_a_debug()
     for text in said.iter().chain(&logged) {
         assert!(!text.contains("Quokka"), "{text}");
     }
-    feature.stop();
     std::fs::remove_dir_all(&dir).unwrap();
+}
 
+#[test]
+fn a_given_text_is_not_read_while_the_voice_model_is_not_ready_or_the_module_is_off() {
     let (mut feature, dir) = reading_feature("feature-given-unready", false, Arc::default());
     wait_for_state(&mut feature, "no_model");
-    assert_eq!(feature.shared().read_text(secret.into()), None, "refused");
+    assert_eq!(
+        feature.shared().read_text("Words.".into(), Vec::new()),
+        None
+    );
     feature.stop();
     std::fs::remove_dir_all(&dir).unwrap();
     let off = ReadAloudFeature::default().shared();
-    assert_eq!(off.read_text(secret.into()), None, "not running");
+    assert_eq!(off.read_text("Words.".into(), Vec::new()), None);
 }

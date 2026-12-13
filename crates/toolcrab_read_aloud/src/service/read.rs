@@ -1,6 +1,7 @@
-//! A reading: text from the clipboard or the selection, cut to `MAX_READ_CHARS`, prepared into
-//! pieces (`toolcrab_tts::prepare`), each spoken on the voice model's holder and played by
-//! `speech_player::read_aloud` on the app's arbiter. One reading at a time: a new one stops the
+//! A reading: text from the clipboard, the selection or handed over in the app (`Source::Given`,
+//! with its blocks), cut to `MAX_READ_CHARS`, prepared into pieces (`toolcrab_tts::prepare`),
+//! each spoken on the voice model's holder and played by `speech_player::read_aloud` on the
+//! app's arbiter. One reading at a time: a new one stops the
 //! one before; its player starts once the speech voiced lasts until the next piece is voiced, or
 //! at the latest with the second piece voiced (`waits_for_next`). Everything but the refusal of an unready model runs on the reading's own
 //! thread; cues tell each end the user would otherwise have to see. No text leaves the reading.
@@ -962,8 +963,12 @@ impl<E: Engine + 'static> VoiceModel<E> {
     }
 
     /// Starts reading `reading` on a thread; its number, or why not now (told with `tell`).
-    /// `given`: the text of `Source::Given`.
-    pub(super) fn begin(&self, reading: Reading, given: Option<String>) -> Result<u64, ReadError> {
+    /// `given`: the text of `Source::Given` and its blocks.
+    pub(super) fn begin(
+        &self,
+        reading: Reading,
+        given: Option<(String, Vec<TextBlock>)>,
+    ) -> Result<u64, ReadError> {
         let begun = self.begin_job(reading, given);
         if let Err(error) = &begun {
             self.tell(error);
@@ -982,7 +987,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
         }
     }
 
-    fn begin_job(&self, reading: Reading, given: Option<String>) -> Result<u64, ReadError> {
+    fn begin_job(
+        &self,
+        reading: Reading,
+        given: Option<(String, Vec<TextBlock>)>,
+    ) -> Result<u64, ReadError> {
         // Before the look at the recording: one that begins between them changes the era.
         let era = self.arbiter.era();
         let recording = self.arbiter.recording();
@@ -1106,7 +1115,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         job: &Arc<Job>,
         holder: &SpeechHolder<E>,
         reading: Reading,
-        given: Option<String>,
+        given: Option<(String, Vec<TextBlock>)>,
     ) {
         let mut ending = Ending {
             model: self,
@@ -1161,14 +1170,14 @@ impl<E: Engine + 'static> VoiceModel<E> {
         job: &Arc<Job>,
         holder: &SpeechHolder<E>,
         reading: Reading,
-        given: Option<String>,
+        given: Option<(String, Vec<TextBlock>)>,
         cut: &mut bool,
     ) -> Result<Ended, ReadError> {
         let (found, nothing) = match reading.source {
             Source::Clipboard => (self.sources.clipboard(), ReadError::EmptyClipboard),
             Source::Selection => (self.sources.selection(), ReadError::NothingSelected),
             Source::Given => (
-                Ok(given.map_or(Found::Nothing, |text| Found::Text(text, Vec::new()))),
+                Ok(given.map_or(Found::Nothing, |(text, blocks)| Found::Text(text, blocks))),
                 ReadError::NothingSelected,
             ),
             Source::Sample(text) => (

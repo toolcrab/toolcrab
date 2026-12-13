@@ -17,6 +17,7 @@ use toolcrab_core::duck::Ducking;
 use toolcrab_engine_kit::{Budget, Clock, Holder, Keep, NoRoom};
 use toolcrab_fetch::set::{self, DownloadFailure, Downloads, Fetch, ModelState, Report};
 use toolcrab_fetch::{DownloadError, File};
+use toolcrab_platform::TextBlock;
 use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
@@ -155,11 +156,18 @@ pub trait Model: Send + Sync {
     fn stop(&self);
     /// Starts a reading on a thread of its own, stopping the one before: an `Accepted` cue once
     /// there is text, then the speech. Its number for `outcome`, unique while the app runs, or
-    /// why it cannot start now (with its cue). Never blocks.
+    /// why it cannot start now (with its cue). Never blocks. `Source::Given` is for `read_given`
+    /// only: through `read` it ends as nothing selected.
     fn read(&self, reading: Reading) -> Result<u64, ReadError>;
-    /// `read` of `text`, handed over in the app, with `reading`'s settings: read as a selection
-    /// is (its cut, its "nothing selected"); `reading.source` is taken as `Source::Given`.
-    fn read_given(&self, text: String, reading: Reading) -> Result<u64, ReadError>;
+    /// `read` of `text` and its `blocks` (as `SelectionRead::blocks`), handed over in the app,
+    /// with `reading`'s settings: read as a selection is (its blocks, its cut, its "nothing
+    /// selected"); `reading.source` is taken as `Source::Given`.
+    fn read_given(
+        &self,
+        text: String,
+        blocks: Vec<TextBlock>,
+        reading: Reading,
+    ) -> Result<u64, ReadError>;
     /// Where reading `id` is; `None` for a number not given yet, and for 0.
     fn outcome(&self, id: u64) -> Option<Outcome>;
     /// Stops the reading at once, a load or a speech under way too; nothing when none runs, and
@@ -749,12 +757,17 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         self.begin(reading, None)
     }
 
-    fn read_given(&self, text: String, reading: Reading) -> Result<u64, ReadError> {
+    fn read_given(
+        &self,
+        text: String,
+        blocks: Vec<TextBlock>,
+        reading: Reading,
+    ) -> Result<u64, ReadError> {
         let reading = Reading {
             source: Source::Given,
             ..reading
         };
-        self.begin(reading, Some(text))
+        self.begin(reading, Some((text, blocks)))
     }
 
     fn outcome(&self, id: u64) -> Option<Outcome> {

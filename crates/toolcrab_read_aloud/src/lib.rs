@@ -27,7 +27,7 @@ use toolcrab_fetch::UreqHttp;
 use toolcrab_fetch::set::{HttpFetch, ModelState};
 use toolcrab_platform::{
     Capability, Pasteboard, PasteboardContent, PasteboardRead, Selected, SelectionEnd,
-    SelectionHold,
+    SelectionHold, TextBlock,
 };
 use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_speech::cue::{Cue, play_cue};
@@ -624,12 +624,14 @@ impl Shared {
         }
     }
 
-    /// Reads `text`, handed over in the app, as a read command reads a selection: it replaces
-    /// the reading that runs, and a refusal is told as `begin` tells it. The reading's number;
-    /// `None` when refused or while the service does not run.
-    pub(crate) fn read_text(&self, text: String) -> Option<u64> {
+    /// Reads `text` and its `blocks` (as `SelectionRead::blocks`), handed over in the app, as a
+    /// read command reads a selection: it replaces the reading that runs, and a refusal is told
+    /// as `begin` tells it. The reading's number; `None` when refused or while the service does
+    /// not run.
+    pub(crate) fn read_text(&self, text: String, blocks: Vec<TextBlock>) -> Option<u64> {
         let model = lock(&self.model).clone()?;
-        model.read_given(text, self.reading(Source::Given)).ok()
+        let reading = self.reading(Source::Given);
+        model.read_given(text, blocks, reading).ok()
     }
 
     fn publish(&self, status: Option<Status>) {

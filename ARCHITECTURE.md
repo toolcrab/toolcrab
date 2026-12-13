@@ -15,7 +15,9 @@ Toolcrab is one binary built from a Cargo workspace.
   nor the windows that show them.
 - **Every action is a command.** A feature declares `CommandSpec`s and runs them in
   `Feature::handle`. The UI, the CLI and the MCP server use the same commands, so they share
-  validation and errors.
+  validation and errors. The one exception is a selection action (`SelectionAction`, section 4):
+  it is UI only and gets the selected text in process, so the text never passes through command
+  arguments or the agent log. Its id has the `<feature>.<what>` form, but it is not a command.
 - **OS calls live in one crate.** `toolcrab_platform` wraps macOS, Linux and Windows behind one
   portable API. Nearly all `unsafe` code and FFI is there (exceptions in section 7).
 - **Dictation runs on the machine.** `toolcrab_speech` (whisper.cpp) and `toolcrab_llm`
@@ -125,7 +127,7 @@ Rules the diagram encodes:
 | `toolcrab_media` | Play / pause, next, previous; a quick item and a widget |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
-| `toolcrab_read_aloud` | Read aloud: its voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection or the clipboard with its cues, its controls (pause, resume, previous, repeat, seek to a unit, a pause that ends after `PAUSE_LIMIT`), the holder that lowers other apps while it sounds (`toolcrab_core::duck`), a voice per language and its sample, the `[read_aloud]` settings, `read_aloud.status`, the quick-strip buttons, the player bar in the one panel place (`ui/player`) and the Settings page; offered only where a tier exists |
+| `toolcrab_read_aloud` | Read aloud: its voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection, the clipboard or a text handed over in the app (a selection action) with its cues, its controls (pause, resume, previous, repeat, seek to a unit, a pause that ends after `PAUSE_LIMIT`), the holder that lowers other apps while it sounds (`toolcrab_core::duck`), a voice per language and its sample, the `[read_aloud]` settings, `read_aloud.status`, the quick-strip buttons, the player bar in the one panel place (`ui/player`) and the Settings page; offered only where a tier exists |
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
@@ -226,6 +228,7 @@ that does not parse is "not asked".
 | `attention`, `attention_rank`, `needs_accessibility` | Its attention items |
 | `observe_attention`, `observe_quick`, `has_badge`, `badge` | When to rebuild; the sidebar count |
 | `hotkey` | A global hotkey that opens its section |
+| `selection_actions` | Its actions on a selected text, shown by the popup at a selection; each runs in process on the main thread |
 | `settings`, `settings_page`, `live` | Its registry settings, its declared page, what applies a change at once |
 
 Ranks are plain numbers in the declarations; a new feature picks a free one.
@@ -714,7 +717,9 @@ its own: the text (the selection through `SelectionSource::read`, never through 
 clipboard's text), cut to `MAX_READ_CHARS`, is cut into pieces by `toolcrab_tts::prepare`,
 spoken on the voice model's holder and played by `speech_player::read_aloud` on the app's
 `Arbiter`; a new reading or `read_aloud.stop` ends the one before. A cue says that there was
-text, and each end not otherwise heard (nothing to read, an error, a cut text: `Cue::Cut`). An
+text, and each end not otherwise heard (nothing to read, an error, a cut text: `Cue::Cut`). Read
+aloud's selection action reads a text handed over in the app (`Model::read_given`, with the
+selection's blocks) as a selection is read, with no command and no answer. An
 error (every one with the error cue) is also posted as a system notification with
 `read_error_text` in the app's language, once per reading, so a screen reader says why; a
 recording, a stop and a replaced reading post none. No answer, log line, notification or status
@@ -1236,7 +1241,8 @@ Invariants:
   `FakeClock`, `FakeRunner` (every Homebrew upgrade is tested only against it), `FakeBackend`
   (MCP), `FakeHal`, `FakeSystem` (agents), fake speech engines, `toolcrab_llm::fake` and
   `toolcrab_tts::fake`; `toolcrab_tts`'s process tests run a scripted `toolcrab-tts`.
-  `toolcrab_core::testing` (feature `test-support`) gives a temporary directory guard.
+  `toolcrab_core::testing` (feature `test-support`) gives a temporary directory guard and a
+  logger that keeps the log lines of a test binary (`capture_logs`, `logged`).
 - **Golden outputs** in `crates/toolcrab/src/snapshots/`: `settings.list`,
   `toolcrab.capabilities`, the MCP tool list and the UI declarations, byte for byte.
   `TOOLCRAB_BLESS=1 cargo test` rewrites them after an intended change.

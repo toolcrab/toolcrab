@@ -2,6 +2,7 @@
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 /// A fresh empty directory under the system temp dir, removed again when dropped. Keep it in
 /// a variable for as long as the test uses the directory.
@@ -126,6 +127,45 @@ pub fn set_mode(path: &Path, mode: u32) {
 #[track_caller]
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) {
     std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Capture;
+
+impl log::Log for Capture {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        let line = record.args().to_string();
+        LOGGED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(line);
+    }
+
+    fn flush(&self) {}
+}
+
+/// Keeps every log line of this test binary, of every level, from now on for [`logged`]. The
+/// first call sets the binary's logger; a later one, or one after another logger was set, does
+/// nothing.
+pub fn capture_logs() {
+    static CAPTURE: Capture = Capture;
+    if log::set_logger(&CAPTURE).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
+/// The messages logged since [`capture_logs`] first ran, in order, from every thread and test
+/// of this binary.
+pub fn logged() -> Vec<String> {
+    LOGGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 #[cfg(test)]
