@@ -189,7 +189,7 @@ settings:
       fields:
         label: "Text in Textfeldern"
       apps:
-        label: "Kopieren beim Markieren je App"
+        label: "Schnellaktion je App"
     audio:
       sort:
         label: "Spielende Apps zuerst"
@@ -442,9 +442,9 @@ settings:
       others: "Zum Einsetzen drückt Toolcrab in der aktiven App %{cmd}V. Das System fragt einmal: Fernsteuerung einschalten und teilen. Nach jedem Einsetzen erscheint oben am Bildschirm einige Sekunden lang eine Freigabe-Anzeige."
     accessibility_why_caret: "Das Panel am Textcursor erfordert Bedienungshilfen, damit Toolcrab in der aktiven App lesen darf, wo der Textcursor steht."
     accessibility_why_both: "Einsetzen und das Panel am Textcursor erfordern Bedienungshilfen, damit Toolcrab in der aktiven App einsetzen und lesen darf, wo der Textcursor steht."
-    accessibility_why_select: "Kopieren beim Markieren erfordert Bedienungshilfen, damit Toolcrab den markierten Text lesen darf."
+    accessibility_why_select: "Aktionen mit markiertem Text erfordern Bedienungshilfen, damit Toolcrab den markierten Text lesen darf."
     copy_on_select_description:
-      macos: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange dies an ist, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
+      macos: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange es markierten Text liest, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
       others: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen."
     select_read_only_description: "Webseiten, Dokumente, Chats – in jeder App."
     select_fields_description:

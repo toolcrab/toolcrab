@@ -195,7 +195,7 @@ settings:
       fields:
         label: "Texto em campos de texto"
       apps:
-        label: "Copiar ao selecionar por app"
+        label: "Ação rápida por app"
     audio:
       sort:
         label: "Apps em reprodução primeiro"
@@ -448,9 +448,9 @@ settings:
       others: "Para colar, o Toolcrab pressiona %{cmd}V por você no app ativo. O sistema pergunta uma vez: ative a interação remota e compartilhe. Depois de cada colagem, um indicador de compartilhamento aparece no alto da tela por alguns segundos."
     accessibility_why_caret: "Mostrar o painel junto ao cursor requer Acessibilidade, para que o Toolcrab possa saber onde está o cursor no app ativo."
     accessibility_why_both: "Colar e mostrar o painel junto ao cursor requerem Acessibilidade, para que o Toolcrab possa colar por você e saber onde está o cursor no app ativo."
-    accessibility_why_select: "Copiar ao selecionar requer Acessibilidade, para que o Toolcrab possa ler o texto selecionado."
+    accessibility_why_select: "Agir sobre o texto selecionado requer Acessibilidade, para que o Toolcrab possa ler o texto selecionado."
     copy_on_select_description:
-      macos: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto isto estiver ligado; ferramentas que organizam janelas podem movê-las com menos fluidez."
+      macos: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto lê as seleções; ferramentas que organizam janelas podem movê-las com menos fluidez."
       others: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos."
     select_read_only_description: "Páginas web, documentos, chats — em todos os apps."
     select_fields_description:

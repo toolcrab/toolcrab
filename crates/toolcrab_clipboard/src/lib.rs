@@ -347,7 +347,7 @@ pub(crate) fn selection_specs() -> Vec<SettingSpec> {
         ),
         spec(
             "apps",
-            "Copy on select per app",
+            "Quick action per app",
             Kind::Table {
                 command: SELECT_APP,
             },

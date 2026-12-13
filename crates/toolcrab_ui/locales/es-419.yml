@@ -195,7 +195,7 @@ settings:
       fields:
         label: "Texto en campos de texto"
       apps:
-        label: "Copiar al seleccionar por app"
+        label: "Acción rápida por app"
     audio:
       sort:
         label: "Primero las apps que reproducen"
@@ -448,9 +448,9 @@ settings:
       others: "Para pegar, Toolcrab presiona %{cmd}V por ti en la app activa. El sistema lo pregunta una vez: activa la interacción remota y comparte. Después de cada pegado, aparece unos segundos un indicador de uso compartido en la parte superior de la pantalla."
     accessibility_why_caret: "Mostrar el panel junto al cursor requiere Accesibilidad, para que Toolcrab pueda saber dónde está el cursor en la app activa."
     accessibility_why_both: "Pegar y mostrar el panel junto al cursor requieren Accesibilidad, para que Toolcrab pueda pegar por ti y saber dónde está el cursor en la app activa."
-    accessibility_why_select: "Copiar al seleccionar requiere Accesibilidad, para que Toolcrab pueda leer el texto seleccionado."
+    accessibility_why_select: "Actuar sobre el texto seleccionado requiere Accesibilidad, para que Toolcrab pueda leer el texto seleccionado."
     copy_on_select_description:
-      macos: "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras esto esté activado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez."
+      macos: "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras lee el texto seleccionado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez."
       others: "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen."
     select_read_only_description: "Páginas web, documentos, chats: en todas las apps."
     select_fields_description:

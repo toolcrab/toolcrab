@@ -560,7 +560,7 @@ pub fn selection_groups(settings: &Settings) -> Vec<Group> {
 /// The quick action: its choice, and while one is chosen the kinds of text (text that cannot be
 /// edited only where the system tells it apart: `tells_editability`), the per-app list and the
 /// permission it needs (on a system where reading the selection needs one). Copy runs in the
-/// clipboard, so while `clipboard_on` is false its description says to turn the module on.
+/// clipboard, so while `clipboard_on` is false its description only says to turn the module on.
 fn quick_action_group(action: QuickAction, clipboard_on: bool, tells_editability: bool) -> Group {
     let row = |label, control, description| {
         Row::new(Text::SettingLabel(label), control)
@@ -581,11 +581,7 @@ fn quick_action_group(action: QuickAction, clipboard_on: bool, tells_editability
         (QuickAction::Copy, true) => {
             Text::Key(key!("settings.clipboard.copy_on_select_description"))
         }
-        (QuickAction::Copy, false) => Text::Plain(format!(
-            "{}\n{}",
-            t!("settings.clipboard.copy_on_select_description"),
-            t!("settings.selection.clipboard_off")
-        )),
+        (QuickAction::Copy, false) => Text::Key(key!("settings.selection.clipboard_off")),
     };
     let main = row(
         "selection.quick_action",
@@ -982,10 +978,7 @@ mod tests {
         };
         let note = t!("settings.selection.clipboard_off");
         let copy = t!("settings.clipboard.copy_on_select_description");
-        assert_eq!(
-            description(QuickAction::Copy, false),
-            format!("{copy}\n{note}")
-        );
+        assert_eq!(description(QuickAction::Copy, false), note);
         assert_eq!(description(QuickAction::Copy, true), copy);
         for clipboard_on in [true, false] {
             assert_eq!(

@@ -197,7 +197,7 @@ settings:
       fields:
         label: "Text in text fields"
       apps:
-        label: "Copy on select per app"
+        label: "Quick action per app"
     audio:
       sort:
         label: "Playing apps first"
@@ -450,9 +450,9 @@ settings:
       others: "To paste, Toolcrab presses %{cmd}V for you in the active app. The system asks once: Remote Desktop → turn on Allow Remote Interaction → Share. After each paste, a sharing indicator shows at the top of the screen for a few seconds."
     accessibility_why_caret: "Showing the panel at the caret needs Accessibility, so Toolcrab may read where the caret is in the active app."
     accessibility_why_both: "Pasting and showing the panel at the caret need Accessibility, so Toolcrab may paste for you and read where the caret is in the active app."
-    accessibility_why_select: "Copy on select needs Accessibility, so Toolcrab may read the text you select."
+    accessibility_why_select: "Acting on selected text needs Accessibility, so Toolcrab may read the text you select."
     copy_on_select_description:
-      macos: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while this is on; window-arranging tools may move those windows less smoothly."
+      macos: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while it reads selections; window-arranging tools may move those windows less smoothly."
       others: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read."
     select_read_only_description: "Web pages, documents, chats — in every app."
     select_fields_description:
