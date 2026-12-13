@@ -32,6 +32,11 @@ pub use press::{
 /// The fewest characters (without the surrounding whitespace) a copied selection has.
 pub const MIN_CHARS: usize = 2;
 
+/// Whether `text` has fewer than `MIN_CHARS` characters without the surrounding whitespace.
+pub fn too_short(text: &str) -> bool {
+    text.trim().chars().nth(MIN_CHARS - 1).is_none()
+}
+
 /// Why a gesture never presses an app's own Copy, whatever the app and the switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoPress {
@@ -97,6 +102,8 @@ struct Hub {
     /// The end being read and its read, while that read is in flight and no gesture came since.
     reading: Mutex<Option<(SelectionEnd, Arc<Slot>)>>,
     gestures: AtomicU64,
+    /// The reads of the source started since the last gesture.
+    reads: AtomicU64,
     /// What a press of an app's Copy gave for the gesture it was made at, for the fetchers.
     copied: Mutex<Copied>,
 }
@@ -213,6 +220,7 @@ impl SelectionHub {
                 watching: Mutex::default(),
                 reading: Mutex::default(),
                 gestures: AtomicU64::new(0),
+                reads: AtomicU64::new(0),
                 copied: Mutex::default(),
             }),
             watch: Rc::default(),
@@ -268,6 +276,7 @@ impl Hub {
             copied.slot = None;
         }
         *lock(&self.reading) = None;
+        self.reads.store(0, Ordering::SeqCst);
         let watching = lock(&self.watching).clone();
         for waiting in &watching {
             match gesture {
@@ -379,6 +388,11 @@ impl Listener {
         }
     }
 
+    /// Whether this listener fetches.
+    pub fn fetching(&self) -> bool {
+        self.fetching
+    }
+
     /// Starts (`on`) or stops this listener's fetching: while one listener fetches, the hub
     /// keeps what a press of an app's Copy gives for the gesture it was made at
     /// (`PressEngine::fetch_text`); once none does, it drops it and keeps nothing. A press made
@@ -454,6 +468,12 @@ impl Inbox {
         self.hub.gestures.load(Ordering::SeqCst)
     }
 
+    /// How many reads of the source started since the last gesture; an ask that joined a read
+    /// in flight (`read`) starts none.
+    pub fn reads(&self) -> u64 {
+        self.hub.reads.load(Ordering::SeqCst)
+    }
+
     /// Whether the listener was dropped.
     pub fn stopped(&self) -> bool {
         lock(&self.waiting.state).1
@@ -524,6 +544,7 @@ impl Inbox {
                 _ => {
                     let slot = Arc::<Slot>::default();
                     *reading = Some((end, slot.clone()));
+                    self.hub.reads.fetch_add(1, Ordering::SeqCst);
                     (slot, true)
                 }
             }
@@ -812,6 +833,64 @@ mod tests {
         assert_eq!(fake.reads(), 1, "read once");
         assert_eq!(fake.0.watches.load(Ordering::SeqCst), 1, "watched once");
         assert_eq!(holding(&hub), 0, "nothing kept");
+    }
+
+    #[test]
+    fn the_reads_of_a_gesture_count_each_read_started_until_the_next_gesture() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let (a, b) = (watching(&hub), watching(&hub));
+        fake.hold(true);
+        assert!(fake.gesture(SelectionGesture::Selected(end_at(1.0))));
+        let (a, b) = (a.inbox(), b.inbox());
+        let end = a.next(None).unwrap().unwrap();
+        assert_eq!(a.reads(), 0, "none yet");
+        let first = std::thread::spawn({
+            let a = a.clone();
+            move || a.read(end).unwrap()
+        });
+        assert!(wait(|| fake.reads() == 1));
+        let joined = std::thread::spawn({
+            let b = b.clone();
+            move || b.read(end).unwrap()
+        });
+        assert!(wait(|| holding(&hub) == 3), "the second joined");
+        fake.hold(false);
+        first.join().unwrap();
+        joined.join().unwrap();
+        assert_eq!((a.reads(), b.reads()), (1, 1), "a joined ask starts none");
+        b.read(end).unwrap();
+        assert_eq!(a.reads(), 2, "an ask after the read ended starts one");
+        assert!(fake.gesture(SelectionGesture::Click));
+        assert_eq!(a.reads(), 0, "a gesture starts the count again");
+    }
+
+    #[test]
+    fn too_short_counts_the_characters_without_the_surrounding_whitespace() {
+        let short = "a".repeat(MIN_CHARS - 1);
+        for (text, want) in [
+            (String::new(), true),
+            ("   ".into(), true),
+            (short.clone(), true),
+            (format!("  {short}\n"), true),
+            ("é".repeat(MIN_CHARS - 1), true),
+            ("é".repeat(MIN_CHARS), false),
+            (format!(" {} ", "b".repeat(MIN_CHARS)), false),
+        ] {
+            assert_eq!(too_short(&text), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_listener_tells_whether_it_fetches_and_stops_fetching_when_stopped() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let mut listener = watching(&hub);
+        assert!(!listener.fetching());
+        listener.set_fetching(true);
+        assert!(listener.fetching());
+        listener.stop();
+        assert!(!listener.fetching() && !listener.watching());
     }
 
     #[test]

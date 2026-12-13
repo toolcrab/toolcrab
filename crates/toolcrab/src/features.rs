@@ -17,7 +17,7 @@ use toolcrab_ui::host::Host;
 use toolcrab_ui::{Presentation, t};
 
 use crate::settings_window::SettingsPage;
-use crate::{island, main_window, popover, settings};
+use crate::{island, main_window, pill, popover, settings};
 
 /// Features registered without a UI of their own: the island is the app's own surface
 /// (`island.rs`, its page in `settings_window`).
@@ -52,6 +52,8 @@ pub struct AppFeatures {
     pub uis: UiRegistry,
     /// Where the features post closed-island notices and activities.
     pub notifier: Notifier,
+    /// The app's selections and press engine, the ones copy on select has, for the pill.
+    pub selection: (SelectionHub, PressEngine),
 }
 
 impl AppFeatures {
@@ -74,11 +76,26 @@ fn memory_budget(memory: Option<u64>) -> u64 {
         .map_or(u64::MAX, |bytes| bytes / 2)
 }
 
+/// The clipboard feature on the app's one hub of selections and one press engine, and clones
+/// of both for the pill, so the two press through the same marks.
+fn clipboard_on_selections(
+    notifier: &Notifier,
+) -> (
+    toolcrab_clipboard::ClipboardFeature,
+    (SelectionHub, PressEngine),
+) {
+    let hub = SelectionHub::new(toolcrab_platform::system_selection);
+    let engine = PressEngine::default();
+    let clipboard = toolcrab_clipboard::ClipboardFeature::default()
+        .with_notifier(notifier.clone())
+        .with_selection(hub.clone(), engine.clone());
+    (clipboard, (hub, engine))
+}
+
 pub fn all_features() -> AppFeatures {
     let notifier = Notifier::default();
     let ducking = Ducking::default();
-    let selection = SelectionHub::new(toolcrab_platform::system_selection);
-    let press = PressEngine::default();
+    let (clipboard, selection) = clipboard_on_selections(&notifier);
     let arbiter = Arbiter::default();
     let budget = Arc::new(Budget::new(memory_budget(
         toolcrab_platform::machine_facts().memory,
@@ -87,12 +104,9 @@ pub fn all_features() -> AppFeatures {
         features: Vec::new(),
         uis: UiRegistry::default(),
         notifier: notifier.clone(),
+        selection,
     };
-    app.add(
-        toolcrab_clipboard::ClipboardFeature::default()
-            .with_notifier(notifier.clone())
-            .with_selection(selection, press),
-    );
+    app.add(clipboard);
     app.add(
         toolcrab_audio::AudioFeature::default()
             .with_notifier(notifier.clone())
@@ -238,6 +252,7 @@ pub fn start_features(cx: &mut App) {
         features,
         uis,
         notifier,
+        selection: (hub, engine),
     } = all_features();
     install_host(cx);
     cx.set_global(island::Notices(notifier));
@@ -257,8 +272,18 @@ pub fn start_features(cx: &mut App) {
     }
     cx.set_global(Features(registry));
     island::sync(cx);
+    // Copy on select need not run: the hub and the engine need nothing it starts. macOS only:
+    // elsewhere no end tells where the pointer was, so it would watch and read for nothing.
+    if cfg!(target_os = "macos")
+        && toolcrab_platform::capabilities().offers(Some(Capability::SelectionCopy))
+    {
+        pill::start(hub, engine, cx);
+    }
     cx.on_app_quit(|cx| {
         cx.global_mut::<Features>().0.sync(&|_| false);
+        if cx.has_global::<pill::Pill>() {
+            pill::set_on(false, cx);
+        }
         toolcrab_platform::finish_selection_work(std::time::Duration::from_secs(1));
         if !toolcrab_read_aloud::service::finish_stops(std::time::Duration::from_secs(2)) {
             log::warn!("read aloud: the speech helper may outlive the app");
@@ -428,6 +453,18 @@ mod tests {
         let model = section.get("model").and_then(|v| v.as_str());
         let memory = toolcrab_platform::machine_facts().memory;
         assert_eq!(model, toolcrab_dictation::fresh_model(memory));
+    }
+
+    #[test]
+    fn the_pill_and_copy_on_select_press_through_one_engines_marks() {
+        let (clipboard, (_, engine)) = clipboard_on_selections(&Notifier::default());
+        let clipboards = clipboard.press_engine().expect("copy on select is wired");
+        assert!(Arc::ptr_eq(&clipboards.marks(), &engine.marks()));
+        let other = PressEngine::default();
+        assert!(
+            !Arc::ptr_eq(&other.marks(), &engine.marks()),
+            "the check can fail"
+        );
     }
 
     #[test]

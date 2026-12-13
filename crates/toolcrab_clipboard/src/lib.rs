@@ -416,6 +416,11 @@ impl ClipboardFeature {
         self
     }
 
+    /// The press engine copy on select presses an app's own Copy through (`with_selection`).
+    pub fn press_engine(&self) -> Option<&PressEngine> {
+        self.selection.as_ref().map(|(_, engine)| engine)
+    }
+
     /// A read handle for the UI, valid whether or not the feature runs.
     pub fn clipboard_handle(&self) -> ClipboardHandle {
         ClipboardHandle {

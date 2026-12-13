@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use toolcrab_core::selection::{MIN_CHARS, is_own_app};
+use toolcrab_core::selection::{is_own_app, too_short};
 pub use toolcrab_platform::Editability;
 use toolcrab_platform::{AppId, CopyFocus, OsWords};
 
@@ -135,7 +135,7 @@ pub fn decide(
     if trimmed.is_empty() {
         return skip(Skip::Blank);
     }
-    if trimmed.chars().nth(MIN_CHARS - 1).is_none() {
+    if too_short(trimmed) {
         return skip(Skip::TooShort);
     }
     if text.chars().nth(MAX_TEXT_CHARS).is_some() {

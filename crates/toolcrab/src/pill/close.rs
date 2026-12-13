@@ -1,0 +1,356 @@
+//! When a shown pill closes: a press outside it, a newer gesture, another app coming to the
+//! front, its time running out while the pointer is not over it, the switch going off, or one
+//! of its buttons clicked. Pure: the time is passed in.
+
+use std::time::{Duration, Instant};
+
+use toolcrab_platform::ScreenRect;
+
+/// How long a pill stays while the pointer is not over it.
+pub const TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Why a pill closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    /// A press outside its frame.
+    OutsidePress,
+    /// A newer gesture was counted, or a newer pill replaced it.
+    NewGesture,
+    /// Another app came to the front.
+    AppSwitch,
+    /// Its time ran out (`TIMEOUT`).
+    Timeout,
+    /// The pill was switched off.
+    SwitchedOff,
+    /// One of its buttons was clicked.
+    Clicked,
+}
+
+impl CloseReason {
+    /// The reason in the log's words.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OutsidePress => "a press outside",
+            Self::NewGesture => "a newer gesture",
+            Self::AppSwitch => "another app in front",
+            Self::Timeout => "its time ran out",
+            Self::SwitchedOff => "switched off",
+            Self::Clicked => "a button clicked",
+        }
+    }
+
+    /// Whether the hub forgets the copied text of the pill's gesture at this close; a click
+    /// leaves it to the button, which still fetches it.
+    pub fn forgets(self) -> bool {
+        self != Self::Clicked
+    }
+}
+
+/// What happened to a shown pill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Event {
+    /// A pointer button went down at this point (global points).
+    Pressed((f64, f64)),
+    /// The hub counted this many gestures.
+    Counted(u64),
+    /// Another app came to the front.
+    AppSwitched,
+    /// The pointer moved to this point.
+    Moved((f64, f64)),
+    /// Time passed: a close that is due happens now.
+    Tick,
+    SwitchedOff,
+    Clicked,
+}
+
+/// A pill that closed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Closed {
+    pub reason: CloseReason,
+    /// The gesture count it was shown for.
+    pub gestures: u64,
+    pub shown_for: Duration,
+}
+
+/// The pill shown now, if any, and when it closes.
+#[derive(Debug, Default)]
+pub struct Closer {
+    open: Option<Open>,
+}
+
+#[derive(Debug)]
+struct Open {
+    gestures: u64,
+    frame: ScreenRect,
+    since: Instant,
+    /// The time it may still stay while the pointer is not over it, counted from `running`.
+    left: Duration,
+    /// Since when its time runs; `None` while the pointer is over it.
+    running: Option<Instant>,
+}
+
+impl Closer {
+    /// Shows a pill for the gesture counted `gestures` at `frame`; the one shown before closes
+    /// as `NewGesture`.
+    pub fn show(&mut self, gestures: u64, frame: ScreenRect, now: Instant) -> Option<Closed> {
+        let replaced = self.close(CloseReason::NewGesture, now);
+        self.open = Some(Open {
+            gestures,
+            frame,
+            since: now,
+            left: TIMEOUT,
+            running: Some(now),
+        });
+        replaced
+    }
+
+    /// When the pill shown now times out; `None` while nothing is shown or the pointer is over
+    /// it.
+    pub fn deadline(&self) -> Option<Instant> {
+        let open = self.open.as_ref()?;
+        open.running.map(|since| since + open.left)
+    }
+
+    /// Takes `event` at `now`; the pill that closed, if one did. A move over the pill stops its
+    /// time and a move off it lets the time left run on.
+    pub fn on(&mut self, event: Event, now: Instant) -> Option<Closed> {
+        let open = self.open.as_mut()?;
+        let reason = match event {
+            Event::Pressed(at) if !open.frame.contains(at) => CloseReason::OutsidePress,
+            Event::Counted(gestures) if gestures > open.gestures => CloseReason::NewGesture,
+            Event::AppSwitched => CloseReason::AppSwitch,
+            Event::Moved(at) => {
+                let over = open.frame.contains(at);
+                match open.running {
+                    Some(since) if over => {
+                        open.left = open
+                            .left
+                            .saturating_sub(now.saturating_duration_since(since));
+                        open.running = None;
+                    }
+                    None if !over => open.running = Some(now),
+                    _ => {}
+                }
+                return None;
+            }
+            Event::Tick if open.running.is_some_and(|since| now >= since + open.left) => {
+                CloseReason::Timeout
+            }
+            Event::SwitchedOff => CloseReason::SwitchedOff,
+            Event::Clicked => CloseReason::Clicked,
+            Event::Pressed(_) | Event::Counted(_) | Event::Tick => return None,
+        };
+        self.close(reason, now)
+    }
+
+    fn close(&mut self, reason: CloseReason, now: Instant) -> Option<Closed> {
+        let open = self.open.take()?;
+        Some(Closed {
+            reason,
+            gestures: open.gestures,
+            shown_for: now.saturating_duration_since(open.since),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: ScreenRect = ScreenRect {
+        x: 100.0,
+        y: 200.0,
+        width: 180.0,
+        height: 36.0,
+    };
+    const INSIDE: (f64, f64) = (150.0, 210.0);
+    const OUTSIDE: (f64, f64) = (50.0, 210.0);
+
+    impl Closer {
+        fn shown(&self) -> Option<u64> {
+            self.open.as_ref().map(|open| open.gestures)
+        }
+
+        fn frame(&self) -> Option<ScreenRect> {
+            self.open.as_ref().map(|open| open.frame)
+        }
+    }
+
+    fn ms(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    /// A closer showing the pill for gesture 3 at `FRAME` since `start`.
+    fn shown(start: Instant) -> Closer {
+        let mut closer = Closer::default();
+        assert_eq!(closer.show(3, FRAME, start), None, "nothing shown before");
+        closer
+    }
+
+    fn closed(reason: CloseReason, shown_for: Duration) -> Option<Closed> {
+        Some(Closed {
+            reason,
+            gestures: 3,
+            shown_for,
+        })
+    }
+
+    #[test]
+    fn a_press_outside_closes_at_once_and_one_inside_or_on_an_edge_does_not() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        for at in [INSIDE, (FRAME.x, FRAME.y)] {
+            assert_eq!(
+                closer.on(Event::Pressed(at), start + ms(10)),
+                None,
+                "{at:?}"
+            );
+        }
+        assert_eq!(closer.shown(), Some(3));
+        assert_eq!(
+            closer.on(Event::Pressed(OUTSIDE), start + ms(20)),
+            closed(CloseReason::OutsidePress, ms(20))
+        );
+        assert_eq!(closer.shown(), None);
+        let edge = (FRAME.x + FRAME.width, FRAME.y);
+        let mut closer = shown(start);
+        assert_eq!(
+            closer.on(Event::Pressed(edge), start),
+            closed(CloseReason::OutsidePress, Duration::ZERO),
+            "the right edge is outside"
+        );
+    }
+
+    #[test]
+    fn only_a_newer_gesture_closes() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        for count in [2, 3] {
+            assert_eq!(closer.on(Event::Counted(count), start), None, "{count}");
+        }
+        assert_eq!(
+            closer.on(Event::Counted(4), start + ms(5)),
+            closed(CloseReason::NewGesture, ms(5))
+        );
+    }
+
+    #[test]
+    fn a_new_show_replaces_the_shown_pill_as_a_newer_gesture() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        let other = ScreenRect { x: 500.0, ..FRAME };
+        assert_eq!(
+            closer.show(4, other, start + ms(40)),
+            closed(CloseReason::NewGesture, ms(40))
+        );
+        assert_eq!((closer.shown(), closer.frame()), (Some(4), Some(other)));
+        assert_eq!(
+            closer.deadline(),
+            Some(start + ms(40) + TIMEOUT),
+            "a new time"
+        );
+    }
+
+    #[test]
+    fn another_app_the_switch_and_a_click_close_with_their_reasons() {
+        let start = Instant::now();
+        for (event, reason) in [
+            (Event::AppSwitched, CloseReason::AppSwitch),
+            (Event::SwitchedOff, CloseReason::SwitchedOff),
+            (Event::Clicked, CloseReason::Clicked),
+        ] {
+            let mut closer = shown(start);
+            assert_eq!(closer.on(event, start + ms(7)), closed(reason, ms(7)));
+        }
+    }
+
+    #[test]
+    fn every_close_but_a_click_forgets_the_copied_text() {
+        use CloseReason::*;
+        let reasons = [
+            OutsidePress,
+            NewGesture,
+            AppSwitch,
+            Timeout,
+            SwitchedOff,
+            Clicked,
+        ];
+        let forgets: Vec<bool> = reasons.iter().map(|reason| reason.forgets()).collect();
+        assert_eq!(forgets, [true, true, true, true, true, false]);
+    }
+
+    #[test]
+    fn it_times_out_after_its_time_and_not_before() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        assert_eq!(closer.deadline(), Some(start + TIMEOUT));
+        let early = start + TIMEOUT - ms(1);
+        assert_eq!(closer.on(Event::Tick, early), None, "not yet");
+        assert_eq!(
+            closer.on(Event::Tick, start + TIMEOUT),
+            closed(CloseReason::Timeout, TIMEOUT)
+        );
+        assert_eq!(closer.deadline(), None);
+    }
+
+    #[test]
+    fn the_time_stops_over_the_pill_and_runs_on_with_what_was_left() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        assert_eq!(closer.on(Event::Moved(OUTSIDE), start + ms(500)), None);
+        assert_eq!(
+            closer.deadline(),
+            Some(start + TIMEOUT),
+            "a move off it changes nothing"
+        );
+        assert_eq!(closer.on(Event::Moved(INSIDE), start + ms(1000)), None);
+        assert_eq!(closer.deadline(), None, "stopped over it");
+        let long_after = start + TIMEOUT * 3;
+        assert_eq!(
+            closer.on(Event::Tick, long_after),
+            None,
+            "no timeout over it"
+        );
+        assert_eq!(closer.on(Event::Moved(INSIDE), long_after), None);
+        assert_eq!(closer.deadline(), None, "still over it");
+        assert_eq!(closer.on(Event::Moved(OUTSIDE), long_after), None);
+        let left = TIMEOUT - ms(1000);
+        assert_eq!(
+            closer.deadline(),
+            Some(long_after + left),
+            "the time left, not anew"
+        );
+        assert_eq!(closer.on(Event::Tick, long_after + left - ms(1)), None);
+        assert_eq!(
+            closer.on(Event::Tick, long_after + left),
+            closed(CloseReason::Timeout, TIMEOUT * 3 + left)
+        );
+    }
+
+    #[test]
+    fn a_closer_with_nothing_shown_takes_every_event_as_nothing() {
+        let now = Instant::now();
+        let mut closer = Closer::default();
+        for event in [
+            Event::Pressed(OUTSIDE),
+            Event::Counted(9),
+            Event::AppSwitched,
+            Event::Moved(INSIDE),
+            Event::Tick,
+            Event::SwitchedOff,
+            Event::Clicked,
+        ] {
+            assert_eq!(closer.on(event, now + TIMEOUT * 2), None, "{event:?}");
+        }
+        assert_eq!((closer.shown(), closer.deadline()), (None, None));
+    }
+
+    #[test]
+    fn a_closed_pill_takes_no_more_events() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        assert!(closer.on(Event::AppSwitched, start).is_some());
+        assert_eq!(closer.on(Event::Pressed(OUTSIDE), start), None);
+        assert_eq!(closer.on(Event::Tick, start + TIMEOUT), None);
+    }
+}
