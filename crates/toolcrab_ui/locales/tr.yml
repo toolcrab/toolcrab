@@ -181,13 +181,14 @@ settings:
         label: "Gizlilik modu"
       apps:
         label: "Uygulama kuralları"
-      copy_on_select:
-        label: "Seçince kopyala"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Hızlı eylem"
+      read_only:
         label: "Düzenlenemeyen metin"
-      select_fields:
+      fields:
         label: "Metin alanlarındaki metin"
-      select_apps:
+      apps:
         label: "Uygulamaya göre seçince kopyala"
     audio:
       sort:
@@ -364,6 +365,7 @@ settings:
     modules: "Modüller"
     agents: "Ajanlar"
     clipboard: "Pano"
+    selection: "Seçim"
     audio: "Ses"
     island: "Ada"
     color: "Renk"
@@ -464,6 +466,11 @@ settings:
     reveal_config:
       macos: "Finder'da Göster"
       others: "%{file_manager} Uygulamasında Göster"
+  selection:
+    quick_action_description: "Metin seçtiğinizde kendiliğinden olan. Kopyala: seçim, kopyalanmış gibi panoya gider."
+    nothing: "Hiçbiri"
+    copy: "Kopyala"
+    clipboard_off: "Kopyala yalnızca “Pano geçmişi” açıkken çalışır: Modüller'de açın."
   audio:
     sort_description: "Kapalı: mikser açıkken sırasını korur. Açık: ses çalan uygulamalar en üste çıkar, ardından ses düzeyi değiştirilmiş uygulamalar gelir."
     order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da %{alt}%{shift}↑ / %{alt}%{shift}↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."

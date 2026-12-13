@@ -181,13 +181,14 @@ settings:
         label: "Privatmodus"
       apps:
         label: "App-Regeln"
-      copy_on_select:
-        label: "Kopieren beim Markieren"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Schnellaktion"
+      read_only:
         label: "Nicht bearbeitbarer Text"
-      select_fields:
+      fields:
         label: "Text in Textfeldern"
-      select_apps:
+      apps:
         label: "Kopieren beim Markieren je App"
     audio:
       sort:
@@ -364,6 +365,7 @@ settings:
     modules: "Module"
     agents: "Agenten"
     clipboard: "Zwischenablage"
+    selection: "Auswahl"
     audio: "Audio"
     island: "Island"
     color: "Farbe"
@@ -464,6 +466,11 @@ settings:
     reveal_config:
       macos: "Im Finder zeigen"
       others: "In „%{file_manager}“ zeigen"
+  selection:
+    quick_action_description: "Was von selbst passiert, wenn Text markiert wird. Kopieren: Die Markierung kommt in die Zwischenablage, als wäre sie kopiert worden."
+    nothing: "Nichts"
+    copy: "Kopieren"
+    clipboard_off: "Kopieren wirkt nur, solange der „Zwischenablage-Verlauf“ an ist: in „Module“ einschalten."
   audio:
     sort_description: "Aus: Der Mixer behält seine Reihenfolge, solange er offen ist. Ein: Spielende Apps rücken nach oben, danach Apps mit geänderter Lautstärke."
     order_description: "Eine App an Symbol oder Namen ziehen (oder %{alt}%{shift}↑ / %{alt}%{shift}↓ drücken), um eine eigene Reihenfolge festzulegen; nicht platzierte Apps folgen in automatischer Reihenfolge."

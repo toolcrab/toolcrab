@@ -526,7 +526,7 @@ fn page_among(
         return Err(invalid(format!("unknown settings page `{id}`")));
     }
     let what = format!("settings page `{id}`");
-    Err(match crate::features::needs(id) {
+    Err(match crate::settings_window::section_needs(id) {
         Some(capability) if !capabilities.offers(Some(capability)) => {
             CommandError::unsupported(&what, capability)
         }
@@ -661,7 +661,8 @@ mod tests {
                 }
                 let error = answer.unwrap_err();
                 assert_eq!(error.code, ErrorCode::Unsupported, "{}", page.id());
-                let needs = crate::features::needs(page.id()).expect("only a gated page hides");
+                let needs = crate::settings_window::section_needs(page.id())
+                    .expect("only a gated page hides");
                 assert!(!capabilities.offers(Some(needs)), "{}", page.id());
                 assert!(
                     error
@@ -711,8 +712,8 @@ mod tests {
         }
         assert_eq!(
             open_page("nope", &Capabilities::ALL).unwrap_err().message,
-            "`page` must be one of: general, modules, agents, clipboard, audio, island, color, \
-             monitor, timer, dictation, read_aloud, processes, homebrew, about"
+            "`page` must be one of: general, modules, agents, clipboard, selection, audio, island, \
+             color, monitor, timer, dictation, read_aloud, processes, homebrew, about"
         );
     }
 

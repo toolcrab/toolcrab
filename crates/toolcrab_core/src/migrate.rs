@@ -83,6 +83,45 @@ pub fn rename_key(table: &mut toml::Table, section: &str, old: &str, new: &str) 
     }
 }
 
+/// Moves `[from.0] from.1` to `[to.0] to.1`, across sections (an empty section means a
+/// top-level key). `to`'s section is made when missing; when `to` is already set it wins and
+/// `from` is removed. A source section left empty is removed. A missing key changes nothing, and
+/// so does a `to` section that is not a table.
+pub fn move_key(table: &mut toml::Table, from: (&str, &str), to: (&str, &str)) {
+    let present = match section_mut(table, from.0) {
+        Some(section) => section.contains_key(from.1),
+        None => false,
+    };
+    if !present {
+        return;
+    }
+    if !to.0.is_empty() {
+        let target = table
+            .entry(to.0.to_string())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        if !target.is_table() {
+            return;
+        }
+    }
+    let source = section_mut(table, from.0).expect("checked above");
+    let value = source.remove(from.1).expect("checked above");
+    let emptied = !from.0.is_empty() && source.is_empty();
+    if emptied {
+        table.remove(from.0);
+    }
+    let target = section_mut(table, to.0).expect("made above");
+    target.entry(to.1.to_string()).or_insert(value);
+}
+
+/// `[section]` as a table (the top level for an empty `section`); `None` when it is missing or
+/// not a table.
+fn section_mut<'a>(table: &'a mut toml::Table, section: &str) -> Option<&'a mut toml::Table> {
+    if section.is_empty() {
+        return Some(table);
+    }
+    table.get_mut(section)?.as_table_mut()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +317,42 @@ mod tests {
         let mut not_a_table = parse("s = 3\n");
         rename_key(&mut not_a_table, "s", "old", "new");
         assert_eq!(not_a_table, parse("s = 3\n"));
+    }
+
+    #[test]
+    fn move_key_crosses_sections_and_makes_the_target() {
+        let mut table = parse("[a]\nold = 1\nother = 2\n[a.rules]\nx = \"y\"\n");
+        move_key(&mut table, ("a", "old"), ("b", "new"));
+        move_key(&mut table, ("a", "rules"), ("b", "apps"));
+        assert_eq!(
+            table,
+            parse("[a]\nother = 2\n[b]\nnew = 1\n[b.apps]\nx = \"y\"\n")
+        );
+    }
+
+    #[test]
+    fn move_key_keeps_a_present_target_and_drops_an_emptied_source() {
+        let mut table = parse("[a]\nold = 1\n[b]\nnew = 2\n");
+        move_key(&mut table, ("a", "old"), ("b", "new"));
+        assert_eq!(table, parse("[b]\nnew = 2\n"));
+    }
+
+    #[test]
+    fn move_key_without_the_key_or_with_a_target_that_is_no_table_changes_nothing() {
+        let mut table = parse("[a]\nother = 1\n");
+        let before = table.clone();
+        move_key(&mut table, ("a", "old"), ("b", "new"));
+        move_key(&mut table, ("missing", "old"), ("b", "new"));
+        assert_eq!(table, before, "no target section is made");
+
+        let mut blocked = parse("b = 3\n[a]\nold = 1\n");
+        let before = blocked.clone();
+        move_key(&mut blocked, ("a", "old"), ("b", "new"));
+        assert_eq!(blocked, before);
+
+        let mut top = parse("old = 1\n");
+        move_key(&mut top, ("", "old"), ("b", "new"));
+        assert_eq!(top, parse("[b]\nnew = 1\n"));
     }
 
     #[test]

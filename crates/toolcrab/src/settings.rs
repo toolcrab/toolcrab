@@ -943,7 +943,8 @@ count = \"x\"
         let path = dir.join("config.toml");
         let text = "theme = \"purple\"\n[features]\nclipboard = false\n[demo]\ncount = 2\n";
         fs::write(&path, text).unwrap();
-        let startup = start(&path);
+        // Without steps: a version stamp would save the file at once, after its copy.
+        let startup = start_with(&path, &[]);
         assert!(startup.loaded && startup.save);
         assert_eq!((startup.broken_copy, startup.migrated_copy), (None, None));
         assert_eq!(startup.settings.theme, ThemeMode::System);

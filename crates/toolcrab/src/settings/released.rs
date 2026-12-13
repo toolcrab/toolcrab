@@ -357,6 +357,7 @@ fn section_problems(settings: &Settings) -> Vec<String> {
         crate::update::UpdateSettings => crate::update::SECTION,
         crate::move_app::MoveSettings => crate::update::SECTION,
         toolcrab_clipboard::ClipboardSettings => "clipboard",
+        toolcrab_clipboard::SelectionSettings => toolcrab_clipboard::SELECTION,
         toolcrab_audio::AudioSettings => "audio",
         toolcrab_island::IslandSettings => "island",
         toolcrab_timer::TimerSettings => "timer",

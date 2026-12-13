@@ -116,11 +116,12 @@ impl Page {
     }
 }
 
-/// Every page in sidebar order: General, Modules, Agents, then the Island page and the
-/// features' pages by rank, and About last.
+/// Every page in sidebar order: General, Modules, Agents, then the Island and Selection pages
+/// and the features' pages by rank, and About last.
 fn pages(uis: &UiRegistry) -> Vec<Page> {
     let mut ranked: Vec<PageSpec> = uis.pages();
     ranked.push(app_pages::island_page());
+    ranked.push(app_pages::selection_page());
     ranked.sort_by_key(|page| page.rank);
     let mut pages = vec![
         Page::declared(app_pages::general_page(
@@ -152,12 +153,12 @@ fn pages(uis: &UiRegistry) -> Vec<Page> {
 }
 
 /// The pages the sidebar lists with `settings` where the session offers `capabilities`: not a
-/// page whose feature needs what the session lacks, nor one left with nothing to show.
+/// page that needs what the session lacks (`section_needs`), nor one left with nothing to show.
 fn listed(uis: &UiRegistry, settings: &Config, capabilities: &Capabilities) -> Vec<Page> {
     pages(uis)
         .into_iter()
         .filter(|page| {
-            capabilities.offers(crate::features::needs(page.id))
+            capabilities.offers(section_needs(page.id))
                 && match &page.body {
                     Body::Declared(spec) => !spec.offered(settings, capabilities).is_empty(),
                     Body::Modules => crate::features::needs_by_feature()
@@ -207,8 +208,17 @@ pub fn setting_lacks(
         } else {
             spec.section
         };
-        lacking(&[crate::features::needs(feature)])
+        lacking(&[section_needs(feature)])
     }
+}
+
+/// What the settings of `section` (a feature id or one of the app's sections) and the page of
+/// that id need: their feature's; `[selection]`, which has no feature, needs selections to read.
+pub(crate) fn section_needs(section: &str) -> Option<toolcrab_platform::Capability> {
+    if section == toolcrab_clipboard::SELECTION {
+        return Some(toolcrab_platform::Capability::SelectionCopy);
+    }
+    crate::features::needs(section)
 }
 
 /// Each registry setting a row of the Settings window edits, with what listing that row needs
@@ -218,7 +228,7 @@ fn edited_settings(uis: &UiRegistry) -> Vec<(String, [Option<toolcrab_platform::
     pages(uis)
         .into_iter()
         .flat_map(|page| {
-            let page_needs = crate::features::needs(page.id);
+            let page_needs = section_needs(page.id);
             match page.body {
                 Body::Declared(spec) => (spec.groups)(&settings, &Capabilities::ALL)
                     .into_iter()
@@ -243,7 +253,7 @@ pub(crate) fn outline(settings: &Config, capabilities: &Capabilities) -> Vec<Out
         .into_iter()
         .map(|page| OutlinePage {
             id: page.id,
-            needs: crate::features::needs(page.id),
+            needs: section_needs(page.id),
             items: match &page.body {
                 Body::Declared(spec) => spec
                     .offered(settings, capabilities)

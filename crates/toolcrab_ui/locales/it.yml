@@ -187,13 +187,14 @@ settings:
         label: "Modalità privacy"
       apps:
         label: "Regole per app"
-      copy_on_select:
-        label: "Copia alla selezione"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Azione rapida"
+      read_only:
         label: "Testo non modificabile"
-      select_fields:
+      fields:
         label: "Testo nei campi di testo"
-      select_apps:
+      apps:
         label: "Copia alla selezione per app"
     audio:
       sort:
@@ -370,6 +371,7 @@ settings:
     modules: Moduli
     agents: Agenti
     clipboard: Appunti
+    selection: "Selezione"
     audio: Audio
     island: Isola
     color: Colore
@@ -470,6 +472,11 @@ settings:
     reveal_config:
       macos: Mostra nel Finder
       others: "Mostra in %{file_manager}"
+  selection:
+    quick_action_description: "Cosa succede da sé quando selezioni del testo. Copia: la selezione va negli appunti, come se l’avessi copiata."
+    nothing: "Niente"
+    copy: "Copia"
+    clipboard_off: "Copia funziona finché Cronologia appunti è attiva: attivala in Moduli."
   audio:
     sort_description: "No: il mixer mantiene il suo ordine mentre è aperto. Sì: le app in riproduzione salgono in cima, poi le app con un volume modificato."
     order_description: "Trascina un'app per l'icona o il nome (o premi %{alt}%{shift}↑ / %{alt}%{shift}↓) per impostare il tuo ordine; le app che non hai posizionato seguono in ordine automatico."

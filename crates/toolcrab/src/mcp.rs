@@ -316,7 +316,7 @@ fn module_phrase(id: &str) -> Option<&'static str> {
 
 /// A privacy setting agents cannot switch on by default, so the text sends the user to it.
 const COPY_ON_SELECT: &str = " Clipboard history can also copy on select; only the user turns \
-                              that on, in Settings → Clipboard.";
+                              that on, in Settings → Selection.";
 
 /// The `instructions` of `initialize` and `server/discover`: a short map of the app for an agent (under 1500
 /// characters), for the tools of `mode`. The first 512 characters stand alone: what the app
@@ -3602,7 +3602,7 @@ mod tests {
              start one), timers, media play, pause and next, and its own windows and settings. Each command is a tool: its name with _ \
              for the dot (clipboard.list is clipboard_list). Modules on: M. The user turns \
              modules on and off in Settings → Modules. Clipboard history can also copy on \
-             select; only the user turns that on, in Settings → Clipboard. Call settings_list to see every option \
+             select; only the user turns that on, in Settings → Selection. Call settings_list to see every option \
              and its allowed values, or toolcrab_capabilities for everything at once. By default \
              agents cannot change privacy settings, read likely passwords in full or stop \
              processes; only the user can allow these, in Toolcrab's Settings. The user can see \
@@ -3702,7 +3702,7 @@ mod tests {
             assert!(
                 text.contains(
                     "Settings → Modules. Clipboard history can also copy on select; only the \
-                     user turns that on, in Settings → Clipboard. "
+                     user turns that on, in Settings → Selection. "
                 ),
                 "{mode:?}: {text}"
             );

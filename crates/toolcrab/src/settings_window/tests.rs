@@ -163,7 +163,10 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         .into_iter()
         .map(|page| page.index(&all))
         .collect::<Vec<_>>();
-    assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    assert_eq!(
+        positions,
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    );
     assert_eq!(SettingsPage::GENERAL.index(&all), 0, "the first page");
     assert_eq!(SettingsPage::MODULES.index(&all), 1);
     assert_eq!(
@@ -171,11 +174,11 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         2,
         "with the app-wide pages"
     );
-    assert_eq!(SettingsPage("dictation").index(&all), 9);
-    assert_eq!(SettingsPage("read_aloud").index(&all), 10);
-    assert_eq!(SettingsPage("processes").index(&all), 11);
-    assert_eq!(SettingsPage("homebrew").index(&all), 12);
-    assert_eq!(SettingsPage::ABOUT.index(&all), 13, "the last page");
+    assert_eq!(SettingsPage("dictation").index(&all), 10);
+    assert_eq!(SettingsPage("read_aloud").index(&all), 11);
+    assert_eq!(SettingsPage("processes").index(&all), 12);
+    assert_eq!(SettingsPage("homebrew").index(&all), 13);
+    assert_eq!(SettingsPage::ABOUT.index(&all), 14, "the last page");
     let none = listed(
         &crate::features::uis(),
         &Config::default(),
@@ -296,7 +299,8 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("general", 21),
             ("modules", 13),
             ("agents", 3),
-            ("clipboard", 10),
+            ("clipboard", 9),
+            ("selection", 1),
             ("audio", 6),
             ("island", 35),
             ("color", 12),
@@ -417,6 +421,7 @@ fn each_feature_with_settings_reaches_its_page() {
         [
             SettingsPage::GENERAL,
             SettingsPage::MODULES,
+            SettingsPage(toolcrab_clipboard::SELECTION),
             SettingsPage::ABOUT
         ],
         "only the app-wide pages belong to no feature (the Agents tab opens Agents)"

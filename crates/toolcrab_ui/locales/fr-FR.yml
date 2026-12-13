@@ -187,13 +187,14 @@ settings:
         label: "Mode confidentialité"
       apps:
         label: "Règles par app"
-      copy_on_select:
-        label: "Copier à la sélection"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Action rapide"
+      read_only:
         label: "Texte non modifiable"
-      select_fields:
+      fields:
         label: "Texte dans les champs"
-      select_apps:
+      apps:
         label: "Copier à la sélection par app"
     audio:
       sort:
@@ -370,6 +371,7 @@ settings:
     modules: "Modules"
     agents: "Agents"
     clipboard: "Presse-papiers"
+    selection: "Sélection"
     audio: "Audio"
     island: "Îlot"
     color: "Couleur"
@@ -470,6 +472,11 @@ settings:
     reveal_config:
       macos: "Afficher dans le Finder"
       others: "Afficher dans %{file_manager}"
+  selection:
+    quick_action_description: "Ce qui se passe tout seul quand vous sélectionnez du texte. Copier : la sélection va dans le presse-papiers, comme si vous l’aviez copiée."
+    nothing: "Rien"
+    copy: "Copier"
+    clipboard_off: "Copier fonctionne tant que l’Historique du presse-papiers est activé : activez-le dans Modules."
   audio:
     sort_description: "Désactivé : le mélangeur garde son ordre tant qu’il est ouvert. Activé : les apps en lecture passent en haut, puis les apps dont le volume a été modifié."
     order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur %{alt}%{shift}↑ / %{alt}%{shift}↓) pour définir votre propre ordre ; les apps que vous n’avez pas placées suivent dans l’ordre automatique."

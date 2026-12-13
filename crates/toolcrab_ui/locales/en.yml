@@ -189,13 +189,14 @@ settings:
         label: "Privacy mode"
       apps:
         label: "App rules"
-      copy_on_select:
-        label: "Copy on select"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Quick action"
+      read_only:
         label: "Text that cannot be edited"
-      select_fields:
+      fields:
         label: "Text in text fields"
-      select_apps:
+      apps:
         label: "Copy on select per app"
     audio:
       sort:
@@ -372,6 +373,7 @@ settings:
     modules: Modules
     agents: Agents
     clipboard: Clipboard
+    selection: "Selection"
     audio: Audio
     island: Island
     color: Colour
@@ -472,6 +474,11 @@ settings:
     reveal_config:
       macos: Reveal in Finder
       others: "Reveal in %{file_manager}"
+  selection:
+    quick_action_description: "What happens by itself when you select text. Copy: the selection goes to the clipboard, as if you had copied it."
+    nothing: "Nothing"
+    copy: "Copy"
+    clipboard_off: "Copy works while Clipboard history is on: turn it on in Modules."
   audio:
     sort_description: "Off: the mixer keeps its order while it is open. On: apps that play move to the top, then apps with a changed volume."
     order_description: "Drag an app by its icon or name (or press %{alt}%{shift}↑ / %{alt}%{shift}↓) to set your own order; apps you have not placed follow it in the automatic order."

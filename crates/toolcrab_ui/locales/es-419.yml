@@ -187,13 +187,14 @@ settings:
         label: "Modo privado"
       apps:
         label: "Reglas por app"
-      copy_on_select:
-        label: "Copiar al seleccionar"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Acción rápida"
+      read_only:
         label: "Texto no editable"
-      select_fields:
+      fields:
         label: "Texto en campos de texto"
-      select_apps:
+      apps:
         label: "Copiar al seleccionar por app"
     audio:
       sort:
@@ -370,6 +371,7 @@ settings:
     modules: "Módulos"
     agents: "Agentes"
     clipboard: "Portapapeles"
+    selection: "Selección"
     audio: "Audio"
     island: "Isla"
     color: "Color"
@@ -470,6 +472,11 @@ settings:
     reveal_config:
       macos: "Mostrar en Finder"
       others: "Mostrar en %{file_manager}"
+  selection:
+    quick_action_description: "Lo que pasa solo al seleccionar texto. Copiar: la selección pasa al portapapeles, como si se hubiera copiado."
+    nothing: "Nada"
+    copy: "Copiar"
+    clipboard_off: "Copiar funciona mientras el Historial del portapapeles está activado: actívalo en Módulos."
   audio:
     sort_description: "Desactivado: el mezclador mantiene su orden mientras está abierto. Activado: las apps que reproducen suben arriba y luego las que tienen el volumen cambiado."
     order_description: "Arrastrar una app por su ícono o su nombre (o presionar %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir un orden propio; las apps sin ubicar siguen en orden automático."

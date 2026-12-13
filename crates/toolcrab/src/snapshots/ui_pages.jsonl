@@ -2,6 +2,7 @@
 {"page":"modules","title":"Modules","icon":"LayoutDashboard"}
 {"page":"agents","title":"Agents","icon":"Bot"}
 {"page":"clipboard","title":"Clipboard","icon":"Clipboard"}
+{"page":"selection","title":"Selection","icon":"TextCursor"}
 {"page":"audio","title":"Audio","icon":"Volume2"}
 {"page":"island","title":"Island","icon":"PanelsTopLeft"}
 {"page":"color","title":"Colour","icon":"Pipette"}

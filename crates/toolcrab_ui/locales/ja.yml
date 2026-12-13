@@ -175,13 +175,14 @@ settings:
         label: "プライバシーモード"
       apps:
         label: "アプリのルール"
-      copy_on_select:
-        label: "選択時にコピー"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "クイックアクション"
+      read_only:
         label: "編集できないテキスト"
-      select_fields:
+      fields:
         label: "テキストフィールドのテキスト"
-      select_apps:
+      apps:
         label: "アプリごとの選択時コピー"
     audio:
       sort:
@@ -358,6 +359,7 @@ settings:
     modules: "モジュール"
     agents: "エージェント"
     clipboard: "クリップボード"
+    selection: "選択"
     audio: "オーディオ"
     island: "アイランド"
     color: "カラー"
@@ -458,6 +460,11 @@ settings:
     reveal_config:
       macos: "Finderに表示"
       others: "%{file_manager}に表示"
+  selection:
+    quick_action_description: "テキストを選択したときに自動で行うこと。コピー：選択したテキストを、コピーしたときと同じようにクリップボードに入れます。"
+    nothing: "なし"
+    copy: "コピー"
+    clipboard_off: "コピーは「クリップボード履歴」がオンの間だけ働きます。「モジュール」でオンにしてください。"
   audio:
     sort_description: "オフ：ミキサーを開いている間は順序を保ちます。オン：再生中のアプリが先頭に移動し、その次に音量を変更したアプリが並びます。"
     order_description: "アプリのアイコンまたは名前をドラッグして（または%{alt}%{shift}↑ / %{alt}%{shift}↓を押して）独自の順序を設定します。配置していないアプリは、その後に自動の順序で並びます。"

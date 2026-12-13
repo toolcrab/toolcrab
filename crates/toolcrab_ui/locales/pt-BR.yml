@@ -187,13 +187,14 @@ settings:
         label: "Modo de privacidade"
       apps:
         label: "Regras por app"
-      copy_on_select:
-        label: "Copiar ao selecionar"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Ação rápida"
+      read_only:
         label: "Texto não editável"
-      select_fields:
+      fields:
         label: "Texto em campos de texto"
-      select_apps:
+      apps:
         label: "Copiar ao selecionar por app"
     audio:
       sort:
@@ -370,6 +371,7 @@ settings:
     modules: "Módulos"
     agents: "Agentes"
     clipboard: "Área de Transferência"
+    selection: "Seleção"
     audio: "Áudio"
     island: "Ilha"
     color: "Cor"
@@ -470,6 +472,11 @@ settings:
     reveal_config:
       macos: "Mostrar no Finder"
       others: "Mostrar em %{file_manager}"
+  selection:
+    quick_action_description: "O que acontece sozinho quando você seleciona texto. Copiar: a seleção vai para a Área de Transferência, como se você a tivesse copiado."
+    nothing: "Nada"
+    copy: "Copiar"
+    clipboard_off: "Copiar funciona enquanto o Histórico da Área de Transferência está ativado: ative-o em Módulos."
   audio:
     sort_description: "Desativado: o mixer mantém a ordem enquanto está aberto. Ativado: os apps que reproduzem som vão para o topo, depois os apps com volume alterado."
     order_description: "Arraste um app pelo ícone ou pelo nome (ou pressione %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir sua própria ordem; os apps que você não posicionou vêm depois, na ordem automática."

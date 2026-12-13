@@ -1066,6 +1066,9 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("window", "home_widgets" | "home_wide_widgets") => {
             |cx| crate::widgets::apply(crate::widgets::Place::Home, cx)
         }
+        (toolcrab_clipboard::SELECTION, "quick_action" | "read_only" | "fields") => {
+            toolcrab_clipboard::ui::contract::apply_select_switches
+        }
         (feature, key) => return crate::features::uis().get(feature)?.live(key),
     })
 }
@@ -1206,7 +1209,7 @@ pub(crate) mod tests {
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 14] = [
+        let sections: [(&str, &[&str]); 15] = [
             (
                 crate::update::SECTION,
                 field_names::<crate::update::UpdateSettings>(),
@@ -1218,6 +1221,10 @@ pub(crate) mod tests {
             (
                 "clipboard",
                 field_names::<toolcrab_clipboard::ClipboardSettings>(),
+            ),
+            (
+                toolcrab_clipboard::SELECTION,
+                field_names::<toolcrab_clipboard::SelectionSettings>(),
             ),
             ("audio", field_names::<toolcrab_audio::AudioSettings>()),
             ("island", field_names::<toolcrab_island::IslandSettings>()),
@@ -1377,6 +1384,10 @@ pub(crate) mod tests {
             default
         );
         assert_eq!(clipboard.secret_settings(), default.secret_settings());
+        assert_eq!(
+            read_section::<toolcrab_clipboard::SelectionSettings>(toolcrab_clipboard::SELECTION),
+            Default::default()
+        );
 
         let audio = read_section::<toolcrab_audio::AudioSettings>("audio");
         let default = toolcrab_audio::AudioSettings::default();
@@ -1678,6 +1689,11 @@ pub(crate) mod tests {
                         };
                         Some(settings.keep_done().as_config().into())
                     }
+                    "selection.quick_action" => {
+                        let settings: toolcrab_clipboard::SelectionSettings =
+                            serde_json::from_value(json!({ "quick_action": word })).unwrap();
+                        Some(settings.quick_action.as_config().into())
+                    }
                     other => panic!("no parser known for the enum `{other}`; add it here"),
                 };
                 assert_eq!(back.as_deref(), Some(*word), "{name}: {word}");
@@ -1779,7 +1795,7 @@ pub(crate) mod tests {
         sending.set_key("dictation", "after_stop", "paste_and_send");
         sending.set_key("dictation", "auto_actions", vec!["clean_up"]);
         let mut selecting = Settings::default();
-        selecting.set_key("clipboard", "copy_on_select", true);
+        selecting.set_key(toolcrab_clipboard::SELECTION, "quick_action", "copy");
         let mut names = BTreeSet::new();
         for settings in [Settings::default(), flipped, review, sending, selecting] {
             for page in crate::settings_window::declared_pages() {
@@ -1818,8 +1834,8 @@ pub(crate) mod tests {
         );
         let without: BTreeSet<String> = registry.difference(&shown).cloned().collect();
         // Its row is left out where the system never tells it apart: no dead switch there.
-        let hidden_here = (!toolcrab_platform::selection_tells_editability())
-            .then_some("clipboard.select_read_only");
+        let hidden_here =
+            (!toolcrab_platform::selection_tells_editability()).then_some("selection.read_only");
         assert_eq!(
             without,
             NO_SETTINGS_CONTROL
@@ -1875,10 +1891,10 @@ pub(crate) mod tests {
             "clipboard.password_signal",
             "clipboard.privacy",
             "clipboard.apps",
-            "clipboard.copy_on_select",
-            "clipboard.select_read_only",
-            "clipboard.select_fields",
-            "clipboard.select_apps",
+            "selection.quick_action",
+            "selection.read_only",
+            "selection.fields",
+            "selection.apps",
         ];
         assert_eq!(of(Protection::Privacy), privacy.map(String::from).into());
         let switches = [
@@ -2341,10 +2357,29 @@ pub(crate) mod tests {
                 "clipboard.password_signal",
                 "clipboard.privacy",
                 "clipboard.apps",
-                "clipboard.copy_on_select",
-                "clipboard.select_read_only",
-                "clipboard.select_fields",
-                "clipboard.select_apps",
+            ]
+        );
+        let selection = list(
+            &specs,
+            Some("selection"),
+            &settings,
+            &|_| None,
+            &toolcrab_platform::Capabilities::ALL,
+        )
+        .unwrap();
+        let shown: Vec<&str> = selection
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "selection.quick_action",
+                "selection.read_only",
+                "selection.fields",
+                "selection.apps",
             ]
         );
         assert_eq!(clipboard[2]["agent_writable"], false);
@@ -2415,7 +2450,7 @@ pub(crate) mod tests {
         let clipboard =
             names(list(&specs, Some("clipboard"), &settings, &lacks, &session).unwrap());
         assert!(!clipboard.contains(&"clipboard.paste_on_select".to_string()));
-        assert_eq!(clipboard.len(), 9, "{clipboard:?}");
+        assert_eq!(clipboard.len(), 5, "{clipboard:?}");
         let error = list(&specs, Some("audio"), &settings, &lacks, &session).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert_eq!(

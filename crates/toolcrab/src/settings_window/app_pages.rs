@@ -1,6 +1,7 @@
 //! The app's own declared pages: General (the menu-bar panel's quick strip, theme, language,
 //! launch at login, the hotkey that opens it and, where the tray hides new icons, a way to keep
-//! Toolcrab's visible) and Island (its quick strip, the sections it shows, its notices and its behaviour).
+//! Toolcrab's visible), Island (its quick strip, the sections it shows, its notices and its behaviour)
+//! and Selection (what happens by itself when text is selected).
 
 use std::rc::Rc;
 
@@ -335,6 +336,19 @@ pub fn island_page() -> PageSpec {
                 crate::island::closed_shape_is_strip(),
             )
         }),
+    }
+}
+
+/// The Selection page, right after Clipboard: what happens by itself when text is selected
+/// (`toolcrab_clipboard::ui::contract::selection_groups`). Every row needs the selection-copy
+/// capability, so the page is not listed where the system cannot read selections.
+pub fn selection_page() -> PageSpec {
+    PageSpec {
+        id: toolcrab_clipboard::SELECTION,
+        label_key: key!("settings.pages.selection"),
+        icon: Lucide::TextCursor,
+        rank: 35,
+        groups: Rc::new(|settings, _| toolcrab_clipboard::ui::contract::selection_groups(settings)),
     }
 }
 

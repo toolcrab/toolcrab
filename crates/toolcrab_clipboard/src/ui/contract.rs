@@ -25,7 +25,9 @@ use super::{ClipboardModel, PRIVACY_QUICK_ID, privacy_quick_item, section, secti
 use crate::service::{LoadDamage, PasswordMode};
 use toolcrab_platform::Capability;
 
-use crate::{ClipboardFeature, ClipboardHandle, ClipboardSettings};
+use crate::{
+    ClipboardFeature, ClipboardHandle, ClipboardSettings, QuickAction, SELECTION, SelectionSettings,
+};
 
 const ID: &str = "clipboard";
 
@@ -128,14 +130,20 @@ fn watch_app_rules(clipboard: &ClipboardHandle, cx: &mut App) {
     .detach();
 }
 
-/// Gives the clipboard the saved copy-on-select switches.
-fn apply_select_switches(cx: &mut App) {
-    let switches = clipboard_settings(cx).select_switches();
+/// `[selection]` with each key that does not fit at its default.
+fn selection_settings(cx: &App) -> SelectionSettings {
+    host::section::<SelectionSettings>(cx, SELECTION)
+}
+
+/// Gives the clipboard the saved `[selection]` switches: what applies a stored change of
+/// `selection.quick_action`, `selection.read_only` or `selection.fields`.
+pub fn apply_select_switches(cx: &mut App) {
+    let switches = selection_settings(cx).select_switches();
     model(cx).read(cx).handle().set_select_switches(switches);
 }
 
-/// Saves each change of a copy-on-select app rule (from the UI or a command) to
-/// `[clipboard.select_apps]`, then fetches the app's look and redraws.
+/// Saves each change of a per-app quick-action rule (from the UI or a command) to
+/// `[selection.apps]`, then fetches the app's look and redraws.
 fn watch_select_apps(clipboard: &ClipboardHandle, cx: &mut App) {
     let (sender, mut changes) = mpsc::unbounded();
     clipboard.on_select_app_change(move |app, rule| {
@@ -265,11 +273,13 @@ impl FeatureUi for ClipboardFeatureUi {
 
     fn install(&self, cx: &mut App) {
         let config = clipboard_settings(cx);
+        let selection = selection_settings(cx);
         self.handle.set_app_rules(config.app_rules());
         self.handle.set_paused(host::config_unread(cx));
         self.handle.set_secret_settings(config.secret_settings());
-        self.handle.set_select_switches(config.select_switches());
-        self.handle.set_select_app_rules(config.select_app_rules());
+        self.handle.set_select_switches(selection.select_switches());
+        self.handle
+            .set_select_app_rules(selection.select_app_rules());
         watch_app_rules(&self.handle, cx);
         watch_select_apps(&self.handle, cx);
         // Created before the first sync so the models also hear about the initial load.
@@ -359,8 +369,11 @@ impl FeatureUi for ClipboardFeatureUi {
         host::is_running(cx, ID) && (pastes_on_select(cx) || self.handle.selection_denied())
     }
 
+    /// Its own `[clipboard]` settings and the `[selection]` ones, whose quick action Copy it runs.
     fn settings(&self) -> Vec<toolcrab_core::setting::SettingSpec> {
-        crate::settings()
+        let mut specs = crate::settings();
+        specs.extend(crate::selection_settings());
+        specs
     }
 
     fn settings_page(&self) -> Option<PageSpec> {
@@ -379,7 +392,6 @@ impl FeatureUi for ClipboardFeatureUi {
             "paste_on_select" => apply_paste_on_select,
             "passwords" | "password_signal" => apply_secret_settings,
             "privacy" => apply_privacy,
-            "copy_on_select" | "select_read_only" | "select_fields" => apply_select_switches,
             _ => return None,
         })
     }
@@ -478,10 +490,6 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     });
     let rules_field = Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element());
     let privacy_field = Control::switch("clipboard.privacy", |cx| clipboard_settings(cx).privacy);
-    let select = select_group(
-        section.copy_on_select,
-        toolcrab_platform::selection_tells_editability(),
-    );
     vec![
         passwords,
         Group::new()
@@ -503,7 +511,6 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                 .description(Text::Key(key!("settings.clipboard.apps_description")))
                 .needs(Some(Capability::SourceApp)),
         ),
-        select,
         Group::new()
             .row(
                 Row::new(Text::SettingLabel("clipboard.paste_on_select"), paste_field)
@@ -536,47 +543,75 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     ]
 }
 
-/// Copy on select: its switch, and while it is on the kinds of text (text that cannot be edited
-/// only where the system tells it apart: `tells_editability`), the per-app list and the
-/// permission it needs (on a system where reading the selection needs one).
-fn select_group(on: bool, tells_editability: bool) -> Group {
+/// The groups of the Selection page (`settings`: the config they show): the quick action and,
+/// while one is chosen, the gates it runs behind.
+pub fn selection_groups(settings: &Settings) -> Vec<Group> {
+    let section = host::read_section::<SelectionSettings>(settings, SELECTION).0;
+    vec![quick_action_group(
+        section.quick_action,
+        settings.feature_enabled(ID),
+        toolcrab_platform::selection_tells_editability(),
+    )]
+}
+
+/// The quick action: its choice, and while one is chosen the kinds of text (text that cannot be
+/// edited only where the system tells it apart: `tells_editability`), the per-app list and the
+/// permission it needs (on a system where reading the selection needs one). Copy runs in the
+/// clipboard, so while `clipboard_on` is false its description says to turn the module on.
+fn quick_action_group(action: QuickAction, clipboard_on: bool, tells_editability: bool) -> Group {
     let row = |label, control, description| {
         Row::new(Text::SettingLabel(label), control)
-            .description(Text::Key(description))
+            .description(description)
             .needs(Some(Capability::SelectionCopy))
     };
+    let options = QuickAction::ALL
+        .into_iter()
+        .map(|action| {
+            (
+                SharedString::from(action.as_config()),
+                SharedString::from(quick_action_label(action)),
+            )
+        })
+        .collect();
+    let description = match (action, clipboard_on) {
+        (QuickAction::Nothing, _) => Text::Key(key!("settings.selection.quick_action_description")),
+        (QuickAction::Copy, true) => {
+            Text::Key(key!("settings.clipboard.copy_on_select_description"))
+        }
+        (QuickAction::Copy, false) => Text::Plain(format!(
+            "{}\n{}",
+            t!("settings.clipboard.copy_on_select_description"),
+            t!("settings.selection.clipboard_off")
+        )),
+    };
     let main = row(
-        "clipboard.copy_on_select",
-        Control::switch("clipboard.copy_on_select", |cx| {
-            clipboard_settings(cx).copy_on_select
+        "selection.quick_action",
+        Control::words("selection.quick_action", options, |cx| {
+            SharedString::from(selection_settings(cx).quick_action.as_config())
         }),
-        key!("settings.clipboard.copy_on_select_description"),
+        description,
     );
-    if !on {
+    if action == QuickAction::Nothing {
         return Group::new().row(main);
     }
     let read_only = tells_editability.then(|| {
         row(
-            "clipboard.select_read_only",
-            Control::switch("clipboard.select_read_only", |cx| {
-                clipboard_settings(cx).select_read_only
-            }),
-            key!("settings.clipboard.select_read_only_description"),
+            "selection.read_only",
+            Control::switch("selection.read_only", |cx| selection_settings(cx).read_only),
+            Text::Key(key!("settings.clipboard.select_read_only_description")),
         )
     });
     let fields = row(
-        "clipboard.select_fields",
-        Control::switch("clipboard.select_fields", |cx| {
-            clipboard_settings(cx).select_fields
-        }),
-        key!("settings.clipboard.select_fields_description"),
+        "selection.fields",
+        Control::switch("selection.fields", |cx| selection_settings(cx).fields),
+        Text::Key(key!("settings.clipboard.select_fields_description")),
     );
     let apps = row(
-        "clipboard.select_apps",
+        "selection.apps",
         Control::custom("select-apps", |_, _, cx| {
             select_apps_list(cx).into_any_element()
         }),
-        key!("settings.clipboard.select_apps_description"),
+        Text::Key(key!("settings.clipboard.select_apps_description")),
     )
     .vertical();
     let permission = toolcrab_platform::selection_needs_accessibility().then(|| {
@@ -591,6 +626,14 @@ fn select_group(on: bool, tells_editability: bool) -> Group {
         .rows(read_only)
         .rows([fields, apps])
         .rows(permission)
+}
+
+/// The quick action's name in its dropdown, in the user's language.
+fn quick_action_label(action: QuickAction) -> String {
+    match action {
+        QuickAction::Nothing => t!("settings.selection.nothing"),
+        QuickAction::Copy => t!("settings.selection.copy"),
+    }
 }
 
 #[cfg(test)]
@@ -787,15 +830,13 @@ mod tests {
             "passwords",
             "password_signal",
             "privacy",
-            "copy_on_select",
-            "select_read_only",
-            "select_fields",
         ] {
             assert!(ui.live(key).is_some(), "{key}");
         }
         for key in [
             "apps",
-            "select_apps",
+            "copy_on_select",
+            "quick_action",
             "",
             "Privacy",
             "detect_passwords",
@@ -866,41 +907,47 @@ mod tests {
         let groups = rows(&Settings::default());
         assert_eq!(
             groups.iter().map(Vec::len).collect::<Vec<_>>(),
-            [2, 2, 1, 1, 4]
+            [2, 2, 1, 4]
         );
         let page = page_groups(&Settings::default());
         assert!(page[2].rows[0].vertical, "the app rules are stacked");
     }
 
     #[test]
-    fn copy_on_select_shows_its_own_rows_only_while_it_is_on() {
+    fn the_quick_action_shows_its_own_rows_only_while_one_is_chosen() {
         let labels = |group: &Group| -> Vec<String> {
             group.rows.iter().map(|row| row.label.text()).collect()
         };
+        let selection_rows = |settings: &Settings| -> Vec<Vec<String>> {
+            selection_groups(settings).iter().map(labels).collect()
+        };
         let mut on = Settings::default();
-        on.set_key(ID, "copy_on_select", true);
-        let main = t!("settings.specs.clipboard.copy_on_select.label");
+        on.set_key(SELECTION, "quick_action", "copy");
+        let main = t!("settings.specs.selection.quick_action.label");
         let tells = toolcrab_platform::selection_tells_editability();
-        assert_eq!(rows(&Settings::default())[3], std::slice::from_ref(&main));
         assert_eq!(
-            rows(&on)[3],
-            labels(&select_group(true, tells)),
+            selection_rows(&Settings::default()),
+            [std::slice::from_ref(&main)]
+        );
+        assert_eq!(
+            selection_rows(&on),
+            [labels(&quick_action_group(QuickAction::Copy, true, tells))],
             "this system's"
         );
         for tells in [true, false] {
             assert_eq!(
-                labels(&select_group(false, tells)),
+                labels(&quick_action_group(QuickAction::Nothing, true, tells)),
                 std::slice::from_ref(&main),
                 "off"
             );
-            let group = select_group(true, tells);
+            let group = quick_action_group(QuickAction::Copy, true, tells);
             let mut expected = vec![main.clone()];
             if tells {
-                expected.push(t!("settings.specs.clipboard.select_read_only.label"));
+                expected.push(t!("settings.specs.selection.read_only.label"));
             }
             expected.extend([
-                t!("settings.specs.clipboard.select_fields.label"),
-                t!("settings.specs.clipboard.select_apps.label"),
+                t!("settings.specs.selection.fields.label"),
+                t!("settings.specs.selection.apps.label"),
             ]);
             if toolcrab_platform::selection_needs_accessibility() {
                 expected.push(t!("settings.clipboard.permission"));
@@ -920,30 +967,85 @@ mod tests {
     }
 
     #[test]
+    fn copy_says_to_turn_on_the_clipboard_only_while_its_module_is_off() {
+        let description = |action, clipboard_on| {
+            quick_action_group(action, clipboard_on, true).rows[0]
+                .description
+                .as_ref()
+                .unwrap()
+                .text()
+        };
+        let note = t!("settings.selection.clipboard_off");
+        let copy = t!("settings.clipboard.copy_on_select_description");
+        assert_eq!(
+            description(QuickAction::Copy, false),
+            format!("{copy}\n{note}")
+        );
+        assert_eq!(description(QuickAction::Copy, true), copy);
+        for clipboard_on in [true, false] {
+            assert_eq!(
+                description(QuickAction::Nothing, clipboard_on),
+                t!("settings.selection.quick_action_description")
+            );
+        }
+        let mut off = Settings::default();
+        off.set_key(SELECTION, "quick_action", "copy");
+        off.features.insert(ID.to_string(), false);
+        let shown = selection_groups(&off)[0].rows[0]
+            .description
+            .as_ref()
+            .unwrap()
+            .text();
+        assert!(shown.ends_with(&note), "{shown}");
+    }
+
+    #[test]
+    fn the_quick_action_offers_nothing_and_copy_with_the_config_words() {
+        let Control::Dropdown {
+            setting, options, ..
+        } = &quick_action_group(QuickAction::Nothing, true, true).rows[0].control
+        else {
+            panic!("a dropdown");
+        };
+        assert_eq!(*setting, "selection.quick_action");
+        let values: Vec<&str> = options.iter().map(|(value, _)| value.as_ref()).collect();
+        assert_eq!(values, ["nothing", "copy"]);
+        assert_eq!(
+            options[1].1.as_ref(),
+            t!("settings.selection.copy"),
+            "a translated label"
+        );
+    }
+
+    #[test]
     fn text_that_cannot_be_edited_has_a_row_only_where_the_system_tells_it_apart() {
-        let read_only = "clipboard.select_read_only".to_string();
-        let macos = kinds(&[select_group(true, true)]);
+        let read_only = "selection.read_only".to_string();
+        let macos = kinds(&[quick_action_group(QuickAction::Copy, true, true)]);
         assert_eq!(
             macos[..3],
             [
-                "clipboard.copy_on_select".to_string(),
+                "selection.quick_action".to_string(),
                 read_only.clone(),
-                "clipboard.select_fields".into()
+                "selection.fields".into()
             ]
         );
         assert_eq!(macos[3], "select-apps");
-        let x11 = kinds(&[select_group(true, false)]);
+        let x11 = kinds(&[quick_action_group(QuickAction::Copy, true, false)]);
         assert!(!x11.contains(&read_only), "never a dead switch");
         assert_eq!(
             x11[..3],
             [
-                "clipboard.copy_on_select".to_string(),
-                "clipboard.select_fields".into(),
+                "selection.quick_action".to_string(),
+                "selection.fields".into(),
                 "select-apps".into()
             ]
         );
         assert_eq!(x11.len(), macos.len() - 1);
-        assert_eq!(kinds(&[select_group(false, true)]).len(), 1, "off");
+        assert_eq!(
+            kinds(&[quick_action_group(QuickAction::Nothing, true, true)]).len(),
+            1,
+            "off"
+        );
         assert_eq!(
             toolcrab_platform::selection_tells_editability(),
             cfg!(target_os = "macos")
@@ -954,6 +1056,19 @@ mod tests {
         let linux = read(toolcrab_platform::os_words::LINUX);
         assert!(linux.contains("terminals"), "{linux}");
         assert!(linux.contains("Everywhere"), "{linux}");
+    }
+
+    #[test]
+    fn the_selection_page_is_dropped_where_selections_cannot_be_read() {
+        use toolcrab_platform::{Capabilities, Support};
+        use toolcrab_ui::settings_page::offered;
+        let mut on = Settings::default();
+        on.set_key(SELECTION, "quick_action", "copy");
+        for settings in [Settings::default(), on] {
+            let without = Capabilities::ALL.with(Capability::SelectionCopy, Support::Absent);
+            assert!(offered(selection_groups(&settings), &without).is_empty());
+            assert!(!offered(selection_groups(&settings), &Capabilities::ALL).is_empty());
+        }
     }
 
     fn kinds(groups: &[Group]) -> Vec<String> {
@@ -994,7 +1109,7 @@ mod tests {
             "its group stays"
         );
         let no_source = without(Capability::SourceApp);
-        assert_eq!(no_source.len(), 4, "the app rules' own group goes");
+        assert_eq!(no_source.len(), 3, "the app rules' own group goes");
         assert!(!kinds(&no_source).contains(&"app-rules".to_string()));
         let no_paste = kinds(&without(Capability::SyntheticPaste));
         assert!(!no_paste.contains(&"clipboard.paste_on_select".to_string()));
@@ -1003,9 +1118,11 @@ mod tests {
             "nothing to permit"
         );
         assert!(no_paste.contains(&"hotkey".to_string()));
-        let no_selection = without(Capability::SelectionCopy);
-        assert_eq!(no_selection.len(), 4, "the copy-on-select group goes");
-        assert!(!kinds(&no_selection).contains(&"clipboard.copy_on_select".to_string()));
+        let no_selection = kinds(&without(Capability::SelectionCopy));
+        assert_eq!(
+            no_selection, all,
+            "the quick action is on the Selection page"
+        );
         let no_hotkeys = kinds(&without(Capability::GlobalHotkeys));
         assert!(!no_hotkeys.contains(&"hotkey".to_string()));
         assert_eq!(no_hotkeys.len(), all.len() - 1, "only the hotkey row");
