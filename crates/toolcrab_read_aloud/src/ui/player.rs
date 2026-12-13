@@ -3,7 +3,7 @@
 //! scrolling area that marks the unit spoken and follows it (a click on a unit goes to it), a
 //! line of the place in the text (a click goes to the unit under it) with its counter, and the
 //! buttons Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the
-//! right edge.
+//! right edge. While its window shows, Escape pressed anywhere does what Stop does.
 //! Its text stays in the UI: the bar has no title and nothing of it reaches a command, a log or
 //! the status.
 
@@ -11,6 +11,8 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use futures::StreamExt;
+use futures::channel::mpsc::{self, UnboundedSender};
 use gpui::prelude::*;
 use gpui::{
     App, Context, Entity, FontFeatures, Global, HighlightStyle, InteractiveText, Role,
@@ -24,7 +26,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_platform::BlockKind;
+use toolcrab_platform::{BlockKind, HotkeyRegistration};
 use toolcrab_ui::panel::{Firmness, Occupant, PanelWindow, Wanted};
 use toolcrab_ui::seek::SeekTrack;
 use toolcrab_ui::{host, key};
@@ -316,9 +318,74 @@ struct Player {
 
 impl Global for Player {}
 
+/// Opens a watch that calls its callback at each Escape until it is dropped.
+type OpenEscape = fn(Box<dyn Fn()>) -> anyhow::Result<Box<dyn HotkeyRegistration>>;
+
+/// The Escape watch, held while the bar's window shows.
+struct Escape {
+    /// `toolcrab_platform::watch_escape`; a fake in tests.
+    open: OpenEscape,
+    held: Option<Box<dyn HotkeyRegistration>>,
+    /// Whether the window showed at the last `hold_escape`.
+    shown: bool,
+    pressed: UnboundedSender<()>,
+    /// A failure to open the watch was logged; later ones are not.
+    warned: bool,
+}
+
+impl Global for Escape {}
+
+/// Makes the Escape watch global, unheld; a press while it is held runs Stop.
+fn install_escape(open: OpenEscape, cx: &mut App) {
+    let (pressed, mut presses) = mpsc::unbounded();
+    cx.set_global(Escape {
+        open,
+        held: None,
+        shown: false,
+        pressed,
+        warned: false,
+    });
+    cx.spawn(async move |cx| {
+        while presses.next().await.is_some() {
+            cx.update(|cx| {
+                // A press queued before the window hid is dropped.
+                if cx.global::<Escape>().held.is_some() {
+                    run(Click::Run(STOP), cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Holds the Escape watch while the window is `shown`, drops it once it is not.
+fn hold_escape(shown: bool, cx: &mut App) {
+    let escape = cx.global_mut::<Escape>();
+    if escape.shown == shown {
+        return;
+    }
+    escape.shown = shown;
+    if !shown {
+        escape.held = None;
+        return;
+    }
+    let pressed = escape.pressed.clone();
+    match (escape.open)(Box::new(move || {
+        let _ = pressed.unbounded_send(());
+    })) {
+        Ok(watch) => escape.held = Some(watch),
+        Err(error) if !escape.warned => {
+            escape.warned = true;
+            log::warn!("Escape cannot close the read aloud player: {error:#}");
+        }
+        Err(_) => {}
+    }
+}
+
 /// Shows the bar while `model` says a reading runs, for the rest of the app's life. Call once,
 /// only where overlay windows can show.
 pub(crate) fn install(model: Entity<ReadAloudModel>, cx: &mut App) {
+    install_escape(toolcrab_platform::watch_escape, cx);
     let place_model = model.read(cx).place.clone();
     let view = cx.new(|cx| PlayerView::new(model.clone(), place_model.clone(), cx));
     cx.set_global(Player {
@@ -344,6 +411,14 @@ fn shown(cx: &App) -> Option<Bar> {
 /// Claims the one panel place while a reading other than a sample runs and shows the bar while
 /// it holds it.
 fn place(cx: &mut App) {
+    let wanted = settle(cx);
+    let view = cx.global::<Player>().view.clone().into();
+    toolcrab_ui::panel::place(window, wanted, Some(view), "read aloud player", cx);
+}
+
+/// Claims the place as `place` does, holds Escape while the window is to show, and gives what
+/// the window is to be.
+fn settle(cx: &mut App) -> Wanted<bool> {
     let up = shown(cx).is_some();
     toolcrab_ui::panel::claim(Occupant::Player, up.then_some(FIRMNESS), cx);
     let menu_open = up && cx.global::<Player>().menu_open;
@@ -354,8 +429,8 @@ fn place(cx: &mut App) {
         caret: None,
         caret_pending: false,
     };
-    let view = cx.global::<Player>().view.clone().into();
-    toolcrab_ui::panel::place(window, wanted, Some(view), "read aloud player", cx);
+    hold_escape(wanted.visible, cx);
+    wanted
 }
 
 fn window(cx: &mut App) -> &mut PanelWindow<bool> {

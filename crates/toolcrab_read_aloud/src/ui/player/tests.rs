@@ -708,3 +708,173 @@ fn a_seek_runs_the_seek_command_with_the_unit_as_the_user(cx: &mut gpui::TestApp
         ]
     );
 }
+
+/// The fake Escape watches of a test: opened, live, and each one's callback (kept after drop).
+#[derive(Default)]
+struct Watches {
+    opened: usize,
+    live: usize,
+    most_live: usize,
+    presses: Vec<Box<dyn Fn()>>,
+    fail: bool,
+}
+
+thread_local! {
+    static WATCHES: RefCell<Watches> = RefCell::default();
+}
+
+struct FakeWatch;
+
+impl HotkeyRegistration for FakeWatch {}
+
+impl Drop for FakeWatch {
+    fn drop(&mut self) {
+        WATCHES.with(|watches| watches.borrow_mut().live -= 1);
+    }
+}
+
+fn open_fake(on_press: Box<dyn Fn()>) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
+    WATCHES.with(|watches| {
+        let mut watches = watches.borrow_mut();
+        if watches.fail {
+            anyhow::bail!("no Escape here");
+        }
+        watches.opened += 1;
+        watches.live += 1;
+        watches.most_live = watches.most_live.max(watches.live);
+        watches.presses.push(on_press);
+        Ok(Box::new(FakeWatch) as Box<dyn HotkeyRegistration>)
+    })
+}
+
+/// `(opened, live)` so far.
+fn watches() -> (usize, usize) {
+    WATCHES.with(|watches| {
+        let watches = watches.borrow();
+        (watches.opened, watches.live)
+    })
+}
+
+/// Presses Escape through every watch opened so far, the dropped ones too.
+fn press_escape(cx: &mut gpui::TestAppContext) {
+    let presses = WATCHES.with(|watches| std::mem::take(&mut watches.borrow_mut().presses));
+    presses.iter().for_each(|press| press());
+    WATCHES.with(|watches| watches.borrow_mut().presses = presses);
+    cx.run_until_parked();
+}
+
+/// A player global with the fake Escape watch, its window never opened: `settle` is what
+/// `place` does before it.
+fn player(fail: bool, cx: &mut gpui::TestAppContext) -> Entity<ReadAloudModel> {
+    LOG.with(|log| log.borrow_mut().clear());
+    WATCHES.with(|watches| {
+        *watches.borrow_mut() = Watches {
+            fail,
+            ..Watches::default()
+        }
+    });
+    cx.update(|cx| {
+        cx.set_global(test_host());
+        cx.set_global(NoSettings(Settings::default()));
+        let model = ReadAloudModel::new(Arc::new(crate::Shared::default()), cx);
+        let place = model.read(cx).place.clone();
+        let view = cx.new(|cx| PlayerView::new(model.clone(), place.clone(), cx));
+        cx.set_global(Player {
+            model: model.clone(),
+            place,
+            view,
+            window: PanelWindow::default(),
+            menu_open: false,
+        });
+        install_escape(open_fake, cx);
+        model
+    })
+}
+
+/// Sets the service's status to `status` and settles the player; whether its window is to show.
+fn settle_at(
+    model: &Entity<ReadAloudModel>,
+    status: Option<Status>,
+    cx: &mut gpui::TestAppContext,
+) -> bool {
+    cx.update(|cx| {
+        model.update(cx, |model, _| model.status = status);
+        settle(cx).visible
+    })
+}
+
+fn dispatched() -> Vec<String> {
+    LOG.with(|log| log.borrow().clone())
+}
+
+#[gpui::test]
+fn the_escape_watch_is_held_while_the_window_shows_and_only_one(cx: &mut gpui::TestAppContext) {
+    let model = player(false, cx);
+    assert!(!settle_at(&model, None, cx));
+    assert_eq!(watches(), (0, 0), "no reading, no watch");
+    for _ in 0..3 {
+        assert!(settle_at(&model, Some(status(true, false)), cx));
+    }
+    assert_eq!(watches(), (1, 1), "opened once while it shows");
+    assert!(settle_at(&model, Some(status(true, true)), cx), "paused");
+    assert_eq!(watches(), (1, 1));
+    assert!(!settle_at(&model, Some(status(false, false)), cx));
+    assert_eq!(watches(), (1, 0), "dropped when it hides");
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    assert_eq!(watches(), (2, 1), "a new reading holds it again");
+    cx.update(|cx| {
+        toolcrab_ui::panel::claim(Occupant::Dictation, Some(Firmness::Takes), cx);
+    });
+    assert!(!settle_at(&model, Some(status(true, false)), cx));
+    assert_eq!(
+        watches(),
+        (2, 0),
+        "a recording hides the bar and drops the watch"
+    );
+    assert_eq!(WATCHES.with(|watches| watches.borrow().most_live), 1);
+}
+
+#[gpui::test]
+fn escape_while_shown_stops_as_the_stop_button_and_a_late_one_does_nothing(
+    cx: &mut gpui::TestAppContext,
+) {
+    let model = player(false, cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    press_escape(cx);
+    let stop = match click(Control::Stop, false) {
+        Some(Click::Run(name)) => name.to_string(),
+        other => panic!("Stop runs a command: {other:?}"),
+    };
+    assert_eq!(dispatched(), std::slice::from_ref(&stop));
+    assert!(!settle_at(&model, Some(status(false, false)), cx));
+    press_escape(cx);
+    assert_eq!(dispatched(), [stop], "after the window hid");
+}
+
+#[gpui::test]
+fn a_sample_holds_no_escape_watch(cx: &mut gpui::TestAppContext) {
+    let model = player(false, cx);
+    let sample = Status {
+        sample: Some(crate::service::Sampled {
+            reading: 4,
+            language: toolcrab_tts::Language::En,
+            voice: None,
+        }),
+        ..status(true, false)
+    };
+    assert!(!settle_at(&model, Some(sample), cx));
+    assert_eq!(watches(), (0, 0));
+    press_escape(cx);
+    assert!(dispatched().is_empty());
+}
+
+#[gpui::test]
+fn a_watch_that_cannot_open_leaves_the_bar_shown(cx: &mut gpui::TestAppContext) {
+    let model = player(true, cx);
+    for reading in [true, true, false, true] {
+        assert_eq!(settle_at(&model, Some(status(reading, false)), cx), reading);
+    }
+    assert_eq!(watches(), (0, 0));
+    assert!(cx.update(|cx| cx.global::<Escape>().warned));
+    assert!(cx.update(|cx| cx.global::<Escape>().held.is_none()));
+}

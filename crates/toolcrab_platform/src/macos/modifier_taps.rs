@@ -3,7 +3,8 @@
 //! taps is seen through the event source's time of the last key press, which needs no
 //! permission (a global key-down monitor would need Accessibility). Which of a modifier's two
 //! keys is held comes from the flags' device bits: a `flagsChanged`'s key code names the key
-//! that changed, not whether it went down while the other one is held.
+//! that changed, not whether it went down while the other one is held. Escape is watched the
+//! same way, on key-downs.
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
@@ -71,18 +72,46 @@ pub(crate) fn watch_double_tap(
             log::error!("hotkey handler panicked");
         }
     };
-    let report = Rc::new(report);
+    Ok(Box::new(monitor(
+        NSEventMask::FlagsChanged,
+        Rc::new(report),
+    )))
+}
+
+/// `kVK_Escape`.
+const ESCAPE: u16 = 53;
+
+/// Calls `on_press` at each Escape key-down, not a repeat, of other apps and of Toolcrab's own
+/// windows, leaving the key to them, until the result is dropped. Other apps' keys need the
+/// Accessibility permission; without it they go unseen. Main thread.
+pub(crate) fn watch_escape(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistration>> {
+    MainThreadMarker::new().context("Escape is watched from the main thread")?;
+    let report = move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit passes a valid event for the duration of the handler.
+        let event = unsafe { event.as_ref() };
+        if event.keyCode() == ESCAPE
+            && !event.isARepeat()
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(&on_press)).is_err()
+        {
+            log::error!("Escape handler panicked");
+        }
+    };
+    Ok(Box::new(monitor(NSEventMask::KeyDown, Rc::new(report))))
+}
+
+/// Hands each event of `mask` to `report`: other apps' through a global monitor, ours through
+/// a local one that passes the event on unchanged.
+fn monitor(mask: NSEventMask, report: Rc<dyn Fn(NonNull<NSEvent>)>) -> TapWatch {
     let global_report = report.clone();
     let global = RcBlock::new(move |event: NonNull<NSEvent>| global_report(event));
     let local = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
         report(event);
         event.as_ptr()
     });
-    let mask = NSEventMask::FlagsChanged;
     let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global);
     // SAFETY: the block returns the event it was given, a valid pointer, so it is passed on.
     let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
-    Ok(Box::new(TapWatch { global, local }))
+    TapWatch { global, local }
 }
 
 /// Feeds one `flagsChanged` at uptime `at` with the `flags` held after it; a key pressed since
