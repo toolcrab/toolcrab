@@ -397,13 +397,15 @@ pub fn told_tone(cx: &App) -> Option<Tone> {
 }
 
 /// Follows the items: at once, on every feature's change, and every `RECHECK` for the sources
-/// that tell of none, such as a permission granted in the system's settings; at each `RECHECK`
-/// a pill that could not start tries again (`pill::retry`).
+/// that tell of none, such as a permission granted in the system's settings. At the same times
+/// the pill follows Read aloud's readiness, every window redrawn when it changed
+/// (`pill::follow`), and at each `RECHECK` a pill that could not start tries again
+/// (`pill::retry`).
 pub fn watch(cx: &mut App) {
     let uis = cx.global::<UiRegistry>().clone();
     let follow: Vec<Subscription> = uis
         .iter()
-        .filter_map(|ui| ui.observe_attention(Rc::new(refresh), cx))
+        .filter_map(|ui| ui.observe_attention(Rc::new(changed), cx))
         .collect();
     cx.spawn(async move |cx| {
         let _follow = follow;
@@ -411,11 +413,20 @@ pub fn watch(cx: &mut App) {
             cx.background_executor().timer(RECHECK).await;
             cx.update(|cx| {
                 crate::pill::retry(cx);
-                refresh(cx);
+                changed(cx);
             });
         }
     })
     .detach();
+    refresh(cx);
+}
+
+/// A feature's change: the pill's wants and the windows when Read aloud's readiness changed,
+/// then the items.
+fn changed(cx: &mut App) {
+    if crate::pill::follow(cx) {
+        cx.refresh_windows();
+    }
     refresh(cx);
 }
 

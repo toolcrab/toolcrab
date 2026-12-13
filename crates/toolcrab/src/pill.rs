@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedSender};
 use gpui::{App, BorrowAppContext, Global, Task};
-use toolcrab_clipboard::QuickAction;
+use toolcrab_clipboard::{QuickAction, Readiness};
 use toolcrab_core::selection::{CopiedState, Inbox, Listener, PressEngine, SelectionHub};
 use toolcrab_platform::{
     ActivationWatch, CaretSide, Display, Pid, PointerEvent, PointerWatch, ScreenRect,
@@ -266,8 +266,10 @@ pub struct Pill {
     denied: Denied,
     /// The pill's window shows at a selection (`[selection] buttons`).
     window: bool,
-    /// The quick action Read aloud reads each selection.
+    /// The quick action Read aloud reads each selection: it is chosen and can run.
     reads: bool,
+    /// Read aloud's readiness at the last `apply`.
+    read_aloud: Readiness,
     /// The last gesture the quick action read, so it reads one at most once.
     read_at: Option<u64>,
 }
@@ -290,15 +292,32 @@ pub fn start(hub: SelectionHub, engine: PressEngine, kept: Keeps, cx: &mut App) 
     apply(cx);
 }
 
-/// Switches the pill as `[selection] buttons` (its window) and `quick_action` (Read aloud)
-/// say, after a change of one of them or of `button_size` (read at each show); nothing where
-/// the pill was never started.
+/// Switches the pill as `[selection] buttons` (its window) and `quick_action` say, Read aloud
+/// only while it can run, after a change of one of them, of `button_size` (read at each show)
+/// or of Read aloud's readiness (`follow`); nothing where the pill was never started.
 pub fn apply(cx: &mut App) {
     if cx.has_global::<Pill>() {
         let window = settings::read(cx).buttons;
-        let reads = act::quick_action(cx) == QuickAction::ReadAloud;
-        cx.update_global::<Pill, _>(|pill, cx| pill.want(window, reads, cx));
+        let read_aloud = act::read_aloud(cx);
+        let reads =
+            act::quick_action(cx) == QuickAction::ReadAloud && read_aloud == Readiness::Ready;
+        cx.update_global::<Pill, _>(|pill, cx| {
+            pill.read_aloud = read_aloud;
+            pill.want(window, reads, cx);
+        });
     }
+}
+
+/// Applies again (`apply`) when Read aloud's readiness differs from the last `apply`'s; true
+/// then. Nothing where the pill was never started.
+pub fn follow(cx: &mut App) -> bool {
+    let changed = cx
+        .try_global::<Pill>()
+        .is_some_and(|pill| pill.read_aloud != act::read_aloud(cx));
+    if changed {
+        apply(cx);
+    }
+    changed
 }
 
 /// Makes the pill global with its main-thread loop, switched off.
@@ -328,6 +347,7 @@ fn install(
         countdown: None,
         window: true,
         reads: false,
+        read_aloud: Readiness::NotReady,
         read_at: None,
     });
     cx.spawn(async move |cx| {
@@ -472,7 +492,7 @@ impl Pill {
         };
         let inbox = running.inbox.clone();
         let gestures = candidate.gestures;
-        if let Err(why) = recheck(true, &candidate, inbox.gestures(), inbox.source().front()) {
+        if let Err(why) = recheck(&candidate, inbox.gestures(), inbox.source().front()) {
             return decline(&inbox, gestures, why);
         }
         self.quick_read(&candidate, &inbox, cx);
@@ -574,9 +594,7 @@ fn log_shown(shown: &Shown) {
          copied {}",
         shown.gestures,
         shown.source.describe(),
-        shown
-            .pid
-            .map_or_else(|| "unknown".into(), |pid| pid.0.to_string()),
+        act::pid_text(shown.pid),
         frame.x,
         frame.y,
         frame.width,
@@ -1346,6 +1364,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_quick_action_read_aloud_follows_its_readiness_without_a_settings_change(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, ready, runs) = reader(cx);
+        ready.set(false);
+        apply_settings(selection(false, "read_aloud"), cx);
+        assert!(!running(cx), "not ready at start: no listener");
+        assert!(!cx.update(follow), "nothing changed");
+        ready.set(true);
+        assert!(cx.update(follow), "ready now");
+        assert!(running(cx), "the listener starts by itself");
+        let before = run(cx);
+        assert!(!cx.update(follow), "nothing changed since");
+        assert_eq!(run(cx), before, "the same run");
+        rig.gesture(cx);
+        assert_eq!(ran(&runs), ["hello world"]);
+        let mut module_off = selection(false, "read_aloud");
+        module_off
+            .features
+            .insert(toolcrab_read_aloud::ID.to_string(), false);
+        let trigger = cx.update(|cx| cx.global::<Pill>().trigger());
+        trigger.note_read(2, &Err(anyhow::anyhow!("no permission")), 1);
+        cx.run_until_parked();
+        assert!(need(cx).0, "a denied read wants the permission");
+        cx.update(|cx| crate::settings::store_for_test(cx, module_off));
+        assert!(cx.update(follow), "the module went off");
+        assert!(!running(cx), "the listener stops");
+        assert_eq!(live_watches(), 0);
+        assert!(
+            !need(cx).0,
+            "no permission wanted for an action that cannot run"
+        );
+        apply_settings(selection(true, "read_aloud"), cx);
+        assert!(running(cx));
+        let before = run(cx);
+        ready.set(false);
+        assert!(cx.update(follow), "not ready again");
+        assert!(running(cx), "the buttons keep the pill");
+        assert_eq!(run(cx), before, "the same run");
+        rig.gesture(cx);
+        assert_eq!(ran(&runs).len(), 1, "the quick action stopped");
+        assert!(
+            matches!(rig.told().last(), Some(Told::Shown { .. })),
+            "the pill shows"
+        );
+    }
+
+    #[gpui::test]
     fn with_the_buttons_a_selection_is_read_once_and_gets_its_pill(cx: &mut TestAppContext) {
         let (rig, _ready, runs) = reader(cx);
         apply_settings(selection(true, "read_aloud"), cx);
@@ -1630,6 +1696,8 @@ mod tests {
         cx.update(gpui_component::init);
         cx.update(test_support::install_host);
         let _rig = on(cx);
+        let ready = Rc::new(Cell::new(true));
+        cx.update(|cx| register(vec![action(read_given::ID, &ready, &Runs::default())], cx));
         let handle = toolcrab_clipboard::ClipboardFeature::default().clipboard_handle();
         cx.update(|cx| {
             let model = ClipboardModel::new(handle.clone(), cx);

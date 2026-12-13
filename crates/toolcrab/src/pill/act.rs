@@ -115,11 +115,18 @@ pub fn read_aloud_readiness(settings: &Settings, ready: bool) -> Readiness {
     }
 }
 
+/// How the quick action Read aloud stands now.
+pub fn read_aloud(cx: &App) -> Readiness {
+    read_aloud_readiness(
+        crate::settings::get(cx),
+        ready_action(QuickAction::ReadAloud, cx).is_some(),
+    )
+}
+
 /// The quick actions offered as toggles now: each that does something and can run.
 pub fn toggles(cx: &App) -> Vec<QuickAction> {
     let settings = crate::settings::get(cx);
-    let read_aloud =
-        read_aloud_readiness(settings, ready_action(QuickAction::ReadAloud, cx).is_some());
+    let read_aloud = read_aloud(cx);
     QuickAction::ALL
         .into_iter()
         .filter(|action| {
@@ -524,7 +531,7 @@ fn quick_skipped(gestures: u64, why: &str) {
     log::debug!("pill: gesture {gestures} quick read aloud skipped {why}");
 }
 
-fn pid_text(pid: Option<Pid>) -> String {
+pub fn pid_text(pid: Option<Pid>) -> String {
     pid.map_or_else(|| "unknown".into(), |pid| pid.0.to_string())
 }
 

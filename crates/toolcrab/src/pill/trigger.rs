@@ -89,7 +89,7 @@ pub enum NoPill {
     Newer,
     /// The app's Copy, pressed for this gesture, gave no text.
     CopiedNothing,
-    /// The pill was switched off meanwhile.
+    /// The pill's window is switched off.
     Off,
     /// Another app came to the front meanwhile.
     AppLeft,
@@ -197,17 +197,10 @@ pub fn after_calm(copied: CopiedState) -> Result<(), NoPill> {
     }
 }
 
-/// The main thread's check just before showing `candidate`: the pill is `on`, the hub counts
-/// `gestures` and `front` is in front now.
-pub fn recheck(
-    on: bool,
-    candidate: &Candidate,
-    gestures: u64,
-    front: Option<Pid>,
-) -> Result<(), NoPill> {
-    if !on {
-        Err(NoPill::Off)
-    } else if gestures != candidate.gestures {
+/// The main thread's check just before showing `candidate`: the hub counts `gestures` and
+/// `front` is in front now.
+pub fn recheck(candidate: &Candidate, gestures: u64, front: Option<Pid>) -> Result<(), NoPill> {
+    if gestures != candidate.gestures {
         Err(NoPill::Newer)
     } else if front != candidate.pid {
         Err(NoPill::AppLeft)
@@ -465,16 +458,12 @@ mod tests {
     }
 
     #[test]
-    fn the_main_thread_shows_only_while_on_for_the_last_gesture_in_the_same_app() {
+    fn the_main_thread_shows_only_for_the_last_gesture_in_the_same_app() {
         let candidate = candidate();
-        assert_eq!(recheck(true, &candidate, 5, Some(APP)), Ok(()));
-        assert_eq!(recheck(false, &candidate, 5, Some(APP)), Err(NoPill::Off));
-        assert_eq!(recheck(true, &candidate, 6, Some(APP)), Err(NoPill::Newer));
-        assert_eq!(
-            recheck(true, &candidate, 5, Some(Pid(8))),
-            Err(NoPill::AppLeft)
-        );
-        assert_eq!(recheck(true, &candidate, 5, None), Err(NoPill::AppLeft));
+        assert_eq!(recheck(&candidate, 5, Some(APP)), Ok(()));
+        assert_eq!(recheck(&candidate, 6, Some(APP)), Err(NoPill::Newer));
+        assert_eq!(recheck(&candidate, 5, Some(Pid(8))), Err(NoPill::AppLeft));
+        assert_eq!(recheck(&candidate, 5, None), Err(NoPill::AppLeft));
     }
 
     #[test]
