@@ -28,6 +28,7 @@ use crate::island::Notices;
 /// The id of the built-in Copy button.
 pub const COPY: &str = "pill.copy";
 const COPY_TITLE: &str = key!("settings.selection.copy");
+const COPY_HINT: &str = key!("pill.copy_selection");
 
 /// A button of the pill.
 #[derive(Clone)]
@@ -49,6 +50,14 @@ impl PillButton {
         match self {
             Self::Action(action) => action.title_key,
             Self::Copy => COPY_TITLE,
+        }
+    }
+
+    /// The key of its tooltip: what a click does.
+    pub fn hint_key(&self) -> &'static str {
+        match self {
+            Self::Action(action) => action.hint_key,
+            Self::Copy => COPY_HINT,
         }
     }
 

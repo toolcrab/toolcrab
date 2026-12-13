@@ -2,7 +2,9 @@
 //! popover colours: the buttons (`act::buttons`); after a divider a mark and an icon-only toggle
 //! per quick action that can run (`act::toggles`); after another divider an icon-only Close.
 //! Its size is laid out from the titles' widths in the current language before the frame is
-//! placed (`WindowSink::size`). A ring around Close shows the time the pill still has.
+//! placed (`WindowSink::size`). A ring around Close shows the time the pill still has. Every
+//! button has a tooltip; the window is no larger than the pill, so each shows in a window of its
+//! own beside it (`PopupTips`).
 
 use std::cell::Cell;
 use std::f32::consts::TAU;
@@ -20,6 +22,7 @@ use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, h_flex};
 use toolcrab_clipboard::QuickAction;
 use toolcrab_core::selection::{Inbox, PressEngine};
 use toolcrab_ui::panel::PopupWindow;
+use toolcrab_ui::popup_tip::{PopupTips, Tip};
 use toolcrab_ui::{Lucide, i18n, key, tooltip};
 
 use super::act::{self, Clicks, OpenBoard, PillButton};
@@ -107,6 +110,8 @@ pub struct Layout {
     pub toggles: Vec<Toggle>,
     /// Close's accessibility label and tooltip.
     pub close: SharedString,
+    /// The tooltips: one per button, then per toggle, then Close's.
+    pub tips: Vec<Tip>,
     pub metrics: &'static Metrics,
     pub size: (f64, f64),
 }
@@ -166,13 +171,58 @@ pub fn layout(
     let gaps = (widths.len() + 1) as f64 * metrics.gap;
     let width = widths.iter().sum::<f64>() + gaps + 2.0 * BORDER;
     let height = metrics.button + 2.0 * metrics.gap + 2.0 * BORDER;
+    let spans: Vec<(f64, f64)> = widths
+        .iter()
+        .scan(BORDER + metrics.gap, |left, &width| {
+            let span = (*left, width);
+            *left += width + metrics.gap;
+            Some(span)
+        })
+        .collect();
+    let close: SharedString = i18n::text_in(locale, key!("menus.window.close"), &[]).into();
+    let hints = laid
+        .iter()
+        .map(|laid| {
+            (
+                laid.button.id().to_owned(),
+                i18n::text_in(locale, laid.button.hint_key(), &[]),
+            )
+        })
+        .chain(
+            toggles
+                .iter()
+                .map(|toggle| (toggle_id(toggle.action), toggle.label.to_string())),
+        )
+        .chain([(CLOSE.to_owned(), close.to_string())]);
+    // The toggles come after a divider and the mark.
+    let toggle_spans = spans.iter().skip(laid.len() + 2).take(toggles.len());
+    let tips = hints
+        .zip(
+            spans
+                .iter()
+                .take(laid.len())
+                .chain(toggle_spans)
+                .chain(spans.last()),
+        )
+        .map(|((id, hint), span)| Tip {
+            id: id.into(),
+            text: tooltip::text(hint),
+            span: *span,
+        })
+        .collect();
     Layout {
         buttons: laid,
         toggles,
-        close: i18n::text_in(locale, key!("menus.window.close"), &[]).into(),
+        close,
+        tips,
         metrics,
         size: (width.ceil(), height),
     }
+}
+
+/// The id of the toggle of `action`.
+fn toggle_id(action: QuickAction) -> String {
+    format!("pill.quick.{}", action.as_config())
 }
 
 /// The width of `title` in the theme's font at the titles' size, rounded up: the sum of each
@@ -195,6 +245,9 @@ pub struct PillView {
     close: SharedString,
     metrics: &'static Metrics,
     clicks: Rc<Clicks>,
+    tips: Vec<Tip>,
+    /// Shows the tooltips beside the pill.
+    popup_tips: PopupTips,
     /// The time the pill has, drawn as the ring around Close; full and standing until told.
     countdown: Countdown,
     /// Counts the countdowns told, so each runs its own animation.
@@ -213,6 +266,8 @@ impl PillView {
             close: layout.close,
             metrics: layout.metrics,
             clicks: Rc::new(clicks),
+            tips: layout.tips,
+            popup_tips: PopupTips::default(),
             countdown: Countdown {
                 left: TIMEOUT,
                 running: None,
@@ -277,7 +332,7 @@ fn ring(fraction: f32, width: f32, color: Hsla) -> impl IntoElement {
     .size_full()
 }
 
-/// An icon-only square button of `metrics`, labelled and with a tooltip.
+/// An icon-only square button of `metrics`, labelled; its tooltip is the pill's (`tipped`).
 fn square(id: String, icon: Lucide, label: &SharedString, metrics: &Metrics) -> Button {
     Button::new(SharedString::from(id))
         .ghost()
@@ -286,8 +341,19 @@ fn square(id: String, icon: Lucide, label: &SharedString, metrics: &Metrics) -> 
         .h(px(metrics.button as f32))
         .p_0()
         .accessibility_label(label.clone())
-        .tooltip(tooltip::text(label))
         .child(Icon::from(icon).size(px(metrics.icon as f32)).flex_none())
+}
+
+/// The holder of the element `tip` is for, drawn as `pill-<id>`, telling `tips` when the pointer
+/// comes over it or leaves it.
+fn tipped(tip: &Tip, tips: &PopupTips) -> gpui::Stateful<gpui::Div> {
+    let (tip, tips) = (tip.clone(), tips.clone());
+    let selector = format!("pill-{}", tip.id);
+    div()
+        .id(SharedString::from(selector.clone()))
+        .flex_none()
+        .debug_selector(move || selector)
+        .on_hover(move |over, _, cx| tips.hover(tip.clone(), *over, cx))
 }
 
 /// The thin line between the groups of the row.
@@ -307,7 +373,8 @@ impl Render for PillView {
         }
         let metrics = self.metrics;
         let theme = cx.theme();
-        let buttons = self.buttons.iter().map(|laid| {
+        let tip = |at: usize| tipped(&self.tips[at], &self.popup_tips);
+        let buttons = self.buttons.iter().enumerate().map(|(at, laid)| {
             let (clicks, button) = (self.clicks.clone(), laid.button.clone());
             let id = laid.button.id();
             let content = h_flex()
@@ -324,34 +391,27 @@ impl Render for PillView {
                         .text_size(px(metrics.text as f32))
                         .child(laid.title.clone()),
                 );
-            div()
-                .flex_none()
-                .debug_selector(|| format!("pill-{id}"))
-                .child(
-                    Button::new(id)
-                        .ghost()
-                        .small()
-                        .h(px(metrics.button as f32))
-                        .w(px(laid.width as f32))
-                        .px(px(metrics.pad as f32))
-                        .accessibility_label(laid.title.clone())
-                        .child(content)
-                        .on_click(move |_, _, cx| clicks.click(&button, cx)),
-                )
+            tip(at).child(
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .h(px(metrics.button as f32))
+                    .w(px(laid.width as f32))
+                    .px(px(metrics.pad as f32))
+                    .accessibility_label(laid.title.clone())
+                    .child(content)
+                    .on_click(move |_, _, cx| clicks.click(&button, cx)),
+            )
         });
         let active = (!self.toggles.is_empty()).then(|| act::quick_action(cx));
         let quick = active.map(|active| {
-            let toggles = self.toggles.iter().map(|toggle| {
+            let toggles = self.toggles.iter().enumerate().map(|(at, toggle)| {
                 let (clicks, action) = (self.clicks.clone(), toggle.action);
-                let id = format!("pill.quick.{}", action.as_config());
-                div()
-                    .flex_none()
-                    .debug_selector(|| format!("pill-{id}"))
-                    .child(
-                        square(id.clone(), action.icon(), &toggle.label, metrics)
-                            .selected(active == action)
-                            .on_click(move |_, _, cx| clicks.toggle(action, cx)),
-                    )
+                tip(self.buttons.len() + at).child(
+                    square(toggle_id(action), action.icon(), &toggle.label, metrics)
+                        .selected(active == action)
+                        .on_click(move |_, _, cx| clicks.toggle(action, cx)),
+                )
             });
             let mark = div()
                 .flex_none()
@@ -394,10 +454,8 @@ impl Render for PillView {
                 )
                 .into_any_element(),
         };
-        let close = div()
-            .flex_none()
+        let close = tip(self.tips.len() - 1)
             .relative()
-            .debug_selector(|| format!("pill-{CLOSE}"))
             .child(
                 square(CLOSE.into(), Lucide::X, &self.close, metrics)
                     .on_click(move |_, _, _| clicks.dismiss()),
@@ -422,6 +480,8 @@ impl Render for PillView {
 /// The pill in its window.
 pub struct WindowSink {
     popup: PopupWindow,
+    /// The tooltips of the pill shown.
+    tips: PopupTips,
     board: OpenBoard,
     /// What the last `size` laid out, for the `show` that follows it.
     laid: Option<Layout>,
@@ -435,6 +495,7 @@ impl WindowSink {
     pub fn new(board: OpenBoard) -> Self {
         Self {
             popup: PopupWindow::default(),
+            tips: PopupTips::default(),
             board,
             laid: None,
             view: None,
@@ -472,6 +533,7 @@ impl WindowSink {
         };
         PillView {
             still: (self.reduce_motion)(),
+            popup_tips: self.tips.clone(),
             ..PillView::new(layout, clicks)
         }
     }
@@ -497,10 +559,15 @@ impl PillSink for WindowSink {
         let view = self.view(&shown, engine, inbox, events, cx);
         let view = cx.new(|_| view);
         self.view = Some(view.clone());
+        self.tips.set_body(Some(shown.frame), cx);
         self.popup.show(shown.frame, view.into(), "pill", cx);
     }
 
     fn countdown(&mut self, countdown: Countdown, cx: &mut App) {
+        // The time runs once the pointer left the pill, which GPUI may not tell its window.
+        if countdown.running.is_some() {
+            self.tips.hide(cx);
+        }
         if let Some(view) = &self.view {
             view.update(cx, |view, cx| view.set_countdown(countdown, cx));
         }
@@ -509,6 +576,7 @@ impl PillSink for WindowSink {
     fn close(&mut self, closed: Closed, cx: &mut App) {
         log_closed(&closed);
         self.view = None;
+        self.tips.set_body(None, cx);
         self.popup.close(cx);
     }
 }
@@ -1098,5 +1166,199 @@ mod tests {
             let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
             assert_eq!(view.metrics.button, 44.0, "the view of the frame's size");
         });
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// One display with a 25-point menu bar.
+    fn desk() -> Vec<toolcrab_platform::Display> {
+        vec![toolcrab_platform::Display {
+            id: toolcrab_platform::DisplayId(1),
+            frame: rect(0.0, 0.0, 1280.0, 800.0),
+            visible: rect(0.0, 25.0, 1280.0, 775.0),
+            scale: 2.0,
+        }]
+    }
+
+    fn overlaps(a: ScreenRect, b: ScreenRect) -> bool {
+        a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+    }
+
+    fn inside(inner: ScreenRect, outer: ScreenRect) -> bool {
+        inner.x >= outer.x
+            && inner.y >= outer.y
+            && inner.x + inner.width <= outer.x + outer.width
+            && inner.y + inner.height <= outer.y + outer.height
+    }
+
+    /// `frame` without `margin` on each side.
+    fn deflated(frame: ScreenRect, margin: f64) -> ScreenRect {
+        rect(
+            frame.x + margin,
+            frame.y + margin,
+            frame.width - 2.0 * margin,
+            frame.height - 2.0 * margin,
+        )
+    }
+
+    #[gpui::test]
+    fn every_button_has_a_tooltip_of_its_own_beside_the_pill_in_every_language_and_size(
+        cx: &mut TestAppContext,
+    ) {
+        use super::super::close::{CloseReason, Closer, Event};
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+        });
+        let visible = desk()[0].visible;
+        for (locale, metrics) in i18n::available()
+            .iter()
+            .flat_map(|locale| [(locale, &COMPACT), (locale, &LARGE)])
+        {
+            let toggles = vec![QuickAction::Copy, QuickAction::ReadAloud];
+            let laid =
+                cx.update(|cx| layout(two_buttons(&ready, &runs), toggles, locale, metrics, cx));
+            assert_eq!(
+                laid.tips.len(),
+                2 + 2 + 1,
+                "{locale}: buttons, toggles, Close"
+            );
+            let keys = laid
+                .buttons
+                .iter()
+                .map(|laid| laid.button.hint_key())
+                .chain([QuickAction::Copy, QuickAction::ReadAloud].map(|q| q.label_key()))
+                .chain([key!("menus.window.close")]);
+            for (tip, key) in laid.tips.iter().zip(keys) {
+                let text = tip.text.as_ref();
+                assert!(
+                    !text.is_empty() && text != key && !text.contains("%{"),
+                    "{locale}: {key}: {text}"
+                );
+            }
+            for (button, tip) in laid.buttons.iter().zip(&laid.tips) {
+                assert_ne!(
+                    tip.text.replace('\n', " "),
+                    button.title.as_ref(),
+                    "{locale}: a title is not its own tooltip"
+                );
+            }
+            let (size, tips) = (laid.size, laid.tips.clone());
+            let (clicks, _receiver, _listener) =
+                clicks(text_source("one two"), Writes::default().open());
+            let (_, window) = cx.add_window_view(|_, cx| Frame {
+                size,
+                pill: cx.new(|_| PillView::new(laid, clicks)),
+            });
+            window.run_until_parked();
+            for tip in &tips {
+                let selector: &'static str = format!("pill-{}", tip.id).leak();
+                let bounds = window.debug_bounds(selector).expect("drawn");
+                let drawn = (
+                    f64::from(f32::from(bounds.origin.x)),
+                    f64::from(f32::from(bounds.size.width)),
+                );
+                assert!(
+                    (drawn.0 - tip.span.0).abs() <= 0.5 && (drawn.1 - tip.span.1).abs() <= 0.5,
+                    "{locale}: {selector}: {drawn:?} {:?}",
+                    tip.span
+                );
+            }
+            let margin = window.update(|_, cx| tooltip::margin(cx));
+            let high = rect(500.0, visible.y + 2.0, size.0, size.1);
+            let low = rect(1270.0 - size.0, 798.0 - size.1, size.0, size.1);
+            for pill in [high, low] {
+                for tip in &tips {
+                    let window_size = window.update(|_, cx| tooltip::window_size(&tip.text, cx));
+                    let frame = toolcrab_ui::popup_tip::frame(pill, tip.span, window_size, visible);
+                    let shown = deflated(frame, margin);
+                    let what = format!("{locale}: {}: {shown:?} by {pill:?}", tip.id);
+                    assert!(inside(frame, visible), "on the display: {what}");
+                    assert!(!overlaps(frame, pill), "outside the pill: {what}");
+                    let centre = (shown.x + shown.width / 2.0, shown.y + shown.height / 2.0);
+                    let start = Instant::now();
+                    let mut closer = Closer::default();
+                    closer.show(3, pill, start);
+                    closer.on(Event::Moved(centre), start);
+                    assert!(closer.deadline().is_some(), "not over the pill: {what}");
+                    let closed = closer.on(Event::Pressed(centre), start).map(|c| c.reason);
+                    assert_eq!(closed, Some(CloseReason::OutsidePress), "{what}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_tooltip_shows_over_a_button_after_the_delay_and_goes_with_the_pointer_or_the_pill(
+        cx: &mut TestAppContext,
+    ) {
+        let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
+        let laid = cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            layout(vec![PillButton::Copy], Vec::new(), "en", &COMPACT, cx)
+        });
+        let size = laid.size;
+        let tips = PopupTips::with_displays(desk);
+        let body = rect(500.0, 300.0, size.0, size.1);
+        cx.update(|cx| tips.set_body(Some(body), cx));
+        let pill = cx.new(|_| PillView {
+            popup_tips: tips.clone(),
+            ..PillView::new(laid, clicks)
+        });
+        let (_, window) = cx.add_window_view(|_, _| Frame { size, pill });
+        window.run_until_parked();
+        let shown = |tips: &PopupTips| tips.shown().map(|(text, _)| text.to_string());
+        let over = |window: &mut VisualTestContext, selector: &'static str| {
+            let at = window.debug_bounds(selector).expect("drawn").center();
+            window.simulate_mouse_move(at, None, Modifiers::none());
+            window.executor().advance_clock(Duration::from_millis(500));
+            window.run_until_parked();
+        };
+        over(window, "pill-pill.copy");
+        assert_eq!(shown(&tips).as_deref(), Some("Copy selection"));
+        let (_, frame) = tips.shown().unwrap();
+        assert!(frame.y >= body.y + body.height, "below the pill");
+        over(window, "pill-pill.close");
+        assert_eq!(
+            shown(&tips).as_deref(),
+            Some("Close"),
+            "the button under it"
+        );
+        let mut sink = WindowSink::new(Writes::default().open());
+        sink.tips = tips.clone();
+        let running = Countdown {
+            left: TIMEOUT,
+            running: Some(Instant::now()),
+        };
+        window.update(|_, cx| sink.countdown(running, cx));
+        assert_eq!(shown(&tips), None, "the pointer left the pill");
+        window.simulate_event(gpui::MouseExitEvent {
+            position: gpui::point(px(-5.0), px(-5.0)),
+            pressed_button: None,
+            modifiers: Modifiers::none(),
+        });
+        window.run_until_parked();
+        over(window, "pill-pill.close");
+        assert_eq!(
+            shown(&tips).as_deref(),
+            Some("Close"),
+            "back over the button it left: shown again"
+        );
+        let closed = Closed {
+            reason: super::super::close::CloseReason::Clicked,
+            gestures: 3,
+            shown_for: Duration::ZERO,
+        };
+        window.update(|_, cx| sink.close(closed, cx));
+        assert_eq!(shown(&tips), None, "gone with the pill");
     }
 }

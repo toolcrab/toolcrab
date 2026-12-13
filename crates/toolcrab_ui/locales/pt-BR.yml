@@ -1846,6 +1846,7 @@ pill:
   notice:
     no_text: "Não foi possível obter o texto selecionado"
   quick_action: "%{action} cada seleção"
+  copy_selection: "Copiar seleção"
 
 read_aloud:
   voices:

@@ -401,6 +401,8 @@ pub struct PopupWindow {
     open: Option<Popup>,
     /// A failure to open or place it was logged; later ones are not.
     logged: bool,
+    /// The pointer passes through the window to what is under it (`passing_pointer`).
+    passes_pointer: bool,
 }
 
 struct Popup {
@@ -410,6 +412,15 @@ struct Popup {
 }
 
 impl PopupWindow {
+    /// A popup the pointer passes through, as if it were not there: it takes no click and no
+    /// hover, so it only shows something, such as a tooltip.
+    pub fn passing_pointer() -> Self {
+        Self {
+            passes_pointer: true,
+            ..Self::default()
+        }
+    }
+
     /// Shows `view` at `frame` (global points, as `selection_frame` gives); while it is up, the
     /// same window moves there and shows `view` instead, and a window that cannot be placed
     /// (closed from outside) gives way to a new one. Where no window can be opened or placed it
@@ -432,6 +443,23 @@ impl PopupWindow {
             }
             None => open_window(frame, view, cx),
         };
+        let shown = shown.and_then(|(window, shell)| {
+            if !self.passes_pointer {
+                return Ok((window, shell));
+            }
+            let passed = window
+                .update(cx, |_, window, _| {
+                    toolcrab_platform::set_input_zone(window, None)
+                })
+                .and_then(|passed| passed);
+            match passed {
+                Ok(()) => Ok((window, shell)),
+                Err(error) => {
+                    cx.defer(move |cx| remove(window, cx));
+                    Err(error)
+                }
+            }
+        });
         match shown {
             Ok((window, shell)) => {
                 self.open = Some(Popup {

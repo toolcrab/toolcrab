@@ -5,7 +5,8 @@
 //! glyph widths; GPUI then draws each `\n` as a line break. [`apply_theme`] gives tooltips a
 //! surface of their own, so they stand out from the window under them.
 
-use gpui::{App, Hsla, SharedString};
+use gpui::{App, Hsla, SharedString, px};
+use gpui_component::ActiveTheme;
 
 /// The widest a tooltip gets, in points, padding and border included.
 pub const MAX_WIDTH: f32 = 300.0;
@@ -53,6 +54,43 @@ pub fn surface(background: Hsla, dark: bool) -> Hsla {
 pub fn apply_theme(cx: &mut App) {
     let theme = gpui_component::Theme::global_mut(cx);
     theme.tokens.popover = surface(theme.background, theme.is_dark()).into();
+}
+
+/// gpui-component's margin (`m_3`) around a tooltip's box, room for its shadow, in points.
+pub fn margin(cx: &App) -> f64 {
+    0.75 * rem(cx)
+}
+
+/// The size in points of a window holding the tooltip `text` (as [`text`] broke it) as
+/// gpui-component draws it: its box, each line measured in the theme's font at the tooltip's
+/// `text_sm` and one GPUI line height (`phi`) tall, the lines' height rounded up, inside its
+/// [`margin`].
+pub fn window_size(text: &str, cx: &App) -> (f64, f64) {
+    let rem = rem(cx);
+    let font_size = px((0.875 * rem) as f32);
+    let line_height = 0.875 * rem * std::f64::consts::GOLDEN_RATIO;
+    let text_system = cx.text_system();
+    let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
+    let lines: Vec<&str> = text.split('\n').collect();
+    let widest = lines
+        .iter()
+        .map(|line| {
+            line.chars()
+                .map(|ch| f64::from(f32::from(text_system.layout_width(font, font_size, ch))))
+                .sum::<f64>()
+        })
+        .fold(0.0, f64::max);
+    // `px_2`, `py_0p5` and the 1 pt border on each side; a point more than measured, as a
+    // fraction short would break a line.
+    let width = widest.ceil() + 1.0 + 2.0 * (0.5 * rem + 1.0);
+    let height = (lines.len() as f64 * line_height).ceil() + 2.0 * (0.125 * rem + 1.0);
+    let margin = 2.0 * margin(cx);
+    (width + margin, height + margin)
+}
+
+/// The rem of a window under gpui-component's `Root`: the theme's font size.
+fn rem(cx: &App) -> f64 {
+    f64::from(f32::from(cx.theme().font_size))
 }
 
 /// `tooltip` broken into lines that fit [`MAX_WIDTH`]: at spaces, and between Chinese or

@@ -240,6 +240,7 @@ fn read_given_action(shared: Arc<Shared>) -> SelectionAction {
     SelectionAction {
         id: read_given::ID,
         title_key: read_given::TITLE_KEY,
+        hint_key: read_given::HINT_KEY,
         icon: read_given::ICON,
         ready: Rc::new(move |_| {
             asked

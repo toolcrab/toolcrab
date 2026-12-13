@@ -1802,6 +1802,7 @@ pill:
   notice:
     no_text: "Seçili metin alınamadı"
   quick_action: "Her seçimde: %{action}"
+  copy_selection: "Seçimi kopyala"
 
 read_aloud:
   voices:

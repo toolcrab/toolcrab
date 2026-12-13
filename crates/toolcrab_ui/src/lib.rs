@@ -40,6 +40,7 @@ pub mod panel;
 pub mod paste;
 pub mod permission;
 pub mod playback;
+pub mod popup_tip;
 pub mod rows;
 pub mod scroll;
 pub mod seek;

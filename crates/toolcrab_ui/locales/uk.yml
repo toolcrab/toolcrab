@@ -1890,6 +1890,7 @@ pill:
   notice:
     no_text: "Не вдалося отримати виділений текст"
   quick_action: "%{action} при кожному виділенні"
+  copy_selection: "Скопіювати виділене"
 
 read_aloud:
   voices:

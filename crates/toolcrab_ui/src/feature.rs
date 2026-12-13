@@ -97,6 +97,8 @@ pub struct SelectionAction {
     pub id: &'static str,
     /// The key of its title (`key!(…)`).
     pub title_key: &'static str,
+    /// The key of its tooltip (`key!(…)`): what a click does, in other words than its title.
+    pub hint_key: &'static str,
     pub icon: Lucide,
     /// Whether it can run now; asked each time the actions are shown, on the main thread.
     pub ready: Rc<dyn Fn(&App) -> bool>,
@@ -116,6 +118,8 @@ pub mod read_given {
     pub const ID: &str = "read_aloud.read_given";
     /// The key of its title.
     pub const TITLE_KEY: &str = crate::key!("settings.pages.read_aloud");
+    /// The key of its tooltip.
+    pub const HINT_KEY: &str = crate::key!("read_aloud.quick.read_selection");
     pub const ICON: Lucide = Lucide::TextQuote;
 }
 

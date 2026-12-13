@@ -246,6 +246,7 @@ pub fn action(id: &'static str, ready: &Rc<Cell<bool>>, runs: &Runs) -> Selectio
     SelectionAction {
         id,
         title_key: read_given::TITLE_KEY,
+        hint_key: read_given::HINT_KEY,
         icon: read_given::ICON,
         ready: Rc::new(move |_| ready.get()),
         run: Rc::new(move |given, _| runs.borrow_mut().push((given.text, given.blocks))),

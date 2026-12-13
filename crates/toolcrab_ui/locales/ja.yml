@@ -1758,6 +1758,7 @@ pill:
   notice:
     no_text: "選択したテキストを取得できませんでした"
   quick_action: "選択するたびに%{action}"
+  copy_selection: "選択範囲をコピー"
 
 read_aloud:
   voices:

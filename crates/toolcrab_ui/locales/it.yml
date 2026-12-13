@@ -1849,6 +1849,7 @@ pill:
   notice:
     no_text: "Impossibile ottenere il testo selezionato"
   quick_action: "%{action} a ogni selezione"
+  copy_selection: "Copia selezione"
 
 read_aloud:
   voices:
