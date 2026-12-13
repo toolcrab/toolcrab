@@ -4,10 +4,12 @@
 //! pill and hands it to a `PillSink`, and closes it by the rules of `close`. Every event reaches
 //! the main thread through one channel, in order. The selected text is never logged.
 
+mod act;
 mod close;
 #[cfg(test)]
 mod test_support;
 mod trigger;
+mod view;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,9 +28,6 @@ use close::{Closer, Event};
 pub use trigger::PillSource;
 use trigger::{Candidate, NoPill, Trigger, decline, recheck};
 
-/// The pill's size in points.
-pub const PILL_SIZE: (f64, f64) = (180.0, 36.0);
-
 /// A pill to show.
 pub struct Shown {
     /// The gesture count it is shown for (`Inbox::gestures`).
@@ -46,6 +45,10 @@ pub struct Shown {
 
 /// Where the pill appears and goes: its window in the app, a log in tests.
 pub trait PillSink {
+    /// The size in points of the pill for `source` now; the `show` that follows in the same
+    /// turn shows that pill at a frame of this size.
+    fn size(&mut self, source: &PillSource, cx: &App) -> (f64, f64);
+
     /// Shows `shown`, replacing a pill shown before. `engine` and `inbox` fetch the text of an
     /// offered Copy for its gesture; `events` takes what the pill's window tells (`Msg`).
     fn show(
@@ -74,7 +77,6 @@ pub enum Msg {
     /// A timeout may be due.
     Tick,
     /// One of the pill's buttons was clicked; its copied text stays for the button.
-    #[cfg_attr(not(test), expect(dead_code, reason = "sent by the pill's window"))]
     Clicked,
 }
 
@@ -190,7 +192,8 @@ struct Running {
 
 /// Starts the pill on `hub` with `engine`, the ones copy on select has, and switches it on.
 pub fn start(hub: SelectionHub, engine: PressEngine, cx: &mut App) {
-    install(hub, engine, Platform::system(), Box::new(DebugSink), cx);
+    let sink = view::WindowSink::new(act::system_board());
+    install(hub, engine, Platform::system(), Box::new(sink), cx);
     set_on(true, cx);
 }
 
@@ -323,7 +326,8 @@ impl Pill {
         let checked = recheck(true, &candidate, inbox.gestures(), inbox.source().front());
         let frame = checked.and_then(|()| {
             let displays = (self.platform.displays)();
-            selection_frame(candidate.rect, candidate.pointer, &displays, PILL_SIZE)
+            let size = self.sink.size(&candidate.source, cx);
+            selection_frame(candidate.rect, candidate.pointer, &displays, size)
                 .ok_or(NoPill::NoDisplay)
         });
         let frame = match frame {
@@ -383,41 +387,38 @@ impl Pill {
     }
 }
 
-/// The pill's sink until it has a window: debug lines only.
-struct DebugSink;
+/// The debug line of a pill shown.
+fn log_shown(shown: &Shown) {
+    let frame = shown.frame;
+    log::debug!(
+        "pill: gesture {} shown for {} in pid {}, at x {:.0} y {:.0} w {:.0} h {:.0}, {}, \
+         copied {}",
+        shown.gestures,
+        shown.source.describe(),
+        shown
+            .pid
+            .map_or_else(|| "unknown".into(), |pid| pid.0.to_string()),
+        frame.x,
+        frame.y,
+        frame.width,
+        frame.height,
+        if shown.rect_found {
+            "by the selection's rect"
+        } else {
+            "by the pointer"
+        },
+        copied_name(shown.copied),
+    );
+}
 
-impl PillSink for DebugSink {
-    fn show(&mut self, shown: Shown, _: &PressEngine, _: &Inbox, _: &Events, _: &mut App) {
-        let frame = shown.frame;
-        log::debug!(
-            "pill: gesture {} shown for {} in pid {}, at x {:.0} y {:.0} w {:.0} h {:.0}, {}, \
-             copied {}",
-            shown.gestures,
-            shown.source.describe(),
-            shown
-                .pid
-                .map_or_else(|| "unknown".into(), |pid| pid.0.to_string()),
-            frame.x,
-            frame.y,
-            frame.width,
-            frame.height,
-            if shown.rect_found {
-                "by the selection's rect"
-            } else {
-                "by the pointer"
-            },
-            copied_name(shown.copied),
-        );
-    }
-
-    fn close(&mut self, closed: Closed, _: &mut App) {
-        log::debug!(
-            "pill: gesture {} closed, {}, after {} ms",
-            closed.gestures,
-            closed.reason.name(),
-            closed.shown_for.as_millis()
-        );
-    }
+/// The debug line of a pill closed.
+fn log_closed(closed: &Closed) {
+    log::debug!(
+        "pill: gesture {} closed, {}, after {} ms",
+        closed.gestures,
+        closed.reason.name(),
+        closed.shown_for.as_millis()
+    );
 }
 
 fn copied_name(copied: CopiedState) -> &'static str {
@@ -455,7 +456,14 @@ mod tests {
     #[derive(Clone, Default)]
     struct Recorder(Rc<RefCell<Vec<Told>>>);
 
+    /// The size every test pill is.
+    const PILL_SIZE: (f64, f64) = (180.0, 36.0);
+
     impl PillSink for Recorder {
+        fn size(&mut self, _: &PillSource, _: &App) -> (f64, f64) {
+            PILL_SIZE
+        }
+
         fn show(&mut self, shown: Shown, _: &PressEngine, _: &Inbox, _: &Events, _: &mut App) {
             self.0.borrow_mut().push(Told::Shown {
                 gestures: shown.gestures,

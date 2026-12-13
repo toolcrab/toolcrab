@@ -1,14 +1,23 @@
 //! What the pill's tests share: a gesture's end, reads and offers, and a pasteboard an app's
 //! pressed Copy can be kept on.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use toolcrab_core::selection::{Inbox, Press, PressEngine, Pressing};
+use futures::channel::mpsc::{self, UnboundedReceiver};
+use toolcrab_core::selection::{Inbox, Listener, Press, PressEngine, Pressing, SelectionHub};
 use toolcrab_platform::{
     AppId, CopyFocus, CopyOffer, Editability, FakeSelection, Pasteboard, PasteboardContent,
     PasteboardRead, PasteboardSnapshot, Pid, PressWindow, RichText, SelectionEnd, SelectionRead,
+    TextBlock,
 };
+use toolcrab_ui::Lucide;
+use toolcrab_ui::feature::SelectionAction;
+
+use super::act::{Clicks, OpenBoard};
+use super::{Events, Msg, PillSource};
 
 /// Where the test gestures end.
 pub const AT: (f64, f64) = (300.0, 400.0);
@@ -89,4 +98,114 @@ pub fn press(
         Pressing::Pressed(press) => *press,
         Pressing::NotPressed(why) => panic!("not pressed: {why:?}"),
     }
+}
+
+/// One write to a `Board`: the text, whether it came with formatting, whether it was concealed.
+pub type Write = (String, bool, bool);
+
+/// A `Board` that also keeps every write.
+#[derive(Clone, Default)]
+pub struct Writes {
+    pub board: Board,
+    pub writes: Arc<Mutex<Vec<Write>>>,
+}
+
+impl Writes {
+    /// A board holding `text`.
+    pub fn holding(text: &str) -> Self {
+        let writes = Self::default();
+        *writes.board.0.lock().unwrap() = (0, text.into());
+        writes
+    }
+
+    pub fn open(&self) -> OpenBoard {
+        let this = self.clone();
+        Arc::new(move || Ok(Box::new(this.clone()) as Box<dyn Pasteboard>))
+    }
+
+    pub fn written(&self) -> Vec<Write> {
+        self.writes.lock().unwrap().clone()
+    }
+}
+
+impl Pasteboard for Writes {
+    fn change_count(&self) -> i64 {
+        self.board.change_count()
+    }
+
+    fn read(&self) -> Result<PasteboardRead> {
+        self.board.read()
+    }
+
+    fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
+        if let PasteboardContent::Text(text) = content {
+            let formatted = *rich != RichText::default();
+            self.writes
+                .lock()
+                .unwrap()
+                .push((text.clone(), formatted, concealed));
+        }
+        self.board.write(content, rich, concealed)
+    }
+
+    fn snapshot(&self, cap: usize) -> Result<Option<PasteboardSnapshot>> {
+        self.board.snapshot(cap)
+    }
+}
+
+/// A selection's text with two blocks.
+pub fn text_source(text: &str) -> PillSource {
+    let half = text.len() / 2;
+    let block = |end| TextBlock {
+        end,
+        kind: toolcrab_platform::BlockKind::Text,
+        marker: 0,
+    };
+    PillSource::Text {
+        text: text.into(),
+        blocks: vec![block(half), block(text.len())],
+    }
+}
+
+/// The clicks of a pill shown for gesture 0 in `APP` on `source`, writing to `board`, and what
+/// they send; the listener holds the inbox's source.
+pub fn clicks(source: PillSource, board: OpenBoard) -> (Clicks, UnboundedReceiver<Msg>, Listener) {
+    let selection = FakeSelection::default();
+    selection.bring_to_front(Some(APP));
+    let hub = SelectionHub::new(move || Ok(Box::new(selection.clone())));
+    let listener = hub.listen(|| {}).unwrap();
+    let (sender, receiver) = mpsc::unbounded();
+    let clicks = Clicks {
+        gestures: 0,
+        pid: Some(APP),
+        source,
+        inbox: listener.inbox(),
+        events: Events(sender),
+        board,
+    };
+    (clicks, receiver, listener)
+}
+
+/// What a fake selection action was run on: the text and the blocks.
+pub type Runs = Rc<RefCell<Vec<(String, Vec<TextBlock>)>>>;
+
+/// A selection action `id` that is ready while `ready` holds and keeps what it runs on.
+pub fn action(id: &'static str, ready: &Rc<Cell<bool>>, runs: &Runs) -> SelectionAction {
+    let (ready, runs) = (ready.clone(), runs.clone());
+    SelectionAction {
+        id,
+        title_key: toolcrab_ui::key!("settings.pages.read_aloud"),
+        icon: Lucide::TextQuote,
+        ready: Rc::new(move |_| ready.get()),
+        run: Rc::new(move |given, _| runs.borrow_mut().push((given.text, given.blocks))),
+    }
+}
+
+/// Whether `receiver` got a `Msg::Clicked`, and nothing else.
+pub fn clicked(receiver: &mut UnboundedReceiver<Msg>) -> bool {
+    let mut got = Vec::new();
+    while let Ok(msg) = receiver.try_recv() {
+        got.push(matches!(msg, Msg::Clicked));
+    }
+    got == [true]
 }
