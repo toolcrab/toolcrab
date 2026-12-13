@@ -2,14 +2,20 @@
 //! popover colours: the buttons (`act::buttons`); after a divider a mark and an icon-only toggle
 //! per quick action that can run (`act::toggles`); after another divider an icon-only Close.
 //! Its size is laid out from the titles' widths in the current language before the frame is
-//! placed (`WindowSink::size`).
+//! placed (`WindowSink::size`). A ring around Close shows the time the pill still has.
 
 use std::cell::Cell;
+use std::f32::consts::TAU;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{App, Context, SharedString, Window, div, px};
+use gpui::{
+    Animation, AnimationExt, App, Context, ElementId, Entity, Hsla, SharedString, Window, canvas,
+    div, px,
+};
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::plot::shape::{Arc, ArcData};
 use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, h_flex};
 use toolcrab_clipboard::QuickAction;
 use toolcrab_core::selection::{Inbox, PressEngine};
@@ -17,7 +23,10 @@ use toolcrab_ui::panel::PopupWindow;
 use toolcrab_ui::{Lucide, i18n, key, tooltip};
 
 use super::act::{self, Clicks, OpenBoard, PillButton};
-use super::{Closed, Events, PillSink, PillSource, Shown, log_closed, log_shown, settings};
+use super::close::TIMEOUT;
+use super::{
+    Closed, Countdown, Events, PillSink, PillSource, Shown, log_closed, log_shown, settings,
+};
 
 /// The measures of one pill size, in points.
 pub struct Metrics {
@@ -34,6 +43,10 @@ pub struct Metrics {
     pub gap: f64,
     /// The pill's corner radius.
     pub radius: f64,
+    /// The outer diameter of the ring around Close's icon.
+    pub ring: f64,
+    /// The width of that ring's line.
+    pub ring_width: f64,
 }
 
 /// The compact pill.
@@ -45,6 +58,8 @@ pub const COMPACT: Metrics = Metrics {
     text: 13.0,
     gap: 3.0,
     radius: 10.0,
+    ring: 22.0,
+    ring_width: 1.5,
 };
 
 /// The large pill: about one and a half times `COMPACT`, its titles a little smaller than that.
@@ -56,6 +71,8 @@ pub const LARGE: Metrics = Metrics {
     text: 17.0,
     gap: 4.0,
     radius: 14.0,
+    ring: 34.0,
+    ring_width: 2.0,
 };
 
 /// The pill's border, each side.
@@ -64,6 +81,8 @@ const BORDER: f64 = 1.0;
 const DIVIDER: f64 = 1.0;
 /// The id of the Close button.
 const CLOSE: &str = "pill.close";
+/// How often a running ring is drawn anew, per second.
+const RING_FPS: f32 = 20.0;
 
 /// A button as laid out: its title in the language shown and its width.
 #[derive(Clone)]
@@ -176,6 +195,14 @@ pub struct PillView {
     close: SharedString,
     metrics: &'static Metrics,
     clicks: Rc<Clicks>,
+    /// The time the pill has, drawn as the ring around Close; full and standing until told.
+    countdown: Countdown,
+    /// Counts the countdowns told, so each runs its own animation.
+    turn: u64,
+    /// The system asks for reduced motion: the ring stands full.
+    still: bool,
+    #[cfg(test)]
+    renders: usize,
 }
 
 impl PillView {
@@ -186,8 +213,68 @@ impl PillView {
             close: layout.close,
             metrics: layout.metrics,
             clicks: Rc::new(clicks),
+            countdown: Countdown {
+                left: TIMEOUT,
+                running: None,
+            },
+            turn: 0,
+            still: false,
+            #[cfg(test)]
+            renders: 0,
         }
     }
+
+    /// Draws the ring for `countdown` from now on; nothing changes while the ring stands full
+    /// for reduced motion.
+    pub fn set_countdown(&mut self, countdown: Countdown, cx: &mut Context<Self>) {
+        if self.still || countdown == self.countdown {
+            return;
+        }
+        self.countdown = countdown;
+        self.turn += 1;
+        cx.notify();
+    }
+}
+
+/// How the ring shows a countdown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RingMotion {
+    /// Standing at this part of `TIMEOUT`.
+    Still(f32),
+    /// Running down from `left` at `since`.
+    Running { since: Instant, left: Duration },
+}
+
+/// The ring's motion for `countdown`: full and standing with reduced motion (`still`),
+/// standing while the countdown stands, else running.
+fn ring_motion(countdown: Countdown, still: bool) -> RingMotion {
+    match countdown.running {
+        _ if still => RingMotion::Still(1.0),
+        Some(since) => RingMotion::Running {
+            since,
+            left: countdown.left,
+        },
+        None => RingMotion::Still(countdown.fraction(Instant::now())),
+    }
+}
+
+/// A ring of `width` filling its bounds: a faint track and, clockwise from the top, the part
+/// `fraction` in `color`.
+fn ring(fraction: f32, width: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let outer = f32::from(bounds.size.width.min(bounds.size.height)) / 2.0;
+            let arc = Arc::new().inner_radius(outer - width).outer_radius(outer);
+            let full = ArcData::new(&(), 0, 1.0, 0.0, TAU);
+            arc.paint(&full, color.opacity(0.2), &bounds, window);
+            if fraction > 0.0 {
+                let left = ArcData::new(&(), 1, fraction, 0.0, fraction * TAU);
+                arc.paint(&left, color, &bounds, window);
+            }
+        },
+    )
+    .size_full()
 }
 
 /// An icon-only square button of `metrics`, labelled and with a tooltip.
@@ -214,6 +301,10 @@ fn divider(metrics: &Metrics, cx: &App) -> gpui::Div {
 
 impl Render for PillView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
         let metrics = self.metrics;
         let theme = cx.theme();
         let buttons = self.buttons.iter().map(|laid| {
@@ -276,13 +367,42 @@ impl Render for PillView {
             .collect::<Vec<_>>()
         });
         let clicks = self.clicks.clone();
+        let (color, width) = (theme.muted_foreground, metrics.ring_width as f32);
+        let inset = px(((metrics.button - metrics.ring) / 2.0) as f32);
+        let holder = div()
+            .absolute()
+            .top(inset)
+            .left(inset)
+            .size(px(metrics.ring as f32))
+            .debug_selector(|| "pill-ring".into());
+        let ring = match ring_motion(self.countdown, self.still) {
+            RingMotion::Still(fraction) => holder
+                .child(ring(fraction, width, color))
+                .into_any_element(),
+            RingMotion::Running { since, left } => holder
+                .with_animation(
+                    ElementId::NamedInteger("pill-ring".into(), self.turn),
+                    Animation::new(left).with_max_fps(RING_FPS),
+                    move |holder, delta| {
+                        let countdown = Countdown {
+                            left,
+                            running: Some(since),
+                        };
+                        let fraction = countdown.fraction(since + left.mul_f32(delta));
+                        holder.child(ring(fraction, width, color))
+                    },
+                )
+                .into_any_element(),
+        };
         let close = div()
             .flex_none()
+            .relative()
             .debug_selector(|| format!("pill-{CLOSE}"))
             .child(
                 square(CLOSE.into(), Lucide::X, &self.close, metrics)
                     .on_click(move |_, _, _| clicks.dismiss()),
-            );
+            )
+            .child(ring);
         h_flex()
             .size_full()
             .p(px(metrics.gap as f32))
@@ -305,6 +425,10 @@ pub struct WindowSink {
     board: OpenBoard,
     /// What the last `size` laid out, for the `show` that follows it.
     laid: Option<Layout>,
+    /// The view of the pill shown, told its countdown.
+    view: Option<Entity<PillView>>,
+    /// Whether the system asks for reduced motion now.
+    reduce_motion: fn() -> bool,
 }
 
 impl WindowSink {
@@ -313,6 +437,8 @@ impl WindowSink {
             popup: PopupWindow::default(),
             board,
             laid: None,
+            view: None,
+            reduce_motion: toolcrab_platform::reduce_motion,
         }
     }
 
@@ -344,7 +470,10 @@ impl WindowSink {
             engine: engine.clone(),
             acted: Cell::new(false),
         };
-        PillView::new(layout, clicks)
+        PillView {
+            still: (self.reduce_motion)(),
+            ..PillView::new(layout, clicks)
+        }
     }
 }
 
@@ -367,11 +496,19 @@ impl PillSink for WindowSink {
         log_shown(&shown);
         let view = self.view(&shown, engine, inbox, events, cx);
         let view = cx.new(|_| view);
+        self.view = Some(view.clone());
         self.popup.show(shown.frame, view.into(), "pill", cx);
+    }
+
+    fn countdown(&mut self, countdown: Countdown, cx: &mut App) {
+        if let Some(view) = &self.view {
+            view.update(cx, |view, cx| view.set_countdown(countdown, cx));
+        }
     }
 
     fn close(&mut self, closed: Closed, cx: &mut App) {
         log_closed(&closed);
+        self.view = None;
         self.popup.close(cx);
     }
 }
@@ -499,6 +636,13 @@ mod tests {
                 (f64::from(f32::from(close.right())) - right).abs() <= 0.5,
                 "{locale}: Close ends the row, the size counted every element"
             );
+            let ring = window.debug_bounds("pill-ring").expect("drawn");
+            assert_eq!(
+                (f64::from(f32::from(ring.size.width)), ring.center()),
+                (metrics.ring, close.center()),
+                "{locale}: the ring around Close's icon"
+            );
+            assert!(close.contains(&ring.origin) && close.contains(&ring.bottom_right()));
         }
     }
 
@@ -681,6 +825,135 @@ mod tests {
         assert!(board.written().is_empty());
     }
 
+    #[test]
+    fn the_ring_runs_while_the_time_runs_and_stands_over_the_pill_or_with_reduced_motion() {
+        let now = Instant::now();
+        let running = Countdown {
+            left: TIMEOUT,
+            running: Some(now),
+        };
+        assert_eq!(
+            ring_motion(running, false),
+            RingMotion::Running {
+                since: now,
+                left: TIMEOUT
+            }
+        );
+        let stopped = Countdown {
+            left: Duration::from_secs(3),
+            running: None,
+        };
+        assert_eq!(ring_motion(stopped, false), RingMotion::Still(0.5));
+        for countdown in [running, stopped] {
+            assert_eq!(
+                ring_motion(countdown, true),
+                RingMotion::Still(1.0),
+                "full with reduced motion"
+            );
+        }
+    }
+
+    /// A Close-only pill's view in a window, drawn `still` or not; for each step in turn, the
+    /// times it was drawn from being told the step's countdown, if any, through the step's
+    /// advance of the clock.
+    fn renders_in(
+        still: bool,
+        steps: &[(Option<Countdown>, Duration)],
+        cx: &mut TestAppContext,
+    ) -> Vec<usize> {
+        let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
+        let laid = cx.update(|cx| {
+            gpui_component::init(cx);
+            layout(Vec::new(), Vec::new(), "en", &COMPACT, cx)
+        });
+        let size = laid.size;
+        let pill = cx.new(|_| PillView {
+            still,
+            ..PillView::new(laid, clicks)
+        });
+        let (_, window) = cx.add_window_view(|_, _| Frame {
+            size,
+            pill: pill.clone(),
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("pill-ring").is_some(), "drawn");
+        steps
+            .iter()
+            .map(|(countdown, advance)| {
+                let before = window.update(|_, cx| pill.read(cx).renders);
+                if let Some(countdown) = countdown {
+                    pill.update(window, |pill, cx| pill.set_countdown(*countdown, cx));
+                    window.run_until_parked();
+                }
+                window.executor().advance_clock(*advance);
+                window.run_until_parked();
+                window.update(|_, cx| pill.read(cx).renders) - before
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_running_ring_is_drawn_twenty_times_a_second_and_until_its_time_ran_out(
+        cx: &mut TestAppContext,
+    ) {
+        let running = Countdown {
+            left: TIMEOUT,
+            running: Some(Instant::now()),
+        };
+        let second = Duration::from_secs(1);
+        let renders = renders_in(
+            false,
+            &[(Some(running), second), (None, TIMEOUT), (None, second)],
+            cx,
+        );
+        assert!((20..=21).contains(&renders[0]), "{renders:?}");
+        assert!(
+            (97..=103).contains(&renders[1]),
+            "the 5 s left: {renders:?}"
+        );
+        assert_eq!(renders[2], 0, "none once its time ran out");
+    }
+
+    #[gpui::test]
+    fn a_ring_that_stops_is_drawn_once_more_at_most_and_then_not_again(cx: &mut TestAppContext) {
+        let running = Countdown {
+            left: TIMEOUT,
+            running: Some(Instant::now()),
+        };
+        let stopped = Countdown {
+            left: Duration::from_secs(4),
+            running: None,
+        };
+        let renders = renders_in(
+            false,
+            &[
+                (Some(running), Duration::from_secs(1)),
+                (Some(stopped), TIMEOUT),
+                (None, TIMEOUT),
+            ],
+            cx,
+        );
+        assert!(
+            (1..=2).contains(&renders[1]),
+            "the stop, a timer due: {renders:?}"
+        );
+        assert_eq!(renders[2], 0, "{renders:?}");
+    }
+
+    #[gpui::test]
+    fn with_reduced_motion_a_running_ring_stands_full(cx: &mut TestAppContext) {
+        let running = Countdown {
+            left: TIMEOUT,
+            running: Some(Instant::now()),
+        };
+        let stopped = Countdown {
+            left: Duration::from_secs(4),
+            running: None,
+        };
+        let steps = [(Some(running), TIMEOUT), (Some(stopped), TIMEOUT)];
+        assert_eq!(renders_in(true, &steps, cx), [0, 0], "never drawn again");
+    }
+
     #[gpui::test]
     fn no_toggle_is_offered_while_the_clipboard_module_is_off(cx: &mut TestAppContext) {
         let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
@@ -769,6 +1042,43 @@ mod tests {
                 let before = failed_shows();
                 sink.show(shown(source), &engine, &inbox, &events, cx);
                 assert_eq!(failed_shows(), before + 1, "a window tried");
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn the_window_sink_tells_its_view_the_countdown_and_reduced_motion(cx: &mut TestAppContext) {
+        let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
+        let (inbox, events, engine) = (clicks.inbox, clicks.events, PressEngine::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            for still in [false, true] {
+                let mut sink = WindowSink::new(Writes::default().open());
+                sink.reduce_motion = if still { || true } else { || false };
+                let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
+                assert_eq!(view.still, still);
+                sink.show(shown(text_source("x")), &engine, &inbox, &events, cx);
+                let countdown = Countdown {
+                    left: TIMEOUT,
+                    running: Some(Instant::now()),
+                };
+                sink.countdown(countdown, cx);
+                let view = sink.view.clone().expect("the view shown");
+                assert_eq!(view.read(cx).still, still);
+                let standing = Countdown {
+                    left: TIMEOUT,
+                    running: None,
+                };
+                let told = if still { (standing, 0) } else { (countdown, 1) };
+                assert_eq!((view.read(cx).countdown, view.read(cx).turn), told);
+                let closed = Closed {
+                    reason: super::super::close::CloseReason::Dismissed,
+                    gestures: 3,
+                    shown_for: Duration::ZERO,
+                };
+                sink.close(closed, cx);
+                assert!(sink.view.is_none(), "dropped at close");
             }
         });
     }

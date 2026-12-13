@@ -29,7 +29,7 @@ use toolcrab_ui::panel::selection_frame;
 
 use act::{OpenBoard, QuickRead};
 pub use act::{read_aloud_readiness, ready_action};
-pub use close::Closed;
+pub use close::{Closed, Countdown};
 use close::{Closer, Event};
 pub use trigger::PillSource;
 use trigger::{Candidate, NoPill, Trigger, decline, recheck};
@@ -65,6 +65,10 @@ pub trait PillSink {
         events: &Events,
         cx: &mut App,
     );
+
+    /// The time the pill shown now has, after its show and at each change: when the pointer
+    /// goes over it and when it leaves.
+    fn countdown(&mut self, countdown: Countdown, cx: &mut App);
 
     /// Closes the pill shown.
     fn close(&mut self, closed: Closed, cx: &mut App);
@@ -189,6 +193,8 @@ pub struct Pill {
     shown: Arc<AtomicBool>,
     /// The tick due at the shown pill's timeout, and when.
     tick: Option<(Instant, Task<()>)>,
+    /// The countdown the sink was told last.
+    countdown: Option<Countdown>,
     /// Whether the last read of a selection failed for want of the permission.
     denied: Arc<AtomicBool>,
     /// The pill's window shows at a selection (`[selection] buttons`).
@@ -248,6 +254,7 @@ fn install(
         closer: Closer::default(),
         shown: Arc::default(),
         tick: None,
+        countdown: None,
         denied: Arc::default(),
         window: true,
         reads: false,
@@ -436,8 +443,16 @@ impl Pill {
         self.sink.close(closed, cx);
     }
 
-    /// Keeps one tick due at the shown pill's timeout; none while there is none.
+    /// Keeps one tick due at the shown pill's timeout, none while there is none, and tells the
+    /// sink a changed countdown.
     fn schedule(&mut self, cx: &mut App) {
+        let countdown = self.closer.countdown();
+        if countdown != self.countdown {
+            self.countdown = countdown;
+            if let Some(countdown) = countdown {
+                self.sink.countdown(countdown, cx);
+            }
+        }
         let deadline = self.closer.deadline();
         if self.tick.as_ref().map(|(at, _)| *at) == deadline {
             return;
@@ -529,8 +544,9 @@ mod tests {
         Closed(CloseReason),
     }
 
+    /// What the sink was told, and apart the countdowns it was told.
     #[derive(Clone, Default)]
-    struct Recorder(Rc<RefCell<Vec<Told>>>);
+    struct Recorder(Rc<RefCell<Vec<Told>>>, Rc<RefCell<Vec<Countdown>>>);
 
     /// The size every test pill is.
     const PILL_SIZE: (f64, f64) = (180.0, 36.0);
@@ -546,6 +562,10 @@ mod tests {
                 frame: shown.frame,
                 rect_found: shown.rect_found,
             });
+        }
+
+        fn countdown(&mut self, countdown: Countdown, _: &mut App) {
+            self.1.borrow_mut().push(countdown);
         }
 
         fn close(&mut self, closed: Closed, _: &mut App) {
@@ -736,6 +756,46 @@ mod tests {
         let again = cx.update(|cx| cx.global::<Pill>().tick.as_ref().map(|(at, _)| *at));
         assert_eq!(again, tick, "and is armed again");
         assert!(cx.update(|cx| cx.global::<Pill>().shown.load(Ordering::SeqCst)));
+    }
+
+    #[gpui::test]
+    fn the_sink_is_told_the_countdown_at_show_over_the_pill_and_off_it(cx: &mut TestAppContext) {
+        let rig = on(cx);
+        let countdowns = || rig.told.1.borrow().clone();
+        let before = Instant::now();
+        rig.shown(cx);
+        let [shown] = countdowns()[..] else {
+            panic!("{:?}", countdowns())
+        };
+        assert_eq!(shown.left, close::TIMEOUT, "full");
+        assert!(
+            shown.running.is_some_and(|since| since >= before),
+            "running"
+        );
+        send(Msg::Tick, cx);
+        assert_eq!(countdowns().len(), 1, "an early tick tells nothing new");
+        let inside = (PILL_SIZE.0 / 2.0, PILL_SIZE.1 / 2.0);
+        let frame = match rig.told()[0] {
+            Told::Shown { frame, .. } => frame,
+            _ => unreachable!(),
+        };
+        let over = (frame.x + inside.0, frame.y + inside.1);
+        send(Msg::Pointer(PointerEvent::Moved(over.0, over.1)), cx);
+        send(Msg::Pointer(PointerEvent::Moved(over.0 + 1.0, over.1)), cx);
+        let stopped = countdowns()[1];
+        assert_eq!(countdowns().len(), 2, "told once over it");
+        assert_eq!(stopped.running, None, "it stands");
+        assert!(stopped.left <= close::TIMEOUT && stopped.left >= close::FLOOR);
+        let leave = Instant::now();
+        send(Msg::Pointer(PointerEvent::Moved(1800.0, 1000.0)), cx);
+        let [.., left] = countdowns()[..] else {
+            unreachable!()
+        };
+        assert_eq!(countdowns().len(), 3);
+        assert_eq!(left.left, stopped.left.max(close::FLOOR), "runs on");
+        assert!(left.running.is_some_and(|since| since >= leave));
+        send(Msg::Dismissed, cx);
+        assert_eq!(countdowns().len(), 3, "nothing after it closed");
     }
 
     #[gpui::test]
@@ -1170,6 +1230,43 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(rig.selection.presses(), 2, "the click takes the kept text");
         assert_eq!(ran(&runs), ["app words", "app words", "app words"]);
+    }
+
+    #[gpui::test]
+    fn without_the_buttons_an_offered_copy_is_read_once_through_one_put_back_press(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, _ready, runs) = reader(cx);
+        apply_settings(selection(false, "read_aloud"), cx);
+        let offered = rig.offer_copy(CopyFocus::EmptyField);
+        let (run, candidate) = rig.gesture(cx);
+        assert_eq!(candidate.source, PillSource::CanCopy(offered));
+        assert_eq!(rig.selection.presses(), 1, "one press");
+        assert_eq!(ran(&runs), ["app words"], "read once");
+        let pressed = PasteboardRead::Content {
+            content: PasteboardContent::Text("app words".into()),
+            source_app: None,
+            rich: RichText::default(),
+        };
+        assert_ne!(
+            rig.writes.read().unwrap(),
+            pressed,
+            "the app's copy is put back"
+        );
+        assert!(rig.writes.written().is_empty(), "nothing written");
+        assert_eq!(rig.told(), [], "no pill");
+        assert_eq!(
+            inbox(cx).copied(),
+            CopiedState::Empty,
+            "nothing kept of the press"
+        );
+        send(Msg::Found { run, candidate }, cx);
+        assert_eq!(
+            (rig.selection.presses(), ran(&runs).len()),
+            (1, 1),
+            "the same gesture again is not read again"
+        );
+        assert_eq!(inbox(cx).copied(), CopiedState::Empty);
     }
 
     #[gpui::test]

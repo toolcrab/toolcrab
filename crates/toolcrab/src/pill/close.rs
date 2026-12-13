@@ -9,6 +9,28 @@ use toolcrab_platform::ScreenRect;
 /// How long a pill stays while the pointer is not over it.
 pub const TIMEOUT: Duration = Duration::from_secs(6);
 
+/// The least time a pill has when the pointer leaves it.
+pub const FLOOR: Duration = Duration::from_secs(2);
+
+/// The time a shown pill has: `left`, counted from `running`; standing while `running` is
+/// `None` (the pointer over it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Countdown {
+    pub left: Duration,
+    pub running: Option<Instant>,
+}
+
+impl Countdown {
+    /// The part of `TIMEOUT` the pill still has at `now`, from 1.0 down to 0.0.
+    pub fn fraction(self, now: Instant) -> f32 {
+        let gone = self
+            .running
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        let left = self.left.saturating_sub(gone).min(TIMEOUT);
+        left.as_secs_f32() / TIMEOUT.as_secs_f32()
+    }
+}
+
 /// Why a pill closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseReason {
@@ -115,8 +137,17 @@ impl Closer {
         open.running.map(|since| since + open.left)
     }
 
+    /// The time the pill shown now has; `None` while nothing is shown.
+    pub fn countdown(&self) -> Option<Countdown> {
+        let open = self.open.as_ref()?;
+        Some(Countdown {
+            left: open.left,
+            running: open.running,
+        })
+    }
+
     /// Takes `event` at `now`; the pill that closed, if one did. A move over the pill stops its
-    /// time and a move off it lets the time left run on.
+    /// time and a move off it lets the time left run on, at least `FLOOR`.
     pub fn on(&mut self, event: Event, now: Instant) -> Option<Closed> {
         let open = self.open.as_mut()?;
         let reason = match event {
@@ -132,7 +163,10 @@ impl Closer {
                             .saturating_sub(now.saturating_duration_since(since));
                         open.running = None;
                     }
-                    None if !over => open.running = Some(now),
+                    None if !over => {
+                        open.left = open.left.max(FLOOR);
+                        open.running = Some(now);
+                    }
                     _ => {}
                 }
                 return None;
@@ -332,6 +366,62 @@ mod tests {
             closer.on(Event::Tick, long_after + left),
             closed(CloseReason::Timeout, TIMEOUT * 3 + left)
         );
+    }
+
+    #[test]
+    fn a_pill_left_with_less_than_the_floor_runs_on_with_the_floor() {
+        let start = Instant::now();
+        for (over_at, left) in [
+            (TIMEOUT - ms(500), FLOOR),
+            (TIMEOUT - FLOOR, FLOOR),
+            (TIMEOUT - FLOOR - ms(1), FLOOR + ms(1)),
+            (TIMEOUT + ms(300), FLOOR),
+        ] {
+            let mut closer = shown(start);
+            assert_eq!(closer.on(Event::Moved(INSIDE), start + over_at), None);
+            let off = start + TIMEOUT * 2;
+            assert_eq!(closer.on(Event::Moved(OUTSIDE), off), None);
+            assert_eq!(closer.deadline(), Some(off + left), "{over_at:?}");
+            assert_eq!(closer.on(Event::Tick, off + left - ms(1)), None);
+            assert_eq!(
+                closer.on(Event::Tick, off + left),
+                closed(CloseReason::Timeout, TIMEOUT * 2 + left),
+                "{over_at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_countdown_is_full_at_show_stands_over_the_pill_and_steps_up_to_the_floor() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        let countdown = closer.countdown().unwrap();
+        assert_eq!(
+            countdown,
+            Countdown {
+                left: TIMEOUT,
+                running: Some(start)
+            }
+        );
+        let fractions: Vec<f32> = [Duration::ZERO, ms(3000), TIMEOUT, TIMEOUT * 2]
+            .into_iter()
+            .map(|after| countdown.fraction(start + after))
+            .collect();
+        assert_eq!(fractions, [1.0, 0.5, 0.0, 0.0], "full, half, empty");
+        assert_eq!(closer.on(Event::Moved(INSIDE), start + ms(5000)), None);
+        let stopped = closer.countdown().unwrap();
+        assert_eq!(stopped.running, None);
+        for later in [ms(5000), ms(9000), TIMEOUT * 10] {
+            assert_eq!(stopped.fraction(start + later), 1.0 / 6.0, "stands");
+        }
+        let off = start + ms(9000);
+        assert_eq!(closer.on(Event::Moved(OUTSIDE), off), None);
+        let stepped = closer.countdown().unwrap();
+        assert_eq!(stepped.fraction(off), 2.0 / 6.0, "up to the floor once");
+        assert_eq!(stepped.fraction(off + ms(1000)), 1.0 / 6.0);
+        assert_eq!(stepped.fraction(off + FLOOR), 0.0);
+        assert!(closer.on(Event::Dismissed, off).is_some());
+        assert_eq!(closer.countdown(), None, "nothing shown");
     }
 
     #[test]
