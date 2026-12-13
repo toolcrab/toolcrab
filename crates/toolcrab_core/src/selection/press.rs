@@ -1,9 +1,12 @@
 //! Pressing an app's own Copy for a selection Toolcrab cannot read, once for the app: the
 //! clipboard is snapshotted, the press marked as awaited (`OwnWrites::press_until`, which the
 //! clipboard's watcher reads), Copy pressed, the change awaited and told apart (`change_by`),
-//! then kept or put back exactly as the caller's verdict says. Whether to press and what to do
-//! with the copied text stay with the caller. The copied text is never logged.
+//! then kept or put back exactly as the caller's verdict says. Only the press that set the mark
+//! clears it, however that press ends (judged, timed out, or its `Press` dropped). Whether to
+//! press and what to do with the copied text stay with the caller. The copied text is never
+//! logged.
 
+use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,14 +19,15 @@ use toolcrab_platform::{
 
 use super::{Inbox, lock};
 
-/// How long the caller waits for the copy of an app's pressed Copy before it goes on.
+/// How long `PressEngine::first_wait` waits for the clipboard to change after a press before
+/// the caller goes on.
 pub const PRESS_WAIT: Duration = Duration::from_millis(300);
 /// How long after the press a change is still judged as the pressed Copy's (and the watcher
 /// leaves it to the caller).
 pub const PRESS_PENDING: Duration = Duration::from_secs(2);
 /// The most bytes of clipboard content put back exactly; with more, Copy is never pressed.
 pub const SNAPSHOT_CAP: usize = 64 * 1024 * 1024;
-/// How often the clipboard is checked meanwhile.
+/// How often the clipboard's change count is read while a press is awaited.
 pub const PRESS_POLL: Duration = Duration::from_millis(10);
 /// How long after its first change the app may still be writing the clipboard.
 const PRESS_SETTLE: Duration = Duration::from_millis(20);
@@ -35,6 +39,34 @@ pub struct OwnWrites {
     /// Until when the copy of an app's pressed Copy is awaited: every change before then is
     /// the presser's to judge.
     pub press_until: Option<Instant>,
+    /// The press that set `press_until`, counted up at each press: only it clears the mark.
+    press_owner: u64,
+}
+
+impl OwnWrites {
+    /// Toolcrab's own write at the change count `count`, if it made that change.
+    pub fn at(&self, count: i64) -> Option<OwnWrite> {
+        self.last.filter(|own| own.count == count)
+    }
+
+    /// Whether a press is still awaited at `now`: its mark is set and its time not up.
+    pub fn press_awaited(&self, now: Instant) -> bool {
+        self.press_until.is_some_and(|until| now < until)
+    }
+
+    /// Marks a press as awaited until `until`; returns the press's owner number.
+    fn start_press(&mut self, until: Instant) -> u64 {
+        self.press_owner += 1;
+        self.press_until = Some(until);
+        self.press_owner
+    }
+
+    /// Clears the mark when the press `owner` set it.
+    fn end_press(&mut self, owner: u64) {
+        if self.press_owner == owner {
+            self.press_until = None;
+        }
+    }
 }
 
 /// A pasteboard write of Toolcrab's own.
@@ -47,7 +79,9 @@ pub struct OwnWrite {
 }
 
 /// The one `OwnWrites` of the app, shared by the press engine and the clipboard's watcher.
-/// Held only around change-count checks and Toolcrab's own writes.
+/// Held around change-count checks and Toolcrab's own writes: `PressEngine::press` calls
+/// `alive` under it, and `PressEngine::judge` holds it across the put-back and the concealed
+/// write. A `Press` takes it when dropped, so it is never dropped with the lock held.
 pub type Marks = Arc<Mutex<OwnWrites>>;
 
 type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -61,16 +95,41 @@ pub struct PressEngine {
 }
 
 /// The clipboard right before a press may be asked for (`PressEngine::prepare`).
-#[derive(Debug)]
 pub struct Prepared {
     /// The change count it was read at.
-    pub count: i64,
+    count: i64,
     /// Toolcrab's own write is what it holds (`OwnWrites::last`).
     pub ours: bool,
     /// What it holds (`read_clipboard`).
     pub read: PasteboardRead,
     /// It holds nothing at all (`Pasteboard::is_empty`).
     pub empty: bool,
+}
+
+impl Prepared {
+    /// Reads `pasteboard` at the change count `count`; `ours`: Toolcrab's own write is what it
+    /// holds.
+    pub fn read(pasteboard: &dyn Pasteboard, count: i64, ours: bool) -> Result<Self> {
+        let read = read_clipboard(pasteboard, count)?;
+        let empty = read == PasteboardRead::Empty && pasteboard.is_empty();
+        Ok(Self {
+            count,
+            ours,
+            read,
+            empty,
+        })
+    }
+}
+
+/// Without the content read.
+impl fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Prepared")
+            .field("count", &self.count)
+            .field("ours", &self.ours)
+            .field("empty", &self.empty)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why Copy was not pressed (`PressEngine::press`).
@@ -106,7 +165,7 @@ pub enum Waited {
 
 /// The caller's verdict on the plain text a pressed Copy left (`PressEngine::judge`); `T` goes
 /// back to it with `Judged::Kept`.
-pub enum Verdict<T> {
+pub enum PressVerdict<T> {
     Keep(T),
     /// Kept, written again concealed so other clipboard managers skip it.
     KeepConcealed(T),
@@ -115,7 +174,6 @@ pub enum Verdict<T> {
 }
 
 /// What `PressEngine::judge` did with the change.
-#[derive(Debug)]
 pub enum Judged<T> {
     /// It is not the press's: left alone.
     LeftAlone(ChangeBy),
@@ -130,12 +188,25 @@ pub enum Judged<T> {
     NotPutBack(Option<String>),
 }
 
-/// An app's pressed Copy whose copy is awaited: what judges it and what undoes it.
-#[derive(Debug)]
+/// Without what was kept.
+impl<T> fmt::Debug for Judged<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LeftAlone(by) => f.debug_tuple("LeftAlone").field(by).finish(),
+            Self::Overtaken => f.write_str("Overtaken"),
+            Self::Kept(_) => f.debug_tuple("Kept").finish_non_exhaustive(),
+            Self::PutBack(why) => f.debug_tuple("PutBack").field(why).finish(),
+            Self::NotPutBack(why) => f.debug_tuple("NotPutBack").field(why).finish(),
+        }
+    }
+}
+
+/// An app's pressed Copy whose copy is awaited: what judges it and what undoes it. Dropping it
+/// ends the press (`OwnWrites::press_until` is cleared, if this press set it).
 pub struct Press {
     /// The app's Copy that was pressed.
     pub offer: CopyOffer,
-    /// The gesture that pressed it.
+    /// The gesture that pressed it; kept for the caller, the engine does not read it.
     pub end: SelectionEnd,
     /// The change count right before the press.
     count: i64,
@@ -147,6 +218,39 @@ pub struct Press {
     earlier: PasteboardSnapshot,
     /// What Toolcrab read of it (`None`: it was empty).
     pub before: Option<(PasteboardContent, RichText)>,
+    mark: PressMark,
+}
+
+/// Without the clipboard's content.
+impl fmt::Debug for Press {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Press")
+            .field("offer", &self.offer)
+            .field("end", &self.end)
+            .field("count", &self.count)
+            .field("until", &self.until)
+            .field("gestures", &self.gestures)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A press's own mark in `marks` (`OwnWrites::start_press`), cleared when dropped.
+struct PressMark {
+    marks: Marks,
+    owner: u64,
+}
+
+impl PressMark {
+    /// Clears the mark, if this press still owns it; locks `marks`.
+    fn end(&self) {
+        lock(&self.marks).end_press(self.owner);
+    }
+}
+
+impl Drop for PressMark {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 /// Who made a clipboard change while an app's pressed Copy was awaited.
@@ -239,21 +343,15 @@ impl PressEngine {
     /// `press`.
     pub fn prepare(&self, pasteboard: &dyn Pasteboard) -> Result<Prepared> {
         let count = pasteboard.change_count();
-        let ours = lock(&self.marks).last.is_some_and(|own| own.count == count);
-        let read = read_clipboard(pasteboard, count)?;
-        let empty = read == PasteboardRead::Empty && pasteboard.is_empty();
-        Ok(Prepared {
-            count,
-            ours,
-            read,
-            empty,
-        })
+        let ours = lock(&self.marks).at(count).is_some();
+        Prepared::read(pasteboard, count, ours)
     }
 
     /// Presses `offer` once, after the gesture `end` read from `inbox`, when what the clipboard
     /// held at `prepared` can be put back exactly (at most `SNAPSHOT_CAP`), it has not changed
-    /// since, `alive` holds and no other press is awaited. Returns right after the press; the
-    /// press is then awaited until `PRESS_PENDING`.
+    /// since, `alive` holds and no other press is awaited (`OwnWrites::press_awaited`). Returns
+    /// right after the press; the press is then awaited until `PRESS_PENDING`, until it is
+    /// judged, or until the `Press` is dropped. `end` is kept on the `Press` for the caller.
     pub fn press(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -272,21 +370,26 @@ impl PressEngine {
         let Some(earlier) = pasteboard.snapshot(SNAPSHOT_CAP)? else {
             return not(NotPressed::NotExact);
         };
-        let until = self.now() + PRESS_PENDING;
-        {
+        let now = self.now();
+        let until = now + PRESS_PENDING;
+        let owner = {
             let mut own = lock(&self.marks);
-            if own.press_until.is_some() {
+            if own.press_awaited(now) {
                 return not(NotPressed::Busy);
             }
             if pasteboard.change_count() != prepared.count || !alive() {
                 return not(NotPressed::Changed);
             }
-            own.press_until = Some(until);
-        }
+            own.start_press(until)
+        };
+        let mark = PressMark {
+            marks: self.marks.clone(),
+            owner,
+        };
         let gestures = inbox.gestures();
         let pressed = inbox.source().press_copy(offer);
         if !matches!(pressed, Ok(true)) {
-            self.end_press();
+            drop(mark);
             return not(NotPressed::NotFront(pressed.err()));
         }
         Ok(Pressing::Pressed(Box::new(Press {
@@ -297,6 +400,7 @@ impl PressEngine {
             gestures,
             earlier,
             before,
+            mark,
         })))
     }
 
@@ -313,7 +417,7 @@ impl PressEngine {
     }
 
     /// Checks an awaited `press` once, without waiting; `None`: its time is up or `inbox`
-    /// stopped with nothing copied, and the press has ended (`end_press`).
+    /// stopped with nothing copied, and the press has ended (dropped).
     pub fn check(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -326,13 +430,8 @@ impl PressEngine {
         if self.now() < press.until && !inbox.stopped() {
             return Some(Waited::Awaited(press));
         }
-        self.end_press();
+        drop(press);
         None
-    }
-
-    /// Stops awaiting the press, if one is.
-    pub fn end_press(&self) {
-        lock(&self.marks).press_until = None;
     }
 
     /// Judges the clipboard change that came while `press` was awaited, once it settled: left
@@ -340,14 +439,15 @@ impl PressEngine {
     /// `alive` fails meanwhile; plain text alone (no files, no image) goes to `verdict`, called
     /// with no lock of the engine held, and is kept (`OwnWrites::last`, written again concealed
     /// for `KeepConcealed`) or put back; anything else is put back. Put back is
-    /// `Pasteboard::restore_snapshot`, while the clipboard still holds the change.
+    /// `Pasteboard::restore_snapshot`, while the clipboard still holds the change. Every
+    /// outcome ends the press; an error leaves that to dropping it.
     pub fn judge<T>(
         &self,
         pasteboard: &dyn Pasteboard,
         inbox: &Inbox,
         press: &Press,
         alive: impl Fn() -> bool,
-        verdict: impl FnOnce(&str) -> Verdict<T>,
+        verdict: impl FnOnce(&str) -> PressVerdict<T>,
     ) -> Result<Judged<T>> {
         let source = inbox.source();
         let mut signs = ChangeSigns {
@@ -358,17 +458,15 @@ impl PressEngine {
         };
         thread::sleep(PRESS_SETTLE);
         let copied = pasteboard.change_count();
-        signs.toolcrab = lock(&self.marks)
-            .last
-            .is_some_and(|own| own.count == copied);
+        signs.toolcrab = lock(&self.marks).at(copied).is_some();
         let by = change_by(signs);
         if by != ChangeBy::Press {
-            self.end_press();
+            press.mark.end();
             return Ok(Judged::LeftAlone(by));
         }
         let undo = |why: Option<String>| -> Result<Judged<T>> {
             let mut own = lock(&self.marks);
-            own.press_until = None;
+            own.end_press(press.mark.owner);
             let before = press.before.as_ref().map(|(content, rich)| (content, rich));
             Ok(
                 if pasteboard.restore_snapshot(&press.earlier, before, copied)? {
@@ -384,19 +482,19 @@ impl PressEngine {
         };
         let read = pasteboard.read()?;
         if pasteboard.change_count() != copied || !alive() {
-            self.end_press();
+            press.mark.end();
             return Ok(Judged::Overtaken);
         }
         let Some(text) = copied_text(&read) else {
             return undo(None);
         };
         let (kept, concealed) = match verdict(text) {
-            Verdict::Keep(kept) => (kept, false),
-            Verdict::KeepConcealed(kept) => (kept, true),
-            Verdict::PutBack(why) => return undo(Some(why)),
+            PressVerdict::Keep(kept) => (kept, false),
+            PressVerdict::KeepConcealed(kept) => (kept, true),
+            PressVerdict::PutBack(why) => return undo(Some(why)),
         };
         let mut own = lock(&self.marks);
-        own.press_until = None;
+        own.end_press(press.mark.owner);
         own.last = Some(OwnWrite {
             count: copied,
             recorded: true,
@@ -483,7 +581,7 @@ mod tests {
     const APP: Pid = Pid(42);
 
     /// A pasteboard holding text, whose snapshot is that text; it counts its writes and
-    /// restores.
+    /// restores. Its flags make a read fail, a snapshot inexact and the app's Copy copy nothing.
     #[derive(Clone, Default)]
     struct Board(Arc<Mutex<BoardState>>);
 
@@ -493,6 +591,9 @@ mod tests {
         text: String,
         concealed: bool,
         restores: usize,
+        unreadable: bool,
+        inexact: bool,
+        copies_nothing: bool,
     }
 
     impl Board {
@@ -514,8 +615,10 @@ mod tests {
         }
 
         fn read(&self) -> Result<PasteboardRead> {
+            let state = self.0.lock().unwrap();
+            anyhow::ensure!(!state.unreadable, "unreadable");
             Ok(PasteboardRead::Content {
-                content: PasteboardContent::Text(self.0.lock().unwrap().text.clone()),
+                content: PasteboardContent::Text(state.text.clone()),
                 source_app: None,
                 rich: RichText::default(),
             })
@@ -535,9 +638,9 @@ mod tests {
         }
 
         fn snapshot(&self, _cap: usize) -> Result<Option<PasteboardSnapshot>> {
-            let text = self.0.lock().unwrap().text.clone().into_bytes();
-            Ok(Some(PasteboardSnapshot {
-                items: vec![vec![("text".into(), text)]],
+            let state = self.0.lock().unwrap();
+            Ok((!state.inexact).then(|| PasteboardSnapshot {
+                items: vec![vec![("text".into(), state.text.clone().into_bytes())]],
             }))
         }
 
@@ -583,7 +686,9 @@ mod tests {
         }
 
         fn press_copy(&self, _offer: &CopyOffer) -> Result<bool> {
-            self.board.copy(self.copies, false);
+            if !self.board.state(|state| state.copies_nothing) {
+                self.board.copy(self.copies, false);
+            }
             Ok(true)
         }
 
@@ -654,7 +759,7 @@ mod tests {
     }
 
     /// Presses, judges with `verdict` and returns the outcome and the marks after it.
-    fn judged(copies: &'static str, verdict: Verdict<()>) -> (Judged<()>, OwnWrites, Board) {
+    fn judged(copies: &'static str, verdict: PressVerdict<()>) -> (Judged<()>, OwnWrites, Board) {
         let (engine, board, listener) = rig(copies);
         let inbox = listener.inbox();
         let press = press(&engine, &board, &inbox);
@@ -682,7 +787,7 @@ mod tests {
 
     #[test]
     fn each_verdict_keeps_or_puts_back_and_marks_it() {
-        let (outcome, own, board) = judged("chat words", Verdict::Keep(()));
+        let (outcome, own, board) = judged("chat words", PressVerdict::Keep(()));
         assert!(matches!(outcome, Judged::Kept(())), "{outcome:?}");
         assert_eq!(own.press_until, None);
         let copied = OwnWrite {
@@ -692,13 +797,13 @@ mod tests {
         assert_eq!(own.last, Some(copied));
         board.state(|state| assert!(state.text == "chat words" && !state.concealed));
 
-        let (outcome, own, board) = judged("chat words", Verdict::KeepConcealed(()));
+        let (outcome, own, board) = judged("chat words", PressVerdict::KeepConcealed(()));
         assert!(matches!(outcome, Judged::Kept(())), "{outcome:?}");
         assert_eq!(own.press_until, None);
         assert_eq!(own.last, Some(OwnWrite { count: 3, ..copied }));
         board.state(|state| assert!(state.text == "chat words" && state.concealed));
 
-        let (outcome, own, board) = judged("chat words", Verdict::PutBack("why".into()));
+        let (outcome, own, board) = judged("chat words", PressVerdict::PutBack("why".into()));
         assert!(
             matches!(&outcome, Judged::PutBack(Some(why)) if why == "why"),
             "{outcome:?}"
@@ -723,7 +828,7 @@ mod tests {
                 &inbox,
                 &press,
                 || true,
-                |_| -> Verdict<()> { panic!("no verdict asked") },
+                |_| -> PressVerdict<()> { panic!("no verdict asked") },
             )
             .unwrap();
         assert!(
@@ -732,5 +837,169 @@ mod tests {
         );
         assert_eq!(lock(&engine.marks).press_until, None);
         board.state(|state| assert!(state.text == "chat words" && state.restores == 0));
+    }
+
+    fn set(board: &Board, flag: impl FnOnce(&mut BoardState)) {
+        flag(&mut board.0.lock().unwrap());
+    }
+
+    fn press_with(
+        engine: &PressEngine,
+        board: &Board,
+        inbox: &Inbox,
+        prepared: Prepared,
+    ) -> Result<Pressing> {
+        engine.press(
+            board,
+            inbox,
+            prepared,
+            &offer(),
+            SelectionEnd::default(),
+            || true,
+        )
+    }
+
+    /// An engine on `engine`'s marks whose time is what `now` holds.
+    fn timed(engine: &PressEngine, now: &Arc<Mutex<Instant>>) -> PressEngine {
+        let now = now.clone();
+        PressEngine::with_clock(engine.marks(), move || *now.lock().unwrap())
+    }
+
+    #[test]
+    fn another_engines_press_that_fails_leaves_the_awaited_mark_alone() {
+        let (a, board, listener) = rig("chat words");
+        let b = a.clone();
+        let inbox = listener.inbox();
+        let first = press(&a, &board, &inbox);
+        let mark = lock(&a.marks).press_until;
+        assert!(mark.is_some());
+
+        set(&board, |state| state.unreadable = true);
+        assert!(b.prepare(&board).is_err());
+        set(&board, |state| state.unreadable = false);
+        assert_eq!(lock(&a.marks).press_until, mark, "after a failed prepare");
+
+        let concealed = Prepared {
+            count: board.change_count(),
+            ours: false,
+            read: PasteboardRead::Concealed,
+            empty: false,
+        };
+        let unreadable = press_with(&b, &board, &inbox, concealed);
+        assert!(
+            matches!(unreadable, Ok(Pressing::NotPressed(NotPressed::Unreadable))),
+            "{unreadable:?}"
+        );
+        assert_eq!(lock(&a.marks).press_until, mark, "after Unreadable");
+
+        set(&board, |state| state.inexact = true);
+        let inexact = press_with(&b, &board, &inbox, b.prepare(&board).unwrap());
+        set(&board, |state| state.inexact = false);
+        assert!(
+            matches!(inexact, Ok(Pressing::NotPressed(NotPressed::NotExact))),
+            "{inexact:?}"
+        );
+        assert_eq!(lock(&a.marks).press_until, mark, "after NotExact");
+
+        let busy = press_with(&b, &board, &inbox, b.prepare(&board).unwrap());
+        assert!(
+            matches!(busy, Ok(Pressing::NotPressed(NotPressed::Busy))),
+            "{busy:?}"
+        );
+        assert_eq!(lock(&a.marks).press_until, mark, "after Busy");
+
+        let Waited::Changed(first) = a.first_wait(&board, first) else {
+            panic!("the app copied");
+        };
+        let judged = a
+            .judge(&board, &inbox, &first, || true, |_| PressVerdict::Keep(()))
+            .unwrap();
+        assert!(matches!(judged, Judged::Kept(())), "{judged:?}");
+        assert_eq!(lock(&a.marks).press_until, None);
+    }
+
+    #[test]
+    fn a_dropped_press_frees_the_engine() {
+        let (engine, board, listener) = rig("chat words");
+        let inbox = listener.inbox();
+        drop(press(&engine, &board, &inbox));
+        assert_eq!(lock(&engine.marks).press_until, None);
+        let again = press_with(&engine, &board, &inbox, engine.prepare(&board).unwrap());
+        assert!(matches!(again, Ok(Pressing::Pressed(_))), "{again:?}");
+    }
+
+    #[test]
+    fn a_mark_past_its_time_is_not_busy_and_its_press_leaves_the_next_ones_mark() {
+        let (engine, board, listener) = rig("chat words");
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let a = timed(&engine, &now);
+        let b = a.clone();
+        let inbox = listener.inbox();
+        set(&board, |state| state.copies_nothing = true);
+        let late = |now: &Arc<Mutex<Instant>>| *now.lock().unwrap() += PRESS_PENDING;
+
+        let first = press(&a, &board, &inbox);
+        late(&now);
+        assert!(!lock(&a.marks).press_awaited(*now.lock().unwrap()));
+        let second = press(&b, &board, &inbox);
+        let mark = lock(&b.marks).press_until;
+        assert!(mark.is_some());
+        assert!(a.check(&board, &inbox, first).is_none(), "its time is up");
+        assert_eq!(lock(&b.marks).press_until, mark, "after the late check");
+
+        late(&now);
+        let third = press(&a, &board, &inbox);
+        let mark = lock(&a.marks).press_until;
+        assert!(mark.is_some());
+        drop(second);
+        assert_eq!(lock(&a.marks).press_until, mark, "after the late drop");
+        drop(third);
+        assert_eq!(lock(&a.marks).press_until, None);
+    }
+
+    #[test]
+    fn a_verdict_that_panics_leaves_no_mark() {
+        let (engine, board, listener) = rig("chat words");
+        let inbox = listener.inbox();
+        let press = press(&engine, &board, &inbox);
+        let Waited::Changed(press) = engine.first_wait(&board, press) else {
+            panic!("the app copied");
+        };
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let press = press;
+            engine.judge(
+                &board,
+                &inbox,
+                &press,
+                || true,
+                |_| -> PressVerdict<()> { panic!("the verdict panics") },
+            )
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(lock(&engine.marks).press_until, None);
+    }
+
+    #[test]
+    fn debug_prints_no_clipboard_or_copied_text() {
+        let (engine, board, listener) = rig("chat words");
+        let inbox = listener.inbox();
+        let prepared = engine.prepare(&board).unwrap();
+        assert!(!format!("{prepared:?}").contains("earlier"), "{prepared:?}");
+        let press = press(&engine, &board, &inbox);
+        assert!(!format!("{press:?}").contains("earlier"), "{press:?}");
+        let Waited::Changed(press) = engine.first_wait(&board, press) else {
+            panic!("the app copied");
+        };
+        let judged = engine
+            .judge(
+                &board,
+                &inbox,
+                &press,
+                || true,
+                |text| PressVerdict::Keep(text.to_owned()),
+            )
+            .unwrap();
+        assert!(matches!(&judged, Judged::Kept(text) if text == "chat words"));
+        assert!(!format!("{judged:?}").contains("chat words"), "{judged:?}");
     }
 }

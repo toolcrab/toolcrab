@@ -391,10 +391,7 @@ impl Shared {
     /// Whether Toolcrab made the pasteboard change `count`: `None` it did not, `Some(true)` it
     /// is in the history already (or kept out of it) and the watcher leaves it alone.
     fn own_write_at(&self, count: i64) -> Option<bool> {
-        lock(&self.own_write)
-            .last
-            .filter(|own| own.count == count)
-            .map(|own| own.recorded)
+        lock(&self.own_write).at(count).map(|own| own.recorded)
     }
 
     /// Makes the watcher read `marks`, the press engine's (`PressEngine::marks`).
@@ -421,9 +418,7 @@ impl Shared {
 
     /// Whether a change seen `now` is left to the feature that awaits a pressed Copy.
     fn press_awaited(&self, now: Instant) -> bool {
-        lock(&self.own_write)
-            .press_until
-            .is_some_and(|until| now < until)
+        lock(&self.own_write).press_awaited(now)
     }
 
     /// The last selection read failed for want of a permission (macOS: Accessibility); false

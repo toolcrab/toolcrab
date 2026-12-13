@@ -357,12 +357,12 @@ impl ClipboardFeature {
     }
 
     /// Copies selections from `hub` while running where the session offers it, pressing an
-    /// app's own Copy through `press`, whose marks the watcher reads. Before `clipboard_handle`.
-    pub fn with_selection(mut self, hub: SelectionHub, press: PressEngine) -> Self {
+    /// app's own Copy through `engine`, whose marks the watcher reads. Before `clipboard_handle`.
+    pub fn with_selection(mut self, hub: SelectionHub, engine: PressEngine) -> Self {
         Arc::get_mut(&mut self.shared)
             .expect("with_selection comes before any clipboard_handle")
-            .set_marks(press.marks());
-        self.selection = Some((hub, press));
+            .set_marks(engine.marks());
+        self.selection = Some((hub, engine));
         self
     }
 
@@ -378,11 +378,11 @@ impl ClipboardFeature {
     /// on. Errs when the hub has no source.
     fn start_selection(
         &self,
-        (hub, press): &(SelectionHub, PressEngine),
+        (hub, engine): &(SelectionHub, PressEngine),
         pasteboard: Box<dyn Pasteboard>,
     ) -> Result<()> {
         let mut copier =
-            SelectionCopier::start(hub, press.clone(), pasteboard, self.shared.clone())?;
+            SelectionCopier::start(hub, engine.clone(), pasteboard, self.shared.clone())?;
         copier.set_watching(self.shared.select_switches().on);
         *self.select.borrow_mut() = Some(copier);
         Ok(())

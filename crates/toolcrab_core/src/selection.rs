@@ -22,7 +22,7 @@ mod press;
 pub use apps::{is_own_app, is_protected};
 pub use press::{
     ChangeBy, Judged, Marks, NotPressed, OwnWrite, OwnWrites, PRESS_PENDING, PRESS_POLL,
-    PRESS_WAIT, Prepared, Press, PressEngine, Pressing, SNAPSHOT_CAP, Verdict, Waited,
+    PRESS_WAIT, Prepared, Press, PressEngine, PressVerdict, Pressing, SNAPSHOT_CAP, Waited,
     read_clipboard,
 };
 

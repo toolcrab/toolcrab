@@ -483,9 +483,10 @@ pressed before stays in the feature. Where an app gives no text but offers its o
 clipboard, marks the press as awaited in the app's one `OwnWrites` (which the clipboard's
 watcher reads, so it leaves the change alone), presses Copy, waits, tells whose change it is
 (`change_by`), then keeps the copy or puts the old clipboard back exactly, one press at a time
-for the app. Whether to press, and whether to keep the copied text (the caller's verdict), stay
-with the feature. Read aloud does not listen to the hub: it reads and holds a selection through
-a source of its own.
+for the app. Only the press that set the mark clears it, however it ends (judged, timed out, or
+its `Press` dropped), and a mark past its time stops no other press. Whether to press, and
+whether to keep the copied text (the caller's verdict), stay with the feature. Read aloud does
+not listen to the hub: it reads and holds a selection through a source of its own.
 
 **One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
 and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A

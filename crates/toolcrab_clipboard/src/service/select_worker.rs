@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use anyhow::Result;
 use toolcrab_core::selection::{
-    Inbox, Judged, Listener, NotPressed, OwnWrite, PRESS_POLL, Press, PressEngine, Pressing,
-    SelectionHub, Stopped, Verdict as PressVerdict, Waited, gesture_may_press, read_clipboard,
+    Inbox, Judged, Listener, NotPressed, OwnWrite, PRESS_POLL, Prepared, Press, PressEngine,
+    PressVerdict, Pressing, SelectionHub, Stopped, Waited, gesture_may_press,
 };
 use toolcrab_platform::{
     AppId, CopyOffer, DRAG_MIN, Pasteboard, PasteboardContent, PasteboardRead, Pid, RichText,
@@ -109,13 +109,13 @@ impl Ends {
 
 impl SelectionCopier {
     /// Listens on `hub` and starts the thread that has it read and writes to `pasteboard` (one
-    /// read at a time), pressing an app's own Copy through `press`; nothing is watched until
+    /// read at a time), pressing an app's own Copy through `engine`; nothing is watched until
     /// `set_watching(true)`. A click forgets the selection judged last and the gesture pressed
     /// last, so selecting the same text again copies it. `shared` is the running service's,
-    /// reading `press`'s marks. Errs when the hub has no source.
+    /// reading `engine`'s marks. Errs when the hub has no source.
     pub fn start(
         hub: &SelectionHub,
-        press: PressEngine,
+        engine: PressEngine,
         pasteboard: Box<dyn Pasteboard>,
         shared: Arc<Shared>,
     ) -> Result<Self> {
@@ -138,7 +138,7 @@ impl SelectionCopier {
         let (waiting, worker_shared) = (ends.clone(), shared.clone());
         thread::spawn(move || {
             let (shared, pasteboard, engine) =
-                (worker_shared.as_ref(), pasteboard.as_ref(), &press);
+                (worker_shared.as_ref(), pasteboard.as_ref(), &engine);
             let mut awaited: Option<Press> = None;
             loop {
                 let next = waiting
@@ -153,9 +153,7 @@ impl SelectionCopier {
                     Err(Stopped) => break,
                 };
                 // A new gesture: a copy coming after it is told as the user's anyway.
-                if awaited.take().is_some() {
-                    engine.end_press();
-                }
+                awaited = None;
                 let read = waiting.inbox.read(end);
                 if waiting.stopped() {
                     break;
@@ -164,9 +162,7 @@ impl SelectionCopier {
                 #[cfg(test)]
                 waiting.handled.fetch_add(1, Ordering::SeqCst);
             }
-            if awaited.is_some() {
-                engine.end_press();
-            }
+            drop(awaited);
         });
         Ok(Self {
             shared,
@@ -242,7 +238,6 @@ fn handle(
         Selected::CanCopy(offer) => {
             return copy_by_menu(shared, pasteboard, engine, ends, end, &offer).unwrap_or_else(
                 |error| {
-                    engine.end_press();
                     log::error!("copy on select by the app's Copy failed: {error:#}");
                     None
                 },
@@ -280,10 +275,14 @@ fn copy(
         // Held until the write is remembered, so the watcher cannot take it for a copy.
         let mut own = lock(&shared.own_write);
         let count = pasteboard.change_count();
-        let ours = own.last.is_some_and(|own| own.count == count);
-        let read = read_clipboard(pasteboard, count)?;
-        let empty = read == PasteboardRead::Empty && pasteboard.is_empty();
-        let current = current(&read, empty, kind.as_ref(), &lock(&shared.history), ours);
+        let prepared = Prepared::read(pasteboard, count, own.at(count).is_some())?;
+        let current = current(
+            &prepared.read,
+            prepared.empty,
+            kind.as_ref(),
+            &lock(&shared.history),
+            prepared.ours,
+        );
         let selection = Selection {
             text: &selected.text,
             app: selected.app.as_ref(),
@@ -475,7 +474,7 @@ fn await_press(
         }
         Some(Waited::Changed(press)) => {
             if let Err(error) = judge_change(shared, pasteboard, engine, ends, &press) {
-                engine.end_press();
+                drop(press);
                 log::error!("copy on select by the app's Copy failed: {error:#}");
             }
             None
@@ -486,7 +485,8 @@ fn await_press(
 /// Judges the clipboard change that came while `press` was awaited (`PressEngine::judge`):
 /// plain text `decide` copies is kept and recorded as `record` does (a likely password is
 /// written again concealed, as a selection copy is); text that is the selection judged last
-/// again, or that `decide` skips, is put back.
+/// again, or that `decide` skips, is put back, except `Skip::Same`, which is kept and not
+/// recorded.
 fn judge_change(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -502,7 +502,6 @@ fn judge_change(
             app_name(press.offer.app.as_ref())
         );
     };
-    // Kept with `None` for "the same text": its keep is marked, never recorded.
     let judged = engine.judge(pasteboard, &ends.inbox, press, alive, |text| {
         let selected = SelectionRead {
             text: text.to_owned(),
@@ -537,18 +536,28 @@ fn judge_change(
             },
         );
         match verdict {
-            Verdict::Skip(Skip::Same) => PressVerdict::Keep((selected, None)),
+            Verdict::Skip(Skip::Same) => PressVerdict::Keep((selected, Kept::Same)),
             Verdict::Skip(skip) => PressVerdict::PutBack(format!("it is skipped as {skip:?}")),
             Verdict::Copy {
                 keep_out_of_history: true,
-            } => PressVerdict::KeepConcealed((selected, Some(true))),
+            } => PressVerdict::KeepConcealed((
+                selected,
+                Kept::Copied {
+                    keep_out_of_history: true,
+                },
+            )),
             Verdict::Copy {
                 keep_out_of_history: false,
-            } => PressVerdict::Keep((selected, Some(false))),
+            } => PressVerdict::Keep((
+                selected,
+                Kept::Copied {
+                    keep_out_of_history: false,
+                },
+            )),
         }
     })?;
     let no_text = || "the app copied no plain text".to_owned();
-    let (selected, keep_out_of_history) = match judged {
+    let (selected, kept) = match judged {
         Judged::Kept(kept) => kept,
         Judged::LeftAlone(by) => {
             note(&format!("the change is {by:?}'s, left alone"));
@@ -571,9 +580,14 @@ fn judge_change(
         }
     };
     ends.judged(&selected);
-    let Some(keep_out_of_history) = keep_out_of_history else {
-        note("the clipboard held the same text");
-        return Ok(());
+    let keep_out_of_history = match kept {
+        Kept::Same => {
+            note("the clipboard held the same text");
+            return Ok(());
+        }
+        Kept::Copied {
+            keep_out_of_history,
+        } => keep_out_of_history,
     };
     note(&format!(
         "copied (out of the history: {keep_out_of_history}, {} chars)",
@@ -586,6 +600,14 @@ fn judge_change(
         &selected,
         keep_out_of_history,
     )
+}
+
+/// How `judge_change` records a kept copy.
+enum Kept {
+    /// The clipboard held the same text: marked as judged, never recorded.
+    Same,
+    /// Recorded as `record` does.
+    Copied { keep_out_of_history: bool },
 }
 
 fn app_name(app: Option<&AppId>) -> String {
@@ -641,7 +663,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
     use toolcrab_core::selection::{
-        MIN_CHARS, PRESS_PENDING, PRESS_WAIT, RETRIES, SNAPSHOT_CAP, WARMING_FOR,
+        MIN_CHARS, PRESS_PENDING, PRESS_WAIT, RETRIES, SNAPSHOT_CAP, WARMING_FOR, read_clipboard,
     };
     use toolcrab_core::testing::TempDir;
     use toolcrab_platform::{
@@ -881,7 +903,7 @@ mod tests {
             let hub = hub(&source, &shared);
             let mut copier = SelectionCopier::start(
                 &hub,
-                press(&shared),
+                engine(&shared),
                 Box::new(pasteboard.clone()),
                 shared.clone(),
             )
@@ -914,7 +936,7 @@ mod tests {
         fn copy_through(&mut self, board: Board) {
             self.copier = SelectionCopier::start(
                 &self.hub,
-                press(&self.shared),
+                engine(&self.shared),
                 Box::new(board),
                 self.shared.clone(),
             )
@@ -975,7 +997,7 @@ mod tests {
     }
 
     /// A press engine on `shared`'s marks, timed by the copier's time (`Shared::now`).
-    fn press(shared: &Arc<Shared>) -> PressEngine {
+    fn engine(shared: &Arc<Shared>) -> PressEngine {
         let clock = shared.clone();
         PressEngine::with_clock(shared.own_write.clone(), move || clock.now())
     }
@@ -1668,7 +1690,7 @@ mod tests {
         let source = Source::default();
         let mut copier = SelectionCopier::start(
             &hub(&source, &shared),
-            press(&shared),
+            engine(&shared),
             Box::new(pasteboard.clone()),
             shared.clone(),
         )
