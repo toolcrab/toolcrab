@@ -3142,7 +3142,9 @@ mod tests {
 
     #[test]
     fn a_hold_whose_save_fails_still_reaches_the_ui() {
-        let (dir, _pasteboard, shared, service) = never_save_setup("svc-agent-save-fail");
+        let (dir, pasteboard, shared, service) = never_save_setup("svc-agent-save-fail");
+        // The watcher notifies after the setup's last copy shows in the entries.
+        assert!(pasteboard.wait_poll(), "the setup's last copy handled");
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = changes.clone();
         shared.set_on_change(Arc::new(move || {

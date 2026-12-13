@@ -1078,11 +1078,10 @@ mod tests {
         assert_eq!(rig.writes(), [written("hello world", false)], "read again");
 
         rig.select("second words", "com.apple.Safari", Editability::ReadOnly);
-        awaited(true);
+        // Expires inside the wait of the copy, which begins after this however late it runs.
+        lock(&rig.shared.own_write).press_until = Some(Instant::now() + FOREIGN_PRESS_WAIT / 3);
         let handled = rig.handled();
         assert!(rig.end());
-        thread::sleep(FOREIGN_PRESS_WAIT / 5);
-        awaited(false);
         assert!(wait(|| rig.handled() > handled));
         assert_eq!(
             rig.writes(),
