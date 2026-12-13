@@ -341,8 +341,9 @@ pub fn island_page() -> PageSpec {
 
 /// The Selection page, right after Clipboard: what happens by itself when text is selected
 /// (`toolcrab_clipboard::ui::contract::selection_groups`, while Read aloud's selection action is
-/// `read_aloud_ready` or not), then the buttons by the selection (`pill_group`). Every row needs
-/// the selection-copy capability, so the page is not listed where the system cannot read
+/// `read_aloud_ready` or not, with its one permission row while it or the buttons read
+/// selections), then the buttons by the selection (`pill_group`). Every row needs the
+/// selection-copy capability, so the page is not listed where the system cannot read
 /// selections.
 pub fn selection_page(read_aloud_ready: bool) -> PageSpec {
     PageSpec {
@@ -352,8 +353,9 @@ pub fn selection_page(read_aloud_ready: bool) -> PageSpec {
         rank: 35,
         groups: Rc::new(move |settings, _| {
             let read_aloud = crate::pill::read_aloud_readiness(settings, read_aloud_ready);
+            let buttons = crate::pill::settings::read_from(settings).buttons;
             let mut groups =
-                toolcrab_clipboard::ui::contract::selection_groups(settings, read_aloud);
+                toolcrab_clipboard::ui::contract::selection_groups(settings, read_aloud, buttons);
             groups.push(pill_group(settings));
             groups
         }),

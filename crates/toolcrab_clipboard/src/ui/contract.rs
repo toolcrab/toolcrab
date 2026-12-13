@@ -550,9 +550,9 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
 }
 
 /// The groups of the Selection page (`settings`: the config they show; `read_aloud`: how Read
-/// aloud stands, which only the app knows): the quick action and, while one is chosen, the gates
-/// it runs behind.
-pub fn selection_groups(settings: &Settings, read_aloud: Readiness) -> Vec<Group> {
+/// aloud stands, and `buttons`: whether the buttons at a selection are on, which only the app
+/// knows): the quick action and, while one is chosen, the gates it runs behind.
+pub fn selection_groups(settings: &Settings, read_aloud: Readiness, buttons: bool) -> Vec<Group> {
     let action = host::read_section::<SelectionSettings>(settings, SELECTION)
         .0
         .quick_action;
@@ -560,14 +560,21 @@ pub fn selection_groups(settings: &Settings, read_aloud: Readiness) -> Vec<Group
         action,
         action.readiness(settings, read_aloud),
         toolcrab_platform::selection_tells_editability(),
+        buttons,
     )]
 }
 
 /// The quick action: its choice, and while one is chosen the kinds of text (text that cannot be
-/// edited only where the system tells it apart: `tells_editability`), the per-app list and the
-/// permission it needs (on a system where reading the selection needs one). While the chosen
-/// action is not `Ready`, its description says what it waits for instead of what it does.
-fn quick_action_group(action: QuickAction, readiness: Readiness, tells_editability: bool) -> Group {
+/// edited only where the system tells it apart: `tells_editability`) and the per-app list; then
+/// the permission that reading the selection needs, while an action is chosen or the buttons at
+/// a selection are on (`buttons`). While the chosen action is not `Ready`, its description says
+/// what it waits for instead of what it does.
+fn quick_action_group(
+    action: QuickAction,
+    readiness: Readiness,
+    tells_editability: bool,
+    buttons: bool,
+) -> Group {
     let row = |label, control, description| {
         Row::new(Text::SettingLabel(label), control)
             .description(description)
@@ -603,8 +610,15 @@ fn quick_action_group(action: QuickAction, readiness: Readiness, tells_editabili
         }),
         description,
     );
+    let permission = (action != QuickAction::Nothing || buttons).then(|| {
+        Row::new(
+            Text::Key(key!("settings.clipboard.permission")),
+            paste_permission(PermissionNeed::Selection),
+        )
+        .needs(Some(Capability::SelectionCopy))
+    });
     if action == QuickAction::Nothing {
-        return Group::new().row(main);
+        return Group::new().row(main).rows(permission);
     }
     let read_only = tells_editability.then(|| {
         row(
@@ -626,13 +640,6 @@ fn quick_action_group(action: QuickAction, readiness: Readiness, tells_editabili
         Text::Key(key!("settings.clipboard.select_apps_description")),
     )
     .vertical();
-    let permission = toolcrab_platform::selection_needs_accessibility().then(|| {
-        Row::new(
-            Text::Key(key!("settings.clipboard.permission")),
-            paste_permission(PermissionNeed::Selection),
-        )
-        .needs(Some(Capability::SelectionCopy))
-    });
     Group::new()
         .row(main)
         .rows(read_only)
@@ -956,7 +963,7 @@ mod tests {
             group.rows.iter().map(|row| row.label.text()).collect()
         };
         let selection_rows = |settings: &Settings| -> Vec<Vec<String>> {
-            selection_groups(settings, Readiness::Ready)
+            selection_groups(settings, Readiness::Ready, false)
                 .iter()
                 .map(labels)
                 .collect()
@@ -972,7 +979,12 @@ mod tests {
             on.set_key(SELECTION, "quick_action", action.as_config());
             assert_eq!(
                 selection_rows(&on),
-                [labels(&quick_action_group(action, Readiness::Ready, tells))],
+                [labels(&quick_action_group(
+                    action,
+                    Readiness::Ready,
+                    tells,
+                    false
+                ))],
                 "this system's"
             );
         }
@@ -981,7 +993,8 @@ mod tests {
                 labels(&quick_action_group(
                     QuickAction::Nothing,
                     Readiness::Ready,
-                    tells
+                    tells,
+                    false
                 )),
                 std::slice::from_ref(&main),
                 "off"
@@ -994,10 +1007,8 @@ mod tests {
                 t!("settings.specs.selection.fields.label"),
                 t!("settings.specs.selection.apps.label"),
             ]);
-            if toolcrab_platform::selection_needs_accessibility() {
-                expected.push(t!("settings.clipboard.permission"));
-            }
-            let copy = quick_action_group(QuickAction::Copy, Readiness::Ready, tells);
+            expected.push(t!("settings.clipboard.permission"));
+            let copy = quick_action_group(QuickAction::Copy, Readiness::Ready, tells, false);
             assert_eq!(labels(&copy), expected, "tells editability: {tells}");
             assert!(
                 copy.rows
@@ -1009,7 +1020,7 @@ mod tests {
             assert!(copy.rows[apps].vertical, "the app list is stacked");
             assert_eq!(kinds(std::slice::from_ref(&copy))[apps], "select-apps");
             for readiness in [Readiness::Ready, Readiness::ModuleOff, Readiness::NotReady] {
-                let read = quick_action_group(QuickAction::ReadAloud, readiness, tells);
+                let read = quick_action_group(QuickAction::ReadAloud, readiness, tells, false);
                 assert_eq!(labels(&read), expected, "the gates of any quick action");
                 assert_eq!(
                     kinds(std::slice::from_ref(&read)),
@@ -1023,7 +1034,7 @@ mod tests {
     /// The description of the quick action row while `action` is chosen and stands at
     /// `readiness`.
     fn description_of(action: QuickAction, readiness: Readiness) -> String {
-        quick_action_group(action, readiness, true).rows[0]
+        quick_action_group(action, readiness, true, false).rows[0]
             .description
             .as_ref()
             .unwrap()
@@ -1048,7 +1059,7 @@ mod tests {
         let mut off = Settings::default();
         off.set_key(SELECTION, "quick_action", "copy");
         off.features.insert(ID.to_string(), false);
-        let shown = selection_groups(&off, Readiness::Ready)[0].rows[0]
+        let shown = selection_groups(&off, Readiness::Ready, false)[0].rows[0]
             .description
             .as_ref()
             .unwrap()
@@ -1061,7 +1072,7 @@ mod tests {
         let mut chosen = Settings::default();
         chosen.set_key(SELECTION, "quick_action", "read_aloud");
         let shown = |readiness| {
-            selection_groups(&chosen, readiness)[0].rows[0]
+            selection_groups(&chosen, readiness, false)[0].rows[0]
                 .description
                 .as_ref()
                 .unwrap()
@@ -1095,7 +1106,7 @@ mod tests {
         clipboard_off.features.insert(ID.to_string(), false);
         assert_eq!(
             shown(Readiness::Ready),
-            selection_groups(&clipboard_off, Readiness::Ready)[0].rows[0]
+            selection_groups(&clipboard_off, Readiness::Ready, false)[0].rows[0]
                 .description
                 .as_ref()
                 .unwrap()
@@ -1108,7 +1119,8 @@ mod tests {
     fn no_text_of_the_page_speaks_of_copying_while_read_aloud_is_chosen() {
         for readiness in [Readiness::Ready, Readiness::ModuleOff, Readiness::NotReady] {
             for tells in [true, false] {
-                for row in &quick_action_group(QuickAction::ReadAloud, readiness, tells).rows {
+                for row in &quick_action_group(QuickAction::ReadAloud, readiness, tells, false).rows
+                {
                     for text in [Some(&row.label), row.description.as_ref()]
                         .into_iter()
                         .flatten()
@@ -1128,7 +1140,8 @@ mod tests {
     fn the_quick_action_offers_each_with_its_config_word_and_name() {
         let Control::Dropdown {
             setting, options, ..
-        } = &quick_action_group(QuickAction::Nothing, Readiness::Ready, true).rows[0].control
+        } = &quick_action_group(QuickAction::Nothing, Readiness::Ready, true, false).rows[0]
+            .control
         else {
             panic!("a dropdown");
         };
@@ -1158,6 +1171,7 @@ mod tests {
             QuickAction::Copy,
             Readiness::Ready,
             true,
+            false,
         )]);
         assert_eq!(
             macos[..3],
@@ -1171,6 +1185,7 @@ mod tests {
         let x11 = kinds(&[quick_action_group(
             QuickAction::Copy,
             Readiness::Ready,
+            false,
             false,
         )]);
         assert!(!x11.contains(&read_only), "never a dead switch");
@@ -1187,7 +1202,8 @@ mod tests {
             kinds(&[quick_action_group(
                 QuickAction::Nothing,
                 Readiness::Ready,
-                true
+                true,
+                false
             )])
             .len(),
             1,
@@ -1217,7 +1233,7 @@ mod tests {
         for settings in [Settings::default(), chosen("copy"), chosen("read_aloud")] {
             let without = Capabilities::ALL.with(Capability::SelectionCopy, Support::Absent);
             for read_aloud in [Readiness::Ready, Readiness::ModuleOff, Readiness::NotReady] {
-                let groups = || selection_groups(&settings, read_aloud);
+                let groups = || selection_groups(&settings, read_aloud, false);
                 assert!(offered(groups(), &without).is_empty());
                 assert!(!offered(groups(), &Capabilities::ALL).is_empty());
             }

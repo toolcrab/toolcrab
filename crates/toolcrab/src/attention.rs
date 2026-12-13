@@ -290,7 +290,7 @@ pub fn current(cx: &App) -> Attention {
     let permissions = crate::permissions::entries(cx);
     let mut permission_warnings = accessibility_items(
         toolcrab_platform::accessibility_granted(),
-        uis.iter().any(|ui| ui.needs_accessibility(cx)),
+        crate::permissions::needs_accessibility(cx),
     );
     permission_warnings.extend(permission_items(&permissions));
     sources.push((PERMISSIONS_RANK, PERMISSIONS, permission_warnings));
@@ -397,7 +397,8 @@ pub fn told_tone(cx: &App) -> Option<Tone> {
 }
 
 /// Follows the items: at once, on every feature's change, and every `RECHECK` for the sources
-/// that tell of none.
+/// that tell of none, such as a permission granted in the system's settings; at each `RECHECK`
+/// a pill that could not start tries again (`pill::retry`).
 pub fn watch(cx: &mut App) {
     let uis = cx.global::<UiRegistry>().clone();
     let follow: Vec<Subscription> = uis
@@ -408,7 +409,10 @@ pub fn watch(cx: &mut App) {
         let _follow = follow;
         loop {
             cx.background_executor().timer(RECHECK).await;
-            cx.update(refresh);
+            cx.update(|cx| {
+                crate::pill::retry(cx);
+                refresh(cx);
+            });
         }
     })
     .detach();

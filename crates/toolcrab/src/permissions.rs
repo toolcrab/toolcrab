@@ -127,9 +127,7 @@ pub fn entries(cx: &App) -> Vec<Entry> {
         .into_iter()
         .map(|need| {
             let (used, needed) = match need {
-                Need::Accessibility => {
-                    used_and_needed(uis.iter().any(|ui| ui.needs_accessibility(cx)))
-                }
+                Need::Accessibility => used_and_needed(needs_accessibility(cx)),
                 Need::Microphone => used_and_needed(uis.iter().any(|ui| ui.needs_microphone(cx))),
                 Need::LaunchAtLogin => used_and_needed(crate::login_item::shown(cx)),
                 Need::Notifications => {
@@ -148,6 +146,15 @@ pub fn entries(cx: &App) -> Vec<Entry> {
             }
         })
         .collect()
+}
+
+/// Whether something that is on needs the Accessibility permission now: a feature
+/// (`FeatureUi::needs_accessibility`) or the pill (`pill::needs_accessibility`).
+pub fn needs_accessibility(cx: &App) -> bool {
+    cx.global::<UiRegistry>()
+        .iter()
+        .any(|ui| ui.needs_accessibility(cx))
+        || crate::pill::needs_accessibility(cx)
 }
 
 /// `need` as `read` gives it, except notifications that nothing on posts: `NotNeeded`, unread,

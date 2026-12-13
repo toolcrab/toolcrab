@@ -110,6 +110,8 @@ pub enum Msg {
     Clicked,
     /// The pill's Close button was clicked.
     Dismissed,
+    /// Whether the pill needs the Accessibility permission changed (`Denied`).
+    NeedChanged,
 }
 
 /// The way into the pill's main-thread loop, from any thread.
@@ -119,6 +121,44 @@ pub struct Events(UnboundedSender<Msg>);
 impl Events {
     pub fn send(&self, msg: Msg) {
         let _ = self.0.unbounded_send(msg);
+    }
+}
+
+/// Whether the last read of a selection failed for want of the permission, or the listener
+/// could not start; shared by the pill and its worker. A change is told to the pill's loop.
+#[derive(Clone)]
+pub struct Denied {
+    flag: Arc<AtomicBool>,
+    events: Events,
+}
+
+impl Denied {
+    fn new(events: Events) -> Self {
+        Self {
+            flag: Arc::default(),
+            events,
+        }
+    }
+
+    pub fn get(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// Sets it to `denied`, telling a change (`Msg::NeedChanged`); whether it was set before.
+    pub fn set(&self, denied: bool) -> bool {
+        let was = self.flag.swap(denied, Ordering::SeqCst);
+        if was != denied {
+            self.events.send(Msg::NeedChanged);
+        }
+        was
+    }
+}
+
+#[cfg(test)]
+impl Default for Denied {
+    /// One whose changes are told to no one.
+    fn default() -> Self {
+        Self::new(Events(mpsc::unbounded().0))
     }
 }
 
@@ -140,6 +180,8 @@ pub struct Platform {
     pub worker: fn(Trigger, Inbox, Events, u64) -> std::io::Result<()>,
     /// The clipboard an offered Copy is pressed on for the quick action.
     pub board: OpenBoard,
+    /// Follows a change of `needs_accessibility`: the attention items and the windows.
+    pub need_changed: fn(&mut App),
 }
 
 impl Platform {
@@ -151,6 +193,10 @@ impl Platform {
             calm: trigger::CALM,
             worker: spawn_worker,
             board: act::system_board(),
+            need_changed: |cx| {
+                crate::attention::refresh(cx);
+                cx.refresh_windows();
+            },
         }
     }
 }
@@ -215,8 +261,7 @@ pub struct Pill {
     tick: Option<(Instant, Task<()>)>,
     /// The countdown the sink was told last.
     countdown: Option<Countdown>,
-    /// Whether the last read of a selection failed for want of the permission.
-    denied: Arc<AtomicBool>,
+    denied: Denied,
     /// The pill's window shows at a selection (`[selection] buttons`).
     window: bool,
     /// The quick action Read aloud reads each selection.
@@ -263,11 +308,13 @@ fn install(
     cx: &mut App,
 ) {
     let (sender, mut receiver) = mpsc::unbounded();
+    let events = Events(sender);
     cx.set_global(Pill {
         hub,
         engine,
         platform,
-        events: Events(sender),
+        denied: Denied::new(events.clone()),
+        events,
         sink,
         run: 0,
         running: None,
@@ -275,7 +322,6 @@ fn install(
         shown: Arc::default(),
         tick: None,
         countdown: None,
-        denied: Arc::default(),
         window: true,
         reads: false,
         read_at: None,
@@ -291,6 +337,23 @@ fn install(
 /// Switches the pill on or off; on again after a failure tries again.
 pub fn set_on(on: bool, cx: &mut App) {
     cx.update_global::<Pill, _>(|pill, cx| pill.set_on(on, cx));
+}
+
+/// Tries again to start a pill that is wanted but whose listener could not start; nothing
+/// otherwise.
+pub fn retry(cx: &mut App) {
+    if cx.try_global::<Pill>().is_some_and(|pill| {
+        (pill.window || pill.reads) && pill.running.is_none() && pill.denied.get()
+    }) {
+        set_on(true, cx);
+    }
+}
+
+/// Whether the pill needs the Accessibility permission: it is on and its last read failed for
+/// want of it, or its listener could not start.
+pub fn needs_accessibility(cx: &App) -> bool {
+    cx.try_global::<Pill>()
+        .is_some_and(|pill| (pill.window || pill.reads) && pill.denied.get())
 }
 
 impl Pill {
@@ -309,7 +372,7 @@ impl Pill {
     /// that stopped and a shown pill closed. A listener that cannot start warns once.
     fn set_on(&mut self, on: bool, cx: &mut App) {
         if !on {
-            self.denied.store(false, Ordering::SeqCst);
+            self.denied.set(false);
         }
         if on == self.running.is_some() {
             return;
@@ -339,19 +402,15 @@ impl Pill {
         let listener = match listener {
             Ok(listener) => listener,
             Err(error) => {
-                if !self.denied.swap(true, Ordering::SeqCst) {
+                if !self.denied.set(true) {
                     log::warn!("the pill cannot watch selections: {error:#}");
                 }
                 return;
             }
         };
         let inbox = listener.inbox();
-        let trigger = Trigger {
-            bounds: Box::new(self.platform.bounds),
-            calm: self.platform.calm,
-            denied: self.denied.clone(),
-        };
-        if let Err(error) = (self.platform.worker)(trigger, inbox.clone(), self.events.clone(), run)
+        if let Err(error) =
+            (self.platform.worker)(self.trigger(), inbox.clone(), self.events.clone(), run)
         {
             log::error!("the pill cannot start its thread: {error}");
             return;
@@ -361,7 +420,17 @@ impl Pill {
             inbox,
             _watches: (self.platform.watch)(&self.events, &self.shown),
         });
+        self.denied.set(false);
         log::info!("pill: switched on");
+    }
+
+    /// How the worker reads and waits, telling `denied`.
+    fn trigger(&self) -> Trigger {
+        Trigger {
+            bounds: Box::new(self.platform.bounds),
+            calm: self.platform.calm,
+            denied: self.denied.clone(),
+        }
     }
 
     fn handle(&mut self, msg: Msg, cx: &mut App) {
@@ -385,6 +454,8 @@ impl Pill {
             }
             Msg::Clicked => self.close_with(Event::Clicked, cx),
             Msg::Dismissed => self.close_with(Event::Dismissed, cx),
+            // Deferred: the need is read from the global, lent out to this call.
+            Msg::NeedChanged => cx.defer(self.platform.need_changed),
         }
         self.schedule(cx);
     }
@@ -679,7 +750,30 @@ mod tests {
             // The test drives the worker's steps itself: the test scheduler allows one thread.
             worker: |_, _, _, _| Ok(()),
             board,
+            need_changed: |cx| cx.default_global::<NeedTold>().0 += 1,
         }
+    }
+
+    /// The times the pill told a change of its need.
+    #[derive(Default)]
+    struct NeedTold(usize);
+
+    impl Global for NeedTold {}
+
+    fn need_told(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| cx.try_global::<NeedTold>().map_or(0, |told| told.0))
+    }
+
+    /// The pill's need, and the Accessibility items the island shows for it while the
+    /// permission is missing.
+    fn need(cx: &mut TestAppContext) -> (bool, usize) {
+        cx.update(|cx| {
+            let needed = crate::permissions::needs_accessibility(cx);
+            (
+                needed,
+                crate::attention::accessibility_items(false, needed).len(),
+            )
+        })
     }
 
     struct Rig {
@@ -737,11 +831,7 @@ mod tests {
             let (inbox, run) = (inbox(cx), run(cx));
             let (end, gestures) = inbox.next(Some(Instant::now())).unwrap().unwrap();
             send(Msg::Counted { run }, cx);
-            let trigger = Trigger {
-                bounds: Box::new(|_| None),
-                calm: Duration::ZERO,
-                denied: Arc::default(),
-            };
+            let trigger = cx.update(|cx| cx.global::<Pill>().trigger());
             match trigger.consider(&inbox, end, gestures, Instant::now()) {
                 trigger::Considered::Show(candidate) => {
                     let found = candidate.clone();
@@ -790,6 +880,87 @@ mod tests {
         cx.update(|cx| set_on(true, cx));
         assert_eq!(live_watches(), 2, "on again");
         assert_eq!(rig.shown(cx), 1, "a new listener");
+    }
+
+    #[gpui::test]
+    fn a_denied_read_raises_the_need_at_once_and_a_good_read_or_off_drops_it(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        cx.update(|cx| register(Vec::new(), cx));
+        assert_eq!(need(cx), (false, 0), "no warning before a failed read");
+        let trigger = cx.update(|cx| cx.global::<Pill>().trigger());
+        trigger.note_read(1, &Err(anyhow::anyhow!("no permission")), 1);
+        cx.run_until_parked();
+        assert_eq!(need_told(cx), 1, "told");
+        assert_eq!(need(cx), (true, 1), "the Accessibility item");
+        trigger.note_read(2, &Err(anyhow::anyhow!("no permission")), 1);
+        cx.run_until_parked();
+        assert_eq!(need_told(cx), 1, "no change, nothing told");
+        assert_eq!(rig.shown(cx), 1, "a good read");
+        assert_eq!(need_told(cx), 2);
+        assert_eq!(need(cx), (false, 0), "the item is gone");
+        trigger.note_read(3, &Err(anyhow::anyhow!("no permission")), 1);
+        cx.update(|cx| set_on(false, cx));
+        cx.run_until_parked();
+        assert_eq!(need_told(cx), 4);
+        assert_eq!(need(cx), (false, 0), "off: nothing is needed");
+    }
+
+    #[gpui::test]
+    fn a_listener_that_could_not_start_is_needed_and_starts_at_a_retry(cx: &mut TestAppContext) {
+        let selection = FakeSelection::default();
+        let fails = Arc::new(AtomicBool::new(true));
+        let hub = SelectionHub::new({
+            let (selection, fails) = (selection.clone(), fails.clone());
+            move || {
+                if fails.load(Ordering::SeqCst) {
+                    anyhow::bail!("no source");
+                }
+                Ok(Box::new(selection.clone()))
+            }
+        });
+        let platform = platform(Writes::holding("earlier").open());
+        cx.update(|cx| {
+            register(Vec::new(), cx);
+            install(
+                hub,
+                PressEngine::default(),
+                platform,
+                Box::new(Recorder::default()),
+                cx,
+            );
+            set_on(true, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.global::<Pill>().running.is_none()));
+        assert_eq!(need(cx), (true, 1), "the Accessibility item");
+        cx.update(retry);
+        assert!(
+            cx.update(|cx| cx.global::<Pill>().running.is_none()),
+            "fails again"
+        );
+        fails.store(false, Ordering::SeqCst);
+        cx.update(retry);
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| cx.global::<Pill>().running.is_some()),
+            "started"
+        );
+        assert_eq!(need(cx), (false, 0), "the item is gone");
+        assert!(selection.end(end()), "watched");
+        cx.update(|cx| set_on(false, cx));
+        cx.update(retry);
+        assert!(
+            cx.update(|cx| cx.global::<Pill>().running.is_none()),
+            "switched off: no retry"
+        );
+        cx.update(|cx| cx.update_global::<Pill, _>(|pill, cx| pill.want(false, false, cx)));
+        cx.update(retry);
+        assert!(
+            cx.update(|cx| cx.global::<Pill>().running.is_none()),
+            "not wanted: no retry"
+        );
     }
 
     #[gpui::test]

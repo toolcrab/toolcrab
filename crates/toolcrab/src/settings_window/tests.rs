@@ -237,6 +237,35 @@ fn the_button_size_row_shows_only_while_the_buttons_are_on() {
 }
 
 #[test]
+fn the_selection_page_has_one_permission_row_while_the_buttons_or_a_quick_action_read() {
+    let permission_rows = |buttons: bool, action: &str| {
+        let mut config = Config::default();
+        config.set_key(toolcrab_clipboard::SELECTION, "buttons", buttons);
+        config.set_key(toolcrab_clipboard::SELECTION, "quick_action", action);
+        let groups = (super::app_pages::selection_page(true).groups)(&config, &Capabilities::ALL);
+        groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .filter(|row| row.label.text() == t!("settings.clipboard.permission"))
+            .count()
+    };
+    assert_eq!(permission_rows(false, "nothing"), 0);
+    for (buttons, action) in [
+        (true, "nothing"),
+        (false, "copy"),
+        (true, "copy"),
+        (false, "read_aloud"),
+        (true, "read_aloud"),
+    ] {
+        assert_eq!(
+            permission_rows(buttons, action),
+            1,
+            "buttons {buttons}, {action}"
+        );
+    }
+}
+
+#[test]
 fn the_selection_page_tells_whether_read_aloud_can_run_and_keeps_the_gates() {
     let first_group = |action: &str, module_on: bool, ready: bool| {
         let mut config = Config::default();
@@ -354,7 +383,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("modules", 13),
             ("agents", 3),
             ("clipboard", 9),
-            ("selection", 3),
+            ("selection", 4),
             ("audio", 6),
             ("island", 35),
             ("color", 12),

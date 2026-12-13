@@ -4,7 +4,6 @@
 //! selected text is never logged.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -15,6 +14,8 @@ use toolcrab_core::selection::{
 use toolcrab_platform::{
     AppId, CopyOffer, Editability, Pid, ScreenRect, Selected, SelectionEnd, TextBlock,
 };
+
+use super::Denied;
 
 /// How long after a gesture's end the pill waits before it shows, so a quick newer gesture
 /// (a double click that becomes a triple click) shows one pill.
@@ -228,7 +229,7 @@ pub struct Trigger {
     pub bounds: Bounds,
     pub calm: Duration,
     /// Whether the last read failed for want of the permission; one warning per run of fails.
-    pub denied: std::sync::Arc<AtomicBool>,
+    pub denied: Denied,
 }
 
 impl Trigger {
@@ -280,7 +281,7 @@ impl Trigger {
     }
 
     /// Logs the read's kind and length, and warns once when reads start failing.
-    fn note_read(&self, gestures: u64, read: &Result<Option<Selected>>, reads: u64) {
+    pub fn note_read(&self, gestures: u64, read: &Result<Option<Selected>>, reads: u64) {
         let kind = match read {
             Ok(None) => "nothing".to_string(),
             Ok(Some(Selected::Text(read))) => {
@@ -288,14 +289,14 @@ impl Trigger {
             }
             Ok(Some(Selected::CanCopy(_))) => "the app's Copy offered".to_string(),
             Err(error) => {
-                if !self.denied.swap(true, Ordering::SeqCst) {
+                if !self.denied.set(true) {
                     log::warn!("the pill cannot read the selection: {error:#}");
                 }
                 "a failed read".to_string()
             }
         };
         if read.is_ok() {
-            self.denied.store(false, Ordering::SeqCst);
+            self.denied.set(false);
         }
         log::debug!("pill: gesture {gestures} read {kind}, {reads} source reads this gesture");
     }
@@ -327,6 +328,7 @@ impl Trigger {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use toolcrab_core::selection::{Listener, MIN_CHARS, PressEngine, SelectionHub};
@@ -535,7 +537,7 @@ mod tests {
         Trigger {
             bounds: Box::new(bounds),
             calm: Duration::ZERO,
-            denied: Arc::default(),
+            denied: Denied::default(),
         }
     }
 
@@ -741,11 +743,11 @@ mod tests {
         let trigger = trigger(|_| None);
         let failed: Result<Option<Selected>> = Err(anyhow::anyhow!("no permission"));
         trigger.note_read(1, &failed, 1);
-        assert!(trigger.denied.load(Ordering::SeqCst));
+        assert!(trigger.denied.get());
         trigger.note_read(2, &failed, 1);
-        assert!(trigger.denied.load(Ordering::SeqCst), "still denied");
+        assert!(trigger.denied.get(), "still denied");
         trigger.note_read(3, &Ok(None), 1);
-        assert!(!trigger.denied.load(Ordering::SeqCst), "readable again");
+        assert!(!trigger.denied.get(), "readable again");
     }
 
     #[test]
