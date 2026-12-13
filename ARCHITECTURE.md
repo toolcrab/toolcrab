@@ -474,9 +474,11 @@ takes its own holder (`Ducking::holder`), so one feature's release never lifts a
 handed to the clipboard (`with_selection`), whose copy on select listens to it. The hub makes the
 `SelectionSource` at the first `listen` and keeps one watch while any listener watches; each
 gesture goes to every watching listener (an end to its `Inbox`, a click to its callback). A
-finished selection is read once for all who ask (`Inbox::read`, with the retries while an app
-builds its tree), and that read is kept only until the next gesture or until nothing watches.
-What a feature judged or pressed before stays in the feature.
+read of a finished selection (`Inbox::read`, with the retries while an app builds its tree) is
+shared with every listener asking for the same end while it is in flight and no gesture came
+since; once it ends the hub keeps nothing, and a later ask reads again. What a feature judged or
+pressed before stays in the feature. Read aloud does not listen to the hub: it reads and holds a
+selection through a source of its own.
 
 **One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
 and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A

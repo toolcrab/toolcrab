@@ -1,11 +1,12 @@
-//! The apps every selection feature treats alike: Toolcrab itself, and the browsers, terminals
-//! and editors most selections come from. Pure functions.
+//! What selection features may ask about the app a selection comes from: whether it is
+//! Toolcrab itself, or one of the browsers, terminals and editors most selections come from.
+//! Each caller decides what follows. Pure functions.
 
 use toolcrab_platform::{AppId, AppIdKind};
 
-/// Browsers, terminals and editors by macOS bundle id: most of what people copy comes from
-/// them, so "never save" is confirmed first. Matched without regard to case.
-pub const PROTECTED_APPS: &[&str] = &[
+/// Browsers, terminals and editors by macOS bundle id: most of what people select comes from
+/// them. Matched without regard to case.
+const PROTECTED_APPS: &[&str] = &[
     "com.apple.Safari",
     "com.apple.SafariTechnologyPreview",
     "com.google.Chrome",
@@ -38,11 +39,11 @@ pub const PROTECTED_APPS: &[&str] = &[
 ];
 
 /// Every app whose bundle id starts with one of these (with something after it) is protected.
-pub const PROTECTED_PREFIXES: &[&str] = &["com.jetbrains."];
+const PROTECTED_PREFIXES: &[&str] = &["com.jetbrains."];
 
 /// The same kinds of apps on Linux, by desktop entry id (the `.desktop` file name without it):
 /// distribution packages, Flatpak and Snap.
-pub const PROTECTED_DESKTOP_IDS: &[&str] = &[
+const PROTECTED_DESKTOP_IDS: &[&str] = &[
     "firefox",
     "firefox-esr",
     "firefox_firefox",
@@ -89,10 +90,10 @@ pub const PROTECTED_DESKTOP_IDS: &[&str] = &[
 ];
 
 /// Desktop ids of JetBrains IDEs: the Toolbox's `jetbrains-idea`, Flatpak's `com.jetbrains.…`.
-pub const PROTECTED_DESKTOP_PREFIXES: &[&str] = &["jetbrains-", "com.jetbrains."];
+const PROTECTED_DESKTOP_PREFIXES: &[&str] = &["jetbrains-", "com.jetbrains."];
 
 /// The same kinds of apps on Windows, by the file name of their program.
-pub const PROTECTED_EXE_NAMES: &[&str] = &[
+const PROTECTED_EXE_NAMES: &[&str] = &[
     "chrome.exe",
     "msedge.exe",
     "firefox.exe",
@@ -124,9 +125,10 @@ pub const PROTECTED_EXE_NAMES: &[&str] = &[
     "datagrip64.exe",
 ];
 
-/// True for an app in its kind's list or under its prefixes, by the exact id (of an exe, its
-/// file name), without regard to case: a helper such as `com.google.Chrome.helper` is not the
-/// browser. No AUMID is protected: no platform names an app by one.
+/// Whether `app` is a browser, terminal or editor: true for an app in its kind's list or under
+/// its prefixes, by the exact id (of an exe, its file name), without regard to case: a helper
+/// such as `com.google.Chrome.helper` is not the browser. No AUMID is protected: no platform
+/// names an app by one.
 pub fn is_protected(app: &AppId) -> bool {
     let (apps, prefixes, id): (&[&str], &[&str], &str) = match app.kind {
         AppIdKind::Bundle => (PROTECTED_APPS, PROTECTED_PREFIXES, &app.value),
@@ -158,7 +160,7 @@ const OWN_APPS: [(AppIdKind, &str); 4] = [
     (AppIdKind::Desktop, "org.toolcrab.Toolcrab.dev"),
 ];
 
-/// Whether `app` is Toolcrab itself (`OWN_APPS`): never offered a rule.
+/// Whether `app` is Toolcrab itself (`OWN_APPS`).
 pub fn is_own_app(app: &AppId) -> bool {
     OWN_APPS
         .iter()

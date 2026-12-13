@@ -214,7 +214,8 @@ impl SelectionCopier {
 
 impl Drop for SelectionCopier {
     fn drop(&mut self) {
-        // Dropping the listener after this body stops its watching and its thread's wait.
+        // Stopped first, so a read failing meanwhile cannot raise the need again.
+        self.listener.stop();
         self.shared.set_selection_denied(false);
     }
 }

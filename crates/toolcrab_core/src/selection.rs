@@ -1,7 +1,8 @@
-//! Selections in other apps, shared by every feature that acts on them: one `SelectionHub` for
-//! the app makes one source and one watch, hands every gesture to each `Listener` that watches,
-//! and reads a finished selection once for all who ask (`Inbox::read`). What a listener judged
-//! or pressed before stays with it. The selected text is never logged.
+//! Selections in other apps for the features that listen to them: one `SelectionHub` for the
+//! app makes one source and one watch, hands every gesture to each `Listener` that watches, and
+//! shares a read in flight with every listener asking for the same end (`Inbox::read`); nothing
+//! read is kept once the read ends. What a listener judged or pressed before stays with it. The
+//! selected text is never logged.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -66,7 +67,8 @@ fn retry_at(warming: Duration, attempt: usize) -> Option<Duration> {
 type MakeSource = Box<dyn Fn() -> Result<Box<dyn SelectionSource>> + Send + Sync>;
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 
-/// The app's one view of selections in other apps. Cheap to clone; main thread only.
+/// The one source and watch of selections in other apps for the features that listen to it.
+/// Cheap to clone; main thread only.
 #[derive(Clone)]
 pub struct SelectionHub {
     hub: Arc<Hub>,
@@ -82,8 +84,8 @@ struct Hub {
     source: Mutex<Option<Weak<dyn SelectionSource>>>,
     /// The listeners that watch.
     watching: Mutex<Vec<Arc<Waiting>>>,
-    /// The newest end read or being read, until the next gesture or until nothing watches.
-    kept: Mutex<Option<(SelectionEnd, Arc<Slot>)>>,
+    /// The end being read and its read, while that read is in flight and no gesture came since.
+    reading: Mutex<Option<(SelectionEnd, Arc<Slot>)>>,
     gestures: AtomicU64,
 }
 
@@ -94,7 +96,8 @@ struct Waiting {
     on_click: Box<dyn Fn() + Send + Sync>,
 }
 
-/// One read shared by everyone who asks for its end: `{:#}` of an error.
+/// One read in flight, shared by everyone who asks for its end while it runs: `{:#}` of an
+/// error.
 #[derive(Default)]
 struct Slot {
     read: Mutex<Option<Result<Option<Selected>, String>>>,
@@ -150,7 +153,7 @@ impl SelectionHub {
                 clock,
                 source: Mutex::default(),
                 watching: Mutex::default(),
-                kept: Mutex::default(),
+                reading: Mutex::default(),
                 gestures: AtomicU64::new(0),
             }),
             watch: Rc::default(),
@@ -158,7 +161,8 @@ impl SelectionHub {
     }
 
     /// Registers a listener, not watching yet; `on_click` is called on the watch's thread at
-    /// each plain click while it watches. Errs when no source can be made.
+    /// each plain click while it watches, and may be called once more just after it stopped.
+    /// Errs when no source can be made.
     pub fn listen(&self, on_click: impl Fn() + Send + Sync + 'static) -> Result<Listener> {
         let source = {
             let mut source = lock(&self.hub.source);
@@ -194,11 +198,13 @@ impl Hub {
             .map_or_else(Instant::now, |clock| clock())
     }
 
-    /// Hands `gesture` to every listener that watches; any gesture drops the kept read.
+    /// Hands `gesture` to every listener that watches; after any gesture no asker joins the
+    /// read in flight.
     fn take(&self, gesture: SelectionGesture) {
         self.gestures.fetch_add(1, Ordering::SeqCst);
-        *lock(&self.kept) = None;
-        for waiting in lock(&self.watching).iter() {
+        *lock(&self.reading) = None;
+        let watching = lock(&self.watching).clone();
+        for waiting in &watching {
             match gesture {
                 SelectionGesture::Selected(end) => {
                     lock(&waiting.state).0 = Some(end);
@@ -254,7 +260,7 @@ impl Listener {
         Ok(())
     }
 
-    /// Leaves the listeners that watch; with none left, stops the watch and drops the kept read.
+    /// Leaves the listeners that watch; with none left, stops the watch.
     fn forget(&self) {
         let hub = &self.hub.hub;
         let none_left = {
@@ -265,16 +271,48 @@ impl Listener {
         if none_left {
             let watch = self.hub.watch.borrow_mut().take();
             drop(watch);
-            *lock(&hub.kept) = None;
         }
+    }
+
+    /// Stops watching for good and ends `Inbox::next`, as dropping the listener does.
+    pub fn stop(&mut self) {
+        let _ = self.set_watching(false);
+        lock(&self.inbox.waiting.state).1 = true;
+        self.inbox.waiting.wake.notify_one();
     }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        let _ = self.set_watching(false);
-        lock(&self.inbox.waiting.state).1 = true;
-        self.inbox.waiting.wake.notify_one();
+        self.stop();
+    }
+}
+
+/// Ends the read in `slot` when dropped, also on unwind: fills `slot` with `read` (none: an
+/// error), takes it out of `Hub::reading` if still there and wakes who waits for it.
+struct Ending<'a> {
+    hub: &'a Hub,
+    slot: Arc<Slot>,
+    read: Option<Result<Option<Selected>, String>>,
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        let read = self
+            .read
+            .take()
+            .unwrap_or_else(|| Err("the read of the selection failed".into()));
+        *lock(&self.slot.read) = Some(read);
+        {
+            let mut reading = lock(&self.hub.reading);
+            if reading
+                .as_ref()
+                .is_some_and(|(_, slot)| Arc::ptr_eq(slot, &self.slot))
+            {
+                *reading = None;
+            }
+        }
+        self.slot.done.notify_all();
     }
 }
 
@@ -325,16 +363,16 @@ impl Inbox {
         }
     }
 
-    /// Reads `end` as `read_warm` does, once for every listener that asks before the next
-    /// gesture: a listener asking while another reads it waits for that read.
+    /// Reads `end` as `read_warm` does: a listener asking while another reads the same end,
+    /// with no gesture since, waits for that read and gets its result; a later ask reads again.
     pub fn read(&self, end: SelectionEnd) -> Result<Option<Selected>> {
         let (slot, first) = {
-            let mut kept = lock(&self.hub.kept);
-            match &*kept {
-                Some((kept_end, slot)) if *kept_end == end => (slot.clone(), false),
+            let mut reading = lock(&self.hub.reading);
+            match &*reading {
+                Some((at, slot)) if *at == end => (slot.clone(), false),
                 _ => {
                     let slot = Arc::<Slot>::default();
-                    *kept = Some((end, slot.clone()));
+                    *reading = Some((end, slot.clone()));
                     (slot, true)
                 }
             }
@@ -348,21 +386,16 @@ impl Inbox {
                 read = slot.done.wait(read).unwrap_or_else(PoisonError::into_inner);
             }
         }
+        let mut ending = Ending {
+            hub: &self.hub,
+            slot,
+            read: None,
+        };
         let read = self.read_warm(end);
-        *lock(&slot.read) = Some(match &read {
+        ending.read = Some(match &read {
             Ok(selected) => Ok(selected.clone()),
             Err(error) => Err(format!("{error:#}")),
         });
-        slot.done.notify_all();
-        if lock(&self.hub.watching).is_empty() {
-            let mut kept = lock(&self.hub.kept);
-            if kept
-                .as_ref()
-                .is_some_and(|(_, kept)| Arc::ptr_eq(kept, &slot))
-            {
-                *kept = None;
-            }
-        }
         read
     }
 
@@ -433,7 +466,8 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::mpsc;
     use toolcrab_platform::{Editability, Pid, SelectionRead};
 
     #[test]
@@ -480,8 +514,8 @@ mod tests {
             "later each time"
         );
     }
-    /// A source whose reads can wait at a gate, answer `first` before a text, with a tree that
-    /// may be `warming`; it counts its watches and reads.
+    /// A source whose reads can wait at a gate, then panic, answer `first` before a text, with a
+    /// tree that may be `warming`; it counts its watches and reads.
     #[derive(Clone, Default)]
     struct Fake(Arc<FakeState>);
 
@@ -494,6 +528,7 @@ mod tests {
         reads: AtomicUsize,
         held: Mutex<bool>,
         release: Condvar,
+        panics: AtomicBool,
         first: Mutex<Vec<Option<Selected>>>,
         warming: Mutex<Option<(Pid, Duration)>>,
     }
@@ -524,6 +559,8 @@ mod tests {
             while *held {
                 held = self.0.release.wait(held).unwrap();
             }
+            drop(held);
+            assert!(!self.0.panics.load(Ordering::SeqCst), "the read panics");
             let mut first = lock(&self.0.first);
             Ok(if first.is_empty() {
                 Some(text())
@@ -583,6 +620,13 @@ mod tests {
         listener
     }
 
+    /// How many hold the read in flight: the hub, its reader and each listener waiting for it.
+    fn holding(hub: &SelectionHub) -> usize {
+        lock(&hub.hub.reading)
+            .as_ref()
+            .map_or(0, |(_, slot)| Arc::strong_count(slot))
+    }
+
     fn wait(done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() {
@@ -607,11 +651,76 @@ mod tests {
         let first = std::thread::spawn(move || a.read(end).unwrap());
         assert!(wait(|| fake.reads() == 1), "the first asker reads");
         let second = std::thread::spawn(move || b.read(end).unwrap());
+        assert!(
+            wait(|| holding(&hub) == 3),
+            "the second waits for that read"
+        );
         fake.hold(false);
         assert_eq!(first.join().unwrap(), Some(text()));
         assert_eq!(second.join().unwrap(), Some(text()));
         assert_eq!(fake.reads(), 1, "read once");
         assert_eq!(fake.0.watches.load(Ordering::SeqCst), 1, "watched once");
+        assert_eq!(holding(&hub), 0, "nothing kept");
+    }
+
+    #[test]
+    fn an_ask_after_the_read_ended_reads_again() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let (a, b) = (watching(&hub), watching(&hub));
+        let end = end_at(1.0);
+        assert!(fake.gesture(SelectionGesture::Selected(end)));
+        assert_eq!(a.inbox().read(end).unwrap(), Some(text()));
+        assert_eq!(holding(&hub), 0, "nothing kept");
+        assert_eq!(b.inbox().read(end).unwrap(), Some(text()));
+        assert_eq!(fake.reads(), 2, "read again");
+    }
+
+    #[test]
+    fn after_a_gesture_an_ask_does_not_join_the_read_in_flight() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let (a, b) = (watching(&hub), watching(&hub));
+        let end = end_at(1.0);
+        fake.hold(true);
+        assert!(fake.gesture(SelectionGesture::Selected(end)));
+        let (a, b) = (a.inbox(), b.inbox());
+        let first = std::thread::spawn(move || a.read(end).unwrap());
+        assert!(wait(|| fake.reads() == 1));
+        // An equal end, as every end is on X11.
+        assert!(fake.gesture(SelectionGesture::Selected(end)));
+        let second = std::thread::spawn(move || b.read(end).unwrap());
+        assert!(wait(|| fake.reads() == 2), "the later ask reads itself");
+        fake.hold(false);
+        assert_eq!(first.join().unwrap(), Some(text()));
+        assert_eq!(second.join().unwrap(), Some(text()));
+        assert_eq!(fake.reads(), 2);
+        assert_eq!(holding(&hub), 0, "nothing kept");
+    }
+
+    #[test]
+    fn a_reader_that_panics_gives_the_waiting_listener_an_error() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let (a, b) = (watching(&hub), watching(&hub));
+        let end = end_at(1.0);
+        fake.hold(true);
+        assert!(fake.gesture(SelectionGesture::Selected(end)));
+        let (a, b) = (a.inbox(), b.inbox());
+        let first = std::thread::spawn(move || a.read(end).map(drop));
+        assert!(wait(|| fake.reads() == 1));
+        let (sent, got) = mpsc::channel();
+        std::thread::spawn(move || sent.send(b.read(end).map(drop)));
+        assert!(
+            wait(|| holding(&hub) == 3),
+            "the second waits for that read"
+        );
+        fake.0.panics.store(true, Ordering::SeqCst);
+        fake.hold(false);
+        assert!(first.join().is_err(), "the reader panicked");
+        let waited = got.recv_timeout(Duration::from_secs(5)).expect("no hang");
+        assert!(waited.is_err(), "the waiting listener gets an error");
+        assert_eq!(holding(&hub), 0, "nothing kept");
     }
 
     #[test]
@@ -636,6 +745,27 @@ mod tests {
         assert!(fake.gesture(SelectionGesture::Selected(end_at(2.0))));
         assert_eq!(reading.join().unwrap(), None, "the empty read, not retried");
         assert_eq!(fake.reads(), 1);
+    }
+
+    #[test]
+    fn a_click_is_handed_on_with_the_listeners_free() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let free = Arc::new(AtomicBool::new(false));
+        let mut listener = {
+            let (inner, free) = (Arc::downgrade(&hub.hub), free.clone());
+            hub.listen(move || {
+                let inner = inner.upgrade().unwrap();
+                free.store(inner.watching.try_lock().is_ok(), Ordering::SeqCst);
+            })
+            .unwrap()
+        };
+        listener.set_watching(true).unwrap();
+        assert!(fake.gesture(SelectionGesture::Click));
+        assert!(
+            free.load(Ordering::SeqCst),
+            "on_click may touch the listeners"
+        );
     }
 
     #[test]
@@ -684,32 +814,5 @@ mod tests {
         assert!(!fake.gesture(end), "a dropped listener stops watching");
         assert!(inbox.next(None).is_err(), "and its inbox stops");
         assert_eq!(fake.0.watches.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn the_kept_read_is_dropped_at_the_next_gesture_and_when_watching_stops() {
-        let fake = Fake::default();
-        let hub = hub(&fake);
-        let kept = || lock(&hub.hub.kept).is_some();
-        let (mut a, mut b) = (watching(&hub), watching(&hub));
-        let end = end_at(1.0);
-        assert!(fake.gesture(SelectionGesture::Selected(end)));
-        a.inbox().read(end).unwrap();
-        assert!(kept());
-        b.inbox().read(end).unwrap();
-        assert_eq!(fake.reads(), 1);
-        assert!(fake.gesture(SelectionGesture::Click));
-        assert!(!kept(), "a click drops it");
-        b.inbox().read(end).unwrap();
-        assert_eq!(fake.reads(), 2, "read again");
-        assert!(fake.gesture(SelectionGesture::Selected(end)));
-        assert!(!kept(), "a selection drops it");
-        a.inbox().read(end).unwrap();
-        a.set_watching(false).unwrap();
-        assert!(kept(), "b still watches");
-        b.set_watching(false).unwrap();
-        assert!(!kept(), "none watches");
-        a.inbox().read(end).unwrap();
-        assert!(!kept(), "a read while none watches is not kept");
     }
 }
