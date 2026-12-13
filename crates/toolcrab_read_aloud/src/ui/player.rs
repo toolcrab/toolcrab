@@ -2,43 +2,49 @@
 //! other than a sample is accepted until it ends, with the language and the whole text in a
 //! scrolling area that marks the unit spoken and follows it (a click on a unit goes to it), a
 //! line of the place in the text (a click goes to the unit under it) with its counter, and the
-//! buttons Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the
-//! right edge. While its window shows, Escape pressed anywhere does what Stop does.
+//! buttons Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume, Stop and Close at
+//! the right edge. A reading that ends, for any reason, while the pointer is over the window
+//! leaves the bar up, ended (`Stay`): its text stays, Repeat reads it again, and it goes
+//! `ENDED_STAY` after the pointer left. While its window shows, Escape pressed anywhere does
+//! what Close does.
 //! Its text stays in the UI: the bar has no title and nothing of it reaches a command, a log or
 //! the status.
 
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedSender};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, FontFeatures, Global, HighlightStyle, InteractiveText, Role,
-    ScrollHandle, SharedString, StyledText, TextLayout, Window, canvas, div, point, px,
+    App, Context, Entity, FontFeatures, Global, HighlightStyle, HoverListenerMode, InteractiveText,
+    Role, ScrollHandle, SharedString, StyledText, Task, TextLayout, Window, canvas, div, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::progress::Progress;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_platform::{BlockKind, HotkeyRegistration};
+use toolcrab_platform::{BlockKind, HotkeyRegistration, TextBlock};
 use toolcrab_ui::panel::{Firmness, Occupant, PanelWindow, Wanted};
 use toolcrab_ui::seek::SeekTrack;
-use toolcrab_ui::{host, key};
+use toolcrab_ui::{Lucide, host, key};
 
 use super::{
-    PlaceModel, ReadAloudModel, SPEEDS, read_aloud_settings, shown_speed, speed_label, widest_text,
+    PlaceModel, ReadAloudModel, SPEEDS, SharedGlobal, read_aloud_settings, shown_speed,
+    speed_label, widest_text,
 };
 use crate::service::{ReadPlace, Status, UnitText};
 use crate::{PAUSE, PREVIOUS, REPEAT, RESUME, SEEK, STOP};
 
-/// The bar's size in points: the text area holds about six lines.
-const SIZE: (f64, f64) = (640.0, 264.0);
+/// The bar's size in points: the text area holds about six lines, and the buttons fit at every
+/// speed in every language (the widest, French at 1.75×, needs about 691).
+const SIZE: (f64, f64) = (700.0, 264.0);
 /// What the window grows by upward while the speed menu is open, in points: room for its items.
 const MENU_ROOM: f64 = 280.0;
 const TEXT_SIZE: f32 = 15.0;
@@ -59,6 +65,8 @@ const MIN_SEGMENT: f32 = 16.0;
 /// How firmly the bar claims the one panel place while a reading runs: over a review, under a
 /// dictation at work.
 pub(crate) const FIRMNESS: Firmness = Firmness::Holds;
+/// How long an ended bar stays after the pointer left its window.
+const ENDED_STAY: Duration = Duration::from_secs(2);
 
 /// What the bar shows; it is up only while there is one (`bar`).
 #[derive(Clone, PartialEq, Eq)]
@@ -77,6 +85,9 @@ pub(crate) struct Bar {
     /// The place in the text; `None` before the text is prepared.
     pub at: Option<At>,
     pub paused: bool,
+    /// The reading ended under the pointer (`Stay`): the text stays without a mark, and only
+    /// Repeat (which reads it again), Speed and Close work.
+    pub ended: bool,
 }
 
 /// The place in the text: unit `unit` (from 0) of `units`.
@@ -133,6 +144,7 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
                 units: place.units,
             }),
             paused: status.paused,
+            ended: false,
         },
         None => Bar {
             language: None,
@@ -141,8 +153,84 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
             preparing: true,
             at: None,
             paused: status.paused,
+            ended: false,
         },
     })
+}
+
+/// What the bar shows once its reading ended, and whether the pointer is over its window.
+#[derive(Default)]
+pub(crate) struct Stay {
+    /// The last bar with a text of the reading that runs.
+    last: Option<Bar>,
+    /// The bar shown ended; `None` while a reading runs and once it went.
+    ended: Option<Bar>,
+    /// The pointer is over the window, as its root tells.
+    hovered: bool,
+    /// The speed menu is open: the window is sized for it, and it counts as the pointer over
+    /// the window, whose root may not see the pointer over the menu.
+    menu_open: bool,
+    /// Close was clicked while the reading ran: it ends without staying.
+    closing: bool,
+}
+
+impl Stay {
+    /// The bar to show while `running` is the bar of the reading that runs (`bar`): that one;
+    /// once it ended, its last bar with a text, ended, while the pointer is over the window when
+    /// it ended and Close did not end it; else none.
+    fn next(&mut self, running: Option<Bar>) -> Option<Bar> {
+        if let Some(running) = running {
+            self.ended = None;
+            if !running.texts.is_empty() {
+                self.last = Some(running.clone());
+            }
+            return Some(running);
+        }
+        if let Some(last) = self.last.take()
+            && self.over()
+            && !self.closing
+        {
+            self.ended = Some(Bar {
+                spoken: None,
+                preparing: false,
+                paused: false,
+                ended: true,
+                ..last
+            });
+        }
+        self.closing = false;
+        self.ended.clone()
+    }
+
+    fn over(&self) -> bool {
+        self.hovered || self.menu_open
+    }
+}
+
+/// The text and blocks that read `texts` again as they show (`Shared::read_text`): each
+/// paragraph a block of its own, with a list item's marker before its words.
+fn text_of(texts: &[UnitText]) -> (String, Vec<TextBlock>) {
+    let flow = Flow::new(texts);
+    let mut text = String::new();
+    let mut blocks = Vec::with_capacity(flow.paragraphs.len());
+    for (at, paragraph) in flow.paragraphs.iter().enumerate() {
+        let start = text.len();
+        if !paragraph.marker.is_empty() {
+            text.push_str(&paragraph.marker);
+            text.push(' ');
+        }
+        let marker = text.len() - start;
+        text.push_str(&paragraph.text);
+        if at + 1 < flow.paragraphs.len() {
+            text.push_str("\n\n");
+        }
+        blocks.push(TextBlock {
+            end: text.len(),
+            kind: paragraph.kind,
+            marker,
+        });
+    }
+    (text, blocks)
 }
 
 /// The text laid out for the eye: its paragraphs, each one run of its units' words.
@@ -238,19 +326,27 @@ pub(crate) enum Control {
     Speed,
     Pause,
     Stop,
+    /// Shows only its icon.
+    Close,
 }
 
 impl Control {
     /// From the left edge; the last `FIXED` sit at the right edge, as in the dictation panel.
-    pub(crate) const ALL: [Control; 5] = [
+    pub(crate) const ALL: [Control; 6] = [
         Control::Previous,
         Control::Repeat,
         Control::Speed,
         Control::Pause,
         Control::Stop,
+        Control::Close,
     ];
     /// The buttons at the right edge, always there.
-    pub(crate) const FIXED: usize = 2;
+    pub(crate) const FIXED: usize = 3;
+
+    /// Whether it works on a bar `ended` or not; the others show dimmed in their places.
+    pub(crate) fn enabled(self, ended: bool) -> bool {
+        !ended || matches!(self, Control::Repeat | Control::Speed | Control::Close)
+    }
 }
 
 /// What a click does.
@@ -262,12 +358,18 @@ pub(crate) enum Click {
     Speed(i64),
     /// Goes to the start of this unit, from 0, as the user (a click on the place line).
     Seek(usize),
+    /// Closes the bar: stops the reading that runs, and the bar does not stay ended.
+    Close,
+    /// Reads the text of the ended bar again from its start.
+    ReadAgain,
 }
 
-/// The click on `control` while the reading is `paused` or not; `None` for Speed, which opens
-/// its menu.
-pub(crate) fn click(control: Control, paused: bool) -> Option<Click> {
+/// The click on `control` while the reading is `paused` or not, or the bar `ended`; `None` for
+/// Speed, which opens its menu.
+pub(crate) fn click(control: Control, paused: bool, ended: bool) -> Option<Click> {
     Some(match control {
+        Control::Close => Click::Close,
+        Control::Repeat if ended => Click::ReadAgain,
         Control::Stop => Click::Run(STOP),
         Control::Pause if paused => Click::Run(RESUME),
         Control::Pause => Click::Run(PAUSE),
@@ -282,6 +384,7 @@ pub(crate) fn label(control: Control, paused: bool, speed: i64, locale: &str) ->
     let text = |key: &str| toolcrab_ui::i18n::text_in(locale, key, &[]);
     match control {
         Control::Stop => text(key!("read_aloud.player.stop")),
+        Control::Close => text(key!("menus.window.close")),
         Control::Pause if paused => text(key!("read_aloud.player.resume")),
         Control::Pause => text(key!("read_aloud.player.pause")),
         Control::Previous => text(key!("read_aloud.player.previous")),
@@ -303,6 +406,64 @@ fn run(click: Click, cx: &mut App) {
         Click::Seek(unit) => {
             host::dispatch(Command::new(SEEK, json!({ "unit": unit })), cx);
         }
+        Click::Close => close(cx),
+        Click::ReadAgain => read_again(cx),
+    }
+}
+
+/// Stops the reading that runs without staying ended, or takes the ended bar away.
+fn close(cx: &mut App) {
+    let stay = &mut cx.global_mut::<Player>().stay;
+    if stay.ended.take().is_some() {
+        // Not from within the window's own click.
+        cx.defer(place);
+        return;
+    }
+    stay.closing = true;
+    run(Click::Run(STOP), cx);
+}
+
+/// Reads the ended bar's text again through the read of a given text; the bar shows the new
+/// reading once the service runs it.
+fn read_again(cx: &mut App) {
+    let Some(ended) = cx.global::<Player>().stay.ended.as_ref() else {
+        return;
+    };
+    let (text, blocks) = text_of(&ended.texts);
+    if let Some(shared) = cx.try_global::<SharedGlobal>() {
+        shared.0.read_text(text, blocks);
+    }
+}
+
+/// Gives the panel place up to the occupant that asks it back: as Close.
+fn give_up(cx: &mut App) {
+    run(Click::Close, cx);
+}
+
+/// The pointer came over the bar's window or left it.
+fn hover(hovered: bool, cx: &mut App) {
+    if !cx.has_global::<Player>() {
+        return;
+    }
+    cx.global_mut::<Player>().stay.hovered = hovered;
+    time_out(cx);
+}
+
+/// Times the ended bar out while the pointer is away from its window; holds it while the
+/// pointer is over it.
+fn time_out(cx: &mut App) {
+    let player = cx.global_mut::<Player>();
+    if player.stay.ended.is_none() || player.stay.over() {
+        player.leave = None;
+    } else if player.leave.is_none() {
+        let leave = cx.spawn(async |cx| {
+            cx.background_executor().timer(ENDED_STAY).await;
+            cx.update(|cx| {
+                cx.global_mut::<Player>().stay.ended = None;
+                place(cx);
+            });
+        });
+        cx.global_mut::<Player>().leave = Some(leave);
     }
 }
 
@@ -313,7 +474,9 @@ struct Player {
     view: Entity<PlayerView>,
     /// The window is sized for the speed menu open (`true`) or the bar alone.
     window: PanelWindow<bool>,
-    menu_open: bool,
+    stay: Stay,
+    /// Takes the ended bar away once `ENDED_STAY` passed; dropping it drops that.
+    leave: Option<Task<()>>,
 }
 
 impl Global for Player {}
@@ -335,7 +498,7 @@ struct Escape {
 
 impl Global for Escape {}
 
-/// Makes the Escape watch global, unheld; a press while it is held runs Stop.
+/// Makes the Escape watch global, unheld; a press while it is held runs Close.
 fn install_escape(open: OpenEscape, cx: &mut App) {
     let (pressed, mut presses) = mpsc::unbounded();
     cx.set_global(Escape {
@@ -350,7 +513,7 @@ fn install_escape(open: OpenEscape, cx: &mut App) {
             cx.update(|cx| {
                 // A press queued before the window hid is dropped.
                 if cx.global::<Escape>().held.is_some() {
-                    run(Click::Run(STOP), cx);
+                    run(Click::Close, cx);
                 }
             });
         }
@@ -393,10 +556,11 @@ pub(crate) fn install(model: Entity<ReadAloudModel>, cx: &mut App) {
         place: place_model.clone(),
         view,
         window: PanelWindow::default(),
-        menu_open: false,
+        stay: Stay::default(),
+        leave: None,
     });
     toolcrab_ui::panel::on_turn(Occupant::Player, place, cx);
-    toolcrab_ui::panel::on_ask_back(Occupant::Player, |cx| run(Click::Run(STOP), cx), cx);
+    toolcrab_ui::panel::on_ask_back(Occupant::Player, give_up, cx);
     place(cx);
     cx.observe(&model, |_, cx| place(cx)).detach();
     cx.observe(&place_model, |_, cx| place(cx)).detach();
@@ -408,20 +572,21 @@ fn shown(cx: &App) -> Option<Bar> {
     bar(status, player.place.read(cx).place.as_ref())
 }
 
-/// Claims the one panel place while a reading other than a sample runs and shows the bar while
-/// it holds it.
+/// Claims the one panel place while a reading other than a sample runs or the bar stays ended,
+/// and shows the bar while it holds it.
 fn place(cx: &mut App) {
     let wanted = settle(cx);
     let view = cx.global::<Player>().view.clone().into();
     toolcrab_ui::panel::place(window, wanted, Some(view), "read aloud player", cx);
 }
 
-/// Claims the place as `place` does, holds Escape while the window is to show, and gives what
-/// the window is to be.
+/// Claims the place as `place` does, holds Escape while the window is to show, times an ended
+/// bar out while the pointer is away, and gives what the window is to be.
 fn settle(cx: &mut App) -> Wanted<bool> {
-    let up = shown(cx).is_some();
+    let running = shown(cx);
+    let up = cx.global_mut::<Player>().stay.next(running).is_some();
     toolcrab_ui::panel::claim(Occupant::Player, up.then_some(FIRMNESS), cx);
-    let menu_open = up && cx.global::<Player>().menu_open;
+    let menu_open = up && cx.global::<Player>().stay.menu_open;
     let wanted = Wanted {
         visible: up && toolcrab_ui::panel::holds(Occupant::Player, cx),
         shape: menu_open,
@@ -430,6 +595,9 @@ fn settle(cx: &mut App) -> Wanted<bool> {
         caret_pending: false,
     };
     hold_escape(wanted.visible, cx);
+    // A hidden window tells no leave.
+    cx.global_mut::<Player>().stay.hovered &= wanted.visible;
+    time_out(cx);
     wanted
 }
 
@@ -512,9 +680,10 @@ impl PlayerView {
                 let text = StyledText::new(paragraph.text.clone()).with_highlights(marked);
                 layouts.push(text.layout().clone());
                 let flow = self.flow.clone();
+                let seeks = !bar.ended;
                 let text = InteractiveText::new(("read-aloud-player-paragraph", at), text)
                     .on_click(paragraph.ranges.clone(), move |range, _, cx| {
-                        if let Some(unit) = flow.unit_at(at, range) {
+                        if let Some(unit) = flow.unit_at(at, range).filter(|_| seeks) {
                             run(Click::Seek(unit), cx);
                         }
                     });
@@ -590,11 +759,12 @@ impl PlayerView {
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.model.read(cx).status.as_ref();
-        let Some(bar) = bar(status, self.place.read(cx).place.as_ref()) else {
+        let ended = || cx.try_global::<Player>()?.stay.ended.clone();
+        let Some(bar) = bar(status, self.place.read(cx).place.as_ref()).or_else(ended) else {
             self.texts = Arc::default();
             self.flow = Rc::default();
             self.followed = None;
-            return div();
+            return div().into_any_element();
         };
         let text_area = self.text_area(&bar, cx);
         let locale = toolcrab_ui::i18n::locale();
@@ -675,7 +845,7 @@ impl Render for PlayerView {
             .track
             .element(
                 "read-aloud-player-place",
-                at.is_some(),
+                at.is_some() && !bar.ended,
                 move |x, width, _, cx| {
                     if let Some(unit) = at.and_then(|at| at.unit_at(x, width)) {
                         run(Click::Seek(unit), cx);
@@ -727,16 +897,22 @@ impl Render for PlayerView {
             .w_full()
             .gap_2()
             .children(Control::ALL.iter().enumerate().map(|(at, &control)| {
+                let text = label(control, bar.paused, speed, &locale);
                 let button =
                     Button::new(SharedString::from(format!("read-aloud-player-{control:?}")))
                         .large()
-                        .label(label(control, bar.paused, speed, &locale));
+                        .disabled(!control.enabled(bar.ended));
                 let button = match control {
-                    Control::Stop => button.primary(),
-                    Control::Pause => button.outline().min_w(px(pause_width)),
-                    _ => button.outline(),
+                    Control::Close => button
+                        .outline()
+                        .icon(Lucide::X)
+                        .accessibility_label(text.clone())
+                        .tooltip(toolcrab_ui::tooltip::text(text)),
+                    Control::Stop => button.primary().label(text),
+                    Control::Pause => button.outline().min_w(px(pause_width)).label(text),
+                    _ => button.outline().label(text),
                 };
-                let element = match click(control, bar.paused) {
+                let element = match click(control, bar.paused, bar.ended) {
                     Some(clicked) => button
                         .on_click(move |_, _, cx| run(clicked, cx))
                         .into_any_element(),
@@ -753,12 +929,13 @@ impl Render for PlayerView {
                             })
                         })
                         .on_open_change(|open, _, cx| {
-                            cx.global_mut::<Player>().menu_open = *open;
+                            cx.global_mut::<Player>().stay.menu_open = *open;
                             cx.defer(place);
                         })
                         .into_any_element(),
                 };
                 div()
+                    .debug_selector(move || format!("read-aloud-player-{control:?}"))
                     .when(at == first_fixed, |slot| slot.ml_auto())
                     .child(element)
             }));
@@ -776,7 +953,17 @@ impl Render for PlayerView {
             .child(top)
             .child(place_row)
             .child(buttons);
-        v_flex().size_full().justify_end().child(content)
+        v_flex()
+            .id("read-aloud-player")
+            .size_full()
+            .justify_end()
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .on_hover(|hovered, _, cx| {
+                let hovered = *hovered;
+                cx.defer(move |cx| hover(hovered, cx));
+            })
+            .child(content)
+            .into_any_element()
     }
 }
 

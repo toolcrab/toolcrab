@@ -89,6 +89,7 @@ fn the_bar_shows_from_the_accepted_reading_to_its_end() {
             preparing: true,
             at: None,
             paused: false,
+            ended: false,
         }),
         "accepted, nothing heard yet"
     );
@@ -101,6 +102,7 @@ fn the_bar_shows_from_the_accepted_reading_to_its_end() {
             preparing: false,
             at: Some(At { unit: 3, units: 9 }),
             paused: false,
+            ended: false,
         })
     );
     let paused = bar(Some(&status(true, true)), Some(&place)).unwrap();
@@ -198,11 +200,11 @@ fn a_stall_prepares_again_with_the_last_unit_heard_marked() {
 fn stop_and_pause_work_while_preparing() {
     let preparing = bar(Some(&status(true, false)), None).unwrap();
     assert_eq!(
-        click(Control::Stop, preparing.paused),
+        click(Control::Stop, preparing.paused, false),
         Some(Click::Run(STOP))
     );
     assert_eq!(
-        click(Control::Pause, preparing.paused),
+        click(Control::Pause, preparing.paused, false),
         Some(Click::Run(PAUSE))
     );
     assert_eq!(
@@ -399,13 +401,27 @@ fn the_text_scrolls_the_marked_line_a_third_down_within_its_length() {
 #[test]
 fn each_button_runs_its_command_and_pause_follows_the_state() {
     for paused in [false, true] {
-        assert_eq!(click(Control::Stop, paused), Some(Click::Run(STOP)));
-        assert_eq!(click(Control::Previous, paused), Some(Click::Run(PREVIOUS)));
-        assert_eq!(click(Control::Repeat, paused), Some(Click::Run(REPEAT)));
-        assert_eq!(click(Control::Speed, paused), None, "it opens its menu");
+        assert_eq!(click(Control::Stop, paused, false), Some(Click::Run(STOP)));
+        assert_eq!(
+            click(Control::Previous, paused, false),
+            Some(Click::Run(PREVIOUS))
+        );
+        assert_eq!(
+            click(Control::Repeat, paused, false),
+            Some(Click::Run(REPEAT))
+        );
+        assert_eq!(
+            click(Control::Speed, paused, false),
+            None,
+            "it opens its menu"
+        );
+        assert_eq!(click(Control::Close, paused, false), Some(Click::Close));
+        for control in Control::ALL {
+            assert!(control.enabled(false), "{control:?} works while reading");
+        }
     }
-    assert_eq!(click(Control::Pause, false), Some(Click::Run(PAUSE)));
-    assert_eq!(click(Control::Pause, true), Some(Click::Run(RESUME)));
+    assert_eq!(click(Control::Pause, false, false), Some(Click::Run(PAUSE)));
+    assert_eq!(click(Control::Pause, true, false), Some(Click::Run(RESUME)));
     assert_eq!(label(Control::Pause, false, 100, "en"), "Pause");
     assert_eq!(label(Control::Pause, true, 100, "en"), "Resume");
     assert_eq!(label(Control::Pause, true, 100, "ru"), "Продолжить");
@@ -427,9 +443,9 @@ fn stop_and_speed_say_the_words_the_dictation_panel_and_the_settings_say() {
 }
 
 #[test]
-fn pause_and_stop_stay_at_the_right_edge_with_stop_last() {
+fn pause_stop_and_close_stay_at_the_right_edge_with_close_last() {
     let fixed = &Control::ALL[Control::ALL.len() - Control::FIXED..];
-    assert_eq!(fixed, [Control::Pause, Control::Stop]);
+    assert_eq!(fixed, [Control::Pause, Control::Stop, Control::Close]);
     for control in [Control::Previous, Control::Repeat, Control::Speed] {
         assert!(!fixed.contains(&control), "{control:?} sits on the left");
     }
@@ -585,7 +601,7 @@ fn a_click_runs_the_command_or_stores_the_speed(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         cx.set_global(test_host());
         cx.set_global(NoSettings(Settings::default()));
-        run(click(Control::Pause, true).unwrap(), cx);
+        run(click(Control::Pause, true, false).unwrap(), cx);
         run(Click::Speed(SPEEDS[0]), cx);
     });
     assert_eq!(
@@ -766,6 +782,14 @@ fn press_escape(cx: &mut gpui::TestAppContext) {
 /// A player global with the fake Escape watch, its window never opened: `settle` is what
 /// `place` does before it.
 fn player(fail: bool, cx: &mut gpui::TestAppContext) -> Entity<ReadAloudModel> {
+    player_reading(fail, cx).0
+}
+
+/// `player`, and the model behind the read of a given text, which keeps what it was handed.
+fn player_reading(
+    fail: bool,
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<ReadAloudModel>, Arc<crate::tests::ReadsSeven>) {
     LOG.with(|log| log.borrow_mut().clear());
     WATCHES.with(|watches| {
         *watches.borrow_mut() = Watches {
@@ -773,10 +797,14 @@ fn player(fail: bool, cx: &mut gpui::TestAppContext) -> Entity<ReadAloudModel> {
             ..Watches::default()
         }
     });
-    cx.update(|cx| {
+    let reads = Arc::new(crate::tests::ReadsSeven::default());
+    let model = cx.update(|cx| {
         cx.set_global(test_host());
         cx.set_global(NoSettings(Settings::default()));
-        let model = ReadAloudModel::new(Arc::new(crate::Shared::default()), cx);
+        let shared = Arc::new(crate::Shared::default());
+        let model = ReadAloudModel::new(shared.clone(), cx);
+        *crate::lock(&shared.model) = Some(reads.clone());
+        cx.set_global(SharedGlobal(shared));
         let place = model.read(cx).place.clone();
         let view = cx.new(|cx| PlayerView::new(model.clone(), place.clone(), cx));
         cx.set_global(Player {
@@ -784,11 +812,54 @@ fn player(fail: bool, cx: &mut gpui::TestAppContext) -> Entity<ReadAloudModel> {
             place,
             view,
             window: PanelWindow::default(),
-            menu_open: false,
+            stay: Stay::default(),
+            leave: None,
         });
         install_escape(open_fake, cx);
+        toolcrab_ui::panel::on_ask_back(Occupant::Player, give_up, cx);
         model
-    })
+    });
+    (model, reads)
+}
+
+/// Sets where the reading is, as the service tells it, without settling the player.
+fn set_place(
+    model: &Entity<ReadAloudModel>,
+    place: Option<ReadPlace>,
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        let entity = model.read(cx).place.clone();
+        entity.update(cx, |entity, _| entity.place = place);
+    });
+}
+
+/// The pointer comes over the bar's window or leaves it, as its root tells.
+fn point(hovered: bool, cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| hover(hovered, cx));
+    cx.run_until_parked();
+}
+
+fn ended(cx: &mut gpui::TestAppContext) -> Option<Bar> {
+    cx.update(|cx| cx.global::<Player>().stay.ended.clone())
+}
+
+/// A reading of `nine` at unit 3, then its end while the pointer is over the window: the bar
+/// stays ended.
+fn end_under_the_pointer(model: &Entity<ReadAloudModel>, cx: &mut gpui::TestAppContext) {
+    set_place(model, Some(at(nine())), cx);
+    assert!(settle_at(model, Some(status(true, false)), cx));
+    point(true, cx);
+    // The service may clear the place before it tells the reading ended.
+    set_place(model, None, cx);
+    assert!(settle_at(model, Some(status(true, false)), cx));
+    assert!(settle_at(model, Some(status(false, false)), cx), "ended");
+    assert!(ended(cx).is_some());
+}
+
+fn advance(ms: u64, cx: &mut gpui::TestAppContext) {
+    cx.executor().advance_clock(Duration::from_millis(ms));
+    cx.run_until_parked();
 }
 
 /// Sets the service's status to `status` and settles the player; whether its window is to show.
@@ -835,13 +906,13 @@ fn the_escape_watch_is_held_while_the_window_shows_and_only_one(cx: &mut gpui::T
 }
 
 #[gpui::test]
-fn escape_while_shown_stops_as_the_stop_button_and_a_late_one_does_nothing(
+fn escape_while_reading_stops_as_close_does_and_a_late_one_does_nothing(
     cx: &mut gpui::TestAppContext,
 ) {
     let model = player(false, cx);
     assert!(settle_at(&model, Some(status(true, false)), cx));
     press_escape(cx);
-    let stop = match click(Control::Stop, false) {
+    let stop = match click(Control::Stop, false, false) {
         Some(Click::Run(name)) => name.to_string(),
         other => panic!("Stop runs a command: {other:?}"),
     };
@@ -877,4 +948,318 @@ fn a_watch_that_cannot_open_leaves_the_bar_shown(cx: &mut gpui::TestAppContext) 
     assert_eq!(watches(), (0, 0));
     assert!(cx.update(|cx| cx.global::<Escape>().warned));
     assert!(cx.update(|cx| cx.global::<Escape>().held.is_none()));
+}
+
+#[gpui::test]
+fn a_reading_that_ends_under_the_pointer_stays_ended_and_elsewhere_the_bar_hides(
+    cx: &mut gpui::TestAppContext,
+) {
+    let model = player(false, cx);
+    end_under_the_pointer(&model, cx);
+    assert_eq!(
+        ended(cx).unwrap(),
+        Bar {
+            language: Some("ru"),
+            texts: nine(),
+            spoken: None,
+            preparing: false,
+            at: Some(At { unit: 3, units: 9 }),
+            paused: false,
+            ended: true,
+        },
+        "the text kept, nothing marked, nothing prepared"
+    );
+    for control in Control::ALL {
+        let works = matches!(control, Control::Repeat | Control::Speed | Control::Close);
+        assert_eq!(control.enabled(true), works, "{control:?}");
+    }
+    assert_eq!(click(Control::Repeat, false, true), Some(Click::ReadAgain));
+    assert_eq!(click(Control::Close, false, true), Some(Click::Close));
+    assert_eq!(click(Control::Speed, false, true), None, "its menu");
+    assert_eq!(watches(), (1, 1), "Escape is held while it stays ended");
+    assert!(cx.update(|cx| toolcrab_ui::panel::holds(Occupant::Player, cx)));
+    assert!(
+        settle_at(&model, Some(status(false, false)), cx),
+        "it stays while nothing changes"
+    );
+
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, true)), cx));
+    assert_eq!(ended(cx), None, "a new reading");
+    point(false, cx);
+    assert!(
+        !settle_at(&model, Some(status(false, false)), cx),
+        "elsewhere: hidden"
+    );
+    assert_eq!(ended(cx), None);
+    assert_eq!(watches(), (1, 0), "and Escape dropped");
+}
+
+#[gpui::test]
+fn stop_under_the_pointer_ends_the_reading_and_close_hides_the_bar(cx: &mut gpui::TestAppContext) {
+    let model = player(false, cx);
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    point(true, cx);
+    cx.update(|cx| run(click(Control::Stop, false, false).unwrap(), cx));
+    assert_eq!(dispatched(), [STOP], "the sound stops at once");
+    assert!(settle_at(&model, Some(status(false, false)), cx));
+    assert!(ended(cx).is_some(), "ended under the pointer");
+
+    cx.update(|cx| run(click(Control::Close, false, true).unwrap(), cx));
+    cx.run_until_parked();
+    assert_eq!(ended(cx), None, "Close takes the ended bar away");
+    assert!(!settle_at(&model, Some(status(false, false)), cx));
+    assert_eq!(dispatched(), [STOP], "nothing more is stopped or read");
+    assert_eq!(watches(), (1, 0));
+
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    point(true, cx);
+    cx.update(|cx| run(click(Control::Close, false, false).unwrap(), cx));
+    assert_eq!(
+        dispatched(),
+        [STOP, STOP],
+        "Close stops the reading that runs"
+    );
+    set_place(&model, None, cx);
+    assert!(
+        !settle_at(&model, Some(status(false, false)), cx),
+        "and the bar goes, under the pointer too"
+    );
+    assert_eq!(ended(cx), None);
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    point(true, cx);
+    assert!(
+        settle_at(&model, Some(status(false, false)), cx),
+        "the next reading stays ended again"
+    );
+}
+
+#[gpui::test]
+fn an_ended_bar_goes_once_the_pointer_left_for_a_while_and_stays_while_it_is_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    let model = player(false, cx);
+    end_under_the_pointer(&model, cx);
+    advance(60_000, cx);
+    assert!(ended(cx).is_some(), "under the pointer, without limit");
+    point(false, cx);
+    advance(ENDED_STAY.as_millis() as u64 - 1, cx);
+    assert!(ended(cx).is_some(), "not yet");
+    point(true, cx);
+    advance(60_000, cx);
+    assert!(ended(cx).is_some(), "the pointer came back in time");
+    point(false, cx);
+    cx.update(|cx| {
+        cx.global_mut::<Player>().stay.menu_open = true;
+        settle(cx);
+    });
+    advance(60_000, cx);
+    assert!(ended(cx).is_some(), "the speed menu open counts as over it");
+    cx.update(|cx| {
+        cx.global_mut::<Player>().stay.menu_open = false;
+        settle(cx);
+    });
+    advance(ENDED_STAY.as_millis() as u64, cx);
+    assert_eq!(ended(cx), None, "gone");
+    assert_eq!(watches(), (1, 0), "with its Escape watch");
+    assert!(dispatched().is_empty());
+}
+
+#[gpui::test]
+fn repeat_on_an_ended_bar_reads_its_text_again_from_the_start(cx: &mut gpui::TestAppContext) {
+    let (model, reads) = player_reading(false, cx);
+    end_under_the_pointer(&model, cx);
+    cx.update(|cx| run(click(Control::Repeat, false, true).unwrap(), cx));
+    let given = crate::lock(&reads.given).clone();
+    assert_eq!(given.len(), 1, "read once, as a given text");
+    let (text, blocks) = text_of(&nine());
+    assert_eq!((&given[0].0, &given[0].1), (&text, &blocks));
+    assert!(dispatched().is_empty(), "no command");
+    // The service runs it: a normal reading again.
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    assert_eq!(ended(cx), None);
+    set_place(
+        &model,
+        Some(ReadPlace {
+            unit: 0,
+            ..at(nine())
+        }),
+        cx,
+    );
+    let running = cx.update(|cx| shown(cx)).unwrap();
+    assert!(!running.ended);
+    assert_eq!(running.at, Some(At { unit: 0, units: 9 }));
+}
+
+#[test]
+fn the_text_read_again_gives_the_units_shown() {
+    let read = |text: &str, blocks: &[TextBlock]| {
+        let (pieces, shapes, cut) = crate::service::prepared(
+            text,
+            blocks,
+            crate::service::MAX_READ_CHARS,
+            toolcrab_tts::Language::En,
+        );
+        assert!(!cut);
+        pieces
+            .into_iter()
+            .zip(shapes)
+            .map(|(piece, (kind, marker))| UnitText {
+                text: piece.text,
+                language: "en",
+                paragraph_end: piece.paragraph_end,
+                kind,
+                marker,
+            })
+            .collect::<Vec<_>>()
+    };
+    let page = "Getting started\n\nPick a mug. It should be clean, dry and large enough for \
+                the whole pot. Fill it.\n\n1. Boil the water first, then pour it.\n\
+                \u{2022} Wait.\nEnjoy.";
+    let block = |end: &str, kind, marker| TextBlock {
+        end: page.find(end).unwrap() + end.len(),
+        kind,
+        marker,
+    };
+    let blocks = [
+        block("started\n\n", BlockKind::Heading, 0),
+        block("Fill it.\n\n", BlockKind::Text, 0),
+        block("pour it.\n", BlockKind::ListItem, 3),
+        block("Wait.\n", BlockKind::ListItem, "\u{2022} ".len()),
+        block("Enjoy.", BlockKind::Text, 0),
+    ];
+    for (text, blocks) in [(page, &blocks[..]), (page, &[][..])] {
+        let shown = read(text, blocks);
+        assert!(shown.len() >= 4, "{shown:?}");
+        let (again, again_blocks) = text_of(&shown);
+        assert_eq!(read(&again, &again_blocks), shown, "{again:?}");
+    }
+    assert_eq!(text_of(&[]), (String::new(), Vec::new()), "no units");
+}
+
+#[gpui::test]
+fn escape_closes_as_the_close_button_while_reading_and_ended(cx: &mut gpui::TestAppContext) {
+    let model = player(false, cx);
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    point(true, cx);
+    press_escape(cx);
+    assert_eq!(dispatched(), [STOP], "a reading stops");
+    assert!(
+        !settle_at(&model, Some(status(false, false)), cx),
+        "and does not stay ended"
+    );
+    assert_eq!(watches(), (1, 0));
+    end_under_the_pointer(&model, cx);
+    assert_eq!(watches(), (2, 1), "held while ended");
+    press_escape(cx);
+    assert_eq!(ended(cx), None, "an ended bar goes");
+    assert_eq!(watches(), (2, 0), "dropped as it hides");
+    assert_eq!(dispatched(), [STOP], "nothing more dispatched");
+    press_escape(cx);
+    assert_eq!(dispatched(), [STOP], "a late one does nothing");
+}
+
+#[gpui::test]
+fn a_new_reading_replaces_an_ended_bar_and_a_recording_asking_the_place_closes_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let model = player(false, cx);
+    end_under_the_pointer(&model, cx);
+    set_place(&model, None, cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    assert_eq!(ended(cx), None, "a new reading, at once");
+    let running = cx.update(|cx| shown(cx)).unwrap();
+    assert!(!running.ended && running.preparing);
+
+    end_under_the_pointer(&model, cx);
+    cx.update(|cx| {
+        toolcrab_ui::panel::claim(Occupant::Dictation, Some(Firmness::Yields), cx);
+        assert!(toolcrab_ui::panel::holds(Occupant::Player, cx));
+        assert!(toolcrab_ui::panel::ask_back(Occupant::Dictation, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(ended(cx), None, "the ended bar gives the place up");
+    assert!(cx.update(|cx| toolcrab_ui::panel::holds(Occupant::Dictation, cx)));
+    assert!(dispatched().is_empty(), "nothing to stop");
+    assert_eq!(watches(), (1, 0));
+}
+
+#[gpui::test]
+fn a_sample_under_the_pointer_has_no_ended_bar(cx: &mut gpui::TestAppContext) {
+    let model = player(false, cx);
+    let sample = Status {
+        sample: Some(crate::service::Sampled {
+            reading: 4,
+            language: toolcrab_tts::Language::En,
+            voice: None,
+        }),
+        ..status(true, false)
+    };
+    set_place(&model, Some(at(nine())), cx);
+    point(true, cx);
+    assert!(!settle_at(&model, Some(sample), cx));
+    assert!(!settle_at(&model, Some(status(false, false)), cx));
+    assert_eq!(ended(cx), None);
+    assert_eq!(watches(), (0, 0));
+}
+
+/// The player's view at the bar's size, as its window shows it.
+struct Framed(Entity<PlayerView>);
+
+impl Render for Framed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(SIZE.0 as f32))
+            .h(px(SIZE.1 as f32))
+            .child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+fn the_window_tells_the_pointer_over_it_and_close_sits_last_inside_the_bar(
+    cx: &mut gpui::TestAppContext,
+) {
+    let model = player(false, cx);
+    cx.update(gpui_component::init);
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    let place = cx.update(|cx| model.read(cx).place.clone());
+    let (_, window) =
+        cx.add_window_view(|_, cx| Framed(cx.new(|cx| PlayerView::new(model.clone(), place, cx))));
+    window.run_until_parked();
+    let hovered = |window: &mut gpui::VisualTestContext| {
+        window.update(|_, cx| cx.global::<Player>().stay.hovered)
+    };
+    let bounds = |window: &mut gpui::VisualTestContext, control: Control| {
+        let selector: &'static str = format!("read-aloud-player-{control:?}").leak();
+        window.debug_bounds(selector).expect("drawn")
+    };
+    let close = bounds(window, Control::Close);
+    window.simulate_mouse_move(close.center(), None, gpui::Modifiers::none());
+    window.run_until_parked();
+    assert!(hovered(window), "over the window");
+    window.simulate_event(gpui::MouseExitEvent {
+        position: gpui::point(px(-5.0), px(-5.0)),
+        pressed_button: None,
+        modifiers: gpui::Modifiers::none(),
+    });
+    window.run_until_parked();
+    assert!(!hovered(window), "the pointer left it");
+    let mut right = 0.0;
+    for control in Control::ALL {
+        let drawn = bounds(window, control);
+        assert!(
+            f32::from(drawn.left()) >= right,
+            "{control:?} after the one before"
+        );
+        right = f32::from(drawn.right());
+    }
+    assert!(
+        right <= SIZE.0 as f32 - 12.0,
+        "Close inside the bar: {right}"
+    );
 }

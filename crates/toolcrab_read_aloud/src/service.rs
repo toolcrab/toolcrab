@@ -25,6 +25,8 @@ use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
 mod read;
 mod samples;
 
+#[cfg(test)]
+pub(crate) use read::prepared;
 pub use read::{
     Chosen, Control, ControlError, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError,
     ReadPlace, Reading, Sampled, Source, UnitText,
