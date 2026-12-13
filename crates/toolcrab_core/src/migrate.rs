@@ -16,7 +16,7 @@ pub struct Migrated {
     pub from: u32,
     /// Whether the steps changed the content (anything but `config_version`).
     pub altered: bool,
-    /// Whether `config_version` was written, or removed as invalid, so the file needs a save.
+    /// Whether `config_version` was written, or removed as invalid.
     pub stamped: bool,
     /// One line when `config_version` is not a non-negative integer that fits `u32`; it is
     /// removed and the table is read as version 0.
@@ -70,47 +70,46 @@ pub fn migrate(table: &mut toml::Table, steps: &[Step]) -> Migrated {
 /// Moves `[section] old` to `new`. When `new` is already set it wins and `old` is removed. A
 /// missing section or key changes nothing. An empty `section` means a top-level key.
 pub fn rename_key(table: &mut toml::Table, section: &str, old: &str, new: &str) {
-    let table = if section.is_empty() {
-        table
-    } else {
-        match table.get_mut(section) {
-            Some(toml::Value::Table(table)) => table,
-            _ => return,
-        }
-    };
-    if let Some(value) = table.remove(old) {
-        table.entry(new.to_string()).or_insert(value);
-    }
+    move_key(table, (section, old), (section, new));
 }
 
-/// Moves `[from.0] from.1` to `[to.0] to.1`, across sections (an empty section means a
-/// top-level key). `to`'s section is made when missing; when `to` is already set it wins and
-/// `from` is removed. A source section left empty is removed. A missing key changes nothing, and
-/// so does a `to` section that is not a table.
+/// Moves `[from.0] from.1` to `[to.0] to.1`, within a section or across sections (an empty
+/// section means a top-level key). `to`'s section is made when missing; when `to` is already set
+/// it wins and `from` is removed. A source section other than `to`'s that is left empty is
+/// removed. A missing key changes nothing, and so does a `to` section that is not a table.
 pub fn move_key(table: &mut toml::Table, from: (&str, &str), to: (&str, &str)) {
-    let present = match section_mut(table, from.0) {
-        Some(section) => section.contains_key(from.1),
-        None => false,
-    };
-    if !present {
+    let present = section_mut(table, from.0).is_some_and(|section| section.contains_key(from.1));
+    let target_fits = to.0.is_empty() || table.get(to.0).is_none_or(toml::Value::is_table);
+    if !present || !target_fits {
         return;
     }
-    if !to.0.is_empty() {
-        let target = table
+    let value = if from.0 == to.0 {
+        section_mut(table, from.0).and_then(|section| section.remove(from.1))
+    } else {
+        remove_key(table, from)
+    }
+    .expect("checked above");
+    let target = if to.0.is_empty() {
+        table
+    } else {
+        table
             .entry(to.0.to_string())
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-        if !target.is_table() {
-            return;
-        }
-    }
-    let source = section_mut(table, from.0).expect("checked above");
-    let value = source.remove(from.1).expect("checked above");
-    let emptied = !from.0.is_empty() && source.is_empty();
-    if emptied {
-        table.remove(from.0);
-    }
-    let target = section_mut(table, to.0).expect("made above");
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .expect("checked above")
+    };
     target.entry(to.1.to_string()).or_insert(value);
+}
+
+/// Removes `[key.0] key.1` (an empty section means a top-level key) and gives its value; a
+/// section it leaves empty is removed. A missing section or key changes nothing.
+pub fn remove_key(table: &mut toml::Table, key: (&str, &str)) -> Option<toml::Value> {
+    let section = section_mut(table, key.0)?;
+    let value = section.remove(key.1)?;
+    if !key.0.is_empty() && section.is_empty() {
+        table.remove(key.0);
+    }
+    Some(value)
 }
 
 /// `[section]` as a table (the top level for an empty `section`); `None` when it is missing or
@@ -353,6 +352,43 @@ mod tests {
         let mut top = parse("old = 1\n");
         move_key(&mut top, ("", "old"), ("b", "new"));
         assert_eq!(top, parse("[b]\nnew = 1\n"));
+    }
+
+    #[test]
+    fn move_key_within_one_section_keeps_the_section() {
+        let mut only = parse("[a]\nx = 1\n");
+        move_key(&mut only, ("a", "x"), ("a", "y"));
+        assert_eq!(only, parse("[a]\ny = 1\n"));
+
+        let mut more = parse("[a]\nx = 1\nz = 2\n");
+        move_key(&mut more, ("a", "x"), ("a", "y"));
+        assert_eq!(more, parse("[a]\ny = 1\nz = 2\n"));
+
+        let mut itself = parse("[a]\nx = 1\n");
+        move_key(&mut itself, ("a", "x"), ("a", "x"));
+        assert_eq!(itself, parse("[a]\nx = 1\n"));
+
+        let mut top = parse("x = 1\n");
+        move_key(&mut top, ("", "x"), ("", "y"));
+        assert_eq!(top, parse("y = 1\n"));
+    }
+
+    #[test]
+    fn move_key_can_put_a_section_under_its_own_name() {
+        let mut table = parse("[b]\nk = 1\n");
+        move_key(&mut table, ("", "b"), ("b", "x"));
+        assert_eq!(table, parse("[b.x]\nk = 1\n"));
+    }
+
+    #[test]
+    fn remove_key_drops_an_emptied_section_only() {
+        let mut table = parse("top = 0\n[a]\nx = 1\n[b]\nx = 1\ny = 2\n");
+        assert_eq!(remove_key(&mut table, ("a", "x")), Some(1.into()));
+        assert_eq!(remove_key(&mut table, ("b", "x")), Some(1.into()));
+        assert_eq!(remove_key(&mut table, ("missing", "x")), None);
+        assert_eq!(table, parse("top = 0\n[b]\ny = 2\n"));
+        assert_eq!(remove_key(&mut table, ("", "top")), Some(0.into()));
+        assert_eq!(table, parse("[b]\ny = 2\n"));
     }
 
     #[test]

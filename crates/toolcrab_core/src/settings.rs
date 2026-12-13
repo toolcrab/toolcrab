@@ -58,8 +58,12 @@ pub struct Loaded {
     /// `Some(version found)` when the migration steps changed the file's content, so the file
     /// needs saving (after a backup).
     pub migrated_from: Option<u32>,
-    /// Whether only `config_version` changed, so the file needs one save without a backup.
+    /// Whether only `config_version` changed (written, or removed as invalid): the content is
+    /// the file's.
     pub stamped: bool,
+    /// Whether an invalid `config_version` was removed, so the file needs one save without a
+    /// backup.
+    pub version_dropped: bool,
 }
 
 impl Settings {
@@ -94,6 +98,7 @@ impl Settings {
                     problems: Vec::new(),
                     migrated_from: None,
                     stamped: false,
+                    version_dropped: false,
                 });
             }
             Err(error) => {
@@ -103,6 +108,7 @@ impl Settings {
         let invalid = || format!("invalid config {}", path.display());
         let mut table: toml::Table = toml::from_str(&text).with_context(invalid)?;
         let migrated = migrate(&mut table, steps);
+        let version_dropped = !migrated.problems.is_empty();
         let mut problems = migrated.problems;
         drop_invalid_values(&mut table, &mut problems);
         let settings = toml::Value::Table(table).try_into().with_context(invalid)?;
@@ -111,6 +117,7 @@ impl Settings {
             problems,
             migrated_from: migrated.altered.then_some(migrated.from),
             stamped: migrated.stamped && !migrated.altered,
+            version_dropped,
         })
     }
 

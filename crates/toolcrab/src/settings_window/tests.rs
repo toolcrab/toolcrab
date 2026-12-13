@@ -424,7 +424,8 @@ fn each_feature_with_settings_reaches_its_page() {
             SettingsPage(toolcrab_clipboard::SELECTION),
             SettingsPage::ABOUT
         ],
-        "only the app-wide pages belong to no feature (the Agents tab opens Agents)"
+        "only the app-wide pages and Selection, whose settings come from the clipboard feature, \
+         belong to no feature (the Agents tab opens Agents)"
     );
 }
 

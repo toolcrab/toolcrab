@@ -1282,7 +1282,7 @@ mod tests {
                                 .map_or(word, |widget| widget.feature()),
                         };
                         assert!(
-                            capabilities.offers(crate::features::needs(feature)),
+                            capabilities.offers(crate::settings_window::section_needs(feature)),
                             "{}: `{word}`",
                             spec.name
                         );

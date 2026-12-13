@@ -1,5 +1,5 @@
 //! Copy on select: whether a selection goes to the clipboard, the per-app table
-//! (`[clipboard] select_apps`) and the terminals it holds by default on each OS. Pure functions.
+//! (`[selection] apps`) and the terminals it holds by default on each OS. Pure functions.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +11,7 @@ use super::apps::{self, AppRule, AppRules};
 use super::content::MAX_TEXT_CHARS;
 use super::{PasswordMode, looks_secret};
 
-/// One app's entry in `[clipboard] select_apps`. Written in the config as a lowercase word.
+/// One app's entry in `[selection] apps`. Written in the config as a lowercase word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectAppRule {
     /// Every selection in the app is copied, in text fields too.
@@ -45,11 +45,11 @@ pub type SelectAppRules = BTreeMap<AppId, SelectAppRule>;
 /// The copy-on-select switches of `[clipboard]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SelectSwitches {
-    /// `copy_on_select`: the feature itself.
+    /// `quick_action` is Copy: the feature itself.
     pub on: bool,
-    /// `select_read_only`: text that cannot be edited is copied in every app.
+    /// `read_only`: text that cannot be edited is copied in every app.
     pub read_only: bool,
-    /// `select_fields`: text in text fields is copied in every app.
+    /// `fields`: text in text fields is copied in every app.
     pub fields_everywhere: bool,
 }
 
@@ -75,7 +75,7 @@ pub struct Current {
 /// Why a selection is not copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Skip {
-    /// `copy_on_select` is off.
+    /// The quick action is not Copy.
     FeatureOff,
     /// Selected in Toolcrab itself.
     OwnApp,
@@ -93,9 +93,9 @@ pub enum Skip {
     Same,
     /// The clipboard holds something the history did not keep.
     ClipboardNotKept,
-    /// In a text field, with neither `select_fields` nor the app's `Everywhere`.
+    /// In a text field, with neither `fields` nor the app's `Everywhere`.
     Field,
-    /// Text that cannot be edited, with neither `select_read_only` nor the app's `Everywhere`.
+    /// Text that cannot be edited, with neither `read_only` nor the app's `Everywhere`.
     ReadOnlyOff,
 }
 
@@ -187,7 +187,7 @@ pub fn offered_editability(focus: CopyFocus) -> Editability {
     }
 }
 
-/// `decide`'s first checks, on the app alone: the app's `select_apps` rule when they pass.
+/// `decide`'s first checks, on the app alone: the app's `[selection] apps` rule when they pass.
 fn app_gate(
     switches: SelectSwitches,
     select_rules: &SelectAppRules,
@@ -229,7 +229,7 @@ fn place_gate(
     }
 }
 
-/// The terminals `select_apps` holds as `Everywhere` while it is absent, by OS
+/// The terminals `[selection] apps` holds as `Everywhere` while it is absent, by OS
 /// (`OsWords::name`), as `AppId` text; on Linux the desktop file name, case kept, as the app
 /// lookup names a running app.
 const PRESETS: &[(&str, &[&str])] = &[
@@ -274,7 +274,7 @@ const PRESETS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The `select_apps` table of `os` while the config has none: its terminals as `everywhere`,
+/// The `[selection] apps` table of `os` while the config has none: its terminals as `everywhere`,
 /// keyed by `AppId` text. Empty for an OS without presets.
 pub fn presets(os: &OsWords) -> BTreeMap<String, String> {
     PRESETS
@@ -290,7 +290,7 @@ pub fn presets(os: &OsWords) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The rules of a `select_apps` table, keyed by `AppId` text; an absent table (`None`) reads
+/// The rules of a `[selection] apps` table, keyed by `AppId` text; an absent table (`None`) reads
 /// as the `presets` of `os`. A word this version does not know is left out.
 pub fn rules_from_config(table: Option<&BTreeMap<String, String>>, os: &OsWords) -> SelectAppRules {
     let parse = |table: &BTreeMap<String, String>| -> SelectAppRules {
@@ -615,7 +615,7 @@ mod tests {
     }
 
     /// The written rule: an `Off` app never copies; a text field (also an unknown one) copies
-    /// with `select_fields` or `Everywhere`; read-only text with `select_read_only` or
+    /// with `fields` or `Everywhere`; read-only text with `read_only` or
     /// `Everywhere`.
     fn expected(
         editability: Editability,

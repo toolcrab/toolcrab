@@ -273,8 +273,9 @@ pub trait FeatureUi {
         None
     }
 
-    /// What applies a stored change of `[<id>] key` at once; `Some(nothing)` when nothing
-    /// needs to, `None` for a key it does not know.
+    /// What applies a stored change of `key` at once, in `[<id>]` or another section its
+    /// `settings` declare; `Some(nothing)` when nothing needs to, `None` for a key it does not
+    /// know.
     fn live(&self, _key: &str) -> Option<fn(&mut App)> {
         None
     }

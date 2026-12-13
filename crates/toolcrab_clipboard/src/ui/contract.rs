@@ -1,5 +1,7 @@
 //! The clipboard's `FeatureUi`: its model global, its section, the privacy quick item, the
 //! likely-password and agent-delete attention items, its settings page and what applies a stored change.
+//! It owns a second section, `[selection]`: its settings, their live apply, and the groups
+//! (`selection_groups`) of the Selection page the binary declares.
 
 use std::rc::Rc;
 
@@ -137,7 +139,7 @@ fn selection_settings(cx: &App) -> SelectionSettings {
 
 /// Gives the clipboard the saved `[selection]` switches: what applies a stored change of
 /// `selection.quick_action`, `selection.read_only` or `selection.fields`.
-pub fn apply_select_switches(cx: &mut App) {
+fn apply_select_switches(cx: &mut App) {
     let switches = selection_settings(cx).select_switches();
     model(cx).read(cx).handle().set_select_switches(switches);
 }
@@ -372,7 +374,7 @@ impl FeatureUi for ClipboardFeatureUi {
     /// Its own `[clipboard]` settings and the `[selection]` ones, whose quick action Copy it runs.
     fn settings(&self) -> Vec<toolcrab_core::setting::SettingSpec> {
         let mut specs = crate::settings();
-        specs.extend(crate::selection_settings());
+        specs.extend(crate::selection_specs());
         specs
     }
 
@@ -392,6 +394,7 @@ impl FeatureUi for ClipboardFeatureUi {
             "paste_on_select" => apply_paste_on_select,
             "passwords" | "password_signal" => apply_secret_settings,
             "privacy" => apply_privacy,
+            "quick_action" | "read_only" | "fields" => apply_select_switches,
             _ => return None,
         })
     }
@@ -830,13 +833,15 @@ mod tests {
             "passwords",
             "password_signal",
             "privacy",
+            "quick_action",
+            "read_only",
+            "fields",
         ] {
             assert!(ui.live(key).is_some(), "{key}");
         }
         for key in [
             "apps",
             "copy_on_select",
-            "quick_action",
             "",
             "Privacy",
             "detect_passwords",

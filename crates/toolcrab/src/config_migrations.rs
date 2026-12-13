@@ -4,7 +4,7 @@
 //! must be idempotent: run on a file it already converted, it changes nothing. A step names its
 //! keys as literals: they are what that release wrote, whatever the code calls them later.
 
-use toolcrab_core::move_key;
+use toolcrab_core::{move_key, remove_key};
 
 pub(crate) const STEPS: &[toolcrab_core::Step] = &[selection_section];
 
@@ -12,21 +12,27 @@ pub(crate) const STEPS: &[toolcrab_core::Step] = &[selection_section];
 /// `"copy"`, `false`: `"nothing"`, any other value is dropped); `select_read_only`,
 /// `select_fields` and `[clipboard.select_apps]` become `read_only`, `fields` and
 /// `[selection.apps]`. Each key moves alone; an absent one stays absent, a present new one wins.
+/// A top-level `selection` that is not a table leaves every old key as it is.
 fn selection_section(table: &mut toml::Table) {
-    let mut emptied = false;
-    if let Some(toml::Value::Table(clipboard)) = table.get_mut("clipboard")
-        && let Some(old) = clipboard.remove("copy_on_select")
+    if table
+        .get("selection")
+        .is_some_and(|selection| !selection.is_table())
     {
-        match old.as_bool() {
-            Some(on) => {
-                let word = if on { "copy" } else { "nothing" };
-                clipboard.insert("copy_on_select".into(), word.into());
-            }
-            None => emptied = clipboard.is_empty(),
-        }
+        return;
     }
-    if emptied {
-        table.remove("clipboard");
+    let old = table
+        .get("clipboard")
+        .and_then(|clipboard| clipboard.get("copy_on_select"))
+        .map(toml::Value::as_bool);
+    match old {
+        Some(Some(on)) => {
+            let word = if on { "copy" } else { "nothing" };
+            table["clipboard"]["copy_on_select"] = word.into();
+        }
+        Some(None) => {
+            remove_key(table, ("clipboard", "copy_on_select"));
+        }
+        None => {}
     }
     for (old, new) in [
         ("copy_on_select", "quick_action"),
@@ -102,6 +108,15 @@ mod tests {
             "[clipboard]\ncopy_on_select = false\nselect_fields = true\n\
              [clipboard.select_apps]\n\"com.a\" = \"off\"\n",
         );
+        let mut twice = once.clone();
+        selection_section(&mut twice);
+        assert_eq!(twice, once);
+
+        let blocked = "selection = 3\n[clipboard]\ncopy_on_select = true\nselect_read_only = false\n\
+                       select_fields = true\n\
+                       [clipboard.select_apps]\n\"com.a\" = \"off\"\n";
+        let once = stepped(blocked);
+        assert_eq!(once, parse(blocked), "no key converted or moved");
         let mut twice = once.clone();
         selection_section(&mut twice);
         assert_eq!(twice, once);

@@ -1,6 +1,7 @@
 //! Clipboard history feature: remembers copied text, links, images and files, saved under
-//! `<app data>/clipboard/`. `service` holds the logic and must not import gpui or
-//! gpui-component; `ui` holds the popover section.
+//! `<app data>/clipboard/`. It also owns a second section, `[selection]`, whose quick action Copy
+//! it runs, and gives `selection_groups` to the Selection page the binary declares. `service`
+//! holds the logic and must not import gpui or gpui-component; `ui` holds the popover section.
 
 mod commands;
 pub mod service;
@@ -300,7 +301,7 @@ pub fn save_app_rule(settings: &mut toolcrab_core::Settings, app: &AppId, rule: 
 }
 
 /// The `[selection]` settings for the settings registry, on the Selection page.
-pub fn selection_settings() -> Vec<SettingSpec> {
+pub(crate) fn selection_specs() -> Vec<SettingSpec> {
     let defaults = SelectionSettings::default();
     let spec = |key, label, kind, default, description| {
         SettingSpec::new(SELECTION, key, label, kind, default, description)
@@ -2346,7 +2347,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_on_select_switches_default_read_explicit_values_and_reject_other_types() {
+    fn selection_switches_default_read_explicit_values_and_reject_other_types() {
         let section = |text: &str| settings_from(text).section::<SelectionSettings>(SELECTION);
         let defaults = section("").unwrap().select_switches();
         assert_eq!(
@@ -2380,7 +2381,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_on_select_switches_round_trip_through_the_file() {
+    fn selection_switches_round_trip_through_the_file() {
         let tmp = test_dir("rt-select-switches");
         let path = tmp.join("config.toml");
         std::fs::write(
@@ -2413,7 +2414,7 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_select_apps_table_reads_as_this_os_presets_and_a_present_one_as_itself() {
+    fn an_absent_selection_apps_table_reads_as_this_os_presets_and_a_present_one_as_itself() {
         let section = |text: &str| {
             settings_from(text)
                 .section::<SelectionSettings>(SELECTION)

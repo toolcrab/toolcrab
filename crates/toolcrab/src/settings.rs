@@ -1,7 +1,8 @@
 //! The app's settings at runtime: loaded once at start, kept in a GPUI global, saved on change.
 //! Nothing is written until `finish_start`, once this process is the single instance. A config
-//! file that fails to load is then copied aside before anything is saved over it, and one that
-//! a migration changed is copied before the migrated file is saved. A value that does not fit
+//! file that fails to load is then copied aside before anything is saved over it, and one whose
+//! content a migration changed is copied before the migrated file is saved; a file the steps only
+//! stamp with `config_version` is not written until the next save. A value that does not fit
 //! reads as its default alone and is logged once.
 
 use std::cell::RefCell;
@@ -22,7 +23,8 @@ struct AppSettings {
     path: Option<PathBuf>,
     /// Where the config file is from `init` on, whether or not changes are saved there.
     location: Option<PathBuf>,
-    /// The writes `finish_start` still has to make, with the config file's location.
+    /// The writes `finish_start` still has to make, with the config file's location; kept
+    /// after a migration whose copy could not be made, for `save_again`.
     start: Option<(PathBuf, Plan)>,
     /// The copy of a config file that failed to load, until the user has looked at it.
     broken_copy: Option<PathBuf>,
@@ -31,7 +33,8 @@ struct AppSettings {
     migrated_copy: Option<PathBuf>,
     /// Whether the settings at start came from the config file (or from none yet).
     loaded: bool,
-    /// Whether the last write of the config file failed: changes apply for this session only.
+    /// Whether the last write of the config file, or the copy a migration needs before it,
+    /// failed: changes apply for this session only.
     failed: bool,
     /// Saving waits for the user's word (`save_again`) since the start.
     held: Option<Hold>,
@@ -54,7 +57,8 @@ struct Plan {
     problems: bool,
     /// `Some(version found)` when a step changed the content: copy, then save.
     migrated_from: Option<u32>,
-    /// The file needs one save with no copy and no notice (the version stamp, new defaults).
+    /// The file needs one save with no copy and no notice (an invalid version dropped, new
+    /// defaults).
     dirty: bool,
     /// There was no file yet: a fresh install, which takes `features::fresh_defaults`.
     fresh: bool,
@@ -86,7 +90,7 @@ struct Committed {
     broken_copy: Option<PathBuf>,
     /// The copy kept of the file as it was before a migration changed it.
     migrated_copy: Option<PathBuf>,
-    /// Whether a save it made failed.
+    /// Whether a save it made, or the copy a migration needs before one, failed.
     failed: bool,
 }
 
@@ -99,7 +103,8 @@ fn load_start(path: &Path, steps: &[Step]) -> (Settings, Plan) {
             settings,
             problems,
             migrated_from,
-            stamped,
+            version_dropped,
+            ..
         }) => {
             for problem in &problems {
                 log::warn!("{problem}");
@@ -108,7 +113,7 @@ fn load_start(path: &Path, steps: &[Step]) -> (Settings, Plan) {
                 loaded: true,
                 problems: !problems.is_empty(),
                 migrated_from,
-                dirty: stamped,
+                dirty: version_dropped,
                 fresh,
             };
             (settings, plan)
@@ -133,7 +138,8 @@ fn load_start(path: &Path, steps: &[Step]) -> (Settings, Plan) {
 /// copy. A file with problems is copied the same way, with no notice, and its readable values
 /// are used; without that copy it is held (`Held::Unfit`). A migrated file is copied to
 /// `<path>.v<version found>` and then saved; without that copy the migrated settings stay in
-/// memory only. Otherwise a `dirty` file is saved once. At most one save.
+/// memory only and the start counts as a failed write. Otherwise a `dirty` file is saved once,
+/// and a file the steps only stamped is not written. At most one save.
 fn commit(path: &Path, settings: &Settings, plan: &Plan) -> Committed {
     if !plan.loaded {
         let broken_copy = match toolcrab_core::keep_copy(path) {
@@ -213,13 +219,14 @@ fn save_logged(settings: &Settings, path: &Path) -> bool {
 }
 
 /// Keeps the original file as `<path>.v<from>`, then saves the migrated `settings`. Gives
-/// whether later changes may be saved, the copy, and whether the save failed.
+/// whether later changes may be saved, the copy, and whether a write failed (the copy or the
+/// save).
 fn migrate_file(path: &Path, settings: &Settings, from: u32) -> (bool, Option<PathBuf>, bool) {
     let copy = match toolcrab_core::keep_copy_as(path, &format!("v{from}")) {
         Ok(copy) => copy,
         Err(error) => {
             log::error!("settings will not be saved: {error:#}");
-            return (false, None, false);
+            return (false, None, true);
         }
     };
     log::info!(
@@ -311,6 +318,9 @@ pub fn finish_start(cx: &mut App) {
         return;
     };
     let committed = commit(&path, &app_settings.settings, &plan);
+    if !committed.save && committed.held.is_none() {
+        app_settings.start = Some((path.clone(), plan));
+    }
     app_settings.path = committed.save.then_some(path);
     app_settings.broken_copy = committed.broken_copy;
     app_settings.migrated_copy = committed.migrated_copy;
@@ -463,8 +473,14 @@ pub fn write_failed(cx: &App) -> bool {
 /// fresh" or "Copy and save"); gives whether that worked. A held start is let go first, once
 /// the file is copied (`copy_before_release`); otherwise nothing is written and it stays held
 /// (`not_copied`). Letting go of a file that failed to load first fills in the values that
-/// apply in place of defaults the user never chose (`features::fill_unchosen`).
+/// apply in place of defaults the user never chose (`features::fill_unchosen`). A migration
+/// whose copy could not be made at start is tried again, copy first.
 pub fn save_again(cx: &mut App) -> bool {
+    let app_settings = cx.global::<AppSettings>();
+    if app_settings.failed && app_settings.start.is_some() {
+        finish_start(cx);
+        return saved(cx);
+    }
     let app_settings = cx.global_mut::<AppSettings>();
     if let (Some(hold), Some(location)) = (app_settings.held, app_settings.location.clone()) {
         match copy_before_release(&location, hold) {
@@ -943,8 +959,7 @@ count = \"x\"
         let path = dir.join("config.toml");
         let text = "theme = \"purple\"\n[features]\nclipboard = false\n[demo]\ncount = 2\n";
         fs::write(&path, text).unwrap();
-        // Without steps: a version stamp would save the file at once, after its copy.
-        let startup = start_with(&path, &[]);
+        let startup = start(&path);
         assert!(startup.loaded && startup.save);
         assert_eq!((startup.broken_copy, startup.migrated_copy), (None, None));
         assert_eq!(startup.settings.theme, ThemeMode::System);
@@ -1246,7 +1261,12 @@ count = \"x\"
         assert!(startup.save && startup.loaded);
         assert_eq!((startup.migrated_copy, startup.broken_copy), (None, None));
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("config_version = 1"), "{saved}");
+        assert_eq!(saved, "theme = \"dark\"\n", "not written at start");
+        assert_eq!(
+            startup.settings.other["config_version"].as_integer(),
+            Some(1),
+            "stamped in memory, written with the next save"
+        );
         assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1, "no .v0 copy");
         let again = start_with(&path, RENAME_OLD);
         assert_eq!(again.migrated_copy, None);
@@ -1266,6 +1286,131 @@ count = \"x\"
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         assert!(dir.join("config.toml.broken").exists());
         assert_eq!(fs::read_dir(&*dir).unwrap().count(), 2, "one copy only");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_migration_copy_that_cannot_be_made_shows_as_a_failed_write() {
+        use toolcrab_core::testing::set_mode;
+        let dir = TempDir::new("app-settings-no-copy-failed");
+        let path = dir.join("config.toml");
+        fs::write(&path, OLD_FILE).unwrap();
+        let (settings, plan) = load_start(&path, RENAME_OLD);
+        set_mode(&dir, 0o500);
+        let committed = commit(&path, &settings, &plan);
+        set_mode(&dir, 0o700);
+        assert!(!committed.save && committed.failed, "{committed:?}");
+        assert_eq!(committed.migrated_copy, None);
+        assert_eq!(
+            crate::attention::unsaved_items(committed.failed).len(),
+            1,
+            "the item of a failed write"
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn try_again_after_a_migration_copy_that_failed_copies_then_saves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use toolcrab_core::testing::set_mode;
+        let dir = TempDir::new("app-settings-no-copy-retry");
+        let path = dir.join("config.toml");
+        fs::write(&path, OLD_FILE).unwrap();
+        set_mode(&dir, 0o500);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let (settings, plan) = load_start(&path, RENAME_OLD);
+            store(cx, settings, Some(path.clone()), plan, true);
+            finish_start(cx);
+        });
+        let state = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| (write_failed(cx), saved(cx), migrated_copy(cx)))
+        };
+        assert_eq!(state(cx), (true, false, None), "shown as a failed write");
+        assert!(!cx.update(save_again), "still no room for the copy");
+        assert_eq!(state(cx), (true, false, None));
+        set_mode(&dir, 0o700);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            OLD_FILE,
+            "not saved over"
+        );
+
+        assert!(cx.update(save_again), "Try again");
+        let copy = dir.join("config.toml.v0");
+        assert_eq!(state(cx), (false, true, Some(copy.clone())));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), OLD_FILE);
+        assert!(fs::read_to_string(&path).unwrap().contains("count = 4"));
+    }
+
+    /// A version-0 config with every key the first step moves, other `[clipboard]` keys and a
+    /// comment.
+    const SELECTION_V0: &str = "# my settings\ntheme = \"dark\"\n\n[clipboard]\nprivacy = true\n\
+        copy_on_select = true\nselect_read_only = false\nselect_fields = true\n\
+        paste_on_select = true\n\n[clipboard.apps]\n\"com.p\" = \"never\"\n\n\
+        [clipboard.select_apps]\n\"com.a\" = \"off\"\n";
+
+    #[test]
+    fn the_real_steps_move_the_selection_keys_through_the_loader() {
+        let dir = TempDir::new("app-settings-selection-v0");
+        let path = dir.join("config.toml");
+        fs::write(&path, SELECTION_V0).unwrap();
+        let startup = start(&path);
+        assert!(startup.save && startup.loaded && startup.broken_copy.is_none());
+        let copy = dir.join("config.toml.v0");
+        assert_eq!(startup.migrated_copy, Some(copy.clone()));
+        assert_eq!(fs::read(&copy).unwrap(), SELECTION_V0.as_bytes());
+
+        let saved = fs::read_to_string(&path).unwrap();
+        let table: toml::Table = saved.parse().unwrap();
+        assert_eq!(table["config_version"].as_integer(), Some(1), "{saved}");
+        let clipboard = table["clipboard"].as_table().unwrap();
+        for old in [
+            "copy_on_select",
+            "select_read_only",
+            "select_fields",
+            "select_apps",
+        ] {
+            assert!(!clipboard.contains_key(old), "{old}: {saved}");
+        }
+        assert_eq!(clipboard["privacy"].as_bool(), Some(true));
+        assert_eq!(clipboard["paste_on_select"].as_bool(), Some(true));
+        assert_eq!(clipboard["apps"]["com.p"].as_str(), Some("never"));
+
+        let selection: toolcrab_clipboard::SelectionSettings = table[toolcrab_clipboard::SELECTION]
+            .clone()
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            selection,
+            toolcrab_clipboard::SelectionSettings {
+                quick_action: toolcrab_clipboard::QuickAction::Copy,
+                read_only: false,
+                fields: true,
+                apps: Some(BTreeMap::from([("com.a".into(), "off".into())])),
+            }
+        );
+
+        let again = start(&path);
+        assert_eq!(again.migrated_copy, None);
+        assert!(again.save && again.loaded);
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 2, "one copy only");
+    }
+
+    #[test]
+    fn the_real_steps_leave_a_file_without_old_keys_byte_for_byte() {
+        let dir = TempDir::new("app-settings-selection-none");
+        let path = dir.join("config.toml");
+        let text = "# mine\ntheme = \"dark\"\n\n[clipboard]\nprivacy = true # keep\n";
+        fs::write(&path, text).unwrap();
+        let startup = start(&path);
+        assert!(startup.save && startup.loaded);
+        assert_eq!((startup.migrated_copy, startup.broken_copy), (None, None));
+        assert_eq!(fs::read(&path).unwrap(), text.as_bytes());
+        assert!(!dir.join("config.toml.v0").exists());
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1);
     }
 
     mod themes {

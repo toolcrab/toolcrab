@@ -1034,7 +1034,7 @@ fn note(restart: Option<&str>, saved: bool, held: Option<settings::Held>) -> Str
 }
 
 /// What applies a stored change of `[section] key` live, for a command and the Settings window
-/// alike: the app's own sections here, a feature's section by its `FeatureUi::live`. `None`: no
+/// alike: the app's own sections here, a feature's sections by its `FeatureUi::live`. `None`: no
 /// apply function is known (a new setting without one; a test keeps this from happening).
 /// `[features]` goes through `set_feature_enabled` instead.
 fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
@@ -1066,8 +1066,9 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("window", "home_widgets" | "home_wide_widgets") => {
             |cx| crate::widgets::apply(crate::widgets::Place::Home, cx)
         }
-        (toolcrab_clipboard::SELECTION, "quick_action" | "read_only" | "fields") => {
-            toolcrab_clipboard::ui::contract::apply_select_switches
+        // The clipboard owns `[selection]`: it runs the quick action.
+        (toolcrab_clipboard::SELECTION, key) => {
+            return crate::features::uis().get("clipboard")?.live(key);
         }
         (feature, key) => return crate::features::uis().get(feature)?.live(key),
     })
@@ -1760,6 +1761,7 @@ pub(crate) mod tests {
         }
         assert!(live("island", "nope").is_none());
         assert!(live("nope", "x").is_none());
+        assert!(live(toolcrab_clipboard::SELECTION, "apps").is_none());
     }
 
     /// The English names of the Settings window's pages: the `page` its settings name.

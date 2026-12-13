@@ -1,5 +1,6 @@
 //! The settings pages of the main window's Settings mode: gpui-component's `Settings` with
-//! one `SettingPage` per page. General and Island are declared here (`app_pages`), each
+//! one `SettingPage` per page. General, Island and Selection are declared here (`app_pages`;
+//! Selection's groups and settings come from the clipboard feature), each
 //! feature declares its own (`FeatureUi::settings_page`), About with the update is
 //! `about_page`, and one renderer draws them all;
 //! Modules and Agents are hand-written.
@@ -213,7 +214,8 @@ pub fn setting_lacks(
 }
 
 /// What the settings of `section` (a feature id or one of the app's sections) and the page of
-/// that id need: their feature's; `[selection]`, which has no feature, needs selections to read.
+/// that id need: their feature's; `[selection]`, whose page no feature declares, needs
+/// selections to read.
 pub(crate) fn section_needs(section: &str) -> Option<toolcrab_platform::Capability> {
     if section == toolcrab_clipboard::SELECTION {
         return Some(toolcrab_platform::Capability::SelectionCopy);

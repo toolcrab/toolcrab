@@ -481,7 +481,7 @@ impl Shared {
         *lock(&self.on_rule_change) = Some(on_rule_change);
     }
 
-    /// `[clipboard] copy_on_select`, `select_read_only` and `select_fields`.
+    /// `[selection] quick_action` (Copy), `read_only` and `fields`.
     pub fn set_select_switches(&self, switches: SelectSwitches) {
         *lock(&self.select_switches) = switches;
     }
