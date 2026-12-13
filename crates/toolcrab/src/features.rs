@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use gpui::{App, Global};
+use toolcrab_clipboard::KeptCheck;
 use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::selection::{PressEngine, SelectionHub};
@@ -52,8 +53,9 @@ pub struct AppFeatures {
     pub uis: UiRegistry,
     /// Where the features post closed-island notices and activities.
     pub notifier: Notifier,
-    /// The app's selections and press engine, the ones copy on select has, for the pill.
-    pub selection: (SelectionHub, PressEngine),
+    /// The app's selections and press engine, the ones copy on select has, and whether the
+    /// clipboard history keeps what the clipboard holds, for the pill.
+    pub selection: (SelectionHub, PressEngine, KeptCheck),
 }
 
 impl AppFeatures {
@@ -77,19 +79,21 @@ fn memory_budget(memory: Option<u64>) -> u64 {
 }
 
 /// The clipboard feature on the app's one hub of selections and one press engine, and clones
-/// of both for the pill, so the two press through the same marks.
+/// of both for the pill, so the two press through the same marks, with the clipboard's
+/// `KeptCheck`.
 fn clipboard_on_selections(
     notifier: &Notifier,
 ) -> (
     toolcrab_clipboard::ClipboardFeature,
-    (SelectionHub, PressEngine),
+    (SelectionHub, PressEngine, KeptCheck),
 ) {
     let hub = SelectionHub::new(toolcrab_platform::system_selection);
     let engine = PressEngine::default();
     let clipboard = toolcrab_clipboard::ClipboardFeature::default()
         .with_notifier(notifier.clone())
         .with_selection(hub.clone(), engine.clone());
-    (clipboard, (hub, engine))
+    let kept = clipboard.kept_check();
+    (clipboard, (hub, engine, kept))
 }
 
 pub fn all_features() -> AppFeatures {
@@ -252,7 +256,7 @@ pub fn start_features(cx: &mut App) {
         features,
         uis,
         notifier,
-        selection: (hub, engine),
+        selection: (hub, engine, kept),
     } = all_features();
     install_host(cx);
     cx.set_global(island::Notices(notifier));
@@ -277,7 +281,12 @@ pub fn start_features(cx: &mut App) {
     if cfg!(target_os = "macos")
         && toolcrab_platform::capabilities().offers(Some(Capability::SelectionCopy))
     {
-        pill::start(hub, engine, cx);
+        pill::start(
+            hub,
+            engine,
+            Arc::new(move |prepared| kept.kept(prepared)),
+            cx,
+        );
     }
     cx.on_app_quit(|cx| {
         cx.global_mut::<Features>().0.sync(&|_| false);
@@ -457,7 +466,7 @@ mod tests {
 
     #[test]
     fn the_pill_and_copy_on_select_press_through_one_engines_marks() {
-        let (clipboard, (_, engine)) = clipboard_on_selections(&Notifier::default());
+        let (clipboard, (_, engine, _)) = clipboard_on_selections(&Notifier::default());
         let clipboards = clipboard.press_engine().expect("copy on select is wired");
         assert!(Arc::ptr_eq(&clipboards.marks(), &engine.marks()));
         let other = PressEngine::default();

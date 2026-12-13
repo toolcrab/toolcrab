@@ -18,7 +18,7 @@ use toolcrab_platform::{
 use toolcrab_ui::feature::{FeatureUi, SelectionAction, UiRegistry, read_given};
 use toolcrab_ui::host::Host;
 
-use super::act::{Clicks, OpenBoard};
+use super::act::{Clicks, Keeps, OpenBoard};
 use super::{Events, Msg, PillSource};
 
 /// Where the test gestures end.
@@ -51,7 +51,8 @@ pub fn offer(app: Option<AppId>) -> CopyOffer {
     }
 }
 
-/// A pasteboard that holds one text and lets the app's Copy put another there.
+/// A pasteboard that holds one text, or nothing at all as the empty text, and lets the app's
+/// Copy put another there.
 #[derive(Clone, Default)]
 pub struct Board(Arc<Mutex<(i64, String)>>);
 
@@ -61,11 +62,19 @@ impl Pasteboard for Board {
     }
 
     fn read(&self) -> Result<PasteboardRead> {
+        let text = self.0.lock().unwrap().1.clone();
+        if text.is_empty() {
+            return Ok(PasteboardRead::Empty);
+        }
         Ok(PasteboardRead::Content {
-            content: PasteboardContent::Text(self.0.lock().unwrap().1.clone()),
+            content: PasteboardContent::Text(text),
             source_app: None,
             rich: RichText::default(),
         })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.lock().unwrap().1.is_empty()
     }
 
     fn write(&self, content: &PasteboardContent, _: &RichText, _: bool) -> Result<()> {
@@ -145,6 +154,10 @@ impl Pasteboard for Writes {
         self.board.read()
     }
 
+    fn is_empty(&self) -> bool {
+        self.board.is_empty()
+    }
+
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
         if let PasteboardContent::Text(text) = content {
             let formatted = *rich != RichText::default();
@@ -163,6 +176,24 @@ impl Pasteboard for Writes {
     fn snapshot(&self, cap: usize) -> Result<Option<PasteboardSnapshot>> {
         self.board.snapshot(cap)
     }
+}
+
+/// The texts a fake clipboard history holds.
+pub type History = Arc<Mutex<Vec<String>>>;
+
+/// The clipboard's `KeptCheck` while it is stopped (nothing at all, Toolcrab's own write), or
+/// a text `history` holds, as if the history held it.
+pub fn keeps(history: &History) -> Keeps {
+    let stopped = toolcrab_clipboard::ClipboardFeature::default().kept_check();
+    let history = history.clone();
+    Arc::new(move |prepared| {
+        stopped.kept(prepared)
+            || matches!(
+                &prepared.read,
+                PasteboardRead::Content { content: PasteboardContent::Text(text), .. }
+                    if history.lock().unwrap().contains(text)
+            )
+    })
 }
 
 /// A selection's text with two blocks.

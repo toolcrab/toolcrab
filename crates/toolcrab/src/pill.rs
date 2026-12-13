@@ -29,7 +29,7 @@ use toolcrab_platform::{
 };
 use toolcrab_ui::panel::selection_frame;
 
-use act::{OpenBoard, QuickRead};
+use act::{Keeps, OpenBoard, QuickRead};
 pub use act::{read_aloud_readiness, ready_action};
 pub use close::{Closed, Countdown};
 use close::{Closer, Event};
@@ -248,6 +248,8 @@ fn system_watches(events: &Events, shown: &Arc<AtomicBool>) -> Watches {
 pub struct Pill {
     hub: SelectionHub,
     engine: PressEngine,
+    /// Whether the clipboard the quick action would press an offered Copy over is kept.
+    kept: Keeps,
     platform: Platform,
     events: Events,
     sink: Box<dyn PillSink>,
@@ -279,12 +281,12 @@ struct Running {
     _watches: Watches,
 }
 
-/// Starts the pill on `hub` with `engine`, the ones copy on select has, switched on as
-/// `[selection] buttons` and `quick_action` say.
-pub fn start(hub: SelectionHub, engine: PressEngine, cx: &mut App) {
+/// Starts the pill on `hub` with `engine`, the ones copy on select has, and the clipboard's
+/// `kept`, switched on as `[selection] buttons` and `quick_action` say.
+pub fn start(hub: SelectionHub, engine: PressEngine, kept: Keeps, cx: &mut App) {
     let platform = Platform::system();
     let sink = view::WindowSink::new(platform.board.clone());
-    install(hub, engine, platform, Box::new(sink), cx);
+    install(hub, engine, kept, platform, Box::new(sink), cx);
     apply(cx);
 }
 
@@ -303,6 +305,7 @@ pub fn apply(cx: &mut App) {
 fn install(
     hub: SelectionHub,
     engine: PressEngine,
+    kept: Keeps,
     platform: Platform,
     sink: Box<dyn PillSink>,
     cx: &mut App,
@@ -312,6 +315,7 @@ fn install(
     cx.set_global(Pill {
         hub,
         engine,
+        kept,
         platform,
         denied: Denied::new(events.clone()),
         events,
@@ -513,6 +517,7 @@ impl Pill {
             inbox: inbox.clone(),
             engine: self.engine.clone(),
             board: self.platform.board.clone(),
+            kept: self.kept.clone(),
         };
         act::quick_read(read, cx);
     }
@@ -621,7 +626,7 @@ mod tests {
     use super::act::{Clicks, PillButton};
     use super::close::CloseReason;
     use super::test_support::{
-        APP, Board, Runs, Writes, action, end, offer, press, read_of, register,
+        APP, Board, History, Runs, Writes, action, end, keeps, offer, press, read_of, register,
     };
     use super::*;
 
@@ -783,6 +788,8 @@ mod tests {
         told: Recorder,
         /// The clipboard the pill presses an offered Copy on, holding "earlier".
         writes: Writes,
+        /// The texts the clipboard history holds for the quick action's `kept`: "earlier".
+        history: History,
     }
 
     /// A pill on a fake selection of "hello world" in `APP`, switched on.
@@ -796,9 +803,18 @@ mod tests {
         });
         let (engine, told) = (PressEngine::default(), Recorder::default());
         let writes = Writes::holding("earlier");
+        let history = History::new(std::sync::Mutex::new(vec!["earlier".into()]));
         let platform = platform(writes.open());
         cx.update(|cx| {
-            install(hub, engine.clone(), platform, Box::new(told.clone()), cx);
+            let kept = keeps(&history);
+            install(
+                hub,
+                engine.clone(),
+                kept,
+                platform,
+                Box::new(told.clone()),
+                cx,
+            );
             set_on(true, cx);
         });
         Rig {
@@ -807,6 +823,7 @@ mod tests {
             board: Board::default(),
             told,
             writes,
+            history,
         }
     }
 
@@ -926,6 +943,7 @@ mod tests {
             install(
                 hub,
                 PressEngine::default(),
+                keeps(&History::default()),
                 platform,
                 Box::new(Recorder::default()),
                 cx,
@@ -1405,13 +1423,121 @@ mod tests {
 
     #[gpui::test]
     fn an_offered_copy_the_gates_refuse_is_never_pressed(cx: &mut TestAppContext) {
+        toolcrab_core::testing::capture_logs();
         let (rig, _ready, runs) = reader(cx);
         apply_settings(selection(false, "read_aloud"), cx);
         rig.offer_copy(CopyFocus::Field);
-        rig.gesture(cx);
+        let (_, candidate) = rig.gesture(cx);
         assert_eq!(rig.selection.presses(), 0, "a text field without `fields`");
         assert!(runs.borrow().is_empty());
         assert!(rig.writes.written().is_empty());
+        let line = format!(
+            "pill: gesture {} quick read aloud skipped not pressed as Field",
+            candidate.gestures
+        );
+        assert!(toolcrab_core::testing::logged().contains(&line));
+    }
+
+    /// The text `writes` holds; empty for nothing at all.
+    fn held(writes: &Writes) -> String {
+        match writes.read().unwrap() {
+            PasteboardRead::Content {
+                content: PasteboardContent::Text(text),
+                ..
+            } => text,
+            _ => String::new(),
+        }
+    }
+
+    #[gpui::test]
+    fn the_quick_action_presses_no_copy_over_a_clipboard_the_history_did_not_keep(
+        cx: &mut TestAppContext,
+    ) {
+        toolcrab_core::testing::capture_logs();
+        let (rig, _ready, runs) = reader(cx);
+        rig.history.lock().unwrap().clear();
+        apply_settings(selection(false, "read_aloud"), cx);
+        rig.offer_copy(CopyFocus::EmptyField);
+        let count = rig.writes.change_count();
+        let (_, candidate) = rig.gesture(cx);
+        assert_eq!(rig.selection.presses(), 0);
+        assert!(runs.borrow().is_empty());
+        assert_eq!(
+            (held(&rig.writes), rig.writes.change_count()),
+            ("earlier".into(), count),
+            "the clipboard untouched"
+        );
+        assert!(rig.writes.written().is_empty());
+        assert_eq!(inbox(cx).copied(), CopiedState::Empty, "no press kept");
+        let line = format!(
+            "pill: gesture {} quick read aloud skipped not pressed as ClipboardNotKept",
+            candidate.gestures
+        );
+        assert!(toolcrab_core::testing::logged().contains(&line));
+        assert!(
+            toolcrab_core::testing::logged()
+                .iter()
+                .all(|line| !line.contains("earlier")),
+            "nothing of the clipboard logged"
+        );
+    }
+
+    #[gpui::test]
+    fn a_click_presses_the_offered_copy_over_a_clipboard_the_history_did_not_keep(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, _ready, runs) = reader(cx);
+        rig.history.lock().unwrap().clear();
+        apply_settings(selection(true, "read_aloud"), cx);
+        rig.offer_copy(CopyFocus::EmptyField);
+        let (_, candidate) = rig.gesture(cx);
+        assert_eq!(rig.selection.presses(), 0, "the quick action did not press");
+        let clicks = rig.clicks(candidate, cx);
+        let read = PillButton::Action(action(read_given::ID, &Rc::new(Cell::new(true)), &runs));
+        cx.update(|cx| clicks.click(&read, cx));
+        cx.run_until_parked();
+        assert_eq!(rig.selection.presses(), 1, "the click pressed");
+        assert_eq!(ran(&runs), ["app words"]);
+        assert!(rig.writes.written().is_empty());
+
+        rig.writes.write_text("earlier", false).unwrap();
+        let (_, candidate) = rig.gesture(cx);
+        assert_eq!(rig.selection.presses(), 1, "the quick action did not press");
+        let clicks = rig.clicks(candidate, cx);
+        cx.update(|cx| clicks.click(&PillButton::Copy, cx));
+        cx.run_until_parked();
+        assert_eq!(rig.selection.presses(), 2, "the click pressed");
+        assert_eq!(held(&rig.writes), "app words", "Copy keeps the app's copy");
+    }
+
+    #[gpui::test]
+    fn the_quick_action_presses_once_over_a_kept_an_empty_or_its_own_clipboard(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, _ready, runs) = reader(cx);
+        apply_settings(selection(false, "read_aloud"), cx);
+        rig.offer_copy(CopyFocus::EmptyField);
+        let cases = ["in the history", "empty", "Toolcrab's own write"];
+        for (index, name) in cases.into_iter().enumerate() {
+            match name {
+                "in the history" => assert_eq!(held(&rig.writes), "earlier"),
+                "empty" => rig.writes.clear().unwrap(),
+                _ => {
+                    rig.writes.write_text("mine", false).unwrap();
+                    rig.engine.marks().lock().unwrap().last =
+                        Some(toolcrab_core::selection::OwnWrite {
+                            count: rig.writes.change_count(),
+                            recorded: true,
+                        });
+                }
+            }
+            rig.gesture(cx);
+            assert_eq!(rig.selection.presses(), index + 1, "{name}: one press");
+            assert_eq!(ran(&runs).len(), index + 1, "{name}: read");
+            assert_eq!(ran(&runs)[index], "app words", "{name}");
+            assert_ne!(held(&rig.writes), "app words", "{name}: put back");
+        }
+        assert!(rig.writes.written().iter().all(|(text, ..)| text == "mine"));
     }
 
     #[gpui::test]
@@ -1448,6 +1574,8 @@ mod tests {
         );
         assert_eq!(rig.writes.written(), [("app words".into(), false, false)]);
 
+        // The clipboard's watcher records the pill's copy.
+        rig.history.lock().unwrap().push("app words".into());
         let (_, candidate) = rig.gesture(cx);
         assert_eq!(rig.selection.presses(), 2);
         let clicks = rig.clicks(candidate, cx);

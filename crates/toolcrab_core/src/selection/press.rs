@@ -236,6 +236,8 @@ pub enum Fetched {
     NoText,
     /// Copy was not pressed for the gesture, for that reason.
     NotPressed(NotPressed),
+    /// Copy was not pressed for the gesture: the caller's `may_press` refused, for that reason.
+    Refused(String),
     /// The listener stopped, a newer gesture came or `alive` failed; any press made has ended,
     /// its copy kept, put back or left as the user's unless the listener stopped.
     Gone,
@@ -251,6 +253,7 @@ impl fmt::Debug for Fetched {
                 .finish(),
             Self::NoText => f.write_str("NoText"),
             Self::NotPressed(why) => f.debug_tuple("NotPressed").field(why).finish(),
+            Self::Refused(why) => f.debug_tuple("Refused").field(why).finish(),
             Self::Gone => f.write_str("Gone"),
         }
     }
@@ -622,7 +625,8 @@ impl PressEngine {
     /// pressed at most once per gesture for every fetcher while nobody forgot the gesture
     /// (`Inbox::forget_copied`), and a second call for that gesture gets the same text and
     /// `kept`, which tell what that press did, and presses nothing. Gives what the hub keeps of
-    /// the gesture's press, after waiting for it while it is awaited; else `prepare`, `press`,
+    /// the gesture's press, after waiting for it while it is awaited; else `prepare`,
+    /// `may_press` on that `prepare`'s read (`Refused` when it errs, nothing pressed), `press`,
     /// the waits and `judge`, whose copy is kept as the user's (`keep`,
     /// `PressVerdict::KeepAsUsers`) or put back. `alive`, `inbox` stopping and a newer gesture
     /// decide only whether to start: once Copy is pressed, the press goes on to its end (kept or
@@ -631,6 +635,7 @@ impl PressEngine {
     /// treated as the user's and stays, as for copy on select.
     /// Blocks about `PRESS_PENDING` + `PRESS_WAIT`, plus the clipboard reads: never call it on
     /// the UI thread.
+    #[allow(clippy::too_many_arguments)]
     pub fn fetch_text(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -639,10 +644,12 @@ impl PressEngine {
         gestures: u64,
         keep: bool,
         alive: impl Fn() -> bool,
+        may_press: impl FnOnce(&Prepared) -> Result<(), String>,
     ) -> Result<Fetched> {
         let started = Instant::now();
         let live = || inbox.gestures() == gestures && !inbox.stopped() && alive();
-        let (how, mut fetched) = self.fetch(pasteboard, inbox, offer, gestures, keep, &live)?;
+        let (how, mut fetched) =
+            self.fetch(pasteboard, inbox, offer, gestures, keep, &live, may_press)?;
         if !live() {
             fetched = Fetched::Gone;
         }
@@ -654,6 +661,7 @@ impl PressEngine {
     }
 
     /// `fetch_text` before its last check of `live`, with how it went for the log.
+    #[allow(clippy::too_many_arguments)]
     fn fetch(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -662,6 +670,7 @@ impl PressEngine {
         gestures: u64,
         keep: bool,
         live: &dyn Fn() -> bool,
+        may_press: impl FnOnce(&Prepared) -> Result<(), String>,
     ) -> Result<(&'static str, Fetched)> {
         if !live() {
             return Ok(("gave up before it began", Fetched::Gone));
@@ -670,6 +679,9 @@ impl PressEngine {
             return Ok(found);
         }
         let prepared = self.prepare(pasteboard)?;
+        if let Err(why) = may_press(&prepared) {
+            return Ok(("did not press", Fetched::Refused(why)));
+        }
         let pressing = self.press(
             pasteboard,
             inbox,
@@ -1323,10 +1335,23 @@ mod tests {
         board.state(|state| state.presses)
     }
 
+    /// A `may_press` that always allows the press.
+    fn allow(_: &Prepared) -> Result<(), String> {
+        Ok(())
+    }
+
     /// What a second caller fetches for the current gesture.
     fn fetch(engine: &PressEngine, board: &Board, inbox: &Inbox, keep: bool) -> Fetched {
         engine
-            .fetch_text(board, inbox, &offer(), inbox.gestures(), keep, || true)
+            .fetch_text(
+                board,
+                inbox,
+                &offer(),
+                inbox.gestures(),
+                keep,
+                || true,
+                allow,
+            )
             .unwrap()
     }
 
@@ -1339,10 +1364,18 @@ mod tests {
         gestures: u64,
         calls: &AtomicUsize,
     ) -> Result<Fetched> {
-        engine.fetch_text(board, inbox, &offer(), gestures, false, || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            true
-        })
+        engine.fetch_text(
+            board,
+            inbox,
+            &offer(),
+            gestures,
+            false,
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+            allow,
+        )
     }
 
     /// Waits until `calls` counts `at_least`.
@@ -1639,9 +1672,15 @@ mod tests {
     fn a_fetch_whose_caller_closes_after_its_press_still_puts_back_and_is_gone() {
         let (pill, board, _listener, inbox) = fetching("chat words");
         let fetched = pill
-            .fetch_text(&board, &inbox, &offer(), inbox.gestures(), false, || {
-                presses(&board) == 0
-            })
+            .fetch_text(
+                &board,
+                &inbox,
+                &offer(),
+                inbox.gestures(),
+                false,
+                || presses(&board) == 0,
+                allow,
+            )
             .unwrap();
         assert!(matches!(fetched, Fetched::Gone), "{fetched:?}");
         assert_eq!(presses(&board), 1);
@@ -1658,7 +1697,7 @@ mod tests {
         });
         let gestures = inbox.gestures();
         let fetched = pill
-            .fetch_text(&board, &inbox, &offer(), gestures, false, || true)
+            .fetch_text(&board, &inbox, &offer(), gestures, false, || true, allow)
             .unwrap();
         assert!(matches!(fetched, Fetched::Gone), "{fetched:?}");
         assert_eq!(presses(&board), 1);
@@ -1677,7 +1716,7 @@ mod tests {
         });
         let gestures = inbox.gestures();
         let fetched = pill
-            .fetch_text(&board, &inbox, &offer(), gestures, false, || true)
+            .fetch_text(&board, &inbox, &offer(), gestures, false, || true, allow)
             .unwrap();
         assert!(matches!(fetched, Fetched::Gone), "{fetched:?}");
         assert_eq!(presses(&board), 1);
@@ -1720,7 +1759,15 @@ mod tests {
             true
         };
         let fetched = copier
-            .fetch_text(&board, &inbox, &offer(), inbox.gestures(), false, alive)
+            .fetch_text(
+                &board,
+                &inbox,
+                &offer(),
+                inbox.gestures(),
+                false,
+                alive,
+                allow,
+            )
             .unwrap();
         assert!(matches!(fetched, Fetched::NoText), "{fetched:?}");
         assert_eq!(
@@ -1759,9 +1806,15 @@ mod tests {
         // `alive` is asked before the fetch, at the press and after it.
         let calls = AtomicUsize::new(0);
         let fetched = pill
-            .fetch_text(&board, &inbox, &offer(), inbox.gestures(), false, || {
-                calls.fetch_add(1, Ordering::SeqCst) != 1
-            })
+            .fetch_text(
+                &board,
+                &inbox,
+                &offer(),
+                inbox.gestures(),
+                false,
+                || calls.fetch_add(1, Ordering::SeqCst) != 1,
+                allow,
+            )
             .unwrap();
         assert!(
             matches!(fetched, Fetched::NotPressed(NotPressed::Changed)),
@@ -1769,15 +1822,72 @@ mod tests {
         );
         let calls = AtomicUsize::new(0);
         let fetched = pill
-            .fetch_text(&board, &inbox, &offer(), inbox.gestures(), false, || {
-                calls.fetch_add(1, Ordering::SeqCst) == 0
-            })
+            .fetch_text(
+                &board,
+                &inbox,
+                &offer(),
+                inbox.gestures(),
+                false,
+                || calls.fetch_add(1, Ordering::SeqCst) == 0,
+                allow,
+            )
             .unwrap();
         assert!(matches!(fetched, Fetched::Gone), "{fetched:?}");
 
         assert_eq!(presses(&board), 0);
         assert_eq!(lock(&pill.marks).press_until, None);
         assert_eq!(inbox.copied(), CopiedState::Empty);
+    }
+
+    #[test]
+    fn a_fetch_asks_may_press_on_the_read_it_presses_over_and_a_refusal_presses_nothing() {
+        let (engine, board, _listener, inbox) = fetching("chat words");
+        let mut asked = Vec::new();
+        let fetched = engine
+            .fetch_text(
+                &board,
+                &inbox,
+                &offer(),
+                inbox.gestures(),
+                false,
+                || true,
+                |prepared| {
+                    asked.push((prepared.count, prepared.read.clone()));
+                    Err("as told".into())
+                },
+            )
+            .unwrap();
+        assert!(
+            matches!(&fetched, Fetched::Refused(why) if why == "as told"),
+            "{fetched:?}"
+        );
+        let earlier = PasteboardRead::Content {
+            content: PasteboardContent::Text("earlier".into()),
+            source_app: None,
+            rich: RichText::default(),
+        };
+        assert_eq!(asked, [(board.change_count(), earlier)], "asked once");
+        assert_eq!(presses(&board), 0);
+        board.state(|state| assert!(state.text == "earlier" && state.restores == 0));
+        assert_eq!(lock(&engine.marks).press_until, None);
+        assert_eq!(inbox.copied(), CopiedState::Empty, "the hub keeps nothing");
+
+        let fetched = fetch(&engine, &board, &inbox, false);
+        assert_eq!(text_of(fetched), ("chat words".into(), false));
+        assert_eq!(presses(&board), 1, "an allowed fetch presses after it");
+        let kept = engine
+            .fetch_text(
+                &board,
+                &inbox,
+                &offer(),
+                inbox.gestures(),
+                false,
+                || true,
+                |_| -> Result<(), String> { panic!("not asked for the gesture's press") },
+            )
+            .unwrap();
+        assert_eq!(text_of(kept), ("chat words".into(), false));
+        assert_eq!(presses(&board), 1);
     }
 
     #[test]

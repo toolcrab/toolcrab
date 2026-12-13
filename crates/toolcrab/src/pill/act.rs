@@ -15,7 +15,7 @@ use toolcrab_clipboard::service::{AppRules, PasswordMode, SelectAppRules, Select
 use toolcrab_clipboard::{ClipboardSettings, QuickAction, Readiness, SELECTION, SelectionSettings};
 use toolcrab_core::Settings;
 use toolcrab_core::notice::{Glyph, Label, Notice};
-use toolcrab_core::selection::{Fetched, Inbox, PressEngine};
+use toolcrab_core::selection::{Fetched, Inbox, Prepared, PressEngine};
 use toolcrab_platform::{
     AppId, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, Pid,
 };
@@ -141,6 +141,10 @@ pub type OpenBoard = Arc<dyn Fn() -> anyhow::Result<Box<dyn Pasteboard>> + Send 
 pub fn system_board() -> OpenBoard {
     Arc::new(toolcrab_platform::system_pasteboard)
 }
+
+/// Whether what the clipboard held at a `Prepared` is kept: not lost when a press leaves the
+/// app's copy on it (`toolcrab_clipboard::KeptCheck`); a fake in tests.
+pub type Keeps = Arc<dyn Fn(&Prepared) -> bool + Send + Sync>;
 
 /// What a click on a shown pill acts on and reports to. No `Debug`: it holds the selected text.
 #[derive(Clone)]
@@ -269,7 +273,8 @@ impl Clicks {
             gestures,
         };
         let worked = cx.background_spawn(async move {
-            let (board, fetched) = fetch.run(copy);
+            // A click is the user's own ask: pressed whatever the clipboard holds.
+            let (board, fetched) = fetch.run(copy, |_| Ok(()));
             let kind = fetched_kind(&fetched);
             let outcome = outcome(copy, fetched);
             let wrote = match (&outcome, board) {
@@ -323,10 +328,14 @@ struct Fetch {
 }
 
 impl Fetch {
-    /// The text through the app's Copy (`PressEngine::fetch_text`), its copy kept on the
-    /// clipboard (`keep`) or put back, and the board it was fetched on. Blocks: never on the UI
-    /// thread.
-    fn run(self, keep: bool) -> (Option<Box<dyn Pasteboard>>, anyhow::Result<Fetched>) {
+    /// The text through the app's Copy (`PressEngine::fetch_text`, pressed only when
+    /// `may_press` allows it), its copy kept on the clipboard (`keep`) or put back, and the
+    /// board it was fetched on. Blocks: never on the UI thread.
+    fn run(
+        self,
+        keep: bool,
+        may_press: impl FnOnce(&Prepared) -> Result<(), String>,
+    ) -> (Option<Box<dyn Pasteboard>>, anyhow::Result<Fetched>) {
         match (self.board)() {
             Ok(board) => {
                 let fetched = self.engine.fetch_text(
@@ -336,6 +345,7 @@ impl Fetch {
                     self.gestures,
                     keep,
                     || true,
+                    may_press,
                 );
                 (Some(board), fetched)
             }
@@ -355,10 +365,13 @@ pub struct QuickRead {
     pub inbox: Inbox,
     pub engine: PressEngine,
     pub board: OpenBoard,
+    /// Whether the clipboard an offered Copy would be pressed over is kept.
+    pub kept: Keeps,
 }
 
 /// The gates of the quick action Copy, for the quick action Read aloud: the same `[selection]`
 /// switches and app rules and the clipboard's app rules.
+#[derive(Clone)]
 struct Gates {
     switches: SelectSwitches,
     select_rules: SelectAppRules,
@@ -379,15 +392,21 @@ impl Gates {
         }
     }
 
-    /// Whether an offered Copy may be pressed for a selection in `app` (`may_press`).
-    fn may_press(&self, app: Option<&AppId>, editability: Editability) -> Result<(), String> {
+    /// Whether an offered Copy may be pressed for a selection in `app` (`may_press`); `kept`
+    /// as `Current::kept` for what the clipboard holds right before.
+    fn may_press(
+        &self,
+        app: Option<&AppId>,
+        editability: Editability,
+        kept: bool,
+    ) -> Result<(), String> {
         match select_copy::may_press(
             self.switches,
             &self.select_rules,
             &self.clip_rules,
             app,
             editability,
-            CLIPBOARD_KEPT,
+            kept,
         ) {
             None => Ok(()),
             Some(skip) => Err(format!("as {skip:?}")),
@@ -407,17 +426,17 @@ impl Gates {
             app,
             editability,
         };
-        let current = Current {
-            same_text: false,
-            kept: CLIPBOARD_KEPT,
-        };
         match select_copy::decide(
             self.switches,
             &self.select_rules,
             &self.clip_rules,
             &selection,
             PasswordMode::Skip,
-            current,
+            // A read writes nothing to the clipboard: what it holds skips nothing.
+            Current {
+                same_text: false,
+                kept: true,
+            },
         ) {
             Verdict::Copy {
                 keep_out_of_history: false,
@@ -430,14 +449,11 @@ impl Gates {
     }
 }
 
-/// `Current::kept` for the quick action Read aloud, which writes nothing the user keeps: the
-/// clipboard history is the clipboard crate's alone.
-const CLIPBOARD_KEPT: bool = true;
-
 /// The quick action Read aloud on `read`, once: its action runs on the text when it is ready
 /// and the text passes the quick action's gates (`Gates`). An offered Copy is pressed only
-/// when `may_press` allows it, its copy put back, and the text it gave is gated as a read
-/// one; the hub keeps it for a click on the pill. Anything else is a debug line.
+/// when `may_press` allows it over what the clipboard holds right before (`QuickRead::kept`),
+/// its copy put back, and the text it gave is gated as a read one; the hub keeps it for a
+/// click on the pill. Anything else is a debug line.
 pub fn quick_read(read: QuickRead, cx: &mut App) {
     let gestures = read.gestures;
     let Some(action) = ready_action(QuickAction::ReadAloud, cx) else {
@@ -452,9 +468,13 @@ pub fn quick_read(read: QuickRead, cx: &mut App) {
             cx.defer(move |cx| quick_run(gestures, &action, Given { text, blocks }, cx));
         }
         PillSource::CanCopy(offer) => {
-            if let Err(why) = gates.may_press(read.app.as_ref(), read.editability) {
-                return quick_skipped(gestures, &format!("not pressed {why}"));
-            }
+            let (app, editability) = (read.app, read.editability);
+            let may_press = {
+                let (gates, app, kept) = (gates.clone(), app.clone(), read.kept);
+                move |prepared: &Prepared| {
+                    gates.may_press(app.as_ref(), editability, kept(prepared))
+                }
+            };
             let fetch = Fetch {
                 engine: read.engine,
                 inbox: read.inbox,
@@ -462,13 +482,15 @@ pub fn quick_read(read: QuickRead, cx: &mut App) {
                 offer,
                 gestures,
             };
-            let fetched = cx.background_spawn(async move { fetch.run(false).1 });
-            let (app, editability) = (read.app, read.editability);
+            let fetched = cx.background_spawn(async move { fetch.run(false, may_press).1 });
             cx.spawn(async move |cx| {
                 let fetched = fetched.await;
                 cx.update(|cx| match fetched {
                     _ if quick_action(cx) != QuickAction::ReadAloud => {
                         quick_skipped(gestures, "as the quick action changed");
+                    }
+                    Ok(Fetched::Refused(why)) => {
+                        quick_skipped(gestures, &format!("not pressed {why}"));
                     }
                     Ok(Fetched::Text { text, .. }) => {
                         match gates.decide(&text, app.as_ref(), editability) {
@@ -547,7 +569,9 @@ impl fmt::Debug for Outcome {
 pub fn outcome(copy: bool, fetched: anyhow::Result<Fetched>) -> Outcome {
     match (copy, fetched) {
         (_, Ok(Fetched::Gone)) => Outcome::Silent,
-        (_, Ok(Fetched::NoText | Fetched::NotPressed(_)) | Err(_)) => Outcome::Notice,
+        (_, Ok(Fetched::NoText | Fetched::NotPressed(_) | Fetched::Refused(_)) | Err(_)) => {
+            Outcome::Notice
+        }
         (false, Ok(Fetched::Text { text, .. })) => Outcome::Run(text),
         (true, Ok(Fetched::Text { kept: true, .. })) => Outcome::Done,
         (true, Ok(Fetched::Text { text, kept: false })) => Outcome::Write(text),
@@ -633,13 +657,14 @@ mod tests {
         kinds
     }
 
-    /// The text `board` holds.
+    /// The text `board` holds; empty for nothing at all.
     fn held(board: &Writes) -> String {
         match board.read() {
             Ok(PasteboardRead::Content {
                 content: PasteboardContent::Text(text),
                 ..
             }) => text,
+            Ok(PasteboardRead::Empty) => String::new(),
             _ => unreachable!(),
         }
     }
@@ -731,7 +756,7 @@ mod tests {
         };
         let first = clicks
             .engine
-            .fetch_text(&board, &clicks.inbox, offer, 0, false, || true)
+            .fetch_text(&board, &clicks.inbox, offer, 0, false, || true, |_| Ok(()))
             .unwrap();
         assert_eq!(outcome(true, Ok(first)), Outcome::Write("app words".into()));
         cx.update(|cx| clicks.click(&PillButton::Copy, cx));

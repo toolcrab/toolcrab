@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use toolcrab_core::selection::{PressEngine, SelectionHub};
+use toolcrab_core::selection::{Prepared, PressEngine, SelectionHub};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::{AppId, Capability, Pasteboard};
@@ -427,7 +427,8 @@ impl ClipboardFeature {
     }
 
     /// Copies selections from `hub` while running where the session offers it, pressing an
-    /// app's own Copy through `engine`, whose marks the watcher reads. Before `clipboard_handle`.
+    /// app's own Copy through `engine`, whose marks the watcher reads. Before `clipboard_handle`
+    /// and `kept_check`.
     pub fn with_selection(mut self, hub: SelectionHub, engine: PressEngine) -> Self {
         Arc::get_mut(&mut self.shared)
             .expect("with_selection comes before any clipboard_handle")
@@ -439,6 +440,14 @@ impl ClipboardFeature {
     /// The press engine copy on select presses an app's own Copy through (`with_selection`).
     pub fn press_engine(&self) -> Option<&PressEngine> {
         self.selection.as_ref().map(|(_, engine)| engine)
+    }
+
+    /// Whether what the clipboard holds is kept, for any thread, whether or not the feature
+    /// runs.
+    pub fn kept_check(&self) -> KeptCheck {
+        KeptCheck {
+            shared: self.shared.clone(),
+        }
     }
 
     /// A read handle for the UI, valid whether or not the feature runs.
@@ -461,6 +470,19 @@ impl ClipboardFeature {
         copier.set_watching(self.shared.select_switches().on);
         *self.select.borrow_mut() = Some(copier);
         Ok(())
+    }
+}
+
+/// Whether what the clipboard held at a `Prepared` is kept (`Shared::kept`): not lost when an
+/// app's pressed Copy leaves its copy on the clipboard. Cheap to clone; any thread.
+#[derive(Clone)]
+pub struct KeptCheck {
+    shared: Arc<Shared>,
+}
+
+impl KeptCheck {
+    pub fn kept(&self, prepared: &Prepared) -> bool {
+        self.shared.kept(prepared)
     }
 }
 

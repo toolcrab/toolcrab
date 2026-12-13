@@ -428,14 +428,7 @@ fn copy_by_menu(
         return Ok(None);
     }
     let prepared = engine.prepare(pasteboard)?;
-    let kept = current(
-        &prepared.read,
-        prepared.empty,
-        None,
-        &lock(&shared.history),
-        prepared.ours,
-    )
-    .kept;
+    let kept = shared.kept(&prepared);
     if let Some(skip) = select_copy::may_press(
         shared.select_switches(),
         &shared.select_rules(),
@@ -631,6 +624,21 @@ enum Kept {
 
 fn app_name(app: Option<&AppId>) -> String {
     app.map_or_else(|| "an unknown app".into(), ToString::to_string)
+}
+
+impl Shared {
+    /// `Current::kept` for what the clipboard held at `prepared`: Toolcrab wrote it, it holds
+    /// nothing at all, or the history holds its content (none while the service is stopped).
+    pub fn kept(&self, prepared: &Prepared) -> bool {
+        current(
+            &prepared.read,
+            prepared.empty,
+            None,
+            &lock(&self.history),
+            prepared.ours,
+        )
+        .kept
+    }
 }
 
 /// The clipboard as `decide` sees it. `empty`: it holds nothing at all (`Pasteboard::is_empty`),
@@ -2378,6 +2386,7 @@ mod tests {
                 inbox.gestures(),
                 false,
                 || true,
+                |_| Ok(()),
             )
             .unwrap();
         assert!(
@@ -2393,6 +2402,92 @@ mod tests {
         rig.watcher_saw();
         assert_eq!(rig.shared.entries().len(), 1, "never in the history");
         assert_eq!(rig.notice_kinds(), [COPIED_NOTICE], "nor told");
+    }
+
+    #[test]
+    fn a_fetch_gated_by_kept_presses_only_over_a_clipboard_the_history_keeps() {
+        let never = "com.agilebits.onepassword7";
+        // (name, what the clipboard holds, pressed)
+        let cases = [
+            ("in the history", None, true),
+            (
+                "from a never app",
+                Some(text_from("from a vault", never)),
+                false,
+            ),
+            ("not yet recorded", Some(plain_text("too new")), false),
+        ];
+        for (index, (name, held, pressed)) in cases.into_iter().enumerate() {
+            let rig = Rig::new(
+                &format!("menu-fetch-kept-{index}"),
+                SelectSwitches::default(),
+            );
+            rig.shared
+                .set_app_rules([(AppId::parse(never), AppRule::Never)].into());
+            rig.user_copy("the user's copy");
+            let shared = rig.shared.clone();
+            let gate = move |prepared: &Prepared| {
+                if shared.kept(prepared) {
+                    Ok(())
+                } else {
+                    Err("not kept".to_owned())
+                }
+            };
+            let read = match held {
+                Some(read) => {
+                    // Paused: the watcher has not recorded it yet.
+                    rig.shared.set_paused(name == "not yet recorded");
+                    rig.pasteboard.copy(read.clone());
+                    rig.watcher_saw();
+                    read
+                }
+                None => rig.pasteboard.current(),
+            };
+            let offered = in_messages();
+            rig.offer(offered.clone(), Some(plain_text("chat words")));
+            let mut listener = rig.hub.listen(|| {}).unwrap();
+            listener.set_fetching(true);
+            let inbox = listener.inbox();
+            let fetched = engine(&rig.shared)
+                .fetch_text(
+                    &rig.pasteboard,
+                    &inbox,
+                    &offered,
+                    inbox.gestures(),
+                    false,
+                    || true,
+                    gate,
+                )
+                .unwrap();
+            assert_eq!(rig.source.fake.presses(), usize::from(pressed), "{name}");
+            if pressed {
+                assert!(
+                    matches!(&fetched, Fetched::Text { text, .. } if text == "chat words"),
+                    "{name}: {fetched:?}"
+                );
+            } else {
+                assert!(
+                    matches!(&fetched, Fetched::Refused(why) if why == "not kept"),
+                    "{name}: {fetched:?}"
+                );
+                assert_eq!(rig.pasteboard.current(), read, "{name}: untouched");
+            }
+        }
+    }
+
+    #[test]
+    fn with_the_service_stopped_only_an_empty_clipboard_or_toolcrabs_own_write_is_kept() {
+        let (shared, engine) = (Shared::default(), PressEngine::default());
+        let board = crate::test_support::FakePasteboard::new();
+        let kept = || shared.kept(&engine.prepare(&board).unwrap());
+        assert!(kept(), "nothing at all");
+        board.copy(plain_text("a copy"));
+        assert!(!kept(), "content the stopped history does not hold");
+        lock(&engine.marks()).last = Some(OwnWrite {
+            count: board.change_count(),
+            recorded: true,
+        });
+        assert!(kept(), "Toolcrab's own write");
     }
 
     #[test]
