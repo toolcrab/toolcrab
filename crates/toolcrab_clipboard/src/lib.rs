@@ -85,24 +85,41 @@ pub const SELECTION: &str = "selection";
 
 /// What happens by itself when text is selected (`[selection] quick_action`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum QuickAction {
     #[default]
     Nothing,
     /// The selection goes to the clipboard, as if copied; runs while the clipboard runs.
     Copy,
+    /// Read aloud's action on a selection (`toolcrab_ui::feature::read_given`), which the app runs.
+    ReadAloud,
 }
 
 impl QuickAction {
-    pub const ALL: [QuickAction; 2] = [QuickAction::Nothing, QuickAction::Copy];
+    pub const ALL: [QuickAction; 3] = [
+        QuickAction::Nothing,
+        QuickAction::Copy,
+        QuickAction::ReadAloud,
+    ];
 
     /// Its word in the config.
     pub fn as_config(self) -> &'static str {
         match self {
             QuickAction::Nothing => "nothing",
             QuickAction::Copy => "copy",
+            QuickAction::ReadAloud => "read_aloud",
         }
     }
+}
+
+/// Whether a quick action can run now, else why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    /// The module that runs it is off.
+    ModuleOff,
+    /// Its module is on but not ready to run it (Read aloud without its voice model).
+    NotReady,
 }
 
 /// The `[selection]` section of the config: the quick action and the gates it runs behind.
@@ -315,14 +332,17 @@ pub(crate) fn selection_specs() -> Vec<SettingSpec> {
             Kind::Enum(QuickAction::ALL.map(QuickAction::as_config).to_vec()),
             json!(defaults.quick_action.as_config()),
             toolcrab_ui::i18n::english(
-                "What happens by itself when you select text: nothing, or copy (the selection goes \
+                "What happens by itself when you select text: nothing; copy (the selection goes \
                  to the clipboard at once, as if you had copied it; needs the Clipboard module \
-                 on). Password fields are never read. In Chromium browsers (Chrome, Edge, \
-                 Brave…) Toolcrab turns on the browser's accessibility mode while it copies; \
-                 window-arranging tools may move those windows less smoothly.",
-                "What happens by itself when you select text: nothing, or copy (the selection goes \
+                 on); or read_aloud (the selection is read aloud at once; needs the Read aloud \
+                 module on with its voice model). Password fields are never read. In Chromium \
+                 browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility \
+                 mode while it reads selections; window-arranging tools may move those windows \
+                 less smoothly.",
+                "What happens by itself when you select text: nothing; copy (the selection goes \
                  to the clipboard at once, as if you had copied it; needs the Clipboard module \
-                 on). Password fields are never read.",
+                 on); or read_aloud (the selection is read aloud at once; needs the Read aloud \
+                 module on with its voice model). Password fields are never read.",
             ),
         ),
         spec(
@@ -2416,6 +2436,39 @@ mod tests {
         }
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("future = 1"), "{saved}");
+    }
+
+    #[test]
+    fn each_quick_action_word_round_trips_and_only_copy_turns_the_copier_on() {
+        assert_eq!(
+            QuickAction::ALL.map(QuickAction::as_config),
+            ["nothing", "copy", "read_aloud"]
+        );
+        for action in QuickAction::ALL {
+            let word = action.as_config();
+            let text = format!("[selection]\nquick_action = \"{word}\"\n");
+            let section = settings_from(&text)
+                .section::<SelectionSettings>(SELECTION)
+                .unwrap();
+            assert_eq!(section.quick_action, action, "{word}");
+            let mut settings = toolcrab_core::Settings::default();
+            settings.set_key(SELECTION, "quick_action", word);
+            assert_eq!(
+                settings.section::<SelectionSettings>(SELECTION).unwrap(),
+                section,
+                "{word}"
+            );
+            assert_eq!(
+                section.select_switches().on,
+                action == QuickAction::Copy,
+                "{word}"
+            );
+        }
+        assert!(
+            settings_from("[selection]\nquick_action = \"readaloud\"\n")
+                .section::<SelectionSettings>(SELECTION)
+                .is_err()
+        );
     }
 
     #[test]

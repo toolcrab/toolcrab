@@ -15,8 +15,7 @@ use toolcrab_platform::{
     PasteboardRead, PasteboardSnapshot, Pid, PressWindow, RichText, SelectionEnd, SelectionRead,
     TextBlock,
 };
-use toolcrab_ui::Lucide;
-use toolcrab_ui::feature::SelectionAction;
+use toolcrab_ui::feature::{FeatureUi, SelectionAction, UiRegistry, read_given};
 use toolcrab_ui::host::Host;
 
 use super::act::{Clicks, OpenBoard};
@@ -246,11 +245,29 @@ pub fn action(id: &'static str, ready: &Rc<Cell<bool>>, runs: &Runs) -> Selectio
     let (ready, runs) = (ready.clone(), runs.clone());
     SelectionAction {
         id,
-        title_key: toolcrab_ui::key!("settings.pages.read_aloud"),
-        icon: Lucide::TextQuote,
+        title_key: read_given::TITLE_KEY,
+        icon: read_given::ICON,
         ready: Rc::new(move |_| ready.get()),
         run: Rc::new(move |given, _| runs.borrow_mut().push((given.text, given.blocks))),
     }
+}
+
+/// A feature that offers the actions it holds on a selection.
+struct Offers(Vec<SelectionAction>);
+
+impl FeatureUi for Offers {
+    fn id(&self) -> &'static str {
+        "offers"
+    }
+
+    fn selection_actions(&self) -> Vec<SelectionAction> {
+        self.0.clone()
+    }
+}
+
+/// Registers one feature that offers `actions` on a selection.
+pub fn register(actions: Vec<SelectionAction>, cx: &mut App) {
+    cx.set_global(UiRegistry(vec![Rc::new(Offers(actions))]));
 }
 
 /// Whether `receiver` got a `Msg::Clicked`, and nothing else.

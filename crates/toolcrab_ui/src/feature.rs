@@ -107,6 +107,18 @@ pub struct SelectionAction {
 /// Runs a selection action on what it is handed (`SelectionAction::run`).
 pub type RunOnGiven = Rc<dyn Fn(Given, &mut App)>;
 
+/// Read aloud's action on a selected text, named here so the quick action of that name (declared
+/// by the clipboard, which does not depend on Read aloud) shows it the same way.
+pub mod read_given {
+    use crate::Lucide;
+
+    /// Its id (`SelectionAction::id`).
+    pub const ID: &str = "read_aloud.read_given";
+    /// The key of its title.
+    pub const TITLE_KEY: &str = crate::key!("settings.pages.read_aloud");
+    pub const ICON: Lucide = Lucide::TextQuote;
+}
+
 /// The UI of one feature. Every method has a default, so a feature declares only what it shows.
 pub trait FeatureUi {
     /// The feature id (`Feature::id`).

@@ -457,7 +457,7 @@ settings:
     select_fields_description:
       macos: "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
       others: "Her seçim, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda (başlangıçta terminaller), çünkü bu sistem metin alanlarını diğer metinlerden ayırt edemiyor."
-    select_apps_description: "Her yerde: uygulamadaki her seçim kopyalanır, metin alanlarında da. Kapalı: hiçbiri. Hiçbir şey kopyalamayan bir terminalde onun kendi seçince kopyalama ayarı açılmalı; tmux’ta set -g set-clipboard on eklenmeli."
+    select_apps_description: "Her yerde: hızlı eylem uygulamadaki her seçimde çalışır, metin alanlarında da. Kapalı: hiçbirinde. Seçimleri okunmayan bir terminalde onun kendi seçince kopyalama ayarı açılmalı; tmux’ta set -g set-clipboard on eklenmeli."
     select_remove: "%{app} içinde yukarıdaki anahtarları kullan"
     allow_accessibility:
       macos: "Sistem Ayarları'nda izin ver…"
@@ -474,10 +474,13 @@ settings:
       macos: "Finder'da Göster"
       others: "%{file_manager} Uygulamasında Göster"
   selection:
-    quick_action_description: "Metin seçtiğinizde kendiliğinden olan. Kopyala: seçim, kopyalanmış gibi panoya gider."
+    quick_action_description: "Metin seçtiğinizde kendiliğinden olan. Kopyala: seçim, kopyalanmış gibi panoya gider. Sesli okuma: seçim sesli okunur."
     nothing: "Hiçbir şey"
     copy: "Kopyala"
     clipboard_off: "Kopyala yalnızca “Pano geçmişi” açıkken çalışır: Modüller'de açın."
+    read_aloud_description: "Seçilen metin hemen sesli okunur. Parola alanları asla okunmaz."
+    read_aloud_off: "Sesli okuma yalnızca modülü açıkken çalışır: Modüller'de açın."
+    read_aloud_not_ready: "Sesli okuma, ses modeli hazır olduğunda çalışır: Sesli okuma sayfasından indirin."
     compact: "Kompakt"
     large: "Büyük"
   audio:

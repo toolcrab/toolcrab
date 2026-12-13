@@ -158,7 +158,7 @@ fn every_feature_has_its_texts() {
 
 #[test]
 fn every_page_has_its_own_sidebar_position_in_order() {
-    let all = pages(&crate::features::uis());
+    let all = pages(&crate::features::uis(), false);
     let positions = SettingsPage::all()
         .into_iter()
         .map(|page| page.index(&all))
@@ -181,6 +181,7 @@ fn every_page_has_its_own_sidebar_position_in_order() {
     assert_eq!(SettingsPage::ABOUT.index(&all), 14, "the last page");
     let none = listed(
         &crate::features::uis(),
+        false,
         &Config::default(),
         &Capabilities::NONE,
     );
@@ -233,6 +234,33 @@ fn the_button_size_row_shows_only_while_the_buttons_are_on() {
         [json!("selection.buttons"), json!("selection.button_size")]
     );
     assert_eq!(settings_of(false), [json!("selection.buttons")]);
+}
+
+#[test]
+fn the_selection_page_tells_whether_read_aloud_can_run_and_keeps_the_gates() {
+    let first_group = |action: &str, module_on: bool, ready: bool| {
+        let mut config = Config::default();
+        config.set_key(toolcrab_clipboard::SELECTION, "quick_action", action);
+        config
+            .features
+            .insert(toolcrab_read_aloud::ID.into(), module_on);
+        let groups = (super::app_pages::selection_page(ready).groups)(&config, &Capabilities::ALL);
+        let rows: Vec<String> = groups[0].rows.iter().map(|row| row.label.text()).collect();
+        let description = groups[0].rows[0].description.as_ref().unwrap().text();
+        (description, rows)
+    };
+    let copy_rows = first_group("copy", true, false).1;
+    assert!(copy_rows.len() > 1, "the gates");
+    for (module_on, ready, key) in [
+        (true, true, "settings.selection.read_aloud_description"),
+        (false, true, "settings.selection.read_aloud_off"),
+        (false, false, "settings.selection.read_aloud_off"),
+        (true, false, "settings.selection.read_aloud_not_ready"),
+    ] {
+        let (description, rows) = first_group("read_aloud", module_on, ready);
+        assert_eq!(description, t!(key), "module on {module_on}, ready {ready}");
+        assert_eq!(rows, copy_rows, "the same gates as Copy");
+    }
 }
 
 /// Every session to check: all absent, all available, each capability absent alone, each one
@@ -291,7 +319,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
         let every: Vec<&str> = SettingsPage::all().iter().map(|page| page.id()).collect();
         assert_eq!(ids, every, "every page, in order");
         for page in &all {
-            let declared: Vec<String> = match pages(&uis)
+            let declared: Vec<String> = match pages(&uis, false)
                 .into_iter()
                 .find(|which| which.id == page.id)
                 .map(|which| which.body)
@@ -1625,7 +1653,7 @@ fn a_list_keeps_only_the_words_its_setting_knows_each_once_in_order() {
 
 /// The registry settings a listed row edits with `settings` and `capabilities`.
 fn listed_settings(settings: &Config, capabilities: &Capabilities) -> BTreeSet<String> {
-    listed(&crate::features::uis(), settings, capabilities)
+    listed(&crate::features::uis(), false, settings, capabilities)
         .into_iter()
         .flat_map(|page| match page.body {
             Body::Declared(spec) => spec

@@ -457,7 +457,7 @@ settings:
     select_fields_description:
       macos: "Textfelder und Editoren, in jeder App. Aus: nur in den Apps unten mit „Überall“."
       others: "Jede Markierung, in jeder App. Aus: nur in den Apps unten mit „Überall“ (anfangs die Terminals), da dieses System Textfelder nicht von anderem Text unterscheiden kann."
-    select_apps_description: "Überall: Jede Markierung in der App wird kopiert, auch in Textfeldern. Aus: keine. Kopiert ein Terminal nichts, muss dort dessen eigenes Kopieren beim Markieren eingeschaltet werden; in tmux set -g set-clipboard on hinzufügen."
+    select_apps_description: "Überall: Die Schnellaktion wirkt bei jeder Markierung in der App, auch in Textfeldern. Aus: bei keiner. Liest Toolcrab in einem Terminal keine Markierung, muss dort dessen eigenes Kopieren beim Markieren eingeschaltet werden; in tmux set -g set-clipboard on hinzufügen."
     select_remove: "Für %{app} die Schalter oben verwenden"
     allow_accessibility:
       macos: "In Systemeinstellungen erlauben …"
@@ -474,10 +474,13 @@ settings:
       macos: "Im Finder zeigen"
       others: "In „%{file_manager}“ zeigen"
   selection:
-    quick_action_description: "Was von selbst passiert, wenn Text markiert wird. Kopieren: Die Markierung kommt in die Zwischenablage, als wäre sie kopiert worden."
+    quick_action_description: "Was von selbst passiert, wenn Text markiert wird. Kopieren: Die Markierung kommt in die Zwischenablage, als wäre sie kopiert worden. Vorlesen: Die Markierung wird vorgelesen."
     nothing: "Nichts"
     copy: "Kopieren"
     clipboard_off: "Kopieren wirkt nur, solange der „Zwischenablage-Verlauf“ an ist: in „Module“ einschalten."
+    read_aloud_description: "Markierter Text wird sofort vorgelesen. Passwortfelder werden nie gelesen."
+    read_aloud_off: "Vorlesen wirkt nur, solange sein Modul an ist: in „Module“ einschalten."
+    read_aloud_not_ready: "Vorlesen wirkt, sobald sein Stimmmodell bereit ist: auf der Seite „Vorlesen“ herunterladen."
     compact: "Kompakt"
     large: "Groß"
   audio:

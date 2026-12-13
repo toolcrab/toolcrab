@@ -465,7 +465,7 @@ settings:
     select_fields_description:
       macos: "Text fields and editors, in every app. Off: only in the apps below set to Everywhere."
       others: "Every selection, in every app. Off: only in the apps below set to Everywhere (at first, the terminals), as this system cannot tell text fields from other text."
-    select_apps_description: "Everywhere: every selection in the app is copied, in text fields too. Off: none. A terminal that copies nothing needs its own copy on select turned on; in tmux, add set -g set-clipboard on."
+    select_apps_description: "Everywhere: the quick action runs on every selection in the app, in text fields too. Off: on none. A terminal whose selections are not read needs its own copy on select turned on; in tmux, add set -g set-clipboard on."
     select_remove: "Use the switches above in %{app}"
     allow_accessibility:
       macos: Allow in System Settings…
@@ -482,10 +482,13 @@ settings:
       macos: Reveal in Finder
       others: "Reveal in %{file_manager}"
   selection:
-    quick_action_description: "What happens by itself when you select text. Copy: the selection goes to the clipboard, as if you had copied it."
+    quick_action_description: "What happens by itself when you select text. Copy: the selection goes to the clipboard, as if you had copied it. Read aloud: the selection is read aloud."
     nothing: "Nothing"
     copy: "Copy"
     clipboard_off: "Copy works while Clipboard history is on: turn it on in Modules."
+    read_aloud_description: "Selected text is read aloud at once. Password fields are never read."
+    read_aloud_off: "Read aloud works while its module is on: turn it on in Modules."
+    read_aloud_not_ready: "Read aloud works once its voice model is ready: download it on the Read aloud page."
     compact: "Compact"
     large: "Large"
   audio:

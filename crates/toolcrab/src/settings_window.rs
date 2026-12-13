@@ -45,7 +45,7 @@ impl SettingsPage {
 
     /// Every page, in sidebar order.
     pub fn all() -> Vec<SettingsPage> {
-        pages(&crate::features::uis())
+        pages(&crate::features::uis(), false)
             .iter()
             .map(|page| SettingsPage(page.id))
             .collect()
@@ -54,7 +54,7 @@ impl SettingsPage {
     /// The pages the sidebar lists with `settings` where the session offers `capabilities`, in
     /// sidebar order: the only pages `window.open --page` offers.
     pub fn listed(settings: &Config, capabilities: &Capabilities) -> Vec<SettingsPage> {
-        listed(&crate::features::uis(), settings, capabilities)
+        listed(&crate::features::uis(), false, settings, capabilities)
             .iter()
             .map(|page| SettingsPage(page.id))
             .collect()
@@ -75,7 +75,7 @@ impl SettingsPage {
     /// Its icon in the sidebar.
     #[cfg(test)]
     pub(crate) fn lucide(self) -> Lucide {
-        pages(&crate::features::uis())
+        pages(&crate::features::uis(), false)
             .iter()
             .find(|page| page.id == self.0)
             .map_or(Lucide::Settings, |page| page.icon)
@@ -84,7 +84,7 @@ impl SettingsPage {
     /// The page's name in the sidebar, in the user's language.
     #[cfg(test)]
     pub fn label(self) -> String {
-        pages(&crate::features::uis())
+        pages(&crate::features::uis(), false)
             .iter()
             .find(|page| page.id == self.0)
             .map_or_else(String::new, |page| t!(page.label_key))
@@ -118,11 +118,13 @@ impl Page {
 }
 
 /// Every page in sidebar order: General, Modules, Agents, then the Island and Selection pages
-/// and the features' pages by rank, and About last.
-fn pages(uis: &UiRegistry) -> Vec<Page> {
+/// and the features' pages by rank, and About last. `read_aloud_ready`: whether Read aloud's
+/// selection action is ready, for the Selection page; known only with a running app, so what is
+/// decided without one passes false.
+fn pages(uis: &UiRegistry, read_aloud_ready: bool) -> Vec<Page> {
     let mut ranked: Vec<PageSpec> = uis.pages();
     ranked.push(app_pages::island_page());
-    ranked.push(app_pages::selection_page());
+    ranked.push(app_pages::selection_page(read_aloud_ready));
     ranked.sort_by_key(|page| page.rank);
     let mut pages = vec![
         Page::declared(app_pages::general_page(
@@ -155,8 +157,13 @@ fn pages(uis: &UiRegistry) -> Vec<Page> {
 
 /// The pages the sidebar lists with `settings` where the session offers `capabilities`: not a
 /// page that needs what the session lacks (`section_needs`), nor one left with nothing to show.
-fn listed(uis: &UiRegistry, settings: &Config, capabilities: &Capabilities) -> Vec<Page> {
-    pages(uis)
+fn listed(
+    uis: &UiRegistry,
+    read_aloud_ready: bool,
+    settings: &Config,
+    capabilities: &Capabilities,
+) -> Vec<Page> {
+    pages(uis, read_aloud_ready)
         .into_iter()
         .filter(|page| {
             capabilities.offers(section_needs(page.id))
@@ -227,7 +234,7 @@ pub(crate) fn section_needs(section: &str) -> Option<toolcrab_platform::Capabili
 /// (its page's need and its own), the pages built with the default settings.
 fn edited_settings(uis: &UiRegistry) -> Vec<(String, [Option<toolcrab_platform::Capability>; 2])> {
     let settings = Config::default();
-    pages(uis)
+    pages(uis, false)
         .into_iter()
         .flat_map(|page| {
             let page_needs = section_needs(page.id);
@@ -251,7 +258,7 @@ fn edited_settings(uis: &UiRegistry) -> Vec<(String, [Option<toolcrab_platform::
 /// page with what it needs and its items (declared rows, modules, agent switches) with theirs.
 #[cfg(test)]
 pub(crate) fn outline(settings: &Config, capabilities: &Capabilities) -> Vec<OutlinePage> {
-    listed(&crate::features::uis(), settings, capabilities)
+    listed(&crate::features::uis(), false, settings, capabilities)
         .into_iter()
         .map(|page| OutlinePage {
             id: page.id,
@@ -300,7 +307,7 @@ pub(crate) struct OutlinePage {
 /// The declared pages (all but Modules and Agents), in sidebar order.
 #[cfg(test)]
 pub(crate) fn declared_pages() -> Vec<PageSpec> {
-    pages(&crate::features::uis())
+    pages(&crate::features::uis(), false)
         .into_iter()
         .filter_map(|page| match page.body {
             Body::Declared(spec) => Some(spec),
@@ -343,7 +350,9 @@ pub fn settings(
     let uis = cx.global::<UiRegistry>();
     let now = settings::get(cx);
     let capabilities = toolcrab_platform::capabilities();
-    let listed = listed(uis, now, &capabilities);
+    let read_aloud_ready =
+        crate::pill::ready_action(toolcrab_clipboard::QuickAction::ReadAloud, cx).is_some();
+    let listed = listed(uis, read_aloud_ready, now, &capabilities);
     Settings::new(id.into())
         .default_selected_index(SelectIndex {
             page_ix: page.index(&listed),

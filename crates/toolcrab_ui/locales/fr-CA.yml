@@ -463,7 +463,7 @@ settings:
     select_fields_description:
       macos: "Champs de texte et éditeurs, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout."
       others: "Toute sélection, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout (au départ, les terminaux), car ce système ne distingue pas les champs de texte du reste du texte."
-    select_apps_description: "Partout : chaque sélection dans l’app est copiée, même dans les champs de texte. Désactivé : aucune. Si un terminal ne copie rien, activez sa propre copie à la sélection ; dans tmux, ajoutez set -g set-clipboard on."
+    select_apps_description: "Partout : l’action rapide agit sur chaque sélection dans l’app, même dans les champs de texte. Désactivé : sur aucune. Si les sélections d’un terminal ne sont pas lues, activez sa propre copie à la sélection ; dans tmux, ajoutez set -g set-clipboard on."
     select_remove: "Utiliser les réglages ci-dessus dans %{app}"
     allow_accessibility:
       macos: "Autoriser dans Réglages Système…"
@@ -480,10 +480,13 @@ settings:
       macos: "Afficher dans le Finder"
       others: "Afficher dans %{file_manager}"
   selection:
-    quick_action_description: "Ce qui se passe tout seul quand vous sélectionnez du texte. Copier : la sélection va dans le presse-papiers, comme si vous l’aviez copiée."
+    quick_action_description: "Ce qui se passe tout seul quand vous sélectionnez du texte. Copier : la sélection va dans le presse-papiers, comme si vous l’aviez copiée. Lecture à voix haute : la sélection est lue à voix haute."
     nothing: "Rien"
     copy: "Copier"
     clipboard_off: "Copier fonctionne tant que l’Historique du presse-papiers est activé : activez-le dans Modules."
+    read_aloud_description: "Le texte sélectionné est lu à voix haute aussitôt. Les champs de mot de passe ne sont jamais lus."
+    read_aloud_off: "La lecture à voix haute fonctionne tant que son module est activé : activez-le dans Modules."
+    read_aloud_not_ready: "La lecture à voix haute fonctionne dès que son modèle vocal est prêt : téléchargez-le sur la page Lecture à voix haute."
     compact: "Compacte"
     large: "Grande"
   audio:
@@ -1842,7 +1845,7 @@ processes:
 pill:
   notice:
     no_text: "Impossible d'obtenir le texte sélectionné"
-  quick_action: "%{action} chaque sélection"
+  quick_action: "%{action} à chaque sélection"
 
 read_aloud:
   voices:

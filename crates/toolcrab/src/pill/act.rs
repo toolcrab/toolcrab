@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _};
 use serde_json::json;
-use toolcrab_clipboard::{QuickAction, SELECTION, SelectionSettings};
+use toolcrab_clipboard::{QuickAction, Readiness, SELECTION, SelectionSettings};
+use toolcrab_core::Settings;
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::selection::{Fetched, Inbox, PressEngine};
 use toolcrab_platform::{CopyOffer, Pasteboard, PasteboardContent, PasteboardRead, Pid};
-use toolcrab_ui::feature::{Given, SelectionAction, UiRegistry};
+use toolcrab_ui::feature::{Given, SelectionAction, UiRegistry, read_given};
 use toolcrab_ui::{Lucide, host, key};
 
 use super::{Events, Msg, PillSource};
@@ -72,12 +73,46 @@ pub fn buttons(actions: Vec<SelectionAction>, cx: &App) -> Vec<PillButton> {
         .collect()
 }
 
+/// The id of the selection action that quick action `action` runs; `None` for those the
+/// clipboard runs itself.
+fn selection_action(action: QuickAction) -> Option<&'static str> {
+    match action {
+        QuickAction::Nothing | QuickAction::Copy => None,
+        QuickAction::ReadAloud => Some(read_given::ID),
+    }
+}
+
+/// The registered selection action that `action` runs, while it is ready.
+pub fn ready_action(action: QuickAction, cx: &App) -> Option<SelectionAction> {
+    let id = selection_action(action)?;
+    registered_actions(cx)
+        .into_iter()
+        .find(|registered| registered.id == id && (registered.ready)(cx))
+}
+
+/// How the quick action Read aloud stands with `settings` while its selection action is
+/// `ready` or not.
+pub fn read_aloud_readiness(settings: &Settings, ready: bool) -> Readiness {
+    if !settings.feature_enabled(toolcrab_read_aloud::ID) {
+        Readiness::ModuleOff
+    } else if ready {
+        Readiness::Ready
+    } else {
+        Readiness::NotReady
+    }
+}
+
 /// The quick actions offered as toggles now: each that does something and can run.
 pub fn toggles(cx: &App) -> Vec<QuickAction> {
     let settings = crate::settings::get(cx);
+    let read_aloud =
+        read_aloud_readiness(settings, ready_action(QuickAction::ReadAloud, cx).is_some());
     QuickAction::ALL
         .into_iter()
-        .filter(|action| *action != QuickAction::Nothing && action.can_run(settings))
+        .filter(|action| {
+            *action != QuickAction::Nothing
+                && action.readiness(settings, read_aloud) == Readiness::Ready
+        })
         .collect()
 }
 

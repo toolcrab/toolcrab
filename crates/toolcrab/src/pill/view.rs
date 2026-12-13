@@ -387,9 +387,10 @@ mod tests {
     use toolcrab_platform::ScreenRect;
 
     use super::super::test_support::{
-        Runs, Writes, action, clicked, clicks, install_host, offer, stored, text_source,
+        Runs, Writes, action, clicked, clicks, install_host, offer, register, stored, text_source,
     };
     use super::*;
+    use toolcrab_ui::feature::read_given;
 
     /// A window of the pill's size holding it.
     struct Frame {
@@ -439,7 +440,7 @@ mod tests {
             .iter()
             .flat_map(|locale| [(locale, &COMPACT), (locale, &LARGE)])
         {
-            let toggles = vec![QuickAction::Copy];
+            let toggles = vec![QuickAction::Copy, QuickAction::ReadAloud];
             let laid =
                 cx.update(|cx| layout(two_buttons(&ready, &runs), toggles, locale, metrics, cx));
             let size = laid.size;
@@ -449,12 +450,13 @@ mod tests {
             }
             let close_key = key!("menus.window.close");
             assert_ne!(laid.close.as_ref(), close_key, "{locale}");
-            let label = laid.toggles[0].label.as_ref();
-            assert!(!label.contains("pill.quick_action") && !label.contains("%{"));
-            assert!(
-                label.contains(&i18n::text_in(locale, QuickAction::Copy.label_key(), &[])),
-                "{locale}: {label}"
-            );
+            assert_eq!(laid.toggles.len(), 2);
+            for toggle in &laid.toggles {
+                let label = toggle.label.as_ref();
+                assert!(!label.contains("pill.quick_action") && !label.contains("%{"));
+                let name = i18n::text_in(locale, toggle.action.label_key(), &[]);
+                assert!(label.contains(&name), "{locale}: {label}");
+            }
             let (clicks, _receiver, _listener) =
                 clicks(text_source("one two"), Writes::default().open());
             let (_, window) = cx.add_window_view(|_, cx| Frame {
@@ -476,7 +478,11 @@ mod tests {
                     "{locale}: {selector} inside the pill"
                 );
             }
-            for selector in ["pill-pill.quick.copy", "pill-pill.close"] {
+            for selector in [
+                "pill-pill.quick.copy",
+                "pill-pill.quick.read_aloud",
+                "pill-pill.close",
+            ] {
                 let bounds = window.debug_bounds(selector).expect("drawn");
                 let side = (bounds.size.width, bounds.size.height);
                 let side = (f64::from(f32::from(side.0)), f64::from(f32::from(side.1)));
@@ -556,6 +562,99 @@ mod tests {
         click_on(window, "pill-pill.copy");
         assert!(clicked(&mut receiver), "a button still acts");
         assert_eq!(board.written(), [("one two".into(), false, false)]);
+    }
+
+    #[gpui::test]
+    fn read_aloud_is_offered_only_while_its_action_is_ready(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(false)), Runs::default());
+        let offered = |cx: &mut TestAppContext| cx.update(|cx| act::toggles(cx));
+        let with = |module_on: bool| {
+            let mut settings = Settings::default();
+            settings
+                .features
+                .insert(toolcrab_read_aloud::ID.into(), module_on);
+            settings
+        };
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, with(true));
+        });
+        assert_eq!(offered(cx), [QuickAction::Copy], "no registered action");
+        cx.update(|cx| register(vec![action(read_given::ID, &ready, &runs)], cx));
+        assert_eq!(
+            offered(cx),
+            [QuickAction::Copy],
+            "its voice model is not ready"
+        );
+        ready.set(true);
+        assert_eq!(offered(cx), [QuickAction::Copy, QuickAction::ReadAloud]);
+        cx.update(|cx| crate::settings::store_for_test(cx, with(false)));
+        assert_eq!(offered(cx), [QuickAction::Copy], "its module is off");
+        cx.update(|cx| {
+            crate::settings::store_for_test(cx, with(true));
+            register(vec![action("a.read", &ready, &runs)], cx);
+        });
+        assert_eq!(offered(cx), [QuickAction::Copy], "another ready action");
+        assert!(runs.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn the_toggles_take_turns_and_a_click_on_the_active_one_turns_it_off(cx: &mut TestAppContext) {
+        let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
+        let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
+        let laid = cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            install_host(cx);
+            register(vec![action(read_given::ID, &ready, &runs)], cx);
+            layout(
+                two_buttons(&ready, &runs),
+                act::toggles(cx),
+                "en",
+                &COMPACT,
+                cx,
+            )
+        });
+        let labels: Vec<&str> = laid
+            .toggles
+            .iter()
+            .map(|toggle| toggle.label.as_ref())
+            .collect();
+        assert_eq!(
+            labels,
+            ["Copy every selection", "Read aloud every selection"]
+        );
+        let size = laid.size;
+        let (_, window) = cx.add_window_view(|_, cx| Frame {
+            size,
+            pill: cx.new(|_| PillView::new(laid, clicks)),
+        });
+        window.run_until_parked();
+        let (copy, read) = ("pill-pill.quick.copy", "pill-pill.quick.read_aloud");
+        for (selector, then) in [
+            (read, QuickAction::ReadAloud),
+            (copy, QuickAction::Copy),
+            (copy, QuickAction::Nothing),
+            (read, QuickAction::ReadAloud),
+            (read, QuickAction::Nothing),
+        ] {
+            click_on(window, selector);
+            assert_eq!(selected_quick_action(window), then, "{selector}");
+        }
+        let word = |word: &str| ("selection.quick_action".to_owned(), serde_json::json!(word));
+        assert_eq!(
+            window.update(|_, cx| stored(cx)),
+            [
+                word("read_aloud"),
+                word("copy"),
+                word("nothing"),
+                word("read_aloud"),
+                word("nothing")
+            ]
+        );
+        assert!(receiver.try_recv().is_err(), "no Clicked, the pill stays");
+        assert!(runs.borrow().is_empty(), "nothing is read by itself");
+        assert!(board.written().is_empty());
     }
 
     #[gpui::test]

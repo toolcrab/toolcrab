@@ -463,7 +463,7 @@ settings:
     select_fields_description:
       macos: "Campi di testo ed editor, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque."
       others: "Ogni selezione, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque (all’inizio, i terminali), perché questo sistema non distingue i campi di testo dal resto del testo."
-    select_apps_description: "Ovunque: ogni selezione nell’app viene copiata, anche nei campi di testo. Disattivato: nessuna. Se un terminale non copia nulla, attiva la sua copia alla selezione; in tmux aggiungi set -g set-clipboard on."
+    select_apps_description: "Ovunque: l’azione rapida agisce su ogni selezione nell’app, anche nei campi di testo. Disattivato: su nessuna. Se le selezioni di un terminale non vengono lette, attiva la sua copia alla selezione; in tmux aggiungi set -g set-clipboard on."
     select_remove: "Usa gli interruttori qui sopra in %{app}"
     allow_accessibility:
       macos: Consenti in Impostazioni di Sistema…
@@ -480,10 +480,13 @@ settings:
       macos: Mostra nel Finder
       others: "Mostra in %{file_manager}"
   selection:
-    quick_action_description: "Cosa succede da sé quando selezioni del testo. Copia: la selezione va negli appunti, come se l’avessi copiata."
+    quick_action_description: "Cosa succede da sé quando selezioni del testo. Copia: la selezione va negli appunti, come se l’avessi copiata. Lettura ad alta voce: la selezione viene letta ad alta voce."
     nothing: "Niente"
     copy: "Copia"
     clipboard_off: "Copia funziona finché Cronologia appunti è attiva: attivala in Moduli."
+    read_aloud_description: "Il testo selezionato viene letto subito ad alta voce. I campi password non vengono mai letti."
+    read_aloud_off: "Lettura ad alta voce funziona finché il suo modulo è attivo: attivalo in Moduli."
+    read_aloud_not_ready: "Lettura ad alta voce funziona quando il suo modello vocale è pronto: scaricalo nella pagina Lettura ad alta voce."
     compact: "Compatta"
     large: "Grande"
   audio:
@@ -1845,7 +1848,7 @@ processes:
 pill:
   notice:
     no_text: "Impossibile ottenere il testo selezionato"
-  quick_action: "%{action} ogni selezione"
+  quick_action: "%{action} a ogni selezione"
 
 read_aloud:
   voices:

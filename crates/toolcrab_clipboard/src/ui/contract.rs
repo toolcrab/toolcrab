@@ -14,7 +14,9 @@ use gpui_component::{Disableable, Sizable, v_flex};
 use toolcrab_core::Settings;
 use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::capture::{CaptureMode, mode_of};
-use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
+use toolcrab_ui::feature::{
+    FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec, read_given,
+};
 use toolcrab_ui::settings_page::{
     Control, Group, PageSpec, PermissionNeed, Row, Text, capped, paste_permission,
 };
@@ -28,7 +30,8 @@ use crate::service::{LoadDamage, PasswordMode};
 use toolcrab_platform::Capability;
 
 use crate::{
-    ClipboardFeature, ClipboardHandle, ClipboardSettings, QuickAction, SELECTION, SelectionSettings,
+    ClipboardFeature, ClipboardHandle, ClipboardSettings, QuickAction, Readiness, SELECTION,
+    SelectionSettings,
 };
 
 const ID: &str = "clipboard";
@@ -546,22 +549,25 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     ]
 }
 
-/// The groups of the Selection page (`settings`: the config they show): the quick action and,
-/// while one is chosen, the gates it runs behind.
-pub fn selection_groups(settings: &Settings) -> Vec<Group> {
-    let section = host::read_section::<SelectionSettings>(settings, SELECTION).0;
+/// The groups of the Selection page (`settings`: the config they show; `read_aloud`: how Read
+/// aloud stands, which only the app knows): the quick action and, while one is chosen, the gates
+/// it runs behind.
+pub fn selection_groups(settings: &Settings, read_aloud: Readiness) -> Vec<Group> {
+    let action = host::read_section::<SelectionSettings>(settings, SELECTION)
+        .0
+        .quick_action;
     vec![quick_action_group(
-        section.quick_action,
-        QuickAction::Copy.can_run(settings),
+        action,
+        action.readiness(settings, read_aloud),
         toolcrab_platform::selection_tells_editability(),
     )]
 }
 
 /// The quick action: its choice, and while one is chosen the kinds of text (text that cannot be
 /// edited only where the system tells it apart: `tells_editability`), the per-app list and the
-/// permission it needs (on a system where reading the selection needs one). Copy runs in the
-/// clipboard, so while `clipboard_on` is false its description only says to turn the module on.
-fn quick_action_group(action: QuickAction, clipboard_on: bool, tells_editability: bool) -> Group {
+/// permission it needs (on a system where reading the selection needs one). While the chosen
+/// action is not `Ready`, its description says what it waits for instead of what it does.
+fn quick_action_group(action: QuickAction, readiness: Readiness, tells_editability: bool) -> Group {
     let row = |label, control, description| {
         Row::new(Text::SettingLabel(label), control)
             .description(description)
@@ -576,13 +582,20 @@ fn quick_action_group(action: QuickAction, clipboard_on: bool, tells_editability
             )
         })
         .collect();
-    let description = match (action, clipboard_on) {
-        (QuickAction::Nothing, _) => Text::Key(key!("settings.selection.quick_action_description")),
-        (QuickAction::Copy, true) => {
-            Text::Key(key!("settings.clipboard.copy_on_select_description"))
+    let description = Text::Key(match (action, readiness) {
+        (QuickAction::Nothing, _) => key!("settings.selection.quick_action_description"),
+        (QuickAction::Copy, Readiness::ModuleOff) => key!("settings.selection.clipboard_off"),
+        (QuickAction::Copy, Readiness::Ready | Readiness::NotReady) => {
+            key!("settings.clipboard.copy_on_select_description")
         }
-        (QuickAction::Copy, false) => Text::Key(key!("settings.selection.clipboard_off")),
-    };
+        (QuickAction::ReadAloud, Readiness::Ready) => {
+            key!("settings.selection.read_aloud_description")
+        }
+        (QuickAction::ReadAloud, Readiness::ModuleOff) => key!("settings.selection.read_aloud_off"),
+        (QuickAction::ReadAloud, Readiness::NotReady) => {
+            key!("settings.selection.read_aloud_not_ready")
+        }
+    });
     let main = row(
         "selection.quick_action",
         Control::words("selection.quick_action", options, |cx| {
@@ -633,6 +646,7 @@ impl QuickAction {
         match self {
             QuickAction::Nothing => key!("settings.selection.nothing"),
             QuickAction::Copy => key!("settings.selection.copy"),
+            QuickAction::ReadAloud => read_given::TITLE_KEY,
         }
     }
 
@@ -641,15 +655,18 @@ impl QuickAction {
         match self {
             QuickAction::Nothing => Lucide::X,
             QuickAction::Copy => Lucide::Copy,
+            QuickAction::ReadAloud => read_given::ICON,
         }
     }
 
-    /// Whether it runs with `settings`: Copy runs in the clipboard, so only while that module
-    /// is on.
-    pub fn can_run(self, settings: &Settings) -> bool {
+    /// Whether it can run with `settings`: Copy runs in the clipboard, so only while that module
+    /// is on; Read aloud as the app tells (`read_aloud`).
+    pub fn readiness(self, settings: &Settings, read_aloud: Readiness) -> Readiness {
         match self {
-            QuickAction::Nothing => true,
-            QuickAction::Copy => settings.feature_enabled(ID),
+            QuickAction::Nothing => Readiness::Ready,
+            QuickAction::Copy if settings.feature_enabled(ID) => Readiness::Ready,
+            QuickAction::Copy => Readiness::ModuleOff,
+            QuickAction::ReadAloud => read_aloud,
         }
     }
 }
@@ -939,28 +956,36 @@ mod tests {
             group.rows.iter().map(|row| row.label.text()).collect()
         };
         let selection_rows = |settings: &Settings| -> Vec<Vec<String>> {
-            selection_groups(settings).iter().map(labels).collect()
+            selection_groups(settings, Readiness::Ready)
+                .iter()
+                .map(labels)
+                .collect()
         };
-        let mut on = Settings::default();
-        on.set_key(SELECTION, "quick_action", "copy");
         let main = t!("settings.specs.selection.quick_action.label");
         let tells = toolcrab_platform::selection_tells_editability();
         assert_eq!(
             selection_rows(&Settings::default()),
             [std::slice::from_ref(&main)]
         );
-        assert_eq!(
-            selection_rows(&on),
-            [labels(&quick_action_group(QuickAction::Copy, true, tells))],
-            "this system's"
-        );
+        for action in [QuickAction::Copy, QuickAction::ReadAloud] {
+            let mut on = Settings::default();
+            on.set_key(SELECTION, "quick_action", action.as_config());
+            assert_eq!(
+                selection_rows(&on),
+                [labels(&quick_action_group(action, Readiness::Ready, tells))],
+                "this system's"
+            );
+        }
         for tells in [true, false] {
             assert_eq!(
-                labels(&quick_action_group(QuickAction::Nothing, true, tells)),
+                labels(&quick_action_group(
+                    QuickAction::Nothing,
+                    Readiness::Ready,
+                    tells
+                )),
                 std::slice::from_ref(&main),
                 "off"
             );
-            let group = quick_action_group(QuickAction::Copy, true, tells);
             let mut expected = vec![main.clone()];
             if tells {
                 expected.push(t!("settings.specs.selection.read_only.label"));
@@ -972,43 +997,58 @@ mod tests {
             if toolcrab_platform::selection_needs_accessibility() {
                 expected.push(t!("settings.clipboard.permission"));
             }
-            assert_eq!(labels(&group), expected, "tells editability: {tells}");
+            let copy = quick_action_group(QuickAction::Copy, Readiness::Ready, tells);
+            assert_eq!(labels(&copy), expected, "tells editability: {tells}");
             assert!(
-                group
-                    .rows
+                copy.rows
                     .iter()
                     .all(|row| row.needs == Some(Capability::SelectionCopy)),
                 "hidden where selections cannot be read"
             );
             let apps = usize::from(tells) + 2;
-            assert!(group.rows[apps].vertical, "the app list is stacked");
-            assert_eq!(kinds(std::slice::from_ref(&group))[apps], "select-apps");
+            assert!(copy.rows[apps].vertical, "the app list is stacked");
+            assert_eq!(kinds(std::slice::from_ref(&copy))[apps], "select-apps");
+            for readiness in [Readiness::Ready, Readiness::ModuleOff, Readiness::NotReady] {
+                let read = quick_action_group(QuickAction::ReadAloud, readiness, tells);
+                assert_eq!(labels(&read), expected, "the gates of any quick action");
+                assert_eq!(
+                    kinds(std::slice::from_ref(&read)),
+                    kinds(std::slice::from_ref(&copy)),
+                    "{readiness:?}"
+                );
+            }
         }
+    }
+
+    /// The description of the quick action row while `action` is chosen and stands at
+    /// `readiness`.
+    fn description_of(action: QuickAction, readiness: Readiness) -> String {
+        quick_action_group(action, readiness, true).rows[0]
+            .description
+            .as_ref()
+            .unwrap()
+            .text()
     }
 
     #[test]
     fn copy_says_to_turn_on_the_clipboard_only_while_its_module_is_off() {
-        let description = |action, clipboard_on| {
-            quick_action_group(action, clipboard_on, true).rows[0]
-                .description
-                .as_ref()
-                .unwrap()
-                .text()
-        };
         let note = t!("settings.selection.clipboard_off");
         let copy = t!("settings.clipboard.copy_on_select_description");
-        assert_eq!(description(QuickAction::Copy, false), note);
-        assert_eq!(description(QuickAction::Copy, true), copy);
-        for clipboard_on in [true, false] {
+        assert_eq!(
+            description_of(QuickAction::Copy, Readiness::ModuleOff),
+            note
+        );
+        assert_eq!(description_of(QuickAction::Copy, Readiness::Ready), copy);
+        for readiness in [Readiness::Ready, Readiness::ModuleOff, Readiness::NotReady] {
             assert_eq!(
-                description(QuickAction::Nothing, clipboard_on),
+                description_of(QuickAction::Nothing, readiness),
                 t!("settings.selection.quick_action_description")
             );
         }
         let mut off = Settings::default();
         off.set_key(SELECTION, "quick_action", "copy");
         off.features.insert(ID.to_string(), false);
-        let shown = selection_groups(&off)[0].rows[0]
+        let shown = selection_groups(&off, Readiness::Ready)[0].rows[0]
             .description
             .as_ref()
             .unwrap()
@@ -1017,27 +1057,108 @@ mod tests {
     }
 
     #[test]
-    fn the_quick_action_offers_nothing_and_copy_with_the_config_words() {
+    fn read_aloud_says_what_it_does_or_what_it_waits_for() {
+        let mut chosen = Settings::default();
+        chosen.set_key(SELECTION, "quick_action", "read_aloud");
+        let shown = |readiness| {
+            selection_groups(&chosen, readiness)[0].rows[0]
+                .description
+                .as_ref()
+                .unwrap()
+                .text()
+        };
+        let cases = [
+            (
+                Readiness::Ready,
+                "Selected text is read aloud at once. Password fields are never read.",
+            ),
+            (
+                Readiness::ModuleOff,
+                "Read aloud works while its module is on: turn it on in Modules.",
+            ),
+            (
+                Readiness::NotReady,
+                "Read aloud works once its voice model is ready: download it on the Read aloud \
+                 page.",
+            ),
+        ];
+        for (readiness, text) in cases {
+            assert_eq!(description_of(QuickAction::ReadAloud, readiness), text);
+            assert_eq!(shown(readiness), text, "{readiness:?}");
+        }
+        assert_eq!(
+            QuickAction::ReadAloud.readiness(&Settings::default(), Readiness::NotReady),
+            Readiness::NotReady,
+            "only the app knows"
+        );
+        let mut clipboard_off = chosen.clone();
+        clipboard_off.features.insert(ID.to_string(), false);
+        assert_eq!(
+            shown(Readiness::Ready),
+            selection_groups(&clipboard_off, Readiness::Ready)[0].rows[0]
+                .description
+                .as_ref()
+                .unwrap()
+                .text(),
+            "the clipboard module does not matter"
+        );
+    }
+
+    #[test]
+    fn no_text_of_the_page_speaks_of_copying_while_read_aloud_is_chosen() {
+        for readiness in [Readiness::Ready, Readiness::ModuleOff, Readiness::NotReady] {
+            for tells in [true, false] {
+                for row in &quick_action_group(QuickAction::ReadAloud, readiness, tells).rows {
+                    for text in [Some(&row.label), row.description.as_ref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        // A terminal's own "copy on select" may be named, not a copy of ours.
+                        let text = text.text().to_lowercase();
+                        assert!(!text.contains("copied"), "{readiness:?}: {text}");
+                        assert!(!text.contains("to the clipboard"), "{readiness:?}: {text}");
+                        assert!(!text.contains("copy works"), "{readiness:?}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_quick_action_offers_each_with_its_config_word_and_name() {
         let Control::Dropdown {
             setting, options, ..
-        } = &quick_action_group(QuickAction::Nothing, true, true).rows[0].control
+        } = &quick_action_group(QuickAction::Nothing, Readiness::Ready, true).rows[0].control
         else {
             panic!("a dropdown");
         };
         assert_eq!(*setting, "selection.quick_action");
         let values: Vec<&str> = options.iter().map(|(value, _)| value.as_ref()).collect();
-        assert_eq!(values, ["nothing", "copy"]);
+        assert_eq!(values, ["nothing", "copy", "read_aloud"]);
         assert_eq!(
             options[1].1.as_ref(),
             t!("settings.selection.copy"),
             "a translated label"
+        );
+        assert_eq!(options[2].1.as_ref(), "Read aloud");
+        assert_eq!(
+            (
+                QuickAction::ReadAloud.label_key(),
+                QuickAction::ReadAloud.icon()
+            ),
+            (read_given::TITLE_KEY, read_given::ICON),
+            "named as Read aloud's action on a selection"
         );
     }
 
     #[test]
     fn text_that_cannot_be_edited_has_a_row_only_where_the_system_tells_it_apart() {
         let read_only = "selection.read_only".to_string();
-        let macos = kinds(&[quick_action_group(QuickAction::Copy, true, true)]);
+        let macos = kinds(&[quick_action_group(
+            QuickAction::Copy,
+            Readiness::Ready,
+            true,
+        )]);
         assert_eq!(
             macos[..3],
             [
@@ -1047,7 +1168,11 @@ mod tests {
             ]
         );
         assert_eq!(macos[3], "select-apps");
-        let x11 = kinds(&[quick_action_group(QuickAction::Copy, true, false)]);
+        let x11 = kinds(&[quick_action_group(
+            QuickAction::Copy,
+            Readiness::Ready,
+            false,
+        )]);
         assert!(!x11.contains(&read_only), "never a dead switch");
         assert_eq!(
             x11[..3],
@@ -1059,7 +1184,12 @@ mod tests {
         );
         assert_eq!(x11.len(), macos.len() - 1);
         assert_eq!(
-            kinds(&[quick_action_group(QuickAction::Nothing, true, true)]).len(),
+            kinds(&[quick_action_group(
+                QuickAction::Nothing,
+                Readiness::Ready,
+                true
+            )])
+            .len(),
             1,
             "off"
         );
@@ -1079,12 +1209,18 @@ mod tests {
     fn the_selection_page_is_dropped_where_selections_cannot_be_read() {
         use toolcrab_platform::{Capabilities, Support};
         use toolcrab_ui::settings_page::offered;
-        let mut on = Settings::default();
-        on.set_key(SELECTION, "quick_action", "copy");
-        for settings in [Settings::default(), on] {
+        let chosen = |word| {
+            let mut on = Settings::default();
+            on.set_key(SELECTION, "quick_action", word);
+            on
+        };
+        for settings in [Settings::default(), chosen("copy"), chosen("read_aloud")] {
             let without = Capabilities::ALL.with(Capability::SelectionCopy, Support::Absent);
-            assert!(offered(selection_groups(&settings), &without).is_empty());
-            assert!(!offered(selection_groups(&settings), &Capabilities::ALL).is_empty());
+            for read_aloud in [Readiness::Ready, Readiness::ModuleOff, Readiness::NotReady] {
+                let groups = || selection_groups(&settings, read_aloud);
+                assert!(offered(groups(), &without).is_empty());
+                assert!(!offered(groups(), &Capabilities::ALL).is_empty());
+            }
         }
     }
 

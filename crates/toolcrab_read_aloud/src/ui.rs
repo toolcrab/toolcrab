@@ -23,7 +23,9 @@ use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_fetch::set::ModelState;
 use toolcrab_ui::attention::Tone;
-use toolcrab_ui::feature::{Automatic, FeatureUi, HasUi, OnChange, QuickSpec, SelectionAction};
+use toolcrab_ui::feature::{
+    Automatic, FeatureUi, HasUi, OnChange, QuickSpec, SelectionAction, read_given,
+};
 use toolcrab_ui::follow;
 use toolcrab_ui::i18n::{bytes, speech_language_name};
 use toolcrab_ui::model_block::{self, ModelView};
@@ -232,16 +234,13 @@ impl FeatureUi for ReadAloudUi {
     }
 }
 
-/// The id of Read aloud's action on a selected text.
-const READ_GIVEN: &str = "read_aloud.read_given";
-
 /// Read aloud on a selected text, ready while the module runs with its voice model ready.
 fn read_given_action(shared: Arc<Shared>) -> SelectionAction {
     let asked = shared.clone();
     SelectionAction {
-        id: READ_GIVEN,
-        title_key: key!("settings.pages.read_aloud"),
-        icon: Lucide::TextQuote,
+        id: read_given::ID,
+        title_key: read_given::TITLE_KEY,
+        icon: read_given::ICON,
         ready: Rc::new(move |_| {
             asked
                 .status()

@@ -463,7 +463,7 @@ settings:
     select_fields_description:
       macos: "Campos de texto y editores, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes."
       others: "Cualquier selección, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes (al principio, las terminales), porque este sistema no distingue los campos de texto del resto del texto."
-    select_apps_description: "En todas partes: se copia cada selección en la app, también en campos de texto. Desactivado: ninguna. Si un terminal no copia nada, activa su propia copia al seleccionar; en tmux, agrega set -g set-clipboard on."
+    select_apps_description: "En todas partes: la acción rápida actúa en cada selección en la app, también en campos de texto. Desactivado: en ninguna. Si no se leen las selecciones de un terminal, activa su propia copia al seleccionar; en tmux, agrega set -g set-clipboard on."
     select_remove: "Usar los interruptores de arriba en %{app}"
     allow_accessibility:
       macos: "Permitir en Configuración del Sistema…"
@@ -480,10 +480,13 @@ settings:
       macos: "Mostrar en Finder"
       others: "Mostrar en %{file_manager}"
   selection:
-    quick_action_description: "Lo que pasa solo al seleccionar texto. Copiar: la selección pasa al portapapeles, como si se hubiera copiado."
+    quick_action_description: "Lo que pasa solo al seleccionar texto. Copiar: la selección pasa al portapapeles, como si se hubiera copiado. Leer en voz alta: la selección se lee en voz alta."
     nothing: "Nada"
     copy: "Copiar"
     clipboard_off: "Copiar funciona mientras el Historial del portapapeles está activado: actívalo en Módulos."
+    read_aloud_description: "El texto seleccionado se lee en voz alta al instante. Los campos de contraseña nunca se leen."
+    read_aloud_off: "Leer en voz alta funciona mientras su módulo está activado: actívalo en Módulos."
+    read_aloud_not_ready: "Leer en voz alta funciona cuando su modelo de voz esté listo: descárgalo en la página Leer en voz alta."
     compact: "Compacto"
     large: "Grande"
   audio:

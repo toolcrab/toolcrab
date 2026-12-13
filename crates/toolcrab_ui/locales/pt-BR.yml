@@ -463,7 +463,7 @@ settings:
     select_fields_description:
       macos: "Campos de texto e editores, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar."
       others: "Qualquer seleção, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar (no início, os terminais), pois este sistema não distingue campos de texto do restante do texto."
-    select_apps_description: "Em todo lugar: toda seleção no app é copiada, também em campos de texto. Desativado: nenhuma. Se um terminal não copia nada, ative a cópia ao selecionar dele; no tmux, adicione set -g set-clipboard on."
+    select_apps_description: "Em todo lugar: a ação rápida age em toda seleção no app, também em campos de texto. Desativado: em nenhuma. Se as seleções de um terminal não são lidas, ative a cópia ao selecionar dele; no tmux, adicione set -g set-clipboard on."
     select_remove: "Usar as chaves acima em %{app}"
     allow_accessibility:
       macos: "Permitir em Ajustes do Sistema…"
@@ -480,10 +480,13 @@ settings:
       macos: "Mostrar no Finder"
       others: "Mostrar em %{file_manager}"
   selection:
-    quick_action_description: "O que acontece sozinho quando você seleciona texto. Copiar: a seleção vai para a Área de Transferência, como se você a tivesse copiado."
+    quick_action_description: "O que acontece sozinho quando você seleciona texto. Copiar: a seleção vai para a Área de Transferência, como se você a tivesse copiado. Ler em voz alta: a seleção é lida em voz alta."
     nothing: "Nada"
     copy: "Copiar"
     clipboard_off: "Copiar funciona enquanto o Histórico da Área de Transferência está ativado: ative-o em Módulos."
+    read_aloud_description: "O texto selecionado é lido em voz alta na hora. Campos de senha nunca são lidos."
+    read_aloud_off: "Ler em voz alta funciona enquanto o módulo dele está ativado: ative-o em Módulos."
+    read_aloud_not_ready: "Ler em voz alta funciona quando o modelo de voz estiver pronto: baixe-o na página Ler em voz alta."
     compact: "Compacto"
     large: "Grande"
   audio:
