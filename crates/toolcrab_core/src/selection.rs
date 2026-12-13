@@ -153,9 +153,10 @@ pub enum CopiedState {
     NoText,
 }
 
-/// One listener's newest finished selection not taken yet, and whether it stopped.
+/// One listener's newest finished selection not taken yet, with the gesture count it got, and
+/// whether it stopped.
 struct Waiting {
-    state: Mutex<(Option<SelectionEnd>, bool)>,
+    state: Mutex<(Option<(SelectionEnd, u64)>, bool)>,
     wake: Condvar,
     on_click: Box<dyn Fn() + Send + Sync>,
 }
@@ -267,24 +268,28 @@ impl Hub {
     }
 
     /// Hands `gesture` to every listener that watches; after any gesture no asker joins the
-    /// read in flight, and the hub keeps nothing of an earlier press of an app's Copy.
+    /// read in flight, and the hub keeps nothing of an earlier press of an app's Copy. A click
+    /// drops an end a listener has not taken yet.
     fn take(&self, gesture: SelectionGesture) {
-        {
+        let gestures = {
             // Counted under the slot, which is checked against the count under it.
             let mut copied = lock(&self.copied);
-            self.gestures.fetch_add(1, Ordering::SeqCst);
             copied.slot = None;
-        }
+            self.gestures.fetch_add(1, Ordering::SeqCst) + 1
+        };
         *lock(&self.reading) = None;
         self.reads.store(0, Ordering::SeqCst);
         let watching = lock(&self.watching).clone();
         for waiting in &watching {
             match gesture {
                 SelectionGesture::Selected(end) => {
-                    lock(&waiting.state).0 = Some(end);
+                    lock(&waiting.state).0 = Some((end, gestures));
                     waiting.wake.notify_one();
                 }
-                SelectionGesture::Click => (waiting.on_click)(),
+                SelectionGesture::Click => {
+                    lock(&waiting.state).0 = None;
+                    (waiting.on_click)();
+                }
             }
         }
     }
@@ -503,9 +508,10 @@ impl Inbox {
         }
     }
 
-    /// Waits for the next end (a newer one replaces one not taken), until `until` at most
-    /// (`Ok(None)`); `Err` once stopped.
-    pub fn next(&self, until: Option<Instant>) -> Result<Option<SelectionEnd>, Stopped> {
+    /// Waits for the next end and the gesture count it got (`gestures`), until `until` at most
+    /// (`Ok(None)`); `Err` once stopped. A newer gesture replaces an end not taken: a newer end
+    /// takes its place, a click leaves none.
+    pub fn next(&self, until: Option<Instant>) -> Result<Option<(SelectionEnd, u64)>, Stopped> {
         let mut state = lock(&self.waiting.state);
         loop {
             if state.1 {
@@ -820,6 +826,7 @@ mod tests {
         let (a, b) = (a.inbox(), b.inbox());
         let end = a.next(None).unwrap().unwrap();
         assert_eq!(b.next(None).unwrap(), Some(end), "both got it");
+        let (end, _) = end;
         let first = std::thread::spawn(move || a.read(end).unwrap());
         assert!(wait(|| fake.reads() == 1), "the first asker reads");
         let second = std::thread::spawn(move || b.read(end).unwrap());
@@ -843,7 +850,7 @@ mod tests {
         fake.hold(true);
         assert!(fake.gesture(SelectionGesture::Selected(end_at(1.0))));
         let (a, b) = (a.inbox(), b.inbox());
-        let end = a.next(None).unwrap().unwrap();
+        let (end, _) = a.next(None).unwrap().unwrap();
         assert_eq!(a.reads(), 0, "none yet");
         let first = std::thread::spawn({
             let a = a.clone();
@@ -969,12 +976,37 @@ mod tests {
         lock(&fake.0.first).push(None);
         assert!(fake.gesture(SelectionGesture::Selected(end_at(1.0))));
         let inbox = listener.inbox();
-        let end = inbox.next(None).unwrap().unwrap();
+        let (end, _) = inbox.next(None).unwrap().unwrap();
         let reading = std::thread::spawn(move || inbox.read(end).unwrap());
         assert!(wait(|| fake.reads() == 1));
         assert!(fake.gesture(SelectionGesture::Selected(end_at(2.0))));
         assert_eq!(reading.join().unwrap(), None, "the empty read, not retried");
         assert_eq!(fake.reads(), 1);
+    }
+
+    #[test]
+    fn an_end_carries_its_count_and_a_click_drops_one_not_taken() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let listener = watching(&hub);
+        let inbox = listener.inbox();
+        assert!(fake.gesture(SelectionGesture::Selected(end_at(1.0))));
+        assert!(fake.gesture(SelectionGesture::Selected(end_at(2.0))));
+        let taken = inbox.next(Some(Instant::now())).unwrap();
+        assert!(fake.gesture(SelectionGesture::Click));
+        assert_eq!(
+            taken,
+            Some((end_at(2.0), 2)),
+            "the count it was counted with"
+        );
+        assert_eq!(inbox.gestures(), 3);
+        assert!(fake.gesture(SelectionGesture::Selected(end_at(3.0))));
+        assert!(fake.gesture(SelectionGesture::Click));
+        assert_eq!(
+            inbox.next(Some(Instant::now())).unwrap(),
+            None,
+            "the click dropped the end before it"
+        );
     }
 
     #[test]

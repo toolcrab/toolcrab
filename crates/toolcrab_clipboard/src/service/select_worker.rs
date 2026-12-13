@@ -151,8 +151,8 @@ impl SelectionCopier {
                 if let Some(press) = awaited.take() {
                     awaited = await_press(shared, pasteboard, engine, &waiting, press);
                 }
-                let end = match next {
-                    Ok(Some(end)) => end,
+                let (end, gestures) = match next {
+                    Ok(Some(taken)) => taken,
                     Ok(None) => continue,
                     Err(Stopped) => break,
                 };
@@ -162,7 +162,7 @@ impl SelectionCopier {
                 if waiting.stopped() {
                     break;
                 }
-                awaited = handle(shared, pasteboard, engine, &waiting, end, read);
+                awaited = handle(shared, pasteboard, engine, &waiting, end, gestures, read);
                 #[cfg(test)]
                 waiting.handled.fetch_add(1, Ordering::SeqCst);
             }
@@ -207,13 +207,14 @@ impl Drop for SelectionCopier {
 /// What the reading thread does with one read: an error is a missing permission. Nothing is
 /// copied before the history has loaded, nor the selection judged last again. Logs the outcome
 /// at debug, with the app and the text's length only. An app's pressed Copy whose copy is still
-/// awaited, if one is.
+/// awaited, if one is. `gestures`: the count `end` got (`Inbox::next`).
 fn handle(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
     engine: &PressEngine,
     ends: &Ends,
     end: SelectionEnd,
+    gestures: u64,
     read: Result<Option<Selected>>,
 ) -> Option<Press> {
     let selected = match read {
@@ -240,12 +241,11 @@ fn handle(
     let selected = match selected {
         Selected::Text(selected) => selected,
         Selected::CanCopy(offer) => {
-            return copy_by_menu(shared, pasteboard, engine, ends, end, &offer).unwrap_or_else(
-                |error| {
+            return copy_by_menu(shared, pasteboard, engine, ends, end, gestures, &offer)
+                .unwrap_or_else(|error| {
                     log::error!("copy on select by the app's Copy failed: {error:#}");
                     None
-                },
-            );
+                });
         }
     };
     if !ends.is_new(end, &selected) {
@@ -401,18 +401,21 @@ fn record(
 
 /// Has `engine` press the app's own Copy (`offer`) for a selection Toolcrab cannot read, when
 /// the gesture may (`gesture_may_press`), `may_press` allows it and the engine can put what the
-/// clipboard holds back exactly. A copy within `PRESS_WAIT` is judged at once (`judge_change`);
-/// else the press is returned, awaited until `PRESS_PENDING` (`await_press`). Logs the outcome
-/// at debug.
+/// clipboard holds back exactly, and no gesture came after `end`'s (counted `gestures`). A copy
+/// within `PRESS_WAIT` is judged at once (`judge_change`); else the press is returned, awaited
+/// until `PRESS_PENDING` (`await_press`). Logs the outcome at debug.
 fn copy_by_menu(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
     engine: &PressEngine,
     ends: &Ends,
     end: SelectionEnd,
+    gestures: u64,
     offer: &CopyOffer,
 ) -> Result<Option<Press>> {
-    let alive = || !ends.stopped() && shared.live.load(Ordering::SeqCst);
+    let alive = || {
+        !ends.stopped() && shared.live.load(Ordering::SeqCst) && ends.inbox.gestures() == gestures
+    };
     let editability = select_copy::offered_editability(offer.focus);
     let note = |what: &str| {
         log::debug!(
@@ -464,7 +467,9 @@ fn copy_by_menu(
         }
         Pressing::NotPressed(NotPressed::Unreadable) => "the clipboard could not be put back",
         Pressing::NotPressed(NotPressed::NotExact) => "the clipboard cannot be put back exactly",
-        Pressing::NotPressed(NotPressed::Changed) => "the clipboard changed or the copier stopped",
+        Pressing::NotPressed(NotPressed::Changed) => {
+            "the clipboard changed, a newer gesture came or the copier stopped"
+        }
         Pressing::NotPressed(NotPressed::Busy) => "another press is awaited",
     };
     note(&format!("not pressed, {why}"));
@@ -1364,6 +1369,23 @@ mod tests {
     }
 
     #[test]
+    fn an_end_left_waiting_during_a_read_and_then_a_click_is_never_read() {
+        let rig = Rig::new("select-end-click", ON);
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        rig.source.hold(true);
+        assert!(rig.source.fake.end(end_at(1.0)));
+        assert!(wait(|| rig.source.fake.reads().len() == 1));
+        assert!(rig.source.fake.end(end_at(2.0)));
+        assert!(rig.source.fake.click());
+        // The worker is held in its read, so nothing else takes the end meanwhile.
+        let inbox = rig.copier.ends.inbox.clone();
+        assert_eq!(inbox.next(Some(Instant::now())).unwrap(), None);
+        rig.source.hold(false);
+        assert!(wait(|| rig.handled() == 1));
+        assert_eq!(rig.source.fake.reads(), [end_at(1.0)]);
+    }
+
+    #[test]
     fn lengths_at_the_edges_of_what_is_copied() {
         let rig = Rig::new("select-lengths", ON);
         let longest = "a".repeat(MAX_TEXT_CHARS);
@@ -1845,6 +1867,21 @@ mod tests {
             "the next copy is the user's"
         );
         assert_eq!(rig.shared.entries()[0].origin, None);
+    }
+
+    #[test]
+    fn copy_is_never_pressed_once_a_click_came_after_the_end() {
+        let rig = Rig::new("menu-click", ON);
+        rig.user_copy("the user's copy");
+        rig.offer(in_messages(), Some(plain_text("chat words")));
+        rig.source.hold(true);
+        assert!(rig.end());
+        assert!(wait(|| rig.source.fake.reads().len() == 1));
+        assert!(rig.source.fake.click());
+        rig.source.hold(false);
+        assert!(wait(|| rig.handled() == 1));
+        assert_eq!(rig.source.fake.presses(), 0);
+        assert_eq!(rig.pasteboard.current(), plain_text("the user's copy"));
     }
 
     #[test]

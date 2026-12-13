@@ -122,8 +122,8 @@ pub enum Considered {
     Show(Candidate),
     /// No pill; the hub forgot the gesture's copied text.
     Skip(NoPill),
-    /// A newer end cut the calm short; no pill for this one.
-    Newer(SelectionEnd),
+    /// A newer end, with its gesture count, cut the calm short; no pill for this one.
+    Newer((SelectionEnd, u64)),
     /// The listener stopped.
     Stopped,
 }
@@ -278,17 +278,17 @@ impl Trigger {
     pub fn run(&self, inbox: &Inbox, counted: impl Fn(), found: impl Fn(Candidate)) {
         let mut next = None;
         loop {
-            let end = match next.take() {
-                Some(end) => end,
+            let (end, gestures) = match next.take() {
+                Some(taken) => taken,
                 None => match inbox.next(None) {
-                    Ok(Some(end)) => end,
+                    Ok(Some(taken)) => taken,
                     Ok(None) => continue,
                     Err(Stopped) => return,
                 },
             };
             let came = Instant::now();
             counted();
-            match self.consider(inbox, end, inbox.gestures(), came) {
+            match self.consider(inbox, end, gestures, came) {
                 Considered::Show(candidate) => found(candidate),
                 Considered::Skip(_) => {}
                 Considered::Newer(newer) => next = Some(newer),
@@ -466,11 +466,10 @@ mod tests {
     }
 
     impl Rig {
-        /// Ends a gesture and takes its end, with the hub's count then.
+        /// Ends a gesture and takes its end, with the count it got.
         fn gesture(&self, end: SelectionEnd) -> (SelectionEnd, u64) {
             assert!(self.selection.end(end));
-            let taken = self.inbox.next(Some(Instant::now())).unwrap().unwrap();
-            (taken, self.inbox.gestures())
+            self.inbox.next(Some(Instant::now())).unwrap().unwrap()
         }
 
         /// Presses the app's Copy for the current gesture (`test_support::press`).
@@ -586,8 +585,33 @@ mod tests {
         let (end, gestures) = rig.gesture(end());
         assert_eq!(
             trigger.consider(&rig.inbox, end, gestures, Instant::now()),
-            Considered::Newer(newer)
+            Considered::Newer((newer, gestures + 1))
         );
+    }
+
+    #[test]
+    fn an_end_left_waiting_before_a_click_gets_no_pill() {
+        let rig = rig();
+        rig.selection.select(Some(read_of("hello", None)));
+        let older = SelectionEnd {
+            at: Some((10.0, 10.0)),
+            ..end()
+        };
+        let trigger = trigger({
+            let selection = rig.selection.clone();
+            move |_| {
+                // While the worker is busy, a selection ends and a click comes before it is taken.
+                assert!(selection.end(older));
+                assert!(selection.click());
+                None
+            }
+        });
+        let (end, gestures) = rig.gesture(end());
+        assert_eq!(
+            trigger.consider(&rig.inbox, end, gestures, Instant::now()),
+            Considered::Skip(NoPill::Newer)
+        );
+        assert_eq!(rig.inbox.next(Some(Instant::now())).unwrap(), None);
     }
 
     #[test]

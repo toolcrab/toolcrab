@@ -581,14 +581,14 @@ mod tests {
         fn shown(&self, cx: &mut TestAppContext) -> u64 {
             assert!(self.selection.end(end()), "watched");
             let (inbox, run) = (inbox(cx), run(cx));
-            let end = inbox.next(Some(Instant::now())).unwrap().unwrap();
+            let (end, gestures) = inbox.next(Some(Instant::now())).unwrap().unwrap();
             send(Msg::Counted { run }, cx);
             let trigger = Trigger {
                 bounds: Box::new(|_| None),
                 calm: Duration::ZERO,
                 denied: Arc::default(),
             };
-            match trigger.consider(&inbox, end, inbox.gestures(), Instant::now()) {
+            match trigger.consider(&inbox, end, gestures, Instant::now()) {
                 trigger::Considered::Show(candidate) => send(Msg::Found { run, candidate }, cx),
                 other => panic!("no candidate: {other:?}"),
             }
