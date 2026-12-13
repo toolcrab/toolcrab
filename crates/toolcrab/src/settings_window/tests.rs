@@ -368,6 +368,12 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
         "the island works on its own window's pointer"
     );
     assert!(!without(Capability::PasteboardWatch).contains(&"clipboard"));
+    let no_selection = without(Capability::SelectionCopy);
+    assert!(!no_selection.contains(&toolcrab_clipboard::SELECTION));
+    assert!(
+        no_selection.contains(&"clipboard"),
+        "only the Selection page goes"
+    );
     assert_eq!(
         without(Capability::CaptureHiding).len(),
         SettingsPage::all().len(),
@@ -1744,6 +1750,18 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             .map(String::from)
             .into(),
         "no system sound: no switch for the pause sound or the timer's end sound"
+    );
+    assert_eq!(
+        hidden(Capability::SelectionCopy),
+        [
+            "selection.apps",
+            "selection.fields",
+            "selection.quick_action",
+            "selection.read_only",
+        ]
+        .map(String::from)
+        .into(),
+        "no selections to read: the Selection page's settings, though the clipboard runs"
     );
     let none = offered(&Capabilities::NONE);
     for kept in [

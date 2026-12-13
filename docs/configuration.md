@@ -70,6 +70,7 @@ it gates. Every line also goes to stderr, so a start from a terminal shows it th
 ## Example
 
 ```toml
+config_version = 1             # written by the app, not by you (see below)
 theme = "system"               # "system", "light" or "dark"
 
 [features]                     # every feature is on unless listed as false
@@ -95,12 +96,6 @@ passwords = "skip"             # a copy that looks like a password: "skip" (not 
 password_signal = true         # island notice and attention indicator for such copies
 privacy = false                # hide every entry's content until you point at it; on
                                # while config.toml cannot be read, until you set it
-copy_on_select = false         # macOS and Linux X11 sessions: a selection goes to the
-                               # clipboard by itself, as if you had copied it
-select_read_only = true        # macOS, with copy_on_select: text that cannot be edited, in
-                               # every app
-select_fields = false          # with copy_on_select: text in text fields, in every app (Linux
-                               # cannot tell them from other text: every selection)
 
 [clipboard.apps]               # per-app rules, by bundle id; while config.toml cannot
                                # be read, no new copy is recorded until Start fresh
@@ -108,7 +103,16 @@ select_fields = false          # with copy_on_select: text in text fields, in ev
 "com.example.Browser" = "passwords"      # save it, except what looks like a password
                                          # (adds to "expire" and "mark"; nothing with "off")
 
-[clipboard.select_apps]        # copy on select per app, keyed like [clipboard.apps]:
+[selection]                    # what happens by itself when you select text (Settings →
+                               # Selection); macOS only in this version
+quick_action = "nothing"       # "nothing", or "copy": the selection goes to the clipboard
+                               # at once, as if you had copied it (needs the Clipboard
+                               # module on)
+read_only = true               # with a quick action: text that cannot be edited, in every
+                               # app
+fields = false                 # with a quick action: text in text fields, in every app
+
+[selection.apps]               # the quick action per app, keyed like [clipboard.apps]:
 "com.apple.Terminal" = "everywhere"      # every selection there, in text fields too
 "com.example.Editor" = "off"             # none there
                                # absent: this system's terminals as "everywhere"; a table
@@ -248,6 +252,17 @@ keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or 
                                # word, or a config file that cannot be read (until you set
                                # it), keeps them all
 ```
+
+## Config version
+
+The app writes the top-level `config_version`: the number of migration steps applied to the
+file (a missing key is 0). When a new version renames or removes a key, its steps change the
+file at start: the old file is kept beside it as `config.toml.v<old version>` (such as
+`config.toml.v0`; `.1`, `.2` and so on when that name is taken), then the changed one is saved.
+When that copy cannot be made, nothing is saved and an attention item says changes apply for
+this session only; its Try again makes the copy, then saves. A file the steps leave as it is,
+and a new install, get the number with the next save. A file of a newer version is left as it
+is.
 
 ## Hotkeys
 

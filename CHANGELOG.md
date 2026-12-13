@@ -71,9 +71,23 @@ pre-release.
   of a paragraph end after it, and the bullet or number the browser draws for a list item is
   not read aloud; words of the item itself always are. The player shows a heading larger and bold,
   and a list item with its bullet or number before it, its wrapped lines lined up after it.
+- Settings → Selection (macOS), right after Clipboard: what happens by itself when you select
+  text. Its Quick action is Nothing (at first) or Copy, which is copy on select as before: the
+  selection goes to the clipboard at once, as if you had copied it. Copy works while the
+  Clipboard module is on; with Copy chosen while it is off, the page says to turn it on in
+  Modules. "Text that cannot be edited", "Text in text fields" and the per-app list (now "Quick
+  action per app") moved here from Settings → Clipboard and work as before.
 
 ### Changed
 
+- BREAKING CHANGE: the copy-on-select settings have new ids for the CLI and MCP, with no alias
+  for the old ones: `clipboard.copy_on_select` (true or false) is `selection.quick_action`
+  (`"nothing"` or `"copy"`), `clipboard.select_read_only` is `selection.read_only`,
+  `clipboard.select_fields` is `selection.fields` and `clipboard.select_apps` is
+  `selection.apps`. `clipboard.select_app` keeps its name. A config file with the old keys
+  moves them to `[selection]` and `[selection.apps]` by itself at the first start of this
+  version, and the file as it was is kept beside it as `config.toml.v0`. The config file now
+  has a top-level `config_version`, which the app writes.
 - Dictation: the dictation panel and the read-aloud player bar share one place on the screen.
   The player bar takes the place of a dictation's review. While the review is hidden, switching
   apps does not close it yet. The place comes back when the reading ends, or when the dictation
@@ -85,6 +99,12 @@ pre-release.
   yourself.
 - The dictation panel and the player bar now follow Hide from screen capture
   (`[general] hide_from_capture`), like the other windows.
+
+### Removed
+
+- Linux (X11): copy on select is not offered in this version, so the Selection page does not
+  show, and the CLI and MCP offer neither the `selection.*` settings nor `clipboard.select_app`.
+  Its settings stay in the config file and it returns in a later version.
 
 ### Fixed
 

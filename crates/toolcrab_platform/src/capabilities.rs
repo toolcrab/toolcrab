@@ -84,7 +84,7 @@ pub struct Capabilities {
     /// Playing a named system sound (`play_system_sound`).
     pub system_sound: Support,
     /// Noticing a finished text selection in another app and reading its text
-    /// (`system_selection`): copy on select.
+    /// (`system_selection`): copy on select. Offered on macOS only for now.
     pub selection_copy: Support,
     /// A GPU the app's local models run on (Metal on Apple silicon): a fact of the build, never
     /// probed.
@@ -349,7 +349,8 @@ fn probe() -> Capabilities {
         let found = Capabilities {
             pasteboard_watch: pasteboard,
             source_app: crate::linux::source_app_support(pasteboard),
-            selection_copy: crate::linux::selection_copy_support(pasteboard),
+            // Held to macOS until the selection features work well there.
+            selection_copy: Support::Absent,
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
             gpu_sample: crate::linux::gpu::support(),

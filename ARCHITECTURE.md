@@ -241,11 +241,20 @@ screen sample. A feature crate reaches the app only through it.
 **Declared settings pages** (`toolcrab_ui::settings_page`). A `PageSpec` builds groups and rows
 from the current settings; each `Control` is bound to its registry setting and writes through
 `host::store`. One renderer draws every declared page. Hand-written: Modules and Agents
-(`settings_window/modules_page.rs`, `agents_page.rs`); General and Island are declared by the
-app (`settings_window/app_pages.rs`), About last (`about_page.rs`: version, release notes, the
-update panel drawn from `update::view::panel`, the `[update]` settings, the log, Report a problem
-and Support Toolcrab; a development build shows only its version, the log, the report and
-support).
+(`settings_window/modules_page.rs`, `agents_page.rs`); General, Island and Selection are
+declared by the app (`settings_window/app_pages.rs`), About last (`about_page.rs`: version,
+release notes, the update panel drawn from `update::view::panel`, the `[update]` settings, the
+log, Report a problem and Support Toolcrab; a development build shows only its version, the log,
+the report and support).
+
+**A second section of one feature.** A feature crate owns one config section, its id, with one
+exception: the clipboard crate also owns `[selection]` (`toolcrab_clipboard::SELECTION`,
+`SelectionSettings`). It hands those settings over with its own (`selection_specs` in
+`FeatureUi::settings`), applies their changes in its `FeatureUi::live` (`settings_commands`
+routes the section there) and gives the groups of the Selection page
+(`ui::contract::selection_groups`), which the binary declares (`app_pages::selection_page`), as
+no feature declares that page. `settings_window::section_needs` gives the page and its settings
+the `selection_copy` capability.
 
 ## 5. Command flow
 
@@ -436,7 +445,7 @@ flowchart LR
 | --- | --- | --- |
 | Popover | `popover.rs`, `popover/layout.rs` (pure placement) | Under the tray icon, on that display. Height fixed when it opens (tallest section, ≤ half the visible area) |
 | Island | `crates/toolcrab_island`, glue `island.rs` | One transparent, non-activating panel for the whole run; clicks pass through except over the shape. Knows no feature: the app hands it builders. Where the top centre belongs to other programs (X11, Windows) it is a thin strip (`TopOfScreen::over_foreign_content`) |
-| Main window | `main_window.rs`, `home.rs`, `settings_window.rs` | Sidebar with Tools mode (Home first, then running features' sections) and Settings mode (General, Modules, Agents, Island, then declared pages by rank, About last). Closing it keeps the app running |
+| Main window | `main_window.rs`, `home.rs`, `settings_window.rs` | Sidebar with Tools mode (Home first, then running features' sections) and Settings mode (General, Modules, Agents, then the declared pages by rank, Island and Selection among them, About last). Closing it keeps the app running |
 
 Invariants:
 
@@ -613,7 +622,10 @@ Modules are under `crates/toolcrab_platform/src/`.
 macOS offers every function except per-app playback, the output level and `delayed_boost`
 (and `model_gpu` on an Intel Mac).
 Linux has no capture hiding, caret position or `delayed_boost`. Windows has no Homebrew and no
-terminal opening.
+terminal opening. Reading selections in other apps (`selection_copy`: copy on select, the
+Selection page, Read selection) is offered on macOS only for now: Linux answers it absent until
+the selection features work well on macOS, and keeps its X11 reader (`linux/primary.rs`) and
+rule (`linux::selection_copy_for`) for its return; Windows never had it.
 
 ### Portable types
 
@@ -1225,15 +1237,19 @@ Invariants:
 - **Failed config write.** A change whose write fails still applies, for this session only: the
   `settings.set` note says so instead of "Saved", and an attention item with Try again stays
   until a write succeeds.
-- **Config migrations.** `config_version` is the number of steps applied to the file; a
-  missing key is 0. The steps live in `config_migrations::STEPS` and run at start, before the
-  settings are read. The old file is copied to `config.toml.v<n>` (numbered, never replaced)
-  before the migrated one is saved; if no copy can be made, nothing is saved. A file of a newer
-  app is left as it is. The copy and the notice happen only when a step altered the content; a
-  file no step alters is stamped with the version and saved once, quietly. An invalid
-  `config_version` is dropped and read as 0. Nothing is written at start (migration, copies,
-  stamp) until this process is the single instance (`settings::finish_start`, after the IPC
-  socket is taken), so a second instance that exits at once leaves `config.toml` alone.
+- **Config migrations.** `config_version` is the number of steps applied to the file; a missing
+  key is 0. The steps live in `config_migrations::STEPS` and run at start, in memory, before the
+  settings are read. When a step altered the content, the old file is copied to
+  `config.toml.v<n>` (numbered, never replaced) and then the migrated one is saved, with the
+  notice. If no copy can be made, nothing is saved and the start counts as a failed write: the
+  attention item of a failed config write shows (changes apply for this session only), and its
+  Try again (`settings::save_again`) makes the copy first, then saves. A file no step alters is
+  not rewritten at start: its new version stays in memory and is written with the next save, so
+  a start keeps its comments and key order. A file of a newer app is left as it is. An invalid
+  `config_version` is dropped and read as 0, and the file is saved once without it. Nothing is
+  written at start (migration, copies) until this process is the single instance
+  (`settings::finish_start`, after the IPC socket is taken), so a second instance that exits at
+  once leaves `config.toml` alone.
 - **Changing a released setting.** A key is never reused with another meaning. A rename, a
   removal, or a narrower type, range or choice list of a released key needs one step. Steps are
   append-only: never deleted or reordered, so an old key is read forever. A step must be
