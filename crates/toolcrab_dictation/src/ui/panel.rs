@@ -94,7 +94,7 @@ pub const MAX_REVIEW_WIDTH: f64 = 760.0;
 pub const REVIEW_LINES: usize = 8;
 pub const REVIEW_TALL_LINES: usize = 18;
 /// Height of the review's top row (↕ and ✕), in points.
-const REVIEW_TOP: f64 = 32.0;
+const REVIEW_TOP: f64 = toolcrab_ui::tokens::PANEL_TOP_ROW as f64;
 /// The review field's padding, top and bottom together, in points.
 const FIELD_PADDING: f64 = 16.0;
 /// Height of the line that a paste from review failed, in points.
@@ -2432,12 +2432,7 @@ impl PanelView {
             t!("dictation.panel.taller_tooltip")
         };
         // The choice is for the next dictation; the top row keeps it apart from this one's buttons.
-        let top = h_flex()
-            .flex_none()
-            .h(px(REVIEW_TOP as f32))
-            .px_2()
-            .gap_1()
-            .items_center()
+        let top = toolcrab_ui::panel_top_row()
             .children(
                 self.after_stop_control(
                     ending_choices(
@@ -2474,9 +2469,8 @@ impl PanelView {
                 })),
             )
             .child(
-                icon_button(
+                toolcrab_ui::panel_close_button(
                     "dictation-review-close",
-                    Lucide::X,
                     t!("dictation.panel.close_tooltip"),
                 )
                 .on_click(cx.listener(|view, _, window, cx| {

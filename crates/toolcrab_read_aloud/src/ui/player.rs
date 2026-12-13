@@ -2,8 +2,9 @@
 //! other than a sample is accepted until it ends, with the language and the whole text in a
 //! scrolling area that marks the unit spoken and follows it (a click on a unit goes to it), a
 //! line of the place in the text (a click goes to the unit under it) with its counter, and the
-//! buttons Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume, Stop and Close at
-//! the right edge. A reading that ends, for any reason, while the pointer is over the window
+//! buttons Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the
+//! right edge; Close sits at the right end of a row over the text, as in the dictation panel. A
+//! reading that ends, for any reason, while the pointer is over the window
 //! leaves the bar up, ended (`Stay`): its text stays, Repeat reads it again, and it goes
 //! `ENDED_STAY` after the pointer left. While its window shows, Escape pressed anywhere does
 //! what Close does.
@@ -33,7 +34,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::{BlockKind, HotkeyRegistration, TextBlock};
 use toolcrab_ui::panel::{Firmness, Occupant, PanelWindow, Wanted};
 use toolcrab_ui::seek::SeekTrack;
-use toolcrab_ui::{Lucide, host, key};
+use toolcrab_ui::{host, key};
 
 use super::{
     PlaceModel, ReadAloudModel, SPEEDS, SharedGlobal, read_aloud_settings, shown_speed,
@@ -42,9 +43,9 @@ use super::{
 use crate::service::{ReadPlace, Status, UnitText};
 use crate::{PAUSE, PREVIOUS, REPEAT, RESUME, SEEK, STOP};
 
-/// The bar's size in points: the text area holds about six lines, and the buttons fit at every
-/// speed in every language (the widest, French at 1.75×, needs about 691).
-const SIZE: (f64, f64) = (700.0, 264.0);
+/// The bar's size in points: the text area holds about six lines under the top row, and the
+/// buttons fit at every speed in every language (the widest, French at 1.75×, needs about 651).
+const SIZE: (f64, f64) = (660.0, 284.0);
 /// What the window grows by upward while the speed menu is open, in points: room for its items.
 const MENU_ROOM: f64 = 280.0;
 const TEXT_SIZE: f32 = 15.0;
@@ -326,22 +327,22 @@ pub(crate) enum Control {
     Speed,
     Pause,
     Stop,
-    /// Shows only its icon.
+    /// Not in the button row: only its icon, at the right end of the top row.
     Close,
 }
 
 impl Control {
-    /// From the left edge; the last `FIXED` sit at the right edge, as in the dictation panel.
-    pub(crate) const ALL: [Control; 6] = [
+    /// The button row from the left edge; the last `FIXED` sit at the right edge, as in the
+    /// dictation panel.
+    pub(crate) const ALL: [Control; 5] = [
         Control::Previous,
         Control::Repeat,
         Control::Speed,
         Control::Pause,
         Control::Stop,
-        Control::Close,
     ];
     /// The buttons at the right edge, always there.
-    pub(crate) const FIXED: usize = 3;
+    pub(crate) const FIXED: usize = 2;
 
     /// Whether it works on a bar `ended` or not; the others show dimmed in their places.
     pub(crate) fn enabled(self, ended: bool) -> bool {
@@ -736,6 +737,7 @@ impl PlayerView {
             .child(
                 div()
                     .id("read-aloud-player-text")
+                    .debug_selector(|| "read-aloud-player-text".into())
                     .flex_1()
                     .min_h_0()
                     .pr_3()
@@ -903,11 +905,6 @@ impl Render for PlayerView {
                         .large()
                         .disabled(!control.enabled(bar.ended));
                 let button = match control {
-                    Control::Close => button
-                        .outline()
-                        .icon(Lucide::X)
-                        .accessibility_label(text.clone())
-                        .tooltip(toolcrab_ui::tooltip::text(text)),
                     Control::Stop => button.primary().label(text),
                     Control::Pause => button.outline().min_w(px(pause_width)).label(text),
                     _ => button.outline().label(text),
@@ -939,20 +936,40 @@ impl Render for PlayerView {
                     .when(at == first_fixed, |slot| slot.ml_auto())
                     .child(element)
             }));
+        let close = label(Control::Close, bar.paused, speed, &locale);
+        let top_row = toolcrab_ui::panel_top_row().child(div().flex_1()).child(
+            div()
+                .debug_selector(|| format!("read-aloud-player-{:?}", Control::Close))
+                .child(
+                    toolcrab_ui::panel_close_button("read-aloud-player-Close", close.clone())
+                        .accessibility_label(close)
+                        .when_some(
+                            click(Control::Close, bar.paused, bar.ended),
+                            |button, clicked| button.on_click(move |_, _, cx| run(clicked, cx)),
+                        ),
+                ),
+        );
         let content = v_flex()
             .w_full()
             .h(px(SIZE.1 as f32))
             .flex_none()
-            .p_3()
-            .gap_3()
             .rounded(px(12.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
-            .child(top)
-            .child(place_row)
-            .child(buttons);
+            .child(top_row)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .pb_3()
+                    .gap_3()
+                    .child(top)
+                    .child(place_row)
+                    .child(buttons),
+            );
         v_flex()
             .id("read-aloud-player")
             .size_full()

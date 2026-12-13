@@ -416,7 +416,7 @@ fn each_button_runs_its_command_and_pause_follows_the_state() {
             "it opens its menu"
         );
         assert_eq!(click(Control::Close, paused, false), Some(Click::Close));
-        for control in Control::ALL {
+        for control in Control::ALL.into_iter().chain([Control::Close]) {
             assert!(control.enabled(false), "{control:?} works while reading");
         }
     }
@@ -443,12 +443,17 @@ fn stop_and_speed_say_the_words_the_dictation_panel_and_the_settings_say() {
 }
 
 #[test]
-fn pause_stop_and_close_stay_at_the_right_edge_with_close_last() {
+fn pause_and_stop_stay_at_the_right_edge_and_close_is_not_in_the_row() {
     let fixed = &Control::ALL[Control::ALL.len() - Control::FIXED..];
-    assert_eq!(fixed, [Control::Pause, Control::Stop, Control::Close]);
+    assert_eq!(fixed, [Control::Pause, Control::Stop]);
     for control in [Control::Previous, Control::Repeat, Control::Speed] {
         assert!(!fixed.contains(&control), "{control:?} sits on the left");
     }
+    assert_eq!(Control::ALL.len(), 5);
+    assert!(
+        !Control::ALL.contains(&Control::Close),
+        "it sits in the top row"
+    );
 }
 
 #[test]
@@ -969,7 +974,7 @@ fn a_reading_that_ends_under_the_pointer_stays_ended_and_elsewhere_the_bar_hides
         },
         "the text kept, nothing marked, nothing prepared"
     );
-    for control in Control::ALL {
+    for control in Control::ALL.into_iter().chain([Control::Close]) {
         let works = matches!(control, Control::Repeat | Control::Speed | Control::Close);
         assert_eq!(control.enabled(true), works, "{control:?}");
     }
@@ -1220,7 +1225,7 @@ impl Render for Framed {
 }
 
 #[gpui::test]
-fn the_window_tells_the_pointer_over_it_and_close_sits_last_inside_the_bar(
+fn the_window_tells_the_pointer_over_it_and_close_sits_at_the_top_right_over_the_text(
     cx: &mut gpui::TestAppContext,
 ) {
     let model = player(false, cx);
@@ -1234,9 +1239,11 @@ fn the_window_tells_the_pointer_over_it_and_close_sits_last_inside_the_bar(
     let hovered = |window: &mut gpui::VisualTestContext| {
         window.update(|_, cx| cx.global::<Player>().stay.hovered)
     };
+    let drawn = |window: &mut gpui::VisualTestContext, selector: String| {
+        window.debug_bounds(selector.leak()).expect("drawn")
+    };
     let bounds = |window: &mut gpui::VisualTestContext, control: Control| {
-        let selector: &'static str = format!("read-aloud-player-{control:?}").leak();
-        window.debug_bounds(selector).expect("drawn")
+        drawn(window, format!("read-aloud-player-{control:?}"))
     };
     let close = bounds(window, Control::Close);
     window.simulate_mouse_move(close.center(), None, gpui::Modifiers::none());
@@ -1249,7 +1256,32 @@ fn the_window_tells_the_pointer_over_it_and_close_sits_last_inside_the_bar(
     });
     window.run_until_parked();
     assert!(!hovered(window), "the pointer left it");
+
+    // As the dictation panel's: the same control, 8 pt in from the border, centred in the row.
+    let (width, height) = (SIZE.0 as f32, SIZE.1 as f32);
+    let icon = toolcrab_ui::tokens::ICON_BUTTON;
+    let row = toolcrab_ui::tokens::PANEL_TOP_ROW;
+    assert_eq!(
+        close.size,
+        gpui::size(px(icon), px(icon)),
+        "the shared icon button"
+    );
+    assert_eq!(
+        f32::from(close.right()),
+        width - 1.0 - 8.0,
+        "at the right end"
+    );
+    assert_eq!(
+        f32::from(close.top()),
+        1.0 + (row - icon) / 2.0,
+        "in the top row"
+    );
+    let text = drawn(window, "read-aloud-player-text".into());
+    assert!(close.bottom() <= text.top(), "over the text area");
+    assert!(text.size.height > px(0.0), "the text area keeps a height");
+
     let mut right = 0.0;
+    let mut row_top = height;
     for control in Control::ALL {
         let drawn = bounds(window, control);
         assert!(
@@ -1257,9 +1289,18 @@ fn the_window_tells_the_pointer_over_it_and_close_sits_last_inside_the_bar(
             "{control:?} after the one before"
         );
         right = f32::from(drawn.right());
+        row_top = row_top.min(f32::from(drawn.top()));
+        assert!(drawn.bottom() <= px(height), "{control:?} inside the bar");
     }
+    assert_eq!(right, width - 1.0 - 12.0, "Stop at the right edge");
+    assert!(close.bottom() < px(row_top), "Close not in the button row");
+    let pause = bounds(window, Control::Pause);
+    let speed = bounds(window, Control::Speed);
     assert!(
-        right <= SIZE.0 as f32 - 12.0,
-        "Close inside the bar: {right}"
+        pause.left() > speed.right() + px(8.0),
+        "Pause and Stop held at the right, apart from the others"
     );
+    window.simulate_click(close.center(), gpui::Modifiers::none());
+    window.run_until_parked();
+    assert_eq!(dispatched(), [STOP], "the drawn Close stops the reading");
 }

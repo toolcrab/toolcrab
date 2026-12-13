@@ -106,6 +106,8 @@ pub mod tokens {
     pub const TAB_MARK: f32 = 7.0;
     /// Height of an inline notice (for example a missing permission).
     pub const NOTICE_HEIGHT: f32 = 84.0;
+    /// Height of a floating panel's top row (`panel_top_row`).
+    pub const PANEL_TOP_ROW: f32 = 32.0;
 
     /// A clipboard card in the island: size, the bar at its bottom, the space between cards.
     pub const CARD_WIDTH: f32 = 150.0;
@@ -199,6 +201,22 @@ pub fn icon_button(
         .xsmall()
         .size(gpui::px(tokens::ICON_BUTTON))
         .tooltip(crate::tooltip::text(tooltip.into()))
+}
+
+/// The row at the top of a floating panel, over its text, `tokens::PANEL_TOP_ROW` tall: its
+/// icon buttons in a line, [`panel_close_button`] last at the right end after a spacer.
+pub fn panel_top_row() -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .h(px(tokens::PANEL_TOP_ROW))
+        .px_2()
+        .gap_1()
+        .items_center()
+}
+
+/// A floating panel's close button (✕), for the right end of its [`panel_top_row`].
+pub fn panel_close_button(id: impl Into<ElementId>, tooltip: impl Into<SharedString>) -> Button {
+    icon_button(id, Lucide::X, tooltip)
 }
 
 /// How tall a section's content wants to be now.
@@ -708,6 +726,28 @@ mod tests {
                 .unwrap()
                 .contains(&APP_ICON_IMAGE.into())
         );
+    }
+
+    #[test]
+    fn the_dictation_review_and_the_read_aloud_player_share_the_top_row_and_its_close() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for file in [
+            "toolcrab_dictation/src/ui/panel.rs",
+            "toolcrab_read_aloud/src/ui/player.rs",
+        ] {
+            let text = std::fs::read_to_string(crates.join(file)).unwrap();
+            assert_eq!(
+                text.matches("toolcrab_ui::panel_top_row()").count(),
+                1,
+                "{file}"
+            );
+            assert_eq!(
+                text.matches("toolcrab_ui::panel_close_button(").count(),
+                1,
+                "{file}"
+            );
+            assert!(!text.contains("Lucide::X"), "{file}: no close of its own");
+        }
     }
 
     /// Every `Lucide` variant written in the workspace's sources, with the file it is in.
