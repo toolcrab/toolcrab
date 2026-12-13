@@ -1,7 +1,7 @@
 //! What an overlay window at the top of the screen (the island) needs beyond GPUI: the notch
-//! geometry, Reduce Motion, screen-change and pointer notifications, held modifier keys, and
-//! window settings (level, Spaces, shadow, click-through, key status without activating the
-//! app).
+//! geometry, Reduce Motion, screen-change, app-activation and pointer notifications, held
+//! modifier keys, and window settings (level, Spaces, shadow, click-through, key status without
+//! activating the app).
 
 use std::ptr::NonNull;
 
@@ -15,8 +15,9 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{Encode, msg_send, sel};
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSEventType, NSScreen, NSStatusWindowLevel, NSView, NSViewLayerContentsPlacement, NSWindow,
-    NSWindowCollectionBehavior, NSWindowSharingType, NSWorkspace,
+    NSEventType, NSRunningApplication, NSScreen, NSStatusWindowLevel, NSView,
+    NSViewLayerContentsPlacement, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -25,8 +26,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{main_queue, primary_height, to_top_left};
 use crate::{
-    Display, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect, ScreenWatch,
-    TopOfScreen,
+    ActivationWatch, Display, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect,
+    ScreenWatch, TopOfScreen,
 };
 
 /// The primary screen (the one with the menu bar): its frame, menu bar height and notch.
@@ -427,6 +428,58 @@ pub(crate) fn watch_screens(on_change: Box<dyn Fn()>) -> Result<Box<dyn ScreenWa
     Ok(Box::new(MacScreenWatch(observer)))
 }
 
+struct MacActivationWatch(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl ActivationWatch for MacActivationWatch {}
+
+impl Drop for MacActivationWatch {
+    fn drop(&mut self) {
+        // SAFETY: the observer was returned by `addObserverForName…` and is removed once.
+        unsafe {
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .removeObserver(AsRef::<AnyObject>::as_ref(&*self.0))
+        };
+    }
+}
+
+/// Calls `on_activate` (on the main thread) when an app other than Toolcrab becomes the active
+/// app, from the workspace's notification. Dropping the result stops it.
+pub(crate) fn watch_activations(on_activate: Box<dyn Fn()>) -> Box<dyn ActivationWatch> {
+    let own = std::process::id() as i32;
+    let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
+        // SAFETY: AppKit passes a valid notification for the duration of the block.
+        if activated_pid(unsafe { notification.as_ref() }) != Some(own) {
+            on_activate();
+        }
+    });
+    // SAFETY: the name is an AppKit constant; no object filter; a null queue runs the block on
+    // the posting thread, the main thread for the workspace's notifications.
+    let observer = unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidActivateApplicationNotification),
+                None,
+                None,
+                &block,
+            )
+    };
+    Box::new(MacActivationWatch(observer))
+}
+
+/// The process of the app an activation notification names.
+fn activated_pid(notification: &NSNotification) -> Option<i32> {
+    // SAFETY: the key is an AppKit constant.
+    let key: &AnyObject = unsafe { NSWorkspaceApplicationKey }.as_ref();
+    let app = notification.userInfo()?.objectForKey(key)?;
+    Some(
+        app.downcast::<NSRunningApplication>()
+            .ok()?
+            .processIdentifier(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,5 +690,30 @@ mod tests {
             ModifierKey::Shift,
             NSEventModifierFlags::CapsLock
         ));
+    }
+
+    #[test]
+    fn an_activation_names_its_app_by_process_and_a_bare_one_names_none() {
+        use objc2_foundation::{NSDictionary, NSString};
+        let me = NSRunningApplication::currentApplication();
+        // SAFETY: AppKit constants.
+        let (name, key) = unsafe {
+            (
+                NSWorkspaceDidActivateApplicationNotification,
+                NSWorkspaceApplicationKey,
+            )
+        };
+        let info = NSDictionary::<NSString, AnyObject>::from_slices(&[key], &[me.as_ref()]);
+        // SAFETY: a dictionary of strings to objects is one of objects to objects.
+        let info: Retained<NSDictionary> = unsafe { Retained::cast_unchecked(info) };
+        // SAFETY: no object; the user info holds what the workspace puts there.
+        let told = unsafe {
+            NSNotification::notificationWithName_object_userInfo(name, None, Some(&info))
+        };
+        // In a test binary the app's own record reads pid -1.
+        assert_eq!(activated_pid(&told), Some(me.processIdentifier()));
+        // SAFETY: no object.
+        let bare = unsafe { NSNotification::notificationWithName_object(name, None) };
+        assert_eq!(activated_pid(&bare), None);
     }
 }

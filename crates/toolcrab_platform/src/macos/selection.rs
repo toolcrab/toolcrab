@@ -40,9 +40,9 @@ use crate::{
 };
 
 /// How many parents of the element under the pointer are asked for a selection.
-const MAX_PARENTS: usize = 5;
+pub(super) const MAX_PARENTS: usize = 5;
 /// The longest a read keeps asking a slow app, over all its questions.
-const READ_BUDGET: Duration = Duration::from_millis(500);
+pub(super) const READ_BUDGET: Duration = Duration::from_millis(500);
 /// How many empty paragraphs in a row a block walk goes on through.
 const MAX_EMPTY_BLOCKS: usize = 32;
 /// How long an Electron app gets to build its tree after `AXManualAccessibility` is set.

@@ -199,6 +199,49 @@ pub fn near_caret(
     }
 }
 
+/// A `(width, height)` rect for a small window at a text selection (global points, y down),
+/// `gap` from what it sits by, inside `visible`, the visible area of the display holding
+/// `pointer` (where the selecting button went up):
+/// - above `selection` when its top edge is inside `visible` and the window fits above it, else
+///   below it when it fits there;
+/// - else (no `selection`, its top edge outside `visible`, no room on either side) above
+///   `pointer`, or below it without room above.
+///
+/// Its centre follows `pointer`'s x, kept between `selection`'s left and right edges (centred on
+/// a selection narrower than it), then pushed into `visible`; a side larger than `visible`
+/// shrinks to it. A negative gap counts as zero.
+pub fn near_selection(
+    selection: Option<ScreenRect>,
+    pointer: (f64, f64),
+    visible: ScreenRect,
+    size: (f64, f64),
+    gap: f64,
+) -> ScreenRect {
+    let width = size.0.clamp(0.0, visible.width.max(0.0));
+    let height = size.1.clamp(0.0, visible.height.max(0.0));
+    let gap = gap.max(0.0);
+    let (top, bottom) = (visible.y, visible.y + visible.height);
+    let above = |edge: f64| Some(edge - gap - height).filter(|y| *y >= top);
+    let below = |edge: f64| Some(edge + gap).filter(|y| y + height <= bottom);
+    let y = selection
+        .filter(|rect| rect.y >= top && rect.y < bottom)
+        .and_then(|rect| above(rect.y).or_else(|| below(rect.y + rect.height)))
+        .or_else(|| above(pointer.1))
+        .unwrap_or(pointer.1 + gap);
+    let centred = pointer.0 - width / 2.0;
+    let x = match selection {
+        Some(rect) if rect.width >= width => centred.max(rect.x).min(rect.x + rect.width - width),
+        Some(rect) => rect.x + (rect.width - width) / 2.0,
+        None => centred,
+    };
+    ScreenRect {
+        x: x.min(visible.x + visible.width - width).max(visible.x),
+        y: y.min(bottom - height).max(top),
+        width,
+        height,
+    }
+}
+
 /// A stand-in for the tray icon's frame from the point `(x, y)` (global points) where a tray
 /// host says the icon was clicked: a square as tall as the panel along the top of the display
 /// holding the point, centred on it, so a popover goes right under the panel. `None` when the
@@ -702,6 +745,174 @@ mod tests {
         assert!(!caret_known(rect(300.0, 400.0, 2.0, -18.0)));
         assert!(!caret_known(rect(f64::NAN, 400.0, 2.0, 18.0)));
         assert!(!caret_known(rect(300.0, f64::INFINITY, 2.0, 18.0)));
+    }
+
+    /// A compact pill and a large one.
+    const COMPACT: (f64, f64) = (180.0, 36.0);
+    const LARGE: (f64, f64) = (260.0, 52.0);
+
+    /// The frame of a pill of `size` by `selection` and `pointer` on `SCREEN`, 8 points away.
+    fn pill(selection: Option<ScreenRect>, pointer: (f64, f64), size: (f64, f64)) -> ScreenRect {
+        near_selection(selection, pointer, SCREEN, size, 8.0)
+    }
+
+    #[test]
+    fn the_pill_sits_above_the_selection_centred_on_the_pointers_x() {
+        let lines = Some(rect(300.0, 400.0, 600.0, 40.0));
+        assert_eq!(
+            pill(lines, (500.0, 420.0), COMPACT),
+            rect(410.0, 356.0, 180.0, 36.0)
+        );
+        assert_eq!(
+            pill(lines, (500.0, 420.0), LARGE),
+            rect(370.0, 340.0, 260.0, 52.0),
+            "a large pill keeps its bottom edge the gap above the selection"
+        );
+        assert_eq!(
+            pill(lines, (500.0, 300.0), COMPACT).y,
+            356.0,
+            "released above the selection's top (a drag upwards): still above the top"
+        );
+    }
+
+    #[test]
+    fn the_pill_stays_between_the_selections_left_and_right_edges() {
+        let lines = Some(rect(300.0, 400.0, 600.0, 40.0));
+        for size in [COMPACT, LARGE] {
+            assert_eq!(pill(lines, (310.0, 420.0), size).x, 300.0, "{size:?}");
+            assert_eq!(pill(lines, (100.0, 420.0), size).x, 300.0, "{size:?}");
+            assert_eq!(
+                pill(lines, (890.0, 420.0), size).x,
+                900.0 - size.0,
+                "{size:?}"
+            );
+            assert_eq!(
+                pill(lines, (1400.0, 420.0), size).x,
+                900.0 - size.0,
+                "{size:?}"
+            );
+        }
+        assert_eq!(
+            pill(
+                Some(rect(300.0, 400.0, 180.0, 18.0)),
+                (310.0, 410.0),
+                COMPACT
+            )
+            .x,
+            300.0,
+            "exactly as wide as the pill"
+        );
+    }
+
+    #[test]
+    fn a_selection_narrower_than_the_pill_has_it_centred_over_it() {
+        let word = Some(rect(500.0, 400.0, 100.0, 18.0));
+        assert_eq!(
+            pill(word, (590.0, 410.0), COMPACT),
+            rect(460.0, 356.0, 180.0, 36.0)
+        );
+        assert_eq!(pill(word, (505.0, 410.0), LARGE).x, 420.0);
+    }
+
+    #[test]
+    fn without_room_above_the_selection_the_pill_goes_below_it() {
+        let at = |top: f64, size: (f64, f64)| {
+            pill(
+                Some(rect(300.0, top, 600.0, 40.0)),
+                (500.0, top + 20.0),
+                size,
+            )
+            .y
+        };
+        assert_eq!(at(68.0, COMPACT), 24.0, "exactly room above");
+        assert_eq!(at(67.0, COMPACT), 115.0, "one point short: 67 + 40 + 8");
+        assert_eq!(at(84.0, LARGE), 24.0, "exactly room above a large pill");
+        assert_eq!(at(83.0, LARGE), 131.0);
+    }
+
+    #[test]
+    fn a_selection_whose_top_is_out_of_sight_puts_the_pill_above_the_pointer() {
+        let tall = Some(rect(300.0, 10.0, 600.0, 700.0));
+        assert_eq!(
+            pill(tall, (500.0, 300.0), COMPACT),
+            rect(410.0, 256.0, 180.0, 36.0)
+        );
+        assert_eq!(pill(tall, (500.0, 300.0), LARGE).y, 240.0);
+        let below_sight = Some(rect(300.0, 924.0, 600.0, 40.0));
+        assert_eq!(
+            pill(below_sight, (500.0, 900.0), COMPACT).y,
+            856.0,
+            "a top under the visible area is out of sight too"
+        );
+        let filling = Some(rect(300.0, 30.0, 600.0, 890.0));
+        assert_eq!(
+            pill(filling, (500.0, 500.0), COMPACT).y,
+            456.0,
+            "top in sight but no room on either side: above the pointer"
+        );
+    }
+
+    #[test]
+    fn without_a_selection_rect_the_pill_sits_above_the_pointer_or_below_it_at_the_top() {
+        assert_eq!(
+            pill(None, (500.0, 300.0), COMPACT),
+            rect(410.0, 256.0, 180.0, 36.0)
+        );
+        assert_eq!(
+            pill(None, (500.0, 300.0), LARGE),
+            rect(370.0, 240.0, 260.0, 52.0)
+        );
+        assert_eq!(pill(None, (500.0, 68.0), COMPACT).y, 24.0, "exactly room");
+        assert_eq!(pill(None, (500.0, 67.0), COMPACT).y, 75.0, "below: 67 + 8");
+    }
+
+    #[test]
+    fn the_pill_never_leaves_the_display() {
+        for size in [COMPACT, LARGE] {
+            for (selection, pointer) in [
+                (None, (1511.0, 300.0)),
+                (None, (0.0, 300.0)),
+                (None, (500.0, 923.0)),
+                (None, (500.0, 24.0)),
+                (Some(rect(1300.0, 400.0, 600.0, 40.0)), (1500.0, 410.0)),
+                (Some(rect(-200.0, 400.0, 600.0, 40.0)), (5.0, 410.0)),
+                (Some(rect(300.0, 900.0, 600.0, 60.0)), (500.0, 920.0)),
+                (Some(rect(300.0, -100.0, 600.0, 2000.0)), (500.0, 920.0)),
+            ] {
+                let placed = pill(selection, pointer, size);
+                assert!(
+                    placed.x >= SCREEN.x
+                        && placed.y >= SCREEN.y
+                        && placed.x + placed.width <= SCREEN.x + SCREEN.width
+                        && placed.y + placed.height <= SCREEN.y + SCREEN.height,
+                    "{selection:?} {pointer:?} {size:?}: {placed:?}"
+                );
+                assert_eq!((placed.width, placed.height), size);
+            }
+        }
+        let left = rect(-1920.0, -200.0, 1920.0, 1040.0);
+        assert_eq!(
+            near_selection(
+                Some(rect(-300.0, -190.0, 600.0, 40.0)),
+                (-5.0, -180.0),
+                left,
+                COMPACT,
+                8.0
+            ),
+            rect(-180.0, -142.0, 180.0, 36.0),
+            "a display left of and above the primary: below the selection, against the display's right edge"
+        );
+        let small = rect(100.0, 50.0, 150.0, 30.0);
+        assert_eq!(
+            near_selection(None, (120.0, 60.0), small, COMPACT, 8.0),
+            small,
+            "larger than the display: shrunk to it"
+        );
+        assert_eq!(
+            near_selection(None, (500.0, 300.0), SCREEN, COMPACT, -5.0),
+            near_selection(None, (500.0, 300.0), SCREEN, COMPACT, 0.0),
+            "a negative gap counts as zero"
+        );
     }
 
     fn display(id: u64, x: f64, y: f64, width: f64, height: f64, scale: f64) -> Display {

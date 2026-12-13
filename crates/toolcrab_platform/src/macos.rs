@@ -57,7 +57,7 @@ pub(crate) use about::{machine_facts, user_full_name, user_name};
 pub(crate) use audio::MacAudioSource;
 pub(crate) use awake::keep_awake;
 pub(crate) use backup::exclude_from_backup;
-pub(crate) use caret::caret;
+pub(crate) use caret::{caret, selection_bounds};
 pub(crate) use color::pick_color;
 pub(crate) use devices::headset_call_mode;
 pub(crate) use hotkey::register_hotkey;
@@ -72,7 +72,7 @@ pub(crate) use notifications::{notifications, notifications_within, request_noti
 pub(crate) use overlay::{
     displays, focus_overlay, modifier_held, overlay_debug, reduce_motion, set_capture_hidden,
     set_ignores_mouse, set_panel_frame, set_window_frame, top_of_screen, unfocus_overlay,
-    watch_pointer, watch_screens,
+    watch_activations, watch_pointer, watch_screens,
 };
 pub(crate) use owner::owning_app;
 pub(crate) use paste::{

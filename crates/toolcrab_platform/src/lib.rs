@@ -68,7 +68,7 @@ pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};
 pub use geometry::{
     Caret, CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, MAX_FIELD_HEIGHT,
     bottom_centre, caret_clearance, caret_known, caret_side, click_anchor, display_holding,
-    display_under, near_caret,
+    display_under, near_caret, near_selection,
 };
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
@@ -1173,6 +1173,23 @@ pub fn caret() -> Option<Caret> {
     caret.filter(|caret: &Caret| caret_known(caret.caret))
 }
 
+/// The rect of the front app's current text selection on screen, in the global points of
+/// `displays` that `caret` and `set_panel_frame` use, as the app reports it (all the selected
+/// lines): of the focused element, else of the element at `at` (where the selecting button went
+/// up, `SelectionEnd::at`) or one of its parents. `None` when none gives a finite rect with an
+/// area, without the Accessibility permission, and always off macOS. Asks the apps, which may
+/// answer slowly: not for the main thread.
+pub fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
+    #[cfg(target_os = "macos")]
+    return macos::selection_bounds(at);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = at;
+        None
+    }
+}
+
 /// Whether `caret` needs `accessibility` (macOS); elsewhere it needs no permission or is
 /// not offered (`caret_position`).
 pub fn caret_needs_accessibility() -> bool {
@@ -1536,6 +1553,29 @@ pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<d
     {
         let _ = on_event;
         Err(Unsupported("pointer watching").into())
+    }
+}
+
+/// An active app-activation watch; dropping it stops it.
+pub trait ActivationWatch {}
+
+#[cfg(not(target_os = "macos"))]
+struct NoActivationWatch;
+
+#[cfg(not(target_os = "macos"))]
+impl ActivationWatch for NoActivationWatch {}
+
+/// Calls `on_activate` on the main thread each time an app other than Toolcrab becomes the
+/// active app, as the system announces it (macOS). Elsewhere it never calls and the handle
+/// watches nothing.
+pub fn watch_activations(on_activate: Box<dyn Fn() + Send>) -> Box<dyn ActivationWatch> {
+    #[cfg(target_os = "macos")]
+    return macos::watch_activations(on_activate);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_activate;
+        Box::new(NoActivationWatch)
     }
 }
 
