@@ -198,6 +198,13 @@ settings:
         label: "Text in text fields"
       apps:
         label: "Quick action per app"
+      buttons:
+        label: "Buttons at the selection"
+        description:
+          macos: "Shows Read aloud and Copy next to the text you select in any app. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while it reads selections; window-arranging tools may move those windows less smoothly."
+          others: "Shows Read aloud and Copy next to the text you select in any app."
+      button_size:
+        label: "Button size"
     audio:
       sort:
         label: "Playing apps first"
@@ -479,6 +486,8 @@ settings:
     nothing: "Nothing"
     copy: "Copy"
     clipboard_off: "Copy works while Clipboard history is on: turn it on in Modules."
+    compact: "Compact"
+    large: "Large"
   audio:
     sort_description: "Off: the mixer keeps its order while it is open. On: apps that play move to the top, then apps with a changed volume."
     order_description: "Drag an app by its icon or name (or press %{alt}%{shift}↑ / %{alt}%{shift}↓) to set your own order; apps you have not placed follow it in the automatic order."

@@ -190,6 +190,13 @@ settings:
         label: "Metin alanlarındaki metin"
       apps:
         label: "Uygulamaya göre hızlı eylem"
+      buttons:
+        label: "Seçimin yanında düğmeler"
+        description:
+          macos: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma ve Kopyala düğmelerini gösterir. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) Toolcrab, seçimleri okurken tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
+          others: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma ve Kopyala düğmelerini gösterir."
+      button_size:
+        label: "Düğme boyutu"
     audio:
       sort:
         label: "Önce çalan uygulamalar"
@@ -471,6 +478,8 @@ settings:
     nothing: "Hiçbir şey"
     copy: "Kopyala"
     clipboard_off: "Kopyala yalnızca “Pano geçmişi” açıkken çalışır: Modüller'de açın."
+    compact: "Kompakt"
+    large: "Büyük"
   audio:
     sort_description: "Kapalı: mikser açıkken sırasını korur. Açık: ses çalan uygulamalar en üste çıkar, ardından ses düzeyi değiştirilmiş uygulamalar gelir."
     order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da %{alt}%{shift}↑ / %{alt}%{shift}↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."

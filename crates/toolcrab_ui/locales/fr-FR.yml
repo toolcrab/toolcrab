@@ -196,6 +196,13 @@ settings:
         label: "Texte dans les champs"
       apps:
         label: "Action rapide par app"
+      buttons:
+        label: "Boutons près de la sélection"
+        description:
+          macos: "Affiche Lecture à voix haute et Copier près du texte que vous sélectionnez dans n’importe quelle app. Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant qu’il lit les sélections ; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement."
+          others: "Affiche Lecture à voix haute et Copier près du texte que vous sélectionnez dans n’importe quelle app."
+      button_size:
+        label: "Taille des boutons"
     audio:
       sort:
         label: "Apps en lecture en premier"
@@ -477,6 +484,8 @@ settings:
     nothing: "Rien"
     copy: "Copier"
     clipboard_off: "Copier fonctionne tant que l’Historique du presse-papiers est activé : activez-le dans Modules."
+    compact: "Compacte"
+    large: "Grande"
   audio:
     sort_description: "Désactivé : le mélangeur garde son ordre tant qu’il est ouvert. Activé : les apps en lecture passent en haut, puis les apps dont le volume a été modifié."
     order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur %{alt}%{shift}↑ / %{alt}%{shift}↓) pour définir votre propre ordre ; les apps que vous n’avez pas placées suivent dans l’ordre automatique."

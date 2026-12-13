@@ -1,7 +1,7 @@
 //! The app's own declared pages: General (the menu-bar panel's quick strip, theme, language,
 //! launch at login, the hotkey that opens it and, where the tray hides new icons, a way to keep
 //! Toolcrab's visible), Island (its quick strip, the sections it shows, its notices and its behaviour)
-//! and Selection (what happens by itself when text is selected).
+//! and Selection (what happens by itself when text is selected, and the buttons shown by it).
 
 use std::rc::Rc;
 
@@ -340,16 +340,49 @@ pub fn island_page() -> PageSpec {
 }
 
 /// The Selection page, right after Clipboard: what happens by itself when text is selected
-/// (`toolcrab_clipboard::ui::contract::selection_groups`). Every row needs the selection-copy
-/// capability, so the page is not listed where the system cannot read selections.
+/// (`toolcrab_clipboard::ui::contract::selection_groups`), then the buttons by the selection
+/// (`pill_group`). Every row needs the selection-copy capability, so the page is not listed
+/// where the system cannot read selections.
 pub fn selection_page() -> PageSpec {
     PageSpec {
         id: toolcrab_clipboard::SELECTION,
         label_key: key!("settings.pages.selection"),
         icon: Lucide::TextCursor,
         rank: 35,
-        groups: Rc::new(|settings, _| toolcrab_clipboard::ui::contract::selection_groups(settings)),
+        groups: Rc::new(|settings, _| {
+            let mut groups = toolcrab_clipboard::ui::contract::selection_groups(settings);
+            groups.push(pill_group(settings));
+            groups
+        }),
     }
+}
+
+/// The pill's switch and, while it is on, its size.
+fn pill_group(settings: &Settings) -> Group {
+    use crate::pill::settings::{ButtonSize, read, read_from};
+    let row = |name, control| {
+        Row::new(Text::SettingLabel(name), control).needs(Some(Capability::SelectionCopy))
+    };
+    let group = Group::new().row(
+        row(
+            "selection.buttons",
+            Control::switch("selection.buttons", |cx| read(cx).buttons),
+        )
+        .description(Text::SettingDescription("selection.buttons")),
+    );
+    if !read_from(settings).buttons {
+        return group;
+    }
+    let options = ButtonSize::ALL
+        .into_iter()
+        .map(|size| (size.as_config().into(), t!(size.label_key()).into()))
+        .collect();
+    group.row(row(
+        "selection.button_size",
+        Control::words("selection.button_size", options, |cx| {
+            read(cx).button_size.as_config().into()
+        }),
+    ))
 }
 
 /// The groups of the Island page; `strip`: the closed island is a thin strip on this screen.

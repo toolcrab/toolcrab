@@ -545,6 +545,20 @@ fn start(path: &Path) -> Startup {
     start_with(path, config_migrations::STEPS)
 }
 
+/// Stores `settings` as the app's, with no config file: changes are never saved. Needs
+/// `gpui_component::init`.
+#[cfg(test)]
+pub(crate) fn store_for_test(cx: &mut App, settings: Settings) {
+    let plan = Plan {
+        loaded: true,
+        problems: false,
+        migrated_from: None,
+        dirty: false,
+        fresh: false,
+    };
+    store(cx, settings, None, plan, true);
+}
+
 #[cfg(test)]
 mod released;
 

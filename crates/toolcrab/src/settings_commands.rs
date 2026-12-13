@@ -65,7 +65,17 @@ pub fn all(features: &[FeatureInfo]) -> Vec<SettingSpec> {
     specs.push(crate::quick::setting(crate::quick::Place::Island));
     specs.extend(crate::widgets::settings(crate::widgets::Place::Island));
     specs.extend(crate::widgets::settings(crate::widgets::Place::Home));
-    specs.extend(feature_settings(&crate::features::uis()));
+    let mut features = feature_settings(&crate::features::uis());
+    // The pill's keys follow the clipboard's in `[selection]`.
+    let after_selection = features
+        .iter()
+        .rposition(|spec| spec.section == toolcrab_clipboard::SELECTION)
+        .map_or(features.len(), |at| at + 1);
+    features.splice(
+        after_selection..after_selection,
+        crate::pill::settings::settings(),
+    );
+    specs.extend(features);
     specs.extend(setting::agent_settings());
     specs
 }
@@ -1066,7 +1076,8 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("window", "home_widgets" | "home_wide_widgets") => {
             |cx| crate::widgets::apply(crate::widgets::Place::Home, cx)
         }
-        // The clipboard owns `[selection]`: it runs the quick action.
+        (toolcrab_clipboard::SELECTION, "buttons" | "button_size") => crate::pill::apply,
+        // The clipboard owns the rest of `[selection]`: it runs the quick action.
         (toolcrab_clipboard::SELECTION, key) => {
             return crate::features::uis().get("clipboard")?.live(key);
         }
@@ -1210,7 +1221,7 @@ pub(crate) mod tests {
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 15] = [
+        let sections: [(&str, &[&str]); 16] = [
             (
                 crate::update::SECTION,
                 field_names::<crate::update::UpdateSettings>(),
@@ -1226,6 +1237,10 @@ pub(crate) mod tests {
             (
                 toolcrab_clipboard::SELECTION,
                 field_names::<toolcrab_clipboard::SelectionSettings>(),
+            ),
+            (
+                toolcrab_clipboard::SELECTION,
+                field_names::<crate::pill::settings::PillSettings>(),
             ),
             ("audio", field_names::<toolcrab_audio::AudioSettings>()),
             ("island", field_names::<toolcrab_island::IslandSettings>()),
@@ -1387,6 +1402,10 @@ pub(crate) mod tests {
         assert_eq!(clipboard.secret_settings(), default.secret_settings());
         assert_eq!(
             read_section::<toolcrab_clipboard::SelectionSettings>(toolcrab_clipboard::SELECTION),
+            Default::default()
+        );
+        assert_eq!(
+            read_section::<crate::pill::settings::PillSettings>(toolcrab_clipboard::SELECTION),
             Default::default()
         );
 
@@ -1695,6 +1714,11 @@ pub(crate) mod tests {
                             serde_json::from_value(json!({ "quick_action": word })).unwrap();
                         Some(settings.quick_action.as_config().into())
                     }
+                    "selection.button_size" => {
+                        let settings: crate::pill::settings::PillSettings =
+                            serde_json::from_value(json!({ "button_size": word })).unwrap();
+                        Some(settings.button_size.as_config().into())
+                    }
                     other => panic!("no parser known for the enum `{other}`; add it here"),
                 };
                 assert_eq!(back.as_deref(), Some(*word), "{name}: {word}");
@@ -1897,6 +1921,7 @@ pub(crate) mod tests {
             "selection.read_only",
             "selection.fields",
             "selection.apps",
+            "selection.buttons",
         ];
         assert_eq!(of(Protection::Privacy), privacy.map(String::from).into());
         let switches = [
@@ -2382,6 +2407,8 @@ pub(crate) mod tests {
                 "selection.read_only",
                 "selection.fields",
                 "selection.apps",
+                "selection.buttons",
+                "selection.button_size",
             ]
         );
         assert_eq!(clipboard[2]["agent_writable"], false);

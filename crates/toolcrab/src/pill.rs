@@ -6,6 +6,7 @@
 
 mod act;
 mod close;
+pub mod settings;
 #[cfg(test)]
 mod test_support;
 mod trigger;
@@ -190,11 +191,20 @@ struct Running {
     _watches: Watches,
 }
 
-/// Starts the pill on `hub` with `engine`, the ones copy on select has, and switches it on.
+/// Starts the pill on `hub` with `engine`, the ones copy on select has, switched on as
+/// `[selection] buttons` says.
 pub fn start(hub: SelectionHub, engine: PressEngine, cx: &mut App) {
     let sink = view::WindowSink::new(act::system_board());
     install(hub, engine, Platform::system(), Box::new(sink), cx);
-    set_on(true, cx);
+    apply(cx);
+}
+
+/// Switches the pill as `[selection] buttons` says, after a change of it or of `button_size`
+/// (read at each show); nothing where the pill was never started.
+pub fn apply(cx: &mut App) {
+    if cx.has_global::<Pill>() {
+        set_on(settings::read(cx).buttons, cx);
+    }
 }
 
 /// Makes the pill global with its main-thread loop, switched off.
@@ -708,6 +718,28 @@ mod tests {
             matches!(told[2], Told::Shown { gestures: 2, .. }),
             "{told:?}"
         );
+    }
+
+    #[gpui::test]
+    fn apply_switches_the_pill_as_the_setting_says_and_needs_no_pill(cx: &mut TestAppContext) {
+        let with = |buttons: bool, cx: &mut TestAppContext| {
+            let mut settings = toolcrab_core::Settings::default();
+            settings.set_key(toolcrab_clipboard::SELECTION, "buttons", buttons);
+            cx.update(|cx| {
+                crate::settings::store_for_test(cx, settings);
+                apply(cx);
+            });
+        };
+        cx.update(gpui_component::init);
+        with(false, cx);
+        assert!(cx.update(|cx| !cx.has_global::<Pill>()), "never started");
+        let _rig = on(cx);
+        with(false, cx);
+        assert!(cx.update(|cx| cx.global::<Pill>().running.is_none()), "off");
+        assert_eq!(live_watches(), 0);
+        with(true, cx);
+        assert!(cx.update(|cx| cx.global::<Pill>().running.is_some()), "on");
+        assert_eq!(live_watches(), 2);
     }
 
     #[gpui::test]

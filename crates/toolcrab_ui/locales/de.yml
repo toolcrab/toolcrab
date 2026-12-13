@@ -190,6 +190,13 @@ settings:
         label: "Text in Textfeldern"
       apps:
         label: "Schnellaktion je App"
+      buttons:
+        label: "Schaltflächen an der Markierung"
+        description:
+          macos: "Zeigt „Vorlesen“ und „Kopieren“ neben markiertem Text in jeder App. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange es markierten Text liest, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
+          others: "Zeigt „Vorlesen“ und „Kopieren“ neben markiertem Text in jeder App."
+      button_size:
+        label: "Größe der Schaltflächen"
     audio:
       sort:
         label: "Spielende Apps zuerst"
@@ -471,6 +478,8 @@ settings:
     nothing: "Nichts"
     copy: "Kopieren"
     clipboard_off: "Kopieren wirkt nur, solange der „Zwischenablage-Verlauf“ an ist: in „Module“ einschalten."
+    compact: "Kompakt"
+    large: "Groß"
   audio:
     sort_description: "Aus: Der Mixer behält seine Reihenfolge, solange er offen ist. Ein: Spielende Apps rücken nach oben, danach Apps mit geänderter Lautstärke."
     order_description: "Eine App an Symbol oder Namen ziehen (oder %{alt}%{shift}↑ / %{alt}%{shift}↓ drücken), um eine eigene Reihenfolge festzulegen; nicht platzierte Apps folgen in automatischer Reihenfolge."

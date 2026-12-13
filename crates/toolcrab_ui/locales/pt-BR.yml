@@ -196,6 +196,13 @@ settings:
         label: "Texto em campos de texto"
       apps:
         label: "Ação rápida por app"
+      buttons:
+        label: "Botões junto à seleção"
+        description:
+          macos: "Mostra Ler em voz alta e Copiar ao lado do texto que você seleciona em qualquer app. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto lê as seleções; ferramentas que organizam janelas podem movê-las com menos fluidez."
+          others: "Mostra Ler em voz alta e Copiar ao lado do texto que você seleciona em qualquer app."
+      button_size:
+        label: "Tamanho dos botões"
     audio:
       sort:
         label: "Apps em reprodução primeiro"
@@ -477,6 +484,8 @@ settings:
     nothing: "Nada"
     copy: "Copiar"
     clipboard_off: "Copiar funciona enquanto o Histórico da Área de Transferência está ativado: ative-o em Módulos."
+    compact: "Compacto"
+    large: "Grande"
   audio:
     sort_description: "Desativado: o mixer mantém a ordem enquanto está aberto. Ativado: os apps que reproduzem som vão para o topo, depois os apps com volume alterado."
     order_description: "Arraste um app pelo ícone ou pelo nome (ou pressione %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir sua própria ordem; os apps que você não posicionou vêm depois, na ordem automática."

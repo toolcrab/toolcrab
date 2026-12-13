@@ -206,7 +206,33 @@ fn variants() -> [Config; 2] {
     flipped.set_key("island", "open_on_hover", !island.open_on_hover);
     flipped.set_key("island", "close_on_leave", !island.close_on_leave);
     flipped.set_key("dictation", "copy", false);
+    flipped.set_key(toolcrab_clipboard::SELECTION, "buttons", false);
     [Config::default(), flipped]
+}
+
+#[test]
+fn the_button_size_row_shows_only_while_the_buttons_are_on() {
+    let settings_of = |buttons: bool| {
+        let mut config = Config::default();
+        config.set_key(toolcrab_clipboard::SELECTION, "buttons", buttons);
+        let selection = outline(&config, &Capabilities::ALL)
+            .into_iter()
+            .find(|page| page.id == toolcrab_clipboard::SELECTION)
+            .unwrap();
+        selection
+            .items
+            .iter()
+            .filter(|(item, _)| item.contains("selection.button"))
+            .map(|(item, _)| {
+                serde_json::from_str::<Value>(item).unwrap()["control"]["setting"].clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        settings_of(true),
+        [json!("selection.buttons"), json!("selection.button_size")]
+    );
+    assert_eq!(settings_of(false), [json!("selection.buttons")]);
 }
 
 /// Every session to check: all absent, all available, each capability absent alone, each one
@@ -300,7 +326,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("modules", 13),
             ("agents", 3),
             ("clipboard", 9),
-            ("selection", 1),
+            ("selection", 3),
             ("audio", 6),
             ("island", 35),
             ("color", 12),
@@ -1755,6 +1781,8 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         hidden(Capability::SelectionCopy),
         [
             "selection.apps",
+            "selection.button_size",
+            "selection.buttons",
             "selection.fields",
             "selection.quick_action",
             "selection.read_only",

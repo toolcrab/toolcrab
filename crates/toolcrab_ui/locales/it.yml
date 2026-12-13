@@ -196,6 +196,13 @@ settings:
         label: "Testo nei campi di testo"
       apps:
         label: "Azione rapida per app"
+      buttons:
+        label: "Pulsanti accanto alla selezione"
+        description:
+          macos: "Mostra Lettura ad alta voce e Copia accanto al testo che selezioni in qualsiasi app. Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser mentre legge le selezioni; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
+          others: "Mostra Lettura ad alta voce e Copia accanto al testo che selezioni in qualsiasi app."
+      button_size:
+        label: "Dimensione dei pulsanti"
     audio:
       sort:
         label: "Prima le app in riproduzione"
@@ -477,6 +484,8 @@ settings:
     nothing: "Niente"
     copy: "Copia"
     clipboard_off: "Copia funziona finché Cronologia appunti è attiva: attivala in Moduli."
+    compact: "Compatta"
+    large: "Grande"
   audio:
     sort_description: "No: il mixer mantiene il suo ordine mentre è aperto. Sì: le app in riproduzione salgono in cima, poi le app con un volume modificato."
     order_description: "Trascina un'app per l'icona o il nome (o premi %{alt}%{shift}↑ / %{alt}%{shift}↓) per impostare il tuo ordine; le app che non hai posizionato seguono in ordine automatico."

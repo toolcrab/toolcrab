@@ -14,7 +14,7 @@ use toolcrab_ui::i18n;
 use toolcrab_ui::panel::PopupWindow;
 
 use super::act::{self, Clicks, OpenBoard, PillButton};
-use super::{Closed, Events, PillSink, PillSource, Shown, log_closed, log_shown};
+use super::{Closed, Events, PillSink, PillSource, Shown, log_closed, log_shown, settings};
 
 /// The measures of one pill size, in points.
 pub struct Metrics {
@@ -44,6 +44,17 @@ pub const COMPACT: Metrics = Metrics {
     radius: 10.0,
 };
 
+/// The large pill: about one and a half times `COMPACT`, its titles a little smaller than that.
+pub const LARGE: Metrics = Metrics {
+    button: 44.0,
+    pad: 12.0,
+    icon: 20.0,
+    icon_gap: 6.0,
+    text: 17.0,
+    gap: 4.0,
+    radius: 14.0,
+};
+
 /// The pill's border, each side.
 const BORDER: f64 = 1.0;
 
@@ -55,15 +66,21 @@ pub struct Laid {
     pub width: f64,
 }
 
-/// The pill's buttons as laid out, and the pill's size for them.
+/// The pill's buttons as laid out in `metrics`, and the pill's size for them.
 pub struct Layout {
     pub buttons: Vec<Laid>,
+    pub metrics: &'static Metrics,
     pub size: (f64, f64),
 }
 
 /// Lays `buttons` out with their titles in `locale`, each as wide as its icon and its title
 /// measured in the theme's font, so no title is cut.
-pub fn layout(buttons: Vec<PillButton>, locale: &str, metrics: &Metrics, cx: &App) -> Layout {
+pub fn layout(
+    buttons: Vec<PillButton>,
+    locale: &str,
+    metrics: &'static Metrics,
+    cx: &App,
+) -> Layout {
     let laid: Vec<Laid> = buttons
         .into_iter()
         .map(|button| {
@@ -86,6 +103,7 @@ pub fn layout(buttons: Vec<PillButton>, locale: &str, metrics: &Metrics, cx: &Ap
     let height = metrics.button + 2.0 * metrics.gap + 2.0 * BORDER;
     Layout {
         buttons: laid,
+        metrics,
         size: (width.ceil(), height),
     }
 }
@@ -111,10 +129,10 @@ pub struct PillView {
 }
 
 impl PillView {
-    pub fn new(layout: Layout, metrics: &'static Metrics, clicks: Clicks) -> Self {
+    pub fn new(layout: Layout, clicks: Clicks) -> Self {
         Self {
             buttons: layout.buttons,
-            metrics,
+            metrics: layout.metrics,
             clicks: Rc::new(clicks),
         }
     }
@@ -186,10 +204,11 @@ impl WindowSink {
         }
     }
 
-    /// The layout of the pill's buttons now, in the current language.
+    /// The layout of the pill's buttons now, in the current language and the size set.
     fn layout_now(cx: &App) -> Layout {
         let buttons = act::buttons(act::registered_actions(cx), cx);
-        layout(buttons, &i18n::locale(), &COMPACT, cx)
+        let metrics = settings::read(cx).button_size.metrics();
+        layout(buttons, &i18n::locale(), metrics, cx)
     }
 
     /// The view `shown` gets; `engine` and `inbox` fetch the text of an offered Copy.
@@ -212,7 +231,7 @@ impl WindowSink {
             engine: engine.clone(),
             acted: Cell::new(false),
         };
-        PillView::new(layout, &COMPACT, clicks)
+        PillView::new(layout, clicks)
     }
 }
 
@@ -249,6 +268,7 @@ mod tests {
     use std::cell::Cell;
 
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use toolcrab_core::Settings;
     use toolcrab_core::selection::CopiedState;
     use toolcrab_core::testing::{capture_logs, logged};
     use toolcrab_platform::ScreenRect;
@@ -292,13 +312,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn every_title_fits_its_button_in_every_language(cx: &mut TestAppContext) {
+    fn every_title_fits_its_button_in_every_language_and_size(cx: &mut TestAppContext) {
         let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
         cx.update(gpui_component::init);
         let locales = i18n::available();
         assert_eq!(locales.len(), 12);
-        for locale in locales {
-            let laid = cx.update(|cx| layout(two_buttons(&ready, &runs), locale, &COMPACT, cx));
+        for (locale, metrics) in locales
+            .iter()
+            .flat_map(|locale| [(locale, &COMPACT), (locale, &LARGE)])
+        {
+            let laid = cx.update(|cx| layout(two_buttons(&ready, &runs), locale, metrics, cx));
             let size = laid.size;
             let widths: Vec<f64> = laid.buttons.iter().map(|laid| laid.width).collect();
             for button in &laid.buttons {
@@ -308,14 +331,18 @@ mod tests {
                 clicks(text_source("one two"), Writes::default().open());
             let (_, window) = cx.add_window_view(|_, cx| Frame {
                 size,
-                pill: cx.new(|_| PillView::new(laid, &COMPACT, clicks)),
+                pill: cx.new(|_| PillView::new(laid, clicks)),
             });
             window.run_until_parked();
-            let right = size.0 - COMPACT.gap - BORDER;
+            let right = size.0 - metrics.gap - BORDER;
             for (selector, width) in ["pill-a.read", "pill-pill.copy"].into_iter().zip(widths) {
                 let bounds = window.debug_bounds(selector).expect("drawn");
                 assert_eq!(f64::from(f32::from(bounds.size.width)), width, "{locale}");
-                assert_eq!(f32::from(bounds.size.height), 28.0, "{locale}");
+                assert_eq!(
+                    f64::from(f32::from(bounds.size.height)),
+                    metrics.button,
+                    "{locale}"
+                );
                 assert!(
                     f64::from(f32::from(bounds.right())) <= right + 0.5,
                     "{locale}: {selector} inside the pill"
@@ -335,7 +362,7 @@ mod tests {
         let size = laid.size;
         let (_, window): (_, &mut VisualTestContext) = cx.add_window_view(|_, cx| Frame {
             size,
-            pill: cx.new(|_| PillView::new(laid, &COMPACT, clicks)),
+            pill: cx.new(|_| PillView::new(laid, clicks)),
         });
         window.run_until_parked();
         let at = window
@@ -379,6 +406,7 @@ mod tests {
         let (inbox, events, engine) = (clicks.inbox, clicks.events, PressEngine::default());
         cx.update(|cx| {
             gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
             for source in [PillSource::CanCopy(offer(None)), text_source("x")] {
                 let mut sink = WindowSink::new(Writes::default().open());
                 let size = sink.size(&source, cx);
@@ -391,6 +419,23 @@ mod tests {
                 sink.show(shown(source), &engine, &inbox, &events, cx);
                 assert_eq!(failed_shows(), before + 1, "a window tried");
             }
+        });
+    }
+
+    #[gpui::test]
+    fn a_large_size_set_gives_a_taller_pill_of_44_pt_buttons(cx: &mut TestAppContext) {
+        let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
+        let (inbox, events, engine) = (clicks.inbox, clicks.events, PressEngine::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let mut large = Settings::default();
+            large.set_key(toolcrab_clipboard::SELECTION, "button_size", "large");
+            crate::settings::store_for_test(cx, large);
+            let mut sink = WindowSink::new(Writes::default().open());
+            let size = sink.size(&text_source("x"), cx);
+            assert_eq!(size.1, 54.0, "44 pt buttons inside");
+            let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
+            assert_eq!(view.metrics.button, 44.0, "the view of the frame's size");
         });
     }
 }
