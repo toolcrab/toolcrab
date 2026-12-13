@@ -2,10 +2,11 @@
 //! app makes one source and one watch, hands every gesture to each `Listener` that watches, and
 //! shares a read in flight with every listener asking for the same end (`Inbox::read`); nothing
 //! read is kept once the read ends. What a listener judged or pressed before stays with it, but
-//! for the text an app's pressed Copy gave: while a listener fetches (`Listener::set_fetching`),
-//! the hub keeps it for the gesture it was pressed at, until the next gesture or until it is
-//! taken. `PressEngine` presses an app's own Copy for any feature (`press`, `fetch_text`). The
-//! selected text is never logged.
+//! for what an app's pressed Copy gave: while a listener fetches (`Listener::set_fetching`), the
+//! hub keeps it for the gesture it was pressed at, until the next gesture, until the fetchers
+//! forget that gesture (`Inbox::forget_copied`) or until the last fetcher stops fetching.
+//! `PressEngine` presses an app's own Copy for any feature (`press`, `fetch_text`). The selected
+//! text is never logged.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -108,7 +109,18 @@ struct Copied {
     slot: Option<(u64, CopiedText)>,
 }
 
+impl Copied {
+    /// Whether the slot holds the press `owner` made at `gestures` as awaited.
+    fn awaits(&self, gestures: u64, owner: u64) -> bool {
+        matches!(
+            self.slot,
+            Some((at, CopiedText::Awaited { owner: by, .. })) if at == gestures && by == owner
+        )
+    }
+}
+
 /// What a press of an app's Copy gave (`PressEngine::fetch_text`). No `Debug`: it holds text.
+#[derive(Clone)]
 enum CopiedText {
     /// The press `owner` is awaited until the time given.
     Awaited { owner: u64, until: Instant },
@@ -116,12 +128,15 @@ enum CopiedText {
     Text { text: String, kept: bool },
     /// It ended with no plain text.
     NoText,
+    /// The fetchers do not want this gesture's press (`Inbox::forget_copied`): nothing of it is
+    /// kept.
+    Forgotten,
 }
 
 /// What the hub keeps of a press of an app's Copy for the current gesture (`Inbox::copied`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopiedState {
-    /// Nothing was pressed while a listener fetched, or what was pressed was taken.
+    /// Nothing was pressed while a listener fetched, or the gesture was forgotten.
     Empty,
     /// A press is awaited.
     Awaited,
@@ -147,7 +162,7 @@ struct Slot {
 }
 
 /// A feature's registration with the hub; main thread only. Dropping it stops watching and
-/// ends its `Inbox::next`.
+/// fetching and ends its `Inbox::next`.
 pub struct Listener {
     hub: SelectionHub,
     inbox: Inbox,
@@ -244,11 +259,15 @@ impl Hub {
     }
 
     /// Hands `gesture` to every listener that watches; after any gesture no asker joins the
-    /// read in flight.
+    /// read in flight, and the hub keeps nothing of an earlier press of an app's Copy.
     fn take(&self, gesture: SelectionGesture) {
-        self.gestures.fetch_add(1, Ordering::SeqCst);
+        {
+            // Counted under the slot, which is checked against the count under it.
+            let mut copied = lock(&self.copied);
+            self.gestures.fetch_add(1, Ordering::SeqCst);
+            copied.slot = None;
+        }
         *lock(&self.reading) = None;
-        lock(&self.copied).slot = None;
         let watching = lock(&self.watching).clone();
         for waiting in &watching {
             match gesture {
@@ -262,10 +281,11 @@ impl Hub {
     }
 
     /// Keeps the press `owner`, made at the gesture count `gestures`, as awaited until `until`,
-    /// while a listener fetches and no gesture came since.
+    /// while a listener fetches, no gesture came since and that gesture is not forgotten.
     fn copy_awaited(&self, gestures: u64, owner: u64, until: Instant) {
         let mut copied = lock(&self.copied);
-        if copied.fetchers > 0 && self.gestures.load(Ordering::SeqCst) == gestures {
+        let forgotten = matches!(copied.slot, Some((at, CopiedText::Forgotten)) if at == gestures);
+        if copied.fetchers > 0 && self.gestures.load(Ordering::SeqCst) == gestures && !forgotten {
             copied.slot = Some((gestures, CopiedText::Awaited { owner, until }));
         }
     }
@@ -274,11 +294,7 @@ impl Hub {
     /// (`None`: no plain text); nothing when the hub does not keep that press as awaited.
     fn copy_ended(&self, gestures: u64, owner: u64, text: Option<(String, bool)>) {
         let mut copied = lock(&self.copied);
-        let awaited = matches!(
-            copied.slot,
-            Some((at, CopiedText::Awaited { owner: by, .. })) if at == gestures && by == owner
-        );
-        if awaited {
+        if copied.awaits(gestures, owner) {
             let ended = text.map_or(CopiedText::NoText, |(text, kept)| CopiedText::Text {
                 text,
                 kept,
@@ -287,16 +303,20 @@ impl Hub {
         }
     }
 
-    /// What a press made at `gestures` gave, if the hub keeps it; a text is taken out.
-    fn take_copied(&self, gestures: u64) -> Option<CopiedText> {
+    /// Drops the awaited press `owner` made at `gestures`, whose Copy was not pressed after all;
+    /// nothing when the hub does not keep that press as awaited.
+    fn copy_not_pressed(&self, gestures: u64, owner: u64) {
         let mut copied = lock(&self.copied);
-        match copied.slot {
-            Some((at, _)) if at != gestures => None,
-            Some((_, CopiedText::Awaited { owner, until })) => {
-                Some(CopiedText::Awaited { owner, until })
-            }
-            Some((_, CopiedText::NoText)) => Some(CopiedText::NoText),
-            _ => copied.slot.take().map(|(_, text)| text),
+        if copied.awaits(gestures, owner) {
+            copied.slot = None;
+        }
+    }
+
+    /// A copy of what the hub keeps of the press made at `gestures`; takes nothing.
+    fn copied_at(&self, gestures: u64) -> Option<CopiedText> {
+        match &lock(&self.copied).slot {
+            Some((at, text)) if *at == gestures => Some(text.clone()),
+            _ => None,
         }
     }
 }
@@ -359,14 +379,10 @@ impl Listener {
         }
     }
 
-    /// Whether this listener fetches.
-    pub fn fetching(&self) -> bool {
-        self.fetching
-    }
-
     /// Starts (`on`) or stops this listener's fetching: while one listener fetches, the hub
     /// keeps what a press of an app's Copy gives for the gesture it was made at
-    /// (`PressEngine::fetch_text`); once none does, it drops it and keeps nothing.
+    /// (`PressEngine::fetch_text`); once none does, it drops it and keeps nothing. A press made
+    /// before fetching is on is never kept, so switch it on before the gestures it fetches for.
     pub fn set_fetching(&mut self, on: bool) {
         if on == self.fetching {
             return;
@@ -443,8 +459,7 @@ impl Inbox {
         lock(&self.waiting.state).1
     }
 
-    /// What the hub keeps of a press of an app's Copy for the current gesture, without taking
-    /// its text.
+    /// What the hub keeps of a press of an app's Copy for the current gesture.
     pub fn copied(&self) -> CopiedState {
         let copied = lock(&self.hub.copied);
         match &copied.slot {
@@ -452,14 +467,20 @@ impl Inbox {
                 CopiedText::Awaited { .. } => CopiedState::Awaited,
                 CopiedText::Text { .. } => CopiedState::Text,
                 CopiedText::NoText => CopiedState::NoText,
+                CopiedText::Forgotten => CopiedState::Empty,
             },
             _ => CopiedState::Empty,
         }
     }
 
-    /// Drops what the hub keeps of a press of an app's Copy: the fetcher no longer wants it.
-    pub fn forget_copied(&self) {
-        lock(&self.hub.copied).slot = None;
+    /// For every fetcher of the hub, until the next gesture: keeps nothing more of a press of
+    /// an app's Copy at the gesture counted `gestures`, neither what it keeps now nor a press
+    /// awaited or made later at it. Nothing once a newer gesture came.
+    pub fn forget_copied(&self, gestures: u64) {
+        let mut copied = lock(&self.hub.copied);
+        if copied.fetchers > 0 && self.gestures() == gestures {
+            copied.slot = Some((gestures, CopiedText::Forgotten));
+        }
     }
 
     /// Waits for the next end (a newer one replaces one not taken), until `until` at most

@@ -481,7 +481,8 @@ gesture goes to every watching listener (an end to its `Inbox`, a click to its c
 read of a finished selection (`Inbox::read`, with the retries while an app builds its tree) is
 shared with every listener asking for the same end while it is in flight and no gesture came
 since; once it ends the hub keeps nothing, and a later ask reads again. What a feature judged or
-pressed before stays in the feature. Where an app gives no text but offers its own Copy, the
+pressed before stays in the feature, but for what an app's pressed Copy gave a fetcher (below).
+Where an app gives no text but offers its own Copy, the
 `PressEngine` (`selection/press.rs`) does the mechanics once for every feature: it snapshots the
 clipboard, marks the press as awaited in the app's one `OwnWrites` (which the clipboard's
 watcher reads, so it leaves the change alone), presses Copy, waits, tells whose change it is
@@ -490,12 +491,15 @@ for the app. Only the press that set the mark clears it, however it ends (judged
 its `Press` dropped), and a mark past its time stops no other press; a press judged after a
 later one took the mark touches nothing (`Overtaken`). Whether to press, and whether to keep the
 copied text (the caller's verdict), stay with the feature; a copy kept as the user's
-(`KeepAsUsers`) gets no mark, so the watcher records it as an ordinary copy. A second feature
-of the same gesture presses no second time: while a listener fetches (`set_fetching`), the hub
-keeps what the gesture's press gave (awaited, its text, or no text) until the next gesture, and
-`PressEngine::fetch_text` takes that text, waits for that press, or presses itself when nobody
-did. Copy on select skips its own write while another feature's press stays awaited. Read
-aloud does not listen to the hub: it reads and holds a selection through a source of its own.
+(`KeepAsUsers`) gets no mark, so the watcher records it as an ordinary copy. While a listener
+fetches (`set_fetching`), the hub keeps what the gesture's press gave (awaited, its text, or no
+text) until the next gesture, until the fetchers forget that gesture (`forget_copied`) or until
+the last fetcher stops fetching; a press whose Copy was not pressed leaves nothing there.
+`PressEngine::fetch_text` gives that text, as often as it is asked, waits for that press, or
+presses itself when nobody did, so a fetcher presses no second time after another press of the
+same gesture. Copy on select does not read what the hub keeps: it skips a gesture whose Copy a
+fetcher's press still awaits, and may press itself after a fetcher's press ended. Read aloud
+does not listen to the hub: it reads and holds a selection through a source of its own.
 
 **One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
 and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A

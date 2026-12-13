@@ -264,7 +264,8 @@ fn handle(
 /// watcher leaves alone: in the history marked `Origin::Selection` with "Copied", or, when it
 /// looks like a password, concealed and out of the history. Nothing is written or recorded
 /// once the copier or the service stopped, nor while another feature's press of an app's Copy
-/// is still awaited after `FOREIGN_PRESS_WAIT`. Whether it was judged for good: written, or
+/// is still awaited after `FOREIGN_PRESS_WAIT`; that skip has no retry of its own, so the
+/// selection is copied only when it is read again. Whether it was judged for good: written, or
 /// skipped for a reason other than the clipboard's state, which may change.
 fn copy(
     shared: &Shared,
