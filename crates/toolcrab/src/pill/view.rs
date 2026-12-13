@@ -559,7 +559,7 @@ impl PillSink for WindowSink {
         let view = self.view(&shown, engine, inbox, events, cx);
         let view = cx.new(|_| view);
         self.view = Some(view.clone());
-        self.tips.set_body(Some(shown.frame), cx);
+        self.tips.set_body(Some((shown.frame, shown.away)), cx);
         self.popup.show(shown.frame, view.into(), "pill", cx);
     }
 
@@ -589,7 +589,7 @@ mod tests {
     use toolcrab_core::Settings;
     use toolcrab_core::selection::CopiedState;
     use toolcrab_core::testing::{capture_logs, logged};
-    use toolcrab_platform::ScreenRect;
+    use toolcrab_platform::{CaretSide, ScreenRect};
 
     use super::super::test_support::{
         Runs, Writes, action, clicked, clicks, install_host, offer, register, stored, text_source,
@@ -1079,6 +1079,7 @@ mod tests {
                 height: 36.0,
             },
             rect_found: false,
+            away: CaretSide::Above,
             copied: CopiedState::Empty,
         }
     }
@@ -1275,10 +1276,12 @@ mod tests {
             let margin = window.update(|_, cx| tooltip::margin(cx));
             let high = rect(500.0, visible.y + 2.0, size.0, size.1);
             let low = rect(1270.0 - size.0, 798.0 - size.1, size.0, size.1);
-            for pill in [high, low] {
+            let sides = [CaretSide::Above, CaretSide::Below];
+            for (pill, side) in [high, low].into_iter().flat_map(|p| sides.map(|s| (p, s))) {
                 for tip in &tips {
                     let window_size = window.update(|_, cx| tooltip::window_size(&tip.text, cx));
-                    let frame = toolcrab_ui::popup_tip::frame(pill, tip.span, window_size, visible);
+                    let frame =
+                        toolcrab_ui::popup_tip::frame(pill, tip.span, window_size, visible, side);
                     let shown = deflated(frame, margin);
                     let what = format!("{locale}: {}: {shown:?} by {pill:?}", tip.id);
                     assert!(inside(frame, visible), "on the display: {what}");
@@ -1309,7 +1312,7 @@ mod tests {
         let size = laid.size;
         let tips = PopupTips::with_displays(desk);
         let body = rect(500.0, 300.0, size.0, size.1);
-        cx.update(|cx| tips.set_body(Some(body), cx));
+        cx.update(|cx| tips.set_body(Some((body, CaretSide::Below)), cx));
         let pill = cx.new(|_| PillView {
             popup_tips: tips.clone(),
             ..PillView::new(laid, clicks)
@@ -1326,7 +1329,10 @@ mod tests {
         over(window, "pill-pill.copy");
         assert_eq!(shown(&tips).as_deref(), Some("Copy selection"));
         let (_, frame) = tips.shown().unwrap();
-        assert!(frame.y >= body.y + body.height, "below the pill");
+        assert!(
+            frame.y >= body.y + body.height,
+            "below a pill below the selection"
+        );
         over(window, "pill-pill.close");
         assert_eq!(
             shown(&tips).as_deref(),
@@ -1360,5 +1366,13 @@ mod tests {
         };
         window.update(|_, cx| sink.close(closed, cx));
         assert_eq!(shown(&tips), None, "gone with the pill");
+        window.update(|_, cx| tips.set_body(Some((body, CaretSide::Above)), cx));
+        over(window, "pill-pill.copy");
+        assert_eq!(shown(&tips).as_deref(), Some("Copy selection"));
+        let (_, frame) = tips.shown().unwrap();
+        assert!(
+            frame.y + frame.height <= body.y,
+            "above a pill above the selection"
+        );
     }
 }

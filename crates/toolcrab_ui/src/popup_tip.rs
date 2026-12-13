@@ -1,7 +1,8 @@
 //! Tooltips of a popup whose window is only as large as what it shows (`panel::PopupWindow`):
 //! GPUI draws a tooltip inside its element's window, which would cut it, so each shows in a
 //! window of its own that the pointer passes through and that never takes the focus, right
-//! below the popup, or above it where the display has no room below (`frame`). It shows the
+//! against the popup on the side its caller prefers, or on the other where the display has no
+//! room there (`frame`). It shows the
 //! usual delay after the pointer came over its element (`TooltipDefaults`), at once while the
 //! last one went less than the grace period ago, and goes when the pointer leaves the element
 //! or the popup goes.
@@ -12,7 +13,7 @@ use std::time::Instant;
 
 use gpui::{App, AppContext as _, SharedString};
 use gpui_component::tooltip::{Tooltip, TooltipDefaults};
-use toolcrab_platform::{Display, ScreenRect};
+use toolcrab_platform::{CaretSide, Display, ScreenRect};
 
 use crate::panel::PopupWindow;
 
@@ -28,21 +29,27 @@ pub struct Tip {
 }
 
 /// The frame of a tooltip window of `size` for the element at `span` of the popup at `body`
-/// (global points), inside `visible`: centred on the element, right against the popup, below it
-/// where it fits, else above it where it fits, else on the side with more room, then pushed
-/// into `visible`.
+/// (global points), inside `visible`: centred on the element, right against the popup, on the
+/// `prefer` side where it fits, else on the other where it fits, else on the side with more
+/// room, then pushed into `visible`.
 pub fn frame(
     body: ScreenRect,
     span: (f64, f64),
     size: (f64, f64),
     visible: ScreenRect,
+    prefer: CaretSide,
 ) -> ScreenRect {
     let band = ScreenRect {
         x: body.x + span.0 + span.1 / 2.0 - size.0 / 2.0,
         width: 0.0,
         ..body
     };
-    let side = toolcrab_platform::caret_side(band, visible, size.1, 0.0);
+    let above_fits = body.y - visible.y >= size.1;
+    let side = if prefer == CaretSide::Above && above_fits {
+        CaretSide::Above
+    } else {
+        toolcrab_platform::caret_side(band, visible, size.1, 0.0)
+    };
     toolcrab_platform::near_caret(band, visible, size, 0.0, side)
 }
 
@@ -52,8 +59,8 @@ pub struct PopupTips(Rc<RefCell<State>>);
 
 struct State {
     window: PopupWindow,
-    /// The popup's frame while it is up.
-    body: Option<ScreenRect>,
+    /// The popup's frame while it is up, and the side its tooltips prefer.
+    body: Option<(ScreenRect, CaretSide)>,
     /// The element the pointer is over.
     over: Option<SharedString>,
     /// Shows `over`'s tooltip once the delay is over; dropping it drops the show.
@@ -85,9 +92,9 @@ impl PopupTips {
         })))
     }
 
-    /// The popup is up at `body` (global points), or gone (`None`); a tooltip up or waiting
-    /// goes.
-    pub fn set_body(&self, body: Option<ScreenRect>, cx: &mut App) {
+    /// The popup is up at a frame (global points) with its tooltips preferring a side, or gone
+    /// (`None`); a tooltip up or waiting goes.
+    pub fn set_body(&self, body: Option<(ScreenRect, CaretSide)>, cx: &mut App) {
         self.hide(cx);
         self.0.borrow_mut().body = body;
     }
@@ -141,7 +148,8 @@ impl PopupTips {
     /// display.
     fn show(&self, tip: &Tip, cx: &mut App) {
         let mut state = self.0.borrow_mut();
-        let Some(body) = state.body.filter(|_| state.over.as_ref() == Some(&tip.id)) else {
+        let Some((body, prefer)) = state.body.filter(|_| state.over.as_ref() == Some(&tip.id))
+        else {
             return;
         };
         let displays = (state.displays)();
@@ -149,7 +157,7 @@ impl PopupTips {
             return;
         };
         let size = crate::tooltip::window_size(&tip.text, cx);
-        let frame = frame(body, tip.span, size, display.visible);
+        let frame = frame(body, tip.span, size, display.visible, prefer);
         let view = cx.new(|_| Tooltip::new(tip.text.clone()));
         state.window.show(frame, view.into(), "tooltip", cx);
         state.shown = Some((tip.text.clone(), frame));
@@ -196,23 +204,50 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_is_below_the_popup_where_it_fits_else_above_and_centred_on_the_element() {
+    fn the_frame_is_on_the_preferred_side_where_it_fits_else_the_other_and_centred_on_the_element()
+    {
         let visible = desk()[0].visible;
         let size = (200.0, 60.0);
+        let span = (100.0, 28.0);
         let high = rect(400.0, 30.0, 180.0, 36.0);
-        let below = frame(high, (100.0, 28.0), size, visible);
+        let low = rect(400.0, 740.0, 180.0, 36.0);
+        let middle = rect(400.0, 400.0, 180.0, 36.0);
+        let below = frame(high, span, size, visible, CaretSide::Below);
         assert_eq!(
             below,
             rect(414.0, 66.0, 200.0, 60.0),
             "right below, centred"
         );
-        let low = rect(400.0, 740.0, 180.0, 36.0);
-        let above = frame(low, (100.0, 28.0), size, visible);
-        assert_eq!(above, rect(414.0, 680.0, 200.0, 60.0), "right above");
+        let above = frame(low, span, size, visible, CaretSide::Below);
+        assert_eq!(
+            above,
+            rect(414.0, 680.0, 200.0, 60.0),
+            "no room below: right above"
+        );
+        let preferred_above = frame(middle, span, size, visible, CaretSide::Above);
+        assert_eq!(
+            preferred_above,
+            rect(414.0, 340.0, 200.0, 60.0),
+            "right above, as preferred"
+        );
+        let preferred_below = frame(middle, span, size, visible, CaretSide::Below);
+        assert_eq!(
+            preferred_below,
+            rect(414.0, 436.0, 200.0, 60.0),
+            "right below, as preferred"
+        );
+        let no_room_above = frame(high, span, size, visible, CaretSide::Above);
+        assert_eq!(no_room_above, below, "no room above: right below");
         let edge = rect(1100.0, 400.0, 180.0, 36.0);
-        let pushed = frame(edge, (150.0, 28.0), size, visible);
+        let pushed = frame(edge, (150.0, 28.0), size, visible, CaretSide::Below);
         assert_eq!(pushed.x + pushed.width, 1280.0, "pushed in from the right");
-        for (body, tip) in [(high, below), (low, above), (edge, pushed)] {
+        for (body, tip) in [
+            (high, below),
+            (low, above),
+            (middle, preferred_above),
+            (middle, preferred_below),
+            (edge, pushed),
+        ] {
             assert!(inside(tip, visible) && !overlaps(tip, body), "{tip:?}");
         }
     }
@@ -288,7 +323,7 @@ mod tests {
         wait(cx, 400);
         assert_eq!(shown(&tips), None, "no popup up");
         cx.update(|cx| {
-            tips.set_body(Some(body), cx);
+            tips.set_body(Some((body, CaretSide::Below)), cx);
             tips.hover(tip("copy", 4.0), true, cx);
         });
         wait(cx, 499);
@@ -318,7 +353,7 @@ mod tests {
         assert_eq!(shown(&tips), None, "gone with the popup");
         wait(cx, 300);
         cx.update(|cx| {
-            tips.set_body(Some(body), cx);
+            tips.set_body(Some((body, CaretSide::Below)), cx);
             tips.hover(tip("copy", 4.0), true, cx);
             tips.hover(tip("copy", 4.0), false, cx);
         });

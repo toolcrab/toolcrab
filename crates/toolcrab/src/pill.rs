@@ -24,7 +24,9 @@ use futures::channel::mpsc::{self, UnboundedSender};
 use gpui::{App, BorrowAppContext, Global, Task};
 use toolcrab_clipboard::QuickAction;
 use toolcrab_core::selection::{CopiedState, Inbox, Listener, PressEngine, SelectionHub};
-use toolcrab_platform::{ActivationWatch, Display, Pid, PointerEvent, PointerWatch, ScreenRect};
+use toolcrab_platform::{
+    ActivationWatch, CaretSide, Display, Pid, PointerEvent, PointerWatch, ScreenRect,
+};
 use toolcrab_ui::panel::selection_frame;
 
 use act::{OpenBoard, QuickRead};
@@ -45,8 +47,26 @@ pub struct Shown {
     pub frame: ScreenRect,
     /// Whether the app told the selection's rect; else the frame is by the pointer.
     pub rect_found: bool,
+    /// The side away from the selection, where its tooltips go so as not to cover it.
+    pub away: CaretSide,
     /// What the hub keeps of a press of the app's Copy for the gesture now.
     pub copied: CopiedState,
+}
+
+/// The side of the pill at `frame` away from the selection at `rect`, or from `pointer` where
+/// the app told no rect or the pill stands across it.
+fn away(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> CaretSide {
+    let mark = match rect {
+        Some(rect) if frame.y + frame.height <= rect.y || frame.y >= rect.y + rect.height => {
+            rect.y + rect.height / 2.0
+        }
+        _ => pointer.1,
+    };
+    if frame.y + frame.height / 2.0 <= mark {
+        CaretSide::Above
+    } else {
+        CaretSide::Below
+    }
 }
 
 /// Where the pill appears and goes: its window in the app, a log in tests.
@@ -401,6 +421,7 @@ impl Pill {
             source: candidate.source,
             frame,
             rect_found: candidate.rect.is_some(),
+            away: away(frame, candidate.rect, candidate.pointer),
             copied: inbox.copied(),
         };
         self.sink
@@ -532,6 +553,40 @@ mod tests {
         APP, Board, Runs, Writes, action, end, offer, press, read_of, register,
     };
     use super::*;
+
+    #[test]
+    fn the_tooltips_go_on_the_side_away_from_the_selection_or_the_pointer() {
+        let at = |y: f64| ScreenRect {
+            x: 100.0,
+            y,
+            width: 180.0,
+            height: 36.0,
+        };
+        let selection = Some(ScreenRect {
+            x: 50.0,
+            y: 300.0,
+            width: 400.0,
+            height: 60.0,
+        });
+        let pointer = (200.0, 340.0);
+        assert_eq!(away(at(260.0), selection, pointer), CaretSide::Above);
+        assert_eq!(away(at(364.0), selection, pointer), CaretSide::Below);
+        assert_eq!(
+            away(at(300.0), None, pointer),
+            CaretSide::Above,
+            "by the pointer"
+        );
+        assert_eq!(
+            away(at(344.0), None, pointer),
+            CaretSide::Below,
+            "by the pointer"
+        );
+        assert_eq!(
+            away(at(320.0), selection, (200.0, 310.0)),
+            CaretSide::Below,
+            "across the selection: by the pointer"
+        );
+    }
 
     /// What the sink was told.
     #[derive(Debug, Clone, PartialEq)]
