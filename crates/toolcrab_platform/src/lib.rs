@@ -1643,6 +1643,13 @@ pub enum Editability {
     Unknown,
 }
 
+impl Editability {
+    /// Whether the place takes text, as a text field does: `Editable` or `Unknown`.
+    pub fn takes_text(self) -> bool {
+        self != Self::ReadOnly
+    }
+}
+
 /// The user finished a selection gesture in some app (`SelectionSource::watch`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SelectionEnd {
@@ -3003,6 +3010,14 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_text_field_and_an_unknown_place_take_text() {
+        use super::Editability;
+        assert!(Editability::Editable.takes_text());
+        assert!(Editability::Unknown.takes_text(), "treated as a text field");
+        assert!(!Editability::ReadOnly.takes_text());
+    }
+
     #[test]
     fn only_a_failed_backup_exclusion_is_logged() {
         use super::{BackupExclusionError, backup_note};

@@ -218,14 +218,12 @@ fn place_gate(
     editability: Editability,
 ) -> Option<Skip> {
     let everywhere = rule == Some(SelectAppRule::Everywhere);
-    match editability {
-        Editability::Editable | Editability::Unknown
-            if !switches.fields_everywhere && !everywhere =>
-        {
-            Some(Skip::Field)
-        }
-        Editability::ReadOnly if !switches.read_only && !everywhere => Some(Skip::ReadOnlyOff),
-        _ => None,
+    if everywhere {
+        None
+    } else if editability.takes_text() {
+        (!switches.fields_everywhere).then_some(Skip::Field)
+    } else {
+        (!switches.read_only).then_some(Skip::ReadOnlyOff)
     }
 }
 

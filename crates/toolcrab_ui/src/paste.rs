@@ -1,11 +1,13 @@
-//! Pasting what a feature just put on the pasteboard into the app the user works in: whether a
+//! Pasting into the app the user works in: whether a
 //! choice pastes at all, the wait for the focus to leave Toolcrab after a surface closed
-//! (`focus_step`, `after_focus_left`) and the paste that follows it (`paste_after_close`).
+//! (`focus_step`, `after_focus_left`) and the paste that follows it: of a copy just made
+//! (`paste_after_close`) or of the clipboard as it is into the app that was in front
+//! (`paste_into_app`).
 
 use std::time::Duration;
 
 use gpui::{App, Context, Window};
-use toolcrab_platform::{Capabilities, Capability, PASTE_DELAY, Pasteboard};
+use toolcrab_platform::{Capabilities, Capability, PASTE_DELAY, Pasteboard, Pid};
 
 /// Tells the platform whenever `window`, one of this app's that can take the keyboard, gains or
 /// loses the focus (`note_window_focus`). Once per window, as it opens.
@@ -102,12 +104,56 @@ pub fn paste_after_close(
     failed: impl FnOnce(&anyhow::Error) + 'static,
     cx: &mut App,
 ) {
+    paste_once_left(
+        closes,
+        move || pasteboard.change_count() != count_before,
+        failed,
+        cx,
+    );
+}
+
+/// Pastes the clipboard as it is into the app `shown_for`, the one in front when the caller's
+/// surface showed, once the focus left Toolcrab (`after_focus_left`) and only while that app
+/// is still in front (`front`, read then; `pastes_into`); else nothing but a debug line.
+/// `closes` and `failed` as for `paste_after_close`.
+pub fn paste_into_app(
+    shown_for: Option<Pid>,
+    front: impl FnOnce() -> Option<Pid> + 'static,
+    closes: bool,
+    failed: impl FnOnce(&anyhow::Error) + 'static,
+    cx: &mut App,
+) {
+    let still_in_front = move || {
+        let front = front();
+        let pastes = pastes_into(shown_for, front);
+        if !pastes {
+            log::debug!("paste: not pasted, the app in front is {front:?} (was {shown_for:?})");
+        }
+        pastes
+    };
+    paste_once_left(closes, still_in_front, failed, cx);
+}
+
+/// Whether a paste meant for the app `shown_for` goes to the app in front now (`front`): the
+/// same app, both known.
+pub fn pastes_into(shown_for: Option<Pid>, front: Option<Pid>) -> bool {
+    shown_for.is_some() && shown_for == front
+}
+
+/// Once the focus left Toolcrab (`after_focus_left`) and `may_paste` allows it then, sends the
+/// paste keys; a failure is logged in one line and handed to `failed`.
+fn paste_once_left(
+    closes: bool,
+    may_paste: impl FnOnce() -> bool + 'static,
+    failed: impl FnOnce(&anyhow::Error) + 'static,
+    cx: &mut App,
+) {
     after_focus_left(
         closes,
         toolcrab_platform::this_app_is_active,
         cx,
         move |left, _| {
-            if !left || pasteboard.change_count() == count_before {
+            if !left || !may_paste() {
                 return;
             }
             if let Err(error) = toolcrab_platform::paste_into_frontmost() {
@@ -146,6 +192,22 @@ mod tests {
         assert!(!effective_paste(true, false), "no permission: copy only");
         assert!(!effective_paste(false, true), "switched off");
         assert!(!effective_paste(false, false));
+    }
+
+    #[test]
+    fn the_clipboard_is_pasted_only_into_the_app_still_in_front() {
+        let (shown_for, other) = (Some(Pid(42)), Some(Pid(7)));
+        assert!(pastes_into(shown_for, shown_for));
+        assert!(
+            !pastes_into(shown_for, other),
+            "another app came to the front"
+        );
+        assert!(
+            !pastes_into(shown_for, None),
+            "the app in front is not known"
+        );
+        assert!(!pastes_into(None, other), "not known where it showed");
+        assert!(!pastes_into(None, None));
     }
 
     const JUST_BELOW: Duration = FOCUS_WAIT.saturating_sub(Duration::from_millis(1));
