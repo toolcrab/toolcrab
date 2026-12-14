@@ -7701,6 +7701,7 @@ version = "0.2.2"
 dependencies = [
  "icu_properties",
  "serde",
+ "serde_json",
  "toolcrab_engine_kit",
  "toolcrab_fetch",
  "toolcrab_llm",

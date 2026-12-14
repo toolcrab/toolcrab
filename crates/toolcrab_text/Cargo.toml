@@ -11,6 +11,7 @@ gpui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toolcrab_core.workspace = true
+toolcrab_fetch.workspace = true
 toolcrab_llm.workspace = true
 toolcrab_text_service.workspace = true
 toolcrab_ui.workspace = true

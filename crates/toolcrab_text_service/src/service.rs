@@ -28,6 +28,9 @@ pub struct TextModels {
     pub models: Vec<TextModelState>,
     /// The model in memory.
     pub loaded: Option<ModelKind>,
+    /// The last deletion that failed: its model and the file system's error. Cleared when a
+    /// `delete` or `download` of that model starts, and by `stop`.
+    pub delete_error: Option<(ModelKind, String)>,
 }
 
 impl Default for TextModels {
@@ -38,6 +41,7 @@ impl Default for TextModels {
             memory: None,
             models: Vec::new(),
             loaded: None,
+            delete_error: None,
         }
     }
 }
@@ -120,6 +124,8 @@ struct Started {
     holder: Arc<dyn TextHolder>,
     /// Whether each file of `TEXT_MODELS` was on disk at the last look.
     present: [bool; TEXT_MODELS.len()],
+    /// `TextModels::delete_error`.
+    delete_error: Option<(ModelKind, String)>,
 }
 
 impl Started {
@@ -127,6 +133,15 @@ impl Started {
         for (present, model) in self.present.iter_mut().zip(&TEXT_MODELS) {
             *present = set::present(&self.dir, &[model.file.fetch_file()]);
         }
+    }
+
+    /// Forgets the failed deletion of `kind`; whether there was one.
+    fn clear_delete_error(&mut self, kind: ModelKind) -> bool {
+        let failed = matches!(&self.delete_error, Some((failed, _)) if *failed == kind);
+        if failed {
+            self.delete_error = None;
+        }
+        failed
     }
 }
 
@@ -222,6 +237,7 @@ impl TextService {
                         memory: parts.memory,
                         holder,
                         present: [false; TEXT_MODELS.len()],
+                        delete_error: None,
                     };
                     started.refresh();
                     state.started = Some(started);
@@ -234,8 +250,8 @@ impl TextService {
     }
 
     /// Stops the download (its part is kept) and lets the parts go: the model leaves memory
-    /// once no answer runs. The choice and the last download failure are kept; `start` starts
-    /// again.
+    /// once no answer runs. The choice and the last download failure are kept, the last
+    /// deletion failure is not; `start` starts again.
     pub fn stop(&self) {
         let started = {
             let _life = lock(&self.0.life);
@@ -269,10 +285,10 @@ impl TextService {
         self.0.notify();
     }
 
-    /// While stopped: `chosen` as set, no model present (so not `ready`), `advised`, `memory`
-    /// and `loaded` `None`; a download that still ends shows as `Downloads` tells.
+    /// While stopped: `chosen` as set, no model present (so not `ready`), `advised`, `memory`,
+    /// `loaded` and `delete_error` `None`; a download that still ends shows as `Downloads` tells.
     pub fn status(&self) -> TextModels {
-        let (chosen, models, memory, holder) = {
+        let (chosen, models, memory, holder, delete_error) = {
             let state = lock(&self.0.state);
             let present = state
                 .started
@@ -292,6 +308,7 @@ impl TextService {
                 models,
                 started.and_then(|started| started.memory),
                 started.map(|started| started.holder.clone()),
+                started.and_then(|started| started.delete_error.clone()),
             )
         };
         TextModels {
@@ -300,6 +317,7 @@ impl TextService {
             memory,
             models,
             loaded: holder.and_then(|holder| holder.state().loaded),
+            delete_error,
         }
     }
 
@@ -327,6 +345,7 @@ impl TextService {
                 downloads, started, ..
             } = &mut *state;
             let started = started.as_mut().ok_or(Refused::Stopped)?;
+            started.clear_delete_error(kind);
             self.0.start_download(downloads, started, kind);
             started.refresh();
         }
@@ -348,9 +367,21 @@ impl TextService {
 
     /// Deletes the file of `kind`, the chosen one too, after taking it out of memory (waits for
     /// an answer that runs); `false` when it was not there. Refused while it downloads, and as
-    /// `Stopped` when the service was stopped (and maybe started again) during the wait.
+    /// `Stopped` when the service was stopped (and maybe started again) during the wait. A
+    /// `Refused::Failed` stays in `TextModels::delete_error`.
     pub fn delete(&self, kind: ModelKind) -> Result<bool, Refused> {
-        let (holder, dir) = lock(&self.0.state).holder().ok_or(Refused::Stopped)?;
+        let (holder, dir, cleared) = {
+            let mut state = lock(&self.0.state);
+            let (holder, dir) = state.holder().ok_or(Refused::Stopped)?;
+            let cleared = state
+                .started
+                .as_mut()
+                .is_some_and(|started| started.clear_delete_error(kind));
+            (holder, dir, cleared)
+        };
+        if cleared {
+            self.0.notify();
+        }
         let model = catalog::text_model(kind).file;
         let mut result = Err(Refused::Stopped);
         holder.without(&path(&dir, kind), &mut || {
@@ -373,6 +404,9 @@ impl TextService {
                 set::remove(&started.dir, &[model.fetch_file()])
                     .map_err(|error| Refused::Failed(error.to_string()))
             };
+            if let Err(Refused::Failed(why)) = &result {
+                started.delete_error = Some((kind, why.clone()));
+            }
             started.refresh();
         });
         self.0.notify();

@@ -179,7 +179,7 @@ start.
 | `params` | A small JSON Schema subset (`string`, `integer`, `boolean`, `enum`, ranges, `required`) |
 | `effect` | `ReadOnly`, `Idempotent`, `Changes`, `Destructive`; MCP derives tool annotations from it |
 | `x-positional` | Parameters the CLI takes as plain words |
-| `x-open-world` | May reach outside the machine (MCP `openWorldHint`): the two Homebrew reads, `dictation.model_download`, `dictation.text_model_download`, `update.check`, `update.install` and `report.open` |
+| `x-open-world` | May reach outside the machine (MCP `openWorldHint`): the two Homebrew reads, `text.model_download`, `dictation.model_download`, `dictation.text_model_download`, `update.check`, `update.install` and `report.open` |
 | `x-private-flag` | A read that is private when that boolean argument is true (`clipboard.get --reveal`) |
 | `Rules` (never serialized) | `logs(LogArgs)` what the agent log shows; `gated(Gate)` a switch an agent's call needs; `reads_content` / `reads_content_with(param)`; `user_only`; `clears_screen(delay)` |
 

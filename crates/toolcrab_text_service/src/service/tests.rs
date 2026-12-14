@@ -750,3 +750,49 @@ fn a_delete_behind_an_answer_is_refused_after_a_stop_and_start_and_the_file_stay
     assert!(rig.file(E4B).is_file(), "the new holder's file stays");
     assert!(rig.service.status().ready());
 }
+
+#[test]
+fn a_failed_deletion_stays_in_the_status_until_a_delete_or_download_of_it_or_a_stop() {
+    let rig = Rig::started("delete-failed", &[]);
+    // A folder where the file goes: its removal fails.
+    std::fs::create_dir_all(rig.file(E2B)).unwrap();
+    let (_subscription, seen) = watch(&rig.service);
+    let failed = |rig: &Rig| {
+        let Err(Refused::Failed(why)) = rig.service.delete(E2B) else {
+            panic!("the removal of a folder fails");
+        };
+        why
+    };
+    let why = failed(&rig);
+    let error = Some((E2B, why));
+    assert_eq!(rig.service.status().delete_error, error);
+    assert_eq!(seen.log().last().unwrap().delete_error, error, "heard");
+    assert_eq!(rig.service.delete(E4B), Ok(false));
+    assert_eq!(rig.service.status().delete_error, error, "another model's");
+
+    let before = seen.log().len();
+    failed(&rig);
+    let during = seen.log()[before..].to_vec();
+    assert_eq!(
+        during[0].delete_error, None,
+        "cleared as it starts: {during:?}"
+    );
+    assert_eq!(during.last().unwrap().delete_error, error, "failed again");
+
+    rig.queue(Step::Fail(DownloadError::Http(404)));
+    rig.service.download(E2B).unwrap();
+    assert_eq!(rig.service.status().delete_error, None, "a download of it");
+    assert_eq!(seen.log().last().unwrap().delete_error, None, "heard");
+    rig.until("the download's end", || !rig.downloading());
+
+    failed(&rig);
+    rig.service.stop();
+    assert_eq!(rig.service.status().delete_error, None, "a stop");
+    assert_eq!(seen.log().last().unwrap().delete_error, None, "heard");
+    rig.service.start().unwrap();
+    assert_eq!(
+        rig.service.status().delete_error,
+        None,
+        "not back after a start"
+    );
+}

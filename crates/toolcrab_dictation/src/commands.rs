@@ -13,18 +13,20 @@ use toolcrab_core::{CommandSpec, Effect, LogArgs};
 use toolcrab_platform::Permission;
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::MODELS;
+use toolcrab_text_service::commands::{model_state_word, text_model_ids, text_model_status};
 use toolcrab_ui::key;
 
+#[cfg(test)]
+use crate::service::ModelState;
 use crate::service::actions::{self, ActionError};
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
 use crate::service::store::{civil_from_days, days_from_civil};
-use crate::service::text_model::text_model;
 use crate::service::voice;
 use crate::service::{
-    Action, CommandError, Dictation, EntryError, Error, MicProblem, ModelKind, ModelRefusal,
-    ModelState, NameError, OwnCommand, PhraseError, Refusal, Replacement, RewriteError,
-    RewriterState, Snapshot, SpeakerProblem, Tag, TextModels, UserPhrase,
+    Action, CommandError, Dictation, EntryError, Error, MicProblem, ModelRefusal, NameError,
+    OwnCommand, PhraseError, Refusal, Replacement, RewriteError, RewriterState, Snapshot,
+    SpeakerProblem, Tag, UserPhrase,
 };
 
 pub const TOGGLE: &str = "dictation.toggle";
@@ -49,7 +51,7 @@ pub const PLAY_STOP: &str = "dictation.play_stop";
 pub const MODEL_DOWNLOAD: &str = "dictation.model_download";
 pub const MODEL_CANCEL: &str = "dictation.model_cancel";
 pub const MODEL_DELETE: &str = "dictation.model_delete";
-/// The text model's file (`service::text_model`); it is chosen by the setting `text_model`.
+/// The text model's file (`service::text_model`); it is chosen by the setting `text.model`.
 pub const TEXT_MODEL_DOWNLOAD: &str = "dictation.text_model_download";
 pub const TEXT_MODEL_CANCEL: &str = "dictation.text_model_cancel";
 pub const TEXT_MODEL_DELETE: &str = "dictation.text_model_delete";
@@ -279,21 +281,6 @@ fn list_spec() -> CommandSpec {
 /// The ids of the catalog models, for the CLI and agents.
 fn model_ids() -> String {
     MODELS.iter().map(|m| m.id).collect::<Vec<_>>().join(", ")
-}
-
-/// The ids of the text models, for the CLI and agents.
-fn text_model_ids() -> String {
-    ModelKind::ALL.map(ModelKind::id).join(", ")
-}
-
-/// The text model `id` names; `None` for an empty one.
-pub fn text_kind(id: &str) -> Result<Option<ModelKind>, String> {
-    if id.is_empty() {
-        return Ok(None);
-    }
-    ModelKind::from_id(id)
-        .map(Some)
-        .ok_or_else(|| format!("No text model `{id}`; the ids are {}.", text_model_ids()))
 }
 
 fn text_model_download_spec() -> CommandSpec {
@@ -1518,38 +1505,6 @@ fn mic_word(problem: &MicProblem) -> Value {
         MicProblem::Failed(why) => json!({ "problem": "failed", "reason": why }),
         MicProblem::DiskFull => json!({ "problem": "disk_full" }),
     }
-}
-
-fn model_state_word(state: &ModelState) -> Value {
-    match state {
-        ModelState::Missing => json!({ "state": "missing" }),
-        ModelState::Downloading { done, total } => {
-            json!({ "state": "downloading", "done_bytes": done, "total_bytes": total })
-        }
-        ModelState::Ready => json!({ "state": "ready" }),
-        ModelState::Failed(why) => json!({ "state": "failed", "reason": why.detail }),
-    }
-}
-
-/// The `text_model` part of `status`: the chosen and the advised model, and each model's file
-/// and whether it is in memory.
-fn text_model_status(text: &TextModels) -> Value {
-    let models: Vec<Value> = text
-        .models
-        .iter()
-        .map(|model| {
-            let mut word = model_state_word(&model.state);
-            word["id"] = json!(model.kind.id());
-            word["bytes"] = json!(text_model(model.kind).file.bytes);
-            word["in_memory"] = json!(text.loaded == Some(model.kind));
-            word
-        })
-        .collect();
-    json!({
-        "chosen": text.chosen.id(),
-        "advised": text.advised.map(ModelKind::id),
-        "models": models,
-    })
 }
 
 /// `status`: what records for how long (`elapsed`, without the pauses), whether and how long it

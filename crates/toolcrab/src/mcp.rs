@@ -1326,7 +1326,7 @@ mod tests {
             modules(&settings)
                 .iter()
                 .map(|(_, name, _)| *name)
-                .filter(|name| ["Dictation", "Timer"].contains(name))
+                .filter(|name| ["Text", "Dictation", "Timer"].contains(name))
                 .collect::<Vec<_>>()
         );
         let linux_like = Capabilities::NONE
@@ -1335,13 +1335,14 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            70,
+            74,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
             tray_only.iter().all(|name| {
                 [
                     "homebrew.",
+                    "text.",
                     "dictation.",
                     "timer.",
                     "settings.",
@@ -1633,7 +1634,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (118, 119));
+        assert_eq!((off.len(), on.len()), (122, 123));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1726,7 +1727,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            118
+            122
         );
     }
 
@@ -1942,6 +1943,10 @@ mod tests {
                 "processes_ports",
                 "homebrew_outdated",
                 "homebrew_refresh",
+                "text_status",
+                "text_model_download",
+                "text_model_cancel",
+                "text_model_delete",
                 "dictation_stop",
                 "dictation_discard",
                 "dictation_pause",
@@ -2511,7 +2516,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 119] = {
+    const EFFECTS: [(&str, Effect); 123] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2554,6 +2559,10 @@ mod tests {
             ("processes_stop", Destructive),
             ("homebrew_outdated", ReadOnly),
             ("homebrew_refresh", ReadOnly),
+            ("text_status", ReadOnly),
+            ("text_model_download", Changes),
+            ("text_model_cancel", Changes),
+            ("text_model_delete", Destructive),
             ("dictation_stop", Changes),
             ("dictation_discard", Destructive),
             ("dictation_pause", Idempotent),
@@ -2637,11 +2646,13 @@ mod tests {
     };
 
     /// The tools that may reach outside this Mac: Homebrew's reads may download its index, the
-    /// dictation downloads its speech and text models, Read aloud its voice model, the update
-    /// check reads the release list, the bug report opens a GitHub page.
-    const OPEN_WORLD: [&str; 7] = [
+    /// Text module downloads the text model, the dictation its speech and text models, Read
+    /// aloud its voice model, the update check reads the release list, the bug report opens a
+    /// GitHub page.
+    const OPEN_WORLD: [&str; 8] = [
         "homebrew_outdated",
         "homebrew_refresh",
+        "text_model_download",
         "dictation_model_download",
         "dictation_text_model_download",
         "read_aloud_model_download",
@@ -3629,7 +3640,7 @@ mod tests {
 
     /// Modules named only in "Modules on": the first 512 characters have no room for them, and
     /// they offer agents nothing to use yet but their own status and model.
-    const NO_PHRASE: [&str; 1] = ["read_aloud"];
+    const NO_PHRASE: [&str; 2] = ["text", "read_aloud"];
 
     #[test]
     fn the_first_512_characters_of_the_instructions_say_how_to_start() {

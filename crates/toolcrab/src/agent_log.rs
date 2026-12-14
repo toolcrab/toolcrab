@@ -1756,6 +1756,12 @@ color.copy: changed | color.copy format=hex
 color.copy odd: color.copy format=<format> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 processes.stop: changed | processes.stop pid=2 port=0 started_us=7 force=true
 processes.stop odd: processes.stop pid=<pid> port=<port> started_us=<started_us> force=<force> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+text.model_download: changed | text.model_download id=<id>
+text.model_download odd: text.model_download id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+text.model_cancel: changed | text.model_cancel
+text.model_cancel odd: text.model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+text.model_delete: changed | text.model_delete id=<id>
+text.model_delete odd: text.model_delete id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.toggle: changed | dictation.toggle
 dictation.toggle odd: dictation.toggle x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.start: changed | dictation.start

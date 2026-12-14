@@ -1313,7 +1313,7 @@ impl Feature for DictationFeature {
                 })
             }
             TEXT_MODEL_DOWNLOAD | TEXT_MODEL_DELETE => {
-                let kind = commands::text_kind(&id)
+                let kind = toolcrab_text_service::commands::text_kind(&id)
                     .map_err(|reason| anyhow!(reason))?
                     .unwrap_or_else(|| handle.snapshot().text_model.chosen);
                 if command.name == TEXT_MODEL_DOWNLOAD {

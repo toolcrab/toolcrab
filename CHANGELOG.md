@@ -111,6 +111,12 @@ pre-release.
   `[selection] button_size` is `compact` (at first) or `large`; both are on Settings →
   Selection. Like copy on select they need the Accessibility permission: after a read failed for
   want of it, the attention items and the Permissions page show it.
+- The Text module has the text model's commands, for the CLI and agents, also while Dictation
+  is off: `text.status` lists each model's file, the chosen and the advised model and, after a
+  failed deletion, `delete_error`; `text.model_download` downloads the chosen model or the one
+  `id` names, `text.model_cancel` stops the download, and `text.model_delete` deletes a model's
+  file (it answers at once, and `text.status` shows when the file is gone). Dictation's
+  `dictation.text_model_download`, `_cancel` and `_delete` stay as they are.
 
 ### Changed
 
