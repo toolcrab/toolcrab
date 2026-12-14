@@ -8,5 +8,5 @@ pub mod catalog;
 pub mod holder;
 pub mod prompt;
 pub mod service;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;

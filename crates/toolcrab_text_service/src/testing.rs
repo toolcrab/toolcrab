@@ -1,13 +1,33 @@
-//! What the crate's tests share: a hand-moved clock for the holder and engine clocks that block
-//! or never wait.
+//! What the tests share, here and (feature `test-support`) in the crates that use the service: a
+//! hand-moved clock for the holder, engine clocks that block or never wait, and the parts of a
+//! service over fakes.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use toolcrab_engine_kit::Clock;
+use toolcrab_fetch::set::Fetch;
 use toolcrab_llm::fake;
+
+use crate::holder::TextHolder;
+use crate::service::{MakeParts, Parts};
+
+/// Makes, at each start, the parts over `models`, `fetch` and the one `holder`, on a machine of
+/// 16 GiB.
+pub fn parts(models: PathBuf, fetch: Arc<dyn Fetch>, holder: Arc<dyn TextHolder>) -> MakeParts {
+    Box::new(move || {
+        let holder = holder.clone();
+        Ok(Parts {
+            models: models.clone(),
+            fetch: fetch.clone(),
+            memory: Some(16 << 30),
+            holder: Box::new(move || Ok(holder.clone())),
+        })
+    })
+}
 
 /// Wall time moved by hand, waking the waiting threads.
 #[derive(Default)]
