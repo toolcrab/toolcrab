@@ -19,8 +19,8 @@ use toolcrab_speech::pipeline::SPAN_CLOSED;
 use toolcrab_speech::playback::PlaySignals;
 use toolcrab_speech::wav::WavSink;
 use toolcrab_speech::{Span, engine};
-use toolcrab_text::holder::Holder;
-use toolcrab_text::service::Parts;
+use toolcrab_text_service::holder::Holder;
+use toolcrab_text_service::service::Parts;
 
 use super::dictation::{Action, ChunkSource, Mark};
 use super::drafts::{COMMAND_SILENCE, DRAFT_STEP_MIN, DRAFT_TOO_SLOW_MS};

@@ -50,10 +50,10 @@ pub use toolcrab_llm::ModelKind;
 pub use toolcrab_speech::download::set::{
     DownloadFailure, FailureCause, Fetch, HttpFetch, ModelState,
 };
-pub use toolcrab_text::actions;
-pub use toolcrab_text::catalog as text_model;
-pub use toolcrab_text::holder;
-pub use toolcrab_text::service::{TextModelState, TextModels, TextService};
+pub use toolcrab_text_service::actions;
+pub use toolcrab_text_service::catalog as text_model;
+pub use toolcrab_text_service::holder;
+pub use toolcrab_text_service::service::{TextModelState, TextModels, TextService};
 pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};
 pub use worker::Failure;
 
@@ -97,7 +97,7 @@ use model_files::reporter;
 use recovery::Decision;
 use running::{RewriteEvent, Rewriting, Then};
 use store::Remembered;
-use toolcrab_text::service::Subscription;
+use toolcrab_text_service::service::Subscription;
 use voice::{Command, Does};
 use worker::{Job, ModelFiles, Report, Worker};
 
@@ -740,9 +740,9 @@ impl From<Refusal> for Error {
     }
 }
 
-impl From<toolcrab_text::service::Refused> for Error {
-    fn from(refused: toolcrab_text::service::Refused) -> Self {
-        use toolcrab_text::service::Refused;
+impl From<toolcrab_text_service::service::Refused> for Error {
+    fn from(refused: toolcrab_text_service::service::Refused) -> Self {
+        use toolcrab_text_service::service::Refused;
         match refused {
             Refused::Stopped => Self::Stopped,
             Refused::Downloading => Self::Model(ModelRefusal::Downloading),

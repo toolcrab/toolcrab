@@ -1,15 +1,15 @@
 //! The language model that rewrites a dictation's text for a text action (`actions`): the
 //! engine behind `Rewriter` and the language of a dictation for the instruction; the filling and
-//! the message the model gets are `toolcrab_text::prompt`'s.
+//! the message the model gets are `toolcrab_text_service::prompt`'s.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use toolcrab_text::prompt;
-pub use toolcrab_text::prompt::{
+use toolcrab_text_service::prompt;
+pub use toolcrab_text_service::prompt::{
     LANG, RewriteError, TARGET, UNKNOWN_LANGUAGE, english_name, language_name, message,
     rewrite_error,
 };
-use toolcrab_text::service::TextService;
+use toolcrab_text_service::service::TextService;
 
 use super::dictation::{Chunk, Dictation};
 
@@ -246,7 +246,7 @@ mod tests {
     use crate::service::dictation::{Mark, State};
     use icu_properties::props::Script;
     use toolcrab_speech::languages::LANGUAGES;
-    use toolcrab_text::prompt::ENGLISH_NAMES;
+    use toolcrab_text_service::prompt::ENGLISH_NAMES;
 
     fn spoken(start: u32, end: u32, lang: &str) -> Chunk {
         Chunk {
@@ -263,7 +263,7 @@ mod tests {
     use crate::service::text_model::Keep;
     use std::sync::Arc;
     use toolcrab_fetch::testing::FakeFetch;
-    use toolcrab_text::service::Parts;
+    use toolcrab_text_service::service::Parts;
 
     /// A holder that gives each piece, then the scripted end, and notes what it was asked.
     #[derive(Default)]

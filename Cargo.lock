@@ -7380,7 +7380,7 @@ dependencies = [
  "toolcrab_processes",
  "toolcrab_read_aloud",
  "toolcrab_speech",
- "toolcrab_text",
+ "toolcrab_text_service",
  "toolcrab_timer",
  "toolcrab_ui",
  "toolcrab_update",
@@ -7486,7 +7486,7 @@ dependencies = [
  "toolcrab_llm",
  "toolcrab_platform",
  "toolcrab_speech",
- "toolcrab_text",
+ "toolcrab_text_service",
  "toolcrab_ui",
 ]
 
@@ -7680,7 +7680,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "toolcrab_text"
+name = "toolcrab_text_service"
 version = "0.2.2"
 dependencies = [
  "icu_properties",

@@ -29,7 +29,7 @@ toolcrab_read_aloud = { path = "crates/toolcrab_read_aloud" }
 toolcrab_secret = { path = "crates/toolcrab_secret" }
 toolcrab_speech = { path = "crates/toolcrab_speech" }
 toolcrab_timer = { path = "crates/toolcrab_timer" }
-toolcrab_text = { path = "crates/toolcrab_text" }
+toolcrab_text_service = { path = "crates/toolcrab_text_service" }
 toolcrab_tts = { path = "crates/toolcrab_tts" }
 toolcrab_island = { path = "crates/toolcrab_island" }
 toolcrab_media = { path = "crates/toolcrab_media" }

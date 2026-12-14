@@ -19,7 +19,7 @@ toolcrab_engine_kit.workspace = true
 toolcrab_llm.workspace = true
 toolcrab_platform.workspace = true
 toolcrab_speech.workspace = true
-toolcrab_text.workspace = true
+toolcrab_text_service.workspace = true
 toolcrab_ui.workspace = true
 
 [dev-dependencies]

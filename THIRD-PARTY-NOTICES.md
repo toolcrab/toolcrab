@@ -42,7 +42,7 @@ licence and terms.
 | OmniVoice voice model `omnivoice-q8` or `omnivoice-q4` (Read aloud; the computer gets one set, the model with its audio tokenizer) | `omnivoice-base-Q8_0.gguf` + `omnivoice-tokenizer-Q8_0.gguf`, or `omnivoice-base-Q4_K_M.gguf` + `omnivoice-tokenizer-Q4_K_M.gguf` | <https://huggingface.co/Serveurperso/OmniVoice-GGUF> (GGUF of <https://huggingface.co/k2-fsa/OmniVoice>) | Weights CC BY-NC 4.0, non-commercial use only; the audio tokenizer under the Boson Higgs Audio 2 Community License. The reference voices built into the app and their recorded samples (`crates/toolcrab_tts/voices/`, the `.rvq` and `.ogg` files) are outputs of this model |
 
 The exact URLs, sizes and checksums are in `crates/toolcrab_speech/src/models.rs` (speech),
-`crates/toolcrab_text/src/catalog.rs` (text) and `crates/toolcrab_tts/src/models.rs`
+`crates/toolcrab_text_service/src/catalog.rs` (text) and `crates/toolcrab_tts/src/models.rs`
 (voice).
 
 ## On the project page, not in the app
