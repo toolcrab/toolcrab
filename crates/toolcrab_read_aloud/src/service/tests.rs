@@ -7,6 +7,7 @@ use toolcrab_speech::cue::Cue;
 use toolcrab_speech::playback::{Output, PlaySignals};
 
 use toolcrab_fetch::set::FailureCause;
+pub(crate) use toolcrab_fetch::testing::{FakeFetch, Step};
 use toolcrab_tts::Unit;
 use toolcrab_tts::fake::{FakeEngine, RealClock};
 
@@ -28,64 +29,6 @@ pub(crate) static SET: ModelSet = ModelSet {
         url: "",
     },
 };
-
-/// How a fetch of the fake ends.
-pub(crate) enum Step {
-    /// Writes the file with its size.
-    Install,
-    Fail(DownloadError),
-    /// Reports half the file, then waits for a `Step` on this channel; a cancel ends it.
-    Wait(Receiver<Step>),
-    /// Reports half the file, then waits for this channel as a stalled read does, deaf to a
-    /// cancel; then ends as cancelled.
-    Stall(Receiver<()>),
-}
-
-/// Puts each file as its next `Step` says; `Install` once none is left.
-#[derive(Default)]
-pub(crate) struct FakeFetch(pub(crate) Mutex<Vec<Step>>);
-
-impl Fetch for FakeFetch {
-    fn fetch(
-        &self,
-        file: &File,
-        dir: &Path,
-        cancel: &AtomicBool,
-        progress: &dyn Fn(u64, u64),
-    ) -> Result<PathBuf, DownloadError> {
-        let mut step = lock(&self.0).pop().unwrap_or(Step::Install);
-        loop {
-            match step {
-                Step::Install => {
-                    std::fs::create_dir_all(dir).map_err(DownloadError::Disk)?;
-                    let path = dir.join(file.name);
-                    std::fs::write(&path, vec![0; file.bytes as usize])
-                        .map_err(DownloadError::Disk)?;
-                    progress(file.bytes, file.bytes);
-                    return Ok(path);
-                }
-                Step::Fail(error) => return Err(error),
-                Step::Stall(ref free) => {
-                    progress(file.bytes / 2, file.bytes);
-                    let _ = free.recv();
-                    return Err(DownloadError::Cancelled);
-                }
-                Step::Wait(ref next) => {
-                    progress(file.bytes / 2, file.bytes);
-                    loop {
-                        if cancel.load(Ordering::Relaxed) {
-                            return Err(DownloadError::Cancelled);
-                        }
-                        if let Ok(then) = next.recv_timeout(Duration::from_millis(1)) {
-                            step = then;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 /// Wall time that stands still.
 pub(crate) struct Still;

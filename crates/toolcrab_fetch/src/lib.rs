@@ -4,6 +4,8 @@
 
 mod http;
 pub mod set;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};

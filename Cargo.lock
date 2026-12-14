@@ -7480,12 +7480,12 @@ dependencies = [
  "serde_json",
  "toolcrab_core",
  "toolcrab_engine_kit",
+ "toolcrab_fetch",
  "toolcrab_llm",
  "toolcrab_platform",
  "toolcrab_speech",
  "toolcrab_text",
  "toolcrab_ui",
- "windows 0.62.2",
 ]
 
 [[package]]
@@ -7499,6 +7499,7 @@ dependencies = [
  "log",
  "sha2 0.11.1",
  "ureq",
+ "windows 0.62.2",
 ]
 
 [[package]]

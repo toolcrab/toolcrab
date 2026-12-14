@@ -3,7 +3,6 @@
 //! files, and recording sinks.
 
 use std::collections::VecDeque;
-use std::fs::File;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
@@ -11,6 +10,7 @@ use rtrb::{Consumer, Producer};
 use toolcrab_core::notice::{Detail, Glance};
 use toolcrab_core::testing::TempDir;
 use toolcrab_engine_kit::IDLE_MS;
+use toolcrab_fetch::testing::install as install_file;
 use toolcrab_platform::AppId;
 use toolcrab_speech::capture::{Format, Signals};
 use toolcrab_speech::engine::{Detected, Detection, Segment};
@@ -438,42 +438,6 @@ struct FakeFetch(Arc<FetchState>);
 pub(crate) fn install(dir: &Path, model: &Model) {
     install_file(dir, model.file, model.bytes);
 }
-
-/// Writes file `name` of `bytes`, sparse.
-fn install_file(dir: &Path, name: &str, bytes: u64) {
-    fs::create_dir_all(dir).unwrap();
-    let file = File::create(dir.join(name)).unwrap();
-    sparse(&file);
-    file.set_len(bytes).unwrap();
-}
-
-/// Marks `file` sparse: NTFS fills a grown file with zeros on disk otherwise.
-#[cfg(target_os = "windows")]
-fn sparse(file: &File) {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::IO::DeviceIoControl;
-    use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
-    let mut returned = 0;
-    // SAFETY: the handle of an open file; the control code takes no buffers.
-    unsafe {
-        DeviceIoControl(
-            HANDLE(file.as_raw_handle()),
-            FSCTL_SET_SPARSE,
-            None,
-            0,
-            None,
-            0,
-            Some(&mut returned),
-            None,
-        )
-    }
-    .unwrap();
-}
-
-/// APFS and the Linux file systems keep a grown file sparse by themselves.
-#[cfg(not(target_os = "windows"))]
-fn sparse(_: &File) {}
 
 impl Fetch for FakeFetch {
     fn fetch(

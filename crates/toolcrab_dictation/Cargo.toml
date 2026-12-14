@@ -26,11 +26,4 @@ toolcrab_ui.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 rtrb.workspace = true
 toolcrab_core = { workspace = true, features = ["test-support"] }
-
-[target.'cfg(target_os = "windows")'.dev-dependencies]
-# Sparse model files in the tests (`service::tests::install`).
-windows = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_System_IO",
-    "Win32_System_Ioctl",
-] }
+toolcrab_fetch = { workspace = true, features = ["test-support"] }
