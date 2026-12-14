@@ -2,7 +2,7 @@
 //! model files installed sparse.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Condvar, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -188,11 +188,43 @@ fn half(kind: ModelKind) -> ModelState {
     }
 }
 
-/// Each status the subscription saw, read from inside its callback.
-fn watch(service: &TextService) -> (Subscription, Arc<Mutex<Vec<TextModels>>>) {
-    let seen = Arc::new(Mutex::new(Vec::new()));
+/// Each status a subscription saw, read from inside its callback.
+#[derive(Default)]
+struct Seen {
+    log: Mutex<Vec<TextModels>>,
+    grew: Condvar,
+}
+
+impl Seen {
+    fn log(&self) -> MutexGuard<'_, Vec<TextModels>> {
+        lock(&self.log)
+    }
+
+    /// Returns once `done` holds for the statuses seen, looking again after each one; fails
+    /// after 5 s. `Rig::until` would miss a status pushed by a call that began before its
+    /// subscription.
+    fn until(&self, what: &str, done: impl Fn(&[TextModels]) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut log = self.log();
+        while !done(&log) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for {what}");
+            log = self
+                .grew
+                .wait_timeout(log, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+fn watch(service: &TextService) -> (Subscription, Arc<Seen>) {
+    let seen = Arc::new(Seen::default());
     let (me, log) = (service.clone(), seen.clone());
-    let subscription = service.subscribe(move || lock(&log).push(me.status()));
+    let subscription = service.subscribe(move || {
+        log.log().push(me.status());
+        log.grew.notify_all();
+    });
     (subscription, seen)
 }
 
@@ -495,31 +527,28 @@ fn subscribers_hear_downloads_loads_unloads_and_choices_until_dropped() {
     let (go, wait) = mpsc::channel();
     rig.queue(Step::Wait(wait));
     rig.service.download(E2B).unwrap();
-    rig.until("the progress", || {
-        lock(&seen_one)
-            .iter()
-            .any(|s| state_of(s, E2B) == half(E2B))
+    seen_one.until("the progress", |seen| {
+        seen.iter().any(|s| state_of(s, E2B) == half(E2B))
     });
     go.send(Step::Install).unwrap();
-    rig.until("the end", || {
-        lock(&seen_one)
-            .last()
+    seen_one.until("the end", |seen| {
+        seen.last()
             .is_some_and(|s| state_of(s, E2B) == ModelState::Ready)
     });
     rig.ask("a").unwrap();
     assert!(
-        lock(&seen_one).iter().any(|s| s.loaded == Some(E4B)),
+        seen_one.log().iter().any(|s| s.loaded == Some(E4B)),
         "the load"
     );
     rig.clock.advance(IDLE_MS);
-    rig.until("the idle unload", || {
-        lock(&seen_one).last().is_some_and(|s| s.loaded.is_none())
+    seen_one.until("the idle unload", |seen| {
+        seen.last().is_some_and(|s| s.loaded.is_none())
     });
     drop(one);
-    let heard = lock(&seen_one).len();
+    let heard = seen_one.log().len();
     rig.service.configure(E2B, Keep::AtOnce);
-    assert_eq!(lock(&seen_one).len(), heard, "not after the drop");
-    let two = lock(&seen_two).clone();
+    assert_eq!(seen_one.log().len(), heard, "not after the drop");
+    let two = seen_two.log().clone();
     assert_eq!(two.last().unwrap().chosen, E2B, "the choice");
     let changes: [fn(&TextModels) -> bool; 3] = [
         |s: &TextModels| state_of(s, E2B) == half(E2B),
@@ -535,19 +564,21 @@ fn subscribers_hear_downloads_loads_unloads_and_choices_until_dropped() {
 fn a_subscriber_reads_the_status_on_a_load_an_idle_unload_and_a_delete() {
     let rig = Rig::started("reentrant", &[E4B]);
     let (_subscription, seen) = watch(&rig.service);
-    let loaded = |kind| lock(&seen).last().unwrap().loaded == kind;
+    let loaded = |kind| seen.log().last().unwrap().loaded == kind;
     rig.ask("a").unwrap();
     assert!(
-        lock(&seen).iter().any(|s| s.loaded == Some(E4B)),
+        seen.log().iter().any(|s| s.loaded == Some(E4B)),
         "on the load"
     );
     rig.clock.advance(IDLE_MS);
-    rig.until("the idle unload", || loaded(None));
+    seen.until("the idle unload", |seen| {
+        seen.last().is_some_and(|s| s.loaded.is_none())
+    });
     rig.ask("b").unwrap();
     assert!(loaded(Some(E4B)));
-    let before = lock(&seen).len();
+    let before = seen.log().len();
     assert_eq!(rig.service.delete(E4B), Ok(true));
-    let during = lock(&seen)[before..].to_vec();
+    let during = seen.log()[before..].to_vec();
     assert!(
         during.len() >= 2 && during[0].loaded.is_none(),
         "the unload inside the delete is heard: {during:?}"
@@ -672,8 +703,9 @@ fn a_delete_that_waits_for_an_answer_looks_at_the_download_after_the_wait() {
         let service = rig.service.clone();
         thread::spawn(move || service.delete(B12))
     };
+    let holder = Arc::downgrade(&rig.engine());
     // The service's, the answer's and the delete's: the delete took its holder.
-    until_held(&Arc::downgrade(&rig.engine()), 3);
+    until_held(&holder, 3);
     let (go, wait) = mpsc::channel();
     rig.queue(Step::Wait(wait));
     rig.service.download(B12).unwrap();
