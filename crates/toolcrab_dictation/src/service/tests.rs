@@ -19,6 +19,7 @@ use toolcrab_speech::pipeline::SPAN_CLOSED;
 use toolcrab_speech::playback::PlaySignals;
 use toolcrab_speech::wav::WavSink;
 use toolcrab_speech::{Span, engine};
+use toolcrab_text::service::Parts;
 
 use super::dictation::{Action, ChunkSource, Mark};
 use super::drafts::{COMMAND_SILENCE, DRAFT_STEP_MIN, DRAFT_TOO_SLOW_MS};
@@ -680,8 +681,15 @@ impl Rig {
                 script: self.rewrite.clone(),
                 clock: self.clock.clone(),
             }),
-            text: self.text.clone(),
-            memory: Some(16 << 30),
+            text: {
+                let holder = self.text.clone();
+                TextService::new(Parts {
+                    models: self.models(),
+                    fetch: Arc::new(FakeFetch(self.fetch.clone())),
+                    memory: Some(16 << 30),
+                    holder: Box::new(move || Ok(holder.clone() as Arc<dyn TextHolder>)),
+                })
+            },
             arbiter: self.arbiter.clone(),
         }
     }

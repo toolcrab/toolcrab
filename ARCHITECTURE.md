@@ -1129,7 +1129,9 @@ progress over the whole set and stops at the first error, keeping the files alre
 and the `.part` a resume needs; `remove` deletes every file and its `.part`. `Downloads` runs one
 set at a time on a thread, with cancel, the next model queued behind a stopping one, the last
 failure and a `ModelState`; the owner feeds its thread's `Report`s back. Dictation keeps only
-what is its own: the catalog lookup, the refusals (chosen, downloading) and the two slots.
+what is its own for the speech model: the catalog lookup and the refusals (chosen, downloading);
+the text model's files and download are `toolcrab_text::service`'s, whose status dictation's
+controller takes on its own thread after each change it is told of.
 `Http::get_text` is a capped (1 MiB) request with an ETag. Requests
 carry no header beyond `User-Agent: Toolcrab/<version>`, `Accept` and `Range` / `If-None-Match`.
 

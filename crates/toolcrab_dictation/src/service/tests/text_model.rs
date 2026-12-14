@@ -38,10 +38,9 @@ fn downloading(kind: ModelKind, done: u64) -> ModelState {
     }
 }
 
-fn ask(handle: &DictationHandle, rig: &Rig, text: &str) -> Result<String, toolcrab_llm::Error> {
+fn ask(_handle: &DictationHandle, rig: &Rig, text: &str) -> Result<String, toolcrab_llm::Error> {
     rig.text.engine().reply(Reply::text(text));
-    handle
-        .text_holder()
+    rig.text
         .run("sys", "user", &mut |_| {}, &AtomicBool::new(false))
 }
 
@@ -268,7 +267,7 @@ fn the_rewriter_is_ready_exactly_while_the_chosen_model_is_there() {
     let rig = rig("text-rewriter");
     rig.install_text(E4B);
     let mut deps = rig.deps();
-    deps.rewriter = Arc::new(ModelRewriter::new(rig.text.clone()));
+    deps.rewriter = Arc::new(ModelRewriter::new(deps.text.clone()));
     let handle = DictationHandle::start(deps, settings()).unwrap();
     wait_for("the load", || handle.snapshot().loaded);
     let ready = |handle: &DictationHandle| handle.snapshot().rewriter;

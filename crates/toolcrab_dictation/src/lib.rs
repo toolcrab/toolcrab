@@ -38,8 +38,9 @@ use service::review::{AfterStop, ReviewHotkey};
 use service::text_model::{DEFAULT_TEXT_MODEL, TEXT_MODELS};
 use service::{
     CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HoldClock, Holder, HttpFetch, Keep,
-    KeepAwake, ModelKind, SystemClock, SystemOutlet, WhisperEngines,
+    KeepAwake, ModelKind, SystemClock, SystemOutlet, TextService, WhisperEngines,
 };
+use toolcrab_text::service::Parts;
 
 pub const ID: &str = "dictation";
 
@@ -774,27 +775,30 @@ fn system_deps(
     let models = data.join("models");
     keep_out_of_backups(&models);
     let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
-    let text: Arc<dyn service::TextHolder> = match &budget {
-        Some(budget) => Holder::start_sharing(
-            toolcrab_llm::llama::Llama,
-            Arc::new(HoldClock(clock.clone())),
-            budget,
-        )?,
-        None => Holder::start(
-            toolcrab_llm::llama::Llama,
-            Arc::new(HoldClock(clock.clone())),
-        )?,
-    };
+    let fetch: Arc<dyn service::Fetch> = Arc::new(HttpFetch(UreqHttp::new()));
+    let hold_clock = clock.clone();
+    let text = TextService::new(Parts {
+        models: models.clone(),
+        fetch: fetch.clone(),
+        memory: toolcrab_platform::machine_facts().memory,
+        holder: Box::new(move || {
+            let clock = Arc::new(HoldClock(hold_clock.clone()));
+            let holder: Arc<dyn service::TextHolder> = match &budget {
+                Some(budget) => Holder::start_sharing(toolcrab_llm::llama::Llama, clock, budget)?,
+                None => Holder::start(toolcrab_llm::llama::Llama, clock)?,
+            };
+            Ok(holder)
+        }),
+    });
     Ok(Deps {
         rewriter: Arc::new(service::ModelRewriter::new(text.clone())),
         text,
-        memory: toolcrab_platform::machine_facts().memory,
         root: data.join(ID),
         models,
         microphone: Box::new(CpalMicrophone),
         speaker: Box::new(CpalSpeaker),
         engines: Box::new(WhisperEngines),
-        fetch: Arc::new(HttpFetch(UreqHttp::new())),
+        fetch,
         outlet: Box::new(SystemOutlet::new()?),
         clock,
         random: Box::new(service::random_part),

@@ -1,6 +1,5 @@
-//! The downloaded model files on the disk and the removal of one that is not in use; their
-//! downloads run in `toolcrab_fetch::set::Downloads`. The speech models and the text models
-//! share all of it.
+//! The downloaded speech model files on the disk and the removal of one that is not in use;
+//! their downloads run in `toolcrab_fetch::set::Downloads`.
 
 use std::fmt;
 use std::path::Path;
@@ -75,19 +74,12 @@ pub fn remove(
     set::remove(dir, &[file]).map_err(|error| Error::Failed(error.to_string()))
 }
 
-/// Which download a progress or an end is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Slot {
-    Speech,
-    Text,
-}
-
-/// Sends a download's reports to the controller as `slot`.
-pub(super) fn reporter(tx: Sender<Msg>, slot: Slot) -> impl Fn(Report) + Send + 'static {
+/// Sends the speech download's reports to the controller.
+pub(super) fn reporter(tx: Sender<Msg>) -> impl Fn(Report) + Send + 'static {
     move |report| {
         let _ = tx.send(match report {
-            Report::Progress { done, total } => Msg::Progress { slot, done, total },
-            Report::Finished(result) => Msg::Downloaded(slot, result),
+            Report::Progress { done, total } => Msg::Progress { done, total },
+            Report::Finished(result) => Msg::Downloaded(result),
         });
     }
 }

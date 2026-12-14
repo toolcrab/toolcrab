@@ -2,7 +2,6 @@
 //! engine behind `Rewriter` and the language of a dictation for the instruction; the filling and
 //! the message the model gets are `toolcrab_text::prompt`'s.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use toolcrab_text::prompt;
@@ -10,9 +9,9 @@ pub use toolcrab_text::prompt::{
     LANG, RewriteError, TARGET, UNKNOWN_LANGUAGE, english_name, language_name, message,
     rewrite_error,
 };
+use toolcrab_text::service::TextService;
 
 use super::dictation::{Chunk, Dictation};
-use super::holder::TextHolder;
 
 /// A local language model. Called on a thread of its own, one call at a time.
 pub trait Rewriter: Send + Sync {
@@ -62,18 +61,18 @@ impl Rewriter for NoRewriter {
     }
 }
 
-/// The rewriter over the text model of `TextHolder`: ready while the chosen model's file is
+/// The rewriter over the text model of a `TextService`: ready while the chosen model's file is
 /// there, as `model_present` was last told.
 pub struct ModelRewriter {
-    holder: Arc<dyn TextHolder>,
+    service: TextService,
     present: AtomicBool,
 }
 
 impl ModelRewriter {
     /// Not ready until `model_present(true)`.
-    pub fn new(holder: Arc<dyn TextHolder>) -> Self {
+    pub fn new(service: TextService) -> Self {
         Self {
-            holder,
+            service,
             present: AtomicBool::new(false),
         }
     }
@@ -87,9 +86,7 @@ impl Rewriter for ModelRewriter {
         on_piece: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<String, RewriteError> {
-        self.holder
-            .run(system, user, on_piece, cancel)
-            .map_err(rewrite_error)
+        self.service.run(system, user, on_piece, cancel)
     }
 
     fn ready(&self) -> RewriterState {
@@ -262,8 +259,11 @@ mod tests {
     use std::sync::Mutex;
     use toolcrab_llm::{Error as LlmError, ModelKind};
 
-    use crate::service::holder::Held;
+    use crate::service::holder::{Held, TextHolder};
     use crate::service::text_model::Keep;
+    use std::sync::Arc;
+    use toolcrab_fetch::testing::FakeFetch;
+    use toolcrab_text::service::Parts;
 
     /// A holder that gives each piece, then the scripted end, and notes what it was asked.
     #[derive(Default)]
@@ -303,10 +303,22 @@ mod tests {
         fn on_change(&self, _: Box<dyn Fn() + Send + Sync>) {}
     }
 
+    /// A started service whose model in memory is `holder`.
+    fn service(holder: Arc<ScriptedHolder>) -> TextService {
+        let service = TextService::new(Parts {
+            models: std::env::temp_dir().join("toolcrab-rewrite-no-models"),
+            fetch: Arc::new(FakeFetch(Mutex::default())),
+            memory: None,
+            holder: Box::new(move || Ok(holder.clone() as Arc<dyn TextHolder>)),
+        });
+        service.start().unwrap();
+        service
+    }
+
     fn rewritten(end: Result<String, LlmError>) -> (Result<String, RewriteError>, String) {
         let holder = Arc::new(ScriptedHolder::default());
         *holder.end.lock().unwrap() = Some(end);
-        let rewriter = ModelRewriter::new(holder.clone());
+        let rewriter = ModelRewriter::new(service(holder.clone()));
         let mut pieces = String::new();
         let result = rewriter.rewrite(
             "sys",
@@ -391,7 +403,7 @@ mod tests {
 
     #[test]
     fn the_model_rewriter_is_ready_exactly_while_it_was_told_the_model_is_there() {
-        let rewriter = ModelRewriter::new(Arc::new(ScriptedHolder::default()));
+        let rewriter = ModelRewriter::new(service(Arc::default()));
         assert_eq!(rewriter.ready(), RewriterState::Absent, "until told");
         rewriter.model_present(true);
         assert_eq!(rewriter.ready(), RewriterState::Ready);
