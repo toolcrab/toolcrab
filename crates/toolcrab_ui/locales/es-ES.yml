@@ -202,8 +202,8 @@ settings:
       buttons:
         label: "Botones junto a la selección"
         description:
-          macos: "Muestra Leer en voz alta y Copiar junto al texto seleccionado en cualquier app. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras lee el texto seleccionado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez."
-          others: "Muestra Leer en voz alta y Copiar junto al texto seleccionado en cualquier app."
+          macos: "Muestra Leer en voz alta, Copiar y Pegar junto al texto seleccionado en cualquier app. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras lee el texto seleccionado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez."
+          others: "Muestra Leer en voz alta, Copiar y Pegar junto al texto seleccionado en cualquier app."
       button_size:
         label: "Tamaño de los botones"
     audio:

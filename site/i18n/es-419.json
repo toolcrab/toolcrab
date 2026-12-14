@@ -108,7 +108,7 @@
   "f.clipboard": "Historial del portapapeles",
   "f.clipboard_d": "Texto, enlaces, imágenes y archivos, con búsqueda y fijados. De forma predeterminada, lo que parece una contraseña no se guarda.",
   "f.select": "Selección",
-  "f.select_d": "Botones Leer en voz alta y Copiar junto al texto que seleccionas en cualquier app, o una acción rápida que copia o lee en voz alta cada selección al instante. Los campos de contraseña nunca se leen. Por ahora solo en macOS.",
+  "f.select_d": "Botones Leer en voz alta, Copiar y Pegar junto al texto que seleccionas en cualquier app, o una acción rápida que copia o lee en voz alta cada selección al instante. Los campos de contraseña nunca se leen. Por ahora solo en macOS.",
   "f.audio": "Audio por app",
   "f.audio_d": "El volumen de cada app hasta 200 % (en Windows, si lo activas), silencio, balance, nivel en vivo y su propio dispositivo de salida.",
   "f.awake": "Mantener activa",

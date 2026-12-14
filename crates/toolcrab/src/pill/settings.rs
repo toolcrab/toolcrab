@@ -85,11 +85,11 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Bool,
             json!(defaults.buttons),
             toolcrab_ui::i18n::english(
-                "Shows Read aloud and Copy next to the text you select in any app. In Chromium \
-                 browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility \
-                 mode while it reads selections; window-arranging tools may move those windows \
-                 less smoothly.",
-                "Shows Read aloud and Copy next to the text you select in any app.",
+                "Shows Read aloud, Copy and Paste next to the text you select in any app. In \
+                 Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's \
+                 accessibility mode while it reads selections; window-arranging tools may move \
+                 those windows less smoothly.",
+                "Shows Read aloud, Copy and Paste next to the text you select in any app.",
             ),
         )
         .page("Selection")

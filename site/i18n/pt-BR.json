@@ -108,7 +108,7 @@
   "f.clipboard": "Histórico da Área de Transferência",
   "f.clipboard_d": "Texto, links, imagens e arquivos, com busca e itens fixados. Por padrão, o que parece senha não é salvo.",
   "f.select": "Seleção",
-  "f.select_d": "Botões Ler em voz alta e Copiar junto ao texto que você seleciona em qualquer app, ou uma ação rápida que copia ou lê em voz alta cada seleção na hora. Campos de senha nunca são lidos. Por enquanto só no macOS.",
+  "f.select_d": "Botões Ler em voz alta, Copiar e Colar junto ao texto que você seleciona em qualquer app, ou uma ação rápida que copia ou lê em voz alta cada seleção na hora. Campos de senha nunca são lidos. Por enquanto só no macOS.",
   "f.audio": "Áudio por app",
   "f.audio_d": "O volume de cada app até 200 % (no Windows, se você ativar), mudo, balanço, nível ao vivo e um dispositivo de saída próprio.",
   "f.awake": "Manter ativo",

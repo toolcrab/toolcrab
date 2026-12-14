@@ -108,7 +108,7 @@
   "f.clipboard": "Zwischenablage-Verlauf",
   "f.clipboard_d": "Text, Links, Bilder und Dateien, mit Suche und Anheften. Mutmaßliche Passwörter werden standardmäßig nicht gespeichert.",
   "f.select": "Auswahl",
-  "f.select_d": "Schaltflächen „Vorlesen“ und „Kopieren“ an dem Text, den du in einer beliebigen App markierst, oder eine Schnellaktion, die jede Markierung sofort kopiert oder vorliest. Passwortfelder werden nie gelesen. Vorerst nur unter macOS.",
+  "f.select_d": "Schaltflächen „Vorlesen“, „Kopieren“ und „Einfügen“ an dem Text, den du in einer beliebigen App markierst, oder eine Schnellaktion, die jede Markierung sofort kopiert oder vorliest. Passwortfelder werden nie gelesen. Vorerst nur unter macOS.",
   "f.audio": "Audio pro App",
   "f.audio_d": "Lautstärke jeder App bis 200 % (unter Windows nach Aktivierung), Stummschalten, Balance, Live-Pegel und ein eigenes Ausgabegerät.",
   "f.awake": "Wach halten",

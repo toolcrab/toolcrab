@@ -108,7 +108,7 @@
   "f.clipboard": "Cronologia appunti",
   "f.clipboard_d": "Testo, link, immagini e file, con ricerca e voci fissate. Per impostazione predefinita, ciò che sembra una password non viene salvato.",
   "f.select": "Selezione",
-  "f.select_d": "Pulsanti Lettura ad alta voce e Copia accanto al testo che selezioni in qualsiasi app, oppure un’azione rapida che copia o legge ad alta voce ogni selezione subito. I campi password non vengono mai letti. Per ora solo su macOS.",
+  "f.select_d": "Pulsanti Lettura ad alta voce, Copia e Incolla accanto al testo che selezioni in qualsiasi app, oppure un’azione rapida che copia o legge ad alta voce ogni selezione subito. I campi password non vengono mai letti. Per ora solo su macOS.",
   "f.audio": "Audio per app",
   "f.audio_d": "Il volume di ogni app fino al 200 % (su Windows, da attivare), muto, bilanciamento, livello in tempo reale e un proprio dispositivo di uscita.",
   "f.awake": "Mantieni attivo",
