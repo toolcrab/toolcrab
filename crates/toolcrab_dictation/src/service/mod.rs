@@ -8,7 +8,6 @@
 //! download, and publishes a `Snapshot` after each change. Everything from outside comes in
 //! through `Deps`.
 
-pub mod actions;
 pub mod builtin;
 mod call_mode;
 pub mod deliver;
@@ -51,6 +50,7 @@ pub use toolcrab_llm::ModelKind;
 pub use toolcrab_speech::download::set::{
     DownloadFailure, FailureCause, Fetch, HttpFetch, ModelState,
 };
+pub use toolcrab_text::actions;
 pub use toolcrab_text::catalog as text_model;
 pub use toolcrab_text::holder;
 pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};

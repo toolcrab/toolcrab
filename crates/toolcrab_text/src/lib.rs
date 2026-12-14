@@ -1,5 +1,8 @@
-//! The local text model as a shared service: its catalog of files and the holder that keeps one
-//! in memory. Not a feature: no UI, no settings; the features that run text actions use it.
+//! The local text model as a shared service: its catalog of files, the holder that keeps one in
+//! memory, the text actions with their shipped prompts, and the filling of a prompt. Not a
+//! feature: no UI, no settings; the features that run text actions use it.
 
+pub mod actions;
 pub mod catalog;
 pub mod holder;
+pub mod prompt;

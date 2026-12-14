@@ -7680,6 +7680,8 @@ dependencies = [
 name = "toolcrab_text"
 version = "0.2.2"
 dependencies = [
+ "icu_properties",
+ "serde",
  "toolcrab_engine_kit",
  "toolcrab_fetch",
  "toolcrab_llm",

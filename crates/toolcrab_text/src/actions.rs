@@ -1,7 +1,7 @@
-//! Text actions: an instruction a language model (`rewrite::Rewriter`) follows to rewrite a
-//! dictation's text. Four are built in (`CLEAN_UP`, `AS_PROMPT`, `SUMMARIZE`, `TRANSLATE`), the user adds
+//! Text actions: an instruction the text model follows to rewrite a text (a dictation's, for
+//! one). Four are built in (`CLEAN_UP`, `AS_PROMPT`, `SUMMARIZE`, `TRANSLATE`), the user adds
 //! their own and may change a built-in one's instruction. Pure: names and instructions are
-//! checked here, the controller writes `actions.json`.
+//! checked here, dictation's controller writes `actions.json`.
 
 use serde::{Deserialize, Serialize};
 use toolcrab_llm::ModelKind;
@@ -56,7 +56,7 @@ pub struct Action {
     /// The user's name; for a built-in one its English name, which the UI shows translated by
     /// `id`.
     pub name: String,
-    /// What the model is told; may hold `rewrite::LANG`.
+    /// What the model is told; may hold `prompt::LANG`.
     pub instruction: String,
     pub builtin: bool,
     /// A built-in action whose instruction the user changed; `reset` gives the shipped one back.
@@ -380,11 +380,7 @@ mod tests {
         assert!(all[..4].iter().all(|a| a.builtin && !a.edited));
         assert!(!all[4].builtin);
         for a in &all[..4] {
-            assert!(
-                a.instruction.contains(crate::service::rewrite::LANG),
-                "{}",
-                a.id
-            );
+            assert!(a.instruction.contains(crate::prompt::LANG), "{}", a.id);
             assert_eq!(a.instruction, a.instruction.trim());
         }
         assert!(all[1].instruction.contains("Відкриті питання"));
