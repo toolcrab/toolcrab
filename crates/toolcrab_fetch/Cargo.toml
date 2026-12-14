@@ -21,11 +21,3 @@ windows = { workspace = true, optional = true, features = [
     "Win32_System_IO",
     "Win32_System_Ioctl",
 ] }
-
-[target.'cfg(target_os = "windows")'.dev-dependencies]
-# `testing` in this crate's own tests.
-windows = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_System_IO",
-    "Win32_System_Ioctl",
-] }

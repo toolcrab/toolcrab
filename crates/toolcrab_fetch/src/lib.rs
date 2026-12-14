@@ -1,10 +1,11 @@
 //! Downloads over HTTPS: a file with resume, checked against its size and sha256 before it is
 //! installed, a model made of a set of such files (`set`), and a small text request
-//! (`Http::get_text`). Portable: no UI and no per-OS code.
+//! (`Http::get_text`). Portable: no UI and no per-OS code outside the `testing` helpers
+//! (feature `test-support`).
 
 mod http;
 pub mod set;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod testing;
 
 use std::fs::{self, OpenOptions};
