@@ -1896,6 +1896,8 @@ pill:
     no_text: "Не вдалося отримати виділений текст"
   quick_action: "%{action} при кожному виділенні"
   copy_selection: "Скопіювати виділене"
+  paste: "Вставити"
+  paste_clipboard: "Вставити буфер обміну замість виділеного"
 
 read_aloud:
   voices:

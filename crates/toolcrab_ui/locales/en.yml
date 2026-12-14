@@ -1834,6 +1834,8 @@ pill:
     no_text: "Could not get the selected text"
   quick_action: "%{action} every selection"
   copy_selection: "Copy selection"
+  paste: "Paste"
+  paste_clipboard: "Paste the clipboard over the selection"
 
 read_aloud:
   voices:

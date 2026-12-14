@@ -1852,6 +1852,8 @@ pill:
     no_text: "No se pudo obtener el texto seleccionado"
   quick_action: "%{action} cada selección"
   copy_selection: "Copiar selección"
+  paste: "Pegar"
+  paste_clipboard: "Pegar el portapapeles en lugar de la selección"
 
 read_aloud:
   voices:

@@ -531,7 +531,14 @@ fetcher's press still awaits, and may press itself after a fetcher's press ended
 does not listen to the hub: its Read selection reads and holds a selection through a source of
 its own. The pill shows its buttons in a `PopupWindow` at `selection_frame`, with its tooltips
 in `popup_tip` windows, and runs Read aloud's selection action for a button or the quick action,
-the latter behind the quick action Copy's gates (`select_copy::decide`, `may_press`). A read
+the latter behind the quick action Copy's gates (`select_copy::decide`, `may_press`). Its Paste
+shows only where the selection's place takes text (`Editability::takes_text`, the rule copy on
+select has for a text field) and the paste keys can be sent (`toolcrab_ui::paste::wants_paste`,
+`effective_paste`); the editability goes with the gesture to `PillSink::size` and `Shown`, so
+the measured and the drawn pill have the same buttons. A click on it presses no Copy and reads
+nothing: after the pill closed, `toolcrab_ui::paste::paste_into_app` pastes the clipboard as it
+is into the app the pill was shown for, only while that app is still in front; it shares the
+wait for the focus and the paste keys with `paste_after_close`. A read
 that failed for want of Accessibility counts in `permissions::needs_accessibility` beside the
 features' needs.
 

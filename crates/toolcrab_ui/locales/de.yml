@@ -1808,6 +1808,8 @@ pill:
     no_text: "Markierter Text nicht abgerufen"
   quick_action: "%{action} bei jeder Markierung"
   copy_selection: "Auswahl kopieren"
+  paste: "Einfügen"
+  paste_clipboard: "Zwischenablage anstelle der Auswahl einfügen"
 
 read_aloud:
   voices:

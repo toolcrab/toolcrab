@@ -92,22 +92,25 @@ pre-release.
   password or a token is never read aloud. While a quick action is chosen or the buttons at a
   selection are on, the page has one Permission row for the Accessibility permission.
 - Buttons at a selection (macOS): when you select text in another app, a small row of buttons
-  shows next to it: Read aloud (while Read aloud can read) and Copy, then a toggle for each
-  quick action that can run now (Copy every selection, Read aloud every selection), which
+  shows next to it: Read aloud (while Read aloud can read), Copy and Paste, then a toggle for
+  each quick action that can run now (Copy every selection, Read aloud every selection), which
   chooses or clears the quick action of Settings → Selection, and Close. Read aloud and Copy act
-  once on the text selected; Copy puts it on the clipboard. Where an app gives its selected
-  text only through its own Copy, a click presses that Copy, and for Read aloud puts the
-  clipboard back as it was; when no text comes, the island says so. The buttons never take
-  the keyboard focus, and each has a tooltip. They close by themselves after 6 seconds: a thin
-  ring around Close shows the time left, stands while the pointer is over the buttons and runs
-  on when it leaves, with at least 2 seconds left. They also close at a click elsewhere, a new
-  selection or a switch of apps. They do not show for a selection of fewer than 2 characters,
-  in Toolcrab's own windows or after dragging a window, and password fields are never read.
-  They show for every app and kind of text: the per-app list and the kinds of text of the
-  Selection page apply to the quick action only. `[selection] buttons` (on by default) turns
-  them off and `[selection] button_size` is `compact` (at first) or `large`; both are on
-  Settings → Selection. Like copy on select they need the Accessibility permission: after a
-  read failed for want of it, the attention items and the Permissions page show it.
+  once on the text selected; Copy puts it on the clipboard. Where an app gives its selected text
+  only through its own Copy, a click on Read aloud or Copy presses that Copy, and for Read aloud
+  puts the clipboard back as it was; when no text comes, the island says so. Paste pastes what
+  the clipboard holds over the selection, so a text copied once can replace selection after
+  selection; it shows only where the selection is not read-only text and Toolcrab may send the
+  paste keys, and pastes nothing once another app is in front. The buttons never take the
+  keyboard focus, and each has a tooltip. They close by themselves after 6 seconds: a thin ring
+  around Close shows the time left, stands while the pointer is over the buttons and runs on
+  when it leaves, with at least 2 seconds left. They also close at a click elsewhere, a new
+  selection or a switch of apps. They do not show for a selection of fewer than 2 characters, in
+  Toolcrab's own windows or after dragging a window, and password fields are never read. They
+  show for every app and kind of text: the per-app list and the kinds of text of the Selection
+  page apply to the quick action only. `[selection] buttons` (on by default) turns them off and
+  `[selection] button_size` is `compact` (at first) or `large`; both are on Settings →
+  Selection. Like copy on select they need the Accessibility permission: after a read failed for
+  want of it, the attention items and the Permissions page show it.
 
 ### Changed
 

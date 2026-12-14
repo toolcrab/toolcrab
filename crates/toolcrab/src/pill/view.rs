@@ -25,7 +25,9 @@ use toolcrab_ui::panel::PopupWindow;
 use toolcrab_ui::popup_tip::{PopupTips, Tip};
 use toolcrab_ui::{Lucide, i18n, key, tooltip};
 
-use super::act::{self, Clicks, OpenBoard, PillButton};
+use toolcrab_platform::Editability;
+
+use super::act::{self, Clicks, OpenBoard, PasteInto, PillButton};
 use super::close::TIMEOUT;
 use super::{
     Closed, Countdown, Events, PillSink, PillSource, Shown, log_closed, log_shown, settings,
@@ -482,6 +484,9 @@ pub struct WindowSink {
     view: Option<Entity<PillView>>,
     /// Whether the system asks for reduced motion now.
     reduce_motion: fn() -> bool,
+    /// Whether Paste is offered at a place of this editability now (`act::pastes`).
+    pastes: fn(Editability) -> bool,
+    paste: PasteInto,
 }
 
 impl WindowSink {
@@ -493,13 +498,16 @@ impl WindowSink {
             laid: None,
             view: None,
             reduce_motion: toolcrab_platform::reduce_motion,
+            pastes: act::system_pastes,
+            paste: act::system_paste(),
         }
     }
 
-    /// The layout of the pill now: its buttons and toggles, in the current language and the
-    /// size set.
-    fn layout_now(cx: &App) -> Layout {
-        let buttons = act::buttons(act::registered_actions(cx), cx);
+    /// The layout of the pill now for a selection where it is `editability`: its buttons and
+    /// toggles, in the current language and the size set.
+    fn layout_now(&self, editability: Editability, cx: &App) -> Layout {
+        let paste = (self.pastes)(editability);
+        let buttons = act::buttons(act::registered_actions(cx), paste, cx);
         let metrics = settings::read(cx).button_size.metrics();
         layout(buttons, act::toggles(cx), &i18n::locale(), metrics, cx)
     }
@@ -513,7 +521,10 @@ impl WindowSink {
         events: &Events,
         cx: &App,
     ) -> PillView {
-        let layout = self.laid.take().unwrap_or_else(|| Self::layout_now(cx));
+        let layout = match self.laid.take() {
+            Some(layout) => layout,
+            None => self.layout_now(shown.editability, cx),
+        };
         let clicks = Clicks {
             gestures: shown.gestures,
             pid: shown.pid,
@@ -522,6 +533,7 @@ impl WindowSink {
             events: events.clone(),
             board: self.board.clone(),
             engine: engine.clone(),
+            paste: self.paste.clone(),
             acted: Cell::new(false),
         };
         PillView {
@@ -533,8 +545,8 @@ impl WindowSink {
 }
 
 impl PillSink for WindowSink {
-    fn size(&mut self, _: &PillSource, cx: &App) -> (f64, f64) {
-        let layout = Self::layout_now(cx);
+    fn size(&mut self, _: &PillSource, editability: Editability, cx: &App) -> (f64, f64) {
+        let layout = self.layout_now(editability, cx);
         let size = layout.size;
         self.laid = Some(layout);
         size
@@ -605,10 +617,11 @@ mod tests {
         }
     }
 
-    fn two_buttons(ready: &Rc<Cell<bool>>, runs: &Runs) -> Vec<PillButton> {
+    fn three_buttons(ready: &Rc<Cell<bool>>, runs: &Runs) -> Vec<PillButton> {
         vec![
             PillButton::Action(action("a.read", ready, runs)),
             PillButton::Copy,
+            PillButton::Paste,
         ]
     }
 
@@ -618,7 +631,7 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             let one = layout(vec![PillButton::Copy], Vec::new(), "en", &COMPACT, cx);
-            let two = layout(two_buttons(&ready, &runs), Vec::new(), "en", &COMPACT, cx);
+            let two = layout(three_buttons(&ready, &runs), Vec::new(), "en", &COMPACT, cx);
             assert_eq!(one.size.1, 36.0, "28 pt buttons inside");
             assert_eq!(two.size.1, one.size.1);
             assert!(two.size.0 > one.size.0 + two.buttons[0].width);
@@ -640,7 +653,7 @@ mod tests {
         {
             let toggles = vec![QuickAction::Copy, QuickAction::ReadAloud];
             let laid =
-                cx.update(|cx| layout(two_buttons(&ready, &runs), toggles, locale, metrics, cx));
+                cx.update(|cx| layout(three_buttons(&ready, &runs), toggles, locale, metrics, cx));
             let size = laid.size;
             let widths: Vec<f64> = laid.buttons.iter().map(|laid| laid.width).collect();
             for button in &laid.buttons {
@@ -663,7 +676,9 @@ mod tests {
             });
             window.run_until_parked();
             let right = size.0 - metrics.gap - BORDER;
-            for (selector, width) in ["pill-a.read", "pill-pill.copy"].into_iter().zip(widths) {
+            let selectors = ["pill-a.read", "pill-pill.copy", "pill-pill.paste"];
+            assert_eq!(selectors.len(), widths.len());
+            for (selector, width) in selectors.into_iter().zip(widths) {
                 let bounds = window.debug_bounds(selector).expect("drawn");
                 assert_eq!(f64::from(f32::from(bounds.size.width)), width, "{locale}");
                 assert_eq!(
@@ -730,7 +745,7 @@ mod tests {
             crate::settings::store_for_test(cx, Settings::default());
             install_host(cx);
             layout(
-                two_buttons(&ready, &runs),
+                three_buttons(&ready, &runs),
                 act::toggles(cx),
                 "en",
                 &COMPACT,
@@ -813,7 +828,7 @@ mod tests {
             install_host(cx);
             register(vec![action(read_given::ID, &ready, &runs)], cx);
             layout(
-                two_buttons(&ready, &runs),
+                three_buttons(&ready, &runs),
                 act::toggles(cx),
                 "en",
                 &COMPACT,
@@ -868,7 +883,7 @@ mod tests {
         let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
         let laid = cx.update(|cx| {
             gpui_component::init(cx);
-            layout(two_buttons(&ready, &runs), Vec::new(), "en", &COMPACT, cx)
+            layout(three_buttons(&ready, &runs), Vec::new(), "en", &COMPACT, cx)
         });
         let size = laid.size;
         let (_, window) = cx.add_window_view(|_, cx| Frame {
@@ -1027,12 +1042,55 @@ mod tests {
                 settings.features.insert("clipboard".into(), on);
                 crate::settings::store_for_test(cx, settings);
                 let mut sink = WindowSink::new(Writes::default().open());
-                sizes.push(sink.size(&text_source("x"), cx).0);
+                sizes.push(sink.size(&text_source("x"), Editability::ReadOnly, cx).0);
                 let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
                 assert_eq!(view.toggles.len(), usize::from(on), "{on}");
             }
             let quick = DIVIDER + COMPACT.icon + COMPACT.button + 3.0 * COMPACT.gap;
             assert_eq!(sizes[0] - sizes[1], quick, "no toggle, divider nor mark");
+        });
+    }
+
+    #[gpui::test]
+    fn the_size_and_the_view_have_the_same_buttons_for_the_place_selected_in(
+        cx: &mut TestAppContext,
+    ) {
+        let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
+        let (inbox, events, engine) = (clicks.inbox, clicks.events, PressEngine::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            let ids = |view: &PillView| -> Vec<&'static str> {
+                view.buttons.iter().map(|laid| laid.button.id()).collect()
+            };
+            let mut widths = Vec::new();
+            for (editability, want) in [
+                (Editability::Editable, vec![act::COPY, act::PASTE]),
+                (Editability::Unknown, vec![act::COPY, act::PASTE]),
+                (Editability::ReadOnly, vec![act::COPY]),
+            ] {
+                let shown = Shown {
+                    editability,
+                    ..shown(text_source("x"))
+                };
+                let mut sink = WindowSink::new(Writes::default().open());
+                sink.pastes = Editability::takes_text;
+                let size = sink.size(&shown.source, editability, cx);
+                let view = sink.view(&shown, &engine, &inbox, &events, cx);
+                assert_eq!(ids(&view), want, "{editability:?}");
+                let laid = view.buttons.iter().map(|laid| laid.width).sum::<f64>();
+                widths.push((size.0, laid));
+                let fresh = sink.view(&shown, &engine, &inbox, &events, cx);
+                assert_eq!(ids(&fresh), want, "{editability:?}: laid out anew");
+            }
+            assert_eq!(widths[0], widths[1]);
+            let paste = widths[0].1 - widths[2].1;
+            assert!(paste > 0.0);
+            assert_eq!(
+                widths[0].0 - widths[2].0,
+                paste + COMPACT.gap,
+                "the size counted Paste"
+            );
         });
     }
 
@@ -1065,6 +1123,7 @@ mod tests {
             gestures: 3,
             pid: None,
             source,
+            editability: Editability::ReadOnly,
             frame: ScreenRect {
                 x: 100.0,
                 y: 100.0,
@@ -1095,7 +1154,7 @@ mod tests {
             crate::settings::store_for_test(cx, Settings::default());
             for source in [PillSource::CanCopy(offer(None)), text_source("x")] {
                 let mut sink = WindowSink::new(Writes::default().open());
-                let size = sink.size(&source, cx);
+                let size = sink.size(&source, Editability::ReadOnly, cx);
                 let view = sink.view(&shown(source.clone()), &engine, &inbox, &events, cx);
                 assert_eq!(view.buttons.len(), 1, "Copy");
                 assert_eq!(view.clicks.source, source);
@@ -1155,7 +1214,7 @@ mod tests {
             large.set_key(toolcrab_clipboard::SELECTION, "button_size", "large");
             crate::settings::store_for_test(cx, large);
             let mut sink = WindowSink::new(Writes::default().open());
-            let size = sink.size(&text_source("x"), cx);
+            let size = sink.size(&text_source("x"), Editability::ReadOnly, cx);
             assert_eq!(size.1, 54.0, "44 pt buttons inside");
             let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
             assert_eq!(view.metrics.button, 44.0, "the view of the frame's size");
@@ -1219,10 +1278,10 @@ mod tests {
         {
             let toggles = vec![QuickAction::Copy, QuickAction::ReadAloud];
             let laid =
-                cx.update(|cx| layout(two_buttons(&ready, &runs), toggles, locale, metrics, cx));
+                cx.update(|cx| layout(three_buttons(&ready, &runs), toggles, locale, metrics, cx));
             assert_eq!(
                 laid.tips.len(),
-                2 + 2 + 1,
+                3 + 2 + 1,
                 "{locale}: buttons, toggles, Close"
             );
             let keys = laid

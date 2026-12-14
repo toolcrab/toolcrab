@@ -1,7 +1,9 @@
 //! What the pill's buttons are and what a click on one does: the selection actions ready when
-//! the pill shows (`FeatureUi::selection_actions`), then Copy. A click closes the pill first
-//! (`Msg::Clicked`), then acts on the pill's source. Beside them, a toggle per quick action that
-//! can run switches `[selection] quick_action` and leaves the pill open, and Close closes it.
+//! the pill shows (`FeatureUi::selection_actions`), then Copy, then Paste where a paste can
+//! work (`pastes`). A click closes the pill first (`Msg::Clicked`), then acts on the pill's
+//! source; Paste pastes the clipboard as it is and reads neither it nor the selection. Beside
+//! them, a toggle per quick action that can run switches `[selection] quick_action` and leaves
+//! the pill open, and Close closes it.
 //! The selected text is never logged.
 
 use std::cell::Cell;
@@ -17,7 +19,7 @@ use toolcrab_core::Settings;
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::selection::{Fetched, Inbox, Prepared, PressEngine};
 use toolcrab_platform::{
-    AppId, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, Pid,
+    AppId, Capabilities, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, Pid,
 };
 use toolcrab_ui::feature::{Given, SelectionAction, UiRegistry, read_given};
 use toolcrab_ui::{Lucide, host, key};
@@ -29,12 +31,17 @@ use crate::island::Notices;
 pub const COPY: &str = "pill.copy";
 const COPY_TITLE: &str = key!("settings.selection.copy");
 const COPY_HINT: &str = key!("pill.copy_selection");
+/// The id of the built-in Paste button.
+pub const PASTE: &str = "pill.paste";
+const PASTE_TITLE: &str = key!("pill.paste");
+const PASTE_HINT: &str = key!("pill.paste_clipboard");
 
 /// A button of the pill.
 #[derive(Clone)]
 pub enum PillButton {
     Action(SelectionAction),
     Copy,
+    Paste,
 }
 
 impl PillButton {
@@ -42,6 +49,7 @@ impl PillButton {
         match self {
             Self::Action(action) => action.id,
             Self::Copy => COPY,
+            Self::Paste => PASTE,
         }
     }
 
@@ -50,6 +58,7 @@ impl PillButton {
         match self {
             Self::Action(action) => action.title_key,
             Self::Copy => COPY_TITLE,
+            Self::Paste => PASTE_TITLE,
         }
     }
 
@@ -58,6 +67,7 @@ impl PillButton {
         match self {
             Self::Action(action) => action.hint_key,
             Self::Copy => COPY_HINT,
+            Self::Paste => PASTE_HINT,
         }
     }
 
@@ -65,6 +75,7 @@ impl PillButton {
         match self {
             Self::Action(action) => action.icon,
             Self::Copy => Lucide::Copy,
+            Self::Paste => Lucide::ClipboardPaste,
         }
     }
 }
@@ -76,14 +87,37 @@ pub fn registered_actions(cx: &App) -> Vec<SelectionAction> {
         .unwrap_or_default()
 }
 
-/// The pill's buttons now: each of `actions` that is ready, in order, then Copy.
-pub fn buttons(actions: Vec<SelectionAction>, cx: &App) -> Vec<PillButton> {
+/// The pill's buttons now: each of `actions` that is ready, in order, then Copy, then Paste
+/// when `paste` (`pastes`).
+pub fn buttons(actions: Vec<SelectionAction>, paste: bool, cx: &App) -> Vec<PillButton> {
     actions
         .into_iter()
         .filter(|action| (action.ready)(cx))
         .map(PillButton::Action)
         .chain([PillButton::Copy])
+        .chain(paste.then_some(PillButton::Paste))
         .collect()
+}
+
+/// Whether Paste is offered at a selection where it is `editability`: the place takes text
+/// and the session sends the paste keys (`capabilities`) with Accessibility `granted`.
+pub fn pastes(editability: Editability, capabilities: &Capabilities, granted: bool) -> bool {
+    editability.takes_text()
+        && toolcrab_ui::paste::effective_paste(
+            toolcrab_ui::paste::wants_paste(true, capabilities),
+            granted,
+        )
+}
+
+/// `pastes` with this session's capabilities and permission; the system is asked only where
+/// the place takes text.
+pub fn system_pastes(editability: Editability) -> bool {
+    editability.takes_text()
+        && pastes(
+            editability,
+            &toolcrab_platform::capabilities(),
+            toolcrab_platform::accessibility_granted(),
+        )
 }
 
 /// The id of the selection action that quick action `action` runs; `None` for those the
@@ -149,6 +183,18 @@ pub fn system_board() -> OpenBoard {
     Arc::new(toolcrab_platform::system_pasteboard)
 }
 
+/// Pastes the clipboard as it is into the app `pid` while it is still in front, the app in
+/// front read through the inbox's source; a fake in tests.
+pub type PasteInto = Arc<dyn Fn(Option<Pid>, &Inbox, &mut App) + Send + Sync>;
+
+/// The paste of `toolcrab_ui::paste::paste_into_app`, after the pill closed.
+pub fn system_paste() -> PasteInto {
+    Arc::new(|pid, inbox, cx| {
+        let inbox = inbox.clone();
+        toolcrab_ui::paste::paste_into_app(pid, move || inbox.source().front(), true, |_| {}, cx);
+    })
+}
+
 /// Whether what the clipboard held at a `Prepared` is kept: not lost when a press leaves the
 /// app's copy on it (`toolcrab_clipboard::KeptCheck`); a fake in tests.
 pub type Keeps = Arc<dyn Fn(&Prepared) -> bool + Send + Sync>;
@@ -166,6 +212,8 @@ pub struct Clicks {
     pub board: OpenBoard,
     /// Presses the app's Copy for a `CanCopy` source.
     pub engine: PressEngine,
+    /// Pastes the clipboard for Paste (`system_paste`).
+    pub paste: PasteInto,
     /// Set by the first click: a pill acts once.
     pub acted: Cell<bool>,
 }
@@ -174,7 +222,8 @@ impl Clicks {
     /// A click on `button`: the pill closes (`Msg::Clicked`), then `button` acts on the source;
     /// a later click does nothing. An action runs after the caller's turn, so it may open or
     /// close windows. For `CanCopy` the text is fetched through the app's Copy on the background
-    /// executor, then acted on (`outcome`) on the main thread.
+    /// executor, then acted on (`outcome`) on the main thread. Paste fetches nothing: it pastes
+    /// the clipboard as it is into the app the pill was shown for (`paste`).
     pub fn click(&self, button: &PillButton, cx: &mut App) {
         if self.acted.replace(true) {
             log::debug!(
@@ -185,6 +234,12 @@ impl Clicks {
             return;
         }
         self.events.send(Msg::Clicked);
+        if matches!(button, PillButton::Paste) {
+            self.log_click(button, None);
+            self.inbox.forget_copied(self.gestures);
+            (self.paste)(self.pid, &self.inbox, cx);
+            return;
+        }
         match &self.source {
             PillSource::Text { text, blocks } => {
                 self.log_click(button, Some(text.len()));
@@ -203,6 +258,7 @@ impl Clicks {
                         });
                     }
                     PillButton::Copy => self.copy(text.clone(), cx),
+                    PillButton::Paste => unreachable!("pasted above"),
                 }
             }
             PillSource::CanCopy(offer) => {
@@ -861,17 +917,92 @@ mod tests {
                 action("c.second", &yes, &runs),
             ];
             assert_eq!(
-                ids(&buttons(all, cx)),
+                ids(&buttons(all, false, cx)),
                 ["a.first", "c.second", COPY],
                 "a not ready action is not listed"
             );
             assert_eq!(
-                ids(&buttons(vec![action("b.idle", &no, &runs)], cx)),
+                ids(&buttons(vec![action("b.idle", &no, &runs)], false, cx)),
                 [COPY]
             );
-            assert_eq!(ids(&buttons(Vec::new(), cx)), [COPY]);
+            assert_eq!(ids(&buttons(Vec::new(), false, cx)), [COPY]);
             assert!(registered_actions(cx).is_empty(), "no registry");
         });
+    }
+
+    #[gpui::test]
+    fn paste_comes_right_after_copy_where_a_paste_can_work(cx: &mut TestAppContext) {
+        use toolcrab_platform::{Capability, Support};
+        let (yes, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        let all = Capabilities::ALL;
+        let without = all.with(Capability::SyntheticPaste, Support::Absent);
+        cx.update(|cx| {
+            let listed = |paste| ids(&buttons(vec![action("a.first", &yes, &runs)], paste, cx));
+            for editability in [Editability::Editable, Editability::Unknown] {
+                assert_eq!(
+                    listed(pastes(editability, &all, true)),
+                    ["a.first", COPY, PASTE],
+                    "{editability:?}"
+                );
+                assert_eq!(
+                    listed(pastes(editability, &without, true)),
+                    ["a.first", COPY],
+                    "{editability:?}: the session sends no paste keys"
+                );
+                assert_eq!(
+                    listed(pastes(editability, &all, false)),
+                    ["a.first", COPY],
+                    "{editability:?}: no Accessibility"
+                );
+            }
+            assert_eq!(
+                listed(pastes(Editability::ReadOnly, &all, true)),
+                ["a.first", COPY],
+                "the place takes no text"
+            );
+            assert!(!system_pastes(Editability::ReadOnly));
+        });
+    }
+
+    /// A click on Paste at a pill on `clicks`: it closes, writes nothing, presses nothing and
+    /// asks the paste once, for the app the pill was shown for; a second click does nothing.
+    fn paste_click(
+        clicks: Clicks,
+        mut receiver: futures::channel::mpsc::UnboundedReceiver<super::super::Msg>,
+        board: &Writes,
+        cx: &mut TestAppContext,
+    ) {
+        let (paste, pasted) = super::super::test_support::pastes();
+        let clicks = Clicks { paste, ..clicks };
+        cx.update(|cx| {
+            clicks.click(&PillButton::Paste, cx);
+            clicks.click(&PillButton::Paste, cx);
+            clicks.click(&PillButton::Copy, cx);
+        });
+        cx.run_until_parked();
+        assert!(clicked(&mut receiver), "closed once");
+        assert_eq!(
+            *pasted.lock().unwrap(),
+            [Some(super::super::test_support::APP)]
+        );
+        assert!(board.written().is_empty(), "the clipboard is not written");
+        assert_eq!(held(board), "earlier", "the clipboard stays as it was");
+        assert_eq!(clicks.inbox.copied(), CopiedState::Empty, "forgotten");
+    }
+
+    #[gpui::test]
+    fn paste_on_a_read_text_pastes_the_clipboard_as_it_is(cx: &mut TestAppContext) {
+        let board = Writes::holding("earlier");
+        let (clicks, receiver, _listener) = clicks(text_source("one two"), board.open());
+        paste_click(clicks, receiver, &board, cx);
+    }
+
+    #[gpui::test]
+    fn paste_on_the_apps_copy_pastes_the_clipboard_without_pressing_copy(cx: &mut TestAppContext) {
+        let board = Writes::holding("earlier");
+        let (clicks, receiver, _listener, selection) = copy_clicks(&board, Some("app words"));
+        paste_click(clicks, receiver, &board, cx);
+        assert_eq!(selection.presses(), 0, "the app's Copy is not pressed");
     }
 
     #[gpui::test]

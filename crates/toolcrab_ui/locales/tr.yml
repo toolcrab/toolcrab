@@ -1808,6 +1808,8 @@ pill:
     no_text: "Seçili metin alınamadı"
   quick_action: "Her seçimde: %{action}"
   copy_selection: "Seçimi kopyala"
+  paste: "Yapıştır"
+  paste_clipboard: "Panoyu seçimin yerine yapıştır"
 
 read_aloud:
   voices:

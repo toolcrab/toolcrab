@@ -18,7 +18,7 @@ use toolcrab_platform::{
 use toolcrab_ui::feature::{FeatureUi, SelectionAction, UiRegistry, read_given};
 use toolcrab_ui::host::Host;
 
-use super::act::{Clicks, Keeps, OpenBoard};
+use super::act::{Clicks, Keeps, OpenBoard, PasteInto};
 use super::{Events, Msg, PillSource};
 
 /// Where the test gestures end.
@@ -263,9 +263,21 @@ fn clicks_in(
         events: Events(sender),
         board,
         engine: PressEngine::default(),
+        paste: pastes().0,
         acted: Cell::new(false),
     };
     (clicks, receiver, listener)
+}
+
+/// The apps a fake paste was asked to paste into, in order.
+pub type Pasted = Arc<Mutex<Vec<Option<Pid>>>>;
+
+/// A paste that only keeps the app it was asked to paste into.
+pub fn pastes() -> (PasteInto, Pasted) {
+    let pasted = Pasted::default();
+    let kept = pasted.clone();
+    let paste: PasteInto = Arc::new(move |pid, _, _| kept.lock().unwrap().push(pid));
+    (paste, pasted)
 }
 
 /// What a fake selection action was run on: the text and the blocks.

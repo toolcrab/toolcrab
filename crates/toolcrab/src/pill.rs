@@ -25,7 +25,7 @@ use gpui::{App, BorrowAppContext, Global, Task};
 use toolcrab_clipboard::{QuickAction, Readiness};
 use toolcrab_core::selection::{CopiedState, Inbox, Listener, PressEngine, SelectionHub};
 use toolcrab_platform::{
-    ActivationWatch, CaretSide, Display, Pid, PointerEvent, PointerWatch, ScreenRect,
+    ActivationWatch, CaretSide, Display, Editability, Pid, PointerEvent, PointerWatch, ScreenRect,
 };
 use toolcrab_ui::panel::selection_frame;
 
@@ -43,6 +43,8 @@ pub struct Shown {
     /// The app in front, where the selection is.
     pub pid: Option<Pid>,
     pub source: PillSource,
+    /// Where it was selected (`Candidate`).
+    pub editability: Editability,
     /// Where it goes, in global points.
     pub frame: ScreenRect,
     /// Whether the app told the selection's rect; else the frame is by the pointer.
@@ -71,9 +73,9 @@ fn away(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> Car
 
 /// Where the pill appears and goes: its window in the app, a log in tests.
 pub trait PillSink {
-    /// The size in points of the pill for `source` now; the `show` that follows in the same
-    /// turn shows that pill at a frame of this size.
-    fn size(&mut self, source: &PillSource, cx: &App) -> (f64, f64);
+    /// The size in points of the pill for `source` selected where it is `editability` now; the
+    /// `show` that follows in the same turn shows that pill at a frame of this size.
+    fn size(&mut self, source: &PillSource, editability: Editability, cx: &App) -> (f64, f64);
 
     /// Shows `shown`, replacing a pill shown before. `engine` and `inbox` fetch the text of an
     /// offered Copy for its gesture; `events` takes what the pill's window tells (`Msg`).
@@ -500,7 +502,7 @@ impl Pill {
             return decline(&inbox, gestures, NoPill::Off);
         }
         let displays = (self.platform.displays)();
-        let size = self.sink.size(&candidate.source, cx);
+        let size = self.sink.size(&candidate.source, candidate.editability, cx);
         let frame = match selection_frame(candidate.rect, candidate.pointer, &displays, size) {
             Some(frame) => frame,
             None => return decline(&inbox, gestures, NoPill::NoDisplay),
@@ -514,6 +516,7 @@ impl Pill {
             gestures,
             pid: candidate.pid,
             source: candidate.source,
+            editability: candidate.editability,
             frame,
             rect_found: candidate.rect.is_some(),
             away: away(frame, candidate.rect, candidate.pointer),
@@ -701,7 +704,7 @@ mod tests {
     const PILL_SIZE: (f64, f64) = (180.0, 36.0);
 
     impl PillSink for Recorder {
-        fn size(&mut self, _: &PillSource, _: &App) -> (f64, f64) {
+        fn size(&mut self, _: &PillSource, _: Editability, _: &App) -> (f64, f64) {
             PILL_SIZE
         }
 
@@ -1310,6 +1313,7 @@ mod tests {
                 events: cx.update(|cx| cx.global::<Pill>().events.clone()),
                 board: self.writes.open(),
                 engine: self.engine.clone(),
+                paste: test_support::pastes().0,
                 acted: std::cell::Cell::new(false),
             }
         }
