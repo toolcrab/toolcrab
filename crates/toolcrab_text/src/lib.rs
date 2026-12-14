@@ -17,7 +17,7 @@ use toolcrab_text_service::service::{TextModels, TextService};
 
 pub use settings::{TextSettings, specs as settings};
 
-pub const ID: &str = "text";
+pub const ID: &str = toolcrab_text_service::MODULE_ID;
 pub const STATUS: &str = "text.status";
 pub const MODEL_DOWNLOAD: &str = "text.model_download";
 pub const MODEL_CANCEL: &str = "text.model_cancel";

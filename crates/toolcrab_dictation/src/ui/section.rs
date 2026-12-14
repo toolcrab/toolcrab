@@ -1390,7 +1390,7 @@ impl DictationSection {
                                 .xsmall()
                                 .outline()
                                 .label(t!(GET_MODEL_SETTINGS))
-                                .on_click(|_, _, cx| host::show_settings(ID, cx)),
+                                .on_click(|_, _, cx| panel_actions::open_text_settings(cx)),
                         )
                         .into_any_element(),
                     ActionLine::Failed(error) => {

@@ -11,7 +11,7 @@
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_speech::languages::LANGUAGES;
-use toolcrab_ui::key;
+use toolcrab_ui::{host, key};
 
 use super::panel::{MAX_REVIEW_WIDTH, REVIEW_WIDTH, Reviewed, review_args};
 use crate::DictationSettings;
@@ -53,6 +53,11 @@ pub const TRANSLATE_OTHER: &str = key!("dictation.panel.translate_other");
 /// The line over the row without the language model, and its button.
 pub const GET_MODEL: &str = key!("dictation.panel.get_model");
 pub const GET_MODEL_SETTINGS: &str = key!("dictation.panel.get_model_settings");
+
+/// What `GET_MODEL`'s clicks do: open the settings page of the module that owns the text model.
+pub fn open_text_settings(cx: &mut gpui::App) {
+    host::show_settings(toolcrab_text_service::MODULE_ID, cx);
+}
 
 /// A text action as the panel offers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,8 +507,31 @@ pub fn close_commands(id: &str, text: Option<&str>, acting: bool) -> Vec<Command
 
 #[cfg(test)]
 mod tests {
+    use gpui::Global;
+    use toolcrab_ui::host::Host;
+    use toolcrab_ui::testing::quiet_host;
+
     use super::*;
     use crate::service::{ActionFailure, Dictation, Review, ReviewState, State, Version};
+
+    /// The settings pages the test host opened, in order.
+    #[derive(Default)]
+    struct Opened(Vec<&'static str>);
+
+    impl Global for Opened {}
+
+    #[gpui::test]
+    fn get_the_model_opens_the_text_module_s_page(cx: &mut gpui::TestAppContext) {
+        let host = Host {
+            show_settings: |page, cx| cx.default_global::<Opened>().0.push(page),
+            ..quiet_host()
+        };
+        cx.update(|cx| {
+            cx.set_global(host);
+            open_text_settings(cx);
+            assert_eq!(cx.global::<Opened>().0, [toolcrab_text_service::MODULE_ID]);
+        });
+    }
 
     fn own(n: usize) -> Vec<Named> {
         let builtins = [CLEAN_UP, AS_PROMPT, SUMMARIZE].map(|id| Named {

@@ -12,3 +12,6 @@ pub mod prompt;
 pub mod service;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+
+/// The id of the module that owns the service ("Text"); also the id of its settings page.
+pub const MODULE_ID: &str = "text";

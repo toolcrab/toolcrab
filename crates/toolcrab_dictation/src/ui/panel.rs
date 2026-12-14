@@ -2096,7 +2096,7 @@ impl PanelView {
             match &items {
                 None => menu.item(
                     PopupMenuItem::new(t!(GET_MODEL))
-                        .on_click(|_, _, cx| host::show_settings(ID, cx)),
+                        .on_click(|_, _, cx| panel_actions::open_text_settings(cx)),
                 ),
                 Some(items) => items.iter().fold(menu, |menu, (id, name, on)| {
                     let (id, on) = (id.clone(), *on);
@@ -2506,7 +2506,7 @@ impl PanelView {
                             .xsmall()
                             .outline()
                             .label(t!(GET_MODEL_SETTINGS))
-                            .on_click(|_, _, cx| host::show_settings(ID, cx)),
+                            .on_click(|_, _, cx| panel_actions::open_text_settings(cx)),
                     ),
                 ActionLine::Failed(error) => {
                     let locale = toolcrab_ui::i18n::locale();

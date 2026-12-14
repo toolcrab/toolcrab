@@ -245,7 +245,8 @@ fn model_group(chosen: ModelKind, memory: Option<u64>) -> Group {
 
 /// What text model `kind`'s row shows for `text`, the service's status, and whether its buttons
 /// work: only while the module `runs`. The size is in the row's description, so a missing model
-/// just says so; a failed deletion of this model says so with its error in the tooltip.
+/// just says so; a failed deletion of this model says so with its error in the tooltip. While
+/// the module is off the row says only that, whatever the state.
 fn text_model_view(text: &TextModels, kind: ModelKind, runs: bool) -> (ModelView, bool) {
     let state = text
         .models
@@ -269,6 +270,16 @@ fn text_model_view(text: &TextModels, kind: ModelKind, runs: bool) -> (ModelView
         view.alert = Some(Tone::Error);
         view.shortens = true;
         view.detail = Some(why.clone());
+    }
+    if !runs {
+        view = ModelView {
+            text: t!("settings.dictation.text_model_off"),
+            fraction: None,
+            alert: None,
+            shortens: true,
+            detail: None,
+            ..view
+        };
     }
     (view, runs)
 }
@@ -528,9 +539,32 @@ mod tests {
     }
 
     #[test]
-    fn a_row_while_the_module_is_off_does_not_work() {
-        let (_, runs) = text_model_view(&status(None, E4B, ModelState::Missing), E2B, false);
-        assert!(!runs);
+    fn a_row_while_the_module_is_off_does_not_work_and_says_so() {
+        let ready = status(None, E4B, ModelState::Ready);
+        let mut in_memory = ready.clone();
+        in_memory.loaded = Some(E2B);
+        let mut failed_deletion = ready.clone();
+        failed_deletion.delete_error = Some((E2B, "Permission denied (os error 13)".into()));
+        let missing = status(None, E4B, ModelState::Missing);
+        let off = t!("settings.dictation.text_model_off");
+        for text in [&missing, &ready, &in_memory, &failed_deletion] {
+            let (view, runs) = text_model_view(text, E2B, false);
+            assert!(!runs);
+            assert_eq!(view.text, off);
+            assert_ne!(view.text, t!("settings.dictation.text_model_missing"));
+            assert_ne!(view.text, t!("settings.dictation.text_model_in_memory"));
+            assert_ne!(view.text, t!("settings.read_aloud.delete_failed"));
+            assert_eq!(view.alert, None);
+            assert_eq!(view.fraction, None);
+            assert_eq!(view.detail, None);
+            assert!(view.shortens);
+        }
+    }
+
+    #[test]
+    fn the_page_has_the_id_dictation_opens() {
+        let page = TextFeature::new(unstarted()).ui().settings_page().unwrap();
+        assert_eq!(page.id, toolcrab_text_service::MODULE_ID);
     }
 
     #[test]

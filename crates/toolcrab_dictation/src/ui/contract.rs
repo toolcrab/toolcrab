@@ -570,7 +570,8 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
 /// The text actions: the switches of those that run after Stop, "Show the text before sending"
 /// while it can matter (some action switched on: any stop can end in paste and send, at least
 /// through `dictation.stop` with that ending), and the list of the actions.
-/// With the text model `Absent`, a line on top says to download it in the group above.
+/// With the text model `Absent` (no file, or the Text module off), a line on top sends the user to
+/// Settings → Text model.
 fn text_actions_group(current: &DictationSettings, rewriter: RewriterState) -> Group {
     let translate_options = std::iter::once((
         SharedString::from(AUTO),
