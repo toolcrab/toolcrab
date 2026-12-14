@@ -128,6 +128,29 @@ fn a_busy_model_stays_and_the_other_is_refused_with_the_reason() {
 }
 
 #[test]
+fn a_use_cancelled_while_it_waits_leaves_the_holder_idle_after_the_running_one() {
+    let budget = budget(100);
+    let busy = Arc::new(Rig::sharing(&budget, 60, Keep::FiveMinutes));
+    let other = Rig::sharing(&budget, 50, Keep::FiveMinutes);
+    let (user, starts, pass) = busy.gated_use();
+    starts.recv().unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let waiting = busy.cancellable_use(&cancel);
+    wait_for("the second use to wait", || busy.uses() == 2);
+    cancel.store(true, Ordering::SeqCst);
+    let (ran, _) = waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(ran, Err("cancelled".into()));
+    assert!(busy.holder.in_use(), "the first use still runs");
+    assert_eq!(other.use_it(), refusal(50, 60));
+    pass.send(()).unwrap();
+    assert_eq!(user.join().unwrap(), Ok("m"));
+    assert!(!busy.holder.in_use(), "the cancelled use is not counted");
+    assert_eq!(other.use_it(), Ok("m"), "idle now: unloaded for it");
+    assert_eq!((busy.loaded(), busy.drops()), (None, 1));
+    assert_eq!(budget.in_use(), 50);
+}
+
+#[test]
 fn a_model_still_loading_counts_and_is_not_unloaded() {
     let budget = budget(100);
     let loading = Arc::new(Rig::sharing(&budget, 60, Keep::FiveMinutes));

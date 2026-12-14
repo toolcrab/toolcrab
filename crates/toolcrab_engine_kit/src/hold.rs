@@ -16,6 +16,9 @@ use crate::budget::{Budget, Evict, Evicted, NoRoom};
 /// steps is seen within this.
 const MAX_WAIT: Duration = Duration::from_secs(60);
 
+/// The longest a use waiting for the turn goes without looking at its cancel flag.
+const CANCEL_LOOK: Duration = Duration::from_millis(50);
+
 /// How long a model stays in memory after a use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Keep {
@@ -96,8 +99,9 @@ pub trait Load: Send + Sync + 'static {
     /// The error of a use while no key is chosen.
     fn no_choice(&self) -> Self::Error;
 
-    /// The error of a use whose cancel flag is set when its turn comes or during its load; the
-    /// work does not run, and a model just loaded stays as its `Keep` says.
+    /// The error of a use whose cancel flag is set while it waits for its turn, when the turn
+    /// comes or during its load; the work does not run, and a model just loaded stays as its
+    /// `Keep` says.
     fn cancelled(&self) -> Self::Error;
 }
 
@@ -130,8 +134,8 @@ struct Inner<K> {
     ended: usize,
     /// The `Hold`s not dropped.
     holds: usize,
-    /// Counts the releases of `Holder::turn`, so the unloading thread that could not take it
-    /// waits for the next one.
+    /// Counts the releases of `Holder::turn`, so a thread that could not take it (the unloading
+    /// thread, a waiting use) waits for the next one.
     released: u64,
     held: Held<K>,
     stopped: bool,
@@ -248,11 +252,12 @@ impl<L: Load> Holder<L> {
     }
 
     /// Runs `work` on the chosen model, loading it first when it is not in memory; waits for a
-    /// use that runs. The load's error, `Load::no_choice` or `Load::cancelled` comes back
-    /// without `work`. The idle time counts from the end of the last use, a failed one too. At
-    /// its end the model is unloaded when it is no longer the chosen one or keep is
-    /// `Keep::AtOnce` with no [`Hold`] on. A panic in `load` or `work` goes on to the caller and drops the model, as
-    /// an engine in an unknown state; the holder works on. With a shared budget the holder is in
+    /// use that runs, or until `cancel` is set (seen within 50 ms). The load's error,
+    /// `Load::no_choice` or `Load::cancelled` comes back without `work`. The idle time counts
+    /// from the end of the last use, a failed one too. At its end the model is unloaded when it
+    /// is no longer the chosen one or keep is `Keep::AtOnce` with no [`Hold`] on. A panic in
+    /// `load` or `work` goes on to the caller and drops the model, as an engine in an unknown
+    /// state; the holder works on. With a shared budget the holder is in
     /// use until `work` returns: hand its result on after that, not from inside `work`, or a load
     /// of another holder it starts is refused.
     pub fn run<R>(
@@ -265,8 +270,11 @@ impl<L: Load> Holder<L> {
             holder: self,
             ended: false,
         };
-        let mut turn = self.take_turn(true);
-        let result = self.use_loaded(&mut turn, cancel, work, &mut counted);
+        let mut turn = self.take_use_turn(cancel);
+        let result = match &mut turn {
+            Some(turn) => self.use_loaded(turn, cancel, work, &mut counted),
+            None => Err(self.loader.cancelled()),
+        };
         self.end_work(&mut counted);
         lock(&self.shared.inner).used_at = self.clock.now_ms();
         if let Some(share) = &self.share {
@@ -316,7 +324,7 @@ impl<L: Load> Holder<L> {
     /// Runs `then` with no model whose key `is` true in memory and no use running (waits for
     /// one that runs): for the removal of its files. A panic in `then` goes on to the caller.
     pub fn without(&self, is: impl Fn(&L::Key) -> bool, then: &mut dyn FnMut()) {
-        let mut turn = self.take_turn(false);
+        let mut turn = self.take_turn();
         if turn.as_ref().is_some_and(|(held, _)| is(held)) {
             self.unload(&mut turn);
         }
@@ -351,11 +359,35 @@ impl<L: Load> Holder<L> {
     }
 
     /// Waits for `turn`; one a panic left poisoned is taken as it is.
-    fn take_turn(&self, of_use: bool) -> Turn<'_, L> {
+    fn take_turn(&self) -> Turn<'_, L> {
         Turn {
             holder: self,
             guard: Some(lock(&self.turn)),
-            of_use,
+            of_use: false,
+        }
+    }
+
+    /// Waits for `turn` as a use; `None` once `cancel` is set while it waits.
+    fn take_use_turn(&self, cancel: &AtomicBool) -> Option<Turn<'_, L>> {
+        loop {
+            let released = lock(&self.shared.inner).released;
+            if let Some(mut turn) = self.try_take_turn() {
+                turn.of_use = true;
+                return Some(turn);
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let inner = lock(&self.shared.inner);
+            // `released` read before the try: a give-back after it is not missed.
+            if inner.released == released {
+                drop(
+                    self.shared
+                        .wake
+                        .wait_timeout(inner, CANCEL_LOOK)
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
+            }
         }
     }
 

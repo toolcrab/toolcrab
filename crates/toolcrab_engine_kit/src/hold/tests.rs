@@ -203,6 +203,24 @@ impl Rig {
         });
         (user, starts, pass)
     }
+
+    /// A use on its own thread with `cancel`; sends its result and whether its work ran.
+    fn cancellable_use(
+        self: &Arc<Self>,
+        cancel: &Arc<AtomicBool>,
+    ) -> mpsc::Receiver<(Result<&'static str, String>, bool)> {
+        let (done, result) = mpsc::channel();
+        let (rig, cancel) = (self.clone(), cancel.clone());
+        thread::spawn(move || {
+            let mut worked = false;
+            let ran = rig.holder.run(&cancel, |model| {
+                worked = true;
+                Ok(model.key)
+            });
+            let _ = done.send((ran, worked));
+        });
+        result
+    }
 }
 
 /// Lets a thread that reads the clock in a loop do so many times; the proof is the count read
@@ -548,6 +566,58 @@ fn a_cancel_set_during_the_load_skips_the_work_and_keeps_the_model_for_the_next_
     assert_eq!(rig.loaded(), Some("m"), "the model just loaded stays");
     assert_eq!(rig.use_it(), Ok("m"));
     assert_eq!((rig.loads(), rig.drops()), (1, 0), "no second load");
+}
+
+#[test]
+fn a_cancel_set_while_a_use_waits_for_the_turn_ends_it_at_once() {
+    let rig = Arc::new(Rig::new(Keep::FiveMinutes));
+    let (first, first_starts, first_pass) = rig.gated_use();
+    first_starts.recv().unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let waiting = rig.cancellable_use(&cancel);
+    wait_for("the second use to wait", || rig.uses() == 2);
+    cancel.store(true, Ordering::SeqCst);
+    let (ran, worked) = waiting
+        .recv_timeout(Duration::from_secs(5))
+        .expect("ends while the first use runs");
+    assert_eq!(ran, Err("cancelled".into()));
+    assert!(!worked, "no work after a cancel in the wait");
+    assert_eq!(rig.loads(), 1, "no load for it");
+    assert_eq!(rig.uses(), 1, "no longer counted");
+    assert_eq!(
+        rig.holder.state(),
+        Held {
+            loaded: Some("m"),
+            busy: true
+        },
+        "the first use still runs"
+    );
+    first_pass.send(()).unwrap();
+    assert_eq!(first.join().unwrap(), Ok("m"));
+    assert!(!rig.holder.state().busy);
+    assert_eq!(rig.use_it(), Ok("m"));
+    assert_eq!((rig.loads(), rig.drops()), (1, 0));
+}
+
+#[test]
+fn a_waiting_use_gets_the_turn_as_soon_as_it_is_given_back() {
+    let rig = Arc::new(Rig::new(Keep::FiveMinutes));
+    let mut waited = Duration::ZERO;
+    for _ in 0..10 {
+        let (first, first_starts, first_pass) = rig.gated_use();
+        first_starts.recv().unwrap();
+        let (second, second_starts, second_pass) = rig.gated_use();
+        wait_for("the second use to wait", || rig.uses() == 2);
+        let given = Instant::now();
+        first_pass.send(()).unwrap();
+        second_starts.recv().unwrap();
+        waited += given.elapsed();
+        second_pass.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Ok("m"));
+        assert_eq!(second.join().unwrap(), Ok("m"));
+    }
+    // Woken by the give-back, not by the cancel look: ten looks would take about 250 ms.
+    assert!(waited < CANCEL_LOOK * 4, "ten hand-overs took {waited:?}");
 }
 
 #[test]
