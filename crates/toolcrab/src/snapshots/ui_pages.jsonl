@@ -10,6 +10,7 @@
 {"page":"timer","title":"Timer","icon":"Timer"}
 {"page":"dictation","title":"Dictation","icon":"MicAudioLines"}
 {"page":"read_aloud","title":"Read aloud","icon":"AudioLines"}
+{"page":"text","title":"Text model","icon":"TextQuote"}
 {"page":"processes","title":"Processes","icon":"Cpu"}
 {"page":"homebrew","title":"Homebrew","icon":"Package"}
 {"page":"about","title":"About","icon":"Info"}

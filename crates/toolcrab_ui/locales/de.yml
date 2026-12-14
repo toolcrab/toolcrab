@@ -278,6 +278,11 @@ settings:
         label: "Andere Apps beim Diktieren leiser"
       duck_percent:
         label: "Lautstärke anderer Apps"
+    text:
+      model:
+        label: "Textmodell"
+      keep:
+        label: "Textmodell im Speicher behalten"
     read_aloud:
       voice_en:
         label: "English"
@@ -382,6 +387,7 @@ settings:
     monitor: "Monitor"
     dictation: "Diktat"
     read_aloud: "Vorlesen"
+    text: "Textmodell"
     timer: "Timer"
     processes: "Prozesse"
     homebrew: "Homebrew"

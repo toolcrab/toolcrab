@@ -363,6 +363,7 @@ fn section_problems(settings: &Settings) -> Vec<String> {
         toolcrab_timer::TimerSettings => "timer",
         toolcrab_dictation::DictationSettings => toolcrab_dictation::ID,
         toolcrab_read_aloud::ReadAloudSettings => toolcrab_read_aloud::ID,
+        toolcrab_text::TextSettings => toolcrab_text::ID,
         toolcrab_color::ColorSettings => "color",
         toolcrab_monitor::MonitorSettings => "monitor",
         toolcrab_processes::ProcessesSettings => "processes",

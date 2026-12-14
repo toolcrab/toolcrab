@@ -242,6 +242,14 @@ voice_<language> = "auto"      # one per language: voice_en, voice_de, voice_es,
                                # as voice_ru = "ru-m2"; any other word reads as "auto";
                                # a change applies from the next reading
 
+[text]
+model = "gemma-4-e4b"          # the text model the text actions run on: "gemma-4-e2b",
+                               # "gemma-4-e4b" or "gemma-4-12b"
+keep = "five_minutes"          # how long the text model stays in memory after it answers:
+                               # "at_once", "five_minutes" (without an answer) or
+                               # "while_running" (while the app runs); an idle model goes
+                               # sooner when another model needs the memory
+
 [color]
 history_limit = 50             # 1 to 500: colours the history keeps; older ones are dropped;
                                # a value that is not a whole number, or a config file that

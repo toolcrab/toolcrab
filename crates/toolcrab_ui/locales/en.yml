@@ -286,6 +286,11 @@ settings:
         label: "Lower other apps while dictating"
       duck_percent:
         label: "Level of other apps"
+    text:
+      model:
+        label: "Text model"
+      keep:
+        label: "Keep the text model in memory"
     read_aloud:
       voice_en:
         label: "English"
@@ -390,6 +395,7 @@ settings:
     monitor: Monitor
     dictation: "Dictation"
     read_aloud: "Read aloud"
+    text: "Text model"
     timer: Timer
     processes: Processes
     homebrew: Homebrew

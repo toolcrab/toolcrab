@@ -290,6 +290,11 @@ settings:
         label: "Приглушать другие приложения при диктовке"
       duck_percent:
         label: "Громкость других приложений"
+    text:
+      model:
+        label: "Текстовая модель"
+      keep:
+        label: "Держать текстовую модель в памяти"
     read_aloud:
       voice_en:
         label: "English"
@@ -394,6 +399,7 @@ settings:
     monitor: "Монитор"
     dictation: "Диктовка"
     read_aloud: "Чтение вслух"
+    text: "Текстовая модель"
     timer: "Таймер"
     processes: "Процессы"
     homebrew: "Homebrew"

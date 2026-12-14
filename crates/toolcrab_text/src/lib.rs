@@ -1,12 +1,16 @@
 //! The module "Text": the owner of the app's one text model service
-//! (`toolcrab_text_service::service::TextService`), which it starts and stops. Dictation's text
-//! actions run on that service while this module runs.
+//! (`toolcrab_text_service::service::TextService`), which it starts and stops, and of its
+//! `[text]` settings (which model, how long it stays in memory). Dictation's text actions run on
+//! that service while this module runs.
 
+mod settings;
 pub mod ui_contract;
 
 use anyhow::Result;
 use toolcrab_core::Feature;
 use toolcrab_text_service::service::TextService;
+
+pub use settings::{TextSettings, specs as settings};
 
 pub const ID: &str = "text";
 

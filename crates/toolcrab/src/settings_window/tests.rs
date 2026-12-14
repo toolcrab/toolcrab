@@ -165,7 +165,7 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         .collect::<Vec<_>>();
     assert_eq!(
         positions,
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     );
     assert_eq!(SettingsPage::GENERAL.index(&all), 0, "the first page");
     assert_eq!(SettingsPage::MODULES.index(&all), 1);
@@ -176,9 +176,10 @@ fn every_page_has_its_own_sidebar_position_in_order() {
     );
     assert_eq!(SettingsPage("dictation").index(&all), 10);
     assert_eq!(SettingsPage("read_aloud").index(&all), 11);
-    assert_eq!(SettingsPage("processes").index(&all), 12);
-    assert_eq!(SettingsPage("homebrew").index(&all), 13);
-    assert_eq!(SettingsPage::ABOUT.index(&all), 14, "the last page");
+    assert_eq!(SettingsPage("text").index(&all), 12);
+    assert_eq!(SettingsPage("processes").index(&all), 13);
+    assert_eq!(SettingsPage("homebrew").index(&all), 14);
+    assert_eq!(SettingsPage::ABOUT.index(&all), 15, "the last page");
     let none = listed(
         &crate::features::uis(),
         false,
@@ -391,6 +392,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("timer", 4),
             ("dictation", 30),
             ("read_aloud", 14),
+            ("text", 2),
             ("processes", 1),
             ("homebrew", 2),
             ("about", 8),
@@ -417,6 +419,7 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
             "agents",
             "timer",
             "dictation",
+            "text",
             "about"
         ],
         "only what works without any capability"
@@ -498,6 +501,7 @@ fn each_feature_with_settings_reaches_its_page() {
         ("timer", SettingsPage("timer")),
         ("dictation", SettingsPage("dictation")),
         ("read_aloud", SettingsPage("read_aloud")),
+        ("text", SettingsPage("text")),
         ("processes", SettingsPage("processes")),
         ("homebrew", SettingsPage("homebrew")),
         ("agent_hub", SettingsPage::AGENTS),
@@ -1934,6 +1938,8 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "homebrew.check_every_hours",
             "popover.quick",
             "popover.section",
+            "text.keep",
+            "text.model",
             "theme",
             "timer.default_minutes",
             "timer.keep_done",

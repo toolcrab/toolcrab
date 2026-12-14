@@ -284,6 +284,11 @@ settings:
         label: "Abbassa le altre app durante la dettatura"
       duck_percent:
         label: "Livello delle altre app"
+    text:
+      model:
+        label: "Modello di testo"
+      keep:
+        label: "Tieni il modello di testo in memoria"
     read_aloud:
       voice_en:
         label: "English"
@@ -388,6 +393,7 @@ settings:
     monitor: Monitoraggio
     dictation: "Dettatura"
     read_aloud: "Lettura ad alta voce"
+    text: "Modello di testo"
     timer: Timer
     processes: Processi
     homebrew: Homebrew

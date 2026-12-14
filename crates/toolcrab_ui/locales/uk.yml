@@ -290,6 +290,11 @@ settings:
         label: "Приглушувати інші програми під час диктування"
       duck_percent:
         label: "Гучність інших програм"
+    text:
+      model:
+        label: "Текстова модель"
+      keep:
+        label: "Тримати текстову модель у пам’яті"
     read_aloud:
       voice_en:
         label: "English"
@@ -394,6 +399,7 @@ settings:
     monitor: "Монітор"
     dictation: "Диктування"
     read_aloud: "Читання вголос"
+    text: "Текстова модель"
     timer: "Таймер"
     processes: "Процеси"
     homebrew: "Homebrew"

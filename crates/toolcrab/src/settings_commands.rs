@@ -1231,7 +1231,7 @@ pub(crate) mod tests {
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 16] = [
+        let sections: [(&str, &[&str]); 17] = [
             (
                 crate::update::SECTION,
                 field_names::<crate::update::UpdateSettings>(),
@@ -1262,6 +1262,10 @@ pub(crate) mod tests {
             (
                 toolcrab_read_aloud::ID,
                 field_names::<toolcrab_read_aloud::ReadAloudSettings>(),
+            ),
+            (
+                toolcrab_text::ID,
+                field_names::<toolcrab_text::TextSettings>(),
             ),
             ("color", field_names::<toolcrab_color::ColorSettings>()),
             (
@@ -1674,6 +1678,20 @@ pub(crate) mod tests {
                             ..Default::default()
                         };
                         Some(settings.text_model_keep().as_config().into())
+                    }
+                    "text.model" => {
+                        let settings = toolcrab_text::TextSettings {
+                            model: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.model().id().into())
+                    }
+                    "text.keep" => {
+                        let settings = toolcrab_text::TextSettings {
+                            keep: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.keep().as_config().into())
                     }
                     "read_aloud.keep" => {
                         let settings = toolcrab_read_aloud::ReadAloudSettings {

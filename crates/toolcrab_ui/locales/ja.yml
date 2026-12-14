@@ -272,6 +272,11 @@ settings:
         label: "音声入力中はほかのアプリの音量を下げる"
       duck_percent:
         label: "ほかのアプリの音量"
+    text:
+      model:
+        label: "テキストモデル"
+      keep:
+        label: "テキストモデルをメモリに保持"
     read_aloud:
       voice_en:
         label: "English"
@@ -376,6 +381,7 @@ settings:
     monitor: "モニタ"
     dictation: "音声入力"
     read_aloud: "読み上げ"
+    text: "テキストモデル"
     timer: "タイマー"
     processes: "プロセス"
     homebrew: "Homebrew"
