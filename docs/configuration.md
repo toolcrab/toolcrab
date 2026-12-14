@@ -108,7 +108,10 @@ privacy = false                # hide every entry's content until you point at i
 quick_action = "nothing"       # "nothing"; "copy": the selection goes to the clipboard at
                                # once, as if you had copied it (needs the Clipboard module
                                # on); or "read_aloud": the selection is read aloud at once
-                               # (needs the Read aloud module on with its voice model)
+                               # (needs the Read aloud module on with its voice model).
+                               # Text Toolcrab cannot read comes by pressing the app's own
+                               # Copy, only over a clipboard that is empty, Toolcrab's or
+                               # kept by the history
 read_only = true               # with a quick action: text that cannot be edited, in every
                                # app
 fields = false                 # with a quick action: text in text fields, in every app
