@@ -287,6 +287,7 @@ mod tests {
     use toolcrab_tts::models::Q8;
     use toolcrab_ui::i18n::{LANGUAGES, text_in};
     use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
+    use toolcrab_ui::testing::{TestSettings, quiet_host};
 
     use super::*;
 
@@ -605,30 +606,16 @@ mod tests {
         LOG.with(|log| log.borrow_mut().push(entry));
     }
 
-    struct NoSettings(Settings);
-
-    impl gpui::Global for NoSettings {}
-
     fn test_host() -> host::Host {
         host::Host {
-            settings: |cx| &cx.global::<NoSettings>().0,
-            log_problems: |_, _, _| {},
-            update: |_, _| {},
-            store: |_, _, _| {},
             dispatch: |command, _| {
                 note(command.name);
                 true
             },
             leaves_panels: |name| name == READ_SELECTION,
-            is_running: |_, _| true,
-            show_tool: |_, _| {},
             show_settings: |page, _| note(format!("settings {page}")),
             close_panels: |_| note("close".into()),
-            config_path: |_| None,
-            loaded_at_start: |_| true,
-            config_unread: |_| false,
-            expected_width: |_, _| 0.0,
-            rebind_hotkeys: |_| {},
+            ..quiet_host()
         }
     }
 
@@ -637,7 +624,7 @@ mod tests {
         ACTIVE_CHECKS.with(|checks| checks.set(0));
         cx.update(|cx| {
             cx.set_global(test_host());
-            cx.set_global(NoSettings(Settings::default()));
+            cx.set_global(TestSettings(Settings::default()));
         });
     }
 

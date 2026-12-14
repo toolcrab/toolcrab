@@ -97,33 +97,9 @@ mod tests {
     use toolcrab_core::Settings;
     use toolcrab_llm::ModelKind;
     use toolcrab_text_service::catalog::Keep;
+    use toolcrab_ui::testing::{TestSettings, quiet_host};
 
     use super::*;
-
-    /// The settings the test host gives.
-    struct Start(Settings);
-
-    impl Global for Start {}
-
-    fn test_host() -> host::Host {
-        host::Host {
-            settings: |cx| &cx.global::<Start>().0,
-            log_problems: |_, _, _| {},
-            update: |_, _| {},
-            store: |_, _, _| {},
-            dispatch: |_, _| false,
-            leaves_panels: |_| false,
-            is_running: |_, _| true,
-            show_tool: |_, _| {},
-            show_settings: |_, _| {},
-            close_panels: |_| {},
-            config_path: |_| None,
-            loaded_at_start: |_| true,
-            config_unread: |_| false,
-            expected_width: |_, _| 0.0,
-            rebind_hotkeys: |_| {},
-        }
-    }
 
     #[gpui::test]
     fn install_gives_the_stored_choice_to_the_service(cx: &mut gpui::TestAppContext) {
@@ -133,8 +109,8 @@ mod tests {
         settings.set_key(ID, "keep", Keep::AtOnce.as_config());
         let ui = TextFeature::new(service.clone()).ui();
         cx.update(|cx| {
-            cx.set_global(test_host());
-            cx.set_global(Start(settings));
+            cx.set_global(quiet_host());
+            cx.set_global(TestSettings(settings));
             ui.install(cx);
         });
         assert_eq!(service.status().chosen, ModelKind::Gemma4E2b);

@@ -47,6 +47,8 @@ pub mod scroll;
 pub mod seek;
 pub mod settings_page;
 pub mod sortable;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 pub mod tooltip;
 
 use std::borrow::Cow;

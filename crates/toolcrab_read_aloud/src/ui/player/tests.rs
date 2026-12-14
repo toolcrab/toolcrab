@@ -4,6 +4,7 @@ use toolcrab_core::Settings;
 use toolcrab_fetch::set::ModelState;
 use toolcrab_tts::models::Q8;
 use toolcrab_ui::panel::Claims;
+use toolcrab_ui::testing::{TestSettings, quiet_host};
 
 use super::*;
 use crate::service::State;
@@ -551,7 +552,7 @@ fn the_bar_lays_out_the_whole_text_and_follows_the_marked_unit(cx: &mut gpui::Te
     cx.update(|cx| {
         gpui_component::init(cx);
         cx.set_global(test_host());
-        cx.set_global(NoSettings(Settings::default()));
+        cx.set_global(TestSettings(Settings::default()));
     });
     let model = cx.update(|cx| ReadAloudModel::new(shared.clone(), cx));
     let place = cx.update(|cx| model.read(cx).place.clone());
@@ -571,15 +572,8 @@ thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-struct NoSettings(Settings);
-
-impl Global for NoSettings {}
-
 fn test_host() -> host::Host {
     host::Host {
-        settings: |cx| &cx.global::<NoSettings>().0,
-        log_problems: |_, _, _| {},
-        update: |_, _| {},
         store: |name, value, _| LOG.with(|log| log.borrow_mut().push(format!("{name}={value}"))),
         dispatch: |command, _| {
             let entry = if command.args == serde_json::json!({}) {
@@ -590,16 +584,7 @@ fn test_host() -> host::Host {
             LOG.with(|log| log.borrow_mut().push(entry));
             true
         },
-        leaves_panels: |_| false,
-        is_running: |_, _| true,
-        show_tool: |_, _| {},
-        show_settings: |_, _| {},
-        close_panels: |_| {},
-        config_path: |_| None,
-        loaded_at_start: |_| true,
-        config_unread: |_| false,
-        expected_width: |_, _| 0.0,
-        rebind_hotkeys: |_| {},
+        ..quiet_host()
     }
 }
 
@@ -608,7 +593,7 @@ fn a_click_runs_the_command_or_stores_the_speed(cx: &mut gpui::TestAppContext) {
     LOG.with(|log| log.borrow_mut().clear());
     cx.update(|cx| {
         cx.set_global(test_host());
-        cx.set_global(NoSettings(Settings::default()));
+        cx.set_global(TestSettings(Settings::default()));
         run(click(Control::Pause, true, false).unwrap(), cx);
         run(Click::Speed(SPEEDS[0]), cx);
     });
@@ -718,7 +703,7 @@ fn a_seek_runs_the_seek_command_with_the_unit_as_the_user(cx: &mut gpui::TestApp
     LOG.with(|log| log.borrow_mut().clear());
     cx.update(|cx| {
         cx.set_global(test_host());
-        cx.set_global(NoSettings(Settings::default()));
+        cx.set_global(TestSettings(Settings::default()));
         for unit in [0, 4, 8] {
             run(Click::Seek(unit), cx);
         }
@@ -808,7 +793,7 @@ fn player_reading(
     let reads = Arc::new(crate::tests::ReadsSeven::default());
     let model = cx.update(|cx| {
         cx.set_global(test_host());
-        cx.set_global(NoSettings(Settings::default()));
+        cx.set_global(TestSettings(Settings::default()));
         let shared = Arc::new(crate::Shared::default());
         let model = ReadAloudModel::new(shared.clone(), cx);
         *crate::lock(&shared.model) = Some(reads.clone());

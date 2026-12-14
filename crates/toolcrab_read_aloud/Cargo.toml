@@ -28,3 +28,4 @@ rtrb.workspace = true
 sha2.workspace = true
 toolcrab_core = { workspace = true, features = ["test-support"] }
 toolcrab_fetch = { workspace = true, features = ["test-support"] }
+toolcrab_ui = { workspace = true, features = ["test-support"] }
