@@ -776,20 +776,25 @@ fn system_deps(
     keep_out_of_backups(&models);
     let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
     let fetch: Arc<dyn service::Fetch> = Arc::new(HttpFetch(UreqHttp::new()));
-    let hold_clock = clock.clone();
-    let text = TextService::new(Parts {
-        models: models.clone(),
-        fetch: fetch.clone(),
-        memory: toolcrab_platform::machine_facts().memory,
-        holder: Box::new(move || {
-            let clock = Arc::new(HoldClock(hold_clock.clone()));
-            let holder: Arc<dyn service::TextHolder> = match &budget {
-                Some(budget) => Holder::start_sharing(toolcrab_llm::llama::Llama, clock, budget)?,
-                None => Holder::start(toolcrab_llm::llama::Llama, clock)?,
-            };
-            Ok(holder)
-        }),
-    });
+    let (hold_clock, text_models, text_fetch) = (clock.clone(), models.clone(), fetch.clone());
+    let text = TextService::new(Box::new(move || {
+        let (hold_clock, budget) = (hold_clock.clone(), budget.clone());
+        Ok(Parts {
+            models: text_models.clone(),
+            fetch: text_fetch.clone(),
+            memory: toolcrab_platform::machine_facts().memory,
+            holder: Box::new(move || {
+                let clock = Arc::new(HoldClock(hold_clock.clone()));
+                let holder: Arc<dyn service::TextHolder> = match &budget {
+                    Some(budget) => {
+                        Holder::start_sharing(toolcrab_llm::llama::Llama, clock, budget)?
+                    }
+                    None => Holder::start(toolcrab_llm::llama::Llama, clock)?,
+                };
+                Ok(holder)
+            }),
+        })
+    }));
     Ok(Deps {
         rewriter: Arc::new(service::ModelRewriter::new(text.clone())),
         text,

@@ -682,13 +682,17 @@ impl Rig {
                 clock: self.clock.clone(),
             }),
             text: {
-                let holder = self.text.clone();
-                TextService::new(Parts {
-                    models: self.models(),
-                    fetch: Arc::new(FakeFetch(self.fetch.clone())),
-                    memory: Some(16 << 30),
-                    holder: Box::new(move || Ok(holder.clone() as Arc<dyn TextHolder>)),
-                })
+                let (holder, models, fetch) =
+                    (self.text.clone(), self.models(), self.fetch.clone());
+                TextService::new(Box::new(move || {
+                    let holder = holder.clone();
+                    Ok(Parts {
+                        models: models.clone(),
+                        fetch: Arc::new(FakeFetch(fetch.clone())),
+                        memory: Some(16 << 30),
+                        holder: Box::new(move || Ok(holder.clone() as Arc<dyn TextHolder>)),
+                    })
+                }))
             },
             arbiter: self.arbiter.clone(),
         }

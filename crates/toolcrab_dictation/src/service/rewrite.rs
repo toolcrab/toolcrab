@@ -305,12 +305,15 @@ mod tests {
 
     /// A started service whose model in memory is `holder`.
     fn service(holder: Arc<ScriptedHolder>) -> TextService {
-        let service = TextService::new(Parts {
-            models: std::env::temp_dir().join("toolcrab-rewrite-no-models"),
-            fetch: Arc::new(FakeFetch(Mutex::default())),
-            memory: None,
-            holder: Box::new(move || Ok(holder.clone() as Arc<dyn TextHolder>)),
-        });
+        let service = TextService::new(Box::new(move || {
+            let holder = holder.clone();
+            Ok(Parts {
+                models: std::env::temp_dir().join("toolcrab-rewrite-no-models"),
+                fetch: Arc::new(FakeFetch(Mutex::default())),
+                memory: None,
+                holder: Box::new(move || Ok(holder.clone() as Arc<dyn TextHolder>)),
+            })
+        }));
         service.start().unwrap();
         service
     }

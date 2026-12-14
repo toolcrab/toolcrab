@@ -1,10 +1,10 @@
 //! The service alone: a real `Holder` of a `FakeEngine` on a hand clock, the shared fake fetch,
 //! model files installed sparse.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use toolcrab_engine_kit::IDLE_MS;
 use toolcrab_fetch::DownloadError;
@@ -29,8 +29,8 @@ struct Rig {
     models: PathBuf,
     clock: Arc<HandClock>,
     fetch: Arc<FakeFetch>,
-    /// Every holder the factory made, the last one the service's.
-    made: Arc<Mutex<Vec<Arc<Holder<FakeEngine>>>>>,
+    /// Every holder the factory made, the last one the service's; kept weak, so a stop drops it.
+    made: Arc<Mutex<Vec<Weak<Holder<FakeEngine>>>>>,
     service: TextService,
 }
 
@@ -50,21 +50,28 @@ impl Rig {
         let fetch = Arc::new(FakeFetch(Mutex::new(vec![Step::Fail(
             DownloadError::Http(UNSCRIPTED),
         )])));
-        let made: Arc<Mutex<Vec<Arc<Holder<FakeEngine>>>>> = Arc::default();
+        let made: Arc<Mutex<Vec<Weak<Holder<FakeEngine>>>>> = Arc::default();
         let holder: MakeHolder = {
             let (clock, made) = (clock.clone(), made.clone());
             Box::new(move || {
                 let holder = Holder::start(engines(), clock.clone())?;
-                lock(&made).push(holder.clone());
+                lock(&made).push(Arc::downgrade(&holder));
                 Ok(holder as Arc<dyn TextHolder>)
             })
         };
-        let service = TextService::new(Parts {
-            models: models.clone(),
-            fetch: fetch.clone(),
-            memory: Some(16 << 30),
-            holder,
-        });
+        let holder = Arc::new(holder);
+        let service = {
+            let (models, fetch) = (models.clone(), fetch.clone());
+            TextService::new(Box::new(move || {
+                let holder = holder.clone();
+                Ok(Parts {
+                    models: models.clone(),
+                    fetch: fetch.clone(),
+                    memory: Some(16 << 30),
+                    holder: Box::new(move || holder()),
+                })
+            }))
+        };
         Self {
             models,
             clock,
@@ -112,12 +119,19 @@ impl Rig {
         lock(&self.made).len()
     }
 
+    /// The service's holder; `None` once a stop dropped it.
+    fn holder(&self) -> Option<Arc<Holder<FakeEngine>>> {
+        lock(&self.made).last().and_then(Weak::upgrade)
+    }
+
     fn engine(&self) -> Arc<Holder<FakeEngine>> {
-        lock(&self.made).last().unwrap().clone()
+        self.holder().expect("the service's holder")
     }
 
     fn ask(&self, text: &str) -> Result<String, RewriteError> {
-        self.engine().engine().reply(Reply::text(text));
+        if let Some(holder) = self.holder() {
+            holder.engine().reply(Reply::text(text));
+        }
         self.service
             .run("sys", "user", &mut |_| {}, &AtomicBool::new(false))
     }
@@ -126,17 +140,25 @@ impl Rig {
         state_of(&self.service.status(), kind)
     }
 
-    /// Returns once `done` holds, looking again after each change the service tells.
+    /// Returns once `done` holds, looking again after each change the service tells; fails
+    /// after 5 s whatever wakes it.
     fn until(&self, what: &str, done: impl Fn() -> bool) {
         let (tx, rx) = mpsc::channel();
         let _subscription = self.service.subscribe(move || {
             let _ = tx.send(());
         });
+        let deadline = Instant::now() + Duration::from_secs(5);
         while !done() {
-            if rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || rx.recv_timeout(left).is_err() {
                 panic!("timed out waiting for {what}");
             }
         }
+    }
+
+    /// A download's thread runs, a stopped one too.
+    fn downloading(&self) -> bool {
+        lock(&self.service.0.state).downloads.running().is_some()
     }
 }
 
@@ -224,7 +246,7 @@ fn a_cancel_stops_the_text_download_and_the_next_one_starts_again() {
     rig.until("the start", || rig.state(E4B) == half(E4B));
     rig.service.cancel();
     assert_eq!(rig.state(E4B), ModelState::Missing, "at once");
-    rig.until("the thread's end", || rig.service.delete(E4B) == Ok(false));
+    rig.until("the thread's end", || !rig.downloading());
     rig.service.cancel();
     rig.queue(Step::Install);
     rig.service.download(E4B).unwrap();
@@ -368,6 +390,104 @@ fn new_makes_no_holder_and_reads_no_disk() {
 }
 
 #[test]
+fn new_calls_no_maker_and_a_failed_start_stays_stopped_until_one_succeeds() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let service = {
+        let calls = calls.clone();
+        TextService::new(Box::new(move || {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                return Err(std::io::Error::other("no folder"));
+            }
+            Ok(Parts {
+                models: std::env::temp_dir().join("toolcrab-text-service-maker-unused"),
+                fetch: Arc::new(FakeFetch::default()),
+                memory: Some(16 << 30),
+                holder: Box::new(move || {
+                    if call == 1 {
+                        return Err(std::io::Error::other("no thread"));
+                    }
+                    let engine = FakeEngine::new(Arc::new(NoSleep));
+                    Ok(Holder::start(engine, Arc::new(HandClock::default()))?
+                        as Arc<dyn TextHolder>)
+                }),
+            })
+        }))
+    };
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "`new` calls nothing");
+    for why in ["no folder", "no thread"] {
+        assert_eq!(service.start().unwrap_err().to_string(), why);
+        assert_eq!(service.status().memory, None, "stopped after {why}");
+        assert_eq!(service.download(E2B), Err(Refused::Stopped));
+    }
+    service.start().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(service.status().memory, Some(16 << 30), "started");
+    service.start().unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "already started: no parts made"
+    );
+    service.stop();
+}
+
+#[test]
+fn a_stopped_service_shows_no_model_even_with_its_file_on_disk_and_after_a_late_end() {
+    let rig = Rig::started("stopped-status", &[E4B]);
+    assert!(rig.service.status().ready());
+    let (free, stall) = mpsc::channel();
+    rig.queue(Step::Stall(stall));
+    rig.service.download(E2B).unwrap();
+    rig.until("the download", || rig.state(E2B) == half(E2B));
+    rig.service.stop();
+    let stopped = TextModels {
+        chosen: E4B,
+        models: TEXT_MODELS
+            .iter()
+            .map(|model| TextModelState {
+                kind: model.kind,
+                state: ModelState::Missing,
+            })
+            .collect(),
+        ..TextModels::default()
+    };
+    assert_eq!(rig.service.status(), stopped);
+    assert!(!rig.service.status().ready(), "its file is on disk");
+    rig.service.cancel();
+    assert_eq!(rig.service.status(), stopped, "a cancel while stopped");
+    let (heard, hear) = mpsc::channel();
+    let _subscription = rig.service.subscribe(move || {
+        let _ = heard.send(());
+    });
+    free.send(()).unwrap();
+    hear.recv_timeout(Duration::from_secs(5))
+        .expect("the stopped download's end");
+    assert_eq!(rig.service.status(), stopped, "after the late end");
+    rig.service.start().unwrap();
+    assert!(rig.service.status().ready(), "started again");
+}
+
+#[test]
+fn after_a_stop_the_holder_is_dropped_once_no_answer_runs() {
+    let (rig, starts, pass) = gated("dropped", &[E4B]);
+    rig.engine().engine().reply(Reply::text("a"));
+    let holder = Arc::downgrade(&rig.engine());
+    let running = answer(&rig.service, Arc::default());
+    starts.recv().unwrap();
+    rig.service.stop();
+    assert!(holder.upgrade().is_some(), "the answer in flight keeps it");
+    pass.send(()).unwrap();
+    assert_eq!(running.join().unwrap(), Ok("a".into()));
+    assert!(holder.upgrade().is_none(), "dropped once the answer ended");
+
+    rig.service.start().unwrap();
+    let idle = Arc::downgrade(&rig.engine());
+    rig.service.stop();
+    assert!(idle.upgrade().is_none(), "no answer: dropped by the stop");
+}
+
+#[test]
 fn subscribers_hear_downloads_loads_unloads_and_choices_until_dropped() {
     let rig = Rig::started("subscribers", &[E4B]);
     let (one, seen_one) = watch(&rig.service);
@@ -451,9 +571,7 @@ fn a_stopped_service_refuses_keeps_its_failure_and_starts_again() {
     assert_eq!(rig.service.delete(E4B), Err(Refused::Stopped));
     rig.service.configure(E4B, Keep::FiveMinutes);
     rig.service.start().unwrap();
-    rig.until("the stopped download's end", || {
-        rig.service.delete(E2B) == Ok(false)
-    });
+    rig.until("the stopped download's end", || !rig.downloading());
     rig.queue(Step::Install);
     rig.service.download(E2B).unwrap();
     rig.until("the download after the start", || {
@@ -554,6 +672,8 @@ fn a_delete_that_waits_for_an_answer_looks_at_the_download_after_the_wait() {
         let service = rig.service.clone();
         thread::spawn(move || service.delete(B12))
     };
+    // The service's, the answer's and the delete's: the delete took its holder.
+    until_held(&Arc::downgrade(&rig.engine()), 3);
     let (go, wait) = mpsc::channel();
     rig.queue(Step::Wait(wait));
     rig.service.download(B12).unwrap();
@@ -564,4 +684,37 @@ fn a_delete_that_waits_for_an_answer_looks_at_the_download_after_the_wait() {
     rig.until("the download", || rig.state(B12) == ModelState::Ready);
     assert_eq!(rig.service.delete(B12), Ok(true));
     assert!(!rig.file(B12).exists());
+}
+
+/// Returns once `holder` has `count` strong references: the threads that took it hold it.
+fn until_held(holder: &Weak<Holder<FakeEngine>>, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while holder.strong_count() != count {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {count} users"
+        );
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn a_delete_behind_an_answer_is_refused_after_a_stop_and_start_and_the_file_stays() {
+    let (rig, starts, pass) = gated("delete-restart", &[E4B]);
+    rig.engine().engine().reply(Reply::text("a"));
+    let old = Arc::downgrade(&rig.engine());
+    let running = answer(&rig.service, Arc::default());
+    starts.recv().unwrap();
+    let delete = {
+        let service = rig.service.clone();
+        thread::spawn(move || service.delete(E4B))
+    };
+    until_held(&old, 3);
+    rig.service.stop();
+    rig.service.start().unwrap();
+    pass.send(()).unwrap();
+    assert_eq!(running.join().unwrap(), Ok("a".into()));
+    assert_eq!(delete.join().unwrap(), Err(Refused::Stopped));
+    assert!(rig.file(E4B).is_file(), "the new holder's file stays");
+    assert!(rig.service.status().ready());
 }

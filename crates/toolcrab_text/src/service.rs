@@ -1,9 +1,10 @@
 //! The one owner of the local text model: its files in the models folder, their downloads and
 //! deletion, which one is chosen, the model in memory (through a `TextHolder`) and one status of
-//! all of it, with subscriptions to its changes. Starts no thread of its own.
+//! all of it, with subscriptions to its changes. Its parts (the folder, the fetch, the holder)
+//! are made at `start` and let go at `stop`. Starts no thread of its own.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -83,7 +84,10 @@ impl std::error::Error for Refused {}
 /// Makes the holder of the model in memory.
 pub type MakeHolder = Box<dyn Fn() -> std::io::Result<Arc<dyn TextHolder>> + Send + Sync>;
 
-/// What the service is made of.
+/// Makes the service's parts; called by `start` only.
+pub type MakeParts = Box<dyn Fn() -> std::io::Result<Parts> + Send + Sync>;
+
+/// What the service is made of while it runs.
 pub struct Parts {
     /// The models folder; the text models live in its `catalog::TEXT_DIR`.
     pub models: PathBuf,
@@ -102,18 +106,32 @@ struct State {
     /// Counts the changes of `chosen` and `keep`: a holder given an older choice is given the
     /// latest one again.
     choice: u64,
-    /// `Some` while started.
-    holder: Option<Arc<dyn TextHolder>>,
     downloads: Downloads,
+    /// `Some` while started.
+    started: Option<Started>,
+}
+
+/// What exists only while the service is started.
+struct Started {
+    /// The text models' folder.
+    dir: PathBuf,
+    fetch: Arc<dyn Fetch>,
+    memory: Option<u64>,
+    holder: Arc<dyn TextHolder>,
     /// Whether each file of `TEXT_MODELS` was on disk at the last look.
     present: [bool; TEXT_MODELS.len()],
 }
 
+impl Started {
+    fn refresh(&mut self) {
+        for (present, model) in self.present.iter_mut().zip(&TEXT_MODELS) {
+            *present = set::present(&self.dir, &[model.file.fetch_file()]);
+        }
+    }
+}
+
 struct Shared {
-    dir: PathBuf,
-    fetch: Arc<dyn Fetch>,
-    memory: Option<u64>,
-    make: MakeHolder,
+    make: MakeParts,
     state: Mutex<State>,
     subscribers: Mutex<(u64, Vec<(u64, Callback)>)>,
     /// Taken by `start` and `stop`: one holder at a time.
@@ -145,36 +163,44 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn path(dir: &Path, kind: ModelKind) -> PathBuf {
+    dir.join(catalog::text_model(kind).file.file)
+}
+
 impl TextService {
-    /// A stopped service with the default model chosen; spawns nothing and reads nothing.
-    pub fn new(parts: Parts) -> Self {
+    /// A stopped service with the default model chosen; calls nothing, spawns nothing and reads
+    /// nothing. `make` gives the parts at each `start`.
+    pub fn new(make: MakeParts) -> Self {
         Self(Arc::new(Shared {
-            dir: parts.models.join(TEXT_DIR),
-            fetch: parts.fetch,
-            memory: parts.memory,
-            make: parts.holder,
+            make,
             state: Mutex::new(State {
                 chosen: catalog::DEFAULT_TEXT_MODEL,
                 keep: Keep::default(),
                 choice: 0,
-                holder: None,
                 downloads: Downloads::default(),
-                present: [false; TEXT_MODELS.len()],
+                started: None,
             }),
             subscribers: Mutex::default(),
             life: Mutex::new(()),
         }))
     }
 
-    /// Makes the holder, gives it the chosen model and looks which files are on disk; nothing
-    /// when started.
+    /// Both are the same service, not two alike.
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Makes the parts and the holder, gives it the chosen model and looks which files are on
+    /// disk; nothing when started. An error of either maker leaves the service stopped.
     pub fn start(&self) -> std::io::Result<()> {
         {
             let _life = lock(&self.0.life);
-            if lock(&self.0.state).holder.is_some() {
+            if lock(&self.0.state).started.is_some() {
                 return Ok(());
             }
-            let holder = (self.0.make)()?;
+            let parts = (self.0.make)()?;
+            let holder = (parts.holder)()?;
+            let dir = parts.models.join(TEXT_DIR);
             let me = Arc::downgrade(&self.0);
             holder.on_change(Box::new(move || {
                 if let Some(shared) = me.upgrade() {
@@ -187,11 +213,18 @@ impl TextService {
                     (state.choice, state.chosen, state.keep)
                 };
                 // Nothing is loaded yet, so this calls no subscriber.
-                holder.configure(kind, self.0.path(kind), keep);
+                holder.configure(kind, path(&dir, kind), keep);
                 let mut state = lock(&self.0.state);
                 if state.choice == choice {
-                    state.holder = Some(holder);
-                    self.0.refresh(&mut state);
+                    let mut started = Started {
+                        dir,
+                        fetch: parts.fetch,
+                        memory: parts.memory,
+                        holder,
+                        present: [false; TEXT_MODELS.len()],
+                    };
+                    started.refresh();
+                    state.started = Some(started);
                     break;
                 }
             }
@@ -200,16 +233,17 @@ impl TextService {
         Ok(())
     }
 
-    /// Stops the download (its part is kept) and lets the holder go: the model leaves memory
-    /// once no answer runs. The last download failure is kept; `start` starts again.
+    /// Stops the download (its part is kept) and lets the parts go: the model leaves memory
+    /// once no answer runs. The choice and the last download failure are kept; `start` starts
+    /// again.
     pub fn stop(&self) {
-        let holder = {
+        let started = {
             let _life = lock(&self.0.life);
             let mut state = lock(&self.0.state);
             state.downloads.cancel();
-            state.holder.take()
+            state.started.take()
         };
-        drop(holder);
+        drop(started);
         self.0.notify();
     }
 
@@ -220,38 +254,50 @@ impl TextService {
             state.chosen = kind;
             state.keep = keep;
             state.choice += 1;
-            (state.choice, kind, keep, state.holder.clone())
+            (state.choice, kind, keep, state.holder())
         };
         // Two at once may reach the holder in either order: whoever gave an older choice gives
         // the latest one after it.
-        while let (choice, kind, keep, Some(holder)) = seen {
-            holder.configure(kind, self.0.path(kind), keep);
+        while let (choice, kind, keep, Some((holder, dir))) = seen {
+            holder.configure(kind, path(&dir, kind), keep);
             let state = lock(&self.0.state);
             if state.choice == choice {
                 break;
             }
-            seen = (state.choice, state.chosen, state.keep, state.holder.clone());
+            seen = (state.choice, state.chosen, state.keep, state.holder());
         }
         self.0.notify();
     }
 
+    /// While stopped: `chosen` as set, no model present (so not `ready`), `advised`, `memory`
+    /// and `loaded` `None`; a download that still ends shows as `Downloads` tells.
     pub fn status(&self) -> TextModels {
-        let (chosen, models, holder) = {
+        let (chosen, models, memory, holder) = {
             let state = lock(&self.0.state);
+            let present = state
+                .started
+                .as_ref()
+                .map_or([false; TEXT_MODELS.len()], |started| started.present);
             let models = TEXT_MODELS
                 .iter()
-                .zip(state.present)
+                .zip(present)
                 .map(|(model, present)| TextModelState {
                     kind: model.kind,
                     state: state.downloads.state(model.file.id, present),
                 })
                 .collect();
-            (state.chosen, models, state.holder.clone())
+            let started = state.started.as_ref();
+            (
+                state.chosen,
+                models,
+                started.and_then(|started| started.memory),
+                started.map(|started| started.holder.clone()),
+            )
         };
         TextModels {
             chosen,
-            advised: self.0.memory.map(catalog::advised),
-            memory: self.0.memory,
+            advised: memory.map(catalog::advised),
+            memory,
             models,
             loaded: holder.and_then(|holder| holder.state().loaded),
         }
@@ -260,7 +306,7 @@ impl TextService {
     /// Calls `call` after each change of `status` until the `Subscription` is dropped. It runs
     /// on the thread that made the change (a download's, an answer's, the holder's unloading
     /// thread, a caller's), may still run once after the `Subscription` was dropped on another
-    /// thread, must be quick, and must not call `start`, `stop`, `configure` or `delete`.
+    /// thread, must be quick, and must not call `start`, `stop`, `configure`, `delete` or `run`.
     pub fn subscribe(&self, call: impl Fn() + Send + Sync + 'static) -> Subscription {
         let mut subscribers = lock(&self.0.subscribers);
         subscribers.0 += 1;
@@ -277,11 +323,12 @@ impl TextService {
     pub fn download(&self, kind: ModelKind) -> Result<(), Refused> {
         {
             let mut state = lock(&self.0.state);
-            if state.holder.is_none() {
-                return Err(Refused::Stopped);
-            }
-            self.0.start_download(&mut state, kind);
-            self.0.refresh(&mut state);
+            let State {
+                downloads, started, ..
+            } = &mut *state;
+            let started = started.as_mut().ok_or(Refused::Stopped)?;
+            self.0.start_download(downloads, started, kind);
+            started.refresh();
         }
         self.0.notify();
         Ok(())
@@ -292,29 +339,41 @@ impl TextService {
         {
             let mut state = lock(&self.0.state);
             state.downloads.cancel();
-            self.0.refresh(&mut state);
+            if let Some(started) = &mut state.started {
+                started.refresh();
+            }
         }
         self.0.notify();
     }
 
     /// Deletes the file of `kind`, the chosen one too, after taking it out of memory (waits for
-    /// an answer that runs); `false` when it was not there. Refused while it downloads.
+    /// an answer that runs); `false` when it was not there. Refused while it downloads, and as
+    /// `Stopped` when the service was stopped (and maybe started again) during the wait.
     pub fn delete(&self, kind: ModelKind) -> Result<bool, Refused> {
-        let holder = lock(&self.0.state).holder.clone().ok_or(Refused::Stopped)?;
+        let (holder, dir) = lock(&self.0.state).holder().ok_or(Refused::Stopped)?;
         let model = catalog::text_model(kind).file;
         let mut result = Err(Refused::Stopped);
-        holder.without(&self.0.path(kind), &mut || {
+        holder.without(&path(&dir, kind), &mut || {
             // Under the state lock, so no download of it starts between the look and the removal.
             let mut state = lock(&self.0.state);
-            result = if state.holder.is_none() {
-                Err(Refused::Stopped)
-            } else if state.downloads.running() == Some(model.id) {
+            let State {
+                downloads, started, ..
+            } = &mut *state;
+            // Another holder since the wait may have the model loaded: its file stays.
+            let Some(started) = started
+                .as_mut()
+                .filter(|started| Arc::ptr_eq(&started.holder, &holder))
+            else {
+                result = Err(Refused::Stopped);
+                return;
+            };
+            result = if downloads.running() == Some(model.id) {
                 Err(Refused::Downloading)
             } else {
-                set::remove(&self.0.dir, &[model.fetch_file()])
+                set::remove(&started.dir, &[model.fetch_file()])
                     .map_err(|error| Refused::Failed(error.to_string()))
             };
-            self.0.refresh(&mut state);
+            started.refresh();
         });
         self.0.notify();
         result
@@ -330,39 +389,40 @@ impl TextService {
         on_piece: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<String, RewriteError> {
-        let holder = lock(&self.0.state)
-            .holder
-            .clone()
-            .ok_or(RewriteError::NoModel)?;
+        let (holder, _) = lock(&self.0.state).holder().ok_or(RewriteError::NoModel)?;
         holder
             .run(system, user, on_piece, cancel)
             .map_err(rewrite_error)
     }
 }
 
+impl State {
+    /// The holder and the text models' folder while started.
+    fn holder(&self) -> Option<(Arc<dyn TextHolder>, PathBuf)> {
+        self.started
+            .as_ref()
+            .map(|started| (started.holder.clone(), started.dir.clone()))
+    }
+}
+
 impl Shared {
-    fn path(&self, kind: ModelKind) -> PathBuf {
-        self.dir.join(catalog::text_model(kind).file.file)
-    }
-
-    fn refresh(&self, state: &mut State) {
-        for (present, model) in state.present.iter_mut().zip(&TEXT_MODELS) {
-            *present = set::present(&self.dir, &[model.file.fetch_file()]);
-        }
-    }
-
-    fn start_download(self: &Arc<Self>, state: &mut State, kind: ModelKind) {
+    fn start_download(
+        self: &Arc<Self>,
+        downloads: &mut Downloads,
+        started: &Started,
+        kind: ModelKind,
+    ) {
         let model = catalog::text_model(kind).file;
         let files = vec![model.fetch_file()];
-        if set::present(&self.dir, &files) {
+        if set::present(&started.dir, &files) {
             return;
         }
         let me = Arc::downgrade(self);
-        state.downloads.start(
+        downloads.start(
             model.id,
             files,
-            self.dir.clone(),
-            self.fetch.clone(),
+            started.dir.clone(),
+            started.fetch.clone(),
             move |report| {
                 if let Some(shared) = me.upgrade() {
                     shared.reported(report);
@@ -371,19 +431,22 @@ impl Shared {
         );
     }
 
-    /// A report of the download's thread.
+    /// A report of the download's thread; while stopped it touches only the downloads.
     fn reported(self: &Arc<Self>, report: Report) {
         {
             let mut state = lock(&self.state);
+            let State {
+                downloads, started, ..
+            } = &mut *state;
             match report {
-                Report::Progress { done, total } => state.downloads.progress(done, total),
+                Report::Progress { done, total } => downloads.progress(done, total),
                 Report::Finished(result) => {
-                    let again = state.downloads.finished(result);
-                    self.refresh(&mut state);
-                    if let Some(kind) = again.and_then(ModelKind::from_id)
-                        && state.holder.is_some()
-                    {
-                        self.start_download(&mut state, kind);
+                    let again = downloads.finished(result);
+                    if let Some(started) = started {
+                        started.refresh();
+                        if let Some(kind) = again.and_then(ModelKind::from_id) {
+                            self.start_download(downloads, started, kind);
+                        }
                     }
                 }
             }
