@@ -11,3 +11,6 @@ serde.workspace = true
 toolcrab_engine_kit.workspace = true
 toolcrab_fetch.workspace = true
 toolcrab_llm.workspace = true
+
+[dev-dependencies]
+toolcrab_fetch = { workspace = true, features = ["test-support"] }

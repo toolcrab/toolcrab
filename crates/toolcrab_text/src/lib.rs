@@ -1,8 +1,12 @@
 //! The local text model as a shared service: its catalog of files, the holder that keeps one in
-//! memory, the text actions with their shipped prompts, and the filling of a prompt. Not a
-//! feature: no UI, no settings; the features that run text actions use it.
+//! memory, the `service` that owns the files, their downloads, the model in memory and one
+//! status of them, the text actions with their shipped prompts, and the filling of a prompt. Not
+//! a feature: no UI, no settings; the features that run text actions use it.
 
 pub mod actions;
 pub mod catalog;
 pub mod holder;
 pub mod prompt;
+pub mod service;
+#[cfg(test)]
+mod testing;

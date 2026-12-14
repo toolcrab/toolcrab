@@ -154,69 +154,15 @@ impl<E: Engine + 'static> TextHolder for Holder<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{Gate, HandClock, NoSleep};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc;
-    use std::sync::{Mutex, MutexGuard};
     use std::thread;
     use std::time::Duration;
     use toolcrab_engine_kit::IDLE_MS;
-    use toolcrab_llm::fake::{self, FakeEngine, Reply};
+    use toolcrab_llm::fake::{FakeEngine, Reply};
 
     const E4B: ModelKind = ModelKind::Gemma4E4b;
-
-    /// Wall time moved by hand, waking the waiting threads.
-    #[derive(Default)]
-    struct HandClock {
-        now: AtomicU64,
-        wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
-    }
-
-    impl HandClock {
-        fn advance(&self, ms: u64) {
-            self.now.fetch_add(ms, Ordering::SeqCst);
-            for wake in lock(&self.wakers).iter() {
-                wake();
-            }
-        }
-    }
-
-    impl Clock for HandClock {
-        fn now_ms(&self) -> u64 {
-            self.now.load(Ordering::SeqCst)
-        }
-        fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
-            lock(&self.wakers).push(wake);
-        }
-    }
-
-    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-        mutex
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// An engine clock whose sleeps block until the test lets one pass, telling it each start.
-    struct Gate {
-        started: Mutex<mpsc::Sender<()>>,
-        pass: Mutex<mpsc::Receiver<()>>,
-    }
-
-    impl fake::Clock for Gate {
-        fn sleep(&self, duration: Duration) {
-            if duration.is_zero() {
-                return;
-            }
-            let _ = lock(&self.started).send(());
-            let _ = lock(&self.pass).recv();
-        }
-    }
-
-    /// No sleep ever waits.
-    struct NoSleep;
-
-    impl fake::Clock for NoSleep {
-        fn sleep(&self, _: Duration) {}
-    }
 
     struct Rig {
         clock: Arc<HandClock>,
@@ -405,13 +351,8 @@ mod tests {
         keep: Keep,
         budget: Option<&Arc<kit::Budget>>,
     ) -> (Rig, mpsc::Receiver<()>, mpsc::Sender<()>) {
-        let (started, starts) = mpsc::channel();
-        let (pass, passes) = mpsc::channel();
-        let gate = Arc::new(Gate {
-            started: Mutex::new(started),
-            pass: Mutex::new(passes),
-        });
-        let engine = FakeEngine::new(gate).with_load_delay(Duration::from_millis(1));
+        let (gate, starts, pass) = Gate::new();
+        let engine = FakeEngine::new(Arc::new(gate)).with_load_delay(Duration::from_millis(1));
         (Rig::sharing(name, engine, keep, budget), starts, pass)
     }
 

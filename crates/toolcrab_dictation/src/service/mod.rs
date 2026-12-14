@@ -53,6 +53,7 @@ pub use toolcrab_speech::download::set::{
 pub use toolcrab_text::actions;
 pub use toolcrab_text::catalog as text_model;
 pub use toolcrab_text::holder;
+pub use toolcrab_text::service::{TextModelState, TextModels};
 pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};
 pub use worker::Failure;
 
@@ -367,40 +368,6 @@ pub struct Deps {
     /// The app's one voice at a time: a recording holds a `RecordingOn`, the probe hushes any
     /// voice, the replay takes the floor.
     pub arbiter: Arbiter,
-}
-
-/// The text models as the service knows them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextModels {
-    /// The setting `text_model`.
-    pub chosen: ModelKind,
-    /// `text_model::advised` for `memory`; `None` when it is unknown.
-    pub advised: Option<ModelKind>,
-    /// `Deps::memory`.
-    pub memory: Option<u64>,
-    /// Every model of `text_model::TEXT_MODELS`, in its order.
-    pub models: Vec<TextModelState>,
-    /// The model in memory.
-    pub loaded: Option<ModelKind>,
-}
-
-impl Default for TextModels {
-    fn default() -> Self {
-        Self {
-            chosen: text_model::DEFAULT_TEXT_MODEL,
-            advised: None,
-            memory: None,
-            models: Vec::new(),
-            loaded: None,
-        }
-    }
-}
-
-/// A text model's file, as far as the service knows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextModelState {
-    pub kind: ModelKind,
-    pub state: ModelState,
 }
 
 /// Why the microphone does not give what it should; cleared by the next start.
