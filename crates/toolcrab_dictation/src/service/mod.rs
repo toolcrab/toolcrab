@@ -76,8 +76,8 @@ use toolcrab_platform::Sounder;
 use toolcrab_speech::arbiter::{Arbiter, Floor, RecordingOn, Refused, Voice};
 use toolcrab_speech::capture::Capture;
 use toolcrab_speech::capture_cpal::{CaptureError, CpalCapture};
+use toolcrab_speech::download::DownloadError;
 use toolcrab_speech::download::set::{self, Downloads};
-use toolcrab_speech::download::{DownloadError, file_of};
 use toolcrab_speech::engine::{Recognizer, Vad};
 use toolcrab_speech::filter::replaces;
 use toolcrab_speech::language::MIN_CONFIDENCE;
@@ -4254,7 +4254,7 @@ impl Controller {
         let missing = [VAD, *model]
             .iter()
             .filter(|m| !installed.iter().any(|i| i.id == m.id))
-            .map(file_of)
+            .map(Model::fetch_file)
             .collect();
         self.downloads.start(
             model.id,

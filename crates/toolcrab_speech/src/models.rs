@@ -2,21 +2,10 @@
 
 use std::path::Path;
 
-use crate::download::{file_of, set::present};
+use crate::download::set::present;
 
 /// A downloadable model file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Model {
-    pub id: &'static str,
-    /// The file name inside the models folder.
-    pub file: &'static str,
-    /// The exact file size.
-    pub bytes: u64,
-    /// Lowercase hex.
-    pub sha256: &'static str,
-    /// Pinned to a repository commit, so the file behind it cannot change.
-    pub url: &'static str,
-}
+pub use toolcrab_fetch::Model;
 
 /// The id of the default Whisper model.
 pub const TURBO_Q5: &str = "turbo-q5_0";
@@ -62,7 +51,7 @@ pub fn installed(dir: &Path) -> Vec<&'static Model> {
     MODELS
         .iter()
         .chain([&VAD])
-        .filter(|m| present(dir, &[file_of(m)]))
+        .filter(|m| present(dir, &[m.fetch_file()]))
         .collect()
 }
 

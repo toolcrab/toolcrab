@@ -1,34 +1,10 @@
 //! The text models of the text actions: their files, which one suits the machine, and how long
 //! one stays in memory after use.
 
-use toolcrab_fetch::File;
 use toolcrab_llm::ModelKind;
 
 /// A downloadable model file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Model {
-    pub id: &'static str,
-    /// The file name inside the models folder.
-    pub file: &'static str,
-    /// The exact file size.
-    pub bytes: u64,
-    /// Lowercase hex.
-    pub sha256: &'static str,
-    /// Pinned to a repository commit, so the file behind it cannot change.
-    pub url: &'static str,
-}
-
-impl Model {
-    /// The file as `toolcrab_fetch` downloads, checks and removes it.
-    pub const fn fetch_file(&self) -> File<'static> {
-        File {
-            name: self.file,
-            bytes: self.bytes,
-            sha256: self.sha256,
-            url: self.url,
-        }
-    }
-}
+pub use toolcrab_fetch::Model;
 
 /// The subfolder of the models folder that holds the text models.
 pub const TEXT_DIR: &str = "text";

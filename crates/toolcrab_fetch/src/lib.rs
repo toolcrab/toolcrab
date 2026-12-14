@@ -29,6 +29,32 @@ pub struct File<'a> {
     pub url: &'a str,
 }
 
+/// A downloadable model file of an app catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Model {
+    pub id: &'static str,
+    /// The file name inside the models folder.
+    pub file: &'static str,
+    /// The exact file size.
+    pub bytes: u64,
+    /// Lowercase hex.
+    pub sha256: &'static str,
+    /// Pinned to a repository commit, so the file behind it cannot change.
+    pub url: &'static str,
+}
+
+impl Model {
+    /// The file as `download` and `set` download, check and remove it.
+    pub const fn fetch_file(&self) -> File<'static> {
+        File {
+            name: self.file,
+            bytes: self.bytes,
+            sha256: self.sha256,
+            url: self.url,
+        }
+    }
+}
+
 /// `progress` is called each time this many more bytes are on disk, and at the end.
 pub const PROGRESS_STEP: u64 = 1 << 20;
 const BUF_SIZE: usize = 64 << 10;

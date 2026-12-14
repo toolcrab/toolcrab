@@ -6,8 +6,8 @@ use std::fmt;
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
+use toolcrab_speech::download::File;
 use toolcrab_speech::download::set::{self, Report};
-use toolcrab_speech::download::{File, file_of};
 use toolcrab_speech::models::{MODELS, Model};
 
 use super::{Error, Msg};
@@ -58,7 +58,7 @@ pub fn delete(
     if model.id == chosen {
         return Err(Error::Model(ModelRefusal::Chosen));
     }
-    remove(dir, model.id, file_of(model), downloading)
+    remove(dir, model.id, model.fetch_file(), downloading)
 }
 
 /// Removes `file` of model `id` and its `.part` from `dir`, unless `id` is `downloading`; `false`

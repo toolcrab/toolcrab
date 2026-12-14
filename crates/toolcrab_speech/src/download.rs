@@ -21,17 +21,7 @@ pub fn download(
     cancel: &AtomicBool,
     progress: &dyn Fn(u64, u64),
 ) -> Result<PathBuf, DownloadError> {
-    toolcrab_fetch::download(&file_of(model), dir, http, cancel, progress)
-}
-
-/// The file to download for `model`.
-pub fn file_of(model: &Model) -> File<'static> {
-    File {
-        name: model.file,
-        bytes: model.bytes,
-        sha256: model.sha256,
-        url: model.url,
-    }
+    toolcrab_fetch::download(&model.fetch_file(), dir, http, cancel, progress)
 }
 
 #[cfg(test)]
