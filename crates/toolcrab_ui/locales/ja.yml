@@ -252,10 +252,6 @@ settings:
         label: "グローバルホットキー"
       builtin_replacements:
         label: "製品名を正しく書く"
-      text_model:
-        label: "テキストモデル"
-      text_model_keep:
-        label: "テキストモデルをメモリに保持"
       auto_actions:
         label: "停止後のテキスト操作"
       translate_to:

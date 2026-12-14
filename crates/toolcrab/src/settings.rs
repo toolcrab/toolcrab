@@ -1378,7 +1378,7 @@ count = \"x\"
 
         let saved = fs::read_to_string(&path).unwrap();
         let table: toml::Table = saved.parse().unwrap();
-        assert_eq!(table["config_version"].as_integer(), Some(1), "{saved}");
+        assert_eq!(table["config_version"].as_integer(), Some(2), "{saved}");
         let clipboard = table["clipboard"].as_table().unwrap();
         for old in [
             "copy_on_select",

@@ -119,6 +119,12 @@ pre-release.
   moves them to `[selection]` and `[selection.apps]` by itself at the first start of this
   version, and the file as it was is kept beside it as `config.toml.v0`. The config file now
   has a top-level `config_version`, which the app writes.
+- BREAKING CHANGE: the text model's settings belong to the Text module, with new ids for the
+  CLI and MCP and no alias for the old ones: `dictation.text_model` is `text.model` and
+  `dictation.text_model_keep` is `text.keep`. A config file with `[dictation] text_model` or
+  `text_model_keep` moves them to `[text] model` and `keep` by itself at the first start of
+  this version, and the file as it was is kept beside it as `config.toml.v0`. The two settings
+  are on Settings → Text model.
 - Dictation: the dictation panel and the read-aloud player bar share one place on the screen.
   The player bar takes the place of a dictation's review. While the review is hidden, switching
   apps does not close it yet. The place comes back when the player bar goes, or when the dictation

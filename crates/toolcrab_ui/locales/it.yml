@@ -264,10 +264,6 @@ settings:
         label: "Scorciatoia globale"
       builtin_replacements:
         label: "Scrivere correttamente i nomi dei prodotti"
-      text_model:
-        label: "Modello di testo"
-      text_model_keep:
-        label: "Tieni il modello di testo in memoria"
       auto_actions:
         label: "Azioni sul testo dopo l'arresto"
       translate_to:

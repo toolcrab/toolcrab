@@ -70,7 +70,7 @@ it gates. Every line also goes to stderr, so a start from a terminal shows it th
 ## Example
 
 ```toml
-config_version = 1             # written by the app, not by you (see below)
+config_version = 2             # written by the app, not by you (see below)
 theme = "system"               # "system", "light" or "dark"
 
 [features]                     # every feature is on unless listed as false
@@ -203,11 +203,6 @@ prompt_days = "7"              # a dictation pasted into another app is tagged P
                                # for both, another word, a value that is not a string or
                                # a config file that cannot be read (until you set it)
                                # deletes nothing
-text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
-text_model_keep = "five_minutes"  # how long the text model stays in memory after it
-                                  # answers: "at_once", "five_minutes" (without an answer)
-                                  # or "while_running" (while the app runs); an idle
-                                  # model goes sooner when another model needs the memory
 auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions);
                                # where the panel cannot show (KDE, sway Wayland) the result,
                                # or after a failure the text as it stands, is pasted

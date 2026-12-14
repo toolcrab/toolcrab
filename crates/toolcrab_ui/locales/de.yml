@@ -258,10 +258,6 @@ settings:
         label: "Globales Tastenkürzel"
       builtin_replacements:
         label: "Produktnamen richtig schreiben"
-      text_model:
-        label: "Textmodell"
-      text_model_keep:
-        label: "Textmodell im Speicher behalten"
       auto_actions:
         label: "Textaktionen nach dem Stoppen"
       translate_to:

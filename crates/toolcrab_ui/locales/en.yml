@@ -266,10 +266,6 @@ settings:
         label: "Global hotkey"
       builtin_replacements:
         label: "Write product names correctly"
-      text_model:
-        label: "Text model"
-      text_model_keep:
-        label: "Keep the text model in memory"
       auto_actions:
         label: "Text actions after stopping"
       translate_to:

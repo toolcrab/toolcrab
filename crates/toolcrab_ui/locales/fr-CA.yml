@@ -264,10 +264,6 @@ settings:
         label: "Raccourci global"
       builtin_replacements:
         label: "Écrire correctement les noms de produits"
-      text_model:
-        label: "Modèle de texte"
-      text_model_keep:
-        label: "Garder le modèle de texte en mémoire"
       auto_actions:
         label: "Actions de texte après l’arrêt"
       translate_to:

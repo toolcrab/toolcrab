@@ -258,10 +258,6 @@ settings:
         label: "Genel kısayol"
       builtin_replacements:
         label: "Ürün adlarını doğru yaz"
-      text_model:
-        label: "Metin modeli"
-      text_model_keep:
-        label: "Metin modelini bellekte tut"
       auto_actions:
         label: "Durdurduktan sonra metin eylemleri"
       translate_to:

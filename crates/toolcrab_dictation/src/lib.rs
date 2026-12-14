@@ -33,10 +33,9 @@ use calls::{Answer, Calls};
 use commands::*;
 use service::retention::AudioDays;
 use service::review::{AfterStop, ReviewHotkey};
-use service::text_model::{DEFAULT_TEXT_MODEL, TEXT_MODELS};
 use service::{
-    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, Keep, KeepAwake, ModelKind,
-    SystemClock, SystemOutlet, TextService, WhisperEngines,
+    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock,
+    SystemOutlet, TextService, WhisperEngines,
 };
 
 pub const ID: &str = "dictation";
@@ -87,10 +86,6 @@ pub struct DictationSettings {
     pub voice_commands: bool,
     /// The built-in replacements apply (`service::builtin`) beside the user's own.
     pub builtin_replacements: bool,
-    /// A `toolcrab_llm::ModelKind` id: the text model of the text actions.
-    pub text_model: String,
-    /// A `service::Keep` word: how long the text model stays in memory.
-    pub text_model_keep: String,
     /// Text action ids (`service::actions`) run in this order on each dictation once it is
     /// transcribed, before it is delivered; unknown ids are skipped. Empty: none.
     pub auto_actions: Vec<String>,
@@ -174,8 +169,6 @@ impl Default for DictationSettings {
             language_hint: true,
             voice_commands: true,
             builtin_replacements: true,
-            text_model: DEFAULT_TEXT_MODEL.id().into(),
-            text_model_keep: Keep::default().as_config().into(),
             auto_actions: Vec::new(),
             translate_to: AUTO.into(),
             send_preview: false,
@@ -289,16 +282,6 @@ impl DictationSettings {
     /// What the hotkey does in review; the default for an unknown word.
     pub fn review_hotkey(&self) -> ReviewHotkey {
         ReviewHotkey::from_config(&self.review_hotkey).unwrap_or_default()
-    }
-
-    /// The text model; the default for an unknown id.
-    pub fn text_model(&self) -> ModelKind {
-        ModelKind::from_id(&self.text_model).unwrap_or(DEFAULT_TEXT_MODEL)
-    }
-
-    /// How long the text model stays in memory; the default for an unknown word.
-    pub fn text_model_keep(&self) -> Keep {
-        Keep::from_config(&self.text_model_keep).unwrap_or_default()
     }
 
     /// Where the recording panel opens; the default for an unknown word.
@@ -486,25 +469,6 @@ pub fn settings() -> Vec<SettingSpec> {
             "Common product and tool names the speech model writes wrongly become their right \
              spelling, beside your own replacements, which win. Each can be switched off with \
              dictation.replacement_builtin.",
-        ),
-        spec(
-            "text_model",
-            "Text model",
-            Kind::Enum(TEXT_MODELS.iter().map(|model| model.kind.id()).collect()),
-            json!(defaults.text_model),
-            "The model on this computer that rewrites dictated text; it is downloaded once. \
-             gemma-4-e2b is the lightest, gemma-4-e4b suits 8 GB of memory and more, gemma-4-12b \
-             writes better and needs 16 GB.",
-        ),
-        spec(
-            "text_model_keep",
-            "Keep the text model in memory",
-            Kind::Enum(Keep::ALL.map(Keep::as_config).to_vec()),
-            json!(defaults.text_model_keep),
-            "How long the text model stays in memory after it answers: at_once (unloaded after \
-             each answer), five_minutes (after five minutes without one) or while_running (while \
-             the app runs). An idle model is unloaded sooner when another model needs the memory. \
-             Loading it again takes a second or two.",
         ),
         spec(
             "auto_actions",
@@ -796,8 +760,7 @@ pub struct DictationFeature {
     ducking: Ducking,
     /// Where a recording stops other voices and the replay takes its turn.
     arbiter: Arbiter,
-    /// The app's text model service, which dictation configures and the Text module starts and
-    /// stops.
+    /// The app's text model service, which the Text module starts, stops and configures.
     text: Option<TextService>,
     /// The microphone permission a start needs, and the request of the system's prompt (never
     /// a pane).
@@ -844,8 +807,8 @@ impl DictationFeature {
         self
     }
 
-    /// Uses `text`, the app's text model service, which the Text module starts and stops;
-    /// dictation configures it at each start and settings change.
+    /// Uses `text`, the app's text model service, which the Text module starts, stops and
+    /// configures.
     pub fn with_text(mut self, text: TextService) -> Self {
         self.text = Some(text);
         self
@@ -2797,12 +2760,8 @@ mod tests {
             panel_place: "top".into(),
             after_stop: "later".into(),
             review_hotkey: "send".into(),
-            text_model: "gemma-3".into(),
-            text_model_keep: "".into(),
             ..DictationSettings::default()
         };
-        assert_eq!(settings.text_model(), ModelKind::Gemma4E4b);
-        assert_eq!(settings.text_model_keep(), Keep::FiveMinutes);
         assert_eq!(settings.panel_place(), PanelPlace::BottomCentre);
         assert_eq!(settings.after_stop(), AfterStop::Paste);
         assert_eq!(settings.review_hotkey(), ReviewHotkey::Paste);
@@ -2856,7 +2815,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 25);
+        assert_eq!(specs.len(), 23);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -2886,15 +2845,6 @@ mod tests {
             assert!(ok("model", json!(model.id)));
         }
         assert!(!ok("model", json!("silero-v5.1.2")), "the VAD is no choice");
-        for kind in ModelKind::ALL {
-            assert!(ok("text_model", json!(kind.id())));
-        }
-        assert!(!ok("text_model", json!("gemma-4-E4B")), "ids match exactly");
-        assert!(!ok("text_model", json!(MODELS[0].id)), "no speech model");
-        for keep in ["at_once", "five_minutes", "while_running"] {
-            assert!(ok("text_model_keep", json!(keep)));
-        }
-        assert!(!ok("text_model_keep", json!("forever")));
         assert!(ok("auto_actions", json!([])));
         assert!(
             ok("auto_actions", json!(["clean_up", "a1f00", "not_yet"])),

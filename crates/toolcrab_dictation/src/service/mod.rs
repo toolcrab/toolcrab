@@ -362,8 +362,8 @@ pub struct Deps {
     /// The language model of the text actions, told whether the chosen text model is there
     /// (`Rewriter::model_present`).
     pub rewriter: Arc<dyn Rewriter>,
-    /// The app's text model service (its files, downloads and memory), started and stopped by
-    /// the Text module: dictation configures it at its start and at each settings change.
+    /// The app's text model service (its files, downloads and memory), started, stopped and
+    /// configured by the Text module.
     pub text: TextService,
     /// The machine's memory in bytes, for the speech model advice; `None` when unknown.
     pub memory: Option<u64>,
@@ -969,7 +969,6 @@ impl DictationHandle {
         let worker = Worker::start(deps.engines, clock.clone(), calls.clone())?;
         let rewriter = deps.rewriter;
         let text = deps.text;
-        text.configure(settings.text_model(), settings.text_model_keep());
         let held = calls.clone();
         let text_subscription = text.subscribe(move || {
             let _ = held.send(Msg::TextHeld);
@@ -4198,9 +4197,6 @@ impl Controller {
             paused.remind_at = next_reminder(paused.since_ms, every, self.clock.now_ms());
         }
         self.hold_ducking();
-        self.text
-            .configure(self.settings.text_model(), self.settings.text_model_keep());
-        self.look_at_text();
         self.refresh_model();
         self.rewait();
     }

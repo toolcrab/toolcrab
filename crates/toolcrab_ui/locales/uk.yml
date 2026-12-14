@@ -270,10 +270,6 @@ settings:
         label: "Глобальна гаряча клавіша"
       builtin_replacements:
         label: "Писати назви продуктів правильно"
-      text_model:
-        label: "Текстова модель"
-      text_model_keep:
-        label: "Тримати текстову модель у пам’яті"
       auto_actions:
         label: "Дії з текстом після зупинки"
       translate_to:

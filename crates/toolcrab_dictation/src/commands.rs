@@ -310,7 +310,7 @@ fn text_model_download_spec() -> CommandSpec {
                     "type": "string",
                     "description": format!(
                         "The model's id: {}. Without it, the chosen one (setting \
-                         dictation.text_model).",
+                         text.model).",
                         text_model_ids()
                     ),
                 },
@@ -1320,7 +1320,7 @@ pub fn action_refusal(locale: &str, error: &ActionError) -> String {
         }
         ActionError::TooSmallModel(id) => format!(
             "The chosen text model is too small for the text action `{id}`; choose a larger one \
-             in the setting dictation.text_model."
+             in the setting text.model."
         ),
     }
 }

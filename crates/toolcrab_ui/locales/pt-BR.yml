@@ -264,10 +264,6 @@ settings:
         label: "Atalho global"
       builtin_replacements:
         label: "Escrever nomes de produtos corretamente"
-      text_model:
-        label: "Modelo de texto"
-      text_model_keep:
-        label: "Manter o modelo de texto na memória"
       auto_actions:
         label: "Ações de texto ao parar"
       translate_to:

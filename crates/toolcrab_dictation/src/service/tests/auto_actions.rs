@@ -89,7 +89,17 @@ fn run_seen(
     panel: bool,
     seen: bool,
 ) -> Case {
-    let rig = rig(name);
+    run_in(rig(name), settings, outcome, panel, seen)
+}
+
+/// As `run_seen`, on `rig`.
+fn run_in(
+    rig: Rig,
+    settings: DictationSettings,
+    outcome: Outcome,
+    panel: bool,
+    seen: bool,
+) -> Case {
     rig.install();
     *lock(&rig.outlet.no_panel) = !panel;
     *lock(&rig.outlet.frontmost) = Some(term());
@@ -601,15 +611,18 @@ fn a_new_recording_cancels_the_chain_and_the_earlier_dictation_keeps_its_text() 
 
 #[test]
 fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
-    let small = |chain: &[&str]| DictationSettings {
-        text_model: ModelKind::Gemma4E2b.id().into(),
-        ..with(AfterStop::Paste, chain)
+    let small = |name: &str, chain: &[&str]| {
+        let rig = rig(name);
+        rig.choose_text(ModelKind::Gemma4E2b, Keep::default());
+        run_in(
+            rig,
+            with(AfterStop::Paste, chain),
+            Outcome::Done,
+            true,
+            true,
+        )
     };
-    let case = run(
-        "auto-small",
-        small(&[AS_PROMPT, "nope", CLEAN_UP]),
-        Outcome::Done,
-    );
+    let case = small("auto-small", &[AS_PROMPT, "nope", CLEAN_UP]);
     assert_eq!(lock(&case.rig.rewrite.calls).len(), 1, "only clean_up runs");
     let d = find(&case.handle, &case.id);
     assert_eq!(d.text, "Step one.");
@@ -644,18 +657,17 @@ fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
             .iter()
             .all(|a| a["id"] != AS_PROMPT)
     );
-    case.handle.apply_settings(settings()).unwrap();
-    assert!(
+    case.rig.choose_text(ModelKind::Gemma4E4b, Keep::default());
+    wait_for("E4B is offered it again", || {
         case.handle
             .snapshot()
             .actions
             .iter()
-            .any(|a| a.id == AS_PROMPT),
-        "E4B is offered it again"
-    );
+            .any(|a| a.id == AS_PROMPT)
+    });
     case.handle.shutdown();
 
-    let case = run("auto-small-only", small(&[AS_PROMPT]), Outcome::Done);
+    let case = small("auto-small-only", &[AS_PROMPT]);
     assert!(
         lock(&case.rig.rewrite.calls).is_empty(),
         "nothing left to run"

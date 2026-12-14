@@ -585,6 +585,8 @@ pub(crate) struct Rig {
     randoms: Arc<Mutex<VecDeque<u16>>>,
     pub(crate) rewrite: Arc<rewrite::fake::Script>,
     pub(crate) text: Arc<Holder<toolcrab_llm::fake::FakeEngine>>,
+    /// The text model service over `text`, the same one at every start, as the app's.
+    text_service: TextService,
 }
 
 pub(crate) fn rig(name: &str) -> Rig {
@@ -596,13 +598,25 @@ pub(crate) fn rig(name: &str) -> Rig {
         ..EngineState::default()
     });
     *lock(&engines.detect) = Some(("en", 0.9));
+    let dir = TempDir::new(&format!("dictation-rt-{name}"));
+    let fetch: Arc<FetchState> = Arc::default();
+    let text = Holder::start(
+        toolcrab_llm::fake::FakeEngine::new(Arc::new(toolcrab_llm::fake::RealClock)),
+        Arc::new(HoldClock(text_clock)),
+    )
+    .unwrap();
+    let text_service = TextService::new(toolcrab_text_service::testing::parts(
+        dir.path().join("models"),
+        Arc::new(FakeFetch(fetch.clone())),
+        text.clone(),
+    ));
     Rig {
-        dir: TempDir::new(&format!("dictation-rt-{name}")),
+        dir,
         clock,
         mic: FakeMic::default(),
         speaker: FakeSpeaker::default(),
         engines,
-        fetch: Arc::default(),
+        fetch,
         outlet: FakeOutlet::default(),
         glances: FakeGlances::default(),
         awake: FakeAwake::default(),
@@ -612,11 +626,8 @@ pub(crate) fn rig(name: &str) -> Rig {
         sounds: FakeSounder::default(),
         randoms: Arc::default(),
         rewrite: Arc::default(),
-        text: Holder::start(
-            toolcrab_llm::fake::FakeEngine::new(Arc::new(toolcrab_llm::fake::RealClock)),
-            Arc::new(HoldClock(text_clock)),
-        )
-        .unwrap(),
+        text,
+        text_service,
     }
 }
 
@@ -683,13 +694,8 @@ impl Rig {
                 clock: self.clock.clone(),
             }),
             text: {
-                let text = TextService::new(toolcrab_text_service::testing::parts(
-                    self.models(),
-                    Arc::new(FakeFetch(self.fetch.clone())),
-                    self.text.clone(),
-                ));
-                text.start().unwrap();
-                text
+                self.text_service.start().unwrap();
+                self.text_service.clone()
             },
             memory: Some(16 << 30),
             arbiter: self.arbiter.clone(),
@@ -698,6 +704,11 @@ impl Rig {
 
     fn start(&self) -> DictationHandle {
         self.start_with(settings())
+    }
+
+    /// Chooses the text model and how long it stays, as the Text module does from its settings.
+    pub(crate) fn choose_text(&self, kind: ModelKind, keep: Keep) {
+        self.text_service.configure(kind, keep);
     }
 
     /// Records `samples` and stops; the id.

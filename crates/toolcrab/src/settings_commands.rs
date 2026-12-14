@@ -1665,20 +1665,6 @@ pub(crate) mod tests {
                         };
                         Some(settings.panel_place().as_config().into())
                     }
-                    "dictation.text_model" => {
-                        let settings = toolcrab_dictation::DictationSettings {
-                            text_model: word.to_string(),
-                            ..Default::default()
-                        };
-                        Some(settings.text_model().id().into())
-                    }
-                    "dictation.text_model_keep" => {
-                        let settings = toolcrab_dictation::DictationSettings {
-                            text_model_keep: word.to_string(),
-                            ..Default::default()
-                        };
-                        Some(settings.text_model_keep().as_config().into())
-                    }
                     "text.model" => {
                         let settings = toolcrab_text::TextSettings {
                             model: word.to_string(),

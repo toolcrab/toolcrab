@@ -88,8 +88,15 @@ fn page_group(memory: Option<u64>) -> Group {
         SharedString::from(text_settings(cx).keep().as_config())
     });
     Group::new()
-        .row(Row::new(Text::SettingLabel("text.model"), choice))
-        .row(Row::new(Text::SettingLabel("text.keep"), keep))
+        .row(
+            Row::new(Text::SettingLabel("text.model"), choice)
+                .description(Text::Key(key!("settings.dictation.text_model_description"))),
+        )
+        .row(
+            Row::new(Text::SettingLabel("text.keep"), keep).description(Text::Key(key!(
+                "settings.dictation.text_model_keep_description"
+            ))),
+        )
 }
 
 #[cfg(test)]
@@ -118,7 +125,28 @@ mod tests {
 
     #[test]
     fn the_page_group_has_the_choice_and_the_keep() {
-        let settings: Vec<_> = page_group(None).rows.iter().map(Row::setting).collect();
+        let group = page_group(None);
+        let settings: Vec<_> = group.rows.iter().map(Row::setting).collect();
         assert_eq!(settings, [Some("text.model"), Some("text.keep")]);
+        let descriptions: Vec<_> = group.rows.iter().map(|row| &row.description).collect();
+        assert_eq!(
+            descriptions,
+            [
+                &Some(Text::Key("settings.dictation.text_model_description")),
+                &Some(Text::Key("settings.dictation.text_model_keep_description")),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_choice_offers_what_the_machine_can_use() {
+        const GIB: u64 = 1 << 30;
+        let options = |memory| match &page_group(memory).rows[0].control {
+            Control::Dropdown { options, .. } => options.len(),
+            _ => panic!("the choice is a dropdown"),
+        };
+        assert_eq!(options(None), 2, "unknown memory: no 12B");
+        assert_eq!(options(Some(16 * GIB - 1)), 2);
+        assert_eq!(options(Some(16 * GIB)), 3);
     }
 }

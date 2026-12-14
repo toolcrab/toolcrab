@@ -90,6 +90,24 @@ mod tests {
     }
 
     #[test]
+    fn the_specs_accept_exactly_the_catalog_ids_and_the_keep_words() {
+        let specs = specs();
+        let ok = |key: &str, value: serde_json::Value| {
+            let spec = specs.iter().find(|spec| spec.key == key).unwrap();
+            toolcrab_core::setting::validate(spec, &value).is_ok()
+        };
+        for kind in ModelKind::ALL {
+            assert!(ok("model", json!(kind.id())));
+        }
+        assert!(!ok("model", json!("gemma-4-E4B")), "ids match exactly");
+        assert!(!ok("model", json!("small-q5_1")), "no speech model");
+        for keep in ["at_once", "five_minutes", "while_running"] {
+            assert!(ok("keep", json!(keep)));
+        }
+        assert!(!ok("keep", json!("forever")));
+    }
+
+    #[test]
     fn the_section_reads_from_the_config() {
         let mut config = toolcrab_core::Settings::default();
         config.set_key(ID, "model", ModelKind::Gemma4E2b.id());
