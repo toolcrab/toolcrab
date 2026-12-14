@@ -81,6 +81,9 @@ features:
   read_aloud:
     name: "Sesli okuma"
     description: "Metni bu bilgisayarda bir sesle okur."
+  text:
+    name: "Metin"
+    description: "Dikte'nin metin eylemlerinin kullandığı metin modelini bu bilgisayarda tutar."
   timer:
     name: "Zamanlayıcı"
     description: "Adada geri sayım zamanlayıcıları; sonunda bir bildirim ve bir ses ile."

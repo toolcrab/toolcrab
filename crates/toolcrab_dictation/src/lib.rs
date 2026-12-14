@@ -796,7 +796,8 @@ pub struct DictationFeature {
     ducking: Ducking,
     /// Where a recording stops other voices and the replay takes its turn.
     arbiter: Arbiter,
-    /// The app's text model service, which dictation starts and stops.
+    /// The app's text model service, which dictation configures and the Text module starts and
+    /// stops.
     text: Option<TextService>,
     /// The microphone permission a start needs, and the request of the system's prompt (never
     /// a pane).
@@ -843,11 +844,16 @@ impl DictationFeature {
         self
     }
 
-    /// Uses `text`, the app's text model service: configured, started and stopped with each
-    /// dictation start and stop.
+    /// Uses `text`, the app's text model service, which the Text module starts and stops;
+    /// dictation configures it at each start and settings change.
     pub fn with_text(mut self, text: TextService) -> Self {
         self.text = Some(text);
         self
+    }
+
+    /// The text model service given by `with_text`.
+    pub fn text(&self) -> Option<&TextService> {
+        self.text.as_ref()
     }
 
     pub fn shared(&self) -> Arc<Shared> {

@@ -653,7 +653,8 @@ impl Rig {
         handle
     }
 
-    /// The fakes as the service's parts.
+    /// The fakes as the service's parts, the text service started as the Text module starts it
+    /// before dictation.
     pub(crate) fn deps(&self) -> Deps {
         let randoms = self.randoms.clone();
         let mut counter = 0u16;
@@ -681,11 +682,15 @@ impl Rig {
                 script: self.rewrite.clone(),
                 clock: self.clock.clone(),
             }),
-            text: TextService::new(toolcrab_text_service::testing::parts(
-                self.models(),
-                Arc::new(FakeFetch(self.fetch.clone())),
-                self.text.clone(),
-            )),
+            text: {
+                let text = TextService::new(toolcrab_text_service::testing::parts(
+                    self.models(),
+                    Arc::new(FakeFetch(self.fetch.clone())),
+                    self.text.clone(),
+                ));
+                text.start().unwrap();
+                text
+            },
             memory: Some(16 << 30),
             arbiter: self.arbiter.clone(),
         }

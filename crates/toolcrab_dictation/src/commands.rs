@@ -1656,6 +1656,7 @@ pub fn reason(error: &Error) -> String {
         Error::ActionRunning => text_en(ACTION_RUNNING),
         Error::NoRewriter => text_en(ACTION_NO_MODEL),
         Error::Stopped => "Dictation is not running; turn the module on in Settings.".into(),
+        Error::TextOff => "The Text module is off; turn it on in Settings → Modules.".into(),
     }
 }
 
@@ -2198,6 +2199,7 @@ mod tests {
             Error::Mic(MicProblem::Silent),
             Error::Failed("disk".into()),
             Error::Stopped,
+            Error::TextOff,
             Error::UnknownTag("x".into()),
             Error::TagName(NameError::Empty),
             Error::TagName(NameError::TooLong),

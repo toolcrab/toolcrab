@@ -44,6 +44,7 @@ flowchart TD
         island[toolcrab_island]
         dictation[toolcrab_dictation]
         read_aloud[toolcrab_read_aloud]
+        text_module[toolcrab_text]
     end
     secret[toolcrab_secret]
     speech[toolcrab_speech]
@@ -77,13 +78,13 @@ flowchart TD
     ui --> kit
     core --> platform
     platform -- Linux --> pulse
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud --> core
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud --> ui
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> core
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> ui
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud --> platform
     clipboard --> secret
     dictation & read_aloud --> speech
     dictation --> llm
-    dictation --> text
+    dictation & text_module --> text
     text --> llm
     text --> fetch
     dictation & speech & llm & text & tts_engine & read_aloud --> kit
@@ -107,8 +108,9 @@ Rules the diagram encodes:
   `toolcrab_engine_kit`; `toolcrab_tts` only on `toolcrab_engine_kit` and, for its model
   files, `toolcrab_fetch`; `toolcrab_text_service` only on `toolcrab_llm`, `toolcrab_engine_kit` and
   `toolcrab_fetch`.
-- `toolcrab_text_service` is a shared service crate: no UI, no settings, no `Feature`; it owns a model's
-  life for the features that use it, so they may depend on it as on an engine crate.
+- `toolcrab_text_service` is a shared service crate: no UI, no settings, no `Feature`; it owns a
+  model for the features that use it, so they may depend on it as on an engine crate. The
+  feature `toolcrab_text` (the module "Text") starts and stops it; the others only use it.
 - `toolcrab_tts_helper` depends on no Toolcrab crate and no crate depends on it: it links its
   own ggml (omnivoice.cpp), which must never meet the app's in one binary.
 - A feature crate never depends on another feature crate or on the binary. What one feature
@@ -119,7 +121,7 @@ Rules the diagram encodes:
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to dictation), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
+| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`) |
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
@@ -137,10 +139,11 @@ Rules the diagram encodes:
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
 | `toolcrab_read_aloud` | Read aloud: its voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection, the clipboard or a text handed over in the app (a selection action) with its cues, its controls (pause, resume, previous, repeat, seek to a unit, a pause that ends after `PAUSE_LIMIT`), the holder that lowers other apps while it sounds (`toolcrab_core::duck`), a voice per language and its sample, the `[read_aloud]` settings, `read_aloud.status`, the quick-strip buttons, the player bar in the one panel place (`ui/player`) and the Settings page; offered only where a tier exists |
+| `toolcrab_text` | The module "Text": the `Feature` that starts and stops the app's one `TextService` (its maker makes the models folder and keeps it out of backups); no commands, settings or page of its own. While it is off, the service shows no model and refuses downloads and deletes, and dictation's text actions find no model |
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `Model`, the catalog entry of a model file (the speech and the text catalogs), and its `fetch_file`; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech; `testing` (feature `test-support`): the sparse install of a model file and the scripted `FakeFetch` for the model tests |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
-| `toolcrab_text_service` | The local text model as a shared service (no UI): `catalog` (the Gemma 4 files as `toolcrab_fetch::Model`, the model advised or offered per machine memory, `Keep`), `holder` (the text model in a `toolcrab_engine_kit::Holder`, the `TextHolder` trait), `service` (`TextService`: the one owner of the text model's files, their downloads and deletion, the chosen model, the model in memory through a `TextHolder`, one `TextModels` status and subscriptions to it; its parts (folder, fetch, holder) made at `start` and let go at `stop`, a stopped one shows no model; starts no thread of its own), `actions` (the built-in text actions with their shipped prompts, the user's own and their checks; pure) and `prompt` (an instruction's `{LANG}` / `{TARGET}` filled with English language names, the user message, `RewriteError`); built once by the binary (`features.rs`) and given to dictation, which configures, starts and stops it and keeps the `Rewriter` seam and the language of a dictation |
+| `toolcrab_text_service` | The local text model as a shared service (no UI): `catalog` (the Gemma 4 files as `toolcrab_fetch::Model`, the model advised or offered per machine memory, `Keep`), `holder` (the text model in a `toolcrab_engine_kit::Holder`, the `TextHolder` trait), `service` (`TextService`: the one owner of the text model's files, their downloads and deletion, the chosen model, the model in memory through a `TextHolder`, one `TextModels` status and subscriptions to it; its parts (folder, fetch, holder) made at `start` and let go at `stop`, a stopped one shows no model; starts no thread of its own), `actions` (the built-in text actions with their shipped prompts, the user's own and their checks; pure) and `prompt` (an instruction's `{LANG}` / `{TARGET}` filled with English language names, the user message, `RewriteError`); built once by the binary (`features.rs`) and given to the Text module (`toolcrab_text`), which starts and stops it, and to dictation, which configures it and keeps the `Rewriter` seam and the language of a dictation |
 | `toolcrab_engine_kit` | What the local engines share, std only: `cpu_threads` (half of the logical cores, 1 to 8), and `hold`: `WallClock` (the system's wall time as a `Clock`), `Holder`, one loaded model at a time, loaded by the first use, unloaded after its `Keep` of idle time on an injected `Clock` (the text model's, the speech model's and dictation's recognition engines' holders); `budget`: `Budget`, one byte limit shared by holders, where a load unloads idle models of the others least recently used first, never a busy one, a lone model over the limit still loads, and a load that cannot fit fails with `NoRoom` |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
 | `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), `helper_path` (the helper as an absolute path: `TOOLCRAB_TTS_HELPER`, else the file beside the running program), a scripted `fake` engine, `prepare` (input text to pieces with time budgets), `models` (`ModelSet`: a voice model and its codec, downloaded as one set through `toolcrab_fetch::set`; the `Q8` and `Q4` sets pinned to one Hugging Face revision, `ModelSet::of(Quant)`), `voices` (the fixed set of 102 reference voices for the eight reading languages, `.rvq` + spoken text + the voice's recorded sample (`.ogg`, made by `scripts/record-voice-samples.sh`) embedded from `voices/<lang>/`; `write_to(dir)` puts a voice's file where the helper reads it), `tier` (quantisation and steps per machine, or not offered) and `hold` (the model in a `toolcrab_engine_kit::Holder`; unload ends the helper). A test-only scripted helper (`testing/fake_helper.rs`) never ships |

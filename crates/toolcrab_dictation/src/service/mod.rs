@@ -362,8 +362,8 @@ pub struct Deps {
     /// The language model of the text actions, told whether the chosen text model is there
     /// (`Rewriter::model_present`).
     pub rewriter: Arc<dyn Rewriter>,
-    /// The app's text model service (its files, downloads and memory): the service configures
-    /// and starts it at its start and stops it at `shutdown`.
+    /// The app's text model service (its files, downloads and memory), started and stopped by
+    /// the Text module: dictation configures it at its start and at each settings change.
     pub text: TextService,
     /// The machine's memory in bytes, for the speech model advice; `None` when unknown.
     pub memory: Option<u64>,
@@ -633,6 +633,8 @@ pub enum Error {
     NoRewriter,
     /// The service has shut down.
     Stopped,
+    /// The text model service is stopped: the Text module is off.
+    TextOff,
 }
 
 impl fmt::Display for Error {
@@ -728,6 +730,7 @@ impl fmt::Display for Error {
             Self::ActionRunning => f.write_str("a text action is running"),
             Self::NoRewriter => f.write_str("the text model is not there"),
             Self::Stopped => f.write_str("dictation is not running"),
+            Self::TextOff => f.write_str("the text module is off"),
         }
     }
 }
@@ -744,7 +747,7 @@ impl From<toolcrab_text_service::service::Refused> for Error {
     fn from(refused: toolcrab_text_service::service::Refused) -> Self {
         use toolcrab_text_service::service::Refused;
         match refused {
-            Refused::Stopped => Self::Stopped,
+            Refused::Stopped => Self::TextOff,
             Refused::Downloading => Self::Model(ModelRefusal::Downloading),
             Refused::Failed(why) => Self::Failed(why),
         }
@@ -967,7 +970,6 @@ impl DictationHandle {
         let rewriter = deps.rewriter;
         let text = deps.text;
         text.configure(settings.text_model(), settings.text_model_keep());
-        text.start()?;
         let held = calls.clone();
         let text_subscription = text.subscribe(move || {
             let _ = held.send(Msg::TextHeld);
@@ -1044,16 +1046,9 @@ impl DictationHandle {
             tx: calls.clone(),
             shared: shared.clone(),
         };
-        let thread = match thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("toolcrab-dictation".into())
-            .spawn(move || controller.run(&inbox))
-        {
-            Ok(thread) => thread,
-            Err(error) => {
-                text.stop();
-                return Err(error.into());
-            }
-        };
+            .spawn(move || controller.run(&inbox))?;
         Ok(Self {
             calls,
             shared,
@@ -1064,7 +1059,8 @@ impl DictationHandle {
     }
 
     /// Downloads the file of text model `kind`; nothing when it is there or coming. Another
-    /// text model's download stops (its part is kept) and this one follows.
+    /// text model's download stops (its part is kept) and this one follows. `TextOff` while the
+    /// Text module is off.
     pub fn text_model_download(&self, kind: ModelKind) -> Result<(), Error> {
         self.call(|reply| Call::TextDownload(kind, reply))
     }
@@ -1076,7 +1072,7 @@ impl DictationHandle {
 
     /// Deletes the file of text model `kind`, the chosen one too, after taking it out of memory
     /// (waits for an answer that runs); `false` when it was not there. Refused while it
-    /// downloads.
+    /// downloads, and as `TextOff` while the Text module is off.
     pub fn text_model_delete(&self, kind: ModelKind) -> Result<bool, Error> {
         // Here, not on the controller: the wait for a running answer would freeze it.
         let deleted = self.text.delete(kind).map_err(Error::from);
@@ -4258,8 +4254,6 @@ impl Controller {
         }
         self.downloads.cancel();
         self.text_subscription = None;
-        self.text.stop();
-        self.look_at_text();
         self.end_recording();
         self.probe_cancel();
         self.stop_playback();

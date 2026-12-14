@@ -7380,6 +7380,7 @@ dependencies = [
  "toolcrab_processes",
  "toolcrab_read_aloud",
  "toolcrab_speech",
+ "toolcrab_text",
  "toolcrab_text_service",
  "toolcrab_timer",
  "toolcrab_ui",
@@ -7677,6 +7678,18 @@ dependencies = [
  "toolcrab_platform",
  "whisper-rs",
  "wsola",
+]
+
+[[package]]
+name = "toolcrab_text"
+version = "0.2.2"
+dependencies = [
+ "anyhow",
+ "toolcrab_core",
+ "toolcrab_fetch",
+ "toolcrab_llm",
+ "toolcrab_text_service",
+ "toolcrab_ui",
 ]
 
 [[package]]

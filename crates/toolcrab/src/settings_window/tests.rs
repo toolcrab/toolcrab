@@ -380,7 +380,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
         counts,
         [
             ("general", 21),
-            ("modules", 13),
+            ("modules", 14),
             ("agents", 3),
             ("clipboard", 9),
             ("selection", 4),
@@ -427,7 +427,12 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
             .iter()
             .map(|(item, _)| item.as_str())
             .collect::<Vec<_>>(),
-        ["module dictation", "module agent_hub", "module timer"]
+        [
+            "module text",
+            "module dictation",
+            "module agent_hub",
+            "module timer"
+        ]
     );
     let agents = &none[2].items;
     assert_eq!(
@@ -1919,6 +1924,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "features.agent_hub",
             "features.dictation",
             "features.homebrew",
+            "features.text",
             "features.timer",
             "general.language",
             "general.tab_order",

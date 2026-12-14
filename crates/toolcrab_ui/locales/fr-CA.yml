@@ -87,6 +87,9 @@ features:
   read_aloud:
     name: "Lecture à voix haute"
     description: "Lit le texte à voix haute sur cet ordinateur."
+  text:
+    name: "Texte"
+    description: "Garde sur cet ordinateur le modèle de texte qu’utilisent les actions de texte de la Dictée."
   timer:
     name: "Minuterie"
     description: "Minuteries sur l’îlot, avec une alerte et un son à la fin."

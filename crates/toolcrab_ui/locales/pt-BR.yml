@@ -87,6 +87,9 @@ features:
   read_aloud:
     name: "Ler em voz alta"
     description: "Lê o texto em voz alta neste computador."
+  text:
+    name: "Texto"
+    description: "Mantém neste computador o modelo de texto usado pelas ações de texto do Ditado."
   timer:
     name: "Timer"
     description: "Timers regressivos na ilha, com um aviso e um som no final."

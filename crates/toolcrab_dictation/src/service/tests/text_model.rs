@@ -299,3 +299,22 @@ fn the_rewriter_is_ready_exactly_while_the_chosen_model_is_there() {
     assert_eq!(ready(&handle), RewriterState::Absent, "at once");
     handle.shutdown();
 }
+
+#[test]
+fn the_rewriter_follows_the_text_module_started_and_stopped_under_a_running_dictation() {
+    let rig = rig("text-module-late");
+    rig.install_text(E4B);
+    let mut deps = rig.deps();
+    let text = deps.text.clone();
+    text.stop();
+    deps.rewriter = Arc::new(ModelRewriter::new(text.clone()));
+    let handle = DictationHandle::start(deps, settings()).unwrap();
+    wait_for("the load", || handle.snapshot().loaded);
+    let ready = |handle: &DictationHandle| handle.snapshot().rewriter;
+    assert_eq!(ready(&handle), RewriterState::Absent, "the module is off");
+    text.start().unwrap();
+    wait_for("the module on", || ready(&handle) == RewriterState::Ready);
+    text.stop();
+    wait_for("the module off", || ready(&handle) == RewriterState::Absent);
+    handle.shutdown();
+}

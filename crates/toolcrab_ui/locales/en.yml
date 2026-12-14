@@ -87,6 +87,9 @@ features:
   read_aloud:
     name: "Read aloud"
     description: "Reads text aloud in a voice on this computer."
+  text:
+    name: "Text"
+    description: "Keeps the text model on this computer; Dictation's text actions run on it."
   timer:
     name: Timer
     description: Countdown timers on the island, with a notice and a sound at the end.

@@ -82,16 +82,18 @@ fn memory_budget(memory: Option<u64>) -> u64 {
         .map_or(u64::MAX, |bytes| bytes / 2)
 }
 
-/// The app's one text model service, its model counted in `budget`. Cheap: the folder, the
-/// fetch and the holder are made at its `start`.
+/// The app's one text model service, its model counted in `budget`. Cheap: the folder (made and
+/// kept out of backups), the fetch and the holder are made at its `start`.
 fn text_service(budget: Arc<Budget>) -> TextService {
     TextService::new(Box::new(move || {
         let budget = budget.clone();
+        let models = toolcrab_platform::app_dirs()
+            .map_err(std::io::Error::other)?
+            .data
+            .join("models");
+        toolcrab_platform::keep_out_of_backups(&models);
         Ok(Parts {
-            models: toolcrab_platform::app_dirs()
-                .map_err(std::io::Error::other)?
-                .data
-                .join("models"),
+            models,
             fetch: Arc::new(HttpFetch(UreqHttp::new())),
             memory: toolcrab_platform::machine_facts().memory,
             holder: Box::new(move || {
@@ -103,6 +105,22 @@ fn text_service(budget: Arc<Budget>) -> TextService {
             }),
         })
     }))
+}
+
+/// The Text module and `dictation` over the app's one text model service, its model counted in
+/// `budget`.
+fn text_and_dictation(
+    budget: Arc<Budget>,
+    dictation: toolcrab_dictation::DictationFeature,
+) -> (
+    toolcrab_text::TextFeature,
+    toolcrab_dictation::DictationFeature,
+) {
+    let text = text_service(budget);
+    (
+        toolcrab_text::TextFeature::new(text.clone()),
+        dictation.with_text(text),
+    )
 }
 
 /// The clipboard feature on the app's one hub of selections and one press engine, and clones
@@ -149,13 +167,15 @@ pub fn all_features() -> AppFeatures {
     app.add(toolcrab_monitor::MonitorFeature::default());
     app.add(toolcrab_processes::ProcessesFeature::default());
     app.add(toolcrab_homebrew::HomebrewFeature::default());
-    app.add(
+    let (text, dictation) = text_and_dictation(
+        budget.clone(),
         toolcrab_dictation::DictationFeature::default()
             .with_notifier(notifier.clone())
             .with_ducking(ducking.clone())
-            .with_arbiter(arbiter.clone())
-            .with_text(text_service(budget.clone())),
+            .with_arbiter(arbiter.clone()),
     );
+    app.add(text);
+    app.add(dictation);
     app.add(
         toolcrab_read_aloud::ReadAloudFeature::default()
             .with_budget(budget)
@@ -501,6 +521,18 @@ mod tests {
             !Arc::ptr_eq(&other.marks(), &engine.marks()),
             "the check can fail"
         );
+    }
+
+    #[test]
+    fn the_text_module_and_dictation_hold_one_text_service() {
+        let budget = Arc::new(Budget::new(u64::MAX));
+        let (text, dictation) = text_and_dictation(
+            budget.clone(),
+            toolcrab_dictation::DictationFeature::default(),
+        );
+        let held = dictation.text().expect("dictation has the text service");
+        assert!(text.service().same(held));
+        assert!(!text_service(budget).same(held), "the check can fail");
     }
 
     #[test]
