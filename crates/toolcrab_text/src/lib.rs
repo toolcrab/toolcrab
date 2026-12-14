@@ -24,6 +24,7 @@ pub const MODEL_CANCEL: &str = "text.model_cancel";
 pub const MODEL_DELETE: &str = "text.model_delete";
 
 const DOWNLOADING: &str = "That model is downloading; cancel the download first.";
+const NO_ID: &str = "Name the text model to delete; the ids are";
 
 /// `text.status`: `text_model_status`, and `delete_error` (`id`, `reason`) after a failed
 /// deletion.
@@ -163,6 +164,9 @@ impl Feature for TextFeature {
                 Ok(status(&self.service.status()))
             }
             MODEL_DELETE => {
+                if command.args["id"].as_str() == Some("") {
+                    bail!("{NO_ID} {}.", text_model_ids());
+                }
                 let kind = model(&command, &text)?;
                 let downloading = text.models.iter().any(|model| {
                     model.kind == kind && matches!(model.state, ModelState::Downloading { .. })
@@ -414,6 +418,21 @@ mod tests {
             "downloading"
         );
         assert!(!rig.file(B12).exists());
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn a_delete_with_an_empty_id_is_refused_and_deletes_nothing() {
+        let rig = rig("delete-empty");
+        let mut registry = rig.registry();
+        let refused = run(&mut registry, MODEL_DELETE, json!({ "id": "" })).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "Name the text model to delete; the ids are gemma-4-e2b, gemma-4-e4b, gemma-4-12b."
+        );
+        let service = rig.feature.service();
+        assert_eq!(service.status().models[1].state, ModelState::Ready);
+        assert!(rig.file(E4B).is_file(), "the chosen model stays");
         registry.sync(&|_| false);
     }
 

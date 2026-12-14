@@ -115,7 +115,8 @@ pre-release.
   is off: `text.status` lists each model's file, the chosen and the advised model and, after a
   failed deletion, `delete_error`; `text.model_download` downloads the chosen model or the one
   `id` names, `text.model_cancel` stops the download, and `text.model_delete` deletes a model's
-  file (it answers at once, and `text.status` shows when the file is gone). Dictation's
+  file (it answers at once, and `text.status` shows when the file is gone; an empty `id` is
+  refused). Dictation's
   `dictation.text_model_download`, `_cancel` and `_delete` stay as they are.
 
 ### Changed
@@ -133,7 +134,9 @@ pre-release.
   `dictation.text_model_keep` is `text.keep`. A config file with `[dictation] text_model` or
   `text_model_keep` moves them to `[text] model` and `keep` by itself at the first start of
   this version, and the file as it was is kept beside it as `config.toml.v0`. The two settings
-  are on Settings → Text model.
+  are on Settings → Text model, and so are the model's files: download, cancel, delete and the
+  advice for this computer are there, no longer on Settings → Dictation. The choice names the
+  models as the advice does (Small, Standard, Large).
 - Dictation: the dictation panel and the read-aloud player bar share one place on the screen.
   The player bar takes the place of a dictation's review. While the review is hidden, switching
   apps does not close it yet. The place comes back when the player bar goes, or when the dictation

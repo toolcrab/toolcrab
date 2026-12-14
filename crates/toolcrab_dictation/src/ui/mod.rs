@@ -27,7 +27,7 @@ use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
     Action, Dictation, MicProblem, ModelState, OwnCommandRow, Playing, Probe, Replacement,
-    RewriterState, SpeakerProblem, TagUse, TextModels, Trouble, UserPhrase,
+    RewriterState, SpeakerProblem, TagUse, Trouble, UserPhrase,
 };
 
 /// The tray mark for a service that `recording`.
@@ -86,8 +86,6 @@ pub struct DictationModel {
     pub voice_commands: Rc<Vec<OwnCommandRow>>,
     /// `Snapshot::downloaded`.
     pub downloaded: Vec<&'static str>,
-    /// `Snapshot::text_model`; `None` while the service does not run.
-    pub text_model: Option<TextModels>,
     /// `Snapshot::probe`.
     pub probe: Option<Probe>,
     /// `Snapshot::actions`.
@@ -131,7 +129,6 @@ impl DictationModel {
                 voice_phrases: Rc::default(),
                 voice_commands: Rc::default(),
                 downloaded: Vec::new(),
-                text_model: None,
                 probe: None,
                 actions: Rc::default(),
                 rewriter: RewriterState::default(),
@@ -231,11 +228,6 @@ impl DictationModel {
         }
         if self.downloaded != downloaded {
             self.downloaded = downloaded;
-            changed = true;
-        }
-        let text_model = shared.read_snapshot(|s| s.text_model.clone());
-        if self.text_model != text_model {
-            self.text_model = text_model;
             changed = true;
         }
         if *self.voice_phrases != voice_phrases {

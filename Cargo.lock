@@ -7685,6 +7685,7 @@ name = "toolcrab_text"
 version = "0.2.2"
 dependencies = [
  "anyhow",
+ "gpui-component",
  "gpui-pre",
  "serde",
  "serde_json",

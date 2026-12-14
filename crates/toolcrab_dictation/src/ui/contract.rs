@@ -36,12 +36,9 @@ use super::replacements;
 use super::text_actions;
 use super::voice_phrases;
 use super::{DictationModel, model_view};
-use crate::commands::{
-    MODEL_DELETE, TEXT_MODEL_CANCEL, TEXT_MODEL_DELETE, TEXT_MODEL_DOWNLOAD, TOGGLE,
-};
-use crate::service::text_model::{self, TEXT_MODELS, TextModel, text_model};
+use crate::commands::{MODEL_DELETE, TOGGLE};
 use crate::service::{
-    AfterStop, AudioDays, Failure, ModelKind, ModelState, ReviewHotkey, RewriterState, Trouble, Why,
+    AfterStop, AudioDays, Failure, ModelState, ReviewHotkey, RewriterState, Trouble, Why,
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
@@ -394,29 +391,16 @@ impl FeatureUi for DictationFeatureUi {
                 let shared = self.shared.clone();
                 Rc::new(move |settings, capabilities| {
                     let chosen = host::read_section::<DictationSettings>(settings, ID).0;
-                    let (others, memory, rewriter, text_model) = shared
+                    let (others, memory, rewriter) = shared
                         .read_snapshot(|s| {
                             (
                                 removable(&s.downloaded, chosen.model().id),
                                 s.memory,
                                 s.rewriter,
-                                s.text_model.chosen,
                             )
                         })
-                        .unwrap_or((
-                            Vec::new(),
-                            None,
-                            RewriterState::default(),
-                            text_model::DEFAULT_TEXT_MODEL,
-                        ));
-                    page_groups(
-                        settings,
-                        capabilities,
-                        &others,
-                        memory,
-                        rewriter,
-                        text_model,
-                    )
+                        .unwrap_or((Vec::new(), None, RewriterState::default()));
+                    page_groups(settings, capabilities, &others, memory, rewriter)
                 })
             },
         })
@@ -576,162 +560,11 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
         state.is_some(),
         ("dictation-model", 0),
         Rc::new(|command, cx| {
-            host::dispatch(model_button_command(command, None), cx);
+            host::dispatch(Command::new(command, json!({})), cx);
         }),
         None,
         cx,
     )
-}
-
-/// The row of text model `kind`: as the speech model's, with a button that deletes its file once
-/// it is there.
-fn text_model_state(kind: ModelKind, slot: usize, cx: &App) -> Div {
-    let text = cx
-        .try_global::<DictationUi>()
-        .and_then(|ui| ui.0.read(cx).text_model.clone());
-    let state = text.as_ref().and_then(|text| {
-        text.models
-            .iter()
-            .find(|model| model.kind == kind)
-            .map(|model| model.state.clone())
-    });
-    let mut view = model_block::model_view(
-        &state.clone().unwrap_or_default(),
-        text_model(kind).file.bytes,
-        TEXT_MODEL_DOWNLOAD,
-        TEXT_MODEL_CANCEL,
-    );
-    if text.as_ref().is_some_and(|text| text.loaded == Some(kind)) {
-        view.text = t!("settings.dictation.text_model_in_memory");
-    } else if matches!(state, None | Some(ModelState::Missing)) {
-        // The row's description gives the size already.
-        view.text = t!("settings.dictation.text_model_missing");
-    }
-    let id = kind.id();
-    let remove = model_block::Remove {
-        tooltip: t!("settings.dictation.text_model_delete"),
-        on_click: Rc::new(move |cx| {
-            host::dispatch(text_model_delete_command(id), cx);
-        }),
-    };
-    model_block::state_row(
-        h_flex().justify_end(),
-        view,
-        state.is_some(),
-        ("dictation-model", slot),
-        Rc::new(move |command, cx| {
-            host::dispatch(model_button_command(command, Some(id)), cx);
-        }),
-        Some(remove),
-        cx,
-    )
-}
-
-/// The command the button of a model row dispatches as `command`. `text` is the text model the
-/// row shows (`None`: the speech model's row); only its download takes the id, as there is one
-/// text model download to cancel.
-fn model_button_command(command: &'static str, text: Option<&str>) -> Command {
-    match text {
-        Some(id) if command == TEXT_MODEL_DOWNLOAD => Command::new(command, json!({ "id": id })),
-        _ => Command::new(command, json!({})),
-    }
-}
-
-/// The command the delete button of text model `id`'s row dispatches.
-fn text_model_delete_command(id: &str) -> Command {
-    Command::new(TEXT_MODEL_DELETE, json!({ "id": id }))
-}
-
-/// The plain name of text model `kind`, as the choice and the advice name it.
-fn text_model_name(kind: ModelKind) -> String {
-    match kind {
-        ModelKind::Gemma4E2b => t!("settings.dictation.text_model_small"),
-        ModelKind::Gemma4E4b => t!("settings.dictation.text_model_standard"),
-        ModelKind::Gemma4_12b => t!("settings.dictation.text_model_large"),
-    }
-}
-
-/// The label of text model `kind`'s row: its plain name and what it is for.
-fn text_model_row_label(kind: ModelKind) -> &'static str {
-    match kind {
-        ModelKind::Gemma4E2b => key!("settings.dictation.text_model_small_row"),
-        ModelKind::Gemma4E4b => key!("settings.dictation.text_model_standard_row"),
-        ModelKind::Gemma4_12b => key!("settings.dictation.text_model_large_row"),
-    }
-}
-
-/// What the text model advice says for a machine with `memory` bytes when `chosen` is chosen,
-/// and the model it offers to switch to.
-fn text_advice(memory: u64, chosen: ModelKind) -> (String, Option<ModelKind>) {
-    let advised = text_model::advised(memory);
-    let large = ModelKind::Gemma4_12b;
-    let better = text_model::offered(large, Some(memory));
-    if chosen == large && better {
-        return (t!("settings.dictation.text_model_advice_large"), None);
-    }
-    if chosen == advised {
-        let text = if better {
-            t!("settings.dictation.text_model_advice_better")
-        } else {
-            t!("settings.dictation.model_advice_fits")
-        };
-        return (text, None);
-    }
-    (
-        t!(
-            "settings.dictation.model_advice_switch",
-            model = text_model_name(advised)
-        ),
-        Some(advised),
-    )
-}
-
-/// The text model group: the advice for a machine with `memory` bytes (none when unknown) when
-/// `chosen` is the chosen text model, and one row per model the machine is offered.
-fn text_model_group(chosen: ModelKind, memory: Option<u64>) -> Group {
-    let offered: Vec<&'static TextModel> = TEXT_MODELS
-        .iter()
-        .filter(|model| text_model::offered(model.kind, memory))
-        .collect();
-    let mut group = Group::new().title(Text::Key(key!("settings.dictation.text_model_group")));
-    if let Some(memory) = memory {
-        let (text, switch) = text_advice(memory, chosen);
-        // The advice is the row's description, so it wraps under the label.
-        group = group.row(
-            Row::new(
-                Text::Key(key!("settings.dictation.text_model_advice")),
-                Control::custom("dictation_text_model_advice", move |_, _, _| {
-                    let Some(kind) = switch else {
-                        return div().into_any_element();
-                    };
-                    Button::new("dictation-text-model-advice")
-                        .label(t!("settings.dictation.model_advice_use"))
-                        .small()
-                        .on_click(move |_, _, cx| host::store("text.model", json!(kind.id()), cx))
-                        .into_any_element()
-                }),
-            )
-            .description(Text::Plain(text)),
-        );
-    }
-    for (i, model) in offered.into_iter().enumerate() {
-        let kind = model.kind;
-        let technical = format!(
-            "{} · {}",
-            model.name,
-            toolcrab_ui::i18n::bytes(model.file.bytes)
-        );
-        group = group.row(
-            Row::new(
-                Text::Key(text_model_row_label(kind)),
-                Control::custom("dictation_text_model_state", move |_, _, cx| {
-                    text_model_state(kind, i + 1, cx).into_any_element()
-                }),
-            )
-            .description(Text::Plain(technical)),
-        );
-    }
-    group
 }
 
 /// The text actions: the switches of those that run after Stop, "Show the text before sending"
@@ -979,15 +812,13 @@ fn days_label(days: AudioDays) -> String {
 /// `others`: the downloaded models but the chosen one (`logic::removable`); `capabilities`: the
 /// session's, or all of them for the golden file; `memory`: the machine's in bytes as the
 /// service has it, `None` while unknown (also for the golden file); `rewriter`: whether the text
-/// model can run, `Absent` for the golden file; `text_model`: the chosen text model as the
-/// service has it. The text model follows the speech model, the text actions the delivery.
+/// model can run, `Absent` for the golden file. The text actions follow the delivery.
 fn page_groups(
     settings: &Settings,
     capabilities: &Capabilities,
     others: &[&'static str],
     memory: Option<u64>,
     rewriter: RewriterState,
-    text_model: ModelKind,
 ) -> Vec<Group> {
     let panel = capabilities.offers(Some(Capability::OverlayWindows));
     let mut current = host::read_section::<DictationSettings>(settings, ID).0;
@@ -1176,7 +1007,6 @@ fn page_groups(
     }
     let mut groups = vec![
         model,
-        text_model_group(text_model, memory),
         languages,
         Group::new()
             .row(
@@ -1235,7 +1065,6 @@ fn page_groups(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::text_model::DEFAULT_TEXT_MODEL;
     use crate::service::{self, DownloadFailure, FailureCause};
     use toolcrab_platform::Capabilities;
 
@@ -1467,7 +1296,6 @@ mod tests {
                 others,
                 None,
                 RewriterState::Absent,
-                DEFAULT_TEXT_MODEL,
             )[0]
             .rows
             .iter()
@@ -1488,153 +1316,7 @@ mod tests {
         );
     }
 
-    /// The rows of the text model group for a machine with `memory`: the setting or the custom
-    /// kind of each, and the technical name of a model row.
-    fn text_rows(settings: &Settings, memory: Option<u64>) -> Vec<String> {
-        let groups = page_groups(
-            settings,
-            &Capabilities::ALL,
-            &[],
-            memory,
-            RewriterState::Absent,
-            DEFAULT_TEXT_MODEL,
-        );
-        let group = &groups[1];
-        assert_eq!(
-            group.title,
-            Some(Text::Key("settings.dictation.text_model_group"))
-        );
-        group
-            .rows
-            .iter()
-            .map(|row| {
-                let custom = row.describe()["control"]["custom"].clone();
-                match (row.setting(), &row.description) {
-                    (Some(setting), _) => setting.to_string(),
-                    (None, Some(Text::Plain(technical)))
-                        if custom == "dictation_text_model_state" =>
-                    {
-                        technical.split(" · ").next().unwrap().to_string()
-                    }
-                    (None, _) => custom.as_str().unwrap().to_string(),
-                }
-            })
-            .collect()
-    }
-
     const GIB: u64 = 1 << 30;
-
-    #[test]
-    fn the_text_model_group_offers_what_the_machine_can_use() {
-        let settings = Settings::default();
-        let advice = "dictation_text_model_advice".to_string();
-        let (e2b, e4b, b12) = (
-            "Gemma 4 E2B".to_string(),
-            "Gemma 4 E4B".to_string(),
-            "Gemma 4 12B".to_string(),
-        );
-        assert_eq!(
-            text_rows(&settings, None),
-            [e2b.clone(), e4b.clone()],
-            "unknown memory: no advice, no 12B"
-        );
-        for memory in [0, 8 * GIB, 16 * GIB - 1] {
-            assert_eq!(
-                text_rows(&settings, Some(memory)),
-                [advice.clone(), e2b.clone(), e4b.clone()],
-                "{memory}"
-            );
-        }
-        assert_eq!(
-            text_rows(&settings, Some(16 * GIB)),
-            [advice, e2b, e4b, b12]
-        );
-    }
-
-    #[test]
-    fn the_text_models_have_plain_names_and_the_size_once() {
-        let groups = page_groups(
-            &Settings::default(),
-            &Capabilities::ALL,
-            &[],
-            Some(16 * GIB),
-            RewriterState::Absent,
-            DEFAULT_TEXT_MODEL,
-        );
-        let rows = &groups[1].rows;
-        let models: Vec<(String, String)> = rows[1..4]
-            .iter()
-            .map(|row| (row.label.text(), row.description.as_ref().unwrap().text()))
-            .collect();
-        for ((label, technical), (plain, name, size)) in models.iter().zip([
-            (
-                "Small — ",
-                "Gemma 4 E2B",
-                text_model(ModelKind::Gemma4E2b).file.bytes,
-            ),
-            (
-                "Standard — ",
-                "Gemma 4 E4B",
-                text_model(ModelKind::Gemma4E4b).file.bytes,
-            ),
-            (
-                "Large — ",
-                "Gemma 4 12B",
-                text_model(ModelKind::Gemma4_12b).file.bytes,
-            ),
-        ]) {
-            assert!(label.starts_with(plain), "{label}");
-            assert!(!label.contains("Gemma"), "{label}");
-            let size = toolcrab_ui::i18n::bytes(size);
-            assert_eq!(technical, &format!("{name} · {size}"));
-        }
-        assert_eq!(
-            toolcrab_ui::i18n::text_in("en", "settings.dictation.text_model_missing", &[]),
-            "Not downloaded",
-            "the state does not repeat the size"
-        );
-        let advice = &rows[0];
-        assert_eq!(
-            advice.describe()["control"]["custom"],
-            "dictation_text_model_advice"
-        );
-        assert!(
-            matches!(&advice.description, Some(Text::Plain(text)) if text.contains("The large model"))
-        );
-    }
-
-    #[test]
-    fn the_text_model_advice_follows_the_memory_and_the_choice() {
-        let (e2b, e4b, b12) = (
-            ModelKind::Gemma4E2b,
-            ModelKind::Gemma4E4b,
-            ModelKind::Gemma4_12b,
-        );
-        let switch = |name: &str| format!("Recommended for this computer: {name}");
-        assert_eq!(text_advice(8 * GIB - 1, e4b), (switch("Small"), Some(e2b)));
-        assert_eq!(
-            text_advice(8 * GIB - 1, e2b),
-            ("Recommended for this computer".into(), None)
-        );
-        assert_eq!(
-            text_advice(8 * GIB, e4b),
-            ("Recommended for this computer".into(), None)
-        );
-        assert_eq!(text_advice(8 * GIB, e2b), (switch("Standard"), Some(e4b)));
-        assert_eq!(
-            text_advice(16 * GIB - 1, b12),
-            (switch("Standard"), Some(e4b)),
-            "a 12B it is not offered"
-        );
-        let (better, none) = text_advice(16 * GIB, e4b);
-        assert!(better.contains("The large model") && better.contains("writes better"));
-        assert_eq!(none, None);
-        assert_eq!(
-            text_advice(16 * GIB, b12),
-            ("Writes best, and uses the most memory".into(), None)
-        );
-        assert_eq!(text_advice(64 * GIB, e2b), (switch("Standard"), Some(e4b)));
-    }
 
     #[test]
     fn every_model_row_sends_arguments_its_command_takes() {
@@ -1655,30 +1337,10 @@ mod tests {
         ];
         for state in &states {
             if let Some((_, command)) = model_view(state, 10).button {
-                let sent = model_button_command(command, None);
-                assert_eq!(crate::commands::accepts(&sent), Ok(()), "speech, {state:?}");
-            }
-            for kind in ModelKind::ALL {
-                let view =
-                    model_block::model_view(state, 10, TEXT_MODEL_DOWNLOAD, TEXT_MODEL_CANCEL);
-                // As `model_block::state_row`: the state's button, else the delete button.
-                let sent = match view.button {
-                    Some((_, command)) => model_button_command(command, Some(kind.id())),
-                    None => text_model_delete_command(kind.id()),
-                };
-                assert_eq!(
-                    crate::commands::accepts(&sent),
-                    Ok(()),
-                    "{kind:?}, {state:?}"
-                );
+                let sent = Command::new(command, json!({}));
+                assert_eq!(crate::commands::accepts(&sent), Ok(()), "{state:?}");
             }
         }
-        let download = model_button_command(TEXT_MODEL_DOWNLOAD, Some("gemma4-e2b"));
-        assert_eq!(
-            download.args,
-            json!({ "id": "gemma4-e2b" }),
-            "not the chosen one"
-        );
     }
 
     #[test]
@@ -1740,28 +1402,6 @@ mod tests {
     }
 
     #[test]
-    fn a_text_model_row_uses_the_text_model_commands() {
-        let view = |state| {
-            model_block::model_view(&state, 10, TEXT_MODEL_DOWNLOAD, TEXT_MODEL_CANCEL)
-                .button
-                .map(|(_, command)| command)
-        };
-        assert_eq!(view(ModelState::Missing), Some(TEXT_MODEL_DOWNLOAD));
-        assert_eq!(
-            view(ModelState::Downloading { done: 1, total: 10 }),
-            Some(TEXT_MODEL_CANCEL)
-        );
-        assert_eq!(
-            view(ModelState::Failed(DownloadFailure {
-                cause: FailureCause::Network,
-                detail: String::new(),
-            })),
-            Some(TEXT_MODEL_DOWNLOAD)
-        );
-        assert_eq!(view(ModelState::Ready), None, "Delete takes its place");
-    }
-
-    #[test]
     fn each_advice_has_its_text_and_only_a_switch_has_a_model() {
         assert_eq!(
             advice_text(Advice::Fits { light: false }),
@@ -1802,7 +1442,6 @@ mod tests {
                 &[],
                 memory,
                 RewriterState::Absent,
-                DEFAULT_TEXT_MODEL,
             )[0]
             .rows[1]
                 .clone()
@@ -2404,14 +2043,7 @@ mod tests {
         settings.set_key(ID, "after_stop", after.as_config());
         settings.set_key(ID, "voice_commands", voice);
         settings.set_key(ID, "auto_actions", auto.to_vec());
-        let groups = page_groups(
-            &settings,
-            &Capabilities::ALL,
-            &[],
-            None,
-            rewriter,
-            DEFAULT_TEXT_MODEL,
-        );
+        let groups = page_groups(&settings, &Capabilities::ALL, &[], None, rewriter);
         let groups = toolcrab_ui::settings_page::offered(groups, capabilities);
         let at = groups
             .iter()
@@ -2537,8 +2169,6 @@ mod tests {
             order,
             [
                 Some("dictation.model"),
-                None,
-                None,
                 None,
                 Some("dictation.languages"),
                 Some("dictation.fallback_language"),
