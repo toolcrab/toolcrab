@@ -37,8 +37,8 @@ use service::retention::AudioDays;
 use service::review::{AfterStop, ReviewHotkey};
 use service::text_model::{DEFAULT_TEXT_MODEL, TEXT_MODELS};
 use service::{
-    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, Holder, HttpFetch, Keep, KeepAwake,
-    ModelKind, SystemClock, SystemOutlet, WhisperEngines,
+    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HoldClock, Holder, HttpFetch, Keep,
+    KeepAwake, ModelKind, SystemClock, SystemOutlet, WhisperEngines,
 };
 
 pub const ID: &str = "dictation";
@@ -775,8 +775,15 @@ fn system_deps(
     keep_out_of_backups(&models);
     let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
     let text: Arc<dyn service::TextHolder> = match &budget {
-        Some(budget) => Holder::start_sharing(toolcrab_llm::llama::Llama, clock.clone(), budget)?,
-        None => Holder::start(toolcrab_llm::llama::Llama, clock.clone())?,
+        Some(budget) => Holder::start_sharing(
+            toolcrab_llm::llama::Llama,
+            Arc::new(HoldClock(clock.clone())),
+            budget,
+        )?,
+        None => Holder::start(
+            toolcrab_llm::llama::Llama,
+            Arc::new(HoldClock(clock.clone())),
+        )?,
     };
     Ok(Deps {
         rewriter: Arc::new(service::ModelRewriter::new(text.clone())),

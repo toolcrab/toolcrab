@@ -7483,6 +7483,7 @@ dependencies = [
  "toolcrab_llm",
  "toolcrab_platform",
  "toolcrab_speech",
+ "toolcrab_text",
  "toolcrab_ui",
  "windows 0.62.2",
 ]
@@ -7673,6 +7674,15 @@ dependencies = [
  "toolcrab_platform",
  "whisper-rs",
  "wsola",
+]
+
+[[package]]
+name = "toolcrab_text"
+version = "0.2.2"
+dependencies = [
+ "toolcrab_engine_kit",
+ "toolcrab_fetch",
+ "toolcrab_llm",
 ]
 
 [[package]]

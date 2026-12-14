@@ -18,8 +18,7 @@ use toolcrab_speech::engine::{Recognizer, Vad};
 use toolcrab_speech::pipeline::{Carry, ChunkText, Draft, Policy, preview, transcribe_window};
 use toolcrab_speech::wav;
 
-use super::holder::HoldClock;
-use super::{Clock, Engines, Msg, lock};
+use super::{Clock, Engines, HoldClock, Msg, lock};
 
 /// The longest stretch of audio read and decoded at once: 5 minutes. Ours.
 pub const WINDOW: u32 = SAMPLE_RATE * 300;

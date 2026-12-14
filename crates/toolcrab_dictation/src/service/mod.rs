@@ -15,7 +15,6 @@ pub mod deliver;
 pub mod dictation;
 pub mod drafts;
 pub mod filter;
-pub mod holder;
 pub mod model_files;
 pub mod note;
 pub mod outlet;
@@ -27,7 +26,6 @@ pub mod rewrite;
 mod running;
 pub mod store;
 pub mod tags;
-pub mod text_model;
 pub mod voice;
 pub mod worker;
 
@@ -53,6 +51,8 @@ pub use toolcrab_llm::ModelKind;
 pub use toolcrab_speech::download::set::{
     DownloadFailure, FailureCause, Fetch, HttpFetch, ModelState,
 };
+pub use toolcrab_text::catalog as text_model;
+pub use toolcrab_text::holder;
 pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};
 pub use worker::Failure;
 
@@ -189,6 +189,19 @@ pub trait Clock: Send + Sync {
     /// threads look at it again. The real clock never calls it.
     fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
         drop(wake);
+    }
+}
+
+/// The service's clock as a model holder's.
+pub(crate) struct HoldClock(pub(crate) Arc<dyn Clock>);
+
+impl toolcrab_engine_kit::Clock for HoldClock {
+    fn now_ms(&self) -> u64 {
+        self.0.now_ms()
+    }
+
+    fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        self.0.on_jump(wake);
     }
 }
 
@@ -2253,8 +2266,12 @@ impl Controller {
             }
             Call::TextDelete(kind, reply) => {
                 let model = text_model::text_model(kind).file;
-                let result =
-                    model_files::remove(&self.text_dir, &model, self.text_downloads.running());
+                let result = model_files::remove(
+                    &self.text_dir,
+                    model.id,
+                    model.fetch_file(),
+                    self.text_downloads.running(),
+                );
                 self.refresh_text();
                 answer(reply, result)
             }
@@ -4274,7 +4291,7 @@ impl Controller {
     /// Downloads the file of text model `kind`; nothing when it is there or coming.
     fn start_text_download(&mut self, kind: ModelKind) {
         let model = text_model::text_model(kind).file;
-        let files = vec![file_of(&model)];
+        let files = vec![model.fetch_file()];
         if !set::present(&self.text_dir, &files) {
             self.text_downloads.start(
                 model.id,
@@ -4317,7 +4334,7 @@ impl Controller {
                 kind: model.kind,
                 state: self.text_downloads.state(
                     model.file.id,
-                    set::present(&self.text_dir, &[file_of(&model.file)]),
+                    set::present(&self.text_dir, &[model.file.fetch_file()]),
                 ),
             })
             .collect();

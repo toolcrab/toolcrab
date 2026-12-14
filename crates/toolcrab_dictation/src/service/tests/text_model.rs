@@ -15,7 +15,8 @@ impl Rig {
     }
 
     fn install_text(&self, kind: ModelKind) {
-        install(&self.text_dir(), &text_model(kind).file);
+        let file = text_model(kind).file;
+        install_file(&self.text_dir(), file.file, file.bytes);
     }
 }
 

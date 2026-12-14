@@ -6,8 +6,8 @@ use std::fmt;
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
-use toolcrab_speech::download::file_of;
 use toolcrab_speech::download::set::{self, Report};
+use toolcrab_speech::download::{File, file_of};
 use toolcrab_speech::models::{MODELS, Model};
 
 use super::{Error, Msg};
@@ -58,16 +58,21 @@ pub fn delete(
     if model.id == chosen {
         return Err(Error::Model(ModelRefusal::Chosen));
     }
-    remove(dir, model, downloading)
+    remove(dir, model.id, file_of(model), downloading)
 }
 
-/// Removes the file of `model` and its `.part` from `dir`, unless it is `downloading`; `false`
+/// Removes `file` of model `id` and its `.part` from `dir`, unless `id` is `downloading`; `false`
 /// when the file was not there.
-pub fn remove(dir: &Path, model: &Model, downloading: Option<&str>) -> Result<bool, Error> {
-    if downloading == Some(model.id) {
+pub fn remove(
+    dir: &Path,
+    id: &str,
+    file: File<'static>,
+    downloading: Option<&str>,
+) -> Result<bool, Error> {
+    if downloading == Some(id) {
         return Err(Error::Model(ModelRefusal::Downloading));
     }
-    set::remove(dir, &[file_of(model)]).map_err(|error| Error::Failed(error.to_string()))
+    set::remove(dir, &[file]).map_err(|error| Error::Failed(error.to_string()))
 }
 
 /// Which download a progress or an end is about.

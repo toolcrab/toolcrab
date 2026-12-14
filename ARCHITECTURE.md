@@ -49,6 +49,7 @@ flowchart TD
     speech[toolcrab_speech]
     fetch[toolcrab_fetch]
     llm[toolcrab_llm]
+    text[toolcrab_text]
     tts_engine[toolcrab_tts]
     kit[toolcrab_engine_kit]
     ipc[toolcrab_ipc]
@@ -80,7 +81,10 @@ flowchart TD
     clipboard --> secret
     dictation & read_aloud --> speech
     dictation --> llm
-    dictation & speech & llm & tts_engine & read_aloud --> kit
+    dictation --> text
+    text --> llm
+    text --> fetch
+    dictation & speech & llm & text & tts_engine & read_aloud --> kit
     read_aloud --> tts_engine
     read_aloud & tts_engine --> fetch
     speech --> fetch
@@ -99,7 +103,10 @@ Rules the diagram encodes:
 - `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_engine_kit`, `pulse-native` and
   `toolcrab_cli` depend on no other Toolcrab crate; `toolcrab_llm` only on
   `toolcrab_engine_kit`; `toolcrab_tts` only on `toolcrab_engine_kit` and, for its model
-  files, `toolcrab_fetch`.
+  files, `toolcrab_fetch`; `toolcrab_text` only on `toolcrab_llm`, `toolcrab_engine_kit` and
+  `toolcrab_fetch`.
+- `toolcrab_text` is a shared service crate: no UI, no settings, no `Feature`; it owns a model's
+  life for the features that use it, so they may depend on it as on an engine crate.
 - `toolcrab_tts_helper` depends on no Toolcrab crate and no crate depends on it: it links its
   own ggml (omnivoice.cpp), which must never meet the app's in one binary.
 - A feature crate never depends on another feature crate or on the binary. What one feature
@@ -131,6 +138,7 @@ Rules the diagram encodes:
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
+| `toolcrab_text` | The local text model as a shared service (no UI): `catalog` (the Gemma 4 files as `catalog::Model`, `fetch_file` giving the `toolcrab_fetch::File` to download, the model advised or offered per machine memory, `Keep`) and `holder` (the text model in a `toolcrab_engine_kit::Holder`, the `TextHolder` trait); used by dictation |
 | `toolcrab_engine_kit` | What the local engines share, std only: `cpu_threads` (half of the logical cores, 1 to 8), and `hold`: `Holder`, one loaded model at a time, loaded by the first use, unloaded after its `Keep` of idle time on an injected `Clock` (the text model's, the speech model's and dictation's recognition engines' holders); `budget`: `Budget`, one byte limit shared by holders, where a load unloads idle models of the others least recently used first, never a busy one, a lone model over the limit still loads, and a load that cannot fit fails with `NoRoom` |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
 | `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), `helper_path` (the helper as an absolute path: `TOOLCRAB_TTS_HELPER`, else the file beside the running program), a scripted `fake` engine, `prepare` (input text to pieces with time budgets), `models` (`ModelSet`: a voice model and its codec, downloaded as one set through `toolcrab_fetch::set`; the `Q8` and `Q4` sets pinned to one Hugging Face revision, `ModelSet::of(Quant)`), `voices` (the fixed set of 102 reference voices for the eight reading languages, `.rvq` + spoken text + the voice's recorded sample (`.ogg`, made by `scripts/record-voice-samples.sh`) embedded from `voices/<lang>/`; `write_to(dir)` puts a voice's file where the helper reads it), `tier` (quantisation and steps per machine, or not offered) and `hold` (the model in a `toolcrab_engine_kit::Holder`; unload ends the helper). A test-only scripted helper (`testing/fake_helper.rs`) never ships |
@@ -788,7 +796,7 @@ at the first use, uses run one at a time, and a thread of its own unloads it onc
 for its `Keep` (at once, 5 minutes, while running) on an injected `Clock`; a use that comes during
 the unload waits and loads again. A model the engine reports gone (`Load::alive`: a helper that
 died or was cancelled) is dropped and the next use loads again. The text model's holder
-(`toolcrab_dictation::service::holder`) and the speech model's (`toolcrab_tts::hold`, unload =
+(`toolcrab_text::holder`) and the speech model's (`toolcrab_tts::hold`, unload =
 the helper process ends) are this one, and so is the dictation worker's (`worker.rs`): Whisper and
 its VAD, kept 5 minutes, started with `Holder::start`, outside the `Budget`. Counted in the limit,
 the recognition and text models would unload each other in every dictation with clean-up on
@@ -1139,7 +1147,7 @@ OpenMP elsewhere.
 | `toolcrab-speech-model` (`worker.rs`) | Unloads Whisper and its VAD once idle for 5 minutes (`toolcrab_engine_kit::Holder`) |
 | `toolcrab-dictation-rewrite` | One text action at a time; each result is a new version, so Undo steps back one action |
 | `toolcrab-dictation-calls` (`src/calls.rs`) | Runs changing commands off the main thread; answers at once with a call number for `dictation.status --call` |
-| `toolcrab-text-model` (`holder.rs`) | Unloads the text model once it has been idle for its `text_model_keep` (`toolcrab_engine_kit::Holder`) |
+| `toolcrab-text-model` (`toolcrab_text::holder`) | Unloads the text model once it has been idle for its `text_model_keep` (`toolcrab_engine_kit::Holder`) |
 | `toolcrab-model-download` (`toolcrab_fetch::set`) | Downloads one model's set of files at a time, with resume, and reports progress and the end |
 
 Decisions are pure modules tested alone (`dictation.rs`, `deliver.rs`, `review.rs`,
@@ -1337,8 +1345,9 @@ Say the feature is "snippets".
 
 1. Make `crates/toolcrab_snippets`, add it to the root `[workspace.dependencies]` and to
    `crates/toolcrab/Cargo.toml`. It may depend on `toolcrab_core`, `toolcrab_ui`,
-   `toolcrab_platform` and the shared engine crates (`toolcrab_engine_kit`, `toolcrab_fetch`,
-   `toolcrab_tts`, `toolcrab_speech`, `toolcrab_llm`), never on another feature crate or the
+   `toolcrab_platform`, the shared engine crates (`toolcrab_engine_kit`, `toolcrab_fetch`,
+   `toolcrab_tts`, `toolcrab_speech`, `toolcrab_llm`) and the shared service crate
+   `toolcrab_text`, never on another feature crate or the
    binary.
 2. In `src/lib.rs`: `pub const ID`, the `Feature` (`commands` with their `effect` and `Rules`,
    `handle`), the settings struct and `pub fn settings() -> Vec<SettingSpec>`, and a service

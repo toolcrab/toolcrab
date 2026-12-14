@@ -486,13 +486,14 @@ impl Fetch for FakeFetch {
         let id = models::MODELS
             .iter()
             .chain([&VAD])
+            .map(|m| (m.file, m.id))
             .chain(
                 crate::service::text_model::TEXT_MODELS
                     .iter()
-                    .map(|t| &t.file),
+                    .map(|t| (t.file.file, t.file.id)),
             )
-            .find(|m| m.file == file.name)
-            .map_or("unknown", |m| m.id);
+            .find(|(name, _)| *name == file.name)
+            .map_or("unknown", |(_, id)| id);
         lock(&self.0.fetched).push(id);
         progress(0, file.bytes);
         while self.0.hold.load(Ordering::SeqCst) {
@@ -648,7 +649,7 @@ pub(crate) fn rig(name: &str) -> Rig {
         rewrite: Arc::default(),
         text: Holder::start(
             toolcrab_llm::fake::FakeEngine::new(Arc::new(toolcrab_llm::fake::RealClock)),
-            text_clock,
+            Arc::new(HoldClock(text_clock)),
         )
         .unwrap(),
     }

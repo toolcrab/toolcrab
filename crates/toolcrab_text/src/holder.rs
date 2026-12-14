@@ -1,16 +1,15 @@
 //! The text model in memory: a `toolcrab_engine_kit::Holder` of the chosen model file, loaded by
 //! the first answer, one answer at a time, unloaded once it has been idle for its `Keep`. The idle
-//! time runs on the service's `Clock`.
+//! time runs on the `Clock` its owner gives it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use toolcrab_engine_kit::{self as kit, Load};
+use toolcrab_engine_kit::{self as kit, Clock, Load};
 use toolcrab_llm::{Engine, Error, ModelKind, Options};
 
-use super::Clock;
-use super::text_model::Keep;
+use crate::catalog::Keep;
 
 /// What the holder has in memory now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,19 +79,6 @@ impl<E: Engine + 'static> Load for TextLoad<E> {
     }
 }
 
-/// The service's clock as the holder's.
-pub(super) struct HoldClock(pub(super) Arc<dyn Clock>);
-
-impl kit::Clock for HoldClock {
-    fn now_ms(&self) -> u64 {
-        self.0.now_ms()
-    }
-
-    fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
-        self.0.on_jump(wake);
-    }
-}
-
 const THREAD: &str = "toolcrab-text-model";
 
 /// Owns the loaded text model of `E` (see the module doc).
@@ -103,7 +89,7 @@ pub struct Holder<E: Engine + 'static> {
 impl<E: Engine + 'static> Holder<E> {
     /// A holder with nothing loaded, and its unloading thread, which ends with the holder.
     pub fn start(engine: E, clock: Arc<dyn Clock>) -> std::io::Result<Arc<Self>> {
-        let held = kit::Holder::start(TextLoad(engine), Arc::new(HoldClock(clock)), THREAD)?;
+        let held = kit::Holder::start(TextLoad(engine), clock, THREAD)?;
         Ok(Arc::new(Self { held }))
     }
 
@@ -114,18 +100,13 @@ impl<E: Engine + 'static> Holder<E> {
         clock: Arc<dyn Clock>,
         budget: &Arc<kit::Budget>,
     ) -> std::io::Result<Arc<Self>> {
-        let held = kit::Holder::start_sharing(
-            TextLoad(engine),
-            Arc::new(HoldClock(clock)),
-            THREAD,
-            budget,
-            Error::NoRoom,
-        )?;
+        let held =
+            kit::Holder::start_sharing(TextLoad(engine), clock, THREAD, budget, Error::NoRoom)?;
         Ok(Arc::new(Self { held }))
     }
 
-    #[cfg(test)]
-    pub(crate) fn engine(&self) -> &E {
+    /// The engine it loads and answers with.
+    pub fn engine(&self) -> &E {
         &self.held.loader().0
     }
 
@@ -172,11 +153,10 @@ impl<E: Engine + 'static> TextHolder for Holder<E> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::lock;
     use super::*;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc;
+    use std::sync::{Mutex, MutexGuard};
     use std::thread;
     use std::time::Duration;
     use toolcrab_engine_kit::IDLE_MS;
@@ -204,12 +184,15 @@ mod tests {
         fn now_ms(&self) -> u64 {
             self.now.load(Ordering::SeqCst)
         }
-        fn steady_ms(&self) -> u64 {
-            0
-        }
         fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
             lock(&self.wakers).push(wake);
         }
+    }
+
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// An engine clock whose sleeps block until the test lets one pass, telling it each start.
