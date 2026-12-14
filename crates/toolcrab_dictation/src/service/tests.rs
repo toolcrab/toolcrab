@@ -695,6 +695,7 @@ impl Rig {
                     })
                 }))
             },
+            memory: Some(16 << 30),
             arbiter: self.arbiter.clone(),
         }
     }

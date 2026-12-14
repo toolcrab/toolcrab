@@ -398,7 +398,7 @@ impl FeatureUi for DictationFeatureUi {
                         .read_snapshot(|s| {
                             (
                                 removable(&s.downloaded, chosen.model().id),
-                                s.text_model.memory,
+                                s.memory,
                                 s.rewriter,
                             )
                         })

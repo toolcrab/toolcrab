@@ -781,6 +781,7 @@ fn system_deps(
         ducking,
         call_mode: service::system_call_mode(),
         sounder: Box::new(toolcrab_platform::SystemSounder(service::HEARD_SOUND)),
+        memory: toolcrab_platform::machine_facts().memory,
         arbiter,
     })
 }

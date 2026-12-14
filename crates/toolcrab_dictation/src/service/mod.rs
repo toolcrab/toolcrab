@@ -365,6 +365,8 @@ pub struct Deps {
     /// The app's text model service (its files, downloads and memory): the service configures
     /// and starts it at its start and stops it at `shutdown`.
     pub text: TextService,
+    /// The machine's memory in bytes, for the speech model advice; `None` when unknown.
+    pub memory: Option<u64>,
     /// The app's one voice at a time: a recording holds a `RecordingOn`, the probe hushes any
     /// voice, the replay takes the floor.
     pub arbiter: Arbiter,
@@ -509,6 +511,8 @@ pub struct Snapshot {
     /// The last text action that gave no text, until the next run; not kept across restarts.
     pub action_failure: Option<ActionFailure>,
     pub text_model: TextModels,
+    /// `Deps::memory`.
+    pub memory: Option<u64>,
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
@@ -1012,6 +1016,7 @@ impl DictationHandle {
             text: text.clone(),
             text_subscription: Some(text_subscription),
             text_models: TextModels::default(),
+            memory: deps.memory,
             mic: None,
             playback: None,
             arbiter: deps.arbiter,
@@ -1712,6 +1717,8 @@ struct Controller {
     text_subscription: Option<Subscription>,
     /// `text.status()` as last taken on this thread: one snapshot never reads two.
     text_models: TextModels,
+    /// `Deps::memory`.
+    memory: Option<u64>,
     mic: Option<MicProblem>,
     playback: Option<Playback>,
     arbiter: Arbiter,
@@ -1838,11 +1845,12 @@ impl Controller {
             }),
             review: self.review.clone(),
             saved_note: self.saved_note.clone(),
-            actions: actions::offered(&self.saved_actions, self.settings.text_model()),
+            actions: actions::offered(&self.saved_actions, self.text_models.chosen),
             rewriter: self.rewriter.ready(),
             action: self.rewriting.as_ref().map(Rewriting::running),
             action_failure: self.action_failure.clone(),
             text_model: self.text_models.clone(),
+            memory: self.memory,
             revision: 0,
             troubles: self
                 .troubles

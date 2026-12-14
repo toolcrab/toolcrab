@@ -151,7 +151,7 @@ impl Controller {
         if chain.is_empty() {
             return Err(Error::NoActionGiven);
         }
-        let model = self.settings.text_model();
+        let model = self.text_models.chosen;
         for action in &chain {
             actions::find(&self.saved_actions, action).map_err(Error::Action)?;
             if !actions::runs_on(action, model) {
@@ -195,7 +195,7 @@ impl Controller {
     /// offered and `extra` is none such either, the language model is not ready, or another
     /// action runs.
     pub(super) fn auto_actions(&mut self, id: &str, then: Then, extra: Option<&str>) -> bool {
-        let model = self.settings.text_model();
+        let model = self.text_models.chosen;
         let listed = &self.settings.auto_actions;
         let extra = extra.filter(|a| !listed.iter().any(|l| l == a));
         let mut chain: VecDeque<String> = listed
@@ -424,7 +424,7 @@ impl Controller {
             Err(error) => Err(error),
         };
         let ms = self.clock.now_ms().saturating_sub(r.started_at);
-        let model = super::text_model::text_model(self.settings.text_model())
+        let model = super::text_model::text_model(self.text_models.chosen)
             .file
             .id;
         let step = format!("dictation {}: action {} with model {model}", r.id, r.action);
