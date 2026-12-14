@@ -14,7 +14,7 @@ pub mod service;
 pub mod ui;
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, Ducking, MAX_DUCK_PERCENT, duck_level};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
-use toolcrab_engine_kit::{Budget, Clock, Keep};
+use toolcrab_engine_kit::{Budget, Keep, WallClock};
 use toolcrab_fetch::UreqHttp;
 use toolcrab_fetch::set::{HttpFetch, ModelState};
 use toolcrab_platform::{
@@ -378,17 +378,6 @@ pub fn settings() -> Vec<SettingSpec> {
 fn this_tier() -> Option<Tier> {
     let gpu = toolcrab_platform::capabilities().offers(Some(Capability::ModelGpu));
     toolcrab_tts::tier(gpu, toolcrab_platform::machine_facts().memory)
-}
-
-/// Wall time for the holder's idle unload.
-struct WallClock;
-
-impl Clock for WallClock {
-    fn now_ms(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64)
-    }
 }
 
 /// Makes `dir` and keeps it out of backups; a failure is logged and changes nothing else.

@@ -34,7 +34,7 @@ pub use deliver::{Delivery, Moment, NotPasted};
 use deliver::{Pending, Phase};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Version, Waiting};
 pub use filter::Filter;
-pub use holder::{Held, Holder, TextHolder};
+pub use holder::{Held, TextHolder};
 pub use model_files::ModelRefusal;
 pub use note::{NoteState, SavedNote};
 pub use outlet::{Kept, Outlet, SystemOutlet};
@@ -362,8 +362,8 @@ pub struct Deps {
     /// The language model of the text actions, told whether the chosen text model is there
     /// (`Rewriter::model_present`).
     pub rewriter: Arc<dyn Rewriter>,
-    /// The text model's files, downloads and memory; stopped, the service starts it and stops it
-    /// at `shutdown`.
+    /// The app's text model service (its files, downloads and memory): the service configures
+    /// and starts it at its start and stops it at `shutdown`.
     pub text: TextService,
     /// The app's one voice at a time: a recording holds a `RecordingOn`, the probe hushes any
     /// voice, the replay takes the floor.
@@ -1039,9 +1039,16 @@ impl DictationHandle {
             tx: calls.clone(),
             shared: shared.clone(),
         };
-        let thread = thread::Builder::new()
+        let thread = match thread::Builder::new()
             .name("toolcrab-dictation".into())
-            .spawn(move || controller.run(&inbox))?;
+            .spawn(move || controller.run(&inbox))
+        {
+            Ok(thread) => thread,
+            Err(error) => {
+                text.stop();
+                return Err(error.into());
+            }
+        };
         Ok(Self {
             calls,
             shared,
@@ -1068,7 +1075,8 @@ impl DictationHandle {
     pub fn text_model_delete(&self, kind: ModelKind) -> Result<bool, Error> {
         // Here, not on the controller: the wait for a running answer would freeze it.
         let deleted = self.text.delete(kind).map_err(Error::from);
-        self.call(Call::TextLook)?;
+        // A controller that just shut down does not undo the deletion.
+        let _ = self.call(Call::TextLook);
         deleted
     }
 
@@ -4243,6 +4251,7 @@ impl Controller {
         self.downloads.cancel();
         self.text_subscription = None;
         self.text.stop();
+        self.look_at_text();
         self.end_recording();
         self.probe_cancel();
         self.stop_playback();

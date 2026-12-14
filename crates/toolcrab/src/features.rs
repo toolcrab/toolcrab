@@ -10,9 +10,13 @@ use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::selection::{PressEngine, SelectionHub};
 use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
-use toolcrab_engine_kit::Budget;
+use toolcrab_engine_kit::{Budget, WallClock};
+use toolcrab_fetch::UreqHttp;
+use toolcrab_fetch::set::HttpFetch;
 use toolcrab_platform::Capability;
 use toolcrab_speech::arbiter::Arbiter;
+use toolcrab_text::holder::Holder;
+use toolcrab_text::service::{Parts, TextService};
 use toolcrab_ui::feature::{HasUi, UiRegistry};
 use toolcrab_ui::host::Host;
 use toolcrab_ui::{Presentation, t};
@@ -78,6 +82,29 @@ fn memory_budget(memory: Option<u64>) -> u64 {
         .map_or(u64::MAX, |bytes| bytes / 2)
 }
 
+/// The app's one text model service, its model counted in `budget`. Cheap: the folder, the
+/// fetch and the holder are made at its `start`.
+fn text_service(budget: Arc<Budget>) -> TextService {
+    TextService::new(Box::new(move || {
+        let budget = budget.clone();
+        Ok(Parts {
+            models: toolcrab_platform::app_dirs()
+                .map_err(std::io::Error::other)?
+                .data
+                .join("models"),
+            fetch: Arc::new(HttpFetch(UreqHttp::new())),
+            memory: toolcrab_platform::machine_facts().memory,
+            holder: Box::new(move || {
+                Ok(Holder::start_sharing(
+                    toolcrab_llm::llama::Llama,
+                    Arc::new(WallClock),
+                    &budget,
+                )?)
+            }),
+        })
+    }))
+}
+
 /// The clipboard feature on the app's one hub of selections and one press engine, and clones
 /// of both for the pill, so the two press through the same marks, with the clipboard's
 /// `KeptCheck`.
@@ -127,7 +154,7 @@ pub fn all_features() -> AppFeatures {
             .with_notifier(notifier.clone())
             .with_ducking(ducking.clone())
             .with_arbiter(arbiter.clone())
-            .with_budget(budget.clone()),
+            .with_text(text_service(budget.clone())),
     );
     app.add(
         toolcrab_read_aloud::ReadAloudFeature::default()

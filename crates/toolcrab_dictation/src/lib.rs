@@ -21,7 +21,6 @@ use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, Ducking, MAX_DUCK_PERCENT};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
-use toolcrab_engine_kit::Budget;
 use toolcrab_platform::{BackupExclusionError, Capability, Permission};
 use toolcrab_speech::LangCode;
 use toolcrab_speech::arbiter::Arbiter;
@@ -37,10 +36,9 @@ use service::retention::AudioDays;
 use service::review::{AfterStop, ReviewHotkey};
 use service::text_model::{DEFAULT_TEXT_MODEL, TEXT_MODELS};
 use service::{
-    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HoldClock, Holder, HttpFetch, Keep,
-    KeepAwake, ModelKind, SystemClock, SystemOutlet, TextService, WhisperEngines,
+    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, Keep, KeepAwake, ModelKind,
+    SystemClock, SystemOutlet, TextService, WhisperEngines,
 };
-use toolcrab_text::service::Parts;
 
 pub const ID: &str = "dictation";
 
@@ -763,38 +761,20 @@ pub fn fresh_model(memory: Option<u64>) -> Option<&'static str> {
     memory.map(|memory| model_for(&this_machine(memory)))
 }
 
-/// The real parts, the folders under the app's data folder; the text model counted in `budget`
-/// when there is one.
+/// The real parts, the folders under the app's data folder, over `text`, the app's text model
+/// service.
 fn system_deps(
     notifier: Notifier,
     ducking: Ducking,
     arbiter: Arbiter,
-    budget: Option<Arc<Budget>>,
+    text: Option<TextService>,
 ) -> Result<Deps> {
+    let text = text.ok_or_else(|| anyhow!("dictation was built without the text service"))?;
     let data = toolcrab_platform::app_dirs()?.data;
     let models = data.join("models");
     keep_out_of_backups(&models);
     let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
     let fetch: Arc<dyn service::Fetch> = Arc::new(HttpFetch(UreqHttp::new()));
-    let (hold_clock, text_models, text_fetch) = (clock.clone(), models.clone(), fetch.clone());
-    let text = TextService::new(Box::new(move || {
-        let (hold_clock, budget) = (hold_clock.clone(), budget.clone());
-        Ok(Parts {
-            models: text_models.clone(),
-            fetch: text_fetch.clone(),
-            memory: toolcrab_platform::machine_facts().memory,
-            holder: Box::new(move || {
-                let clock = Arc::new(HoldClock(hold_clock.clone()));
-                let holder: Arc<dyn service::TextHolder> = match &budget {
-                    Some(budget) => {
-                        Holder::start_sharing(toolcrab_llm::llama::Llama, clock, budget)?
-                    }
-                    None => Holder::start(toolcrab_llm::llama::Llama, clock)?,
-                };
-                Ok(holder)
-            }),
-        })
-    }));
     Ok(Deps {
         rewriter: Arc::new(service::ModelRewriter::new(text.clone())),
         text,
@@ -817,7 +797,7 @@ fn system_deps(
 }
 
 /// Builds the service's parts from what the app shares (`DictationFeature::deps`).
-type MakeDeps = dyn Fn(Notifier, Ducking, Arbiter, Option<Arc<Budget>>) -> Result<Deps>;
+type MakeDeps = dyn Fn(Notifier, Ducking, Arbiter, Option<TextService>) -> Result<Deps>;
 
 pub struct DictationFeature {
     shared: Arc<Shared>,
@@ -826,8 +806,8 @@ pub struct DictationFeature {
     ducking: Ducking,
     /// Where a recording stops other voices and the replay takes its turn.
     arbiter: Arbiter,
-    /// The memory limit the text model shares with the other models; none: no limit.
-    budget: Option<Arc<Budget>>,
+    /// The app's text model service, which dictation starts and stops.
+    text: Option<TextService>,
     /// The microphone permission a start needs, and the request of the system's prompt (never
     /// a pane).
     permission: fn() -> Permission,
@@ -845,7 +825,7 @@ impl Default for DictationFeature {
             notifier: Notifier::default(),
             ducking: Ducking::default(),
             arbiter: Arbiter::default(),
-            budget: None,
+            text: None,
             permission: toolcrab_platform::microphone_gate,
             request: toolcrab_platform::prompt_microphone,
             explain: toolcrab_platform::microphone,
@@ -873,9 +853,10 @@ impl DictationFeature {
         self
     }
 
-    /// Counts the text model in `budget`, the memory limit the app's models share.
-    pub fn with_budget(mut self, budget: Arc<Budget>) -> Self {
-        self.budget = Some(budget);
+    /// Uses `text`, the app's text model service: configured, started and stopped with each
+    /// dictation start and stop.
+    pub fn with_text(mut self, text: TextService) -> Self {
+        self.text = Some(text);
         self
     }
 
@@ -919,7 +900,7 @@ impl Feature for DictationFeature {
             self.notifier.clone(),
             self.ducking.clone(),
             self.arbiter.clone(),
-            self.budget.clone(),
+            self.text.clone(),
         )?;
         let settings = lock(&self.shared.settings).clone();
         let handle = DictationHandle::start(deps, settings)?;
@@ -1423,7 +1404,7 @@ mod feature_tests {
             notifier: Notifier::default(),
             ducking: Ducking::default(),
             arbiter: Arbiter::default(),
-            budget: None,
+            text: None,
             permission,
             request,
             explain: permission,
@@ -2319,24 +2300,24 @@ mod feature_tests {
     }
 
     #[test]
-    fn the_budget_of_the_builder_reaches_the_parts_and_none_without_it() {
-        let budget = Arc::new(Budget::new(1_000));
-        for given in [Some(budget.clone()), None] {
-            let rig = Rc::new(rig("feature-budget"));
+    fn the_text_service_of_the_builder_reaches_the_parts_and_none_without_it() {
+        let text = TextService::new(Box::new(|| Err(std::io::Error::other("never started"))));
+        for given in [Some(text.clone()), None] {
+            let rig = Rc::new(rig("feature-text"));
             let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
             let (rig2, seen2) = (rig.clone(), seen.clone());
             let mut feature = DictationFeature {
                 permission: granted,
                 request: || false,
                 explain: granted,
-                deps: Box::new(move |_, _, _, budget| {
-                    seen2.borrow_mut().push(budget);
+                deps: Box::new(move |_, _, _, text| {
+                    seen2.borrow_mut().push(text);
                     Ok(rig2.deps())
                 }),
                 ..DictationFeature::default()
             };
-            if let Some(budget) = &given {
-                feature = feature.with_budget(budget.clone());
+            if let Some(text) = &given {
+                feature = feature.with_text(text.clone());
             }
             let mut registry = Registry::default();
             registry.register(Box::new(feature));
@@ -2346,7 +2327,7 @@ mod feature_tests {
             assert_eq!(seen.len(), 1, "one start");
             assert_eq!(seen[0].is_some(), given.is_some());
             if let (Some(given), Some(passed)) = (&given, &seen[0]) {
-                assert!(Arc::ptr_eq(given, passed), "the same budget, not a copy");
+                assert!(given.same(passed), "the same service, not a copy");
             }
         }
     }
@@ -2360,7 +2341,7 @@ mod feature_tests {
             notifier: Notifier::default(),
             ducking: Ducking::default(),
             arbiter: Arbiter::default(),
-            budget: None,
+            text: None,
             permission: granted,
             request: || false,
             explain: granted,
