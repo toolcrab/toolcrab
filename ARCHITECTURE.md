@@ -131,7 +131,7 @@ Rules the diagram encodes:
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
-| `toolcrab_engine_kit` | What the local engines share, std only: `cpu_threads` (half of the logical cores, 1 to 8), and `hold`: `Holder`, one loaded model at a time, loaded by the first use, unloaded after its `Keep` of idle time on an injected `Clock` (the text model's and the speech model's holder); `budget`: `Budget`, one byte limit shared by holders, where a load unloads idle models of the others least recently used first, never a busy one, a lone model over the limit still loads, and a load that cannot fit fails with `NoRoom` |
+| `toolcrab_engine_kit` | What the local engines share, std only: `cpu_threads` (half of the logical cores, 1 to 8), and `hold`: `Holder`, one loaded model at a time, loaded by the first use, unloaded after its `Keep` of idle time on an injected `Clock` (the text model's, the speech model's and dictation's recognition engines' holders); `budget`: `Budget`, one byte limit shared by holders, where a load unloads idle models of the others least recently used first, never a busy one, a lone model over the limit still loads, and a load that cannot fit fails with `NoRoom` |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
 | `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), `helper_path` (the helper as an absolute path: `TOOLCRAB_TTS_HELPER`, else the file beside the running program), a scripted `fake` engine, `prepare` (input text to pieces with time budgets), `models` (`ModelSet`: a voice model and its codec, downloaded as one set through `toolcrab_fetch::set`; the `Q8` and `Q4` sets pinned to one Hugging Face revision, `ModelSet::of(Quant)`), `voices` (the fixed set of 102 reference voices for the eight reading languages, `.rvq` + spoken text + the voice's recorded sample (`.ogg`, made by `scripts/record-voice-samples.sh`) embedded from `voices/<lang>/`; `write_to(dir)` puts a voice's file where the helper reads it), `tier` (quantisation and steps per machine, or not offered) and `hold` (the model in a `toolcrab_engine_kit::Holder`; unload ends the helper). A test-only scripted helper (`testing/fake_helper.rs`) never ships |
 | `toolcrab_cli` | `toolcrab-cli`, the Windows console entry: runs `toolcrab.exe` with the same arguments |
@@ -788,8 +788,10 @@ for its `Keep` (at once, 5 minutes, while running) on an injected `Clock`; a use
 the unload waits and loads again. A model the engine reports gone (`Load::alive`: a helper that
 died or was cancelled) is dropped and the next use loads again. The text model's holder
 (`toolcrab_dictation::service::holder`) and the speech model's (`toolcrab_tts::hold`, unload =
-the helper process ends) are this one. The speech worker of dictation keeps its own idle drop
-(`IDLE`) in its job loop. `cpu_threads` is the one CPU thread rule of whisper.cpp and llama.cpp;
+the helper process ends) are this one, and so is the dictation worker's (`worker.rs`): Whisper and
+its VAD, kept 5 minutes, started with `Holder::start`, outside the `Budget`. Counted in the limit,
+the recognition and text models would unload each other in every dictation with clean-up on
+machines where the two do not fit. `cpu_threads` is the one CPU thread rule of whisper.cpp and llama.cpp;
 the `toolcrab-tts` helper's own default differs (half of the logical cores rounded down, no cap).
 Holders started with `Holder::start_sharing` share one `Budget` (a byte limit from the caller):
 before a load, idle models of the other holders unload, least recently used first, never a busy
@@ -1132,7 +1134,8 @@ OpenMP elsewhere.
 | Thread | Role |
 | --- | --- |
 | `toolcrab-dictation` | Controller: owns the dictations, every store write, the pasteboard outlet and playback; publishes a `Snapshot` after each change. Holds the arbiter's recording while a dictation records; its replay takes the arbiter's floor, and a replay another voice stopped comes back as `Msg::Silenced` |
-| `toolcrab-dictation-worker` | Decodes one job at a time; drops the engines after 5 minutes idle |
+| `toolcrab-dictation-worker` | Decodes one job at a time on the engines of its holder; unloads them at quit |
+| `toolcrab-speech-model` (`worker.rs`) | Unloads Whisper and its VAD once idle for 5 minutes (`toolcrab_engine_kit::Holder`) |
 | `toolcrab-dictation-rewrite` | One text action at a time; each result is a new version, so Undo steps back one action |
 | `toolcrab-dictation-calls` (`src/calls.rs`) | Runs changing commands off the main thread; answers at once with a call number for `dictation.status --call` |
 | `toolcrab-text-model` (`holder.rs`) | Unloads the text model once it has been idle for its `text_model_keep` (`toolcrab_engine_kit::Holder`) |

@@ -236,7 +236,7 @@ impl Speaker for CpalSpeaker {
 }
 
 /// Loads the recognizer from a model file and the speech detector from the VAD file.
-pub trait Engines: Send {
+pub trait Engines: Send + Sync {
     #[allow(clippy::type_complexity)]
     fn load(&self, model: &Path, vad: &Path)
     -> Result<(Box<dyn Recognizer>, Box<dyn Vad>), String>;

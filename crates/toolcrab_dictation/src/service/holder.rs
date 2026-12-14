@@ -81,7 +81,7 @@ impl<E: Engine + 'static> Load for TextLoad<E> {
 }
 
 /// The service's clock as the holder's.
-struct HoldClock(Arc<dyn Clock>);
+pub(super) struct HoldClock(pub(super) Arc<dyn Clock>);
 
 impl kit::Clock for HoldClock {
     fn now_ms(&self) -> u64 {

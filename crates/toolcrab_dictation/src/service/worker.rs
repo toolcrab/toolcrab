@@ -1,26 +1,26 @@
 //! The worker thread `toolcrab-dictation-worker`: decodes the recorded audio of one job at a
-//! time and reports each chunk as it is done, then a draft of the unfinished end when asked. It
-//! loads the engines for a preload or the first job, keeps them while jobs come, drops them after
-//! `IDLE` without one and loads others for a job with other model files.
+//! time and reports each chunk as it is done, then a draft of the unfinished end when asked. The
+//! engines live in a `toolcrab_engine_kit::Holder` of the worker: loaded by a preload or a job,
+//! unloaded after five minutes without one by the holder's thread `toolcrab-speech-model`, and
+//! loaded again for a job with other model files.
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
+use toolcrab_engine_kit::{Holder, Keep, Load};
 use toolcrab_speech::SAMPLE_RATE;
 use toolcrab_speech::cut::MAX_CHUNK;
 use toolcrab_speech::engine::{Recognizer, Vad};
 use toolcrab_speech::pipeline::{Carry, ChunkText, Draft, Policy, preview, transcribe_window};
 use toolcrab_speech::wav;
 
-use super::{Clock, Engines, Msg};
+use super::holder::HoldClock;
+use super::{Clock, Engines, Msg, lock};
 
-/// The engines are dropped after this long without a job. Ours.
-pub const IDLE: Duration = Duration::from_secs(5 * 60);
 /// The longest stretch of audio read and decoded at once: 5 minutes. Ours.
 pub const WINDOW: u32 = SAMPLE_RATE * 300;
 
@@ -125,8 +125,6 @@ enum Order {
     Job(Box<Job>),
     /// Load the engines of these files unless they are loaded.
     Preload(ModelFiles),
-    /// The clock jumped: look at the idle time again.
-    Tick,
     Stop,
 }
 
@@ -143,13 +141,14 @@ impl Worker {
         reports: Sender<Msg>,
     ) -> io::Result<Self> {
         let (orders, inbox) = mpsc::channel();
-        let tick = orders.clone();
-        clock.on_jump(Box::new(move || {
-            let _ = tick.send(Order::Tick);
-        }));
+        let holder = Holder::start(
+            SpeechLoad(engines),
+            Arc::new(HoldClock(clock.clone())),
+            "toolcrab-speech-model",
+        )?;
         let thread = thread::Builder::new()
             .name("toolcrab-dictation-worker".into())
-            .spawn(move || run(engines.as_ref(), clock.as_ref(), &inbox, &reports))?;
+            .spawn(move || run(&holder, clock.as_ref(), &inbox, &reports))?;
         Ok(Self {
             orders,
             thread: Some(thread),
@@ -174,75 +173,98 @@ impl Drop for Worker {
     }
 }
 
-struct Loaded {
-    files: ModelFiles,
-    rec: Box<dyn Recognizer>,
-    vad: Box<dyn Vad>,
+/// Loads the engines of the model files of a job.
+struct SpeechLoad(Box<dyn Engines>);
+
+/// The recognizer and the speech detector of one model; the holder runs one job at a time, so
+/// the lock is never waited for.
+struct Speech(Mutex<(Box<dyn Recognizer>, Box<dyn Vad>)>);
+
+impl Drop for Speech {
+    fn drop(&mut self) {
+        log::debug!("the speech model was unloaded");
+    }
 }
 
-fn run(engines: &dyn Engines, clock: &dyn Clock, inbox: &Receiver<Order>, reports: &Sender<Msg>) {
-    let idle_ms = IDLE.as_millis() as u64;
-    let mut loaded: Option<Loaded> = None;
-    let mut last_used = clock.now_ms();
-    loop {
-        let order = if loaded.is_some() {
-            let left = idle_ms.saturating_sub(clock.now_ms().saturating_sub(last_used));
-            match inbox.recv_timeout(Duration::from_millis(left)) {
-                Ok(order) => Some(order),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-        } else {
-            match inbox.recv() {
-                Ok(order) => Some(order),
-                Err(_) => return,
-            }
-        };
+enum LoadError {
+    Cancelled,
+    NoChoice,
+    Failed(String),
+}
+
+impl Load for SpeechLoad {
+    type Key = ModelFiles;
+    type Loaded = Speech;
+    type Error = LoadError;
+
+    fn load(&self, files: &ModelFiles) -> Result<Speech, LoadError> {
+        let engines = self
+            .0
+            .load(&files.model, &files.vad)
+            .map_err(|error| LoadError::Failed(format!("cannot load the speech model: {error}")))?;
+        log::debug!("the speech model was loaded");
+        Ok(Speech(Mutex::new(engines)))
+    }
+
+    fn no_choice(&self) -> LoadError {
+        LoadError::NoChoice
+    }
+
+    fn cancelled(&self) -> LoadError {
+        LoadError::Cancelled
+    }
+}
+
+fn run(
+    holder: &Holder<SpeechLoad>,
+    clock: &dyn Clock,
+    inbox: &Receiver<Order>,
+    reports: &Sender<Msg>,
+) {
+    while let Ok(order) = inbox.recv() {
         match order {
-            Some(Order::Stop) => return,
-            Some(Order::Job(job)) => {
-                let report = run_job(&mut loaded, engines, clock, *job, reports);
+            Order::Stop => break,
+            Order::Job(job) => {
+                let report = run_job(holder, clock, *job, reports);
                 let _ = reports.send(Msg::Work(report));
-                last_used = clock.now_ms();
             }
-            Some(Order::Preload(files)) => {
-                if let Err(error) = load(&mut loaded, engines, files) {
+            Order::Preload(files) => {
+                holder.configure(files, Keep::FiveMinutes);
+                let never = AtomicBool::new(false);
+                if let Err(LoadError::Failed(error)) = holder.run(&never, |_| Ok(())) {
                     log::warn!("cannot preload the speech model: {error}");
                 }
-                last_used = clock.now_ms();
             }
-            Some(Order::Tick) | None => {}
-        }
-        if loaded.is_some() && clock.now_ms().saturating_sub(last_used) >= idle_ms {
-            loaded = None;
         }
     }
-}
-
-fn load(
-    loaded: &mut Option<Loaded>,
-    engines: &dyn Engines,
-    files: ModelFiles,
-) -> Result<(), String> {
-    if loaded.as_ref().is_some_and(|l| l.files == files) {
-        return Ok(());
-    }
-    // The old engines go first: two models at once may not fit in memory.
-    *loaded = None;
-    let (rec, vad) = engines
-        .load(&files.model, &files.vad)
-        .map_err(|error| format!("cannot load the speech model: {error}"))?;
-    *loaded = Some(Loaded { files, rec, vad });
-    Ok(())
+    // Here, not at the holder's drop: its unloading thread may hold the last `Arc` a moment.
+    holder.without(|_| true, &mut || {});
 }
 
 fn run_job(
-    loaded: &mut Option<Loaded>,
-    engines: &dyn Engines,
+    holder: &Holder<SpeechLoad>,
     clock: &dyn Clock,
     job: Job,
     reports: &Sender<Msg>,
 ) -> Report {
+    let id = job.id.clone();
+    let abort = job.abort.clone();
+    holder.configure(job.files.clone(), Keep::FiveMinutes);
+    let error = match holder.run(&abort, |speech| Ok(transcribe(speech, clock, job, reports))) {
+        Ok(report) => return report,
+        Err(LoadError::Cancelled) => return Report::Aborted { id },
+        Err(LoadError::NoChoice) => "no speech model is chosen".to_string(),
+        Err(LoadError::Failed(error)) => error,
+    };
+    Report::Failed {
+        id,
+        error,
+        failure: Failure::Model,
+    }
+}
+
+/// The rest of a job once its engines are loaded; reports its chunks, and returns its last report.
+fn transcribe(speech: &Speech, clock: &dyn Clock, job: Job, reports: &Sender<Msg>) -> Report {
     let Job {
         id,
         audio,
@@ -250,7 +272,7 @@ fn run_job(
         from,
         to,
         last,
-        files,
+        files: _,
         policy,
         mut carry,
         abort,
@@ -258,17 +280,8 @@ fn run_job(
         draft,
         drafted_to,
     } = job;
-    if abort.load(Ordering::Relaxed) {
-        return Report::Aborted { id };
-    }
-    if let Err(error) = load(loaded, engines, files) {
-        return Report::Failed {
-            id,
-            error,
-            failure: Failure::Model,
-        };
-    }
-    let engines = loaded.as_mut().expect("loaded above");
+    let mut engines = lock(&speech.0);
+    let (rec, vad) = &mut *engines;
     let mut reported = false;
     let mut on_chunk = |chunk: ChunkText| {
         reported = true;
@@ -301,8 +314,8 @@ fn run_job(
                 from,
                 last_window,
                 carry,
-                engines.vad.as_mut(),
-                engines.rec.as_mut(),
+                vad.as_mut(),
+                rec.as_mut(),
                 &policy,
                 &abort,
                 &mut on_chunk,
@@ -347,7 +360,7 @@ fn run_job(
         let made = wav::read_range(&audio, start, to)
             .map_err(|error| format!("cannot read the recording: {error}"))
             .and_then(|samples| {
-                let (vad, rec) = (engines.vad.as_mut(), engines.rec.as_mut());
+                let (vad, rec) = (vad.as_mut(), rec.as_mut());
                 preview(&samples, start, after, &carry, vad, rec, &policy, &stop)
                     .map_err(|e| e.to_string())
             });

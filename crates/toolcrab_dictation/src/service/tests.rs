@@ -10,6 +10,7 @@ use std::time::Instant;
 use rtrb::{Consumer, Producer};
 use toolcrab_core::notice::{Detail, Glance};
 use toolcrab_core::testing::TempDir;
+use toolcrab_engine_kit::IDLE_MS;
 use toolcrab_platform::AppId;
 use toolcrab_speech::capture::{Format, Signals};
 use toolcrab_speech::engine::{Detected, Detection, Segment};
@@ -23,7 +24,6 @@ use super::dictation::{Action, ChunkSource, Mark};
 use super::drafts::{COMMAND_SILENCE, DRAFT_STEP_MIN, DRAFT_TOO_SLOW_MS};
 use super::outlet::{Call as Out, FakeOutlet};
 use super::voice::Command;
-use super::worker::IDLE;
 use super::*;
 
 /// 2026-11-25 14:22:33.250 UTC.
@@ -1859,7 +1859,7 @@ fn the_model_is_preloaded_at_the_start_only_when_it_is_there_and_not_loaded() {
     assert_ne!(id, id2);
     wait_state(&handle, &id2, State::Done);
     assert_eq!(rig.loads(), 1, "loaded already: nothing happens");
-    rig.clock.advance(IDLE.as_millis() as u64);
+    rig.clock.advance(IDLE_MS);
     wait_for("the drop", || rig.engines.drops.load(Ordering::SeqCst) == 1);
     let id3 = handle.start_recording().unwrap();
     wait_for("the preload after the idle drop", || rig.loads() == 2);
@@ -1932,7 +1932,7 @@ fn engines_are_dropped_after_five_idle_minutes_and_follow_the_model_setting() {
     let handle = rig.start();
     let id = rig.dictate(&handle, &one(1));
     wait_state(&handle, &id, State::Done);
-    let idle = IDLE.as_millis() as u64;
+    let idle = IDLE_MS;
     rig.clock.advance(idle - 1);
     thread::sleep(Duration::from_millis(20));
     assert_eq!(rig.engines.drops.load(Ordering::SeqCst), 0, "1 ms early");
