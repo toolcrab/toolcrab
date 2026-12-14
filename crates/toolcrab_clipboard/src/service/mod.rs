@@ -868,7 +868,7 @@ impl ClipboardService {
             shared: shared.clone(),
         };
         let thread = thread::spawn(move || {
-            keep_out_of_backups(&dir, exclude_from_backup);
+            toolcrab_platform::keep_out_of_backups_with(&dir, exclude_from_backup);
             worker.run(start_count, poll_interval, stopped)
         });
         Self {
@@ -1317,32 +1317,6 @@ impl Worker {
     }
 }
 
-/// Makes the history folder (the owner's only, like every app folder) and asks for it to be
-/// left out of backups, at every start: a folder made anew has lost the flag.
-fn keep_out_of_backups(
-    dir: &Path,
-    exclude: impl FnOnce(&Path) -> Result<(), BackupExclusionError>,
-) {
-    let result = toolcrab_platform::owner_only::create_dirs(dir)
-        .map_err(|error| {
-            BackupExclusionError::Failed(format!("cannot create {}: {error}", dir.display()))
-        })
-        .and_then(|()| exclude(dir));
-    if let Some(note) = backup_note(&result) {
-        log::warn!("{note}");
-    }
-}
-
-/// The log line for a backup exclusion: none when it worked or the OS has no such flag.
-fn backup_note(result: &Result<(), BackupExclusionError>) -> Option<String> {
-    match result {
-        Ok(()) | Err(BackupExclusionError::Unsupported) => None,
-        Err(BackupExclusionError::Failed(reason)) => Some(format!(
-            "the clipboard history is not excluded from backups: {reason}"
-        )),
-    }
-}
-
 /// Writes the formatting of a text or link copy to `rich/`; a flavour that cannot be
 /// written is dropped (the entry stays plain rather than being lost).
 fn store_rich(store: &Store, kind: &EntryKind, rich: &RichText) -> Option<RichFiles> {
@@ -1652,23 +1626,6 @@ mod tests {
         assert!(entries[0].created_at > 1_700_000_000);
         drop(service);
         assert_eq!(saved_texts(&dir), ["hello"]);
-    }
-
-    #[test]
-    fn only_a_failed_backup_exclusion_is_logged() {
-        assert_eq!(backup_note(&Ok(())), None);
-        assert_eq!(
-            backup_note(&Err(BackupExclusionError::Unsupported)),
-            None,
-            "an OS without the flag is no error"
-        );
-        let note = backup_note(&Err(BackupExclusionError::Failed("disk says no".into())));
-        assert!(
-            note.as_deref().is_some_and(|note| note
-                .starts_with("the clipboard history is not excluded from backups: ")
-                && note.contains("disk says no")),
-            "{note:?}"
-        );
     }
 
     #[test]

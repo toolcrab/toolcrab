@@ -380,19 +380,6 @@ fn this_tier() -> Option<Tier> {
     toolcrab_tts::tier(gpu, toolcrab_platform::machine_facts().memory)
 }
 
-/// Makes `dir` and keeps it out of backups; a failure is logged and changes nothing else.
-fn keep_out_of_backups(dir: &std::path::Path) {
-    let result = toolcrab_platform::owner_only::create_dirs(dir)
-        .map_err(|error| toolcrab_platform::BackupExclusionError::Failed(error.to_string()))
-        .and_then(|()| toolcrab_platform::exclude_from_backup(dir));
-    if let Err(toolcrab_platform::BackupExclusionError::Failed(why)) = result {
-        log::warn!(
-            "read aloud: {} is not excluded from backups: {why}",
-            dir.display()
-        );
-    }
-}
-
 /// The default output device. A cue opens it on a thread of its own, as the open may take a
 /// moment and a cue may be asked for on the main thread. A notice goes to `Tell`.
 struct SystemSounds(Arbiter, Tell);
@@ -485,7 +472,7 @@ fn start_system(
         set: ModelSet::of(tier.quant),
         fetch: Arc::new(HttpFetch(UreqHttp::new())),
         engine: Box::new(move || {
-            keep_out_of_backups(&models);
+            toolcrab_platform::keep_out_of_backups(&models);
             toolcrab_tts::helper_path().map(ProcessEngine::new)
         }),
         clock: Arc::new(WallClock),

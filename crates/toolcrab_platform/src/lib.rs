@@ -378,6 +378,40 @@ pub fn exclude_from_backup(dir: &std::path::Path) -> Result<(), BackupExclusionE
     }
 }
 
+/// Makes `dir` (the owner's only) and asks the OS to leave it out of backups; call it at every
+/// start, as a folder made anew has lost the flag. A failure is logged and changes nothing
+/// else; an OS without such a flag is no failure.
+pub fn keep_out_of_backups(dir: &std::path::Path) {
+    keep_out_of_backups_with(dir, exclude_from_backup);
+}
+
+/// `keep_out_of_backups` with `exclude` in place of the OS call, for a caller whose tests stand
+/// in for it.
+pub fn keep_out_of_backups_with(
+    dir: &std::path::Path,
+    exclude: impl FnOnce(&std::path::Path) -> Result<(), BackupExclusionError>,
+) {
+    let result = owner_only::create_dirs(dir)
+        .map_err(|error| {
+            BackupExclusionError::Failed(format!("cannot create {}: {error}", dir.display()))
+        })
+        .and_then(|()| exclude(dir));
+    if let Some(note) = backup_note(dir, &result) {
+        log::warn!("{note}");
+    }
+}
+
+/// The log line for a backup exclusion of `dir`: none when it worked or the OS has no such flag.
+fn backup_note(dir: &std::path::Path, result: &Result<(), BackupExclusionError>) -> Option<String> {
+    match result {
+        Ok(()) | Err(BackupExclusionError::Unsupported) => None,
+        Err(BackupExclusionError::Failed(reason)) => Some(format!(
+            "{} is not excluded from backups: {reason}",
+            dir.display()
+        )),
+    }
+}
+
 /// What one copy put on the pasteboard, already reduced to the one form worth keeping.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PasteboardContent {
@@ -2969,6 +3003,28 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_failed_backup_exclusion_is_logged() {
+        use super::{BackupExclusionError, backup_note};
+        let dir = std::path::Path::new("/tmp/history");
+        assert_eq!(backup_note(dir, &Ok(())), None);
+        assert_eq!(
+            backup_note(dir, &Err(BackupExclusionError::Unsupported)),
+            None,
+            "an OS without the flag is no error"
+        );
+        let note = backup_note(
+            dir,
+            &Err(BackupExclusionError::Failed("disk says no".into())),
+        );
+        assert!(
+            note.as_deref().is_some_and(|note| note
+                .starts_with("/tmp/history is not excluded from backups: ")
+                && note.contains("disk says no")),
+            "{note:?}"
+        );
+    }
+
     #[test]
     fn only_a_busy_or_untouched_write_error_says_the_clipboard_was_not_changed() {
         let plain = anyhow::anyhow!("the formatting was not written");

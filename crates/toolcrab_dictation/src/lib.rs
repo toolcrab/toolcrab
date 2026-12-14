@@ -10,7 +10,6 @@ pub mod commands;
 pub mod service;
 pub mod ui;
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -21,7 +20,7 @@ use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, Ducking, MAX_DUCK_PERCENT};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
-use toolcrab_platform::{BackupExclusionError, Capability, Permission};
+use toolcrab_platform::{Capability, Permission};
 use toolcrab_speech::LangCode;
 use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_speech::download::UreqHttp;
@@ -727,16 +726,6 @@ impl KeepAwake for SystemAwake {
     }
 }
 
-/// Makes `dir` and keeps it out of backups; a failure is logged and changes nothing else.
-fn keep_out_of_backups(dir: &Path) {
-    let result = toolcrab_platform::owner_only::create_dirs(dir)
-        .map_err(|error| BackupExclusionError::Failed(format!("{}: {error}", dir.display())))
-        .and_then(|()| toolcrab_platform::exclude_from_backup(dir));
-    if let Err(BackupExclusionError::Failed(why)) = result {
-        log::warn!("the speech models are not excluded from backups: {why}");
-    }
-}
-
 /// `models::Facts` of this computer with `memory` bytes.
 pub(crate) fn this_machine(memory: u64) -> Facts {
     Facts {
@@ -772,7 +761,7 @@ fn system_deps(
     let text = text.ok_or_else(|| anyhow!("dictation was built without the text service"))?;
     let data = toolcrab_platform::app_dirs()?.data;
     let models = data.join("models");
-    keep_out_of_backups(&models);
+    toolcrab_platform::keep_out_of_backups(&models);
     let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
     let fetch: Arc<dyn service::Fetch> = Arc::new(HttpFetch(UreqHttp::new()));
     Ok(Deps {
