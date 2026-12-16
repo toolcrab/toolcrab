@@ -39,7 +39,9 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability, CaretSide};
 use toolcrab_speech::recorder::BANDS;
-use toolcrab_ui::action_row::{GroupClick, Measured, action_group, label_width, more_width};
+use toolcrab_ui::action_row::{
+    GET_MODEL, GroupClick, Measured, action_group, label_width, line_content, more_width,
+};
 use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::panel::{Anchor, Firmness, Occupant, PanelWindow, Wanted, reads_caret};
 use toolcrab_ui::popup_tip::PopupTips;
@@ -48,14 +50,14 @@ use toolcrab_ui::{Lucide, host, hotkeys, key, labelled_icon_button, named, t};
 use super::DictationModel;
 use super::contract::dictation_settings;
 use super::panel_actions::{
-    self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, ReviewActions, Stamp, Translate,
-    cancel_command, run_command, translate_command, translate_width, undo_command,
+    self, FieldShows, ReviewActions, Stamp, Translate, cancel_command, run_command,
+    translate_command, translate_width, undo_command,
 };
 use super::section::{language_hint, language_hint_view};
 use super::text_actions::{self, AutoLabel, AutoMenu};
 use crate::commands::{
     DISCARD, NOTE_CLOSE, PAUSE, RESUME, REVIEW_CLOSE, REVIEW_CONTINUE, REVIEW_COPY, REVIEW_HOLD,
-    REVIEW_PASTE, STOP, TOGGLE, action_failure_text,
+    REVIEW_PASTE, STOP, TOGGLE,
 };
 use crate::service::{
     AfterStop, Audio, Dictation, EMPTY, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_ELEVATED,
@@ -2289,21 +2291,13 @@ impl PanelView {
         let action_line = reviewed
             .as_ref()
             .and_then(|r| panel_actions::action_line(&r.actions))
-            .map(|line| match line {
-                ActionLine::GetModel => line_box()
-                    .child(div().flex_1().min_w_0().truncate().child(t!(GET_MODEL)))
-                    .child(
-                        Button::new("dictation-review-get-model")
-                            .xsmall()
-                            .outline()
-                            .label(t!(GET_MODEL_SETTINGS))
-                            .on_click(|_, _, cx| panel_actions::open_text_settings(cx)),
-                    ),
-                ActionLine::Failed(error) => {
-                    let locale = toolcrab_ui::i18n::locale();
-                    let text = action_failure_text(&locale, &error).unwrap_or_default();
-                    line_box().child(div().min_w_0().truncate().child(text))
-                }
+            .map(|line| {
+                line_box().children(line_content(
+                    &line,
+                    "dictation-review-get-model",
+                    panel_actions::open_text_settings,
+                    true,
+                ))
             });
         let line = reviewed
             .as_ref()

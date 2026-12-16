@@ -14,6 +14,7 @@ use toolcrab_platform::Permission;
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::MODELS;
 use toolcrab_text_service::commands::{model_state_word, text_model_ids, text_model_status};
+use toolcrab_ui::action_row::ACTION_NO_MODEL;
 use toolcrab_ui::key;
 
 #[cfg(test)]
@@ -25,8 +26,8 @@ use crate::service::store::{civil_from_days, days_from_civil};
 use crate::service::voice;
 use crate::service::{
     Action, CommandError, Dictation, EntryError, Error, MicProblem, ModelRefusal, NameError,
-    OwnCommand, PhraseError, Refusal, Replacement, RewriteError, RewriterState, Snapshot,
-    SpeakerProblem, Tag, UserPhrase,
+    OwnCommand, PhraseError, Refusal, Replacement, RewriterState, Snapshot, SpeakerProblem, Tag,
+    UserPhrase,
 };
 
 pub const TOGGLE: &str = "dictation.toggle";
@@ -104,14 +105,8 @@ pub const ACTION_EMPTY_INSTRUCTION: &str = key!("dictation.action.empty_instruct
 pub const ACTION_INSTRUCTION_TOO_LONG: &str = key!("dictation.action.instruction_too_long");
 pub const ACTION_TOO_MANY: &str = key!("dictation.action.too_many");
 pub const ACTION_BUILTIN: &str = key!("dictation.action.builtin");
-pub const ACTION_NO_MODEL: &str = key!("dictation.action.no_model");
 pub const ACTION_RUNNING: &str = key!("dictation.action.running");
 pub const ACTION_NOTHING_TO_UNDO: &str = key!("dictation.action.nothing_to_undo");
-/// The UI texts of a text action that gave no text (`action_failure_text`).
-pub const ACTION_TOO_LONG: &str = key!("dictation.action.too_long");
-pub const ACTION_EMPTY_RESULT: &str = key!("dictation.action.empty_result");
-pub const ACTION_FAILED: &str = key!("dictation.action.failed");
-pub const ACTION_NO_ROOM: &str = key!("dictation.action.no_room");
 
 /// The UI texts of a refused tag name (`NameError`).
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
@@ -1312,25 +1307,6 @@ pub fn action_refusal(locale: &str, error: &ActionError) -> String {
     }
 }
 
-/// The sentence for a text action that gave no text (`Snapshot::action_failure`), in
-/// `locale`; `None` for a cancel.
-pub fn action_failure_text(locale: &str, error: &RewriteError) -> Option<String> {
-    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
-        toolcrab_ui::i18n::text_in(locale, key, args)
-    };
-    Some(match error {
-        RewriteError::Cancelled => return None,
-        RewriteError::NoModel => text(ACTION_NO_MODEL, &[]),
-        RewriteError::TooLong => text(ACTION_TOO_LONG, &[]),
-        RewriteError::Empty => text(ACTION_EMPTY_RESULT, &[]),
-        RewriteError::NoRoom(refused) => text(
-            ACTION_NO_ROOM,
-            &[("needs", &refused.needs_mb()), ("busy", &refused.busy_mb())],
-        ),
-        RewriteError::Failed(why) => text(ACTION_FAILED, &[("reason", why)]),
-    })
-}
-
 /// The answer of a voice phrase call that names `entry`.
 pub fn voice_phrase_answer(entry: &UserPhrase) -> Value {
     json!({ "command": entry.command.key(), "phrase": entry.phrase })
@@ -1641,7 +1617,7 @@ pub fn mic_refusal(access: MicAccess) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::{Audio, Chunk, State};
+    use crate::service::{Audio, Chunk, RewriteError, State};
     use toolcrab_speech::LangCode;
 
     fn spec(name: &str) -> CommandSpec {
@@ -1939,44 +1915,6 @@ mod tests {
         assert_eq!(
             reason(&Error::ActionRunning),
             "A text action is running; wait for it or cancel it."
-        );
-        assert_eq!(action_failure_text("en", &RewriteError::Cancelled), None);
-        assert_eq!(
-            action_failure_text("en", &RewriteError::Failed("boom".into())).as_deref(),
-            Some("The text action failed: boom")
-        );
-        let refused =
-            |needs, busy| RewriteError::NoRoom(toolcrab_engine_kit::NoRoom { needs, busy });
-        for (needs, busy, want) in [
-            (
-                4_200_000_000,
-                9_000_000_000,
-                "Not enough memory: the text model needs 4200 MB, and other models in use take \
-                 9000 MB. Try again once they are done.",
-            ),
-            (
-                1,
-                1_000_001,
-                "Not enough memory: the text model needs 1 MB, and other models in use take 2 MB. \
-                 Try again once they are done.",
-            ),
-            (
-                0,
-                0,
-                "Not enough memory: the text model needs 0 MB, and other models in use take 0 MB. \
-                 Try again once they are done.",
-            ),
-        ] {
-            assert_eq!(
-                action_failure_text("en", &refused(needs, busy)).as_deref(),
-                Some(want),
-                "{needs} / {busy}"
-            );
-        }
-        let russian = action_failure_text("ru", &refused(4_200_000_000, 9_000_000_000)).unwrap();
-        assert!(
-            russian.contains("4200") && russian.contains("9000") && !russian.contains("Not enough"),
-            "translated, with both sizes: {russian}"
         );
     }
 

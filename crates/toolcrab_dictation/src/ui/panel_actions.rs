@@ -7,12 +7,12 @@
 
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_ui::action_row::{self, AtWork, GAP, ROW_PADDING, Row};
+use toolcrab_ui::action_row::{self, AtWork, GAP, Line, ROW_PADDING, Row};
 pub use toolcrab_ui::action_row::{
     BUTTON_PAD, FieldShows, ICON_BUTTON, Left, Named, Translate, UndoButton, beside_undo, label,
     left_room, spread, stores_target, translate_room, translate_width,
 };
-use toolcrab_ui::{host, key};
+use toolcrab_ui::host;
 
 use super::panel::{MAX_REVIEW_WIDTH, REVIEW_WIDTH, Reviewed, review_args};
 use crate::DictationSettings;
@@ -21,12 +21,9 @@ use crate::service::actions::TRANSLATE;
 use crate::service::rewrite::{source_language, tagged_language};
 use crate::service::{ActionFailure, Dictation, RewriteError, RewriterState, Running, Snapshot};
 
-/// The line over the row without the language model, and its button.
-pub const GET_MODEL: &str = key!("dictation.panel.get_model");
-pub const GET_MODEL_SETTINGS: &str = key!("dictation.panel.get_model_settings");
-
-/// What `GET_MODEL`'s clicks do: open the settings page of the module that owns the text model,
-/// with the dictation panel aside while a session runs (`panel::step_aside`).
+/// What the click of the line's `action_row::GET_MODEL_SETTINGS` does: open the settings page of
+/// the module that owns the text model, with the dictation panel aside while a session runs
+/// (`panel::step_aside`).
 pub fn open_text_settings(cx: &mut gpui::App) {
     host::show_settings(toolcrab_text_service::MODULE_ID, cx);
     super::panel::step_aside(cx);
@@ -214,28 +211,9 @@ pub fn left(actions: &ReviewActions, field: Option<&str>, pasting: bool, fit: us
     action_row::left(&actions.row(), ready, fit)
 }
 
-/// The line over the row about the actions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ActionLine {
-    /// `GET_MODEL` with a button to the Settings page.
-    GetModel,
-    /// The last action gave no text (`commands::action_failure_text`).
-    Failed(RewriteError),
-}
-
-/// The line for `actions`; `None` while one runs or after a cancel.
-pub fn action_line(actions: &ReviewActions) -> Option<ActionLine> {
-    if actions.acting() {
-        return None;
-    }
-    if actions.rewriter == RewriterState::Absent {
-        return Some(ActionLine::GetModel);
-    }
-    actions
-        .failure
-        .clone()
-        .filter(|error| *error != RewriteError::Cancelled)
-        .map(ActionLine::Failed)
+/// The line over the row for `actions` (`action_row::line`).
+pub fn action_line(actions: &ReviewActions) -> Option<Line> {
+    action_row::line(&actions.row(), actions.failure.as_ref())
 }
 
 pub fn field_shows(actions: &ReviewActions) -> FieldShows {
@@ -505,7 +483,7 @@ mod tests {
         assert_eq!(absent.rewriter, RewriterState::Absent);
         assert_eq!(left(&absent, Some("w"), false, 5), Left::Empty);
         assert_eq!(left(&absent, None, false, 5), Left::Empty, "decoding too");
-        assert_eq!(action_line(&absent), Some(ActionLine::GetModel));
+        assert_eq!(action_line(&absent), Some(Line::GetModel));
         assert_eq!(action_line(&ready(2)), None);
     }
 
@@ -515,7 +493,7 @@ mod tests {
         actions.failure = Some(RewriteError::TooLong);
         assert_eq!(
             action_line(&actions),
-            Some(ActionLine::Failed(RewriteError::TooLong))
+            Some(Line::Failed(RewriteError::TooLong))
         );
         actions.running = Some(running(CLEAN_UP, "", false));
         assert_eq!(action_line(&actions), None, "gone once one runs");

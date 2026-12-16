@@ -1,12 +1,15 @@
 //! What the local model engines share (speech to text, text models, text to speech): the CPU
 //! thread count, and holding a loaded model in memory until it has been idle for its [`Keep`]
-//! (`hold`), with one memory limit shared between the holders (`budget`). Portable and std only.
+//! (`hold`), with one memory limit shared between the holders (`budget`), and why a text-model run
+//! gave no text (`rewrite`). Portable and std only.
 
 pub mod budget;
 pub mod hold;
+pub mod rewrite;
 
 pub use budget::{Budget, NoRoom};
 pub use hold::{Clock, Held, Hold, Holder, IDLE_MS, Keep, Load, WallClock};
+pub use rewrite::RewriteError;
 
 /// Threads for a model that decodes on the CPU: half of `cores` (the logical ones), 1 to 8.
 /// Decoding is bound by memory bandwidth, and more threads than performance cores slow it down

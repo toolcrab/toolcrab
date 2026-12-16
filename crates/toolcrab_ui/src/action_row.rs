@@ -2,16 +2,20 @@
 //! that fits, the rest in one "More" menu, the Translate split button (its target and a menu of
 //! the other languages), then Undo in a slot the fit always leaves free, so nothing moves when it
 //! appears. While an action runs in the row it is one Cancel button; without the language model
-//! it is empty. The window fills a `Row` from its own state; this module is pure, its `view`
-//! measures the labels in the window and paints what `left` gives, the window paints what
-//! `field_shows` gives.
+//! it is empty; the line over it (`line`) offers to get the model or says why the last action gave
+//! no text. The window fills a `Row` from its own state; this module is pure, its `view` measures
+//! the labels in the window and paints what `left` gives and the content of the line, the window
+//! paints the line's box and what `field_shows` gives.
 
 mod view;
 
 use toolcrab_core::notice::Label;
-pub use view::{GroupClick, Measured, OnGroupClick, Tip, action_group, label_width, more_width};
+use toolcrab_engine_kit::RewriteError;
+pub use view::{
+    GroupClick, Measured, OnGroupClick, Tip, action_group, label_width, line_content, more_width,
+};
 
-use crate::i18n::SPEECH_LANGUAGE_NAMES;
+use crate::i18n::{SPEECH_LANGUAGE_NAMES, text_in};
 use crate::key;
 
 /// Space between the buttons of the row and between its groups, in points (`gap_2`).
@@ -292,6 +296,58 @@ pub fn field_shows(row: &Row) -> FieldShows {
         Some(a) if a.answer.trim().is_empty() => FieldShows::Waiting,
         Some(a) => FieldShows::Answer(a.answer.to_string()),
     }
+}
+
+/// The line over the row without the language model, and its button.
+pub const GET_MODEL: &str = key!("dictation.panel.get_model");
+pub const GET_MODEL_SETTINGS: &str = key!("dictation.panel.get_model_settings");
+
+/// The UI texts of a text action that gave no text (`failure_text`); `ACTION_NO_MODEL` is also
+/// the refusal of a run without the model.
+pub const ACTION_NO_MODEL: &str = key!("dictation.action.no_model");
+pub const ACTION_TOO_LONG: &str = key!("dictation.action.too_long");
+pub const ACTION_EMPTY_RESULT: &str = key!("dictation.action.empty_result");
+pub const ACTION_FAILED: &str = key!("dictation.action.failed");
+pub const ACTION_NO_ROOM: &str = key!("dictation.action.no_room");
+
+/// The sentence for a text action that gave no text, in `locale`; `None` for a cancel.
+pub fn failure_text(locale: &str, error: &RewriteError) -> Option<String> {
+    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| text_in(locale, key, args);
+    Some(match error {
+        RewriteError::Cancelled => return None,
+        RewriteError::NoModel => text(ACTION_NO_MODEL, &[]),
+        RewriteError::TooLong => text(ACTION_TOO_LONG, &[]),
+        RewriteError::Empty => text(ACTION_EMPTY_RESULT, &[]),
+        RewriteError::NoRoom(refused) => text(
+            ACTION_NO_ROOM,
+            &[("needs", &refused.needs_mb()), ("busy", &refused.busy_mb())],
+        ),
+        RewriteError::Failed(why) => text(ACTION_FAILED, &[("reason", why)]),
+    })
+}
+
+/// The line over the row about the actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    /// `GET_MODEL` with a button to the settings of the language model.
+    GetModel,
+    /// The last action in the row gave no text (`failure_text`).
+    Failed(RewriteError),
+}
+
+/// The line for `row` whose last action gave no text for `failure`; `None` while an action is
+/// at work in the row, and after a cancel.
+pub fn line(row: &Row, failure: Option<&RewriteError>) -> Option<Line> {
+    if row.at_work.is_some() {
+        return None;
+    }
+    if !row.model {
+        return Some(Line::GetModel);
+    }
+    failure
+        .filter(|error| **error != RewriteError::Cancelled)
+        .cloned()
+        .map(Line::Failed)
 }
 
 #[cfg(test)]
@@ -637,5 +693,154 @@ mod tests {
         );
         assert_eq!(translate_width(None), 50.0, "icon and caret in one button");
         assert!(translate_width(None) < translate_width(Some(0.0)));
+    }
+
+    #[test]
+    fn the_line_offers_the_model_or_says_why_the_last_action_gave_no_text() {
+        let actions = own(0);
+        let at_work = Row {
+            at_work: Some(running(CLEAN_UP, "", false)),
+            ..ready(&actions)
+        };
+        let no_model = Row {
+            model: false,
+            ..ready(&actions)
+        };
+        let room = RewriteError::NoRoom(toolcrab_engine_kit::NoRoom { needs: 1, busy: 2 });
+        for (row, failure, want, why) in [
+            (at_work, Some(RewriteError::TooLong), None, "at work"),
+            (at_work, None, None, "at work, no failure"),
+            (
+                Row {
+                    model: false,
+                    ..at_work
+                },
+                None,
+                None,
+                "at work without the model",
+            ),
+            (no_model, None, Some(Line::GetModel), "no model"),
+            (
+                no_model,
+                Some(RewriteError::Empty),
+                Some(Line::GetModel),
+                "no model over a failure",
+            ),
+            (ready(&actions), None, None, "nothing"),
+            (
+                ready(&actions),
+                Some(RewriteError::Cancelled),
+                None,
+                "cancelled",
+            ),
+            (
+                ready(&actions),
+                Some(RewriteError::NoModel),
+                Some(Line::Failed(RewriteError::NoModel)),
+                "no model",
+            ),
+            (
+                ready(&actions),
+                Some(RewriteError::TooLong),
+                Some(Line::Failed(RewriteError::TooLong)),
+                "too long",
+            ),
+            (
+                ready(&actions),
+                Some(RewriteError::Empty),
+                Some(Line::Failed(RewriteError::Empty)),
+                "empty",
+            ),
+            (
+                ready(&actions),
+                Some(room.clone()),
+                Some(Line::Failed(room.clone())),
+                "no room",
+            ),
+            (
+                ready(&actions),
+                Some(RewriteError::Failed("boom".into())),
+                Some(Line::Failed(RewriteError::Failed("boom".into()))),
+                "failed",
+            ),
+            (
+                Row {
+                    busy_elsewhere: true,
+                    ..ready(&actions)
+                },
+                Some(RewriteError::TooLong),
+                Some(Line::Failed(RewriteError::TooLong)),
+                "busy elsewhere",
+            ),
+        ] {
+            assert_eq!(line(&row, failure.as_ref()), want, "{why}");
+        }
+    }
+
+    #[test]
+    fn every_failure_has_its_sentence() {
+        assert_eq!(failure_text("en", &RewriteError::Cancelled), None);
+        assert_eq!(
+            failure_text("en", &RewriteError::Failed("boom".into())).as_deref(),
+            Some("The text action failed: boom")
+        );
+        let refused =
+            |needs, busy| RewriteError::NoRoom(toolcrab_engine_kit::NoRoom { needs, busy });
+        for (needs, busy, want) in [
+            (
+                4_200_000_000,
+                9_000_000_000,
+                "Not enough memory: the text model needs 4200 MB, and other models in use take \
+                 9000 MB. Try again once they are done.",
+            ),
+            (
+                1,
+                1_000_001,
+                "Not enough memory: the text model needs 1 MB, and other models in use take 2 MB. \
+                 Try again once they are done.",
+            ),
+            (
+                0,
+                0,
+                "Not enough memory: the text model needs 0 MB, and other models in use take 0 MB. \
+                 Try again once they are done.",
+            ),
+        ] {
+            assert_eq!(
+                failure_text("en", &refused(needs, busy)).as_deref(),
+                Some(want),
+                "{needs} / {busy}"
+            );
+        }
+        let russian = failure_text("ru", &refused(4_200_000_000, 9_000_000_000)).unwrap();
+        assert!(
+            russian.contains("4200") && russian.contains("9000") && !russian.contains("Not enough"),
+            "translated, with both sizes: {russian}"
+        );
+    }
+
+    #[test]
+    fn a_failure_but_a_cancel_reads_as_a_sentence_in_each_locale() {
+        let room = RewriteError::NoRoom(toolcrab_engine_kit::NoRoom { needs: 1, busy: 2 });
+        for (error, key) in [
+            (RewriteError::NoModel, ACTION_NO_MODEL),
+            (RewriteError::TooLong, ACTION_TOO_LONG),
+            (RewriteError::Empty, ACTION_EMPTY_RESULT),
+            (room, ACTION_NO_ROOM),
+            (RewriteError::Failed("boom".into()), ACTION_FAILED),
+        ] {
+            for locale in ["en", "de"] {
+                let text = failure_text(locale, &error).unwrap();
+                assert!(
+                    !text.trim().is_empty() && text != key,
+                    "{locale} {error}: {text}"
+                );
+            }
+            assert_ne!(
+                failure_text("en", &error),
+                failure_text("de", &error),
+                "{error} translated"
+            );
+        }
     }
 }

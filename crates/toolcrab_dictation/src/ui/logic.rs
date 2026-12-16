@@ -11,12 +11,13 @@ use std::time::Duration;
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Permission;
+use toolcrab_ui::action_row::Line;
 use toolcrab_ui::calendar::{self, Day};
 use toolcrab_ui::{key, t, tokens};
 
 use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
-use super::panel_actions::{self, ActionLine, FieldShows, Left, ReviewActions};
+use super::panel_actions::{self, FieldShows, Left, ReviewActions};
 use crate::commands::{
     DISMISS_LANGUAGE_HINT, replacement_refusal, voice_command_name, voice_phrase_refusal,
 };
@@ -1012,7 +1013,7 @@ pub struct RowActions {
     /// The line of action buttons, Cancel or nothing (`panel_actions::left`).
     pub left: Left,
     /// The line under it: the text model to download, or why the last action gave no text.
-    pub line: Option<ActionLine>,
+    pub line: Option<Line>,
     /// What shows in place of the text or the editor.
     pub shows: FieldShows,
     /// An action works on this dictation: its text is not to be edited, saved or copied now.
@@ -3915,7 +3916,7 @@ mod tests {
             let absent = state(RewriterState::Absent);
             let row = of(&absent, &done("d", "words"), None).unwrap();
             assert_eq!(row.left, Left::Empty);
-            assert_eq!(row.line, Some(ActionLine::GetModel));
+            assert_eq!(row.line, Some(Line::GetModel));
             let mut failed = state(RewriterState::Ready);
             failed.failure = Some(ActionFailure {
                 id: "d".into(),
@@ -3923,7 +3924,7 @@ mod tests {
                 error: RewriteError::TooLong,
             });
             let row = of(&failed, &done("d", "words"), None).unwrap();
-            assert_eq!(row.line, Some(ActionLine::Failed(RewriteError::TooLong)));
+            assert_eq!(row.line, Some(Line::Failed(RewriteError::TooLong)));
             let other = of(&failed, &done("e", "words"), None).unwrap();
             assert_eq!(other.line, None, "the failure of another dictation");
         }

@@ -1,19 +1,24 @@
-//! The row's painting: its labels measured in a window (`Measured`) and the buttons of its left
-//! group (`action_group`), whose clicks go to the window (`GroupClick`).
+//! The row's painting: its labels measured in a window (`Measured`), the buttons of its left
+//! group (`action_group`), whose clicks go to the window (`GroupClick`), and the content of the
+//! line over it (`line_content`).
 
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
-use gpui::{App, Context, InteractiveElement, IntoElement, SharedString, Styled, Window, px};
+use gpui::{
+    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, Window, div, px,
+};
 use gpui_component::button::{Button, DropdownButton};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable, IconName, Sizable};
 
 use super::{
-    BUTTON_PAD, CARET, Left, MAX_ACTION_WIDTH, Named, Row, TRANSLATE_CHOOSE_TOOLTIP,
-    TRANSLATE_CHOOSE_WIDTH, TRANSLATE_OTHER, TRANSLATE_TOOLTIP, Translate, button_width, fitting,
-    is_cut, label, translate_label, translate_width,
+    BUTTON_PAD, CARET, GET_MODEL, GET_MODEL_SETTINGS, Left, Line, MAX_ACTION_WIDTH, Named, Row,
+    TRANSLATE_CHOOSE_TOOLTIP, TRANSLATE_CHOOSE_WIDTH, TRANSLATE_OTHER, TRANSLATE_TOOLTIP,
+    Translate, button_width, failure_text, fitting, is_cut, label, translate_label,
+    translate_width,
 };
 use crate::i18n::{label_text, speech_language_name};
 use crate::{labelled_icon_button, languages_icon, named, t};
@@ -263,6 +268,42 @@ fn language_items(
                 }),
         )
     })
+}
+
+/// What `line` shows inside the host's box (its height, padding, text size and colour): for
+/// `GetModel` its text cut to the room and the small Settings button `button`, whose click goes
+/// to `on_get_model`; for `Failed` the sentence in the current locale (`failure_text`), cut to
+/// the room when `cut`, else wrapping.
+pub fn line_content(
+    line: &Line,
+    button: impl Into<ElementId>,
+    on_get_model: impl Fn(&mut App) + 'static,
+    cut: bool,
+) -> Vec<AnyElement> {
+    match line {
+        Line::GetModel => vec![
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(t!(GET_MODEL))
+                .into_any_element(),
+            Button::new(button)
+                .xsmall()
+                .outline()
+                .label(t!(GET_MODEL_SETTINGS))
+                .on_click(move |_, _, cx| on_get_model(cx))
+                .into_any_element(),
+        ],
+        Line::Failed(error) => {
+            let text = failure_text(&crate::i18n::locale(), error).unwrap_or_default();
+            vec![if cut {
+                div().min_w_0().truncate().child(text).into_any_element()
+            } else {
+                text.into_any_element()
+            }]
+        }
+    }
 }
 
 /// The Translate button: a split button translating into the target with a menu of the other

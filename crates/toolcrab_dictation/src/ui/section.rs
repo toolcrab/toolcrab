@@ -30,7 +30,7 @@ use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Capability;
-use toolcrab_ui::action_row::{GroupClick, Measured, action_group};
+use toolcrab_ui::action_row::{GroupClick, Line, Measured, action_group, line_content};
 use toolcrab_ui::calendar;
 use toolcrab_ui::paste::after_focus_left;
 use toolcrab_ui::rows::Rows;
@@ -47,14 +47,13 @@ use super::logic::{
 };
 use super::panel::{self, Levels, Phase, TICK, elapsed_text, level_meter, translate_to};
 use super::panel_actions::{
-    self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, Left, ReviewActions, Stamp,
-    Translate, run_command, translate_command, undo_command,
+    self, FieldShows, Left, ReviewActions, Stamp, Translate, run_command, translate_command,
+    undo_command,
 };
 use crate::commands::{
     AUDIO_GONE, COPY, DELETE, DELETE_PROMPTS, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess,
     PLAY, PLAY_RECORDING, PLAY_STOP, REPLACEMENT_ADD, REPLACEMENT_REMOVE, RETRY, REVIEW_CONTINUE,
-    TAG_ADD, TAG_DELETE, TAG_REMOVE, TAG_RENAME, TOGGLE, action_failure_text, mic_access,
-    name_refusal, speaker_text,
+    TAG_ADD, TAG_DELETE, TAG_REMOVE, TAG_RENAME, TOGGLE, mic_access, name_refusal, speaker_text,
 };
 use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
@@ -1371,33 +1370,22 @@ impl DictationSection {
                 cx,
             ));
             controls = controls.children(row_actions.line.map(|line| {
-                match line {
-                    ActionLine::GetModel => h_flex()
+                let shell = match line {
+                    Line::GetModel => h_flex()
                         .h(px(logic::OPEN_CONTROLS_HEIGHT))
                         .gap_1()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(tokens::TEXT_SMALL))
-                                .text_color(theme.muted_foreground)
-                                .child(t!(GET_MODEL)),
-                        )
-                        .child(
-                            Button::new(element("get-model"))
-                                .xsmall()
-                                .outline()
-                                .label(t!(GET_MODEL_SETTINGS))
-                                .on_click(|_, _, cx| panel_actions::open_text_settings(cx)),
-                        )
-                        .into_any_element(),
-                    ActionLine::Failed(error) => {
-                        let text = action_failure_text(&toolcrab_ui::i18n::locale(), &error);
-                        small(text.unwrap_or_default(), theme.muted_foreground).into_any_element()
-                    }
-                }
+                        .items_center(),
+                    Line::Failed(_) => div(),
+                };
+                shell
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(theme.muted_foreground)
+                    .children(line_content(
+                        &line,
+                        element("get-model"),
+                        panel_actions::open_text_settings,
+                        false,
+                    ))
             }));
             let (text, color) = match row_actions.shows {
                 FieldShows::Field => (None, theme.foreground),
