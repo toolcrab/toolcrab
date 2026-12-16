@@ -30,6 +30,7 @@ use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Capability;
+use toolcrab_ui::action_row::{GroupClick, Measured, action_group};
 use toolcrab_ui::calendar;
 use toolcrab_ui::paste::after_focus_left;
 use toolcrab_ui::rows::Rows;
@@ -44,10 +45,7 @@ use super::logic::{
     RowKey, RowKind, RowView, Save, Status, Step, blocker_text, day_text, main_button,
     mic_problem_text, row_view, section_height, setup, status_text,
 };
-use super::panel::{
-    self, GroupClick, Levels, Measured, Phase, TICK, action_group, elapsed_text, level_meter,
-    translate_to,
-};
+use super::panel::{self, Levels, Phase, TICK, elapsed_text, level_meter, translate_to};
 use super::panel_actions::{
     self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, Left, ReviewActions, Stamp,
     Translate, run_command, translate_command, undo_command,
@@ -604,6 +602,7 @@ impl DictationSection {
                 translate_command(id, &code, editor.as_deref())
             }
             GroupClick::Undo => undo_command(id),
+            GroupClick::Cancel => panel_actions::cancel_command(),
         };
         host::dispatch(command, cx);
     }
@@ -1239,7 +1238,7 @@ impl DictationSection {
             actions.tagged.as_deref(),
             &dictation_settings(cx),
         );
-        let measured = Measured::of(&actions, &translate, window);
+        let measured = Measured::of(&actions.row(), &translate, window);
         let fit = measured.fit(
             panel_actions::beside_undo(f64::from(self.actions_width.get()))
                 - panel_actions::translate_room(measured.translate()),
@@ -1548,7 +1547,7 @@ impl DictationSection {
         let prefix = format!("dictation-row-action-{}", d.id);
         let group = action_group(
             left,
-            actions,
+            &actions.actions,
             measured,
             translate,
             &prefix,

@@ -113,26 +113,32 @@ impl PopupTips {
         self.0.borrow_mut().body = body;
     }
 
-    /// `child` in a holder `id` with the tooltip `text` (as `tooltip::text` broke it), placed
-    /// against the holder's bounds as last drawn, the popup's frame being its window's: the
-    /// pointer coming over the holder or leaving it tells `hover`, and any button pressed on it
-    /// makes the tooltip go. Works for a child that takes no hover itself, such as a disabled
-    /// `Button`. The holder is a `div` the size of `child` unless its parent stretches it (a
-    /// column stretches its children across), which the tooltip then centres on.
+    /// `child` in a holder `id`, drawn as `id` (`debug_selector`), with the tooltip `text` as
+    /// written (`tooltip::text` breaks it), placed against the holder's bounds as last drawn, the
+    /// popup's frame being its window's: the pointer coming over the holder or leaving it tells
+    /// `hover`, and any button pressed on it makes the tooltip go. Works for a child that takes
+    /// no hover itself, such as a disabled `Button`. The holder is a `div` the size of `child`
+    /// unless its parent stretches it (a column stretches its children across), which the
+    /// tooltip then centres on. Without a text the holder stays, so what it holds keeps its
+    /// state.
     pub fn tipped(
         &self,
         id: impl Into<SharedString>,
-        text: SharedString,
+        text: Option<SharedString>,
         child: impl IntoElement,
     ) -> Stateful<Div> {
         let id = id.into();
+        let selector = id.to_string();
+        let holder = div().id(id.clone()).flex_none().child(child);
+        let Some(text) = text else {
+            return holder.debug_selector(move || selector);
+        };
+        let text = crate::tooltip::text(text);
         let drawn: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
         let measured = drawn.clone();
         let (hovered, pressed) = (self.clone(), self.clone());
-        div()
-            .id(id.clone())
-            .flex_none()
-            .child(child)
+        holder
+            .debug_selector(move || selector)
             .on_prepaint(move |bounds, _, _| measured.set(Some(bounds)))
             .on_hover(move |over, _, cx| {
                 let Some(bounds) = drawn.get() else {
@@ -522,7 +528,7 @@ mod tests {
                 .justify_between()
                 .items_start()
                 .child(
-                    tips.tipped("top", "top it".into(), div().w(px(40.0)).h(px(20.0)))
+                    tips.tipped("top", Some("top it".into()), div().w(px(40.0)).h(px(20.0)))
                         .debug_selector(|| "top".into()),
                 )
                 .child(
@@ -530,13 +536,17 @@ mod tests {
                         .gap(px(12.0))
                         .p(px(8.0))
                         .child(
-                            tips.tipped("label", "label it".into(), div().w(px(120.0)).h(px(24.0)))
-                                .debug_selector(|| "label".into()),
+                            tips.tipped(
+                                "label",
+                                Some("label it".into()),
+                                div().w(px(120.0)).h(px(24.0)),
+                            )
+                            .debug_selector(|| "label".into()),
                         )
                         .child(
                             tips.tipped(
                                 "off",
-                                "off it".into(),
+                                Some("off it".into()),
                                 Button::new("off-button").label("Off").disabled(true),
                             )
                             .debug_selector(|| "off".into()),
@@ -629,5 +639,39 @@ mod tests {
             (tip.y - (top.y + top.height)).abs() < 0.01,
             "right below the top-row element, as preferred: {tip:?} {top:?}"
         );
+    }
+
+    /// One element held without a tooltip.
+    struct Plain(PopupTips);
+
+    impl Render for Plain {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui_component::h_flex()
+                .items_start()
+                .size_full()
+                .child(self.0.tipped("plain", None, div().w(px(40.0)).h(px(20.0))))
+        }
+    }
+
+    #[gpui::test]
+    fn a_holder_without_a_text_is_drawn_as_its_id_and_shows_no_tooltip(cx: &mut TestAppContext) {
+        use gpui::Modifiers;
+        cx.update(gpui_component::init);
+        let tips = PopupTips::with_displays(desk);
+        let body = rect(400.0, 300.0, 300.0, 300.0);
+        cx.update(|cx| tips.set_body(Some((body, CaretSide::Below)), cx));
+        let held = tips.clone();
+        let (_, window) = cx.add_window_view(|_, _| Plain(held));
+        window.run_until_parked();
+        let bounds = window.debug_bounds("plain").expect("drawn as its id");
+        assert_eq!(
+            bounds.size,
+            gpui::size(px(40.0), px(20.0)),
+            "the size of what it holds"
+        );
+        window.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        window.executor().advance_clock(Duration::from_millis(1000));
+        window.run_until_parked();
+        assert_eq!(tips.shown(), None);
     }
 }

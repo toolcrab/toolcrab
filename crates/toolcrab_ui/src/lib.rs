@@ -221,6 +221,11 @@ pub fn labelled_icon_button(
         .accessibility_label(label)
 }
 
+/// The name for assistive technology of a button showing `label` whose tooltip says more.
+pub fn named(label: &str, tooltip: &str) -> SharedString {
+    format!("{label}: {tooltip}").into()
+}
+
 /// The width in points of `text` on one line in the theme's font at `size`: the sum of each
 /// char shaped alone, which kerning only narrows.
 /// Needs no window and is not rounded; [`line_width`] is the exact width a window draws.

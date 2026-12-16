@@ -27,9 +27,9 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants, DropdownButton};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
-use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::spinner::Spinner;
 use gpui_component::{
@@ -39,18 +39,17 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability, CaretSide};
 use toolcrab_speech::recorder::BANDS;
+use toolcrab_ui::action_row::{GroupClick, Measured, action_group, label_width, more_width};
 use toolcrab_ui::escape::EscapeHold;
-use toolcrab_ui::i18n::{label_text, speech_language_name};
 use toolcrab_ui::panel::{Anchor, Firmness, Occupant, PanelWindow, Wanted, reads_caret};
 use toolcrab_ui::popup_tip::PopupTips;
-use toolcrab_ui::{Lucide, host, hotkeys, key, labelled_icon_button, languages_icon, t};
+use toolcrab_ui::{Lucide, host, hotkeys, key, labelled_icon_button, named, t};
 
 use super::DictationModel;
 use super::contract::dictation_settings;
 use super::panel_actions::{
-    self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, Left, ReviewActions, Stamp,
-    Translate, cancel_command, label, run_command, translate_command, translate_label,
-    translate_width, undo_command,
+    self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, ReviewActions, Stamp, Translate,
+    cancel_command, run_command, translate_command, translate_width, undo_command,
 };
 use super::section::{language_hint, language_hint_view};
 use super::text_actions::{self, AutoLabel, AutoMenu};
@@ -1136,7 +1135,7 @@ struct Panel {
     on_screen: Option<bool>,
     /// Stepped aside for the Settings window (`step_aside`).
     aside: Option<Aside>,
-    /// The tooltips of the window's buttons, each in a window of its own (`tipped`).
+    /// The tooltips of the window's buttons, each in a window of its own (`PopupTips::tipped`).
     tips: PopupTips,
 }
 
@@ -1448,17 +1447,6 @@ pub(super) fn hotkey(cx: &App) -> Option<String> {
     hotkeys::shown_text(&dictation_settings(cx).hotkey)
 }
 
-/// The width of `text` in a small button's font, in points.
-pub(super) fn label_width(text: &str, window: &Window) -> f64 {
-    let size = gpui::rems(0.875).to_pixels(window.rem_size());
-    f64::from(toolcrab_ui::line_width(
-        text,
-        window.text_style().font(),
-        size,
-        window,
-    ))
-}
-
 /// What an icon adds to a small button's label: the icon and the gap after it, in points.
 const ICON_GAP: f64 = 20.0;
 
@@ -1504,366 +1492,12 @@ fn dispatch(name: &'static str, cx: &mut App) {
     host::dispatch(Command::new(name, json!({})), cx);
 }
 
-/// A click in the group of text actions (`action_group`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum GroupClick {
-    /// The action with this id.
-    Run(String),
-    /// Translate into this language.
-    Translate(String),
-    /// Translate into this language of the menu; it becomes the one Translate targets
-    /// (`translate_to`) unless it is the button's target (`panel_actions::stores_target`).
-    TranslateTo(String),
-    Undo,
-}
-
 /// Stores `code` as the language Translate targets, unless `translate` has it as its target.
 pub(super) fn translate_to(translate: &Translate, code: &str, cx: &mut App) {
     if !panel_actions::stores_target(translate, code) {
         return;
     }
     host::store("dictation.translate_to", json!(code), cx);
-}
-
-/// Takes the clicks of `action_group`.
-pub(super) type OnGroupClick = Rc<dyn Fn(GroupClick, &mut Window, &mut App)>;
-
-/// The width of the "More" button labelled `label`, in points.
-fn more_width(label: &str, window: &Window) -> f64 {
-    label_width(label, window) + panel_actions::BUTTON_PAD + panel_actions::CARET
-}
-
-/// The labels of the text actions and of "More", with their buttons' widths, in points.
-pub(super) struct Measured {
-    labels: Vec<String>,
-    widths: Vec<f64>,
-    /// Per label, whether its button cuts it (`panel_actions::is_cut`).
-    cut: Vec<bool>,
-    more_label: String,
-    more_width: f64,
-    /// The Translate button's width; 0 without one (`panel_actions::translate_width`).
-    translate_width: f64,
-}
-
-impl Measured {
-    pub(super) fn of(actions: &ReviewActions, translate: &Translate, window: &Window) -> Self {
-        let labels: Vec<String> = actions
-            .actions
-            .iter()
-            .map(|a| label_text(&label(a)))
-            .collect();
-        let texts: Vec<f64> = labels.iter().map(|l| label_width(l, window)).collect();
-        let widths = texts
-            .iter()
-            .map(|&w| panel_actions::button_width(w))
-            .collect();
-        let cut = texts.iter().map(|&w| panel_actions::is_cut(w)).collect();
-        let more_label = t!("dictation.panel.more");
-        let more_width = more_width(&more_label, window);
-        let translate_width = match actions.translate {
-            true => translate_width(
-                translate
-                    .target
-                    .as_deref()
-                    .map(|code| label_width(&translate_label(code), window)),
-            ),
-            false => 0.0,
-        };
-        Self {
-            labels,
-            widths,
-            cut,
-            more_label,
-            more_width,
-            translate_width,
-        }
-    }
-
-    /// The Translate button's width, in points; 0 without one.
-    pub(super) fn translate(&self) -> f64 {
-        self.translate_width
-    }
-
-    /// How many action buttons show in `room` (`panel_actions::fitting`).
-    pub(super) fn fit(&self, room: f64) -> usize {
-        panel_actions::fitting(&self.widths, self.more_width, room)
-    }
-
-    /// The review's width for these buttons, the first `builtins` built in, beside the widest
-    /// right group `right` (`panel_actions::review_width`).
-    pub(super) fn review_width(&self, builtins: usize, right: &[f64]) -> f64 {
-        panel_actions::review_width(
-            &self.widths,
-            builtins,
-            self.more_width,
-            right,
-            self.translate_width,
-        )
-    }
-}
-
-/// The buttons of `left` for `actions` labelled by `measured`: the action buttons, "More" with
-/// the rest in a menu opening at `menu` (its anchor and the most height it takes), the Translate
-/// button for `translate` with its menu opening there too, Undo; or Cancel while one runs. `prefix` makes the element ids; a click goes to `on_click`, Cancel
-/// cancels the action at work. `tip` shows a button's tooltip.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn action_group(
-    left: &Left,
-    actions: &ReviewActions,
-    measured: Measured,
-    translate: &Translate,
-    prefix: &str,
-    menu: (gpui::Anchor, f32),
-    on_click: OnGroupClick,
-    tip: Tip,
-) -> Vec<gpui::AnyElement> {
-    let id = |name: &str| SharedString::from(format!("{prefix}-{name}"));
-    let max_w = px(panel_actions::MAX_ACTION_WIDTH as f32);
-    match left {
-        Left::Empty => Vec::new(),
-        Left::Running { action, cancelling } => {
-            let label = t!("dictation.panel.action_cancel", action = label_text(action));
-            vec![
-                Button::new(id("cancel"))
-                    .small()
-                    .icon(Spinner::new())
-                    .label(label)
-                    .disabled(*cancelling)
-                    .on_click(|_, _, cx| {
-                        host::dispatch(cancel_command(), cx);
-                    })
-                    .into_any_element(),
-            ]
-        }
-        Left::Actions {
-            shown,
-            more,
-            translate: has_translate,
-            enabled,
-            undo,
-        } => {
-            let (shown, enabled) = (*shown, *enabled);
-            let translate_width = measured.translate();
-            let Measured {
-                labels,
-                cut,
-                more_label,
-                ..
-            } = measured;
-            let mut group: Vec<gpui::AnyElement> = actions.actions[..shown]
-                .iter()
-                .zip(labels.iter().zip(&cut))
-                .map(|(action, (label, &cut))| {
-                    let holder = id(&format!("{}-tip", action.id));
-                    let (action, on_click) = (action.id.clone(), on_click.clone());
-                    let button = Button::new(id(&action))
-                        .small()
-                        .max_w(max_w)
-                        .label(label.clone())
-                        .disabled(!enabled)
-                        .on_click(move |_, window, cx| {
-                            on_click(GroupClick::Run(action.clone()), window, cx)
-                        });
-                    tip(
-                        holder,
-                        cut.then(|| label.clone().into()),
-                        button.into_any_element(),
-                    )
-                })
-                .collect();
-            if *more {
-                let button = Button::new(id("more"))
-                    .small()
-                    .label(more_label)
-                    .dropdown_caret(true)
-                    .disabled(!enabled);
-                group.push(if enabled {
-                    let rest: Vec<(String, String)> = actions.actions[shown..]
-                        .iter()
-                        .zip(&labels[shown..])
-                        .map(|(a, l)| (a.id.clone(), l.clone()))
-                        .collect();
-                    let (anchor, room) = menu;
-                    let on_click = on_click.clone();
-                    button
-                        .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
-                            let menu = menu.max_h(px(room)).scrollable(true);
-                            rest.iter().fold(menu, |menu, (action, label)| {
-                                let (action, on_click) = (action.clone(), on_click.clone());
-                                menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                    move |_, window, cx| {
-                                        on_click(GroupClick::Run(action.clone()), window, cx)
-                                    },
-                                ))
-                            })
-                        })
-                        .into_any_element()
-                } else {
-                    button.into_any_element()
-                });
-            }
-            if *has_translate {
-                group.push(translate_button(
-                    translate,
-                    enabled.then_some(menu),
-                    translate_width,
-                    id("translate"),
-                    &on_click,
-                    tip,
-                ));
-            }
-            group.extend(undo.as_ref().map(|undo| {
-                let tooltip = match &undo.action {
-                    Some(action) => t!("dictation.panel.undo", action = label_text(action)),
-                    None => t!("dictation.panel.undo_edit"),
-                };
-                let button = labelled_icon_button(id("undo"), IconName::Undo2, tooltip.clone())
-                    .disabled(!undo.enabled)
-                    .on_click(move |_, window, cx| on_click(GroupClick::Undo, window, cx));
-                tip(
-                    id("undo-tip"),
-                    Some(tooltip.into()),
-                    button.into_any_element(),
-                )
-            }));
-            group
-        }
-    }
-}
-
-/// The Translate menu's items for `codes`, the `target` checked; a click translates into it.
-fn language_items(
-    menu: PopupMenu,
-    codes: &[String],
-    target: Option<&String>,
-    on_click: &OnGroupClick,
-) -> PopupMenu {
-    codes.iter().fold(menu, |menu, code| {
-        let (to, on_click) = (code.clone(), on_click.clone());
-        menu.item(
-            PopupMenuItem::new(speech_language_name(code).to_string())
-                .checked(target == Some(code))
-                .on_click(move |_, window, cx| {
-                    on_click(GroupClick::TranslateTo(to.clone()), window, cx)
-                }),
-        )
-    })
-}
-
-/// The Translate button: a split button translating into the target with a menu of the other
-/// languages, or without a target one button that opens the menu. The menu opens at `menu`, as
-/// the "More" menu does; without one the button is a disabled plain one `width` wide. `tip`
-/// shows the tooltip, over the whole of a split button.
-fn translate_button(
-    translate: &Translate,
-    menu: Option<(gpui::Anchor, f32)>,
-    width: f64,
-    id: SharedString,
-    on_click: &OnGroupClick,
-    tip: Tip,
-) -> gpui::AnyElement {
-    let Some((anchor, room)) = menu else {
-        return Button::new(id)
-            .small()
-            .w(px(width as f32))
-            .icon(languages_icon())
-            .when_some(translate.target.as_ref(), |button, code| {
-                button.label(translate_label(code))
-            })
-            .dropdown_caret(true)
-            .disabled(true)
-            .into_any_element();
-    };
-    let items = {
-        let Translate { target, own, other } = translate.clone();
-        let on_click = on_click.clone();
-        move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
-            let menu = menu.max_h(px(room)).scrollable(true);
-            if own.is_empty() {
-                return language_items(menu, &other, target.as_ref(), &on_click);
-            }
-            let menu = language_items(menu, &own, target.as_ref(), &on_click);
-            if other.is_empty() {
-                return menu;
-            }
-            let (other, target, on_click) = (other.clone(), target.clone(), on_click.clone());
-            menu.separator().submenu(
-                t!(panel_actions::TRANSLATE_OTHER),
-                window,
-                cx,
-                move |submenu, _, _| {
-                    let submenu = submenu.max_h(px(room)).scrollable(true);
-                    language_items(submenu, &other, target.as_ref(), &on_click)
-                },
-            )
-        }
-    };
-    let holder = SharedString::from(format!("{id}-tip"));
-    match &translate.target {
-        Some(code) => {
-            let (to, on_click) = (code.clone(), on_click.clone());
-            let tooltip: SharedString = t!(
-                panel_actions::TRANSLATE_TOOLTIP,
-                language = speech_language_name(code)
-            )
-            .into();
-            let label = translate_label(code);
-            let split = DropdownButton::new(id.clone())
-                .button(
-                    Button::new(SharedString::from(format!("{id}-main")))
-                        .small()
-                        .icon(languages_icon())
-                        .accessibility_label(named(&label, &tooltip))
-                        .label(label)
-                        .on_click(move |_, window, cx| {
-                            on_click(GroupClick::Translate(to.clone()), window, cx)
-                        }),
-                )
-                .menu_accessibility_label(t!(panel_actions::TRANSLATE_CHOOSE_TOOLTIP))
-                .dropdown_menu_with_anchor(anchor, items);
-            tip(holder, Some(tooltip), split.into_any_element())
-        }
-        None => {
-            let tooltip: SharedString = t!(panel_actions::TRANSLATE_CHOOSE_TOOLTIP).into();
-            let button = Button::new(id)
-                .small()
-                .w(px(panel_actions::TRANSLATE_CHOOSE_WIDTH as f32))
-                .icon(languages_icon())
-                .dropdown_caret(true)
-                .accessibility_label(tooltip.clone())
-                .dropdown_menu_with_anchor(anchor, items);
-            tip(holder, Some(tooltip), button.into_any_element())
-        }
-    }
-}
-
-/// Shows the tooltip of a button: the element in a holder `id` with the tooltip's text as
-/// written (`None`: no tooltip); the panel's in windows of their own (`tipped`), the list's
-/// GPUI's.
-pub(super) type Tip<'a> =
-    &'a dyn Fn(SharedString, Option<SharedString>, gpui::AnyElement) -> gpui::AnyElement;
-
-/// `child` in its holder `id`, drawn as `id`, whose tooltip `tip` (as written) shows through
-/// `tips` (`PopupTips::tipped`); without a tip the holder stays, so what it holds keeps its
-/// state.
-fn tipped(
-    tips: &PopupTips,
-    id: impl Into<SharedString>,
-    tip: Option<SharedString>,
-    child: impl IntoElement,
-) -> gpui::Stateful<gpui::Div> {
-    let id = id.into();
-    let selector = id.to_string();
-    match tip {
-        Some(tip) => tips.tipped(id, toolcrab_ui::tooltip::text(tip), child),
-        None => div().id(id).flex_none().child(child),
-    }
-    .debug_selector(move || selector)
-}
-
-/// The name for assistive technology of a button showing `label` whose tooltip says more.
-fn named(label: &str, tooltip: &str) -> SharedString {
-    format!("{label}: {tooltip}").into()
 }
 
 struct PanelView {
@@ -2099,12 +1733,7 @@ impl PanelView {
                         .icon(icon)
                         .accessibility_label(tooltip.clone())
                         .on_click(move |_, _, cx| dispatch(command, cx));
-                    row.child(tipped(
-                        &tips,
-                        "dictation-panel-pause-tip",
-                        Some(tooltip),
-                        button,
-                    ))
+                    row.child(tips.tipped("dictation-panel-pause-tip", Some(tooltip), button))
                 }
                 RowControl::Stop => {
                     let label = t!("dictation.panel.stop");
@@ -2115,7 +1744,7 @@ impl PanelView {
                         .label(label)
                         .on_click(|_, _, cx| dispatch(STOP, cx));
                     let tip = Some(stop_tooltip.clone().into());
-                    row.child(tipped(&tips, "dictation-panel-stop-tip", tip, button))
+                    row.child(tips.tipped("dictation-panel-stop-tip", tip, button))
                 }
                 RowControl::Cancel => {
                     let label = t!("dictation.panel.cancel");
@@ -2133,7 +1762,7 @@ impl PanelView {
                             }
                         }));
                     let tip = Some(cancel_tooltip.clone().into());
-                    row.child(tipped(&tips, "dictation-panel-cancel-tip", tip, button))
+                    row.child(tips.tipped("dictation-panel-cancel-tip", tip, button))
                 }
             };
         }
@@ -2185,7 +1814,7 @@ impl PanelView {
                         host::store(AFTER_STOP, json!(after.as_config()), cx);
                         cx.notify();
                     }));
-                tipped(&tips, format!("{id}-tip"), Some(tooltip.into()), button)
+                tips.tipped(format!("{id}-tip"), Some(tooltip.into()), button)
             }));
         Some(control)
     }
@@ -2299,7 +1928,7 @@ impl PanelView {
         let tip = (!open).then_some(tooltip);
         // Shrinks as the button did, so a long label is cut rather than pushing the row.
         Some(
-            tipped(&tips, holder, tip, popover)
+            tips.tipped(holder, tip, popover)
                 .flex_shrink(1.0)
                 .min_w_0()
                 .into_any_element(),
@@ -2607,14 +2236,12 @@ impl PanelView {
                 cx,
             ))
             .child(div().flex_1())
-            .child(tipped(
-                &tips,
+            .child(tips.tipped(
                 "dictation-review-size-tip",
                 Some(size_tooltip.into()),
                 size_button,
             ))
-            .child(tipped(
-                &tips,
+            .child(tips.tipped(
                 "dictation-review-close-tip",
                 Some(close_tooltip),
                 close_button,
@@ -2727,13 +2354,8 @@ impl PanelView {
                 }
             };
             let button = button.on_click(cx.listener(|view, _, _, cx| view.continue_recording(cx)));
-            tipped(
-                &tips,
-                "dictation-review-continue-tip",
-                Some(tooltip),
-                button,
-            )
-            .into_any_element()
+            tips.tipped("dictation-review-continue-tip", Some(tooltip), button)
+                .into_any_element()
         });
         let left = reviewed
             .as_ref()
@@ -2811,7 +2433,7 @@ impl PanelView {
                         }))
                     }
                 };
-                tipped(&tips, format!("{id}-tip"), Some(tooltip.into()), button)
+                tips.tipped(format!("{id}-tip"), Some(tooltip.into()), button)
             }));
         toolcrab_ui::popup_surface(
             v_flex().size_full().overflow_hidden(),
@@ -2892,11 +2514,13 @@ impl PanelView {
             actions.tagged.as_deref(),
             &settings,
         );
-        let measured = Measured::of(actions, &translate, window);
+        let measured = Measured::of(&actions.row(), &translate, window);
         let width = match actions.rewriter {
             RewriterState::Absent => panel_actions::review_width(&[], 0, 0.0, right, 0.0),
             RewriterState::Ready => {
-                measured.review_width(actions.actions.iter().filter(|a| a.builtin).count(), right)
+                let builtins = actions.actions.iter().filter(|a| a.builtin).count();
+                let (widths, more) = (measured.widths(), measured.more());
+                panel_actions::review_width(widths, builtins, more, right, measured.translate())
             }
         };
         if cx.global::<Panel>().review_width != Some(width as u32) {
@@ -2914,6 +2538,10 @@ impl PanelView {
         let view = cx.entity().downgrade();
         let painted = translate.clone();
         let on_click = Rc::new(move |click: GroupClick, _: &mut Window, cx: &mut App| {
+            if click == GroupClick::Cancel {
+                host::dispatch(cancel_command(), cx);
+                return;
+            }
             let _ = view.update(cx, |view, cx| match click {
                 GroupClick::Run(id) => view.action_command(|d, text| run_command(d, &id, text), cx),
                 GroupClick::Translate(code) => {
@@ -2924,6 +2552,7 @@ impl PanelView {
                     view.action_command(|d, text| translate_command(d, &code, text), cx)
                 }
                 GroupClick::Undo => view.action_command(|d, _| undo_command(d), cx),
+                GroupClick::Cancel => {}
             });
         });
         // Upward over the field, inside the panel's window.
@@ -2931,13 +2560,13 @@ impl PanelView {
         let tips = cx.global::<Panel>().tips.clone();
         action_group(
             &left,
-            actions,
+            &actions.actions,
             measured,
             &translate,
             "dictation-action",
             (gpui::Anchor::BottomLeft, room),
             on_click,
-            &|id, tip, element| tipped(&tips, id, tip, element).into_any_element(),
+            &|id, tip, element| tips.tipped(id, tip, element).into_any_element(),
         )
     }
 
@@ -2971,12 +2600,7 @@ impl PanelView {
                     dispatch(NOTE_CLOSE, cx);
                     host::show_tool(ID, cx);
                 });
-            tipped(
-                &tips,
-                "dictation-note-open-tip",
-                Some(tooltip.into()),
-                button,
-            )
+            tips.tipped("dictation-note-open-tip", Some(tooltip.into()), button)
         });
         let close_tooltip: SharedString = t!("dictation.panel.note_close_tooltip").into();
         let close = labelled_icon_button(
@@ -2992,12 +2616,7 @@ impl PanelView {
             .child(glyph)
             .child(div().flex_1().child(t!(key)))
             .children(open)
-            .child(tipped(
-                &tips,
-                "dictation-note-close-tip",
-                Some(close_tooltip),
-                close,
-            ))
+            .child(tips.tipped("dictation-note-close-tip", Some(close_tooltip), close))
     }
 
     fn transcribing(&self, cx: &mut Context<Self>) -> gpui::Div {

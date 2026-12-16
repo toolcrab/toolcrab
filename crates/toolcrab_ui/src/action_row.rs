@@ -2,10 +2,14 @@
 //! that fits, the rest in one "More" menu, the Translate split button (its target and a menu of
 //! the other languages), then Undo in a slot the fit always leaves free, so nothing moves when it
 //! appears. While an action runs in the row it is one Cancel button; without the language model
-//! it is empty. Pure: the window fills a `Row` from its own state, measures the labels and
-//! paints what `left` and `field_shows` give.
+//! it is empty. The window fills a `Row` from its own state; this module is pure, its `view`
+//! measures the labels in the window and paints what `left` gives, the window paints what
+//! `field_shows` gives.
+
+mod view;
 
 use toolcrab_core::notice::Label;
+pub use view::{GroupClick, Measured, OnGroupClick, Tip, action_group, label_width, more_width};
 
 use crate::i18n::SPEECH_LANGUAGE_NAMES;
 use crate::key;

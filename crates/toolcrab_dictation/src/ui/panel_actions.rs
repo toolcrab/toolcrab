@@ -2,16 +2,15 @@
 //! (`logic::row_actions`): the dictation's side of the shared row (`toolcrab_ui::action_row`).
 //! What a snapshot says of the actions of one dictation (`ReviewActions`) and the row view of
 //! it, the line over the row, when the field takes the text again, the review's width and the
-//! commands the row sends. Pure; `panel` measures and paints the row (`panel::action_group`).
+//! commands the row sends. Pure; `panel` and `section` have the row measured and painted
+//! (`action_row::action_group`).
 
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_ui::action_row::{self, AtWork, GAP, ROW_PADDING, Row};
 pub use toolcrab_ui::action_row::{
-    BUTTON_PAD, CARET, FieldShows, ICON_BUTTON, Left, MAX_ACTION_WIDTH, Named,
-    TRANSLATE_CHOOSE_TOOLTIP, TRANSLATE_CHOOSE_WIDTH, TRANSLATE_OTHER, TRANSLATE_TOOLTIP,
-    Translate, UndoButton, beside_undo, button_width, fitting, is_cut, label, left_room, spread,
-    stores_target, translate_label, translate_room, translate_width,
+    BUTTON_PAD, FieldShows, ICON_BUTTON, Left, Named, Translate, UndoButton, beside_undo, label,
+    left_room, spread, stores_target, translate_room, translate_width,
 };
 use toolcrab_ui::{host, key};
 
@@ -294,6 +293,8 @@ mod tests {
     use toolcrab_ui::action_row::TRANSLATE_LABEL;
     use toolcrab_ui::host::Host;
     use toolcrab_ui::testing::quiet_host;
+
+    use toolcrab_ui::action_row::{CARET, MAX_ACTION_WIDTH, button_width, fitting};
 
     use super::*;
     use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE};
