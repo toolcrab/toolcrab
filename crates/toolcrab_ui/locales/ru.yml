@@ -699,7 +699,7 @@ settings:
     replacement_add: "Добавить"
     replacement_remove: "Удалить замену"
     replacement_builtin_description: "Названия вроде Claude Code, GitHub или ChatGPT пишутся привычным образом, даже если модель речи слышит их иначе. Ваши собственные замены важнее."
-    text_model_group: "Текстовая модель"
+    text_model_group: "Файлы моделей"
     text_model_description: "Переписывает надиктованный текст на этом компьютере, без интернета. Скачивается один раз."
     text_model_advice: "Для этого компьютера"
     text_model_in_memory: "Скачана · в памяти"

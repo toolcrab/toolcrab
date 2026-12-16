@@ -692,7 +692,7 @@ settings:
     replacement_add: "Ajouter"
     replacement_remove: "Retirer ce remplacement"
     replacement_builtin_description: "Les noms comme Claude Code, GitHub ou ChatGPT s'écrivent de la façon habituelle, même si le modèle vocal les entend autrement. Vos propres remplacements ont priorité."
-    text_model_group: "Modèle de texte"
+    text_model_group: "Fichiers de modèles"
     text_model_description: "Réécrit le texte dicté sur cet ordinateur, sans Internet. Il est téléchargé une seule fois."
     text_model_advice: "Pour cet ordinateur"
     text_model_in_memory: "Téléchargé · en mémoire"

@@ -685,7 +685,7 @@ settings:
     replacement_add: "Ekle"
     replacement_remove: "Bu değiştirmeyi kaldır"
     replacement_builtin_description: "Claude Code, GitHub veya ChatGPT gibi adlar, konuşma modeli onları farklı duysa bile alışılmış biçimde yazılır. Kendi değiştirmeleriniz önceliklidir."
-    text_model_group: "Metin modeli"
+    text_model_group: "Model dosyaları"
     text_model_description: "Dikte edilen metni bu bilgisayarda, internet olmadan yeniden yazar. Bir kez indirilir."
     text_model_advice: "Bu bilgisayar için"
     text_model_in_memory: "İndirildi · bellekte"

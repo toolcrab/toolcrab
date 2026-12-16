@@ -685,7 +685,7 @@ settings:
     replacement_add: "Hinzufügen"
     replacement_remove: "Diese Ersetzung entfernen"
     replacement_builtin_description: "Namen wie Claude Code, GitHub oder ChatGPT werden wie üblich geschrieben, auch wenn das Sprachmodell sie anders hört. Deine eigenen Ersetzungen haben Vorrang."
-    text_model_group: "Textmodell"
+    text_model_group: "Modelldateien"
     text_model_description: "Überarbeitet diktierten Text auf diesem Computer, ohne Internet. Es wird einmal heruntergeladen."
     text_model_advice: "Für diesen Computer"
     text_model_in_memory: "Heruntergeladen · im Speicher"

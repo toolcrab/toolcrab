@@ -678,7 +678,7 @@ settings:
     replacement_add: "追加"
     replacement_remove: "この置き換えを削除"
     replacement_builtin_description: "Claude Code、GitHub、ChatGPT などの名前は、音声モデルが違って聞き取っても通常の表記で書かれます。自分で追加した置き換えが優先されます。"
-    text_model_group: "テキストモデル"
+    text_model_group: "モデルファイル"
     text_model_description: "口述したテキストをこのコンピュータ上で書き直します。インターネットは不要です。ダウンロードは一度だけです。"
     text_model_advice: "このコンピュータには"
     text_model_in_memory: "ダウンロード済み · メモリ上"

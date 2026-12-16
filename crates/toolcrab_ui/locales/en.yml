@@ -694,7 +694,7 @@ settings:
     replacement_add: "Add"
     replacement_remove: "Remove this replacement"
     replacement_builtin_description: "Names such as Claude Code, GitHub or ChatGPT are written the usual way even when the speech model hears them differently. Your own replacements win."
-    text_model_group: "Text model"
+    text_model_group: "Model files"
     text_model_description: "Rewrites dictated text on this computer, without the internet. It is downloaded once."
     text_model_advice: "For this computer"
     text_model_in_memory: "Downloaded · in memory"
