@@ -484,9 +484,24 @@ impl MacSelection {
             log::debug!("copy on select: menu not asked, the gesture ended outside {app}");
             return None;
         }
+        let debug = log::log_enabled!(log::Level::Debug);
+        let pressed_up = pressed.map(|pressed| roles_up(pressed, deadline, debug));
+        if debug {
+            let up =
+                |element: Option<&Owned>| element.map(|element| roles_up(element, deadline, true));
+            let focused = focused.filter(|focused| ax::pid(focused) == Some(pid));
+            log::debug!(
+                "copy on select: pressed {}, released {}, focused {} in {app}",
+                chain_text(pressed_up.as_deref()),
+                chain_text(up(under).as_deref()),
+                chain_text(up(focused).as_deref()),
+            );
+        }
         let released = under.and_then(|under| ax::string_attribute(under, ns_string!("AXRole")));
         if released.as_deref() == Some("AXSplitter")
-            || pressed.is_some_and(|pressed| on_control(&roles_up(pressed, deadline)))
+            || pressed_up.is_some_and(|up| {
+                on_control(&up.into_iter().map(|(role, _)| role).collect::<Vec<_>>())
+            })
         {
             log::debug!("copy on select: menu not asked, the gesture worked a control in {app}");
             return None;
@@ -552,8 +567,9 @@ impl MacSelection {
     }
 }
 
-/// The roles of `element` and of its parents up to its window, until `deadline`.
-fn roles_up(element: &Owned, deadline: Instant) -> Vec<String> {
+/// The roles of `element` and of its parents up to its window, until `deadline`, each with
+/// its subrole when `subroles` asks for it and the element has one.
+fn roles_up(element: &Owned, deadline: Instant, subroles: bool) -> Vec<(String, Option<String>)> {
     let mut roles = Vec::new();
     let mut next = Some(element.clone());
     while let Some(element) = next.take() {
@@ -561,13 +577,32 @@ fn roles_up(element: &Owned, deadline: Instant) -> Vec<String> {
             break;
         };
         let top = matches!(role.as_str(), "AXWindow" | "AXApplication");
-        roles.push(role);
+        let subrole = subroles
+            .then(|| ax::string_attribute(&element, ns_string!("AXSubrole")))
+            .flatten();
+        roles.push((role, subrole));
         if top || roles.len() > MAX_PARENTS * 2 || Instant::now() >= deadline {
             break;
         }
         next = ax::parent(&element);
     }
     roles
+}
+
+/// A chain from `roles_up` for the log, as `[AXRole/AXSubrole > AXRole > …]`; `[none]` when
+/// there is no element.
+fn chain_text(chain: Option<&[(String, Option<String>)]>) -> String {
+    let Some(chain) = chain else {
+        return "[none]".to_string();
+    };
+    let entries: Vec<String> = chain
+        .iter()
+        .map(|(role, subrole)| match subrole {
+            Some(subrole) => format!("{role}/{subrole}"),
+            None => role.clone(),
+        })
+        .collect();
+    format!("[{}]", entries.join(" > "))
 }
 
 /// Whether a press on an element with `roles` (its own first, then its parents') worked a
@@ -2212,6 +2247,39 @@ mod tests {
         for (answers, deadline, (text, asks), case) in cases {
             let (got, asked) = run(answers, deadline);
             assert_eq!((got.as_deref(), asked), (text, asks), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_role_chain_is_written_for_the_log_with_its_subroles() {
+        let chain = |list: &[(&str, Option<&str>)]| {
+            list.iter()
+                .map(|(role, subrole)| (role.to_string(), subrole.map(ToString::to_string)))
+                .collect::<Vec<_>>()
+        };
+        let cases: [(Option<Vec<_>>, &str); 4] = [
+            (
+                Some(chain(&[
+                    ("AXStaticText", None),
+                    ("AXButton", None),
+                    ("AXGroup", None),
+                    ("AXWebArea", None),
+                    ("AXWindow", Some("AXStandardWindow")),
+                ])),
+                "[AXStaticText > AXButton > AXGroup > AXWebArea > AXWindow/AXStandardWindow]",
+            ),
+            (
+                Some(chain(&[
+                    ("AXButton", Some("AXCloseButton")),
+                    ("AXWindow", None),
+                ])),
+                "[AXButton/AXCloseButton > AXWindow]",
+            ),
+            (Some(Vec::new()), "[]"),
+            (None, "[none]"),
+        ];
+        for (given, text) in cases {
+            assert_eq!(chain_text(given.as_deref()), text);
         }
     }
 
