@@ -117,12 +117,12 @@ fn gpui_view(window: &dyn HasWindowHandle) -> Result<Retained<NSView>> {
     Ok(view.retain())
 }
 
-/// Level just above the status bar, on every Space (also over full-screen apps), not moved
-/// by Mission Control, not in the window cycle, without a shadow, and kept on screen when the
-/// app is hidden (⌘H).
-pub(crate) fn configure_overlay(window: &NSWindow) {
+/// Level just above the status bar (one more when `raised`, in front of the other overlay
+/// windows), on every Space (also over full-screen apps), not moved by Mission Control, not in
+/// the window cycle, without a shadow, and kept on screen when the app is hidden (⌘H).
+pub(crate) fn configure_overlay(window: &NSWindow, raised: bool) {
     window.setCanHide(false);
-    window.setLevel(NSStatusWindowLevel + 1);
+    window.setLevel(NSStatusWindowLevel + 1 + isize::from(raised));
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::Stationary
@@ -177,6 +177,7 @@ pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) 
         &*gpui_view(window)?,
         frame,
         NSViewLayerContentsPlacement::Top,
+        false,
     )
     .map(|_| ())
 }
@@ -185,15 +186,16 @@ pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) 
 /// synchronously, and GPUI drops them while the caller holds the `App`. A window GPUI has
 /// closed in between (no delegate any more) is left alone. A window opened hidden
 /// (`show: false`) appears once it is placed. Until GPUI draws the new size, the layer shows its
-/// last frame unscaled, held to `held_to`.
+/// last frame unscaled, held to `held_to`. `raised` as `configure_overlay`.
 fn place_overlay(
     view: &NSView,
     frame: ScreenRect,
     held_to: NSViewLayerContentsPlacement,
+    raised: bool,
 ) -> Result<Retained<NSWindow>> {
     let mtm = MainThreadMarker::new().context("main thread")?;
     let ns_window = view.window().context("the view is not in a window")?;
-    configure_overlay(&ns_window);
+    configure_overlay(&ns_window, raised);
     allow_top_edge(&ns_window);
     // GPUI paces an inactive window (~30 fps) and so may skip the draw AppKit asks for in
     // `setFrame:display:`; the old frame would then be scaled into the new bounds.
@@ -218,11 +220,17 @@ fn place_overlay(
 
 /// Places the window like the overlay and, when it is a panel, keeps a click on it from making
 /// it the key window (a view that needs the keyboard, such as a text field, still does).
-pub(crate) fn set_panel_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
+/// `raised` as `configure_overlay`.
+pub(crate) fn set_panel_frame(
+    window: &dyn HasWindowHandle,
+    frame: ScreenRect,
+    raised: bool,
+) -> Result<()> {
     let ns_window = place_overlay(
         &*gpui_view(window)?,
         frame,
         NSViewLayerContentsPlacement::Bottom,
+        raised,
     )?;
     let set_only_if_needed = sel!(setBecomesKeyOnlyIfNeeded:);
     if ns_window.respondsToSelector(set_only_if_needed) {

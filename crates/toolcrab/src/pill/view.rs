@@ -210,6 +210,7 @@ pub fn layout(
             id: id.into(),
             text: tooltip::text(hint),
             span: *span,
+            extent: None,
         })
         .collect();
     Layout {
@@ -1333,8 +1334,14 @@ mod tests {
             for (pill, side) in [high, low].into_iter().flat_map(|p| sides.map(|s| (p, s))) {
                 for tip in &tips {
                     let window_size = window.update(|_, cx| tooltip::window_size(&tip.text, cx));
-                    let frame =
-                        toolcrab_ui::popup_tip::frame(pill, tip.span, window_size, visible, side);
+                    let frame = toolcrab_ui::popup_tip::frame(
+                        pill,
+                        tip.span,
+                        tip.extent,
+                        window_size,
+                        visible,
+                        side,
+                    );
                     let shown = deflated(frame, margin);
                     let what = format!("{locale}: {}: {shown:?} by {pill:?}", tip.id);
                     assert!(inside(frame, visible), "on the display: {what}");

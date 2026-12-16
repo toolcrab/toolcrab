@@ -294,10 +294,10 @@ pub fn window_step<S: PartialEq>(
     }
 }
 
-/// A panel's window while it is open, with the shape `S` it was sized for. Kept by the feature
-/// (in its global) and handed to `place` through an accessor.
+/// A panel's window while it is open, with the shape `S` it was sized for and the frame it was
+/// placed at. Kept by the feature (in its global) and handed to `place` through an accessor.
 pub struct PanelWindow<S> {
-    open: Option<(WindowHandle<Root>, S)>,
+    open: Option<(WindowHandle<Root>, S, ScreenRect)>,
     /// A failure to open or place it was logged; later ones are not.
     logged: bool,
 }
@@ -314,12 +314,17 @@ impl<S> Default for PanelWindow<S> {
 impl<S> PanelWindow<S> {
     /// The open window; `None` while it is closed.
     pub fn handle(&self) -> Option<WindowHandle<Root>> {
-        self.open.as_ref().map(|(window, _)| *window)
+        self.open.as_ref().map(|(window, _, _)| *window)
+    }
+
+    /// The frame (global points) the open window was last placed at; `None` while it is closed.
+    pub fn frame(&self) -> Option<ScreenRect> {
+        self.open.as_ref().map(|(_, _, frame)| *frame)
     }
 
     /// Closes the window if it is open; whether a failure was logged is kept.
     pub fn close(&mut self, cx: &mut App) {
-        if let Some((window, _)) = self.open.take() {
+        if let Some((window, _, _)) = self.open.take() {
             remove(window, cx);
         }
     }
@@ -350,7 +355,7 @@ pub fn place<S: Copy + PartialEq>(
     cx: &mut App,
 ) {
     let current = slot(cx);
-    let open = current.open.as_ref().map(|(_, shape)| *shape);
+    let open = current.open.as_ref().map(|(_, shape, _)| *shape);
     let window = current.handle();
     let anchor = || {
         wanted
@@ -360,7 +365,7 @@ pub fn place<S: Copy + PartialEq>(
     match window_step(wanted.visible, open, wanted.caret_pending, wanted.shape) {
         WindowStep::Keep => {}
         WindowStep::Close => {
-            if let Some((window, _)) = slot(cx).open.take() {
+            if let Some((window, _, _)) = slot(cx).open.take() {
                 remove(window, cx);
             }
         }
@@ -368,8 +373,9 @@ pub fn place<S: Copy + PartialEq>(
             let (Some(anchor), Some(view)) = (anchor(), view) else {
                 return;
             };
-            match open_window(frame(anchor, wanted.size), view, cx) {
-                Ok((window, _)) => slot(cx).open = Some((window, wanted.shape)),
+            let frame = frame(anchor, wanted.size);
+            match open_window(frame, view, false, cx) {
+                Ok((window, _)) => slot(cx).open = Some((window, wanted.shape, frame)),
                 Err(error) => log_once(&mut slot(cx).logged, &error, name),
             }
         }
@@ -377,8 +383,9 @@ pub fn place<S: Copy + PartialEq>(
             let (Some(anchor), Some(window)) = (anchor(), window) else {
                 return;
             };
-            match put(window, frame(anchor, wanted.size), cx) {
-                Ok(()) => slot(cx).open = Some((window, wanted.shape)),
+            let frame = frame(anchor, wanted.size);
+            match put(window, frame, false, cx) {
+                Ok(()) => slot(cx).open = Some((window, wanted.shape, frame)),
                 Err(error) => log_once(&mut slot(cx).logged, &error, name),
             }
         }
@@ -401,7 +408,8 @@ pub struct PopupWindow {
     open: Option<Popup>,
     /// A failure to open or place it was logged; later ones are not.
     logged: bool,
-    /// The pointer passes through the window to what is under it (`passing_pointer`).
+    /// The pointer passes through the window to what is under it, and it is in front of the
+    /// other popups and panels (`passing_pointer`).
     passes_pointer: bool,
 }
 
@@ -413,7 +421,8 @@ struct Popup {
 
 impl PopupWindow {
     /// A popup the pointer passes through, as if it were not there: it takes no click and no
-    /// hover, so it only shows something, such as a tooltip.
+    /// hover, so it only shows something, such as a tooltip. It is in front of the other popups
+    /// and panels (`toolcrab_platform::set_tip_frame`).
     pub fn passing_pointer() -> Self {
         Self {
             passes_pointer: true,
@@ -433,15 +442,15 @@ impl PopupWindow {
                     shell.view = view.clone();
                     cx.notify();
                 });
-                match put(open.window, frame, cx) {
+                match put(open.window, frame, self.passes_pointer, cx) {
                     Ok(()) => Ok((open.window, open.shell)),
                     Err(_) => {
                         cx.defer(move |cx| remove(open.window, cx));
-                        open_window(frame, view, cx)
+                        open_window(frame, view, self.passes_pointer, cx)
                     }
                 }
             }
-            None => open_window(frame, view, cx),
+            None => open_window(frame, view, self.passes_pointer, cx),
         };
         let shown = shown.and_then(|(window, shell)| {
             if !self.passes_pointer {
@@ -489,11 +498,12 @@ impl PopupWindow {
     }
 }
 
-/// Opens a panel window showing `view` at `frame`, with the shell around the view; a window
-/// that cannot be placed is closed again.
+/// Opens a panel window showing `view` at `frame`, with the shell around the view, placed as
+/// `put` says; a window that cannot be placed is closed again.
 fn open_window(
     frame: ScreenRect,
     view: AnyView,
+    raised: bool,
     cx: &mut App,
 ) -> anyhow::Result<(WindowHandle<Root>, Entity<Shell>)> {
     let options = WindowOptions {
@@ -523,7 +533,7 @@ fn open_window(
             Root::new(shell.clone(), window, cx).bg(gpui::transparent_black())
         })
     })?;
-    if let Err(error) = put(window, frame, cx) {
+    if let Err(error) = put(window, frame, raised, cx) {
         remove(window, cx);
         return Err(error);
     }
@@ -556,11 +566,21 @@ fn remove(window: WindowHandle<Root>, cx: &mut App) {
     }
 }
 
-/// Places `window` at `frame` and lays it out for its new size.
-fn put(window: WindowHandle<Root>, frame: ScreenRect, cx: &mut App) -> anyhow::Result<()> {
+/// Places `window` at `frame`, in front of the other panels when `raised`
+/// (`toolcrab_platform::set_tip_frame`), and lays it out for its new size.
+fn put(
+    window: WindowHandle<Root>,
+    frame: ScreenRect,
+    raised: bool,
+    cx: &mut App,
+) -> anyhow::Result<()> {
     window
         .update(cx, |_, window, cx| {
-            toolcrab_platform::set_panel_frame(window, frame)?;
+            if raised {
+                toolcrab_platform::set_tip_frame(window, frame)?;
+            } else {
+                toolcrab_platform::set_panel_frame(window, frame)?;
+            }
             // Windows reports the new size synchronously, while this update holds the app, so
             // GPUI's resize handler cannot run and would keep laying out the old size. macOS
             // places the window on the next turn, and GPUI's handler then runs.
@@ -924,6 +944,48 @@ mod tests {
             let mut held = Claims::default();
             held.set(Occupant::Dictation, Some(Firmness::Holds));
             assert_eq!(cx.global::<Seat>().claims, held, "the popup claims nothing");
+        });
+    }
+
+    struct Slot(PanelWindow<u8>);
+
+    impl Global for Slot {}
+
+    fn slot(cx: &mut App) -> &mut PanelWindow<u8> {
+        &mut cx.global_mut::<Slot>().0
+    }
+
+    #[gpui::test]
+    fn a_panel_window_gives_the_frame_it_is_at_and_none_once_closed(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let visible = rect(0.0, 25.0, 1280.0, 775.0);
+        let wanted = |visible_now| Wanted {
+            visible: visible_now,
+            shape: 1u8,
+            size: (200.0, 100.0),
+            caret: Some(Anchor::BottomCentre(visible)),
+            caret_pending: false,
+        };
+        cx.update(|cx| {
+            cx.set_global(Slot(PanelWindow::default()));
+            let view: AnyView = cx.new(|_| Blank).into();
+            place(slot, wanted(true), Some(view), "test panel", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            // The test platform's windows have no native handle, so placing one fails.
+            assert_eq!(slot(cx).frame(), None, "not placed: no frame");
+            let at = frame(Anchor::BottomCentre(visible), (200.0, 100.0));
+            let view: AnyView = cx.new(|_| Blank).into();
+            let window = cx
+                .open_window(WindowOptions::default(), |window, cx| {
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("opened");
+            slot(cx).open = Some((window, 1, at));
+            assert_eq!(slot(cx).frame(), Some(at));
+            place(slot, wanted(false), None, "test panel", cx);
+            assert_eq!(slot(cx).frame(), None, "closed");
         });
     }
 

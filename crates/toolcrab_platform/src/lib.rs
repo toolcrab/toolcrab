@@ -2102,7 +2102,30 @@ pub fn set_panel_frame(
     frame: ScreenRect,
 ) -> Result<()> {
     #[cfg(target_os = "macos")]
-    return macos::set_panel_frame(window, frame);
+    return macos::set_panel_frame(window, frame, false);
+
+    #[cfg(target_os = "linux")]
+    return linux::set_overlay_frame(window, frame);
+
+    #[cfg(target_os = "windows")]
+    return windows::overlay::set_panel_frame(window, frame);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (window, frame);
+        Err(Unsupported("overlay windows").into())
+    }
+}
+
+/// Places a window like `set_panel_frame`, one level above the other overlay windows on macOS,
+/// so it shows in front of them whichever was placed last (a tooltip of a panel). Elsewhere the
+/// same as `set_panel_frame`. Main thread only.
+pub fn set_tip_frame(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    frame: ScreenRect,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_panel_frame(window, frame, true);
 
     #[cfg(target_os = "linux")]
     return linux::set_overlay_frame(window, frame);
