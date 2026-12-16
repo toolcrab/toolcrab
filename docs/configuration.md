@@ -115,9 +115,10 @@ quick_action = "nothing"       # "nothing"; "copy": the selection goes to the cl
 read_only = true               # with a quick action: text that cannot be edited, in every
                                # app
 fields = false                 # with a quick action: text in text fields, in every app
-buttons = true                 # Read aloud, Copy and Paste buttons next to the text you
-                               # select, in every app; they close by themselves after
-                               # 6 seconds
+buttons = true                 # Read aloud, Translate, Summarize, Copy and Paste buttons
+                               # next to the text you select, in every app; they close by
+                               # themselves after 6 seconds. Translate and Summarize need
+                               # the text model (Settings → Text model)
 button_size = "compact"        # those buttons: "compact" or "large"
 
 [selection.apps]               # the quick action per app, keyed like [clipboard.apps]:

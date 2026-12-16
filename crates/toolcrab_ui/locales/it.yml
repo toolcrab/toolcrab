@@ -202,8 +202,8 @@ settings:
       buttons:
         label: "Pulsanti accanto alla selezione"
         description:
-          macos: "Mostra Lettura ad alta voce, Copia e Incolla accanto al testo che selezioni in qualsiasi app. Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser mentre legge le selezioni; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
-          others: "Mostra Lettura ad alta voce, Copia e Incolla accanto al testo che selezioni in qualsiasi app."
+          macos: "Mostra dei pulsanti accanto al testo che selezioni in qualsiasi app: Lettura ad alta voce, Traduci, Riassumi, Copia e Incolla. Traduci e Riassumi richiedono il modello di testo (Impostazioni → Modello di testo). Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser mentre legge le selezioni; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
+          others: "Mostra dei pulsanti accanto al testo che selezioni in qualsiasi app: Lettura ad alta voce, Traduci, Riassumi, Copia e Incolla. Traduci e Riassumi richiedono il modello di testo (Impostazioni → Modello di testo)."
       button_size:
         label: "Dimensione dei pulsanti"
     audio:

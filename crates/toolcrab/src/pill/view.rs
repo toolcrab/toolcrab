@@ -601,7 +601,7 @@ mod tests {
         text_source,
     };
     use super::*;
-    use toolcrab_ui::feature::{Origin, read_given};
+    use toolcrab_ui::feature::{Origin, SelectionAction, read_given};
 
     /// A window of the pill's size holding it.
     struct Frame {
@@ -720,6 +720,95 @@ mod tests {
                 "{locale}: the ring around Close's icon"
             );
             assert!(close.contains(&ring.origin) && close.contains(&ring.bottom_right()));
+        }
+    }
+
+    /// The narrowest screen the pill must fit without being shrunk, in points.
+    const NARROWEST_SCREEN: f64 = 1280.0;
+
+    #[gpui::test]
+    fn the_real_row_keeps_its_order_and_titles_and_fits_the_narrowest_screen_in_every_language_and_size(
+        cx: &mut TestAppContext,
+    ) {
+        use toolcrab_text::ui_contract::{summarize, translate};
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        // `action` declares Read aloud's title, tooltip, icon and rank.
+        let read = action(read_given::ID, &ready, &runs);
+        let translate = SelectionAction {
+            title_key: translate::TITLE_KEY,
+            hint_key: translate::HINT_KEY,
+            icon: translate::ICON,
+            rank: translate::RANK,
+            ..action(translate::ID, &ready, &runs)
+        };
+        let summarize = SelectionAction {
+            title_key: summarize::TITLE_KEY,
+            hint_key: summarize::HINT_KEY,
+            icon: summarize::ICON,
+            rank: summarize::RANK,
+            ..action(summarize::ID, &ready, &runs)
+        };
+        let (buttons, toggles) = cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            register(vec![summarize, read, translate], cx);
+            (
+                act::buttons(act::registered_actions(cx), true, cx),
+                act::toggles(cx),
+            )
+        });
+        let ids: Vec<&str> = buttons.iter().map(PillButton::id).collect();
+        assert_eq!(
+            ids,
+            [
+                read_given::ID,
+                translate::ID,
+                summarize::ID,
+                "pill.copy",
+                "pill.paste"
+            ]
+        );
+        assert_eq!(toggles, [QuickAction::Copy, QuickAction::ReadAloud]);
+        for (locale, metrics) in i18n::available()
+            .iter()
+            .flat_map(|locale| [(locale, &COMPACT), (locale, &LARGE)])
+        {
+            let laid =
+                cx.update(|cx| layout(buttons.clone(), toggles.clone(), locale, metrics, cx));
+            let size = laid.size;
+            assert!(
+                size.0 <= NARROWEST_SCREEN,
+                "{locale}: the pill is {} points wide",
+                size.0
+            );
+            let widths: Vec<(String, f64)> = laid
+                .buttons
+                .iter()
+                .map(|laid| {
+                    assert_ne!(laid.title.as_ref(), laid.button.title_key(), "{locale}");
+                    (format!("pill-{}", laid.button.id()), laid.width)
+                })
+                .collect();
+            for (tip, button) in laid.tips.iter().zip(&laid.buttons) {
+                assert_ne!(tip.text.as_ref(), button.button.hint_key(), "{locale}");
+            }
+            let (clicks, _receiver, _listener) =
+                clicks(text_source("one two"), Writes::default().open());
+            let (_, window) = cx.add_window_view(|_, cx| Frame {
+                size,
+                pill: cx.new(|_| PillView::new(laid, clicks)),
+            });
+            window.run_until_parked();
+            let right = size.0 - metrics.gap - BORDER;
+            for (selector, width) in widths {
+                let selector: &'static str = selector.leak();
+                let bounds = window.debug_bounds(selector).expect("drawn");
+                assert_eq!(f64::from(f32::from(bounds.size.width)), width, "{locale}");
+                assert!(
+                    f64::from(f32::from(bounds.right())) <= right + 0.5,
+                    "{locale}: {selector} inside the pill"
+                );
+            }
         }
     }
 

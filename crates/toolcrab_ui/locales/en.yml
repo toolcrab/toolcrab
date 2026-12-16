@@ -204,8 +204,8 @@ settings:
       buttons:
         label: "Buttons at the selection"
         description:
-          macos: "Shows Read aloud, Copy and Paste next to the text you select in any app. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while it reads selections; window-arranging tools may move those windows less smoothly."
-          others: "Shows Read aloud, Copy and Paste next to the text you select in any app."
+          macos: "Shows buttons next to the text you select in any app: Read aloud, Translate, Summarize, Copy and Paste. Translate and Summarize need the text model (Settings → Text model). In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while it reads selections; window-arranging tools may move those windows less smoothly."
+          others: "Shows buttons next to the text you select in any app: Read aloud, Translate, Summarize, Copy and Paste. Translate and Summarize need the text model (Settings → Text model)."
       button_size:
         label: "Button size"
     audio:

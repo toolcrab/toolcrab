@@ -196,8 +196,8 @@ settings:
       buttons:
         label: "Schaltflächen an der Markierung"
         description:
-          macos: "Zeigt „Vorlesen“, „Kopieren“ und „Einfügen“ neben markiertem Text in jeder App. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange es markierten Text liest, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
-          others: "Zeigt „Vorlesen“, „Kopieren“ und „Einfügen“ neben markiertem Text in jeder App."
+          macos: "Zeigt neben markiertem Text in jeder App die Schaltflächen „Vorlesen“, „Übersetzen“, „Zusammenfassen“, „Kopieren“ und „Einfügen“. „Übersetzen“ und „Zusammenfassen“ brauchen das Textmodell (Einstellungen → Textmodell). In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange es markierten Text liest, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
+          others: "Zeigt neben markiertem Text in jeder App die Schaltflächen „Vorlesen“, „Übersetzen“, „Zusammenfassen“, „Kopieren“ und „Einfügen“. „Übersetzen“ und „Zusammenfassen“ brauchen das Textmodell (Einstellungen → Textmodell)."
       button_size:
         label: "Größe der Schaltflächen"
     audio:

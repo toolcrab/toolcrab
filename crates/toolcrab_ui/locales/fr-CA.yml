@@ -202,8 +202,8 @@ settings:
       buttons:
         label: "Boutons près de la sélection"
         description:
-          macos: "Affiche Lecture à voix haute, Copier et Coller près du texte que vous sélectionnez dans n’importe quelle app. Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant qu’il lit les sélections; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement."
-          others: "Affiche Lecture à voix haute, Copier et Coller près du texte que vous sélectionnez dans n’importe quelle app."
+          macos: "Affiche des boutons près du texte que vous sélectionnez dans n’importe quelle app : Lecture à voix haute, Traduire, Résumer, Copier et Coller. Traduire et Résumer ont besoin du modèle de texte (Réglages → Modèle de texte). Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant qu’il lit les sélections; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement."
+          others: "Affiche des boutons près du texte que vous sélectionnez dans n’importe quelle app : Lecture à voix haute, Traduire, Résumer, Copier et Coller. Traduire et Résumer ont besoin du modèle de texte (Réglages → Modèle de texte)."
       button_size:
         label: "Taille des boutons"
     audio:

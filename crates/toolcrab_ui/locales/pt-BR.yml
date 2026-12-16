@@ -202,8 +202,8 @@ settings:
       buttons:
         label: "Botões junto à seleção"
         description:
-          macos: "Mostra Ler em voz alta, Copiar e Colar ao lado do texto que você seleciona em qualquer app. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto lê as seleções; ferramentas que organizam janelas podem movê-las com menos fluidez."
-          others: "Mostra Ler em voz alta, Copiar e Colar ao lado do texto que você seleciona em qualquer app."
+          macos: "Mostra botões ao lado do texto que você seleciona em qualquer app: Ler em voz alta, Traduzir, Resumir, Copiar e Colar. Traduzir e Resumir precisam do modelo de texto (Ajustes → Modelo de texto). Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto lê as seleções; ferramentas que organizam janelas podem movê-las com menos fluidez."
+          others: "Mostra botões ao lado do texto que você seleciona em qualquer app: Ler em voz alta, Traduzir, Resumir, Copiar e Colar. Traduzir e Resumir precisam do modelo de texto (Ajustes → Modelo de texto)."
       button_size:
         label: "Tamanho dos botões"
     audio:

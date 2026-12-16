@@ -196,8 +196,8 @@ settings:
       buttons:
         label: "Seçimin yanında düğmeler"
         description:
-          macos: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Kopyala ve Yapıştır düğmelerini gösterir. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) Toolcrab, seçimleri okurken tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
-          others: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Kopyala ve Yapıştır düğmelerini gösterir."
+          macos: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Çevir, Özetle, Kopyala ve Yapıştır düğmelerini gösterir. Çevir ve Özetle metin modeline ihtiyaç duyar (Ayarlar → Metin modeli). Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) Toolcrab, seçimleri okurken tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
+          others: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Çevir, Özetle, Kopyala ve Yapıştır düğmelerini gösterir. Çevir ve Özetle metin modeline ihtiyaç duyar (Ayarlar → Metin modeli)."
       button_size:
         label: "Düğme boyutu"
     audio:
