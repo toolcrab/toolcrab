@@ -1,5 +1,6 @@
 //! The pill's window: one row in a `PopupWindow` that never takes the focus, in the theme's
-//! popover colours: the buttons (`act::buttons`); after a divider a mark and an icon-only toggle
+//! popover colours: the buttons (`act::buttons`), a divider wherever their service changes; after
+//! a divider a mark and an icon-only toggle
 //! per quick action that can run (`act::toggles`); after another divider an icon-only Close.
 //! Its size is laid out from the titles' widths in the current language before the frame is
 //! placed (`WindowSink::size`). A ring around Close shows the time the pill still has. Every
@@ -82,7 +83,7 @@ pub const LARGE: Metrics = Metrics {
 
 /// The pill's border, each side.
 const BORDER: f64 = 1.0;
-/// The width of the lines between the buttons, the toggles and Close.
+/// The width of the lines between the buttons' services, the toggles and Close.
 const DIVIDER: f64 = 1.0;
 /// The id of the Close button.
 const CLOSE: &str = "pill.close";
@@ -105,11 +106,27 @@ pub struct Toggle {
     pub label: SharedString,
 }
 
+/// One element of the pill's row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    /// The button at this index of `Layout::buttons`.
+    Button(usize),
+    /// A divider before the element drawn as `pill-<id>`; itself drawn as `pill-divider-<id>`.
+    Divider(&'static str),
+    /// The quick actions' mark, before the toggles.
+    Mark,
+    /// The toggle at this index of `Layout::toggles`.
+    Toggle(usize),
+    Close,
+}
+
 /// The pill's buttons, toggles and Close as laid out in `metrics`, and the pill's size for
 /// them.
 pub struct Layout {
     pub buttons: Vec<Laid>,
     pub toggles: Vec<Toggle>,
+    /// The row, left to right.
+    pub parts: Vec<Part>,
     /// Close's accessibility label and tooltip.
     pub close: SharedString,
     /// The tooltips: one per button, then per toggle, then Close's.
@@ -119,8 +136,9 @@ pub struct Layout {
 }
 
 /// Lays `buttons` out with their titles in `locale`, each as wide as its icon and its title
-/// measured in the theme's font, so no title is cut; then, with any `toggles`, a divider, the
-/// mark and a square per toggle; then a divider and a square Close.
+/// measured in the theme's font, so no title is cut, with a divider between two neighbours of
+/// different services; then, with any `toggles`, a divider, the mark and a square per toggle;
+/// then a divider and a square Close.
 pub fn layout(
     buttons: Vec<PillButton>,
     toggles: Vec<QuickAction>,
@@ -156,23 +174,33 @@ pub fn layout(
             }
         })
         .collect();
-    let quick = if toggles.is_empty() {
-        Vec::new()
-    } else {
-        [DIVIDER, metrics.icon]
-            .into_iter()
-            .chain(toggles.iter().map(|_| metrics.button))
-            .collect()
-    };
-    let widths: Vec<f64> = laid
+    let mut parts: Vec<Part> = laid
         .iter()
-        .map(|laid| laid.width)
-        .chain(quick)
-        .chain([DIVIDER, metrics.button])
+        .enumerate()
+        .flat_map(|(at, this)| {
+            let apart = at > 0 && group(&laid[at - 1].button) != group(&this.button);
+            apart
+                .then_some(Part::Divider(this.button.id()))
+                .into_iter()
+                .chain([Part::Button(at)])
+        })
+        .collect();
+    if !toggles.is_empty() {
+        parts.extend([Part::Divider("mark"), Part::Mark]);
+        parts.extend((0..toggles.len()).map(Part::Toggle));
+    }
+    parts.extend([Part::Divider(CLOSE), Part::Close]);
+    let widths: Vec<f64> = parts
+        .iter()
+        .map(|part| match part {
+            Part::Button(at) => laid[*at].width,
+            Part::Divider(_) => DIVIDER,
+            Part::Mark => metrics.icon,
+            Part::Toggle(_) | Part::Close => metrics.button,
+        })
         .collect();
     let gaps = (widths.len() + 1) as f64 * metrics.gap;
     let width = widths.iter().sum::<f64>() + gaps + 2.0 * BORDER;
-    let height = metrics.button + 2.0 * metrics.gap + 2.0 * BORDER;
     let spans: Vec<(f64, f64)> = widths
         .iter()
         .scan(BORDER + metrics.gap, |left, &width| {
@@ -181,46 +209,48 @@ pub fn layout(
             Some(span)
         })
         .collect();
+    let height = metrics.button + 2.0 * metrics.gap + 2.0 * BORDER;
     let close: SharedString = i18n::text_in(locale, key!("menus.window.close"), &[]).into();
-    let hints = laid
+    let tips = parts
         .iter()
-        .map(|laid| {
-            (
-                laid.button.id().to_owned(),
-                i18n::text_in(locale, laid.button.hint_key(), &[]),
-            )
-        })
-        .chain(
-            toggles
-                .iter()
-                .map(|toggle| (toggle_id(toggle.action), toggle.label.to_string())),
-        )
-        .chain([(CLOSE.to_owned(), close.to_string())]);
-    // The toggles come after a divider and the mark.
-    let toggle_spans = spans.iter().skip(laid.len() + 2).take(toggles.len());
-    let tips = hints
-        .zip(
-            spans
-                .iter()
-                .take(laid.len())
-                .chain(toggle_spans)
-                .chain(spans.last()),
-        )
-        .map(|((id, hint), span)| Tip {
-            id: id.into(),
-            text: tooltip::text(hint),
-            span: *span,
-            extent: None,
+        .zip(spans)
+        .filter_map(|(part, span)| {
+            let (id, hint) = match part {
+                Part::Button(at) => {
+                    let button = &laid[*at].button;
+                    let hint = i18n::text_in(locale, button.hint_key(), &[]);
+                    (button.id().to_owned(), hint)
+                }
+                Part::Toggle(at) => {
+                    let toggle = &toggles[*at];
+                    (toggle_id(toggle.action), toggle.label.to_string())
+                }
+                Part::Close => (CLOSE.to_owned(), close.to_string()),
+                Part::Divider(_) | Part::Mark => return None,
+            };
+            Some(Tip {
+                id: id.into(),
+                text: tooltip::text(hint),
+                span,
+                extent: None,
+            })
         })
         .collect();
     Layout {
         buttons: laid,
         toggles,
+        parts,
         close,
         tips,
         metrics,
         size: (width.ceil(), height),
     }
+}
+
+/// The service `button` belongs to: its id before the first `.`.
+fn group(button: &PillButton) -> &'static str {
+    let id = button.id();
+    id.split_once('.').map_or(id, |(group, _)| group)
 }
 
 /// The id of the toggle of `action`.
@@ -238,6 +268,7 @@ fn title_width(title: &str, metrics: &Metrics, cx: &App) -> f64 {
 pub struct PillView {
     buttons: Vec<Laid>,
     toggles: Vec<Toggle>,
+    parts: Vec<Part>,
     close: SharedString,
     metrics: &'static Metrics,
     clicks: Rc<Clicks>,
@@ -259,6 +290,7 @@ impl PillView {
         Self {
             buttons: layout.buttons,
             toggles: layout.toggles,
+            parts: layout.parts,
             close: layout.close,
             metrics: layout.metrics,
             clicks: Rc::new(clicks),
@@ -352,10 +384,12 @@ fn tipped(tip: &Tip, tips: &PopupTips) -> gpui::Stateful<gpui::Div> {
         .on_hover(move |over, _, cx| tips.hover(tip.clone(), *over, cx))
 }
 
-/// The thin line between the groups of the row.
-fn divider(metrics: &Metrics, cx: &App) -> gpui::Div {
+/// The thin line between the groups of the row, before the element drawn as `pill-<before>`.
+fn divider(before: &str, metrics: &Metrics, cx: &App) -> gpui::Div {
+    let selector = format!("pill-divider-{before}");
     div()
         .flex_none()
+        .debug_selector(move || selector)
         .w(px(DIVIDER as f32))
         .h(px(metrics.icon as f32))
         .bg(cx.theme().border)
@@ -370,93 +404,96 @@ impl Render for PillView {
         let metrics = self.metrics;
         let theme = cx.theme();
         let tip = |at: usize| tipped(&self.tips[at], &self.popup_tips);
-        let buttons = self.buttons.iter().enumerate().map(|(at, laid)| {
-            let (clicks, button) = (self.clicks.clone(), laid.button.clone());
-            let id = laid.button.id();
-            let content = h_flex()
-                .gap(px(metrics.icon_gap as f32))
-                .child(
-                    Icon::from(laid.button.icon())
-                        .size(px(metrics.icon as f32))
-                        .flex_none(),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_size(px(metrics.text as f32))
-                        .child(laid.title.clone()),
-                );
-            tip(at).child(
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .h(px(metrics.button as f32))
-                    .w(px(laid.width as f32))
-                    .px(px(metrics.pad as f32))
-                    .accessibility_label(laid.title.clone())
-                    .child(content)
-                    .on_click(move |_, _, cx| clicks.click(&button, cx)),
-            )
-        });
         let active = (!self.toggles.is_empty()).then(|| act::quick_action(cx));
-        let quick = active.map(|active| {
-            let toggles = self.toggles.iter().enumerate().map(|(at, toggle)| {
-                let (clicks, action) = (self.clicks.clone(), toggle.action);
-                tip(self.buttons.len() + at).child(
-                    square(toggle_id(action), action.icon(), &toggle.label, metrics)
-                        .selected(active == action)
-                        .on_click(move |_, _, cx| clicks.toggle(action, cx)),
-                )
-            });
-            let mark = div()
+        let parts = self.parts.iter().map(|part| match *part {
+            Part::Button(at) => {
+                let laid = &self.buttons[at];
+                let (clicks, button) = (self.clicks.clone(), laid.button.clone());
+                let content = h_flex()
+                    .gap(px(metrics.icon_gap as f32))
+                    .child(
+                        Icon::from(laid.button.icon())
+                            .size(px(metrics.icon as f32))
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_size(px(metrics.text as f32))
+                            .child(laid.title.clone()),
+                    );
+                tip(at)
+                    .child(
+                        Button::new(laid.button.id())
+                            .ghost()
+                            .small()
+                            .h(px(metrics.button as f32))
+                            .w(px(laid.width as f32))
+                            .px(px(metrics.pad as f32))
+                            .accessibility_label(laid.title.clone())
+                            .child(content)
+                            .on_click(move |_, _, cx| clicks.click(&button, cx)),
+                    )
+                    .into_any_element()
+            }
+            Part::Divider(before) => divider(before, metrics, cx).into_any_element(),
+            Part::Mark => div()
                 .flex_none()
                 .debug_selector(|| "pill-mark".into())
                 .text_color(theme.muted_foreground)
-                .child(Icon::from(Lucide::Zap).size(px(metrics.icon as f32)));
-            [
-                divider(metrics, cx).into_any_element(),
-                mark.into_any_element(),
-            ]
-            .into_iter()
-            .chain(toggles.map(IntoElement::into_any_element))
-            .collect::<Vec<_>>()
+                .child(Icon::from(Lucide::Zap).size(px(metrics.icon as f32)))
+                .into_any_element(),
+            Part::Toggle(at) => {
+                let toggle = &self.toggles[at];
+                let (clicks, action) = (self.clicks.clone(), toggle.action);
+                tip(self.buttons.len() + at)
+                    .child(
+                        square(toggle_id(action), action.icon(), &toggle.label, metrics)
+                            .selected(active == Some(action))
+                            .on_click(move |_, _, cx| clicks.toggle(action, cx)),
+                    )
+                    .into_any_element()
+            }
+            Part::Close => {
+                let clicks = self.clicks.clone();
+                let (color, width) = (theme.muted_foreground, metrics.ring_width as f32);
+                let inset = px(((metrics.button - metrics.ring) / 2.0) as f32);
+                let holder = div()
+                    .absolute()
+                    .top(inset)
+                    .left(inset)
+                    .size(px(metrics.ring as f32))
+                    .debug_selector(|| "pill-ring".into());
+                let ring = match ring_motion(self.countdown, self.still) {
+                    RingMotion::Still(fraction) => holder
+                        .child(ring(fraction, width, color))
+                        .into_any_element(),
+                    RingMotion::Running { since, left } => holder
+                        .with_animation(
+                            ElementId::NamedInteger("pill-ring".into(), self.turn),
+                            Animation::new(left).with_max_fps(RING_FPS),
+                            move |holder, delta| {
+                                let countdown = Countdown {
+                                    left,
+                                    running: Some(since),
+                                };
+                                let fraction = countdown.fraction(since + left.mul_f32(delta));
+                                holder.child(ring(fraction, width, color))
+                            },
+                        )
+                        .into_any_element(),
+                };
+                tip(self.tips.len() - 1)
+                    .relative()
+                    .child(
+                        square(CLOSE.into(), Lucide::X, &self.close, metrics)
+                            .on_click(move |_, _, _| clicks.dismiss()),
+                    )
+                    .child(ring)
+                    .into_any_element()
+            }
         });
-        let clicks = self.clicks.clone();
-        let (color, width) = (theme.muted_foreground, metrics.ring_width as f32);
-        let inset = px(((metrics.button - metrics.ring) / 2.0) as f32);
-        let holder = div()
-            .absolute()
-            .top(inset)
-            .left(inset)
-            .size(px(metrics.ring as f32))
-            .debug_selector(|| "pill-ring".into());
-        let ring = match ring_motion(self.countdown, self.still) {
-            RingMotion::Still(fraction) => holder
-                .child(ring(fraction, width, color))
-                .into_any_element(),
-            RingMotion::Running { since, left } => holder
-                .with_animation(
-                    ElementId::NamedInteger("pill-ring".into(), self.turn),
-                    Animation::new(left).with_max_fps(RING_FPS),
-                    move |holder, delta| {
-                        let countdown = Countdown {
-                            left,
-                            running: Some(since),
-                        };
-                        let fraction = countdown.fraction(since + left.mul_f32(delta));
-                        holder.child(ring(fraction, width, color))
-                    },
-                )
-                .into_any_element(),
-        };
-        let close = tip(self.tips.len() - 1)
-            .relative()
-            .child(
-                square(CLOSE.into(), Lucide::X, &self.close, metrics)
-                    .on_click(move |_, _, _| clicks.dismiss()),
-            )
-            .child(ring);
         toolcrab_ui::popup_surface(
             h_flex()
                 .size_full()
@@ -465,10 +502,7 @@ impl Render for PillView {
             px(metrics.radius as f32),
             cx,
         )
-        .children(buttons)
-        .children(quick.into_iter().flatten())
-        .child(divider(metrics, cx))
-        .child(close)
+        .children(parts)
     }
 }
 
@@ -792,6 +826,7 @@ mod tests {
             for (tip, button) in laid.tips.iter().zip(&laid.buttons) {
                 assert_ne!(tip.text.as_ref(), button.button.hint_key(), "{locale}");
             }
+            let tips = laid.tips.clone();
             let (clicks, _receiver, _listener) =
                 clicks(text_source("one two"), Writes::default().open());
             let (_, window) = cx.add_window_view(|_, cx| Frame {
@@ -809,7 +844,94 @@ mod tests {
                     "{locale}: {selector} inside the pill"
                 );
             }
+            let near = |a: f64, b: f64| (a - b).abs() <= 0.5;
+            let x = |bounds: gpui::Bounds<gpui::Pixels>| {
+                let left = f64::from(f32::from(bounds.origin.x));
+                (left, left + f64::from(f32::from(bounds.size.width)))
+            };
+            for id in [read_given::ID, summarize::ID, "pill.paste"] {
+                let selector: &'static str = format!("pill-divider-{id}").leak();
+                assert!(window.debug_bounds(selector).is_none(), "{locale}: {id}");
+            }
+            for (before, after) in [
+                (read_given::ID, translate::ID),
+                (summarize::ID, "pill.copy"),
+            ] {
+                let mut bounds =
+                    |selector: String| x(window.debug_bounds(selector.leak()).expect("drawn"));
+                let line = bounds(format!("pill-divider-{after}"));
+                let (before, after) = (
+                    bounds(format!("pill-{before}")),
+                    bounds(format!("pill-{after}")),
+                );
+                assert!(
+                    near(line.0, before.1 + metrics.gap) && near(after.0, line.1 + metrics.gap),
+                    "{locale}: {before:?} {line:?} {after:?}"
+                );
+            }
+            for tip in &tips {
+                let selector: &'static str = format!("pill-{}", tip.id).leak();
+                let (left, end) = x(window.debug_bounds(selector).expect("drawn"));
+                assert!(
+                    near(left, tip.span.0) && near(end - left, tip.span.1),
+                    "{locale}: {selector}: {:?}",
+                    tip.span
+                );
+            }
         }
+    }
+
+    #[gpui::test]
+    fn a_divider_stands_wherever_the_service_of_two_neighbours_changes(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        let row = |ids: &[&'static str]| -> Vec<PillButton> {
+            ids.iter()
+                .map(|id| match *id {
+                    act::COPY => PillButton::Copy,
+                    act::PASTE => PillButton::Paste,
+                    id => PillButton::Action(action(id, &ready, &runs)),
+                })
+                .collect()
+        };
+        let table: [(&[&'static str], &[&'static str]); 5] = [
+            (&["a.x"], &[]),
+            (&["a.x", "a.y"], &[]),
+            (&["a.x", "b.y"], &["b.y"]),
+            (&["a.x", "b.y", "a.z"], &["b.y", "a.z"]),
+            (&[act::COPY, act::PASTE], &[]),
+        ];
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for (ids, apart) in table {
+                for metrics in [&COMPACT, &LARGE] {
+                    let laid = layout(row(ids), Vec::new(), "en", metrics, cx);
+                    let one = layout(
+                        row(&["o.a", "o.b", "o.c"][..ids.len()]),
+                        Vec::new(),
+                        "en",
+                        metrics,
+                        cx,
+                    );
+                    let dividers: Vec<&str> = laid
+                        .parts
+                        .iter()
+                        .filter_map(|part| match part {
+                            Part::Divider(before) if *before != CLOSE => Some(*before),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(dividers, apart, "{ids:?}");
+                    let own = |laid: &Layout| {
+                        laid.size.0 - laid.buttons.iter().map(|laid| laid.width).sum::<f64>()
+                    };
+                    assert_eq!(
+                        own(&laid) - own(&one),
+                        apart.len() as f64 * (DIVIDER + metrics.gap),
+                        "{ids:?}"
+                    );
+                }
+            }
+        });
     }
 
     /// Clicks the centre of the element drawn as `selector`.
