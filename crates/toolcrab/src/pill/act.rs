@@ -21,7 +21,9 @@ use toolcrab_core::selection::{Fetched, Inbox, Prepared, PressEngine};
 use toolcrab_platform::{
     AppId, Capabilities, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, Pid,
 };
-use toolcrab_ui::feature::{Given, Origin, SelectionAction, UiRegistry, read_given};
+use toolcrab_ui::feature::{
+    Given, Origin, SelectionAction, read_given, registered_actions, run_if_ready,
+};
 use toolcrab_ui::{Lucide, host, key};
 
 use super::{Events, Msg, PillSource};
@@ -78,17 +80,6 @@ impl PillButton {
             Self::Paste => Lucide::ClipboardPaste,
         }
     }
-}
-
-/// Every selection action of the app's features, by rank, equal ranks in registry order; none
-/// without a registry.
-pub fn registered_actions(cx: &App) -> Vec<SelectionAction> {
-    let mut actions: Vec<_> = cx
-        .try_global::<UiRegistry>()
-        .map(|uis| uis.iter().flat_map(|ui| ui.selection_actions()).collect())
-        .unwrap_or_default();
-    actions.sort_by_key(|action| action.rank);
-    actions
 }
 
 /// The pill's buttons now: each of `actions` that is ready, in order, then Copy, then Paste
@@ -668,17 +659,6 @@ fn notice_no_text(cx: &App) {
     }
 }
 
-/// Runs `action` on `given` while it is ready, else nothing but a debug line; whether it ran.
-fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) -> bool {
-    let ready = (action.ready)(cx);
-    if ready {
-        (action.run)(given, cx);
-    } else {
-        log::debug!("pill: {} is no longer ready, not run", action.id);
-    }
-    ready
-}
-
 /// `copy_text`, for the log: what became of the copy.
 fn copy_logged(board: &dyn Pasteboard, text: &str) -> &'static str {
     match copy_text(board, text) {
@@ -714,9 +694,10 @@ mod tests {
     use toolcrab_core::notice::{Glance, Notifier};
     use toolcrab_core::selection::{CopiedState, NotPressed};
     use toolcrab_core::testing::{capture_logs, logged};
+    use toolcrab_ui::testing::register;
 
     use super::super::test_support::{
-        Runs, Writes, action, clicked, clicks, copy_clicks, origin, press, register, text_source,
+        Runs, Writes, action, clicked, clicks, copy_clicks, origin, press, text_source,
     };
     use super::*;
 

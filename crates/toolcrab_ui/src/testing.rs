@@ -1,8 +1,12 @@
-//! A quiet `Host` for UI tests (feature `test-support`; not part of the app).
+//! A quiet `Host` and a registry of fake selection actions for UI tests (feature
+//! `test-support`; not part of the app).
 
-use gpui::Global;
+use std::rc::Rc;
+
+use gpui::{App, Global};
 use toolcrab_core::Settings;
 
+use crate::feature::{FeatureUi, SelectionAction, UiRegistry};
 use crate::host::Host;
 
 /// The settings the quiet host gives; set it as a global next to the host.
@@ -32,4 +36,22 @@ pub fn quiet_host() -> Host {
         expected_width: |_, _| 0.0,
         rebind_hotkeys: |_| {},
     }
+}
+
+/// A feature that offers the actions it holds on a selection.
+pub struct Offers(pub Vec<SelectionAction>);
+
+impl FeatureUi for Offers {
+    fn id(&self) -> &'static str {
+        "offers"
+    }
+
+    fn selection_actions(&self) -> Vec<SelectionAction> {
+        self.0.clone()
+    }
+}
+
+/// Registers one feature that offers `actions` on a selection.
+pub fn register(actions: Vec<SelectionAction>, cx: &mut App) {
+    cx.set_global(UiRegistry(vec![Rc::new(Offers(actions))]));
 }

@@ -681,11 +681,12 @@ mod tests {
         RichText,
     };
     use toolcrab_ui::feature::read_given;
+    use toolcrab_ui::testing::register;
 
     use super::act::{Clicks, PillButton};
     use super::close::CloseReason;
     use super::test_support::{
-        APP, Board, History, Runs, Writes, action, end, keeps, offer, press, read_of, register,
+        APP, Board, History, Runs, Writes, action, end, keeps, offer, press, read_of,
     };
     use super::*;
 

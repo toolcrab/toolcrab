@@ -22,6 +22,7 @@ use gpui_component::plot::shape::{Arc, ArcData};
 use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, h_flex};
 use toolcrab_clipboard::QuickAction;
 use toolcrab_core::selection::{Inbox, PressEngine};
+use toolcrab_ui::feature::registered_actions;
 use toolcrab_ui::panel::PopupWindow;
 use toolcrab_ui::popup_tip::{PopupTips, Tip};
 use toolcrab_ui::{Lucide, i18n, key, tooltip};
@@ -541,7 +542,7 @@ impl WindowSink {
     /// toggles, in the current language and the size set.
     fn layout_now(&self, editability: Editability, cx: &App) -> Layout {
         let paste = (self.pastes)(editability);
-        let buttons = act::buttons(act::registered_actions(cx), paste, cx);
+        let buttons = act::buttons(registered_actions(cx), paste, cx);
         let metrics = settings::read(cx).button_size.metrics();
         layout(buttons, act::toggles(cx), &i18n::locale(), metrics, cx)
     }
@@ -629,10 +630,10 @@ mod tests {
     use toolcrab_core::selection::CopiedState;
     use toolcrab_core::testing::{capture_logs, logged};
     use toolcrab_platform::{CaretSide, ScreenRect};
+    use toolcrab_ui::testing::register;
 
     use super::super::test_support::{
-        Runs, Writes, action, clicked, clicks, install_host, offer, origin, register, stored,
-        text_source,
+        Runs, Writes, action, clicked, clicks, install_host, offer, origin, stored, text_source,
     };
     use super::*;
     use toolcrab_ui::feature::{Origin, SelectionAction, read_given};
@@ -787,7 +788,7 @@ mod tests {
             crate::settings::store_for_test(cx, Settings::default());
             register(vec![summarize, read, translate], cx);
             (
-                act::buttons(act::registered_actions(cx), true, cx),
+                act::buttons(registered_actions(cx), true, cx),
                 act::toggles(cx),
             )
         });

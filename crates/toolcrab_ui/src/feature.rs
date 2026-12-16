@@ -380,3 +380,25 @@ impl UiRegistry {
             .find(|ui| ui.quick_items().iter().any(|item| item.id == id))
     }
 }
+
+/// Every selection action of the app's features, by rank, equal ranks in registry order; none
+/// without a registry.
+pub fn registered_actions(cx: &App) -> Vec<SelectionAction> {
+    let mut actions: Vec<_> = cx
+        .try_global::<UiRegistry>()
+        .map(|uis| uis.iter().flat_map(|ui| ui.selection_actions()).collect())
+        .unwrap_or_default();
+    actions.sort_by_key(|action| action.rank);
+    actions
+}
+
+/// Runs `action` on `given` while it is ready, else nothing but a debug line; whether it ran.
+pub fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) -> bool {
+    let ready = (action.ready)(cx);
+    if ready {
+        (action.run)(given, cx);
+    } else {
+        log::debug!("{} is no longer ready, not run", action.id);
+    }
+    ready
+}

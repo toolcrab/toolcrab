@@ -15,7 +15,7 @@ use toolcrab_platform::{
     PasteboardContent, PasteboardRead, PasteboardSnapshot, Pid, PressWindow, RichText, ScreenRect,
     SelectionEnd, SelectionRead, TextBlock,
 };
-use toolcrab_ui::feature::{FeatureUi, Origin, SelectionAction, UiRegistry, read_given};
+use toolcrab_ui::feature::{Origin, SelectionAction, read_given};
 use toolcrab_ui::host::Host;
 
 use super::act::{Clicks, Keeps, OpenBoard, PasteInto};
@@ -315,24 +315,6 @@ pub fn action(id: &'static str, ready: &Rc<Cell<bool>>, runs: &Runs) -> Selectio
                 .push((given.text, given.blocks, given.origin))
         }),
     }
-}
-
-/// A feature that offers the actions it holds on a selection.
-struct Offers(Vec<SelectionAction>);
-
-impl FeatureUi for Offers {
-    fn id(&self) -> &'static str {
-        "offers"
-    }
-
-    fn selection_actions(&self) -> Vec<SelectionAction> {
-        self.0.clone()
-    }
-}
-
-/// Registers one feature that offers `actions` on a selection.
-pub fn register(actions: Vec<SelectionAction>, cx: &mut App) {
-    cx.set_global(UiRegistry(vec![Rc::new(Offers(actions))]));
 }
 
 /// Whether `receiver` got a `Msg::Clicked`, and nothing else.
