@@ -616,23 +616,7 @@ fn widest_text<'a>(texts: impl IntoIterator<Item = &'a str>, rems: f32, window: 
     let size = gpui::rems(rems).to_pixels(window.rem_size());
     texts
         .into_iter()
-        .map(|text| {
-            let run = gpui::TextRun {
-                len: text.len(),
-                font: window.text_style().font(),
-                color: gpui::white(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = window.text_system().shape_line(
-                SharedString::from(text.to_string()),
-                size,
-                &[run],
-                None,
-            );
-            f32::from(line.width()).ceil()
-        })
+        .map(|text| toolcrab_ui::line_width(text, window.text_style().font(), size, window))
         .fold(0.0, f32::max)
 }
 

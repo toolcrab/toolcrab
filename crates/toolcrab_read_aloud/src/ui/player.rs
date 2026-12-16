@@ -942,27 +942,23 @@ impl Render for PlayerView {
                         ),
                 ),
         );
-        let content = v_flex()
-            .w_full()
-            .h(px(SIZE.1 as f32))
-            .flex_none()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .child(top_row)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .px_3()
-                    .pb_3()
-                    .gap_3()
-                    .child(body)
-                    .child(place_row)
-                    .child(buttons),
-            );
+        let content = toolcrab_ui::popup_surface(
+            v_flex().w_full().h(px(SIZE.1 as f32)).flex_none(),
+            px(toolcrab_ui::tokens::RADIUS_PANEL),
+            cx,
+        )
+        .child(top_row)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .px_3()
+                .pb_3()
+                .gap_3()
+                .child(body)
+                .child(place_row)
+                .child(buttons),
+        );
         v_flex()
             .id("read-aloud-player")
             .size_full()

@@ -1450,21 +1450,13 @@ pub(super) fn hotkey(cx: &App) -> Option<String> {
 
 /// The width of `text` in a small button's font, in points.
 pub(super) fn label_width(text: &str, window: &Window) -> f64 {
-    let font = window.text_style().font();
-    let run = gpui::TextRun {
-        len: text.len(),
-        font,
-        color: gpui::white(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
     let size = gpui::rems(0.875).to_pixels(window.rem_size());
-    let line =
-        window
-            .text_system()
-            .shape_line(SharedString::from(text.to_string()), size, &[run], None);
-    f64::from(f32::from(line.width()).ceil())
+    f64::from(toolcrab_ui::line_width(
+        text,
+        window.text_style().font(),
+        size,
+        window,
+    ))
 }
 
 /// What an icon adds to a small button's label: the icon and the gap after it, in points.
@@ -2817,21 +2809,17 @@ impl PanelView {
                 };
                 tipped(&tips, format!("{id}-tip"), Some(tooltip.into()), button)
             }));
-        let theme = cx.theme();
-        v_flex()
-            .size_full()
-            .overflow_hidden()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .text_sm()
-            .child(top)
-            .child(body)
-            .children(action_line)
-            .children(line)
-            .child(row)
+        toolcrab_ui::popup_surface(
+            v_flex().size_full().overflow_hidden(),
+            px(toolcrab_ui::tokens::RADIUS_PANEL),
+            cx,
+        )
+        .text_sm()
+        .child(top)
+        .child(body)
+        .children(action_line)
+        .children(line)
+        .child(row)
     }
 
     /// The answer of the action at work over the field, from the top while it fits, else with the
@@ -3097,27 +3085,26 @@ impl PanelView {
                 .border_color(theme.border)
                 .child(language_hint_view(&hint, true, cx))
         });
-        let panel = v_flex()
-            .flex_none()
-            .h(px(height as f32))
-            .justify_end()
-            .overflow_hidden()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .text_sm()
-            .children(hint)
-            .children(text)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(SIZE.1 as f32))
-                    .px_3()
-                    .items_center()
-                    .child(content),
-            );
+        let panel = toolcrab_ui::popup_surface(
+            v_flex()
+                .flex_none()
+                .h(px(height as f32))
+                .justify_end()
+                .overflow_hidden(),
+            px(toolcrab_ui::tokens::RADIUS_PANEL),
+            cx,
+        )
+        .text_sm()
+        .children(hint)
+        .children(text)
+        .child(
+            h_flex()
+                .flex_none()
+                .h(px(SIZE.1 as f32))
+                .px_3()
+                .items_center()
+                .child(content),
+        );
         v_flex()
             .size_full()
             .justify_end()

@@ -88,6 +88,8 @@ pub mod tokens {
     pub const ICON_BUTTON: f32 = 22.0;
     /// Corner radius of rows and other small controls drawn by the app.
     pub const RADIUS_CONTROL: f32 = 8.0;
+    /// Corner radius of a floating panel (the dictation panel, the player bar).
+    pub const RADIUS_PANEL: f32 = 12.0;
     /// Body text size in lists.
     pub const TEXT_BODY: f32 = 13.0;
     /// Secondary text (times, hints).
@@ -220,12 +222,31 @@ pub fn labelled_icon_button(
 
 /// The width in points of `text` on one line in the theme's font at `size`: the sum of each
 /// char shaped alone, which kerning only narrows.
+/// Needs no window and is not rounded; [`line_width`] is the exact width a window draws.
 pub fn text_width(text: &str, size: Pixels, cx: &App) -> f64 {
     let text_system = cx.text_system();
     let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
     text.chars()
         .map(|ch| f64::from(f32::from(text_system.layout_width(font, size, ch))))
         .sum()
+}
+
+/// The width in points of `text` shaped as one line in `font` at `size` by `window`, rounded up
+/// to a whole point; [`text_width`] is the windowless estimate in the theme's font.
+pub fn line_width(text: &str, font: gpui::Font, size: Pixels, window: &Window) -> f32 {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::white(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line =
+        window
+            .text_system()
+            .shape_line(SharedString::from(text.to_string()), size, &[run], None);
+    f32::from(line.width()).ceil()
 }
 
 /// The row at the top of a floating panel, over its text, `tokens::PANEL_TOP_ROW` tall: its
@@ -244,6 +265,18 @@ pub fn panel_top_row() -> gpui::Div {
 /// `label` for assistive technology; the caller gives its tooltip.
 pub fn panel_close_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     labelled_icon_button(id, Lucide::X, label)
+}
+
+/// `element` drawn as a popup's surface: corners of `radius`, a one-point border and the
+/// theme's popover colours for its background and text.
+pub fn popup_surface<E: Styled>(element: E, radius: Pixels, cx: &App) -> E {
+    let theme = cx.theme();
+    element
+        .rounded(radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
 }
 
 /// How tall a section's content wants to be now.
@@ -777,6 +810,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_panels_and_the_pill_draw_the_shared_popup_surface() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for (file, surfaces) in [
+            ("toolcrab_dictation/src/ui/panel.rs", 2),
+            ("toolcrab_read_aloud/src/ui/player.rs", 1),
+            ("toolcrab/src/pill/view.rs", 1),
+        ] {
+            let text = std::fs::read_to_string(crates.join(file)).unwrap();
+            assert_eq!(
+                text.matches("toolcrab_ui::popup_surface(").count(),
+                surfaces,
+                "{file}"
+            );
+            assert!(
+                !text.contains("popover_foreground"),
+                "{file}: no surface of its own"
+            );
+        }
+    }
+
     /// Every `Lucide` variant written in the workspace's sources, with the file it is in.
     fn lucide_names_in_sources() -> Vec<(String, std::path::PathBuf)> {
         fn walk(dir: &std::path::Path, found: &mut Vec<(String, std::path::PathBuf)>) {
@@ -1041,5 +1095,21 @@ mod tests {
             gpui::size(px(tokens::ICON_BUTTON), px(tokens::ICON_BUTTON))
         );
         assert_eq!(size(window, "labelled"), tipped);
+    }
+
+    #[gpui::test]
+    fn a_line_is_a_whole_number_of_points_and_grows_with_its_text_and_size(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (_, window) = cx.add_window_view(|_, _| IconButtons);
+        window.update(|window, _| {
+            let width = |text, size| line_width(text, window.text_style().font(), px(size), window);
+            let short = width("Read", 14.0);
+            assert!(short > 0.0);
+            assert_eq!(short, short.ceil());
+            assert!(width("Read aloud", 14.0) > short);
+            assert!(width("Read", 20.0) > short);
+        });
     }
 }

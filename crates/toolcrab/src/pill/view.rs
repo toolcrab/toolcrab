@@ -457,19 +457,18 @@ impl Render for PillView {
                     .on_click(move |_, _, _| clicks.dismiss()),
             )
             .child(ring);
-        h_flex()
-            .size_full()
-            .p(px(metrics.gap as f32))
-            .gap(px(metrics.gap as f32))
-            .rounded(px(metrics.radius as f32))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .children(buttons)
-            .children(quick.into_iter().flatten())
-            .child(divider(metrics, cx))
-            .child(close)
+        toolcrab_ui::popup_surface(
+            h_flex()
+                .size_full()
+                .p(px(metrics.gap as f32))
+                .gap(px(metrics.gap as f32)),
+            px(metrics.radius as f32),
+            cx,
+        )
+        .children(buttons)
+        .children(quick.into_iter().flatten())
+        .child(divider(metrics, cx))
+        .child(close)
     }
 }
 
