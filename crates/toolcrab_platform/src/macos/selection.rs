@@ -24,7 +24,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWorkspace,
+    NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWorkspace,
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSString, ns_string};
@@ -358,12 +358,30 @@ impl SelectionSource for MacSelection {
             let event = unsafe { event.as_ref() };
             let at = top_left(NSEvent::mouseLocation(), primary_height(mtm));
             let input = match event.r#type() {
-                NSEventType::LeftMouseDown => GestureInput::Down {
-                    at,
-                    shift: event.modifierFlags().contains(NSEventModifierFlags::Shift),
-                },
+                NSEventType::LeftMouseDown => {
+                    if log::log_enabled!(log::Level::Debug) {
+                        let press = read_cursor();
+                        *lock(&GESTURE_CURSOR) = Some(GestureCursor {
+                            from: at,
+                            press,
+                            release: None,
+                        });
+                    }
+                    GestureInput::Down {
+                        at,
+                        shift: event.modifierFlags().contains(NSEventModifierFlags::Shift),
+                    }
+                }
                 NSEventType::LeftMouseDragged => GestureInput::Drag { at },
-                NSEventType::LeftMouseUp => GestureInput::Up { at },
+                NSEventType::LeftMouseUp => {
+                    if log::log_enabled!(log::Level::Debug) {
+                        let release = read_cursor();
+                        if let Some(cell) = &mut *lock(&GESTURE_CURSOR) {
+                            cell.release = Some(release);
+                        }
+                    }
+                    GestureInput::Up { at }
+                }
                 _ => return,
             };
             if let Some(sender) = &*handler_events.borrow() {
@@ -436,7 +454,26 @@ impl SelectionSource for MacSelection {
 
 impl MacSelection {
     /// [`SelectionSource::read`] asking `asked`: the system-wide element, or one app's element.
+    /// Logs the gesture's cursor and what the read gave at debug.
     fn read_in(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
+        let read = self.read_unlogged(asked, end);
+        if log::log_enabled!(log::Level::Debug) {
+            let (press, release) = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from);
+            let gave = match &read {
+                Ok(Some(Selected::Text(read))) => {
+                    format!("a text of {} chars", read.text.chars().count())
+                }
+                Ok(Some(Selected::CanCopy(_))) => "the app's Copy".to_string(),
+                Ok(None) | Err(_) => "nothing".to_string(),
+            };
+            let app =
+                frontmost().map_or_else(|| "no app in front".to_string(), |(pid, _)| app_name(pid));
+            log::debug!("{}", cursor_line(press, release, &gave, &app));
+        }
+        read
+    }
+
+    fn read_unlogged(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
         let deadline = Instant::now() + READ_BUDGET;
         let mut focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
         if focused.is_none() && self.build_frontmost_tree() {
@@ -1544,6 +1581,158 @@ fn editability(traits: Traits) -> Editability {
     }
 }
 
+/// What the system cursor looked like, as the debug log tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CursorKind {
+    IBeam,
+    VerticalIBeam,
+    Arrow,
+    PointingHand,
+    /// The open or the closed hand: their hot spot and size are the same.
+    Hand,
+    Other,
+    /// The system gave no cursor.
+    NoneReturned,
+    /// Not read for this gesture: debug logging was off at its press, or a newer press came.
+    NotRead,
+}
+
+impl CursorKind {
+    fn words(self) -> &'static str {
+        match self {
+            Self::IBeam => "i-beam",
+            Self::VerticalIBeam => "vertical i-beam",
+            Self::Arrow => "arrow",
+            Self::PointingHand => "pointing hand",
+            Self::Hand => "hand",
+            Self::Other => "other",
+            Self::NoneReturned => "none returned",
+            Self::NotRead => "not read",
+        }
+    }
+}
+
+/// A cursor's hot spot and image size, in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CursorShape {
+    hot: (f64, f64),
+    size: (f64, f64),
+}
+
+/// One reading of the system cursor; `shape` is `None` for `NoneReturned` and `NotRead`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CursorReading {
+    kind: CursorKind,
+    shape: Option<CursorShape>,
+}
+
+impl CursorReading {
+    const NOT_READ: Self = Self {
+        kind: CursorKind::NotRead,
+        shape: None,
+    };
+}
+
+/// The cursor at the last gesture's press (`from`, the same point as its `SelectionEnd::from`)
+/// and at its release; for the debug log only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GestureCursor {
+    from: (f64, f64),
+    press: CursorReading,
+    release: Option<CursorReading>,
+}
+
+/// Filled by the mouse monitor only while debug logging is on.
+static GESTURE_CURSOR: Mutex<Option<GestureCursor>> = Mutex::new(None);
+
+/// How far a hot spot or size may be from a standard cursor's and still be it, in points.
+const CURSOR_TOLERANCE: f64 = 0.5;
+
+/// The kind of `shape` among `standards`: the first whose hot spot and size are both within
+/// `CURSOR_TOLERANCE`, else `Other`.
+fn cursor_kind(shape: CursorShape, standards: &[(CursorKind, CursorShape)]) -> CursorKind {
+    let near = |a: (f64, f64), b: (f64, f64)| {
+        (a.0 - b.0).abs() <= CURSOR_TOLERANCE && (a.1 - b.1).abs() <= CURSOR_TOLERANCE
+    };
+    standards
+        .iter()
+        .find(|(_, standard)| near(shape.hot, standard.hot) && near(shape.size, standard.size))
+        .map_or(CursorKind::Other, |&(kind, _)| kind)
+}
+
+fn cursor_shape(cursor: &NSCursor) -> CursorShape {
+    let hot = cursor.hotSpot();
+    let size = cursor.image().size();
+    CursorShape {
+        hot: (hot.x, hot.y),
+        size: (size.width, size.height),
+    }
+}
+
+/// The system cursor now, told against the standard cursors as this system draws them.
+fn read_cursor() -> CursorReading {
+    #[allow(deprecated)]
+    let current = NSCursor::currentSystemCursor();
+    let Some(current) = current else {
+        return CursorReading {
+            kind: CursorKind::NoneReturned,
+            shape: None,
+        };
+    };
+    let standards = [
+        (CursorKind::IBeam, NSCursor::IBeamCursor()),
+        (
+            CursorKind::VerticalIBeam,
+            NSCursor::IBeamCursorForVerticalLayout(),
+        ),
+        (CursorKind::Arrow, NSCursor::arrowCursor()),
+        (CursorKind::PointingHand, NSCursor::pointingHandCursor()),
+        (CursorKind::Hand, NSCursor::openHandCursor()),
+        (CursorKind::Hand, NSCursor::closedHandCursor()),
+    ]
+    .map(|(kind, cursor)| (kind, cursor_shape(&cursor)));
+    let shape = cursor_shape(&current);
+    CursorReading {
+        kind: cursor_kind(shape, &standards),
+        shape: Some(shape),
+    }
+}
+
+/// The readings at the press and the release of the gesture pressed at `from`: `NotRead` both
+/// when `cell` holds another gesture's (or none), the release `NotRead` when not yet read.
+fn cursor_of(
+    cell: Option<&GestureCursor>,
+    from: Option<(f64, f64)>,
+) -> (CursorReading, CursorReading) {
+    match cell {
+        Some(cell) if Some(cell.from) == from => {
+            (cell.press, cell.release.unwrap_or(CursorReading::NOT_READ))
+        }
+        _ => (CursorReading::NOT_READ, CursorReading::NOT_READ),
+    }
+}
+
+/// The debug line of one selection read: plain words and numbers only, which the log's
+/// scrubbing keeps.
+fn cursor_line(press: CursorReading, release: CursorReading, gave: &str, app: &str) -> String {
+    let reading = |reading: CursorReading| match reading.shape {
+        Some(CursorShape { hot, size }) => format!(
+            "{}, hot {} {}, size {} {}",
+            reading.kind.words(),
+            hot.0,
+            hot.1,
+            size.0,
+            size.1
+        ),
+        None => reading.kind.words().to_string(),
+    };
+    format!(
+        "selection read: cursor at press {}; at release {}; gave {gave} in {app}",
+        reading(press),
+        reading(release)
+    )
+}
+
 /// AppKit's global point (origin bottom-left of the primary screen, y up) as global top-left
 /// points (`SelectionEnd::at`); `primary_height` is the primary screen's height in points.
 fn top_left(point: NSPoint, primary_height: f64) -> (f64, f64) {
@@ -2364,5 +2553,99 @@ mod tests {
             selection_in(&system, MAX_PARENTS, Instant::now()),
             Found::Nothing
         ));
+    }
+
+    fn shape(hot: (f64, f64), size: (f64, f64)) -> CursorShape {
+        CursorShape { hot, size }
+    }
+
+    /// The standard cursors as a macOS 27 probe measured them.
+    fn probed_standards() -> [(CursorKind, CursorShape); 6] {
+        [
+            (CursorKind::IBeam, shape((12.0, 11.0), (23.0, 22.0))),
+            (CursorKind::VerticalIBeam, shape((11.0, 10.0), (22.0, 21.0))),
+            (CursorKind::Arrow, shape((5.0, 5.0), (28.0, 40.0))),
+            (CursorKind::PointingHand, shape((12.0, 8.0), (32.0, 32.0))),
+            (CursorKind::Hand, shape((15.0, 16.0), (32.0, 32.0))),
+            (CursorKind::Hand, shape((15.0, 16.0), (32.0, 32.0))),
+        ]
+    }
+
+    #[test]
+    fn a_cursor_is_told_by_its_hot_spot_and_size_within_half_a_point() {
+        let standards = probed_standards();
+        for (kind, standard) in standards {
+            assert_eq!(cursor_kind(standard, &standards), kind);
+        }
+        assert_eq!(
+            cursor_kind(shape((12.5, 10.5), (22.5, 22.5)), &standards),
+            CursorKind::IBeam
+        );
+        assert_eq!(
+            cursor_kind(shape((12.6, 11.0), (23.0, 22.0)), &standards),
+            CursorKind::Other,
+            "a hot spot off by more than half a point"
+        );
+        assert_eq!(
+            cursor_kind(shape((12.0, 11.0), (46.0, 44.0)), &standards),
+            CursorKind::Other,
+            "the same hot spot at another size"
+        );
+        assert_eq!(
+            cursor_kind(shape((3.0, 3.0), (16.0, 16.0)), &standards),
+            CursorKind::Other
+        );
+        assert_eq!(
+            cursor_kind(shape((12.0, 11.0), (23.0, 22.0)), &[]),
+            CursorKind::Other
+        );
+    }
+
+    #[test]
+    fn a_gesture_gets_only_the_cursor_read_at_its_own_press() {
+        let ibeam = CursorReading {
+            kind: CursorKind::IBeam,
+            shape: Some(shape((12.0, 11.0), (23.0, 22.0))),
+        };
+        let arrow = CursorReading {
+            kind: CursorKind::Arrow,
+            shape: Some(shape((5.0, 5.0), (28.0, 40.0))),
+        };
+        let cell = GestureCursor {
+            from: (100.0, 200.5),
+            press: ibeam,
+            release: Some(arrow),
+        };
+        let not_read = (CursorReading::NOT_READ, CursorReading::NOT_READ);
+        assert_eq!(cursor_of(Some(&cell), Some((100.0, 200.5))), (ibeam, arrow));
+        assert_eq!(cursor_of(Some(&cell), Some((100.0, 201.0))), not_read);
+        assert_eq!(cursor_of(Some(&cell), None), not_read);
+        assert_eq!(cursor_of(None, Some((100.0, 200.5))), not_read);
+        let unreleased = GestureCursor {
+            release: None,
+            ..cell
+        };
+        assert_eq!(
+            cursor_of(Some(&unreleased), Some((100.0, 200.5))),
+            (ibeam, CursorReading::NOT_READ)
+        );
+    }
+
+    #[test]
+    fn the_cursor_line_holds_kinds_numbers_and_the_app_only() {
+        let ibeam = CursorReading {
+            kind: CursorKind::IBeam,
+            shape: Some(shape((12.0, 11.0), (23.0, 22.0))),
+        };
+        assert_eq!(
+            cursor_line(
+                ibeam,
+                CursorReading::NOT_READ,
+                "a text of 14 chars",
+                "com.google.Chrome"
+            ),
+            "selection read: cursor at press i-beam, hot 12 11, size 23 22; at release not read; \
+             gave a text of 14 chars in com.google.Chrome"
+        );
     }
 }
