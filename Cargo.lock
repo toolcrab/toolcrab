@@ -7687,11 +7687,13 @@ dependencies = [
  "anyhow",
  "gpui-component",
  "gpui-pre",
+ "log",
  "serde",
  "serde_json",
  "toolcrab_core",
  "toolcrab_fetch",
  "toolcrab_llm",
+ "toolcrab_platform",
  "toolcrab_text_service",
  "toolcrab_ui",
 ]

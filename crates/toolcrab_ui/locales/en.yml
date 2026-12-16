@@ -1874,6 +1874,11 @@ read_aloud:
     focus_stayed: "Toolcrab kept the focus, so the selection was not read. Click in the app with the text, then use Read selection."
     failed: "Reading aloud failed: %{reason}"
 
+text:
+  selection:
+    summarize: "Summarize the selected text"
+    translate: "Translate the selected text"
+
 timer:
   action:
     pause: Pause

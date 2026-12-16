@@ -1,5 +1,6 @@
 //! The Text module's `FeatureUi`: its `[text]` settings, given to the text model service, and
-//! their settings page with the model files' rows, which follow the service.
+//! their settings page with the model files' rows, which follow the service; and Translate and
+//! Summarize on a selected text, which open the text window by the selection.
 
 use std::rc::Rc;
 
@@ -15,12 +16,42 @@ use toolcrab_llm::ModelKind;
 use toolcrab_text_service::catalog::{self, TEXT_MODELS, offered, text_model};
 use toolcrab_text_service::service::{self, TextModels, TextService};
 use toolcrab_ui::attention::Tone;
-use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange};
+use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SelectionAction};
 use toolcrab_ui::model_block::{self, ModelView};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, follow, host, key, t};
 
-use crate::{ID, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, TextFeature, TextSettings};
+use crate::{ID, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, TextFeature, TextSettings, window};
+
+/// Translate on a selected text (`SelectionAction`).
+pub mod translate {
+    use toolcrab_ui::Lucide;
+
+    /// Its id (`SelectionAction::id`).
+    pub const ID: &str = "text.translate";
+    /// The key of its title.
+    pub const TITLE_KEY: &str = toolcrab_ui::key!("dictation.panel.translate");
+    /// The key of its tooltip.
+    pub const HINT_KEY: &str = toolcrab_ui::key!("text.selection.translate");
+    pub const ICON: Lucide = Lucide::Globe;
+    /// Its rank (`SelectionAction::rank`): after Read aloud's.
+    pub const RANK: u32 = 20;
+}
+
+/// Summarize on a selected text (`SelectionAction`).
+pub mod summarize {
+    use toolcrab_ui::Lucide;
+
+    /// Its id (`SelectionAction::id`).
+    pub const ID: &str = "text.summarize";
+    /// The key of its title.
+    pub const TITLE_KEY: &str = toolcrab_ui::key!("dictation.panel.summarize");
+    /// The key of its tooltip.
+    pub const HINT_KEY: &str = toolcrab_ui::key!("text.selection.summarize");
+    pub const ICON: Lucide = Lucide::FileText;
+    /// Its rank (`SelectionAction::rank`): after Translate's.
+    pub const RANK: u32 = 30;
+}
 
 /// The service's status as the main thread last took it; notifies at each change the service
 /// reports (also one that leaves the status equal, as a start or a stop changes whether the
@@ -84,6 +115,9 @@ impl FeatureUi for TextFeatureUi {
             status,
             _subscription: subscription,
         });
+        if toolcrab_platform::capabilities().overlay_windows.usable() {
+            window::install(cx);
+        }
         apply(cx);
     }
 
@@ -91,6 +125,25 @@ impl FeatureUi for TextFeatureUi {
     fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
         let status = cx.try_global::<TextUi>()?.status.clone();
         Some(cx.observe(&status, move |_, cx| on_change(cx)))
+    }
+
+    fn selection_actions(&self) -> Vec<SelectionAction> {
+        vec![
+            selection_action(
+                translate::ID,
+                translate::TITLE_KEY,
+                translate::HINT_KEY,
+                translate::ICON,
+                translate::RANK,
+            ),
+            selection_action(
+                summarize::ID,
+                summarize::TITLE_KEY,
+                summarize::HINT_KEY,
+                summarize::ICON,
+                summarize::RANK,
+            ),
+        ]
     }
 
     fn settings(&self) -> Vec<SettingSpec> {
@@ -112,6 +165,35 @@ impl FeatureUi for TextFeatureUi {
     fn live(&self, _key: &str) -> Option<fn(&mut App)> {
         Some(apply)
     }
+}
+
+/// An action that opens the text window with the selected text; ready while the module's
+/// chosen model file is there and the window can show.
+fn selection_action(
+    id: &'static str,
+    title_key: &'static str,
+    hint_key: &'static str,
+    icon: Lucide,
+    rank: u32,
+) -> SelectionAction {
+    SelectionAction {
+        id,
+        title_key,
+        hint_key,
+        icon,
+        rank,
+        ready: Rc::new(selection_ready),
+        run: Rc::new(move |given, cx| window::show(id, title_key, given, cx)),
+    }
+}
+
+/// Whether the selection actions can run: the text window is installed and the chosen model's
+/// file is there, as the main thread last took the status.
+fn selection_ready(cx: &App) -> bool {
+    window::installed(cx)
+        && cx
+            .try_global::<TextUi>()
+            .is_some_and(|ui| ui.status.read(cx).0.ready())
 }
 
 /// The page for `text`, the service's status: the choice among the models offered to its
@@ -444,6 +526,70 @@ mod tests {
         install(&service, host, cx);
         let (_, runs) = cx.update(|cx| model_row_view(E2B, cx));
         assert!(!runs);
+    }
+
+    #[test]
+    fn the_selection_actions_are_translate_then_summarize_after_read_aloud() {
+        let actions = TextFeature::new(unstarted()).ui().selection_actions();
+        let declared: Vec<_> = actions
+            .iter()
+            .map(|action| (action.id, action.title_key, action.hint_key, action.rank))
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                (
+                    "text.translate",
+                    "dictation.panel.translate",
+                    "text.selection.translate",
+                    20
+                ),
+                (
+                    "text.summarize",
+                    "dictation.panel.summarize",
+                    "text.selection.summarize",
+                    30
+                ),
+            ]
+        );
+        const { assert!(translate::RANK > toolcrab_ui::feature::read_given::RANK) };
+    }
+
+    #[gpui::test]
+    fn the_selection_actions_are_ready_once_the_chosen_models_file_is_there(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let actions = TextFeature::new(unstarted()).ui().selection_actions();
+        let ready = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                actions
+                    .iter()
+                    .map(|action| (action.ready)(cx))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(ready(cx), [false, false], "the module is not installed");
+        install(&unstarted(), quiet_host(), cx);
+        let set = |models: TextModels, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                let entity = cx.global::<TextUi>().status.clone();
+                entity.update(cx, |status, _| status.0 = models);
+            });
+        };
+        set(status(None, E4B, ModelState::Missing), cx);
+        assert_eq!(ready(cx), [false, false], "no model file");
+        let mut other = status(None, E4B, ModelState::Missing);
+        other.models[0].state = ModelState::Ready;
+        assert_ne!(other.models[0].kind, E4B);
+        set(other, cx);
+        assert_eq!(ready(cx), [false, false], "only another model's file");
+        set(status(None, E4B, ModelState::Ready), cx);
+        let usable = toolcrab_platform::capabilities().overlay_windows.usable();
+        assert_eq!(
+            ready(cx),
+            [usable, usable],
+            "the chosen model's file, where the window can show"
+        );
     }
 
     #[gpui::test]

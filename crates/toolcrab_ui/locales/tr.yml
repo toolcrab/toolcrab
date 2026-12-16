@@ -1848,6 +1848,11 @@ read_aloud:
     focus_stayed: "Odak Toolcrab’da kaldığı için seçim okunmadı. Metnin olduğu uygulamaya tıklayın, sonra Seçimi oku’yu kullanın."
     failed: "Sesli okuma başarısız oldu: %{reason}"
 
+text:
+  selection:
+    summarize: "Seçili metni özetle"
+    translate: "Seçili metni çevir"
+
 timer:
   action:
     pause: "Duraklat"

@@ -6,6 +6,7 @@
 
 mod settings;
 pub mod ui_contract;
+mod window;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};

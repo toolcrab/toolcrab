@@ -1892,6 +1892,11 @@ read_aloud:
     focus_stayed: "Toolcrab conservó el foco, así que no se leyó la selección. Haz clic en la app con el texto y luego usa Leer selección."
     failed: "Falló la lectura en voz alta: %{reason}"
 
+text:
+  selection:
+    summarize: "Resumir el texto seleccionado"
+    translate: "Traducir el texto seleccionado"
+
 timer:
   action:
     pause: "Pausar"

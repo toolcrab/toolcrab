@@ -1848,6 +1848,11 @@ read_aloud:
     focus_stayed: "Toolcrab hat den Fokus behalten, daher wurde die Auswahl nicht vorgelesen. Klicke in die App mit dem Text und nutze dann „Auswahl vorlesen“."
     failed: "Vorlesen fehlgeschlagen: %{reason}"
 
+text:
+  selection:
+    summarize: "Markierten Text zusammenfassen"
+    translate: "Markierten Text übersetzen"
+
 timer:
   action:
     pause: "Pausieren"

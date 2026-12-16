@@ -1892,6 +1892,11 @@ read_aloud:
     focus_stayed: "Toolcrab a gardé le focus, donc la sélection n’a pas été lue. Cliquez dans l’app qui contient le texte, puis utilisez Lire la sélection."
     failed: "La lecture à voix haute a échoué : %{reason}"
 
+text:
+  selection:
+    summarize: "Résumer le texte sélectionné"
+    translate: "Traduire le texte sélectionné"
+
 timer:
   action:
     pause: "Pause"
