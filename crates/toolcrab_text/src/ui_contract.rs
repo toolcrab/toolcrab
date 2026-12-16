@@ -195,7 +195,7 @@ fn selection_action(
         icon,
         rank,
         ready: Rc::new(selection_ready),
-        run: Rc::new(move |given, cx| window::show(id, action, title_key, given, cx)),
+        run: Rc::new(move |given, cx| window::show(id, action, given, cx)),
     }
 }
 
