@@ -1,6 +1,6 @@
 //! The Text module's `FeatureUi`: its `[text]` settings, given to the text model service, and
 //! their settings page with the model files' rows, which follow the service; and Translate and
-//! Summarize on a selected text, which open the text window by the selection.
+//! Summarize on a selected text, which open the text window by the selection and run there.
 
 use std::rc::Rc;
 
@@ -29,6 +29,8 @@ pub mod translate {
 
     /// Its id (`SelectionAction::id`).
     pub const ID: &str = "text.translate";
+    /// The text model's action it runs.
+    pub const ACTION: &str = toolcrab_text_service::actions::TRANSLATE;
     /// The key of its title.
     pub const TITLE_KEY: &str = toolcrab_ui::key!("dictation.panel.translate");
     /// The key of its tooltip.
@@ -44,6 +46,8 @@ pub mod summarize {
 
     /// Its id (`SelectionAction::id`).
     pub const ID: &str = "text.summarize";
+    /// The text model's action it runs.
+    pub const ACTION: &str = toolcrab_text_service::actions::SUMMARIZE;
     /// The key of its title.
     pub const TITLE_KEY: &str = toolcrab_ui::key!("dictation.panel.summarize");
     /// The key of its tooltip.
@@ -68,7 +72,7 @@ pub struct TextUi {
 
 impl Global for TextUi {}
 
-fn text_settings(cx: &App) -> TextSettings {
+pub(crate) fn text_settings(cx: &App) -> TextSettings {
     host::section::<TextSettings>(cx, ID)
 }
 
@@ -116,7 +120,7 @@ impl FeatureUi for TextFeatureUi {
             _subscription: subscription,
         });
         if toolcrab_platform::capabilities().overlay_windows.usable() {
-            window::install(cx);
+            window::install(self.service.clone(), cx);
         }
         apply(cx);
     }
@@ -131,6 +135,7 @@ impl FeatureUi for TextFeatureUi {
         vec![
             selection_action(
                 translate::ID,
+                translate::ACTION,
                 translate::TITLE_KEY,
                 translate::HINT_KEY,
                 translate::ICON,
@@ -138,6 +143,7 @@ impl FeatureUi for TextFeatureUi {
             ),
             selection_action(
                 summarize::ID,
+                summarize::ACTION,
                 summarize::TITLE_KEY,
                 summarize::HINT_KEY,
                 summarize::ICON,
@@ -172,10 +178,11 @@ impl FeatureUi for TextFeatureUi {
     }
 }
 
-/// An action that opens the text window with the selected text; ready while the module's
-/// chosen model file is there and the window can show.
+/// An action that opens the text window with the selected text and runs the text model's
+/// `action` on it; ready while the module's chosen model file is there and the window can show.
 fn selection_action(
     id: &'static str,
+    action: &'static str,
     title_key: &'static str,
     hint_key: &'static str,
     icon: Lucide,
@@ -188,17 +195,20 @@ fn selection_action(
         icon,
         rank,
         ready: Rc::new(selection_ready),
-        run: Rc::new(move |given, cx| window::show(id, title_key, given, cx)),
+        run: Rc::new(move |given, cx| window::show(id, action, title_key, given, cx)),
     }
 }
 
 /// Whether the selection actions can run: the text window is installed and the chosen model's
 /// file is there, as the main thread last took the status.
 fn selection_ready(cx: &App) -> bool {
-    window::installed(cx)
-        && cx
-            .try_global::<TextUi>()
-            .is_some_and(|ui| ui.status.read(cx).0.ready())
+    window::installed(cx) && model_ready(cx)
+}
+
+/// Whether the chosen model's file is there, as the main thread last took the status.
+pub(crate) fn model_ready(cx: &App) -> bool {
+    cx.try_global::<TextUi>()
+        .is_some_and(|ui| ui.status.read(cx).0.ready())
 }
 
 /// The page for `text`, the service's status: the choice among the models offered to its

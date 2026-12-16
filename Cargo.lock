@@ -7695,6 +7695,7 @@ dependencies = [
  "toolcrab_llm",
  "toolcrab_platform",
  "toolcrab_text_service",
+ "toolcrab_tts",
  "toolcrab_ui",
 ]
 

@@ -5,6 +5,8 @@
 //! while this module runs.
 
 mod settings;
+#[cfg(test)]
+mod testing;
 pub mod ui_contract;
 mod window;
 
@@ -192,105 +194,24 @@ impl Feature for TextFeature {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    use toolcrab_core::testing::TempDir;
     use toolcrab_core::{CommandError, Registry};
-    use toolcrab_fetch::testing::{FakeFetch, Step, install};
+    use toolcrab_fetch::testing::Step;
     use toolcrab_llm::fake::{FakeEngine, Reply};
-    use toolcrab_text_service::catalog::{TEXT_DIR, text_model};
-    use toolcrab_text_service::holder::Holder;
-    use toolcrab_text_service::testing::{Gate, HandClock, NoSleep, lock, parts};
+    use toolcrab_text_service::testing::{Gate, lock};
 
     use super::*;
+    use crate::testing::{rig, rig_with};
 
     const E2B: ModelKind = ModelKind::Gemma4E2b;
     const E4B: ModelKind = ModelKind::Gemma4E4b;
     const B12: ModelKind = ModelKind::Gemma4_12b;
 
-    struct Rig {
-        dir: TempDir,
-        /// How often the service made its parts.
-        makes: Arc<AtomicUsize>,
-        /// While set, making the parts fails.
-        fail: Arc<AtomicBool>,
-        fetch: Arc<FakeFetch>,
-        holder: Arc<Holder<FakeEngine>>,
-        feature: TextFeature,
-    }
-
-    impl Rig {
-        fn file(&self, kind: ModelKind) -> PathBuf {
-            self.dir
-                .path()
-                .join(TEXT_DIR)
-                .join(text_model(kind).file.file)
-        }
-
-        /// A started registry with a feature over the rig's service.
-        fn registry(&self) -> Registry {
-            let mut registry = Registry::default();
-            registry.register(Box::new(TextFeature::new(self.feature.service().clone())));
-            assert!(registry.sync(&|_| true).is_empty());
-            registry
-        }
-
-        /// Returns once `done` holds, looking again after each change of the service; fails
-        /// after 5 s.
-        fn until(&self, what: &str, done: impl Fn() -> bool) {
-            let (tx, rx) = mpsc::channel();
-            let _subscription = self.feature.service().subscribe(move || {
-                let _ = tx.send(());
-            });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !done() {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() || rx.recv_timeout(left).is_err() {
-                    panic!("timed out waiting for {what}");
-                }
-            }
-        }
-    }
-
     fn run(registry: &mut Registry, name: &str, args: Value) -> Result<Value, CommandError> {
         registry.dispatch(Command::new(name, args))
-    }
-
-    /// The feature over a stopped service whose chosen model's file is on disk.
-    fn rig(name: &str) -> Rig {
-        rig_with(name, FakeEngine::new(Arc::new(NoSleep)))
-    }
-
-    fn rig_with(name: &str, engine: FakeEngine) -> Rig {
-        let dir = TempDir::new(&format!("text-feature-{name}"));
-        let holder = Holder::start(engine, Arc::new(HandClock::default())).unwrap();
-        let fetch = Arc::new(FakeFetch::default());
-        let make = parts(dir.path().to_path_buf(), fetch.clone(), holder.clone());
-        let makes = Arc::new(AtomicUsize::new(0));
-        let fail = Arc::new(AtomicBool::new(false));
-        let service = {
-            let (makes, fail) = (makes.clone(), fail.clone());
-            TextService::new(Box::new(move || {
-                makes.fetch_add(1, Ordering::SeqCst);
-                if fail.load(Ordering::SeqCst) {
-                    return Err(std::io::Error::other("no models folder"));
-                }
-                make()
-            }))
-        };
-        let file = text_model(service.status().chosen).file;
-        install(&dir.path().join(TEXT_DIR), file.file, file.bytes);
-        Rig {
-            dir,
-            makes,
-            fail,
-            fetch,
-            holder,
-            feature: TextFeature::new(service),
-        }
     }
 
     #[test]
