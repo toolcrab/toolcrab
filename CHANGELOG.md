@@ -148,7 +148,7 @@ pre-release.
   with its text. If another app is in front by then, the review closes as on a switch of apps,
   and the text stays in the dictation list. A new recording ends the reading and takes the
   place. A paste-and-send review that was hidden does not send by itself, so you send it
-  yourself.
+  yourself. The panel's tooltips show in full beside their buttons.
 - The dictation panel and the player bar now follow Hide from screen capture
   (`[general] hide_from_capture`), like the other windows.
 

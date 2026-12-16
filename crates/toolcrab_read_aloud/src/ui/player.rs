@@ -935,7 +935,7 @@ impl Render for PlayerView {
                 .debug_selector(|| format!("read-aloud-player-{:?}", Control::Close))
                 .child(
                     toolcrab_ui::panel_close_button("read-aloud-player-Close", close.clone())
-                        .accessibility_label(close)
+                        .tooltip(toolcrab_ui::tooltip::text(close))
                         .when_some(
                             click(Control::Close, bar.paused, bar.ended),
                             |button, clicked| button.on_click(move |_, _, cx| run(clicked, cx)),

@@ -25,6 +25,7 @@ use gpui_component::popover::Popover;
 use gpui_component::progress::Progress;
 use gpui_component::spinner::Spinner;
 use gpui_component::tag::Tag as TagChip;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
@@ -1553,6 +1554,18 @@ impl DictationSection {
             &prefix,
             (Anchor::TopLeft, LIST_MAX_HEIGHT),
             on_click,
+            &|id, tip, element| {
+                div()
+                    .id(id)
+                    .flex_none()
+                    .child(element)
+                    .when_some(tip, |holder, tip| {
+                        let tip = toolcrab_ui::tooltip::text(tip);
+                        holder
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
+                    .into_any_element()
+            },
         );
         let width = self.actions_width.clone();
         let measure = canvas(

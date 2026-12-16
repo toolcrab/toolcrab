@@ -24,8 +24,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, Focusable, FontFeatures, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Task, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants, DropdownButton};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
@@ -37,12 +37,13 @@ use gpui_component::{
 };
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_platform::{AppId, Capability};
+use toolcrab_platform::{AppId, Capability, CaretSide};
 use toolcrab_speech::recorder::BANDS;
 use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::i18n::speech_language_name;
 use toolcrab_ui::panel::{Anchor, Firmness, Occupant, PanelWindow, Wanted, reads_caret};
-use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, languages_icon, t};
+use toolcrab_ui::popup_tip::PopupTips;
+use toolcrab_ui::{Lucide, host, hotkeys, key, labelled_icon_button, languages_icon, t};
 
 use super::DictationModel;
 use super::contract::dictation_settings;
@@ -1135,6 +1136,8 @@ struct Panel {
     on_screen: Option<bool>,
     /// Stepped aside for the Settings window (`step_aside`).
     aside: Option<Aside>,
+    /// The tooltips of the window's buttons, each in a window of its own (`tipped`).
+    tips: PopupTips,
 }
 
 impl Global for Panel {}
@@ -1266,6 +1269,8 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
             escape
         });
         (kept.shared, kept.on_screen) = (panel.shared, panel.on_screen);
+        kept.tips = panel.tips.clone();
+        panel.tips.set_body(None, cx);
         panel.window.close(cx);
         cx.global_mut::<Panel>().window = panel.window;
         tell_on_screen(false, cx);
@@ -1425,6 +1430,9 @@ fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
     };
     let view = panel.view.clone().map(Into::into);
     toolcrab_ui::panel::place(window, wanted, view, "dictation panel", cx);
+    let panel = cx.global::<Panel>();
+    let body = panel.window.frame().map(|frame| (frame, CaretSide::Above));
+    panel.tips.clone().set_body(body, cx);
 }
 
 /// The panel's window, for `toolcrab_ui::panel::place`.
@@ -1601,7 +1609,8 @@ impl Measured {
 /// The buttons of `left` for `actions` labelled by `measured`: the action buttons, "More" with
 /// the rest in a menu opening at `menu` (its anchor and the most height it takes), the Translate
 /// button for `translate` with its menu opening there too, Undo; or Cancel while one runs. `prefix` makes the element ids; a click goes to `on_click`, Cancel
-/// cancels the action at work.
+/// cancels the action at work. `tip` shows a button's tooltip.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn action_group(
     left: &Left,
     actions: &ReviewActions,
@@ -1610,6 +1619,7 @@ pub(super) fn action_group(
     prefix: &str,
     menu: (gpui::Anchor, f32),
     on_click: OnGroupClick,
+    tip: Tip,
 ) -> Vec<gpui::AnyElement> {
     let id = |name: &str| SharedString::from(format!("{prefix}-{name}"));
     let max_w = px(panel_actions::MAX_ACTION_WIDTH as f32);
@@ -1648,19 +1658,21 @@ pub(super) fn action_group(
                 .iter()
                 .zip(labels.iter().zip(&cut))
                 .map(|(action, (label, &cut))| {
+                    let holder = id(&format!("{}-tip", action.id));
                     let (action, on_click) = (action.id.clone(), on_click.clone());
-                    Button::new(id(&action))
+                    let button = Button::new(id(&action))
                         .small()
                         .max_w(max_w)
                         .label(label.clone())
-                        .when(cut, |button| {
-                            button.tooltip(toolcrab_ui::tooltip::text(label.clone()))
-                        })
                         .disabled(!enabled)
                         .on_click(move |_, window, cx| {
                             on_click(GroupClick::Run(action.clone()), window, cx)
-                        })
-                        .into_any_element()
+                        });
+                    tip(
+                        holder,
+                        cut.then(|| label.clone().into()),
+                        button.into_any_element(),
+                    )
                 })
                 .collect();
             if *more {
@@ -1701,6 +1713,7 @@ pub(super) fn action_group(
                     translate_width,
                     id("translate"),
                     &on_click,
+                    tip,
                 ));
             }
             group.extend(undo.as_ref().map(|undo| {
@@ -1708,10 +1721,14 @@ pub(super) fn action_group(
                     Some(action) => t!("dictation.panel.undo", action = action.text()),
                     None => t!("dictation.panel.undo_edit"),
                 };
-                icon_button(id("undo"), IconName::Undo2, tooltip)
+                let button = labelled_icon_button(id("undo"), IconName::Undo2, tooltip.clone())
                     .disabled(!undo.enabled)
-                    .on_click(move |_, window, cx| on_click(GroupClick::Undo, window, cx))
-                    .into_any_element()
+                    .on_click(move |_, window, cx| on_click(GroupClick::Undo, window, cx));
+                tip(
+                    id("undo-tip"),
+                    Some(tooltip.into()),
+                    button.into_any_element(),
+                )
             }));
             group
         }
@@ -1739,13 +1756,15 @@ fn language_items(
 
 /// The Translate button: a split button translating into the target with a menu of the other
 /// languages, or without a target one button that opens the menu. The menu opens at `menu`, as
-/// the "More" menu does; without one the button is a disabled plain one `width` wide.
+/// the "More" menu does; without one the button is a disabled plain one `width` wide. `tip`
+/// shows the tooltip, over the whole of a split button.
 fn translate_button(
     translate: &Translate,
     menu: Option<(gpui::Anchor, f32)>,
     width: f64,
     id: SharedString,
     on_click: &OnGroupClick,
+    tip: Tip,
 ) -> gpui::AnyElement {
     let Some((anchor, room)) = menu else {
         return Button::new(id)
@@ -1783,38 +1802,72 @@ fn translate_button(
             )
         }
     };
+    let holder = SharedString::from(format!("{id}-tip"));
     match &translate.target {
         Some(code) => {
             let (to, on_click) = (code.clone(), on_click.clone());
-            DropdownButton::new(id.clone())
+            let tooltip: SharedString = t!(
+                panel_actions::TRANSLATE_TOOLTIP,
+                language = speech_language_name(code)
+            )
+            .into();
+            let label = translate_label(code);
+            let split = DropdownButton::new(id.clone())
                 .button(
                     Button::new(SharedString::from(format!("{id}-main")))
                         .small()
                         .icon(languages_icon())
-                        .label(translate_label(code))
-                        .tooltip(toolcrab_ui::tooltip::text(t!(
-                            panel_actions::TRANSLATE_TOOLTIP,
-                            language = speech_language_name(code)
-                        )))
+                        .accessibility_label(named(&label, &tooltip))
+                        .label(label)
                         .on_click(move |_, window, cx| {
                             on_click(GroupClick::Translate(to.clone()), window, cx)
                         }),
                 )
                 .menu_accessibility_label(t!(panel_actions::TRANSLATE_CHOOSE_TOOLTIP))
-                .dropdown_menu_with_anchor(anchor, items)
-                .into_any_element()
+                .dropdown_menu_with_anchor(anchor, items);
+            tip(holder, Some(tooltip), split.into_any_element())
         }
-        None => Button::new(id)
-            .small()
-            .w(px(panel_actions::TRANSLATE_CHOOSE_WIDTH as f32))
-            .icon(languages_icon())
-            .dropdown_caret(true)
-            .tooltip(toolcrab_ui::tooltip::text(t!(
-                panel_actions::TRANSLATE_CHOOSE_TOOLTIP
-            )))
-            .dropdown_menu_with_anchor(anchor, items)
-            .into_any_element(),
+        None => {
+            let tooltip: SharedString = t!(panel_actions::TRANSLATE_CHOOSE_TOOLTIP).into();
+            let button = Button::new(id)
+                .small()
+                .w(px(panel_actions::TRANSLATE_CHOOSE_WIDTH as f32))
+                .icon(languages_icon())
+                .dropdown_caret(true)
+                .accessibility_label(tooltip.clone())
+                .dropdown_menu_with_anchor(anchor, items);
+            tip(holder, Some(tooltip), button.into_any_element())
+        }
     }
+}
+
+/// Shows the tooltip of a button: the element in a holder `id` with the tooltip's text as
+/// written (`None`: no tooltip); the panel's in windows of their own (`tipped`), the list's
+/// GPUI's.
+pub(super) type Tip<'a> =
+    &'a dyn Fn(SharedString, Option<SharedString>, gpui::AnyElement) -> gpui::AnyElement;
+
+/// `child` in its holder `id`, drawn as `id`, whose tooltip `tip` (as written) shows through
+/// `tips` (`PopupTips::tipped`); without a tip the holder stays, so what it holds keeps its
+/// state.
+fn tipped(
+    tips: &PopupTips,
+    id: impl Into<SharedString>,
+    tip: Option<SharedString>,
+    child: impl IntoElement,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let selector = id.to_string();
+    match tip {
+        Some(tip) => tips.tipped(id, toolcrab_ui::tooltip::text(tip), child),
+        None => div().id(id).flex_none().child(child),
+    }
+    .debug_selector(move || selector)
+}
+
+/// The name for assistive technology of a button showing `label` whose tooltip says more.
+fn named(label: &str, tooltip: &str) -> SharedString {
+    format!("{label}: {tooltip}").into()
 }
 
 struct PanelView {
@@ -1913,6 +1966,8 @@ impl PanelView {
             self.phase = phase;
             self.confirming = false;
             cx.global_mut::<Panel>().auto_open = false;
+            // The window may keep its frame, which keeps the body, while its buttons change.
+            cx.global::<Panel>().tips.clone().hide(cx);
         }
         self.continuing |= phase == Phase::Recording && continuing;
         let every = tick_every(phase, self.model.read(cx).review.as_ref());
@@ -2025,6 +2080,7 @@ impl PanelView {
                     .map(paused_text),
             );
         let mut row = row.child(meter).child(time).child(paused_line);
+        let tips = cx.global::<Panel>().tips.clone();
         for control in row_controls(&shows) {
             row = match control {
                 RowControl::Auto => row.children(self.auto_control(
@@ -2040,29 +2096,38 @@ impl PanelView {
                 }
                 RowControl::Pause => {
                     let (icon, tooltip, command) = pause_control(paused);
-                    row.child(
-                        Button::new("dictation-panel-pause")
-                            .ghost()
-                            .small()
-                            .icon(icon)
-                            .tooltip(toolcrab_ui::tooltip::text(t!(tooltip)))
-                            .on_click(move |_, _, cx| dispatch(command, cx)),
-                    )
-                }
-                RowControl::Stop => row.child(
-                    Button::new("dictation-panel-stop")
-                        .primary()
-                        .small()
-                        .label(t!("dictation.panel.stop"))
-                        .tooltip(toolcrab_ui::tooltip::text(stop_tooltip.clone()))
-                        .on_click(|_, _, cx| dispatch(STOP, cx)),
-                ),
-                RowControl::Cancel => row.child(
-                    Button::new("dictation-panel-cancel")
+                    let tooltip: SharedString = t!(tooltip).into();
+                    let button = Button::new("dictation-panel-pause")
                         .ghost()
                         .small()
-                        .label(t!("dictation.panel.cancel"))
-                        .tooltip(toolcrab_ui::tooltip::text(cancel_tooltip.clone()))
+                        .icon(icon)
+                        .accessibility_label(tooltip.clone())
+                        .on_click(move |_, _, cx| dispatch(command, cx));
+                    row.child(tipped(
+                        &tips,
+                        "dictation-panel-pause-tip",
+                        Some(tooltip),
+                        button,
+                    ))
+                }
+                RowControl::Stop => {
+                    let label = t!("dictation.panel.stop");
+                    let button = Button::new("dictation-panel-stop")
+                        .primary()
+                        .small()
+                        .accessibility_label(named(&label, &stop_tooltip))
+                        .label(label)
+                        .on_click(|_, _, cx| dispatch(STOP, cx));
+                    let tip = Some(stop_tooltip.clone().into());
+                    row.child(tipped(&tips, "dictation-panel-stop-tip", tip, button))
+                }
+                RowControl::Cancel => {
+                    let label = t!("dictation.panel.cancel");
+                    let button = Button::new("dictation-panel-cancel")
+                        .ghost()
+                        .small()
+                        .accessibility_label(named(&label, &cancel_tooltip))
+                        .label(label)
                         .on_click(cx.listener(|view, _, _, cx| {
                             if asks_before_discard(view.shared.elapsed().unwrap_or_default()) {
                                 view.confirming = true;
@@ -2070,8 +2135,10 @@ impl PanelView {
                             } else {
                                 dispatch(DISCARD, cx);
                             }
-                        })),
-                ),
+                        }));
+                    let tip = Some(cancel_tooltip.clone().into());
+                    row.child(tipped(&tips, "dictation-panel-cancel-tip", tip, button))
+                }
             };
         }
         row
@@ -2090,6 +2157,7 @@ impl PanelView {
             return None;
         }
         let current = after_stop_shown(dictation_settings(cx).after_stop(), sends);
+        let tips = cx.global::<Panel>().tips.clone();
         let control = h_flex()
             .flex_none()
             .p(px(1.0))
@@ -2115,12 +2183,13 @@ impl PanelView {
                         t!("dictation.panel.after_send"),
                     ),
                 };
-                icon_button(id, icon, tooltip)
+                let button = labelled_icon_button(id, icon, tooltip.clone())
                     .selected(after == current)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         host::store(AFTER_STOP, json!(after.as_config()), cx);
                         cx.notify();
-                    }))
+                    }));
+                tipped(&tips, format!("{id}-tip"), Some(tooltip.into()), button)
             }));
         Some(control)
     }
@@ -2156,20 +2225,19 @@ impl PanelView {
             ),
         };
         let model = self.model.clone();
-        let open = cx.global::<Panel>().auto_open;
+        let panel = cx.global::<Panel>();
+        let (open, tips) = (panel.auto_open, panel.tips.clone());
+        let shown = text_actions::auto_text(&locale, label);
+        let tooltip: SharedString = t!("dictation.panel.auto_tooltip").into();
         let button = Button::new(id)
             .small()
             .ghost()
             .min_w_0()
             .icon(Icon::from(Lucide::WandSparkles))
-            .label(text_actions::auto_text(&locale, label))
+            .accessibility_label(named(&shown, &tooltip))
+            .label(shown)
             .selected(label != AutoLabel::Off)
-            .when_some(max_w, |button, max_w| button.max_w(px(max_w as f32)))
-            .when(!open, |button| {
-                button.tooltip(toolcrab_ui::tooltip::text(t!(
-                    "dictation.panel.auto_tooltip"
-                )))
-            });
+            .when_some(max_w, |button, max_w| button.max_w(px(max_w as f32)));
         let build = move |menu: PopupMenu, window: &mut Window| {
             // Inside the panel's window: the recording one grows for it (`AUTO_MENU_ROOM`).
             let room = match above_box {
@@ -2231,7 +2299,15 @@ impl PanelView {
                     .detach();
                 menu
             });
-        Some(popover.into_any_element())
+        let holder = format!("{id}-tip");
+        let tip = (!open).then_some(tooltip);
+        // Shrinks as the button did, so a long label is cut rather than pushing the row.
+        Some(
+            tipped(&tips, holder, tip, popover)
+                .flex_shrink(1.0)
+                .min_w_0()
+                .into_any_element(),
+        )
     }
 
     /// The field's text for review `id`; `None` before it is filled.
@@ -2493,6 +2569,25 @@ impl PanelView {
         } else {
             t!("dictation.panel.taller_tooltip")
         };
+        let tips = cx.global::<Panel>().tips.clone();
+        let size_button = labelled_icon_button(
+            "dictation-review-size",
+            IconName::ChevronsUpDown,
+            size_tooltip.clone(),
+        )
+        .on_click(cx.listener(|view, _, _, cx| {
+            let panel = cx.global_mut::<Panel>();
+            panel.tall = !panel.tall;
+            let model = view.model.clone();
+            // The window is in an update now; it is resized after this event.
+            cx.defer(move |cx| place(&model, cx));
+        }));
+        let close_tooltip: SharedString = t!("dictation.panel.close_tooltip").into();
+        let close_button =
+            toolcrab_ui::panel_close_button("dictation-review-close", close_tooltip.clone())
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.review_command(REVIEW_CLOSE, None, window, cx)
+                }));
         // The choice is for the next dictation; the top row keeps it apart from this one's buttons.
         let top = toolcrab_ui::panel_top_row()
             .children(
@@ -2516,29 +2611,18 @@ impl PanelView {
                 cx,
             ))
             .child(div().flex_1())
-            .child(
-                icon_button(
-                    "dictation-review-size",
-                    IconName::ChevronsUpDown,
-                    size_tooltip,
-                )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    let panel = cx.global_mut::<Panel>();
-                    panel.tall = !panel.tall;
-                    let model = view.model.clone();
-                    // The window is in an update now; it is resized after this event.
-                    cx.defer(move |cx| place(&model, cx));
-                })),
-            )
-            .child(
-                toolcrab_ui::panel_close_button(
-                    "dictation-review-close",
-                    t!("dictation.panel.close_tooltip"),
-                )
-                .on_click(cx.listener(|view, _, window, cx| {
-                    view.review_command(REVIEW_CLOSE, None, window, cx)
-                })),
-            );
+            .child(tipped(
+                &tips,
+                "dictation-review-size-tip",
+                Some(size_tooltip.into()),
+                size_button,
+            ))
+            .child(tipped(
+                &tips,
+                "dictation-review-close-tip",
+                Some(close_tooltip),
+                close_button,
+            ));
         let shows = reviewed.as_ref().map_or(FieldShows::Field, |r| {
             panel_actions::field_shows(&r.actions)
         });
@@ -2635,18 +2719,25 @@ impl PanelView {
             fixed.push(labelled.unwrap_or(panel_actions::ICON_BUTTON));
         }
         let continue_button = reviewed.as_ref().filter(|r| continues(r)).map(|_| {
-            let tooltip = t!("dictation.panel.continue_tooltip");
+            let tooltip: SharedString = t!("dictation.panel.continue_tooltip").into();
             let button = match labelled {
                 Some(_) => Button::new("dictation-review-continue")
                     .small()
                     .icon(Icon::from(Lucide::Mic))
-                    .label(continue_label)
-                    .tooltip(toolcrab_ui::tooltip::text(tooltip)),
-                None => icon_button("dictation-review-continue", Lucide::Mic, tooltip),
+                    .accessibility_label(named(&continue_label, &tooltip))
+                    .label(continue_label),
+                None => {
+                    labelled_icon_button("dictation-review-continue", Lucide::Mic, tooltip.clone())
+                }
             };
-            button
-                .on_click(cx.listener(|view, _, _, cx| view.continue_recording(cx)))
-                .into_any_element()
+            let button = button.on_click(cx.listener(|view, _, _, cx| view.continue_recording(cx)));
+            tipped(
+                &tips,
+                "dictation-review-continue-tip",
+                Some(tooltip),
+                button,
+            )
+            .into_any_element()
         });
         let left = reviewed
             .as_ref()
@@ -2688,12 +2779,13 @@ impl PanelView {
                         t!("dictation.panel.send_now_tooltip"),
                     ),
                 };
+                let label = t!(right_label(action));
                 let button = Button::new(id)
                     .small()
-                    .label(t!(right_label(action)))
-                    .tooltip(toolcrab_ui::tooltip::text(tooltip))
+                    .accessibility_label(named(&label, &tooltip))
+                    .label(label)
                     .disabled(!buttons.enabled && action != ReviewAction::DontSend);
-                match action {
+                let button = match action {
                     ReviewAction::DontSend => {
                         button.ghost().on_click(cx.listener(|view, _, _, cx| {
                             view.hold(cx);
@@ -2722,7 +2814,8 @@ impl PanelView {
                             view.clicked(REVIEW_COPY, None, window, cx)
                         }))
                     }
-                }
+                };
+                tipped(&tips, format!("{id}-tip"), Some(tooltip.into()), button)
             }));
         let theme = cx.theme();
         v_flex()
@@ -2843,6 +2936,7 @@ impl PanelView {
         });
         // Upward over the field, inside the panel's window.
         let room = f32::from(window.viewport_size().height) - SIZE.1 as f32;
+        let tips = cx.global::<Panel>().tips.clone();
         action_group(
             &left,
             actions,
@@ -2851,6 +2945,7 @@ impl PanelView {
             "dictation-action",
             (gpui::Anchor::BottomLeft, room),
             on_click,
+            &|id, tip, element| tipped(&tips, id, tip, element).into_any_element(),
         )
     }
 
@@ -2869,17 +2964,35 @@ impl PanelView {
                 .text_color(muted)
                 .into_any_element(),
         };
+        let tips = cx.global::<Panel>().tips.clone();
         let open = open.then(|| {
-            Button::new("dictation-note-open")
+            let (label, tooltip) = (
+                t!("dictation.panel.open"),
+                t!("dictation.panel.open_tooltip"),
+            );
+            let button = Button::new("dictation-note-open")
                 .small()
                 .ghost()
-                .label(t!("dictation.panel.open"))
-                .tooltip(t!("dictation.panel.open_tooltip"))
+                .accessibility_label(named(&label, &tooltip))
+                .label(label)
                 .on_click(|_, _, cx| {
                     dispatch(NOTE_CLOSE, cx);
                     host::show_tool(ID, cx);
-                })
+                });
+            tipped(
+                &tips,
+                "dictation-note-open-tip",
+                Some(tooltip.into()),
+                button,
+            )
         });
+        let close_tooltip: SharedString = t!("dictation.panel.note_close_tooltip").into();
+        let close = labelled_icon_button(
+            "dictation-note-close",
+            IconName::Close,
+            close_tooltip.clone(),
+        )
+        .on_click(|_, _, cx| dispatch(NOTE_CLOSE, cx));
         h_flex()
             .flex_1()
             .gap_2()
@@ -2887,14 +3000,12 @@ impl PanelView {
             .child(glyph)
             .child(div().flex_1().child(t!(key)))
             .children(open)
-            .child(
-                icon_button(
-                    "dictation-note-close",
-                    IconName::Close,
-                    t!("dictation.panel.note_close_tooltip"),
-                )
-                .on_click(|_, _, cx| dispatch(NOTE_CLOSE, cx)),
-            )
+            .child(tipped(
+                &tips,
+                "dictation-note-close-tip",
+                Some(close_tooltip),
+                close,
+            ))
     }
 
     fn transcribing(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -2914,6 +3025,22 @@ impl PanelView {
 
 impl Render for PanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tips = cx.global::<Panel>().tips.clone();
+        div()
+            .id("dictation-panel")
+            .size_full()
+            .on_hover(move |over, _, cx| {
+                if !over {
+                    tips.hide(cx);
+                }
+            })
+            .child(self.content(window, cx))
+    }
+}
+
+impl PanelView {
+    /// What the window shows in the phase.
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let model = self.model.read(cx);
         let draft = model.draft.clone();
         let phase = model.phase;
@@ -2928,7 +3055,7 @@ impl Render for PanelView {
             draft: draft.is_some(),
         });
         let content = match phase {
-            Phase::Review { .. } => return self.review(window, cx),
+            Phase::Review { .. } => return self.review(window, cx).into_any_element(),
             Phase::Recording => self.recording(height, window, cx),
             Phase::Transcribing | Phase::Idle => self.transcribing(cx),
             Phase::Note { state, .. } => self.note(state, cx),
@@ -2996,6 +3123,7 @@ impl Render for PanelView {
             .justify_end()
             .overflow_hidden()
             .child(panel)
+            .into_any_element()
     }
 }
 
@@ -5884,5 +6012,237 @@ mod tests {
             !fills(Some("a"), &merged),
             "the same review: a refill, never a new field"
         );
+    }
+
+    /// One display with a 25-point menu bar.
+    fn desk() -> Vec<Display> {
+        let rect = |x, y, width, height| ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        vec![Display {
+            id: toolcrab_platform::DisplayId(1),
+            frame: rect(0.0, 0.0, 1280.0, 800.0),
+            visible: rect(0.0, 25.0, 1280.0, 775.0),
+            scale: 2.0,
+        }]
+    }
+
+    /// The real panel's view drawn in `phase` with `review`, its window's frame at the bottom of
+    /// `desk`'s display as the body of the panel's tips.
+    fn drawn_panel(
+        phase: Phase,
+        review: Option<Reviewed>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (&mut gpui::VisualTestContext, PopupTips, ScreenRect) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(toolcrab_ui::testing::quiet_host());
+            cx.set_global(toolcrab_ui::testing::TestSettings(
+                toolcrab_core::Settings::default(),
+            ));
+            cx.set_global(Panel {
+                tips: PopupTips::with_displays(desk),
+                ..Panel::default()
+            });
+        });
+        let shared = Arc::new(Shared::default());
+        let model = cx.update(|cx| DictationModel::new(shared.clone(), cx));
+        cx.update(|cx| {
+            let review = review.clone();
+            model.update(cx, |model, _| (model.phase, model.review) = (phase, review));
+        });
+        let above = Above {
+            menu: false,
+            hint: false,
+            draft: false,
+        };
+        let (width, height) = shape_size(shape(phase, review.as_ref(), false, above, None));
+        let (_, window) = cx.add_window_view(|_, cx| PanelView::new(model, shared, cx));
+        window.simulate_resize(gpui::size(gpui::px(width as f32), gpui::px(height as f32)));
+        window.run_until_parked();
+        let size = window.update(|window, _| window.viewport_size());
+        let (width, height) = (
+            f64::from(f32::from(size.width)),
+            f64::from(f32::from(size.height)),
+        );
+        let body = ScreenRect {
+            x: 100.0,
+            y: 800.0 - height,
+            width,
+            height,
+        };
+        let tips = window.update(|_, cx| cx.global::<Panel>().tips.clone());
+        window.update(|_, cx| tips.set_body(Some((body, CaretSide::Above)), cx));
+        (window, tips, body)
+    }
+
+    /// Where the holder `selector` is drawn: its centre in the window and its frame on screen.
+    fn holder(
+        window: &mut gpui::VisualTestContext,
+        selector: &'static str,
+        body: ScreenRect,
+    ) -> (gpui::Point<gpui::Pixels>, ScreenRect) {
+        let bounds = window.debug_bounds(selector).expect(selector);
+        let points = |pixels: gpui::Pixels| f64::from(f32::from(pixels));
+        let at = ScreenRect {
+            x: body.x + points(bounds.origin.x),
+            y: body.y + points(bounds.origin.y),
+            width: points(bounds.size.width),
+            height: points(bounds.size.height),
+        };
+        (bounds.center(), at)
+    }
+
+    fn wait(window: &mut gpui::VisualTestContext, ms: u64) {
+        window.executor().advance_clock(Duration::from_millis(ms));
+        window.run_until_parked();
+    }
+
+    /// Hovers the holder `selector` past the delay, coming from the window's corner; the tip
+    /// shown and the holder's frame.
+    fn hover_tip(
+        window: &mut gpui::VisualTestContext,
+        tips: &PopupTips,
+        selector: &'static str,
+        body: ScreenRect,
+    ) -> (SharedString, ScreenRect, ScreenRect) {
+        let (at, element) = holder(window, selector, body);
+        let corner = gpui::point(gpui::px(1.0), gpui::px(1.0));
+        window.simulate_mouse_move(corner, None, gpui::Modifiers::none());
+        window.run_until_parked();
+        window.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        wait(window, 499);
+        assert_eq!(tips.shown(), None, "{selector}: the delay is not over");
+        wait(window, 1);
+        let (text, tip) = tips.shown().expect(selector);
+        (text, tip, element)
+    }
+
+    /// The tip is centred on `element` and right above it.
+    fn right_above(tip: ScreenRect, element: ScreenRect) {
+        let centre = |r: ScreenRect| r.x + r.width / 2.0;
+        assert!(
+            (centre(tip) - centre(element)).abs() < 0.01,
+            "{tip:?} {element:?}"
+        );
+        assert!(
+            (tip.y + tip.height - element.y).abs() < 0.01,
+            "{tip:?} {element:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn hovering_stop_shows_its_tip_above_it_until_a_press_or_the_pointer_leaves_the_panel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, tips, body) = drawn_panel(Phase::Recording, None, cx);
+        let stop = "dictation-panel-stop-tip";
+        let (text, tip, element) = hover_tip(window, &tips, stop, body);
+        let expected = window.update(|_, cx| {
+            let shows = recording_row(dictation_settings(cx).after_stop(), sends(), false, false);
+            let next = t!(stop_tooltip(shows.ending, sends()));
+            match hotkey(cx) {
+                Some(keys) => format!("{next} ({keys})"),
+                None => next,
+            }
+        });
+        assert_eq!(text, toolcrab_ui::tooltip::text(expected));
+        right_above(tip, element);
+
+        let (at, _) = holder(window, stop, body);
+        window.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(tips.shown(), None, "gone on a press");
+        window.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        wait(window, 1000);
+
+        hover_tip(window, &tips, stop, body);
+        window.simulate_event(gpui::MouseExitEvent {
+            position: gpui::point(gpui::px(-1.0), gpui::px(-1.0)),
+            pressed_button: None,
+            modifiers: gpui::Modifiers::none(),
+        });
+        window.run_until_parked();
+        assert_eq!(tips.shown(), None, "gone with the pointer out of the panel");
+    }
+
+    #[gpui::test]
+    fn in_a_review_a_top_row_and_a_bottom_row_button_each_get_their_tip_against_themselves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let review = reviewed(ReviewState::Open, true, Some("the words"));
+        let (window, tips, body) = drawn_panel(Phase::Review { decoding: false }, Some(review), cx);
+        let (text, tip, close) = hover_tip(window, &tips, "dictation-review-close-tip", body);
+        assert_eq!(
+            text,
+            toolcrab_ui::tooltip::text(t!("dictation.panel.close_tooltip"))
+        );
+        right_above(tip, close);
+        assert!(close.y < body.y + 40.0, "in the top row: {close:?}");
+
+        window.simulate_mouse_move(
+            gpui::point(gpui::px(200.0), gpui::px(100.0)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        assert_eq!(tips.shown(), None, "gone as the pointer left the button");
+        wait(window, 1000);
+
+        let paste = "dictation-review-paste-tip";
+        let (text, tip, element) = hover_tip(window, &tips, paste, body);
+        assert_eq!(
+            text,
+            toolcrab_ui::tooltip::text(t!("dictation.panel.paste_tooltip"))
+        );
+        right_above(tip, element);
+        assert!(
+            element.y > body.y + body.height - 60.0 && tip.y > body.y,
+            "in the bottom row, the tip right above it, not above the panel: {tip:?} {element:?}"
+        );
+        let (at, _) = holder(window, paste, body);
+        window.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(tips.shown(), None, "gone on a press");
+    }
+
+    #[gpui::test]
+    fn the_tips_know_no_body_once_the_panel_closes(cx: &mut gpui::TestAppContext) {
+        let (window, tips, body) = drawn_panel(Phase::Recording, None, cx);
+        hover_tip(window, &tips, "dictation-panel-stop-tip", body);
+        let model = window.update(|_, cx| {
+            cx.global::<Panel>()
+                .view
+                .clone()
+                .map(|view| view.read(cx).model.clone())
+        });
+        assert!(
+            model.is_none(),
+            "the rig keeps the view out of the panel's state"
+        );
+        window.update(|_, cx| {
+            let shared = Arc::new(Shared::default());
+            let model = DictationModel::new(shared.clone(), cx);
+            sync(&model, &shared, cx);
+        });
+        assert_eq!(tips.shown(), None, "the panel closed: gone");
+        let kept = window.update(|_, cx| cx.global::<Panel>().tips.clone());
+        window.update(|_, cx| {
+            kept.hover(
+                toolcrab_ui::popup_tip::Tip {
+                    id: "dictation-panel-stop-tip".into(),
+                    text: "x".into(),
+                    span: (0.0, 10.0),
+                    extent: None,
+                },
+                true,
+                cx,
+            )
+        });
+        wait(window, 1000);
+        assert_eq!(kept.shown(), None, "the kept tips know no body");
     }
 }

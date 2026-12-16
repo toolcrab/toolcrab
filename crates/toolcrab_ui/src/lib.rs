@@ -192,18 +192,30 @@ pub mod tokens {
     };
 }
 
-/// A small ghost button showing only `icon`, with `tooltip` naming the action and its key.
+/// A small ghost button showing only `icon`, with `tooltip` naming the action and its key, also
+/// its name for assistive technology.
 pub fn icon_button(
     id: impl Into<ElementId>,
     icon: impl Into<Icon>,
     tooltip: impl Into<SharedString>,
+) -> Button {
+    let tooltip = tooltip.into();
+    labelled_icon_button(id, icon, tooltip.clone()).tooltip(crate::tooltip::text(tooltip))
+}
+
+/// [`icon_button`] without a tooltip, for a caller that shows it its own way
+/// (`popup_tip::PopupTips::tipped`): `label` names the action for assistive technology.
+pub fn labelled_icon_button(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    label: impl Into<SharedString>,
 ) -> Button {
     Button::new(id)
         .icon(icon)
         .ghost()
         .xsmall()
         .size(gpui::px(tokens::ICON_BUTTON))
-        .tooltip(crate::tooltip::text(tooltip.into()))
+        .accessibility_label(label)
 }
 
 /// The width in points of `text` on one line in the theme's font at `size`: the sum of each
@@ -228,9 +240,10 @@ pub fn panel_top_row() -> gpui::Div {
         .items_center()
 }
 
-/// A floating panel's close button (✕), for the right end of its [`panel_top_row`].
-pub fn panel_close_button(id: impl Into<ElementId>, tooltip: impl Into<SharedString>) -> Button {
-    icon_button(id, Lucide::X, tooltip)
+/// A floating panel's close button (✕), for the right end of its [`panel_top_row`], named
+/// `label` for assistive technology; the caller gives its tooltip.
+pub fn panel_close_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    labelled_icon_button(id, Lucide::X, label)
 }
 
 /// How tall a section's content wants to be now.
@@ -993,5 +1006,40 @@ mod tests {
                 .iter()
                 .any(|p| p.as_ref() == POWER_ICON)
         );
+    }
+
+    /// The icon button with its tooltip and without, side by side.
+    struct IconButtons;
+
+    impl gpui::Render for IconButtons {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            h_flex()
+                .child(div().debug_selector(|| "tipped".into()).child(icon_button(
+                    "tipped-button",
+                    Lucide::X,
+                    "Close",
+                )))
+                .child(
+                    div()
+                        .debug_selector(|| "labelled".into())
+                        .child(labelled_icon_button("labelled-button", Lucide::X, "Close")),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn the_labelled_icon_button_is_drawn_as_the_icon_button(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (_, window) = cx.add_window_view(|_, _| IconButtons);
+        window.run_until_parked();
+        let size = |window: &mut gpui::VisualTestContext, selector| {
+            window.debug_bounds(selector).expect("drawn").size
+        };
+        let tipped = size(window, "tipped");
+        assert_eq!(
+            tipped,
+            gpui::size(px(tokens::ICON_BUTTON), px(tokens::ICON_BUTTON))
+        );
+        assert_eq!(size(window, "labelled"), tipped);
     }
 }
