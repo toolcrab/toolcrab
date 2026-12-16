@@ -59,6 +59,10 @@ impl Kept {
 /// owner on X11 could take 3 s, long after the user stopped. Ours.
 pub const KEEP_READ_LIMIT: Duration = Duration::from_millis(500);
 
+/// From the paste keys to the `put_back`: 1 s, so that the app has read the pasted text (some
+/// read it a moment later). Ours.
+pub const RESTORE_DELAY: Duration = Duration::from_secs(1);
+
 /// Held across each keeper call, so no other keeper reads or writes between a copy and its
 /// record, or between a put-back's check and its write.
 static KEEPING: Mutex<()> = Mutex::new(());

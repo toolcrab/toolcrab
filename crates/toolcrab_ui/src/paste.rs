@@ -2,12 +2,18 @@
 //! choice pastes at all, the wait for the focus to leave Toolcrab after a surface closed
 //! (`focus_step`, `after_focus_left`) and the paste that follows it: of a copy just made
 //! (`paste_after_close`) or of the clipboard as it is into the app that was in front
-//! (`paste_into_app`).
+//! (`paste_into_app`), or of a given text that the clipboard holds only for the paste
+//! (`paste_text`).
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, Context, Window};
+use gpui::{App, Context, Global, Window};
+use toolcrab_platform::keeper::{self, Kept};
 use toolcrab_platform::{Capabilities, Capability, PASTE_DELAY, Pasteboard, Pid};
+
+use crate::copy::OpenBoard;
 
 /// Tells the platform whenever `window`, one of this app's that can take the keyboard, gains or
 /// loses the focus (`note_window_focus`). Once per window, as it opens.
@@ -104,11 +110,31 @@ pub fn paste_after_close(
     failed: impl FnOnce(&anyhow::Error) + 'static,
     cx: &mut App,
 ) {
-    paste_once_left(
+    paste_after_close_with(
+        PasteOs::system(),
+        pasteboard,
+        count_before,
         closes,
-        move || pasteboard.change_count() != count_before,
         failed,
         cx,
+    );
+}
+
+fn paste_after_close_with(
+    os: PasteOs,
+    pasteboard: Box<dyn Pasteboard>,
+    count_before: i64,
+    closes: bool,
+    failed: impl FnOnce(&anyhow::Error) + 'static,
+    cx: &mut App,
+) {
+    paste_once_left(
+        os,
+        closes,
+        move |_| pasteboard.change_count() != count_before,
+        failed,
+        cx,
+        |_, _| {},
     );
 }
 
@@ -123,7 +149,18 @@ pub fn paste_into_app(
     failed: impl FnOnce(&anyhow::Error) + 'static,
     cx: &mut App,
 ) {
-    let still_in_front = move || {
+    paste_into_app_with(PasteOs::system(), shown_for, front, closes, failed, cx);
+}
+
+fn paste_into_app_with(
+    os: PasteOs,
+    shown_for: Option<Pid>,
+    front: impl FnOnce() -> Option<Pid> + 'static,
+    closes: bool,
+    failed: impl FnOnce(&anyhow::Error) + 'static,
+    cx: &mut App,
+) {
+    let still_in_front = move |_: &mut App| {
         let front = front();
         let pastes = pastes_into(shown_for, front);
         if !pastes {
@@ -131,7 +168,7 @@ pub fn paste_into_app(
         }
         pastes
     };
-    paste_once_left(closes, still_in_front, failed, cx);
+    paste_once_left(os, closes, still_in_front, failed, cx, |_, _| {});
 }
 
 /// Whether a paste meant for the app `shown_for` goes to the app in front now (`front`): the
@@ -140,28 +177,207 @@ pub fn pastes_into(shown_for: Option<Pid>, front: Option<Pid>) -> bool {
     shown_for.is_some() && shown_for == front
 }
 
-/// Once the focus left Toolcrab (`after_focus_left`) and `may_paste` allows it then, sends the
-/// paste keys; a failure is logged in one line and handed to `failed`.
-fn paste_once_left(
-    closes: bool,
-    may_paste: impl FnOnce() -> bool + 'static,
+/// The OS calls a paste makes; fakes in tests.
+#[derive(Clone)]
+pub struct PasteOs {
+    /// Opens the pasteboard a text is copied to for the paste.
+    pub board: OpenBoard,
+    /// Whether Toolcrab is the active app.
+    pub is_active: fn() -> bool,
+    /// Sends the paste keys to the app that has the focus.
+    pub send_keys: fn() -> anyhow::Result<()>,
+}
+
+impl PasteOs {
+    /// The system's.
+    pub fn system() -> Self {
+        Self {
+            board: Arc::new(toolcrab_platform::system_pasteboard),
+            is_active: toolcrab_platform::this_app_is_active,
+            send_keys: toolcrab_platform::paste_into_frontmost,
+        }
+    }
+}
+
+/// Pastes `text` into the app in front: copies it concealed, keeping what the clipboard held
+/// (`keeper::copy_keeping`, off the main thread), sends the paste keys once the focus left
+/// Toolcrab, and `RESTORE_DELAY` later puts that content back (`keeper::put_back`). Whether it
+/// started: not when `still_in_front` is false now, and then the clipboard is not touched.
+/// `still_in_front` is asked again right before the keys; when false then, when the focus did
+/// not leave or the keys fail, the text stays as a plain copy (`keeper::unconceal`) the user
+/// can paste by hand; `failed` gets a keys error. The wait is that of a closed surface (as the
+/// pill's paste): the caller closes its surface on `true`, a surface that never had the focus,
+/// so the app in front keeps it or gets it back. A quit before the put-back puts back at once
+/// (`flush_pending`). The text is never logged, only its length.
+pub fn paste_text(
+    os: PasteOs,
+    text: String,
+    still_in_front: impl Fn() -> bool + 'static,
     failed: impl FnOnce(&anyhow::Error) + 'static,
     cx: &mut App,
-) {
-    after_focus_left(
-        closes,
-        toolcrab_platform::this_app_is_active,
-        cx,
-        move |left, _| {
-            if !left || !may_paste() {
+) -> bool {
+    if !still_in_front() {
+        log::debug!("paste: a text is not pasted, the app in front changed");
+        return false;
+    }
+    let id = Pending::next_id(cx);
+    let open = os.board.clone();
+    let chars = text.chars().count();
+    cx.spawn(async move |cx| {
+        let copied = cx
+            .background_executor()
+            .spawn(async move {
+                let board = open()?;
+                let kept = keeper::copy_keeping(board.as_ref(), &text)?;
+                anyhow::Ok((board, kept))
+            })
+            .await;
+        let (board, kept) = match copied {
+            Ok(copied) => copied,
+            Err(error) => {
+                log::error!("paste: cannot copy a text of {chars} chars: {error:#}");
                 return;
             }
-            if let Err(error) = toolcrab_platform::paste_into_frontmost() {
-                log::error!("cannot paste: {error:#}");
-                failed(&error);
+        };
+        cx.update(|cx| {
+            cx.global_mut::<Pending>().copies.insert(
+                id,
+                Copy {
+                    board,
+                    kept,
+                    pasted: false,
+                },
+            );
+            let may_paste = move |cx: &mut App| {
+                cx.global::<Pending>().copies.contains_key(&id) && still_in_front()
+            };
+            paste_once_left(os, true, may_paste, failed, cx, move |sent, cx| {
+                if sent {
+                    pasted(id, cx);
+                } else if let Some(copy) = Pending::take(id, cx) {
+                    log::info!(
+                        "paste: not pasted, a text of {chars} chars is left as a plain copy"
+                    );
+                    in_background(copy, cx);
+                }
+            });
+        });
+    })
+    .detach();
+    true
+}
+
+/// The keys of the copy `id` went out: `RESTORE_DELAY` later what the clipboard held goes back.
+fn pasted(id: u64, cx: &mut App) {
+    if let Some(copy) = cx.global_mut::<Pending>().copies.get_mut(&id) {
+        copy.pasted = true;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(keeper::RESTORE_DELAY).await;
+        cx.update(|cx| {
+            if let Some(copy) = Pending::take(id, cx) {
+                in_background(copy, cx);
             }
-        },
-    );
+        });
+    })
+    .detach();
+}
+
+/// A copy for a paste not yet done with: its keys still to go out, or its put-back.
+struct Copy {
+    board: Box<dyn Pasteboard>,
+    kept: Kept,
+    /// The keys went out: what the clipboard held goes back, else the text stays as a plain copy.
+    pasted: bool,
+}
+
+impl Copy {
+    /// Puts back what the clipboard held once pasted, else leaves the text as a plain copy.
+    fn finish(self) {
+        let done = if self.pasted {
+            keeper::put_back(self.board.as_ref(), &self.kept)
+        } else {
+            keeper::unconceal(self.board.as_ref(), &self.kept)
+        };
+        if let Err(error) = done {
+            log::error!("paste: cannot finish with the clipboard: {error:#}");
+        }
+    }
+}
+
+fn in_background(copy: Copy, cx: &App) {
+    cx.background_executor()
+        .spawn(async move { copy.finish() })
+        .detach();
+}
+
+/// The copies of `paste_text` not yet done with. A copy leaves it before anything acts on it,
+/// so the restore timer and the quit never both act on one.
+#[derive(Default)]
+struct Pending {
+    copies: HashMap<u64, Copy>,
+    next: u64,
+}
+
+impl Global for Pending {}
+
+impl Pending {
+    /// A new copy's id; the first one sets the store up and the quit hook that flushes it.
+    fn next_id(cx: &mut App) -> u64 {
+        if !cx.has_global::<Pending>() {
+            cx.set_global(Pending::default());
+            cx.on_app_quit(|cx| {
+                flush_pending(cx);
+                async {}
+            })
+            .detach();
+        }
+        let pending = cx.global_mut::<Pending>();
+        pending.next += 1;
+        pending.next
+    }
+
+    fn take(id: u64, cx: &mut App) -> Option<Copy> {
+        cx.global_mut::<Pending>().copies.remove(&id)
+    }
+}
+
+/// At quit: a put-back still to come is done at once, and a copy whose keys did not go out is
+/// left as a plain copy. On the main thread, as the app ends right after.
+pub fn flush_pending(cx: &mut App) {
+    if !cx.has_global::<Pending>() {
+        return;
+    }
+    let copies = std::mem::take(&mut cx.global_mut::<Pending>().copies);
+    for (_, copy) in copies {
+        copy.finish();
+    }
+}
+
+/// Once the focus left Toolcrab (`after_focus_left`) and `may_paste` allows it then, sends the
+/// paste keys; a failure is logged in one line and handed to `failed`. `sent` is told whether
+/// the keys went out.
+fn paste_once_left(
+    os: PasteOs,
+    closes: bool,
+    may_paste: impl FnOnce(&mut App) -> bool + 'static,
+    failed: impl FnOnce(&anyhow::Error) + 'static,
+    cx: &mut App,
+    sent: impl FnOnce(bool, &mut App) + 'static,
+) {
+    after_focus_left(closes, os.is_active, cx, move |left, cx| {
+        let went = left
+            && may_paste(cx)
+            && match (os.send_keys)() {
+                Ok(()) => true,
+                Err(error) => {
+                    log::error!("cannot paste: {error:#}");
+                    failed(&error);
+                    false
+                }
+            };
+        sent(went, cx);
+    });
 }
 
 #[cfg(test)]
@@ -329,6 +545,274 @@ mod tests {
             assert_eq!(checks(), 1);
             wait(false, 0, cx);
             assert_eq!(after(PASTE_DELAY, cx), Some(true), "the user switched");
+        }
+    }
+
+    mod sequence {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        use gpui::TestAppContext;
+        use toolcrab_platform::keeper::{Board, RESTORE_DELAY};
+        use toolcrab_platform::{PasteboardContent, PasteboardRead, RichText};
+
+        use super::*;
+        use crate::testing::SharedBoard;
+
+        type Held = Option<(PasteboardContent, bool)>;
+
+        thread_local! {
+            static ACTIVE: Cell<bool> = const { Cell::new(false) };
+            static KEYS_FAIL: Cell<bool> = const { Cell::new(false) };
+            static BOARD: RefCell<Option<SharedBoard>> = const { RefCell::new(None) };
+            /// What the board held each time the keys went out.
+            static KEYS: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn active() -> bool {
+            ACTIVE.with(Cell::get)
+        }
+
+        fn keys() -> anyhow::Result<()> {
+            let held = BOARD.with(|board| board.borrow().as_ref().and_then(|b| b.0.held()));
+            KEYS.with(|keys| keys.borrow_mut().push(held));
+            if KEYS_FAIL.with(Cell::get) {
+                anyhow::bail!("no keys");
+            }
+            Ok(())
+        }
+
+        fn sent_keys() -> Vec<Held> {
+            KEYS.with(|keys| keys.borrow().clone())
+        }
+
+        fn text(text: &str) -> PasteboardContent {
+            PasteboardContent::Text(text.into())
+        }
+
+        fn read(held: &str) -> PasteboardRead {
+            PasteboardRead::Content {
+                content: text(held),
+                source_app: None,
+                rich: RichText::default(),
+            }
+        }
+
+        /// A board holding the user's "X", the fakes reset: Toolcrab not active, keys that work.
+        fn setup() -> (SharedBoard, PasteOs) {
+            let board = SharedBoard::new(Board::holding(read("X")));
+            ACTIVE.with(|active| active.set(false));
+            KEYS_FAIL.with(|fail| fail.set(false));
+            KEYS.with(|keys| keys.borrow_mut().clear());
+            BOARD.with(|cell| *cell.borrow_mut() = Some(board.clone()));
+            let os = PasteOs {
+                board: board.open(),
+                is_active: active,
+                send_keys: keys,
+            };
+            (board, os)
+        }
+
+        /// A check that answers what `front` holds when asked.
+        fn front_check(front: &Rc<Cell<bool>>) -> impl Fn() -> bool + 'static {
+            let front = front.clone();
+            move || front.get()
+        }
+
+        fn errors() -> (
+            Rc<RefCell<Vec<String>>>,
+            impl FnOnce(&anyhow::Error) + 'static,
+        ) {
+            let errors = Rc::new(RefCell::new(Vec::new()));
+            let into = errors.clone();
+            (errors, move |error: &anyhow::Error| {
+                into.borrow_mut().push(format!("{error}"))
+            })
+        }
+
+        fn paste(
+            os: &PasteOs,
+            text: &str,
+            front: &Rc<Cell<bool>>,
+            cx: &mut TestAppContext,
+        ) -> bool {
+            let (os, text, check) = (os.clone(), text.to_string(), front_check(front));
+            cx.update(|cx| paste_text(os, text, check, |_| {}, cx))
+        }
+
+        fn after(elapsed: Duration, cx: &mut TestAppContext) {
+            cx.executor().advance_clock(elapsed);
+            cx.run_until_parked();
+        }
+
+        /// Long enough for the copy and the keys, short of `RESTORE_DELAY`.
+        const KEYS_OUT: Duration = PASTE_DELAY;
+
+        #[gpui::test]
+        fn nothing_is_touched_when_the_app_left_before(cx: &mut TestAppContext) {
+            let (board, os) = setup();
+            let front = Rc::new(Cell::new(false));
+            assert!(!paste(&os, "T", &front, cx));
+            after(RESTORE_DELAY * 2, cx);
+            assert!(board.0.writes().is_empty());
+            assert!(board.0.read_limits.lock().unwrap().is_empty(), "not read");
+            assert!(sent_keys().is_empty());
+        }
+
+        #[gpui::test]
+        fn pasted_and_put_back(cx: &mut TestAppContext) {
+            let (board, os) = setup();
+            let front = Rc::new(Cell::new(true));
+            assert!(paste(&os, "T", &front, cx));
+            after(KEYS_OUT, cx);
+            assert_eq!(sent_keys(), [Some((text("T"), true))], "concealed");
+            after(RESTORE_DELAY - Duration::from_millis(1), cx);
+            assert_eq!(board.0.held(), Some((text("T"), true)), "not yet");
+            after(Duration::from_millis(1), cx);
+            assert_eq!(board.0.held(), Some((text("X"), true)), "put back");
+            assert_eq!(sent_keys().len(), 1);
+        }
+
+        #[gpui::test]
+        fn the_app_left_before_the_keys_leaves_a_plain_copy(cx: &mut TestAppContext) {
+            let (board, os) = setup();
+            let front = Rc::new(Cell::new(true));
+            assert!(paste(&os, "T", &front, cx));
+            front.set(false);
+            after(RESTORE_DELAY * 2, cx);
+            assert!(sent_keys().is_empty());
+            assert_eq!(board.0.held(), Some((text("T"), false)));
+        }
+
+        #[gpui::test]
+        fn the_focus_stayed_leaves_a_plain_copy(cx: &mut TestAppContext) {
+            let (board, os) = setup();
+            ACTIVE.with(|active| active.set(true));
+            let front = Rc::new(Cell::new(true));
+            assert!(paste(&os, "T", &front, cx));
+            after(RESTORE_DELAY * 2, cx);
+            assert!(sent_keys().is_empty());
+            assert_eq!(board.0.held(), Some((text("T"), false)));
+        }
+
+        #[gpui::test]
+        fn failed_keys_leave_a_plain_copy_and_tell(cx: &mut TestAppContext) {
+            let (board, os) = setup();
+            KEYS_FAIL.with(|fail| fail.set(true));
+            let (errors, failed) = errors();
+            let check = front_check(&Rc::new(Cell::new(true)));
+            assert!(cx.update(|cx| paste_text(os, "T".into(), check, failed, cx)));
+            after(RESTORE_DELAY * 2, cx);
+            assert_eq!(sent_keys().len(), 1);
+            assert_eq!(*errors.borrow(), ["no keys"]);
+            assert_eq!(board.0.held(), Some((text("T"), false)));
+        }
+
+        #[gpui::test]
+        fn a_copy_of_the_user_meanwhile_is_not_written_over(cx: &mut TestAppContext) {
+            let (board, os) = setup();
+            let front = Rc::new(Cell::new(true));
+            assert!(paste(&os, "T", &front, cx));
+            after(KEYS_OUT, cx);
+            board.0.copy_elsewhere(read("Y"));
+            let writes = board.0.writes().len();
+            after(RESTORE_DELAY * 2, cx);
+            assert_eq!(board.0.writes().len(), writes, "nothing written");
+        }
+
+        #[gpui::test]
+        fn two_pastes_within_the_delay_put_back_the_users_content(cx: &mut TestAppContext) {
+            let (board, os) = setup();
+            let front = Rc::new(Cell::new(true));
+            assert!(paste(&os, "T1", &front, cx));
+            after(KEYS_OUT, cx);
+            assert!(paste(&os, "T2", &front, cx));
+            after(KEYS_OUT, cx);
+            assert_eq!(
+                sent_keys(),
+                [Some((text("T1"), true)), Some((text("T2"), true))]
+            );
+            after(RESTORE_DELAY * 2, cx);
+            assert_eq!(board.0.held(), Some((text("X"), true)));
+        }
+
+        #[gpui::test]
+        fn a_quit_puts_back_at_once_and_the_timer_then_writes_nothing(cx: &mut TestAppContext) {
+            let (board, os) = setup();
+            let front = Rc::new(Cell::new(true));
+            assert!(paste(&os, "T", &front, cx));
+            after(KEYS_OUT, cx);
+            cx.update(flush_pending);
+            assert_eq!(board.0.held(), Some((text("X"), true)), "at once");
+            let writes = board.0.writes().len();
+            after(RESTORE_DELAY * 2, cx);
+            assert_eq!(board.0.writes().len(), writes);
+        }
+
+        #[gpui::test]
+        fn a_quit_before_the_keys_leaves_a_plain_copy_and_no_keys(cx: &mut TestAppContext) {
+            let (board, os) = setup();
+            let front = Rc::new(Cell::new(true));
+            assert!(paste(&os, "T", &front, cx));
+            cx.run_until_parked();
+            assert_eq!(board.0.held(), Some((text("T"), true)), "copied");
+            cx.update(flush_pending);
+            assert_eq!(board.0.held(), Some((text("T"), false)));
+            after(RESTORE_DELAY * 2, cx);
+            assert!(sent_keys().is_empty());
+            assert_eq!(board.0.held(), Some((text("T"), false)));
+        }
+
+        #[gpui::test]
+        fn a_copy_paste_sends_the_keys_only_once_the_copy_changed_the_board(
+            cx: &mut TestAppContext,
+        ) {
+            for (active, copied, keys) in [(false, true, 1), (false, false, 0), (true, true, 0)] {
+                let (board, os) = setup();
+                ACTIVE.with(|cell| cell.set(active));
+                let before = board.0.change_count();
+                if copied {
+                    board.0.copy_elsewhere(read("copy"));
+                }
+                let pasteboard = Box::new(board.clone());
+                cx.update(|cx| {
+                    paste_after_close_with(os, pasteboard, before, true, |_| {}, cx);
+                });
+                after(PASTE_DELAY + FOCUS_WAIT * 2, cx);
+                assert_eq!(sent_keys().len(), keys, "{active} {copied}");
+            }
+        }
+
+        #[gpui::test]
+        fn a_clipboard_paste_sends_the_keys_only_into_the_app_still_in_front(
+            cx: &mut TestAppContext,
+        ) {
+            let shown_for = Some(Pid(42));
+            for (active, front, keys) in [
+                (false, shown_for, 1),
+                (false, Some(Pid(7)), 0),
+                (true, shown_for, 0),
+            ] {
+                let (_, os) = setup();
+                ACTIVE.with(|cell| cell.set(active));
+                cx.update(|cx| {
+                    paste_into_app_with(os, shown_for, move || front, true, |_| {}, cx);
+                });
+                after(PASTE_DELAY + FOCUS_WAIT * 2, cx);
+                assert_eq!(sent_keys().len(), keys, "{active} {front:?}");
+            }
+        }
+
+        #[gpui::test]
+        fn a_failed_paste_of_the_old_entries_is_told(cx: &mut TestAppContext) {
+            let (_, os) = setup();
+            KEYS_FAIL.with(|fail| fail.set(true));
+            let (errors, failed) = errors();
+            cx.update(|cx| {
+                paste_into_app_with(os, Some(Pid(1)), || Some(Pid(1)), true, failed, cx)
+            });
+            after(PASTE_DELAY, cx);
+            assert_eq!(*errors.borrow(), ["no keys"]);
         }
     }
 

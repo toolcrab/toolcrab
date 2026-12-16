@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{App, Global};
 use toolcrab_core::Settings;
-use toolcrab_platform::keeper::Board;
+use toolcrab_platform::keeper::{Board, Earlier};
 use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 use crate::copy::OpenBoard;
@@ -109,5 +109,21 @@ impl Pasteboard for SharedBoard {
 
     fn clear(&self) -> anyhow::Result<()> {
         self.0.clear()
+    }
+
+    fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> anyhow::Result<()> {
+        self.0.put_back(content, rich)
+    }
+
+    fn put_back_content(&self, count: i64) -> Option<(PasteboardContent, RichText)> {
+        self.0.put_back_content(count)
+    }
+
+    fn keep_earlier(&self, count: i64, earlier: &Earlier) {
+        self.0.keep_earlier(count, earlier);
+    }
+
+    fn kept_earlier(&self, count: i64) -> Option<Earlier> {
+        self.0.kept_earlier(count)
     }
 }

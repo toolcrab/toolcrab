@@ -121,9 +121,9 @@ pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
 /// From putting the text on the pasteboard to sending the paste keys: `PASTE_DELAY` in the
 /// clock's milliseconds.
 pub const PASTE_DELAY_MS: u64 = toolcrab_platform::PASTE_DELAY.as_millis() as u64;
-/// From the paste keys to putting back what the pasteboard held before the copy: 1 s, so that
-/// the app has read the pasted text (some read it a moment later). Ours.
-pub const RESTORE_DELAY_MS: u64 = 1_000;
+/// From the paste keys to putting back what the pasteboard held before the copy:
+/// `keeper::RESTORE_DELAY` in the clock's milliseconds.
+pub const RESTORE_DELAY_MS: u64 = toolcrab_platform::keeper::RESTORE_DELAY.as_millis() as u64;
 /// From the Enter of a paste-and-send to the put-back: a busy app may read the pasteboard late,
 /// and its queued Enter would send what it reads. Ours.
 pub const RESTORE_AFTER_SEND_MS: u64 = 3_000;
