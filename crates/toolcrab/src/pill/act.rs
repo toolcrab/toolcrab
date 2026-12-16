@@ -21,7 +21,7 @@ use toolcrab_core::selection::{Fetched, Inbox, Prepared, PressEngine};
 use toolcrab_platform::{
     AppId, Capabilities, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, Pid,
 };
-use toolcrab_ui::feature::{Given, SelectionAction, UiRegistry, read_given};
+use toolcrab_ui::feature::{Given, Origin, SelectionAction, UiRegistry, read_given};
 use toolcrab_ui::{Lucide, host, key};
 
 use super::{Events, Msg, PillSource};
@@ -80,11 +80,15 @@ impl PillButton {
     }
 }
 
-/// Every selection action of the app's features, in registry order; none without a registry.
+/// Every selection action of the app's features, by rank, equal ranks in registry order; none
+/// without a registry.
 pub fn registered_actions(cx: &App) -> Vec<SelectionAction> {
-    cx.try_global::<UiRegistry>()
+    let mut actions: Vec<_> = cx
+        .try_global::<UiRegistry>()
         .map(|uis| uis.iter().flat_map(|ui| ui.selection_actions()).collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    actions.sort_by_key(|action| action.rank);
+    actions
 }
 
 /// The pill's buttons now: each of `actions` that is ready, in order, then Copy, then Paste
@@ -204,9 +208,9 @@ pub type Keeps = Arc<dyn Fn(&Prepared) -> bool + Send + Sync>;
 pub struct Clicks {
     /// The gesture count the pill was shown for.
     pub gestures: u64,
-    /// The app in front when it was shown.
-    pub pid: Option<Pid>,
     pub source: PillSource,
+    /// Where it was selected (`Shown::origin`); `pid` the app in front when it was shown.
+    pub origin: Origin,
     pub inbox: Inbox,
     pub events: Events,
     pub board: OpenBoard,
@@ -237,7 +241,7 @@ impl Clicks {
         if matches!(button, PillButton::Paste) {
             self.log_click(button, None);
             self.inbox.forget_copied(self.gestures);
-            (self.paste)(self.pid, &self.inbox, cx);
+            (self.paste)(self.origin.pid, &self.inbox, cx);
             return;
         }
         match &self.source {
@@ -251,6 +255,7 @@ impl Clicks {
                             Given {
                                 text: text.clone(),
                                 blocks: blocks.clone(),
+                                origin: Some(self.origin.clone()),
                             },
                         );
                         cx.defer(move |cx| {
@@ -301,7 +306,7 @@ impl Clicks {
             button.id(),
             self.inbox.gestures(),
             pid_text(self.inbox.source().front()),
-            pid_text(self.pid),
+            pid_text(self.origin.pid),
         );
     }
 
@@ -346,7 +351,7 @@ impl Clicks {
             };
             (kind, outcome, wrote)
         });
-        let (inbox, shown_for) = (self.inbox.clone(), self.pid);
+        let (inbox, origin) = (self.inbox.clone(), self.origin.clone());
         cx.spawn(async move |cx| {
             let (kind, outcome, wrote) = worked.await;
             cx.update(|cx| {
@@ -355,6 +360,7 @@ impl Clicks {
                         let given = Given {
                             text,
                             blocks: Vec::new(),
+                            origin: Some(origin.clone()),
                         };
                         run_if_ready(action, given, cx);
                         "ran the action"
@@ -373,7 +379,7 @@ impl Clicks {
                      (shown for pid {}), {did}",
                     inbox.gestures(),
                     pid_text(inbox.source().front()),
-                    pid_text(shown_for),
+                    pid_text(origin.pid),
                 );
             });
         })
@@ -421,9 +427,8 @@ impl Fetch {
 pub struct QuickRead {
     pub gestures: u64,
     pub source: PillSource,
-    /// The app it was selected in and where (`Candidate`).
-    pub app: Option<AppId>,
-    pub editability: Editability,
+    /// Where it was selected (`Candidate::origin`).
+    pub origin: Origin,
     /// Fetch the text of an offered Copy.
     pub inbox: Inbox,
     pub engine: PressEngine,
@@ -525,15 +530,22 @@ pub fn quick_read(read: QuickRead, cx: &mut App) {
     let gates = Gates::now(cx);
     match read.source {
         PillSource::Text { text, blocks } => {
-            if let Err(why) = gates.decide(&text, read.app.as_ref(), read.editability) {
+            let origin = read.origin;
+            if let Err(why) = gates.decide(&text, origin.app.as_ref(), origin.editability) {
                 return quick_skipped(gestures, &why);
             }
-            cx.defer(move |cx| quick_run(gestures, &action, Given { text, blocks }, cx));
+            let given = Given {
+                text,
+                blocks,
+                origin: Some(origin),
+            };
+            cx.defer(move |cx| quick_run(gestures, &action, given, cx));
         }
         PillSource::CanCopy(offer) => {
-            let (app, editability) = (read.app, read.editability);
+            let origin = read.origin;
             let may_press = {
-                let (gates, app, kept) = (gates.clone(), app.clone(), read.kept);
+                let (gates, app, kept) = (gates.clone(), origin.app.clone(), read.kept);
+                let editability = origin.editability;
                 move |prepared: &Prepared| {
                     gates.may_press(app.as_ref(), editability, kept(prepared))
                 }
@@ -556,11 +568,12 @@ pub fn quick_read(read: QuickRead, cx: &mut App) {
                         quick_skipped(gestures, &format!("not pressed {why}"));
                     }
                     Ok(Fetched::Text { text, .. }) => {
-                        match gates.decide(&text, app.as_ref(), editability) {
+                        match gates.decide(&text, origin.app.as_ref(), origin.editability) {
                             Ok(()) => {
                                 let given = Given {
                                     text,
                                     blocks: Vec::new(),
+                                    origin: Some(origin),
                                 };
                                 quick_run(gestures, &action, given, cx);
                             }
@@ -703,7 +716,7 @@ mod tests {
     use toolcrab_core::testing::{capture_logs, logged};
 
     use super::super::test_support::{
-        Runs, Writes, action, clicked, clicks, copy_clicks, press, text_source,
+        Runs, Writes, action, clicked, clicks, copy_clicks, origin, press, register, text_source,
     };
     use super::*;
 
@@ -787,7 +800,10 @@ mod tests {
         assert!(clicked(&mut receiver), "told at the click");
         assert_eq!(selection.presses(), 0, "not fetched on the main thread");
         cx.run_until_parked();
-        assert_eq!(*runs.borrow(), [("app words".into(), Vec::new())]);
+        assert_eq!(
+            *runs.borrow(),
+            [("app words".into(), Vec::new(), Some(origin()))]
+        );
         assert_eq!(selection.presses(), 1);
         assert_ne!(held(&board), "app words", "the app's copy is not kept");
         assert!(board.written().is_empty(), "the pill writes nothing");
@@ -931,6 +947,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_registered_actions_go_by_rank_then_registry_order_then_copy_and_paste(
+        cx: &mut TestAppContext,
+    ) {
+        let (yes, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        let ranked = |id, rank| SelectionAction {
+            rank,
+            ..action(id, &yes, &runs)
+        };
+        cx.update(|cx| {
+            register(
+                vec![
+                    ranked("a.late", 30),
+                    ranked("b.tied", 20),
+                    ranked("c.early", 10),
+                    ranked("d.tied", 20),
+                ],
+                cx,
+            );
+            assert_eq!(
+                ids(&buttons(registered_actions(cx), true, cx)),
+                ["c.early", "b.tied", "d.tied", "a.late", COPY, PASTE]
+            );
+        });
+    }
+
+    #[gpui::test]
     fn paste_comes_right_after_copy_where_a_paste_can_work(cx: &mut TestAppContext) {
         use toolcrab_platform::{Capability, Support};
         let (yes, runs) = (Rc::new(Cell::new(true)), Runs::default());
@@ -1023,7 +1065,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(clicked(&mut receiver));
-        assert_eq!(*runs.borrow(), [(text, blocks)]);
+        assert_eq!(*runs.borrow(), [(text, blocks, Some(origin()))]);
         assert!(board.written().is_empty(), "no copy");
     }
 

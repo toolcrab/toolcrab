@@ -523,11 +523,11 @@ impl WindowSink {
     ) -> PillView {
         let layout = match self.laid.take() {
             Some(layout) => layout,
-            None => self.layout_now(shown.editability, cx),
+            None => self.layout_now(shown.origin.editability, cx),
         };
         let clicks = Clicks {
             gestures: shown.gestures,
-            pid: shown.pid,
+            origin: shown.origin.clone(),
             source: shown.source.clone(),
             inbox: inbox.clone(),
             events: events.clone(),
@@ -597,10 +597,11 @@ mod tests {
     use toolcrab_platform::{CaretSide, ScreenRect};
 
     use super::super::test_support::{
-        Runs, Writes, action, clicked, clicks, install_host, offer, register, stored, text_source,
+        Runs, Writes, action, clicked, clicks, install_host, offer, origin, register, stored,
+        text_source,
     };
     use super::*;
-    use toolcrab_ui::feature::read_given;
+    use toolcrab_ui::feature::{Origin, read_given};
 
     /// A window of the pill's size holding it.
     struct Frame {
@@ -1069,10 +1070,8 @@ mod tests {
                 (Editability::Unknown, vec![act::COPY, act::PASTE]),
                 (Editability::ReadOnly, vec![act::COPY]),
             ] {
-                let shown = Shown {
-                    editability,
-                    ..shown(text_source("x"))
-                };
+                let mut shown = shown(text_source("x"));
+                shown.origin.editability = editability;
                 let mut sink = WindowSink::new(Writes::default().open());
                 sink.pastes = Editability::takes_text;
                 let size = sink.size(&shown.source, editability, cx);
@@ -1121,16 +1120,20 @@ mod tests {
     fn shown(source: PillSource) -> Shown {
         Shown {
             gestures: 3,
-            pid: None,
             source,
-            editability: Editability::ReadOnly,
+            origin: Origin {
+                pid: None,
+                app: None,
+                editability: Editability::ReadOnly,
+                rect: None,
+                pointer: (100.0, 100.0),
+            },
             frame: ScreenRect {
                 x: 100.0,
                 y: 100.0,
                 width: 180.0,
                 height: 36.0,
             },
-            rect_found: false,
             away: CaretSide::Above,
             copied: CopiedState::Empty,
             came: Instant::now(),
@@ -1165,6 +1168,21 @@ mod tests {
                 sink.show(shown(source), &engine, &inbox, &events, cx);
                 assert_eq!(failed_shows(), before + 1, "a window tried");
             }
+        });
+    }
+
+    #[gpui::test]
+    fn the_views_clicks_carry_where_the_shown_pill_was_selected(cx: &mut TestAppContext) {
+        let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
+        let (inbox, events, engine) = (clicks.inbox, clicks.events, PressEngine::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            let mut shown = shown(text_source("x"));
+            shown.origin = origin();
+            let mut sink = WindowSink::new(Writes::default().open());
+            let view = sink.view(&shown, &engine, &inbox, &events, cx);
+            assert_eq!(view.clicks.origin, origin());
         });
     }
 

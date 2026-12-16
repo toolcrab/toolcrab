@@ -242,6 +242,7 @@ fn read_given_action(shared: Arc<Shared>) -> SelectionAction {
         title_key: read_given::TITLE_KEY,
         hint_key: read_given::HINT_KEY,
         icon: read_given::ICON,
+        rank: read_given::RANK,
         ready: Rc::new(move |_| {
             asked
                 .status()
@@ -1561,6 +1562,7 @@ mod tests {
         let given = toolcrab_ui::feature::Given {
             text: "Quokka marmalade.".into(),
             blocks: blocks.clone(),
+            origin: None,
         };
         cx.update(|cx| (action.run)(given, cx));
         let handed = crate::lock(&model.given);

@@ -87,6 +87,23 @@ pub struct Given {
     /// The page blocks `text` spans, as `SelectionRead::blocks` tells them (ends ascending, on
     /// char boundaries of `text`, the last one `text.len()`); empty when none are known.
     pub blocks: Vec<toolcrab_platform::TextBlock>,
+    /// Where `text` was selected; `None` for a text that comes from no selection.
+    pub origin: Option<Origin>,
+}
+
+/// Where a selected text was selected, as the gesture that selected it tells. It holds no text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Origin {
+    /// The app in front when the selection was read or its Copy offered.
+    pub pid: Option<toolcrab_platform::Pid>,
+    /// The app it was selected in, when known.
+    pub app: Option<toolcrab_platform::AppId>,
+    /// Whether the place it was selected in takes text.
+    pub editability: toolcrab_platform::Editability,
+    /// The selection's rect, when the app tells one; global logical points, origin top left.
+    pub rect: Option<toolcrab_platform::ScreenRect>,
+    /// Where the selecting button went up; global logical points, origin top left.
+    pub pointer: (f64, f64),
 }
 
 /// An action a feature offers on a selected text (`FeatureUi::selection_actions`). Not a
@@ -100,6 +117,9 @@ pub struct SelectionAction {
     /// The key of its tooltip (`key!(…)`): what a click does, in other words than its title.
     pub hint_key: &'static str,
     pub icon: Lucide,
+    /// Its place among the ready actions on a selection (lower first; equal ones in registry
+    /// order).
+    pub rank: u32,
     /// Whether it can run now; asked each time the actions are shown, on the main thread.
     pub ready: Rc<dyn Fn(&App) -> bool>,
     /// Runs it on the text, on the main thread; it must not block.
@@ -121,6 +141,8 @@ pub mod read_given {
     /// The key of its tooltip.
     pub const HINT_KEY: &str = crate::key!("read_aloud.quick.read_selection");
     pub const ICON: Lucide = Lucide::TextQuote;
+    /// Its rank (`SelectionAction::rank`): first, before the actions of later features.
+    pub const RANK: u32 = 10;
 }
 
 /// The UI of one feature. Every method has a default, so a feature declares only what it shows.

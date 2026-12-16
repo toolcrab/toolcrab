@@ -241,7 +241,7 @@ that does not parse is "not asked".
 | `attention`, `attention_rank`, `needs_accessibility` | Its attention items |
 | `observe_attention`, `observe_quick`, `has_badge`, `badge` | When to rebuild; the sidebar count |
 | `hotkey` | A global hotkey that opens its section |
-| `selection_actions` | Its actions on a selected text, shown by the popup at a selection; each runs in process on the main thread |
+| `selection_actions` | Its actions on a selected text, shown by the popup at a selection by `rank` (equal ranks in registry order) before Copy and Paste; each runs in process on the main thread on a `Given`: the text, its blocks and its `Origin` (the app in front, the app it was selected in, whether it takes text, the selection's rect, where the button went up), `None` for a text from no selection |
 | `settings`, `settings_page`, `live` | Its registry settings, its declared page, what applies a change at once |
 
 Ranks are plain numbers in the declarations; a new feature picks a free one.

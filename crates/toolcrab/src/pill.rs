@@ -27,9 +27,10 @@ use gpui::{App, BorrowAppContext, Global, Task};
 use toolcrab_clipboard::{QuickAction, Readiness};
 use toolcrab_core::selection::{CopiedState, Inbox, Listener, PressEngine, SelectionHub};
 use toolcrab_platform::{
-    ActivationWatch, CaretSide, Display, Editability, HotkeyRegistration, Pid, PointerEvent,
+    ActivationWatch, CaretSide, Display, Editability, HotkeyRegistration, PointerEvent,
     PointerWatch, ScreenRect,
 };
+use toolcrab_ui::feature::Origin;
 use toolcrab_ui::panel::selection_frame;
 
 use act::{Keeps, OpenBoard, QuickRead};
@@ -43,15 +44,12 @@ use trigger::{Candidate, NoPill, Trigger, decline, no_key_since, recheck};
 pub struct Shown {
     /// The gesture count it is shown for (`Inbox::gestures`).
     pub gestures: u64,
-    /// The app in front, where the selection is.
-    pub pid: Option<Pid>,
     pub source: PillSource,
-    /// Where it was selected (`Candidate`).
-    pub editability: Editability,
+    /// Where it was selected (`Candidate::origin`); without the selection's rect the frame is
+    /// by the pointer.
+    pub origin: Origin,
     /// Where it goes, in global points.
     pub frame: ScreenRect,
-    /// Whether the app told the selection's rect; else the frame is by the pointer.
-    pub rect_found: bool,
     /// The side away from the selection, where its tooltips go so as not to cover it.
     pub away: CaretSide,
     /// What the hub keeps of a press of the app's Copy for the gesture now.
@@ -532,8 +530,9 @@ impl Pill {
             return decline(&inbox, gestures, NoPill::Off);
         }
         let displays = (self.platform.displays)();
-        let size = self.sink.size(&candidate.source, candidate.editability, cx);
-        let frame = match selection_frame(candidate.rect, candidate.pointer, &displays, size) {
+        let origin = &candidate.origin;
+        let size = self.sink.size(&candidate.source, origin.editability, cx);
+        let frame = match selection_frame(origin.rect, origin.pointer, &displays, size) {
             Some(frame) => frame,
             None => return decline(&inbox, gestures, NoPill::NoDisplay),
         };
@@ -544,12 +543,10 @@ impl Pill {
         self.shown.store(true, Ordering::SeqCst);
         let shown = Shown {
             gestures,
-            pid: candidate.pid,
+            away: away(frame, origin.rect, origin.pointer),
             source: candidate.source,
-            editability: candidate.editability,
+            origin: candidate.origin,
             frame,
-            rect_found: candidate.rect.is_some(),
-            away: away(frame, candidate.rect, candidate.pointer),
             copied: inbox.copied(),
             came: candidate.came,
         };
@@ -566,8 +563,7 @@ impl Pill {
         let read = QuickRead {
             gestures: candidate.gestures,
             source: candidate.source.clone(),
-            app: candidate.app.clone(),
-            editability: candidate.editability,
+            origin: candidate.origin.clone(),
             inbox: inbox.clone(),
             engine: self.engine.clone(),
             board: self.platform.board.clone(),
@@ -628,12 +624,12 @@ fn log_shown(shown: &Shown) {
          copied {}, {} ms after its end",
         shown.gestures,
         shown.source.describe(),
-        act::pid_text(shown.pid),
+        act::pid_text(shown.origin.pid),
         frame.x,
         frame.y,
         frame.width,
         frame.height,
-        if shown.rect_found {
+        if shown.origin.rect.is_some() {
             "by the selection's rect"
         } else {
             "by the pointer"
@@ -672,7 +668,8 @@ mod tests {
 
     use toolcrab_clipboard::SELECTION;
     use toolcrab_platform::{
-        CopyFocus, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, RichText,
+        CopyFocus, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, Pid,
+        RichText,
     };
     use toolcrab_ui::feature::read_given;
 
@@ -744,7 +741,7 @@ mod tests {
             self.0.borrow_mut().push(Told::Shown {
                 gestures: shown.gestures,
                 frame: shown.frame,
-                rect_found: shown.rect_found,
+                rect_found: shown.origin.rect.is_some(),
             });
         }
 
@@ -1240,15 +1237,17 @@ mod tests {
     fn candidate(gestures: u64, pid: Option<Pid>) -> Candidate {
         Candidate {
             gestures,
-            pid,
             source: PillSource::Text {
                 text: "hello world".into(),
                 blocks: Vec::new(),
             },
-            app: None,
-            editability: Editability::Editable,
-            rect: None,
-            pointer: test_support::AT,
+            origin: Origin {
+                pid,
+                app: None,
+                editability: Editability::Editable,
+                rect: None,
+                pointer: test_support::AT,
+            },
             came: Instant::now(),
         }
     }
@@ -1313,10 +1312,8 @@ mod tests {
         assert!(rig.selection.click());
         let (gestures, run) = (inbox(cx).gestures(), run(cx));
         let _press = rig.press(cx);
-        let typed = Candidate {
-            editability: Editability::ReadOnly,
-            ..candidate(gestures, Some(APP))
-        };
+        let mut typed = candidate(gestures, Some(APP));
+        typed.origin.editability = Editability::ReadOnly;
         let key = typed.came + Duration::from_millis(1);
         cx.update(|cx| cx.global::<Pill>().last_key.set(Some(key)));
         send(
@@ -1403,7 +1400,7 @@ mod tests {
         fn clicks(&self, candidate: Candidate, cx: &mut TestAppContext) -> Clicks {
             Clicks {
                 gestures: candidate.gestures,
-                pid: candidate.pid,
+                origin: candidate.origin,
                 source: candidate.source,
                 inbox: inbox(cx),
                 events: cx.update(|cx| cx.global::<Pill>().events.clone()),
@@ -1420,7 +1417,43 @@ mod tests {
     }
 
     fn ran(runs: &Runs) -> Vec<String> {
-        runs.borrow().iter().map(|(text, _)| text.clone()).collect()
+        runs.borrow()
+            .iter()
+            .map(|(text, ..)| text.clone())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn the_quick_read_aloud_hands_where_its_text_was_selected_both_ways(cx: &mut TestAppContext) {
+        const RECT: ScreenRect = ScreenRect {
+            x: 120.0,
+            y: 380.0,
+            width: 240.0,
+            height: 40.0,
+        };
+        let (rig, _ready, runs) = reader(cx);
+        cx.update(|cx| cx.global_mut::<Pill>().platform.bounds = |_| Some(RECT));
+        apply_settings(selection(false, "read_aloud"), cx);
+        let app = toolcrab_platform::AppId::bundle("com.apple.TextEdit");
+        rig.select("hello world", Some(app.clone()), Editability::ReadOnly);
+        let (_, read) = rig.gesture(cx);
+        let want = Origin {
+            pid: Some(APP),
+            app: Some(app),
+            editability: Editability::ReadOnly,
+            rect: Some(RECT),
+            pointer: test_support::AT,
+        };
+        assert_eq!(read.origin, want, "each value as the gesture told it");
+        rig.offer_copy(CopyFocus::EmptyField);
+        let (_, offered) = rig.gesture(cx);
+        assert!(matches!(offered.source, PillSource::CanCopy(_)));
+        assert_eq!(
+            (offered.origin.pid, offered.origin.rect),
+            (Some(APP), Some(RECT))
+        );
+        let handed: Vec<_> = runs.borrow().iter().map(|(.., at)| at.clone()).collect();
+        assert_eq!(handed, [Some(want), Some(offered.origin)]);
     }
 
     #[gpui::test]

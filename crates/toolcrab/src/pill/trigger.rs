@@ -14,6 +14,7 @@ use toolcrab_core::selection::{
 use toolcrab_platform::{
     AppId, CopyOffer, Editability, GestureKind, Pid, ScreenRect, Selected, SelectionEnd, TextBlock,
 };
+use toolcrab_ui::feature::Origin;
 
 use super::Denied;
 
@@ -59,17 +60,10 @@ impl fmt::Debug for PillSource {
 pub struct Candidate {
     /// The gesture count its end came at.
     pub gestures: u64,
-    /// The app in front at the read.
-    pub pid: Option<Pid>,
     pub source: PillSource,
-    /// The app it was selected in, when known; for the quick action's gates.
-    pub app: Option<AppId>,
-    /// Where it was selected, as the read or the offered Copy's focus tells.
-    pub editability: Editability,
-    /// The selection's rect, when the app tells one.
-    pub rect: Option<ScreenRect>,
-    /// Where the selecting button went up.
-    pub pointer: (f64, f64),
+    /// Where it was selected: `pid` the app in front at the read, `editability` as the read or
+    /// the offered Copy's focus tells.
+    pub origin: Origin,
     /// When the worker got the gesture's end, before its read.
     pub came: Instant,
 }
@@ -218,7 +212,7 @@ pub fn after_calm(copied: CopiedState) -> Result<(), NoPill> {
 pub fn recheck(candidate: &Candidate, gestures: u64, front: Option<Pid>) -> Result<(), NoPill> {
     if gestures != candidate.gestures {
         Err(NoPill::Newer)
-    } else if front != candidate.pid {
+    } else if front != candidate.origin.pid {
         Err(NoPill::AppLeft)
     } else {
         Ok(())
@@ -290,12 +284,14 @@ impl Trigger {
         }
         Considered::Show(Candidate {
             gestures,
-            pid: found.pid,
             source: found.source,
-            app: found.app,
-            editability: found.editability,
-            rect,
-            pointer: found.pointer,
+            origin: Origin {
+                pid: found.pid,
+                app: found.app,
+                editability: found.editability,
+                rect,
+                pointer: found.pointer,
+            },
             came,
         })
     }
@@ -475,12 +471,14 @@ mod tests {
     fn candidate() -> Candidate {
         Candidate {
             gestures: 5,
-            pid: Some(APP),
             source: PillSource::CanCopy(offer(None)),
-            app: None,
-            editability: Editability::Unknown,
-            rect: None,
-            pointer: AT,
+            origin: Origin {
+                pid: Some(APP),
+                app: None,
+                editability: Editability::Unknown,
+                rect: None,
+                pointer: AT,
+            },
             came: Instant::now(),
         }
     }
@@ -599,15 +597,17 @@ mod tests {
             considered,
             Considered::Show(Candidate {
                 gestures,
-                pid: Some(APP),
                 source: PillSource::Text {
                     text: "hello".into(),
                     blocks: Vec::new()
                 },
-                app: None,
-                editability: Editability::Editable,
-                rect: Some(RECT),
-                pointer: AT,
+                origin: Origin {
+                    pid: Some(APP),
+                    app: None,
+                    editability: Editability::Editable,
+                    rect: Some(RECT),
+                    pointer: AT,
+                },
                 came,
             })
         );

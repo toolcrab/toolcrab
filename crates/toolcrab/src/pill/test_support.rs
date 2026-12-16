@@ -12,10 +12,10 @@ use serde_json::Value;
 use toolcrab_core::selection::{Inbox, Listener, Press, PressEngine, Pressing, SelectionHub};
 use toolcrab_platform::{
     AppId, CopyFocus, CopyOffer, Editability, FakeSelection, GestureKind, Pasteboard,
-    PasteboardContent, PasteboardRead, PasteboardSnapshot, Pid, PressWindow, RichText,
+    PasteboardContent, PasteboardRead, PasteboardSnapshot, Pid, PressWindow, RichText, ScreenRect,
     SelectionEnd, SelectionRead, TextBlock,
 };
-use toolcrab_ui::feature::{FeatureUi, SelectionAction, UiRegistry, read_given};
+use toolcrab_ui::feature::{FeatureUi, Origin, SelectionAction, UiRegistry, read_given};
 use toolcrab_ui::host::Host;
 
 use super::act::{Clicks, Keeps, OpenBoard, PasteInto};
@@ -25,6 +25,22 @@ use super::{Events, Msg, PillSource};
 pub const AT: (f64, f64) = (300.0, 400.0);
 /// The app in front.
 pub const APP: Pid = Pid(42);
+
+/// Where the test clicks' pill was selected: each value apart from a default.
+pub fn origin() -> Origin {
+    Origin {
+        pid: Some(APP),
+        app: Some(AppId::bundle("com.apple.TextEdit")),
+        editability: Editability::Editable,
+        rect: Some(ScreenRect {
+            x: 120.0,
+            y: 380.0,
+            width: 240.0,
+            height: 40.0,
+        }),
+        pointer: AT,
+    }
+}
 
 pub fn end() -> SelectionEnd {
     SelectionEnd {
@@ -258,7 +274,7 @@ fn clicks_in(
     let (sender, receiver) = mpsc::unbounded();
     let clicks = Clicks {
         gestures: 0,
-        pid: Some(APP),
+        origin: origin(),
         source,
         inbox: listener.inbox(),
         events: Events(sender),
@@ -281,8 +297,8 @@ pub fn pastes() -> (PasteInto, Pasted) {
     (paste, pasted)
 }
 
-/// What a fake selection action was run on: the text and the blocks.
-pub type Runs = Rc<RefCell<Vec<(String, Vec<TextBlock>)>>>;
+/// What a fake selection action was run on: the text, the blocks and where it was selected.
+pub type Runs = Rc<RefCell<Vec<(String, Vec<TextBlock>, Option<Origin>)>>>;
 
 /// A selection action `id` that is ready while `ready` holds and keeps what it runs on.
 pub fn action(id: &'static str, ready: &Rc<Cell<bool>>, runs: &Runs) -> SelectionAction {
@@ -292,8 +308,12 @@ pub fn action(id: &'static str, ready: &Rc<Cell<bool>>, runs: &Runs) -> Selectio
         title_key: read_given::TITLE_KEY,
         hint_key: read_given::HINT_KEY,
         icon: read_given::ICON,
+        rank: read_given::RANK,
         ready: Rc::new(move |_| ready.get()),
-        run: Rc::new(move |given, _| runs.borrow_mut().push((given.text, given.blocks))),
+        run: Rc::new(move |given, _| {
+            runs.borrow_mut()
+                .push((given.text, given.blocks, given.origin))
+        }),
     }
 }
 
