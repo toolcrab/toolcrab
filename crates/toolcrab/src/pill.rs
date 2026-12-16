@@ -29,8 +29,8 @@ use toolcrab_core::selection::{
     CopiedState, Inbox, Listener, PressEngine, SelectionHub, shows_a_panel_above_selection,
 };
 use toolcrab_platform::{
-    ActivationWatch, CaretSide, Display, Editability, HotkeyRegistration, PointerEvent,
-    PointerWatch, ScreenRect,
+    ActivationWatch, CaretSide, Display, Editability, GestureKind, HotkeyRegistration,
+    PointerEvent, PointerWatch, ScreenRect,
 };
 use toolcrab_ui::feature::Origin;
 use toolcrab_ui::panel::selection_frame;
@@ -414,6 +414,9 @@ impl Pill {
     /// is wanted. Without the window a shown pill closes, its run going on.
     fn want(&mut self, window: bool, reads: bool, cx: &mut App) {
         (self.window, self.reads) = (window, reads);
+        if let Some(running) = &mut self.running {
+            running.listener.set_clicks(window);
+        }
         if !window {
             self.close_with(Event::SwitchedOff, cx);
             self.schedule(cx);
@@ -421,8 +424,9 @@ impl Pill {
         self.set_on(window || reads, cx);
     }
 
-    /// On: the listener watches and fetches, the worker and the watches run. Off: all of
-    /// that stopped and a shown pill closed. A listener that cannot start warns once.
+    /// On: the listener watches and fetches, and gets clicks' ends while the window is wanted;
+    /// the worker and the watches run. Off: all of that stopped and a shown pill closed. A
+    /// listener that cannot start warns once.
     fn set_on(&mut self, on: bool, cx: &mut App) {
         if !on {
             self.denied.set(false);
@@ -449,6 +453,7 @@ impl Pill {
         let listener = self.hub.listen(counted).and_then(|mut listener| {
             // Before watching: a press made before fetching is on is never kept.
             listener.set_fetching(true);
+            listener.set_clicks(self.window);
             listener.set_watching(true)?;
             Ok(listener)
         });
@@ -482,6 +487,8 @@ impl Pill {
         Trigger {
             bounds: Box::new(self.platform.bounds),
             calm: self.platform.calm,
+            settle: toolcrab_platform::SETTLE,
+            again: trigger::AGAIN,
             denied: self.denied.clone(),
         }
     }
@@ -563,9 +570,13 @@ impl Pill {
             .show(shown, &self.engine, &inbox, &self.events, cx);
     }
 
-    /// The quick action Read aloud on `candidate` while it is wanted, once per gesture.
+    /// The quick action Read aloud on `candidate` while it is wanted, once per gesture; never
+    /// for a click, which must not start speech.
     fn quick_read(&mut self, candidate: &Candidate, inbox: &Inbox, cx: &mut App) {
-        if !self.reads || self.read_at == Some(candidate.gestures) {
+        if !self.reads
+            || candidate.kind == GestureKind::Click
+            || self.read_at == Some(candidate.gestures)
+        {
             return;
         }
         self.read_at = Some(candidate.gestures);
@@ -677,8 +688,8 @@ mod tests {
 
     use toolcrab_clipboard::SELECTION;
     use toolcrab_platform::{
-        CopyFocus, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, Pid,
-        RichText,
+        ClickRead, CopyFocus, CopyOffer, Editability, Pasteboard, PasteboardContent,
+        PasteboardRead, Pid, RichText, SelectionEnd,
     };
     use toolcrab_ui::feature::read_given;
     use toolcrab_ui::testing::register;
@@ -909,18 +920,37 @@ mod tests {
         /// candidate sent to the pill.
         fn gesture(&self, cx: &mut TestAppContext) -> (u64, Candidate) {
             assert!(self.selection.end(end()), "watched");
-            let (inbox, run) = (inbox(cx), run(cx));
-            let (end, gestures) = inbox.next(Some(Instant::now())).unwrap().unwrap();
-            send(Msg::Counted { run }, cx);
-            let trigger = cx.update(|cx| cx.global::<Pill>().trigger());
-            match trigger.consider(&inbox, end, gestures, Instant::now()) {
-                trigger::Considered::Show(candidate) => {
+            match self.consider(cx) {
+                (run, trigger::Considered::Show(candidate)) => {
                     let found = candidate.clone();
                     send(Msg::Found { run, candidate }, cx);
                     (run, found)
                 }
-                other => panic!("no candidate: {other:?}"),
+                (_, other) => panic!("no candidate: {other:?}"),
             }
+        }
+
+        /// A plain click in the app through the hub, its `on_click` told the pill.
+        fn click(&self, cx: &mut TestAppContext) {
+            assert!(self.selection.click_at(SelectionEnd {
+                kind: GestureKind::Click,
+                ..end()
+            }));
+            cx.run_until_parked();
+        }
+
+        /// The worker's steps for the end waiting, with no waits for a click: the run and what
+        /// the end came to.
+        fn consider(&self, cx: &mut TestAppContext) -> (u64, trigger::Considered) {
+            let (inbox, run) = (inbox(cx), run(cx));
+            let (end, gestures) = inbox.next(Some(Instant::now())).unwrap().unwrap();
+            send(Msg::Counted { run }, cx);
+            let trigger = Trigger {
+                settle: Duration::ZERO,
+                again: Duration::ZERO,
+                ..cx.update(|cx| cx.global::<Pill>().trigger())
+            };
+            (run, trigger.consider(&inbox, end, gestures, Instant::now()))
         }
 
         fn press(&self, cx: &mut TestAppContext) -> toolcrab_core::selection::Press {
@@ -1261,6 +1291,7 @@ mod tests {
                 pointer: test_support::AT,
             },
             came: Instant::now(),
+            kind: GestureKind::Unknown,
         }
     }
 
@@ -1471,6 +1502,114 @@ mod tests {
 
     fn running(cx: &mut TestAppContext) -> bool {
         cx.update(|cx| cx.global::<Pill>().running.is_some())
+    }
+
+    fn asks_clicks(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| {
+            cx.global::<Pill>()
+                .running
+                .as_ref()
+                .unwrap()
+                .listener
+                .clicks()
+        })
+    }
+
+    /// The fake's click read gives the whole field "hello world" from now on.
+    fn select_field(rig: &Rig) {
+        rig.selection
+            .select_on_click(ClickRead::Selected(read_of("hello world", None)));
+    }
+
+    #[gpui::test]
+    fn the_listener_asks_for_clicks_only_while_the_buttons_are_wanted(cx: &mut TestAppContext) {
+        let (_rig, _ready, _runs) = reader(cx);
+        assert!(asks_clicks(cx), "the buttons are wanted from the start");
+        apply_settings(selection(false, "read_aloud"), cx);
+        assert!(running(cx));
+        assert!(!asks_clicks(cx), "Read aloud alone asks for none");
+        apply_settings(selection(true, "read_aloud"), cx);
+        assert!(asks_clicks(cx), "the buttons again");
+        apply_settings(selection(false, "nothing"), cx);
+        assert!(!running(cx));
+        apply_settings(selection(false, "read_aloud"), cx);
+        assert!(!asks_clicks(cx), "a listener made for Read aloud alone");
+        apply_settings(selection(true, "nothing"), cx);
+        assert!(asks_clicks(cx), "the buttons alone");
+    }
+
+    #[gpui::test]
+    fn a_click_that_selected_its_field_shows_the_pill_and_never_reads_aloud(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, _ready, runs) = reader(cx);
+        apply_settings(selection(true, "read_aloud"), cx);
+        select_field(&rig);
+        rig.click(cx);
+        let (run, considered) = rig.consider(cx);
+        let trigger::Considered::Show(candidate) = considered else {
+            panic!("no candidate: {considered:?}");
+        };
+        assert_eq!(candidate.kind, GestureKind::Click);
+        let gestures = candidate.gestures;
+        send(Msg::Found { run, candidate }, cx);
+        assert!(
+            matches!(rig.told()[..], [Told::Shown { gestures: g, .. }] if g == gestures),
+            "{:?}",
+            rig.told()
+        );
+        assert_eq!(ran(&runs), Vec::<String>::new(), "a click starts no speech");
+        rig.gesture(cx);
+        assert_eq!(ran(&runs), ["hello world"], "a selection's does");
+    }
+
+    #[gpui::test]
+    fn the_count_the_worker_tells_of_a_click_leaves_the_pill_the_click_showed(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        let first = rig.shown(cx);
+        select_field(&rig);
+        rig.click(cx);
+        assert_eq!(
+            rig.told().last(),
+            Some(&Told::Closed(CloseReason::NewGesture)),
+            "the click's own count closes the earlier pill at once"
+        );
+        let (run, considered) = rig.consider(cx);
+        let trigger::Considered::Show(candidate) = considered else {
+            panic!("no candidate: {considered:?}");
+        };
+        let clicked = candidate.gestures;
+        send(Msg::Found { run, candidate }, cx);
+        send(Msg::Counted { run }, cx);
+        let told = rig.told();
+        assert!(
+            matches!(
+                told[..],
+                [
+                    Told::Shown { gestures: a, .. },
+                    Told::Closed(CloseReason::NewGesture),
+                    Told::Shown { gestures: b, .. },
+                ] if a == first && b == clicked
+            ),
+            "the worker's count of the click and a late one close nothing: {told:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_click_outside_a_field_closes_the_pill_at_once_and_gets_none(cx: &mut TestAppContext) {
+        let rig = on(cx);
+        rig.shown(cx);
+        rig.click(cx);
+        assert_eq!(
+            rig.told().last(),
+            Some(&Told::Closed(CloseReason::NewGesture)),
+            "before the worker took it"
+        );
+        let (_, considered) = rig.consider(cx);
+        assert_eq!(considered, trigger::Considered::Skip(NoPill::Nothing));
+        assert_eq!(rig.told().len(), 2, "nothing shown");
     }
 
     fn ran(runs: &Runs) -> Vec<String> {

@@ -12,7 +12,8 @@ use toolcrab_core::selection::{
     CopiedState, Inbox, NoPress, Stopped, gesture_may_press, is_own_app, too_short,
 };
 use toolcrab_platform::{
-    AppId, CopyOffer, Editability, GestureKind, Pid, ScreenRect, Selected, SelectionEnd, TextBlock,
+    AppId, ClickRead, CopyOffer, Editability, GestureKind, Pid, PressWindow, ScreenRect, Selected,
+    SelectionEnd, SelectionRead, TextBlock,
 };
 use toolcrab_ui::feature::Origin;
 
@@ -22,6 +23,9 @@ use super::Denied;
 /// (a double click that becomes a triple click) shows one pill; a plain drag of read text does
 /// not wait (`calm_for`).
 pub const CALM: Duration = Duration::from_millis(300);
+
+/// How long after a click read that answered `Soon` the click is read once more.
+pub const AGAIN: Duration = Duration::from_millis(250);
 
 /// What the pill offers for: the read's text, or the app's own Copy. No `Debug` of the text.
 #[derive(Clone, PartialEq)]
@@ -66,6 +70,8 @@ pub struct Candidate {
     pub origin: Origin,
     /// When the worker got the gesture's end, before its read.
     pub came: Instant,
+    /// The end's kind.
+    pub kind: GestureKind,
 }
 
 /// Why a gesture gets no pill.
@@ -148,13 +154,19 @@ pub enum Considered {
 
 /// The rules of a read of `end`, with the app `front` in front just after it; what a pill
 /// shows and where its gesture ended. Not `Gesture(Again)`: every gesture is new to the pill.
+/// A click's press on a title bar is let through: its read needs the press inside the focused
+/// field's frame, and an address bar sits in the window's top strip.
 pub fn judge(
     end: SelectionEnd,
     read: Result<Option<Selected>>,
     front: Option<Pid>,
 ) -> Result<Found, NoPill> {
     let selected = read.map_err(|_| NoPill::Unreadable)?;
-    if let Some(why) = gesture_may_press(end.window, false) {
+    let window = match (end.kind, end.window) {
+        (GestureKind::Click, PressWindow::TitleBar) => PressWindow::Content,
+        (_, window) => window,
+    };
+    if let Some(why) = gesture_may_press(window, false) {
         return Err(NoPill::Gesture(why));
     }
     let pointer = end.at.ok_or(NoPill::NoPointer)?;
@@ -240,14 +252,19 @@ pub struct Trigger {
     /// `selection_bounds` in the app.
     pub bounds: Bounds,
     pub calm: Duration,
+    /// How long after a click's end its read waits for the app to select (`SETTLE` in the app).
+    pub settle: Duration,
+    /// How long after a `Soon` click read the click is read once more (`AGAIN` in the app).
+    pub again: Duration,
     /// Whether the last read failed for want of the permission; one warning per run of fails.
     pub denied: Denied,
 }
 
 impl Trigger {
     /// One gesture's way from its end, which came at `came` with the hub counting `gestures`:
-    /// the read at once (joining another listener's read of it), its rules, the rect and the
-    /// rest of the calm, then what the hub keeps of a pressed Copy.
+    /// the read at once (joining another listener's read of it), or a click's read after the
+    /// settle (`read_click`); its rules, the rect and the rest of the calm, then what the hub
+    /// keeps of a pressed Copy.
     pub fn consider(
         &self,
         inbox: &Inbox,
@@ -255,13 +272,24 @@ impl Trigger {
         gestures: u64,
         came: Instant,
     ) -> Considered {
-        let read = inbox.read(end);
-        let front = inbox.source().front();
-        self.note_read(gestures, &read, inbox.reads());
         let skip = |why| {
             decline(inbox, gestures, why);
             Considered::Skip(why)
         };
+        let read = if end.kind == GestureKind::Click {
+            match self.read_click(inbox, end, gestures, came) {
+                Ok(Ok(Some(read))) => Ok(Some(Selected::Text(read))),
+                Ok(Ok(None)) => return skip(NoPill::Nothing),
+                Ok(Err(_)) => return skip(NoPill::Unreadable),
+                Err(Some(newer)) => return Considered::Newer(newer),
+                Err(None) => return Considered::Stopped,
+            }
+        } else {
+            let read = inbox.read(end);
+            self.note_read(gestures, &read, inbox.reads());
+            read
+        };
+        let front = inbox.source().front();
         let found = match judge(end, read, front) {
             Ok(found) => found,
             Err(why) => return skip(why),
@@ -293,28 +321,79 @@ impl Trigger {
                 pointer: found.pointer,
             },
             came,
+            kind: end.kind,
         })
+    }
+
+    /// A click end's read: after the settle from `came`, the source's `read_click`; once more
+    /// after `again` when it answered `Soon`, a second `Soon` being nothing. The whole field's
+    /// text, nothing, or the failed read; `Err` with the newer end and its count that came in a
+    /// wait (no pill for this one), `Err(None)` once the listener stopped.
+    fn read_click(
+        &self,
+        inbox: &Inbox,
+        end: SelectionEnd,
+        gestures: u64,
+        came: Instant,
+    ) -> Result<Result<Option<SelectionRead>>, Option<(SelectionEnd, u64)>> {
+        let wait = |until| match inbox.next(Some(until)) {
+            Ok(None) => Ok(()),
+            Ok(Some(newer)) => {
+                decline(inbox, gestures, NoPill::Newer);
+                Err(Some(newer))
+            }
+            Err(Stopped) => Err(None),
+        };
+        wait(came + self.settle)?;
+        let mut read = inbox.source().read_click(end);
+        let soon = matches!(read, Ok(ClickRead::Soon));
+        if soon {
+            if let Err(cut) = wait(Instant::now() + self.again) {
+                log::debug!("pill: gesture {gestures} click read soon, then a newer gesture");
+                return Err(cut);
+            }
+            read = inbox.source().read_click(end);
+        }
+        self.note_denied(&read);
+        let (read, kind) = match read {
+            Ok(ClickRead::Selected(read)) => {
+                let kind = format!("text of {} chars", read.text.chars().count());
+                (Ok(Some(read)), kind)
+            }
+            Ok(ClickRead::Soon | ClickRead::Nothing) => (Ok(None), "nothing".to_string()),
+            Err(error) => (Err(error), "a failed read".to_string()),
+        };
+        let then = if soon { "soon, then " } else { "" };
+        log::debug!("pill: gesture {gestures} click read {then}{kind}");
+        Ok(read)
     }
 
     /// Logs the read's kind and length, and warns once when reads start failing.
     pub fn note_read(&self, gestures: u64, read: &Result<Option<Selected>>, reads: u64) {
+        self.note_denied(read);
         let kind = match read {
             Ok(None) => "nothing".to_string(),
             Ok(Some(Selected::Text(read))) => {
                 format!("text of {} chars", read.text.chars().count())
             }
             Ok(Some(Selected::CanCopy(_))) => "the app's Copy offered".to_string(),
+            Err(_) => "a failed read".to_string(),
+        };
+        log::debug!("pill: gesture {gestures} read {kind}, {reads} source reads this gesture");
+    }
+
+    /// Warns once when reads start failing; a good read clears it.
+    fn note_denied<T>(&self, read: &Result<T>) {
+        match read {
             Err(error) => {
                 if !self.denied.set(true) {
                     log::warn!("the pill cannot read the selection: {error:#}");
                 }
-                "a failed read".to_string()
             }
-        };
-        if read.is_ok() {
-            self.denied.set(false);
+            Ok(_) => {
+                self.denied.set(false);
+            }
         }
-        log::debug!("pill: gesture {gestures} read {kind}, {reads} source reads this gesture");
     }
 
     /// The worker's loop: each end `inbox` gives is considered and each candidate handed to
@@ -348,7 +427,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use toolcrab_core::selection::{Listener, MIN_CHARS, PressEngine, SelectionHub};
-    use toolcrab_platform::{AppId, FakeSelection, PressWindow, SelectionRead};
+    use toolcrab_platform::{
+        AppId, FakeSelection, PressWindow, SelectionGesture, SelectionRead, SelectionSource,
+        SelectionWatch,
+    };
 
     use super::*;
     use crate::pill::test_support::{APP, AT, Board, end, offer, press, read_of};
@@ -480,6 +562,7 @@ mod tests {
                 pointer: AT,
             },
             came: Instant::now(),
+            kind: GestureKind::Unknown,
         }
     }
 
@@ -529,13 +612,23 @@ mod tests {
     }
 
     fn rig() -> Rig {
+        rig_over(|selection| Box::new(selection), false)
+    }
+
+    /// A rig whose hub reads through `source` over the fake, its listener asking for clicks'
+    /// ends when `clicks`.
+    fn rig_over(
+        source: impl Fn(FakeSelection) -> Box<dyn SelectionSource> + Send + Sync + 'static,
+        clicks: bool,
+    ) -> Rig {
         let selection = FakeSelection::default();
         let hub = SelectionHub::new({
             let selection = selection.clone();
-            move || Ok(Box::new(selection.clone()))
+            move || Ok(source(selection.clone()))
         });
         let mut listener = hub.listen(|| {}).unwrap();
         listener.set_fetching(true);
+        listener.set_clicks(clicks);
         listener.set_watching(true).unwrap();
         let inbox = listener.inbox();
         selection.bring_to_front(Some(APP));
@@ -567,6 +660,8 @@ mod tests {
         Trigger {
             bounds: Box::new(bounds),
             calm: Duration::ZERO,
+            settle: Duration::ZERO,
+            again: Duration::ZERO,
             denied: Denied::default(),
         }
     }
@@ -609,6 +704,7 @@ mod tests {
                     pointer: AT,
                 },
                 came,
+                kind: GestureKind::Unknown,
             })
         );
         assert_eq!(*asked.lock().unwrap(), [Some(AT)], "the rect at the end");
@@ -920,5 +1016,270 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(counted.load(Ordering::SeqCst), 1);
+    }
+
+    /// Answers each click read the fake recorded, given the fake and how many were asked before.
+    type Answer = Arc<dyn Fn(&FakeSelection, usize) -> Result<ClickRead> + Send + Sync>;
+
+    /// The fake, its click reads answered by an `Answer`; the fake still records each.
+    struct Clicking(FakeSelection, Answer);
+
+    impl SelectionSource for Clicking {
+        fn watch(
+            &self,
+            on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
+        ) -> Result<Box<dyn SelectionWatch>> {
+            self.0.watch(on_gesture)
+        }
+
+        fn read(&self, end: SelectionEnd) -> Result<Option<Selected>> {
+            self.0.read(end)
+        }
+
+        fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
+            let asked = self.0.click_reads().len();
+            self.0.read_click(end)?;
+            (self.1)(&self.0, asked)
+        }
+
+        fn front(&self) -> Option<Pid> {
+            self.0.front()
+        }
+    }
+
+    /// A rig whose listener asks for clicks' ends, its click reads answered by `answer`.
+    fn clicking(
+        answer: impl Fn(&FakeSelection, usize) -> Result<ClickRead> + Send + Sync + 'static,
+    ) -> Rig {
+        let answer: Answer = Arc::new(answer);
+        rig_over(
+            move |selection| Box::new(Clicking(selection, answer.clone())),
+            true,
+        )
+    }
+
+    fn click() -> SelectionEnd {
+        SelectionEnd {
+            kind: GestureKind::Click,
+            ..end()
+        }
+    }
+
+    const URL: &str = "https://example.com/a/page";
+
+    fn field() -> ClickRead {
+        ClickRead::Selected(read_of(URL, Some(AppId::bundle("com.google.Chrome"))))
+    }
+
+    impl Rig {
+        /// A plain click through the real hub, taken from the inbox as a real click leaves it.
+        fn click(&self) -> (SelectionEnd, u64) {
+            assert!(self.selection.click_at(click()));
+            let taken = self.inbox.next(Some(Instant::now())).unwrap().unwrap();
+            assert_eq!(
+                after_calm(self.inbox.copied()),
+                Ok(()),
+                "a click clears the copied slot, which the calm's last check passes"
+            );
+            taken
+        }
+    }
+
+    #[test]
+    fn a_click_that_selected_its_field_gets_a_pill_from_the_click_read_alone() {
+        let rig = clicking(|_, _| Ok(field()));
+        let trigger = trigger(|_| Some(RECT));
+        let (end, gestures) = rig.click();
+        let came = Instant::now();
+        assert_eq!(
+            trigger.consider(&rig.inbox, end, gestures, came),
+            Considered::Show(Candidate {
+                gestures,
+                source: PillSource::Text {
+                    text: URL.into(),
+                    blocks: Vec::new()
+                },
+                origin: Origin {
+                    pid: Some(APP),
+                    app: Some(AppId::bundle("com.google.Chrome")),
+                    editability: Editability::Editable,
+                    rect: Some(RECT),
+                    pointer: AT,
+                },
+                came,
+                kind: GestureKind::Click,
+            })
+        );
+        assert_eq!(rig.selection.reads(), [], "never the normal read");
+        assert_eq!(rig.selection.click_reads(), [end], "the click read, once");
+    }
+
+    #[test]
+    fn a_soon_click_read_is_asked_once_more_and_a_second_soon_is_nothing() {
+        use ClickRead::{Nothing, Soon};
+        let cases = [
+            (vec![Soon, field()], None),
+            (vec![Soon, Soon], Some(NoPill::Nothing)),
+            (vec![Nothing], Some(NoPill::Nothing)),
+        ];
+        for (answers, want) in cases {
+            let asks = answers.len();
+            let rig = clicking(move |_, asked| Ok(answers[asked].clone()));
+            let asking = Trigger {
+                again: Duration::from_millis(5),
+                ..trigger(|_| None)
+            };
+            let (end, gestures) = rig.click();
+            let considered = asking.consider(&rig.inbox, end, gestures, Instant::now());
+            match want {
+                None => assert!(
+                    matches!(&considered, Considered::Show(candidate) if candidate.kind == GestureKind::Click),
+                    "{considered:?}"
+                ),
+                Some(why) => assert_eq!(considered, Considered::Skip(why)),
+            }
+            assert_eq!(rig.selection.click_reads().len(), asks, "{want:?}");
+            assert_eq!(rig.selection.reads(), [], "{want:?}");
+        }
+    }
+
+    #[test]
+    fn a_newer_end_in_a_click_s_waits_cuts_it_short() {
+        let newer = SelectionEnd {
+            at: Some((10.0, 10.0)),
+            ..end()
+        };
+        let rig = clicking(|_, _| Ok(field()));
+        let settling = Trigger {
+            settle: Duration::from_secs(60),
+            ..trigger(|_| None)
+        };
+        let (end, gestures) = rig.click();
+        assert!(rig.selection.end(newer));
+        assert_eq!(
+            settling.consider(&rig.inbox, end, gestures, Instant::now()),
+            Considered::Newer((newer, gestures + 1)),
+            "in the settle"
+        );
+        assert_eq!(rig.selection.click_reads(), [], "no read made");
+        let rig = clicking(move |selection, asked| {
+            if asked == 0 {
+                assert!(selection.end(newer));
+                Ok(ClickRead::Soon)
+            } else {
+                Ok(field())
+            }
+        });
+        let asking = Trigger {
+            again: Duration::from_secs(60),
+            ..trigger(|_| None)
+        };
+        let (end, gestures) = rig.click();
+        assert_eq!(
+            asking.consider(&rig.inbox, end, gestures, Instant::now()),
+            Considered::Newer((newer, gestures + 1)),
+            "in the wait for the second ask"
+        );
+        assert_eq!(rig.selection.click_reads(), [end], "asked once");
+    }
+
+    #[test]
+    fn a_failed_click_read_gets_none_and_is_denied_until_a_good_one() {
+        let rig = clicking(|_, asked| match asked {
+            0 => Err(anyhow::anyhow!("no permission")),
+            _ => Ok(field()),
+        });
+        let trigger = trigger(|_| None);
+        let (end, gestures) = rig.click();
+        assert_eq!(
+            trigger.consider(&rig.inbox, end, gestures, Instant::now()),
+            Considered::Skip(NoPill::Unreadable)
+        );
+        assert!(trigger.denied.get(), "denied");
+        let (end, gestures) = rig.click();
+        assert!(matches!(
+            trigger.consider(&rig.inbox, end, gestures, Instant::now()),
+            Considered::Show(_)
+        ));
+        assert!(!trigger.denied.get(), "readable again");
+    }
+
+    #[test]
+    fn a_click_s_read_has_every_rule_but_the_title_bar() {
+        let text = |text: &str| Ok(Some(Selected::Text(read_of(text, None))));
+        let at = |window, kind| SelectionEnd {
+            window,
+            kind,
+            ..end()
+        };
+        assert!(
+            judge(
+                at(PressWindow::TitleBar, GestureKind::Click),
+                text("hello"),
+                Some(APP)
+            )
+            .is_ok(),
+            "a click in the window's top strip: an address bar"
+        );
+        let short = "a".repeat(MIN_CHARS - 1);
+        let cases: Vec<(SelectionEnd, Result<Option<Selected>>, NoPill)> = vec![
+            (
+                at(PressWindow::TitleBar, GestureKind::Drag),
+                text("hello"),
+                NoPill::Gesture(NoPress::TitleBar),
+            ),
+            (
+                at(PressWindow::Moved, GestureKind::Click),
+                text("hello"),
+                NoPill::Gesture(NoPress::WindowMoved),
+            ),
+            (click(), text(&short), NoPill::TooShort),
+            (
+                click(),
+                Ok(Some(Selected::Text(read_of("hello", Some(own()))))),
+                NoPill::OwnApp,
+            ),
+        ];
+        for (end, read, want) in cases {
+            assert_eq!(
+                judge(end, read, Some(APP)).map(|_| ()),
+                Err(want),
+                "{want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_s_pill_waits_the_full_calm_and_a_selection_in_it_wins() {
+        let rig = clicking(|_, _| Ok(field()));
+        let calm = Trigger {
+            calm: Duration::from_millis(30),
+            ..trigger(|_| None)
+        };
+        let (end, gestures) = rig.click();
+        let came = Instant::now();
+        let considered = calm.consider(&rig.inbox, end, gestures, came);
+        assert!(matches!(considered, Considered::Show(_)), "{considered:?}");
+        assert!(came.elapsed() >= calm.calm, "the full calm");
+        let double = SelectionEnd {
+            kind: GestureKind::Other,
+            ..end
+        };
+        let waiting = Trigger {
+            calm: Duration::from_secs(60),
+            ..trigger({
+                let selection = rig.selection.clone();
+                move |_| {
+                    assert!(selection.end(double));
+                    None
+                }
+            })
+        };
+        let (end, gestures) = rig.click();
+        assert_eq!(
+            waiting.consider(&rig.inbox, end, gestures, Instant::now()),
+            Considered::Newer((double, gestures + 1)),
+            "the second click of a double click"
+        );
     }
 }
