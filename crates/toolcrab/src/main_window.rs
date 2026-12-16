@@ -199,6 +199,15 @@ pub fn raise_or_open(cx: &mut App) {
     show(Request::Tools(None), cx);
 }
 
+/// Whether the window is the active window; false when it is not open.
+pub fn is_active(cx: &App) -> bool {
+    // On macOS `active_window` is the app's main window, which it may keep while inactive.
+    toolcrab_platform::this_app_is_active()
+        && cx
+            .try_global::<OpenWindow>()
+            .is_some_and(|OpenWindow(window, _)| cx.active_window() == Some((*window).into()))
+}
+
 /// Closes the window as its close button does (the app keeps running); false when it was not
 /// open.
 pub fn close(cx: &mut App) -> bool {

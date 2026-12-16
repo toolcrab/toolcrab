@@ -54,9 +54,11 @@ pub const TRANSLATE_OTHER: &str = key!("dictation.panel.translate_other");
 pub const GET_MODEL: &str = key!("dictation.panel.get_model");
 pub const GET_MODEL_SETTINGS: &str = key!("dictation.panel.get_model_settings");
 
-/// What `GET_MODEL`'s clicks do: open the settings page of the module that owns the text model.
+/// What `GET_MODEL`'s clicks do: open the settings page of the module that owns the text model,
+/// with the dictation panel aside while a session runs (`panel::step_aside`).
 pub fn open_text_settings(cx: &mut gpui::App) {
     host::show_settings(toolcrab_text_service::MODULE_ID, cx);
+    super::panel::step_aside(cx);
 }
 
 /// A text action as the panel offers it.

@@ -459,7 +459,15 @@ pub(super) fn hotkey_press(model: &Entity<DictationModel>, cx: &mut App) {
         let model = model.read(cx);
         (model.phase, model.review.clone())
     };
-    if review_hidden(phase, toolcrab_ui::panel::holds(Occupant::Dictation, cx)) {
+    let aside = cx
+        .try_global::<Panel>()
+        .is_some_and(|panel| panel.aside.is_some());
+    let holds = toolcrab_ui::panel::holds(Occupant::Dictation, cx);
+    if review_hidden(phase, may_show(holds, aside)) {
+        if aside {
+            cx.global_mut::<Panel>().aside = None;
+            place(model, cx);
+        }
         toolcrab_ui::panel::ask_back(Occupant::Dictation, cx);
         return;
     }
@@ -484,10 +492,40 @@ pub(super) fn hotkey_press(model: &Entity<DictationModel>, cx: &mut App) {
     }
 }
 
-/// Whether the review in `phase` is hidden by another panel in the one place (the panel `holds`
-/// it or not): the hotkey then takes no action on it, it only asks the place back.
+/// Whether the review in `phase` is hidden by another panel in the one place or aside (`holds`:
+/// `may_show`): the hotkey then takes no action on it, it only brings the panel back.
 pub fn review_hidden(phase: Phase, holds: bool) -> bool {
     matches!(phase, Phase::Review { .. }) && !holds
+}
+
+/// How long the panel stays aside while the main window has not become the active window.
+pub const ASIDE_GRACE_MS: u64 = 2_000;
+
+/// The panel stepped aside for the Settings window (`step_aside`) at `at_ms` (`now_ms`);
+/// `main_seen` once the main window was the active window since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Aside {
+    pub at_ms: u64,
+    pub main_seen: bool,
+}
+
+/// `aside` after a poll at `now_ms` with the main window `main_active` or not; `None` ends it:
+/// the main window is not active after it was, or did not become active within
+/// `ASIDE_GRACE_MS`.
+pub fn aside_after(aside: Aside, main_active: bool, now_ms: u64) -> Option<Aside> {
+    if main_active {
+        return Some(Aside {
+            main_seen: true,
+            ..aside
+        });
+    }
+    (!aside.main_seen && now_ms.saturating_sub(aside.at_ms) < ASIDE_GRACE_MS).then_some(aside)
+}
+
+/// Whether the panel's window may show while it claims the place: it `holds` it and is not
+/// `aside`.
+pub fn may_show(holds: bool, aside: bool) -> bool {
+    holds && !aside
 }
 
 /// Gives the keyboard back to the app in front, so that a paste reaches it.
@@ -773,7 +811,7 @@ pub fn review_args(id: &str, text: Option<&str>, send: Option<bool>) -> serde_js
 
 /// The arguments of the `review_close` that `front` in front asks for (`review::lost`), with
 /// the field's `text` so an edit is kept; `None` while the review is not lost, while it is
-/// `hidden` by another claim on the panel place (the user never saw it go), and during a
+/// `hidden` by another claim on the panel place or aside (the user never saw it go), and during a
 /// continuation, which refuses a close (Stop and Cancel end it).
 pub fn close_on_switch(
     review: &Review,
@@ -1095,6 +1133,8 @@ struct Panel {
     shared: Option<Arc<Shared>>,
     /// Whether the window was last said to be on screen (`Shared::review_on_screen`).
     on_screen: Option<bool>,
+    /// Stepped aside for the Settings window (`step_aside`).
+    aside: Option<Aside>,
 }
 
 impl Global for Panel {}
@@ -1145,6 +1185,41 @@ pub fn claim(
     active: bool,
 ) -> Option<Firmness> {
     panel_visible(phase, origin, front, active).then(|| firmness(phase))
+}
+
+/// `claim`, none while the panel is `aside`: its window is hidden then in every phase.
+pub fn claim_now(
+    phase: Phase,
+    origin: Option<&AppId>,
+    front: Option<&AppId>,
+    active: bool,
+    aside: bool,
+) -> Option<Firmness> {
+    claim(phase, origin, front, active).filter(|_| !aside)
+}
+
+/// Steps the panel aside for the Settings window while a session runs (the front watch, which
+/// ends it, polls): its window hides in every phase and the session goes on, until
+/// `aside_after` ends it or the dictation hotkey on a review brings it back.
+pub(super) fn step_aside(cx: &mut App) {
+    if !cx
+        .try_global::<Panel>()
+        .is_some_and(|panel| panel.watch.is_some())
+    {
+        return;
+    }
+    let panel = cx.global_mut::<Panel>();
+    panel.aside = Some(Aside {
+        at_ms: now_ms(),
+        main_seen: false,
+    });
+    if let Some(view) = panel.view.clone() {
+        // Deferred: the click may come from the panel's window, which cannot close during it.
+        cx.defer(move |cx| {
+            let model = view.read(cx).model.clone();
+            place(&model, cx);
+        });
+    }
 }
 
 /// Claims the panel place as `claimed` and says the service whether the window is on screen
@@ -1201,7 +1276,12 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
         let view = cx.new(|cx| PanelView::new(model.clone(), shared.clone(), cx));
         let followed = model.clone();
         let watch = toolcrab_ui::panel::watch_front(cx, move |front, cx| {
-            cx.global_mut::<Panel>().front = front.clone();
+            let aside = cx
+                .global::<Panel>()
+                .aside
+                .and_then(|aside| aside_after(aside, host::main_window_active(cx), now_ms()));
+            let panel = cx.global_mut::<Panel>();
+            (panel.front, panel.aside) = (front.clone(), aside);
             close_if_lost(&followed, front.as_ref(), cx);
             place(&followed, cx);
         });
@@ -1240,7 +1320,10 @@ fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut
         .as_ref()
         .and_then(|view| view.read(cx).text(id, cx));
     let active = toolcrab_platform::this_app_is_active();
-    let hidden = !toolcrab_ui::panel::holds(Occupant::Dictation, cx);
+    let hidden = !may_show(
+        toolcrab_ui::panel::holds(Occupant::Dictation, cx),
+        panel.aside.is_some(),
+    );
     if close_on_switch(&reviewed.review, front, active, hidden, text.as_deref()).is_some() {
         cx.global_mut::<Panel>().closing = Some(id.clone());
         let acting = reviewed.actions.acting();
@@ -1312,11 +1395,12 @@ fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
     let reviewed = model.read(cx).review.as_ref();
     let panel = cx.global::<Panel>();
     let sized = shape(phase, reviewed, panel.tall, above, panel.review_width);
-    let claimed = claim(
+    let claimed = claim_now(
         phase,
         panel.origin.as_ref(),
         panel.front.as_ref(),
         toolcrab_platform::this_app_is_active(),
+        panel.aside.is_some(),
     );
     let visible = claim_and_tell(claimed, cx);
     let panel = cx.global::<Panel>();
@@ -5563,6 +5647,183 @@ mod tests {
             assert_eq!(told(cx), Some(true), "given back");
             assert!(!claim_and_tell(None, cx));
             assert_eq!(told(cx), Some(false), "no claim");
+        });
+    }
+
+    #[test]
+    fn the_panel_stays_aside_until_the_main_window_had_the_front_and_lost_it() {
+        let clicked = Aside {
+            at_ms: 1_000,
+            main_seen: false,
+        };
+        for at in [1_000, 1_250, 1_000 + ASIDE_GRACE_MS - 1] {
+            assert_eq!(
+                aside_after(clicked, false, at),
+                Some(clicked),
+                "{at}: the main window not active yet, inside the grace"
+            );
+        }
+        assert_eq!(
+            aside_after(clicked, false, 1_000 + ASIDE_GRACE_MS),
+            None,
+            "the main window never became active"
+        );
+        let seen = aside_after(clicked, true, 1_500).unwrap();
+        assert!(seen.main_seen);
+        assert_eq!(
+            aside_after(seen, true, 1_000 + 10 * ASIDE_GRACE_MS),
+            Some(seen),
+            "while the main window stays active, past the grace"
+        );
+        assert_eq!(
+            aside_after(seen, false, 1_750),
+            None,
+            "the main window lost the front after it had it"
+        );
+    }
+
+    #[test]
+    fn aside_hides_the_panel_in_every_phase_and_takes_no_escape() {
+        let a = AppId::bundle("a");
+        let note = Phase::Note {
+            state: NoteState::Saving,
+            decoding: false,
+        };
+        let phases = [
+            Phase::Recording,
+            Phase::Transcribing,
+            note,
+            Phase::Review { decoding: false },
+            Phase::Review { decoding: true },
+        ];
+        for phase in phases {
+            for active in [false, true] {
+                let claimed = claim(phase, Some(&a), Some(&a), active);
+                assert!(claimed.is_some(), "{phase:?}: up with its app in front");
+                assert_eq!(
+                    claim_now(phase, Some(&a), Some(&a), active, false),
+                    claimed,
+                    "{phase:?}: not aside, as before"
+                );
+                let aside = claim_now(phase, Some(&a), Some(&a), active, true);
+                assert_eq!(aside, None, "{phase:?}: aside, hidden");
+                assert!(
+                    !takes_escape(phase, aside.is_some()),
+                    "{phase:?}: its window gone, Escape stays with the app in front"
+                );
+            }
+        }
+        assert_eq!(claim_now(Phase::Idle, None, None, true, true), None);
+    }
+
+    #[test]
+    fn a_review_aside_takes_no_action_from_the_hotkey_and_no_close_from_a_switch() {
+        let open = review(ReviewState::Open, true);
+        let chat = AppId::bundle("chat");
+        for decoding in [false, true] {
+            let phase = Phase::Review { decoding };
+            assert!(
+                review_hidden(phase, may_show(true, true)),
+                "aside: the hotkey only brings the panel back"
+            );
+            assert!(
+                !review_hidden(phase, may_show(true, false)),
+                "back: as before"
+            );
+        }
+        for phase in [Phase::Recording, Phase::Transcribing] {
+            assert!(
+                !review_hidden(phase, may_show(true, true)),
+                "{phase:?}: the hotkey as today"
+            );
+        }
+        for active in [false, true] {
+            assert_eq!(
+                close_on_switch(
+                    &open,
+                    Some(&chat),
+                    active,
+                    !may_show(true, true),
+                    Some("kept")
+                ),
+                None,
+                "aside: another app in front changes nothing"
+            );
+        }
+        assert_eq!(
+            close_on_switch(
+                &open,
+                Some(&chat),
+                false,
+                !may_show(true, false),
+                Some("kept")
+            ),
+            Some(json!({ "id": "a", "text": "kept" })),
+            "back with another app in front: closed with its text, as today"
+        );
+    }
+
+    /// The settings pages the test host opened, in order.
+    #[derive(Default)]
+    struct Opened(Vec<&'static str>);
+
+    impl gpui::Global for Opened {}
+
+    fn opening_host() -> host::Host {
+        host::Host {
+            show_settings: |page, cx| cx.default_global::<Opened>().0.push(page),
+            ..toolcrab_ui::testing::quiet_host()
+        }
+    }
+
+    fn aside(cx: &App) -> Option<Aside> {
+        cx.global::<Panel>().aside
+    }
+
+    #[gpui::test]
+    fn get_the_model_puts_the_panel_aside_only_while_a_session_runs(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(opening_host());
+            cx.set_global(Panel::default());
+            panel_actions::open_text_settings(cx);
+            assert_eq!(cx.global::<Opened>().0, [toolcrab_text_service::MODULE_ID]);
+            assert_eq!(aside(cx), None, "no session: only the page opens");
+
+            cx.global_mut::<Panel>().watch = Some(Task::ready(()));
+            panel_actions::open_text_settings(cx);
+            let first = aside(cx).expect("a session: aside");
+            assert!(!first.main_seen, "the main window comes to the front later");
+            cx.global_mut::<Panel>().aside = aside_after(first, true, first.at_ms);
+            panel_actions::open_text_settings(cx);
+            assert!(aside(cx).is_some(), "a second click keeps it aside");
+            assert_eq!(cx.global::<Opened>().0.len(), 3);
+        });
+    }
+
+    #[gpui::test]
+    fn a_review_aside_is_told_off_screen_so_a_sending_countdown_holds(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(opening_host());
+            cx.set_global(Panel {
+                watch: Some(Task::ready(())),
+                ..Panel::default()
+            });
+            let review = Phase::Review { decoding: false };
+            let told = |cx: &App| cx.global::<Panel>().on_screen;
+            let placed = |cx: &mut App| {
+                let aside = aside(cx).is_some();
+                claim_and_tell(claim_now(review, None, None, false, aside), cx)
+            };
+            assert!(placed(cx));
+            assert_eq!(told(cx), Some(true), "shown");
+            panel_actions::open_text_settings(cx);
+            assert!(!placed(cx));
+            assert_eq!(told(cx), Some(false), "aside: off screen");
+            cx.global_mut::<Panel>().aside = None;
+            assert!(placed(cx));
+            assert_eq!(told(cx), Some(true), "back");
         });
     }
 

@@ -137,7 +137,8 @@ pre-release.
   are on Settings → Text model, and so are the model's files: download, cancel, delete and the
   advice for this computer are there, no longer on Settings → Dictation. The choice names the
   models as the advice does (Small, Standard, Large). Dictation's offers to get the text model
-  open that page, and its rows say when the Text module is off.
+  open that page, with the dictation panel aside while the Settings window is in front and back
+  after it, and its rows say when the Text module is off.
 - Dictation: the dictation panel and the read-aloud player bar share one place on the screen.
   The player bar takes the place of a dictation's review. While the review is hidden, switching
   apps does not close it yet. The place comes back when the player bar goes, or when the dictation

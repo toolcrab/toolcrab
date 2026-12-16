@@ -262,6 +262,7 @@ fn install_host(cx: &mut App) {
         is_running: |cx, id| cx.global::<Features>().0.is_running(id),
         show_tool: main_window::show_tool,
         show_settings: |page, cx| main_window::show_settings(SettingsPage(page), cx),
+        main_window_active: main_window::is_active,
         leaves_panels: crate::panel_commands::leaves_panels,
         close_panels,
         config_path: settings::config_path,

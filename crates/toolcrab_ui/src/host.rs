@@ -35,6 +35,9 @@ pub struct Host {
     pub show_tool: fn(&'static str, &mut App),
     /// Opens a settings page (its id) in the main window.
     pub show_settings: fn(&'static str, &mut App),
+    /// Whether the main window is the active window; false when it is not open. Asks nothing
+    /// of the window, so it can be read from any poll.
+    pub main_window_active: fn(&App) -> bool,
     /// Closes the popover and collapses the island (before the screen is sampled).
     pub close_panels: fn(&mut App),
     /// Where the config file is; `None` when unknown.
@@ -179,6 +182,10 @@ pub fn show_tool(id: &'static str, cx: &mut App) {
 
 pub fn show_settings(page: &'static str, cx: &mut App) {
     (host(cx).show_settings)(page, cx)
+}
+
+pub fn main_window_active(cx: &App) -> bool {
+    (host(cx).main_window_active)(cx)
 }
 
 pub fn close_panels(cx: &mut App) {
