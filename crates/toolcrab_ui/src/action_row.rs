@@ -128,8 +128,17 @@ pub struct Translate {
     pub target: Option<String>,
     /// The menu's first group: the user's own languages other than `source`, in their order.
     pub own: Vec<String>,
-    /// The submenu: every other offered language but `source`, in `SPEECH_LANGUAGE_NAMES` order.
+    /// The submenu (the second group when `flat`): every other offered language but `source`, in `SPEECH_LANGUAGE_NAMES` order.
     pub other: Vec<String>,
+    /// `other` follows `own` in the menu itself, after a separator, in place of the submenu.
+    pub flat: bool,
+}
+
+impl Translate {
+    /// This button with one flat menu (`flat`), for a window too narrow for a submenu beside it.
+    pub fn flat(self) -> Self {
+        Self { flat: true, ..self }
+    }
 }
 
 /// The Translate button of a text in `source` (`None`: not known) for a user whose languages
@@ -150,6 +159,7 @@ pub fn translate(source: Option<&str>, own: &[String], target: Option<String>) -
         target: target.filter(|target| Some(target.as_str()) != source),
         own,
         other,
+        flat: false,
     }
 }
 

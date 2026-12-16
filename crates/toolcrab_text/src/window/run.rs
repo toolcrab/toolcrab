@@ -3,7 +3,7 @@
 use toolcrab_text_service::actions;
 use toolcrab_text_service::job::Event;
 use toolcrab_text_service::prompt::{self, RewriteError};
-use toolcrab_ui::action_row::{self, AtWork, Named, Row};
+use toolcrab_ui::action_row::{self, AtWork, Named, Row, Translate};
 use toolcrab_ui::i18n::primary_subtag;
 
 /// What a click runs on a text. No `Debug`: `user` holds the text.
@@ -36,32 +36,89 @@ pub(super) enum Target<'a> {
     Picked(&'static str),
 }
 
+/// What the rule says of a text.
+pub(super) struct Ruled {
+    /// The text's language, when sure (`toolcrab_tts::text_language`).
+    pub(super) detected: Option<&'static str>,
+    /// The languages Translate may write in, most wanted first (`prompt::target_candidates`).
+    pub(super) candidates: Vec<&'static str>,
+    /// The one it writes in (`prompt::target`); `None`: no language to translate into.
+    pub(super) target: Option<&'static str>,
+}
+
+/// The rule for `text` under `remembered` and the OS's `languages` (`Target::Rule`); the one
+/// place a target by the rule is computed, for the plan and for the Translate button.
+pub(super) fn by_rule(text: &str, remembered: Option<&str>, languages: &[String]) -> Ruled {
+    let detected = toolcrab_tts::text_language(text);
+    let subtags: Vec<String> = languages.iter().map(|tag| primary_subtag(tag)).collect();
+    let candidates = prompt::target_candidates(remembered, &subtags);
+    let target = prompt::target(&candidates, detected, text);
+    Ruled {
+        detected,
+        candidates,
+        target,
+    }
+}
+
+/// What the rule needs besides the text, read once when the window is shown.
+pub(super) struct Languages {
+    /// The language the user last picked (`text.translate_to`), when offered.
+    pub(super) remembered: Option<&'static str>,
+    /// The OS's preferred languages, OS tags, most preferred first.
+    pub(super) system: Vec<String>,
+}
+
+impl Languages {
+    /// Translate by the rule under these languages.
+    pub(super) fn rule(&self) -> Target<'_> {
+        Target::Rule {
+            remembered: self.remembered,
+            languages: &self.system,
+        }
+    }
+
+    /// The Translate button for `text`: the rule's target, the rule's candidates as the user's
+    /// own languages, and every offered language in its menu (no source left out: the detector
+    /// can be wrong on a short text, and a pick always runs), the menu flat.
+    pub(super) fn button(&self, text: &str) -> Translate {
+        let Ruled {
+            candidates, target, ..
+        } = by_rule(text, self.remembered, &self.system);
+        let own: Vec<String> = candidates.into_iter().map(String::from).collect();
+        action_row::translate(None, &own, target.map(String::from)).flat()
+    }
+}
+
 /// The plan of built-in action `action` (`actions::TRANSLATE` or `actions::SUMMARIZE`) on
 /// `text`, Translate writing in the language of `into`. The detected language of the text, when
 /// sure and in its script, is named in the instruction.
 pub(super) fn plan(action: &str, text: &str, into: Target) -> Plan {
     let shipped = actions::shipped(action).expect("a built-in action");
     let instruction = actions::for_text(action, shipped, text);
-    let detected = toolcrab_tts::text_language(text);
-    let source = prompt::source_language(detected, text);
-    let (candidates, target) = match into {
-        _ if action != actions::TRANSLATE => (Vec::new(), None),
-        Target::Picked(code) => (Vec::new(), Some(code)),
+    let (detected, candidates, target) = match into {
         Target::Rule {
             remembered,
             languages,
-        } => {
-            let subtags: Vec<String> = languages.iter().map(|tag| primary_subtag(tag)).collect();
-            let candidates = prompt::target_candidates(remembered, &subtags);
-            let Some(target) = prompt::target(&candidates, detected, text) else {
+        } if action == actions::TRANSLATE => {
+            let Ruled {
+                detected,
+                candidates,
+                target,
+            } = by_rule(text, remembered, languages);
+            let Some(target) = target else {
                 return Plan::NoTarget {
                     detected,
                     candidates,
                 };
             };
-            (candidates, Some(target))
+            (detected, candidates, Some(target))
         }
+        Target::Picked(code) if action == actions::TRANSLATE => {
+            (toolcrab_tts::text_language(text), Vec::new(), Some(code))
+        }
+        _ => (toolcrab_tts::text_language(text), Vec::new(), None),
     };
+    let source = prompt::source_language(detected, text);
     Plan::Run {
         system: prompt::fill(instruction, source, target),
         user: prompt::message(text),
@@ -99,6 +156,9 @@ pub(super) struct Work {
     versions: Vec<Version>,
     /// The actions the row offers.
     pub(super) actions: Vec<Named>,
+    /// Translate by the rule found no language to translate into: the user chooses one. Cleared
+    /// by the next start and by an Undo.
+    pub(super) choose: bool,
 }
 
 impl Work {
@@ -114,6 +174,7 @@ impl Work {
                 name: String::new(),
                 builtin: true,
             }],
+            choose: false,
         };
         if let Some(action) = action {
             work.start(action);
@@ -121,8 +182,8 @@ impl Work {
         work
     }
 
-    /// Puts `action` at work on the text and clears the failure; false, changing nothing, while
-    /// a run is at work.
+    /// Puts `action` at work on the text and clears the failure and `choose`; false, changing
+    /// nothing, while a run is at work.
     pub(super) fn start(&mut self, action: &'static str) -> bool {
         if self.at_work.is_some() {
             return false;
@@ -133,6 +194,7 @@ impl Work {
             cancelling: false,
         });
         self.failure = None;
+        self.choose = false;
         true
     }
 
@@ -145,8 +207,8 @@ impl Work {
         true
     }
 
-    /// Steps back to the text the newest version replaced and clears the failure; false, changing
-    /// nothing, without a version or while a run is at work.
+    /// Steps back to the text the newest version replaced and clears the failure and `choose`;
+    /// false, changing nothing, without a version or while a run is at work.
     pub(super) fn undo(&mut self) -> bool {
         if self.at_work.is_some() {
             return false;
@@ -156,6 +218,7 @@ impl Work {
         };
         self.text = version.text;
         self.failure = None;
+        self.choose = false;
         true
     }
 
@@ -200,7 +263,7 @@ impl Work {
     pub(super) fn row(&self, model: bool) -> Row<'_> {
         Row {
             actions: &self.actions,
-            translate: false,
+            translate: true,
             model,
             at_work: self.at_work.as_ref().map(|running| AtWork {
                 action: running.action,
@@ -595,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn the_row_offers_summarize_as_its_one_action_and_never_translate() {
+    fn the_row_offers_summarize_as_its_one_action_and_translate() {
         let mut work = started();
         work.apply(Event::End(Ok("Hola".into())));
         let row = work.row(true);
@@ -611,16 +674,136 @@ mod tests {
             row.named(action_row::SUMMARIZE),
             action_row::label(&row.actions[0])
         );
-        assert!(!row.translate && !row.busy_elsewhere);
+        assert!(row.translate && !row.busy_elsewhere);
         assert_eq!(row.undo, Some(Some(actions::TRANSLATE)));
         assert!(matches!(
             action_row::left(&row, true, 1),
             action_row::Left::Actions {
                 shown: 1,
                 enabled: true,
+                translate: true,
                 undo: Some(_),
                 ..
             }
         ));
+    }
+
+    /// A name, the text, the remembered language, the OS's languages, then what the rule says:
+    /// the detected language, the candidates, the target.
+    type RuleCase = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        &'static [&'static str],
+        Option<&'static str>,
+        &'static [&'static str],
+        Option<&'static str>,
+    );
+
+    #[test]
+    fn the_rule_gives_the_detected_language_the_candidates_and_the_target() {
+        let cases: [RuleCase; 5] = [
+            (
+                "sure of the source",
+                RUSSIAN,
+                None,
+                &["ru-RU", "en-US"],
+                Some("ru"),
+                &["ru", "en"],
+                Some("en"),
+            ),
+            (
+                "the remembered language first",
+                ENGLISH,
+                Some("de"),
+                &["en-US", "ru-RU"],
+                Some("en"),
+                &["de", "en", "ru"],
+                Some("de"),
+            ),
+            (
+                "unsure: the first language not in the text's script",
+                "Hello there",
+                None,
+                &["en-US", "ru-RU"],
+                None,
+                &["en", "ru"],
+                Some("ru"),
+            ),
+            ("no candidates", RUSSIAN, None, &[], Some("ru"), &[], None),
+            (
+                "every candidate is the source",
+                RUSSIAN,
+                Some("ru"),
+                &["ru-RU"],
+                Some("ru"),
+                &["ru"],
+                None,
+            ),
+        ];
+        for (name, text, remembered, tags, detected, candidates, target) in cases {
+            let ruled = by_rule(text, remembered, &os(tags));
+            assert_eq!(
+                (ruled.detected, ruled.candidates.as_slice(), ruled.target),
+                (detected, candidates, target),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_button_offers_the_rules_target_for_the_text_shown_and_the_candidates_first() {
+        let languages = Languages {
+            remembered: None,
+            system: os(&["ru-RU", "en-US"]),
+        };
+        let own: Vec<String> = ["ru", "en"].map(String::from).into();
+        for (text, target) in [(RUSSIAN, "en"), (ENGLISH, "ru")] {
+            let button = languages.button(text);
+            assert_eq!(button.target.as_deref(), Some(target), "{target}");
+            assert_eq!(button.own, own, "{target}: the candidates");
+            assert!(button.flat, "{target}");
+            assert!(
+                !button.other.iter().any(|code| own.contains(code)),
+                "{target}"
+            );
+            assert_eq!(
+                own.len() + button.other.len(),
+                toolcrab_ui::i18n::SPEECH_LANGUAGE_NAMES.len(),
+                "{target}: every language in the menu, the text's own too"
+            );
+        }
+        let none = Languages {
+            remembered: None,
+            system: os(&["ru-RU"]),
+        }
+        .button(RUSSIAN);
+        assert_eq!((none.target, none.own), (None, vec!["ru".to_owned()]));
+    }
+
+    #[test]
+    fn choose_is_set_only_by_translate_without_a_target_and_cleared_by_a_start_and_an_undo() {
+        let languages = Languages {
+            remembered: None,
+            system: Vec::new(),
+        };
+        assert!(matches!(
+            plan(actions::SUMMARIZE, RUSSIAN, languages.rule()),
+            Plan::Run { .. }
+        ));
+        assert!(!Work::new(RUSSIAN.into(), Some(actions::SUMMARIZE)).choose);
+        assert!(matches!(
+            plan(actions::TRANSLATE, RUSSIAN, languages.rule()),
+            Plan::NoTarget { .. }
+        ));
+
+        let mut work = Work::new(RUSSIAN.into(), None);
+        work.choose = true;
+        assert!(work.start(actions::TRANSLATE));
+        assert!(!work.choose, "a start clears it");
+        work.apply(Event::End(Ok("Text".into())));
+        work.choose = true;
+        assert!(work.undo());
+        assert!(!work.choose, "an undo clears it");
     }
 }

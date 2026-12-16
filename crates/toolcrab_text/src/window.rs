@@ -3,11 +3,13 @@
 //! A click runs the action on the selected text through the text model on a `job`: the window
 //! shows the selected text muted with a spinner, then the answer as it grows, then the result; a
 //! failure shows the selected text again with a line saying why. The row runs Summarize on the
-//! text shown, takes a result back (Undo, down to the selected text) and cancels a run; one run
-//! at a time. There is one window at most: the next click moves it, replaces what it shows and
-//! cancels the run in flight. It never takes the focus. It closes on its close button, on Escape
-//! and when an app other than the selection's comes in front, which cancels the run; Escape and
-//! app switches are watched only while it shows.
+//! text shown, translates it (into the rule's target, or a language picked in its menu, which is
+//! remembered), takes a result back (Undo, down to the selected text) and cancels a run; one run
+//! at a time. Translate with no language to translate into shows a line asking for one. There
+//! is one window at most: the next click moves it, replaces what it shows and cancels the run in
+//! flight. It never takes the focus. It closes on its close button, on Escape and when an app
+//! other than the selection's comes in front, which cancels the run; Escape and app switches are
+//! watched only while it shows.
 
 mod run;
 
@@ -22,25 +24,33 @@ use gpui::{
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use serde_json::json;
 use toolcrab_platform::{ActivationWatch, AppId, Display, HotkeyRegistration, ScreenRect};
 use toolcrab_text_service::actions;
 use toolcrab_text_service::job::{self, Job};
 use toolcrab_text_service::prompt::{self, RewriteError};
 use toolcrab_text_service::service::TextService;
-use toolcrab_ui::action_row::{self, FieldShows, GroupClick, Line, Measured, action_group};
+use toolcrab_ui::action_row::{
+    self, FieldShows, GroupClick, Line, Measured, Translate, action_group,
+};
 use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::feature::{Given, Origin};
 use toolcrab_ui::panel::{self, PopupWindow};
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{follow, host, t, tokens};
 
-use self::run::{Plan, Target, Work, plan};
+use self::run::{Languages, Plan, Target, Work, plan};
+use crate::ID;
+use crate::settings::TRANSLATE_TO;
 use crate::ui_contract::text_settings;
 
 /// The window's size in points.
 const SIZE: (f64, f64) = (420.0, 260.0);
 /// The least height, in points, it shrinks to where the display has less room by the selection.
 const FLOOR: f64 = 120.0;
+/// The row's box, in points, from the window's bottom: a small button over the row's bottom
+/// padding (`pb_3`) and the surface's border.
+const ROW_BOX: f64 = action_row::ICON_BUTTON + 12.0 + 1.0;
 
 /// Opens a watch that calls its callback at each event until the result is dropped.
 type Open = fn(Box<dyn Fn() + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>>;
@@ -289,7 +299,11 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
         by.describe()
     );
     let model = (system.model)(cx);
-    let view = cx.new(|_| TextView::new(Work::new(given.text, None), model));
+    let languages = Languages {
+        remembered: text_settings(cx).translate_to(),
+        system: (system.languages)(),
+    };
+    let view = cx.new(|_| TextView::new(Work::new(given.text, None), model, languages));
     let job = run(id, action, None, &view, cx);
     let app = given.origin.and_then(|origin| origin.app);
     cx.update_global::<TextWindow, _>(|text, cx| {
@@ -302,9 +316,10 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
 }
 
 /// Plans the built-in `action` on the text `view` shows (`run::plan`), Translate writing in
-/// `picked` or else by the rule, puts it at work there and starts it; `id` names the run in the
-/// log. `None` when nothing runs (no language to translate into, or a run at work), or when
-/// the job's thread cannot start.
+/// `picked` or else by the rule under the languages the view holds, puts it at work there and
+/// starts it; `id` names the run in the log. `None` when nothing runs (no language to translate
+/// into, which sets the view's `choose`, or a run at work), or when the job's thread cannot
+/// start.
 fn run(
     id: &'static str,
     action: &'static str,
@@ -312,19 +327,15 @@ fn run(
     view: &Entity<TextView>,
     cx: &mut App,
 ) -> Option<Job> {
-    let (system, service) = cx
+    let service = cx
         .try_global::<TextWindow>()
-        .map(|text| (text.system, text.service.clone()))?;
-    let settings = text_settings(cx);
-    let languages = (system.languages)();
+        .map(|text| text.service.clone())?;
+    let shown = view.read(cx);
     let into = match picked {
         Some(code) => Target::Picked(code),
-        None => Target::Rule {
-            remembered: settings.translate_to(),
-            languages: &languages,
-        },
+        None => shown.languages.rule(),
     };
-    let text = &view.read(cx).work.text;
+    let text = &shown.work.text;
     let chars = text.chars().count();
     let (system, user) = match plan(action, text, into) {
         Plan::Run {
@@ -351,6 +362,10 @@ fn run(
                 code(detected),
                 candidates.join(", ")
             );
+            view.update(cx, |view, cx| {
+                view.work.choose = true;
+                cx.notify();
+            });
             return None;
         }
     };
@@ -450,8 +465,9 @@ fn builtin(id: &str) -> Option<&'static str> {
 }
 
 /// Takes a click in the row of the window shown: a run on the text it shows (a new job in
-/// `Shown`), Undo, Cancel. While a run is at work only Cancel does something; with no window
-/// shown nothing does.
+/// `Shown`), Undo, Cancel. A language picked in the Translate menu that is not the button's
+/// target is stored as `text.translate_to` (its one writer) before it runs. While a run is at
+/// work only Cancel does something; with no window shown nothing does.
 fn clicked(click: GroupClick, cx: &mut App) {
     let Some((id, view)) = cx
         .try_global::<TextWindow>()
@@ -471,18 +487,28 @@ fn clicked(click: GroupClick, cx: &mut App) {
     if view.read(cx).work.at_work.is_some() {
         return;
     }
-    let (action, picked) = match click {
+    let (action, picked) = match &click {
         GroupClick::Run(action) => {
-            let Some(action) = builtin(&action) else {
+            let Some(action) = builtin(action) else {
                 return;
             };
             (action, None)
         }
         GroupClick::Translate(code) | GroupClick::TranslateTo(code) => {
-            let Some(code) = prompt::offered(&code) else {
+            let Some(code) = prompt::offered(code) else {
                 log::debug!("text window: {code} is not offered, nothing runs");
                 return;
             };
+            if matches!(click, GroupClick::TranslateTo(_))
+                && action_row::stores_target(&view.read(cx).translate, code)
+            {
+                host::store(&format!("{ID}.{TRANSLATE_TO}"), json!(code), cx);
+                log::debug!("text window: translate_to stored: {code}");
+                view.update(cx, |view, _| {
+                    view.languages.remembered = Some(code);
+                    view.rule();
+                });
+            }
             (actions::TRANSLATE, Some(code))
         }
         GroupClick::Undo => {
@@ -555,6 +581,11 @@ struct TextView {
     work: Work,
     /// The text model is there.
     model: bool,
+    /// What the rule needs besides the text; the remembered one changes with a stored pick.
+    languages: Languages,
+    /// The Translate button for the text shown (`Languages::button`), made again only when that
+    /// text changes while nothing is at work and when a pick is stored, never in `render`.
+    translate: Translate,
     /// What the body shows, split when the view is made and at each update, never in `render`.
     paragraphs: Vec<Paragraph>,
     /// The body shows the text muted, waiting for the answer; set with `paragraphs`.
@@ -563,17 +594,27 @@ struct TextView {
 }
 
 impl TextView {
-    fn new(work: Work, model: bool) -> Self {
+    fn new(work: Work, model: bool, languages: Languages) -> Self {
         let mut view = Self {
             title: t!("features.text.name").into(),
             work,
             model,
+            languages,
+            translate: action_row::translate(None, &[], None),
             paragraphs: Vec::new(),
             muted: false,
             scroll: ScrollHandle::new(),
         };
         view.split();
+        if view.work.at_work.is_none() {
+            view.rule();
+        }
         view
+    }
+
+    /// Makes the Translate button for the text shown.
+    fn rule(&mut self) {
+        self.translate = self.languages.button(&self.work.text);
     }
 
     fn split(&mut self) {
@@ -597,6 +638,7 @@ impl TextView {
         let undone = self.work.undo();
         if undone {
             self.split();
+            self.rule();
             self.scroll.set_offset(Point::default());
         }
         undone
@@ -609,10 +651,14 @@ impl TextView {
             return false;
         }
         let waiting = self.muted;
+        let at_work = self.work.at_work.is_some();
         for event in events {
             self.work.apply(event);
         }
         self.split();
+        if at_work && self.work.at_work.is_none() {
+            self.rule();
+        }
         if waiting && !self.muted {
             self.scroll.set_offset(Point::default());
         }
@@ -669,37 +715,42 @@ impl Render for TextView {
             .overflow_y_chained()
             .track_scroll(&self.scroll)
             .scrollbar();
-        let line = line.map(|line| {
-            let shell = match line {
-                Line::GetModel => h_flex().gap_1().items_center(),
-                Line::Failed(_) => div(),
-            };
+        let boxed = |shell: gpui::Div| {
             shell
                 .px_3()
                 .pb_3()
                 .text_size(px(tokens::TEXT_SMALL))
                 .text_color(cx.theme().muted_foreground)
                 .debug_selector(|| "text-window-line".into())
-                .children(action_row::line_content(
+        };
+        let line = match line {
+            Some(line) => {
+                let shell = match line {
+                    Line::GetModel => h_flex().gap_1().items_center(),
+                    Line::Failed(_) => div(),
+                };
+                Some(boxed(shell).children(action_row::line_content(
                     &line,
                     "text-window-get-model",
                     |cx| host::show_settings(toolcrab_text_service::MODULE_ID, cx),
                     false,
-                ))
-        });
-        let translate = action_row::translate(None, &[], None);
-        let measured = Measured::of(&row, &translate, window);
+                )))
+            }
+            None => self
+                .work
+                .choose
+                .then(|| boxed(div()).child(t!(action_row::TRANSLATE_CHOOSE_TOOLTIP))),
+        };
+        let translate = &self.translate;
+        let measured = Measured::of(&row, translate, window);
         let fit = measured.fit(action_row::left_room(SIZE.0, &[], measured.translate()));
         let group = action_group(
             &action_row::left(&row, true, fit),
             &self.work.actions,
             measured,
-            &translate,
+            translate,
             "text-window-action",
-            (
-                gpui::Anchor::BottomLeft,
-                f32::from(window.viewport_size().height),
-            ),
+            (gpui::Anchor::BottomLeft, menu_room(window)),
             Rc::new(|click, _, cx| clicked(click, cx)),
             &tip,
         );
@@ -718,6 +769,11 @@ impl Render for TextView {
             .children(line)
             .children(actions)
     }
+}
+
+/// The Translate menu's room, in points: the window's height above the row, as it opens upward.
+fn menu_room(window: &Window) -> f32 {
+    f32::from(window.viewport_size().height) - ROW_BOX as f32
 }
 
 /// A button of the row in a holder `id`, with GPUI's tooltip `tip` when there is one.
@@ -863,6 +919,14 @@ mod tests {
 
     fn only_english() -> Vec<String> {
         vec!["en-US".into()]
+    }
+
+    /// The rule's languages with nothing remembered and English, then Russian, from the OS.
+    fn languages() -> Languages {
+        Languages {
+            remembered: None,
+            system: english_then_russian(),
+        }
     }
 
     /// A service that never starts: every run fails at once with `RewriteError::NoModel`.
@@ -1089,8 +1153,9 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(gpui_component::init);
-        let (_, window) =
-            cx.add_window_view(|_, _| TextView::new(idle("First\n\nSecond\nThird"), true));
+        let (_, window) = cx.add_window_view(|_, _| {
+            TextView::new(idle("First\n\nSecond\nThird"), true, languages())
+        });
         window.run_until_parked();
         assert!(window.debug_bounds("text-window-title").is_some());
         for selector in [
@@ -1104,8 +1169,9 @@ mod tests {
 
         let line = "x".repeat(99);
         let long = format!("{line}\n").repeat(2000);
-        let (view_of_long, window) = cx
-            .add_window_view(|_, _| TextView::new(Work::new(long, Some(actions::SUMMARIZE)), true));
+        let (view_of_long, window) = cx.add_window_view(|_, _| {
+            TextView::new(Work::new(long, Some(actions::SUMMARIZE)), true, languages())
+        });
         window.run_until_parked();
         let first = |cx: &mut gpui::VisualTestContext| {
             view_of_long.read_with(cx, |view, _| {
@@ -1391,7 +1457,7 @@ mod tests {
     ) {
         cx.update(gpui_component::init);
         let work = Work::new("Selected".into(), Some(actions::SUMMARIZE));
-        let (view, window) = cx.add_window_view(|_, _| TextView::new(work, true));
+        let (view, window) = cx.add_window_view(|_, _| TextView::new(work, true, languages()));
         window.run_until_parked();
         assert!(window.debug_bounds("text-window-spinner").is_some());
         assert!(window.debug_bounds("text-window-line").is_none());
@@ -1406,10 +1472,10 @@ mod tests {
         assert!(window.debug_bounds("text-window-paragraph-0").is_some());
     }
 
-    /// A click in the row of the window shown.
+    /// A click in the row of the window shown. Nothing runs after it: a fast run's end could
+    /// reach the view before the test reads what the click started.
     fn click(click: GroupClick, cx: &mut TestAppContext) {
         cx.update(|cx| clicked(click, cx));
-        cx.run_until_parked();
     }
 
     fn summarize_click() -> GroupClick {
@@ -1600,7 +1666,7 @@ mod tests {
     ) {
         cx.update(gpui_component::init);
         let work = Work::new("Selected".into(), Some(actions::SUMMARIZE));
-        let (view, window) = cx.add_window_view(|_, _| TextView::new(work, true));
+        let (view, window) = cx.add_window_view(|_, _| TextView::new(work, true, languages()));
         window.run_until_parked();
         assert!(window.debug_bounds("text-window-action-cancel").is_some());
         assert!(
@@ -1628,7 +1694,8 @@ mod tests {
             .expect("the text");
         assert!(row.origin.y > text.origin.y, "under the text");
 
-        let (view, window) = cx.add_window_view(|_, _| TextView::new(idle("Selected"), false));
+        let (view, window) =
+            cx.add_window_view(|_, _| TextView::new(idle("Selected"), false, languages()));
         window.run_until_parked();
         assert!(window.debug_bounds("text-window-row").is_none());
         assert!(window.debug_bounds("text-window-line").is_some());
@@ -1638,6 +1705,223 @@ mod tests {
                 None
             )),
             Some(Line::GetModel)
+        );
+    }
+
+    const ENGLISH: &str = "Yesterday evening we walked for a long time in the old park and \
+        talked about our plans for the summer.";
+    const RUSSIAN: &str = "Вчера вечером мы долго гуляли по старому парку и разговаривали о \
+        планах на лето.";
+
+    thread_local! {
+        static STORED: RefCell<Vec<(String, serde_json::Value)>> = RefCell::default();
+    }
+
+    /// Makes the host's `store` keep each value in `STORED` and put it into the test settings.
+    fn record_stores(cx: &mut TestAppContext) {
+        STORED.with(|stored| stored.borrow_mut().clear());
+        cx.update(|cx| {
+            cx.set_global(toolcrab_ui::host::Host {
+                store: |name, value, cx| {
+                    let (section, key) = name.split_once('.').unwrap();
+                    let word = value.as_str().unwrap().to_owned();
+                    cx.global_mut::<TestSettings>()
+                        .0
+                        .set_key(section, key, word);
+                    STORED.with(|stored| stored.borrow_mut().push((name.into(), value)));
+                },
+                ..quiet_host()
+            });
+        });
+    }
+
+    fn stored() -> Vec<(String, serde_json::Value)> {
+        STORED.with(|stored| stored.borrow().clone())
+    }
+
+    /// The target of `view`'s Translate button.
+    fn button_target(view: &Entity<TextView>, cx: &mut TestAppContext) -> Option<String> {
+        view.read_with(cx, |view, _| view.translate.target.clone())
+    }
+
+    fn choose(view: &Entity<TextView>, cx: &mut TestAppContext) -> bool {
+        view.read_with(cx, |view, _| view.work.choose)
+    }
+
+    #[gpui::test]
+    fn a_window_opened_by_summarize_translates_by_its_button_into_the_rules_target_for_the_text_shown(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = rig("window-row-button");
+        rig.feature.start().unwrap();
+        let engine = rig.holder.engine();
+        engine.reply(Reply::text(ENGLISH));
+        engine.reply(Reply::text(RUSSIAN));
+        installed_over(
+            desk,
+            english_then_russian,
+            rig.feature.service().clone(),
+            cx,
+        );
+        show_text(summarize::ID, "Selected text", None, cx);
+        let view = view(cx);
+        until(&view, "the summary's end", ended, cx);
+        assert_eq!(button_target(&view, cx).as_deref(), Some("ru"));
+        assert!(matches!(
+            left(&view, cx),
+            action_row::Left::Actions {
+                translate: true,
+                ..
+            }
+        ));
+
+        click(GroupClick::Translate("ru".into()), cx);
+        until(&view, "the translation's end", ended, cx);
+        assert_eq!(seen(&view, cx).0, RUSSIAN);
+        let Plan::Run { system, user, .. } =
+            plan(actions::TRANSLATE, ENGLISH, Target::Picked("ru"))
+        else {
+            panic!("a run");
+        };
+        let calls = engine.calls();
+        assert_eq!((&calls[1].system, &calls[1].user), (&system, &user));
+        assert_eq!(
+            button_target(&view, cx).as_deref(),
+            Some("en"),
+            "the target for the new text"
+        );
+        assert!(stored().is_empty() && !choose(&view, cx));
+    }
+
+    #[gpui::test]
+    fn a_pick_other_than_the_buttons_target_is_stored_once_and_a_later_run_by_the_rule_uses_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = rig("window-row-pick");
+        rig.feature.start().unwrap();
+        let engine = rig.holder.engine();
+        for reply in [ENGLISH, RUSSIAN, "Kurz", "Gut"] {
+            engine.reply(Reply::text(reply));
+        }
+        installed_over(
+            desk,
+            english_then_russian,
+            rig.feature.service().clone(),
+            cx,
+        );
+        record_stores(cx);
+        show_text(summarize::ID, "Selected text", None, cx);
+        let view = view(cx);
+        until(&view, "the summary's end", ended, cx);
+
+        click(GroupClick::TranslateTo("ru".into()), cx);
+        assert!(stored().is_empty(), "the button's own target");
+        until(&view, "the translation's end", ended, cx);
+        assert_eq!(seen(&view, cx).0, RUSSIAN, "it ran");
+
+        click(GroupClick::TranslateTo("de".into()), cx);
+        assert_eq!(
+            stored(),
+            [("text.translate_to".to_owned(), serde_json::json!("de"))]
+        );
+        until(&view, "the second translation's end", ended, cx);
+        assert_eq!(seen(&view, cx).0, "Kurz");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.languages.remembered),
+            Some("de")
+        );
+
+        show_text(translate::ID, RUSSIAN, None, cx);
+        let next = self::view(cx);
+        until(&next, "the run by the rule", ended, cx);
+        let languages = english_then_russian();
+        let into = Target::Rule {
+            remembered: Some("de"),
+            languages: &languages,
+        };
+        let Plan::Run { system, target, .. } = plan(actions::TRANSLATE, RUSSIAN, into) else {
+            panic!("a run");
+        };
+        assert_eq!(target, Some("de"));
+        assert_eq!(engine.calls()[3].system, system);
+        assert_eq!(stored().len(), 1);
+    }
+
+    #[gpui::test]
+    fn translate_without_a_target_asks_for_a_language_until_a_pick_runs_and_summarize_never_does(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = rig("window-row-choose");
+        rig.feature.start().unwrap();
+        let engine = rig.holder.engine();
+        engine.reply(Reply::text("Kurz"));
+        engine.reply(Reply::text("Short"));
+        installed_over(desk, only_english, rig.feature.service().clone(), cx);
+        record_stores(cx);
+        show_text(translate::ID, ENGLISH, None, cx);
+        let view = view(cx);
+        assert_eq!(seen(&view, cx), (ENGLISH.into(), false, false, None));
+        assert!(choose(&view, cx));
+        assert_eq!(
+            button_target(&view, cx),
+            None,
+            "the button only opens the menu"
+        );
+
+        click(GroupClick::TranslateTo("de".into()), cx);
+        assert!(!choose(&view, cx), "the pick runs and the hint goes");
+        assert_eq!(stored().len(), 1);
+        until(&view, "the translation's end", ended, cx);
+        assert_eq!(seen(&view, cx).0, "Kurz", "the pick ran");
+
+        show_text(summarize::ID, ENGLISH, None, cx);
+        let summary = self::view(cx);
+        assert!(!choose(&summary, cx));
+        until(&summary, "the summary's end", ended, cx);
+        assert!(!choose(&summary, cx));
+    }
+
+    #[gpui::test]
+    fn the_view_draws_the_hint_only_while_it_is_to_choose_and_the_menu_has_the_room_above_the_row(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let english = Languages {
+            remembered: None,
+            system: only_english(),
+        };
+        let (view, window) = cx.add_window_view(|_, _| TextView::new(idle(ENGLISH), true, english));
+        window.run_until_parked();
+        assert!(window.debug_bounds("text-window-line").is_none());
+        assert!(
+            window
+                .debug_bounds("text-window-action-translate-tip")
+                .is_some()
+        );
+        let row = window.debug_bounds("text-window-row").expect("the row");
+        let room = window.update(|window, _| menu_room(window));
+        assert_eq!(f32::from(row.origin.y), room, "the height above the row");
+
+        view.update(window, |view, cx| {
+            view.work.choose = true;
+            cx.notify();
+        });
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("text-window-line").is_some(),
+            "the hint"
+        );
+        assert_eq!(
+            view.read_with(window, |view, _| {
+                action_row::line(&view.work.row(view.model), view.work.failure.as_ref())
+            }),
+            None,
+            "no other line"
+        );
+        assert!(
+            window
+                .debug_bounds("text-window-action-translate-tip")
+                .is_some()
         );
     }
 }

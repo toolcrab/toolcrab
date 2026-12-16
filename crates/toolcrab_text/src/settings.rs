@@ -24,6 +24,9 @@ pub struct TextSettings {
 /// The `translate_to` word for no remembered language.
 const AUTO: &str = "auto";
 
+/// The key of the language a selection is translated into.
+pub const TRANSLATE_TO: &str = "translate_to";
+
 impl Default for TextSettings {
     fn default() -> Self {
         Self {
@@ -47,7 +50,7 @@ impl TextSettings {
 
     /// The remembered language a selection is translated into when it is an offered one; `None`
     /// for `auto` and any other word.
-    pub fn translate_to(&self) -> Option<&str> {
+    pub fn translate_to(&self) -> Option<&'static str> {
         offered(&self.translate_to)
     }
 }
@@ -81,7 +84,7 @@ pub fn specs() -> Vec<SettingSpec> {
         ),
         SettingSpec::new(
             ID,
-            "translate_to",
+            TRANSLATE_TO,
             "Translate a selection into",
             Kind::Enum([AUTO].into_iter().chain(codes).collect()),
             json!(defaults.translate_to),
@@ -156,6 +159,23 @@ mod tests {
             ),
             "not on a Settings page"
         );
+    }
+
+    #[test]
+    fn every_language_of_the_translate_menu_is_offered_stored_and_read_back() {
+        let specs = specs();
+        let spec = specs.iter().find(|spec| spec.key == TRANSLATE_TO).unwrap();
+        for (code, _) in toolcrab_ui::i18n::SPEECH_LANGUAGE_NAMES {
+            assert_eq!(offered(code), Some(code), "{code}: a pick runs");
+            assert!(
+                toolcrab_core::setting::validate(spec, &json!(code)).is_ok(),
+                "{code}: stored"
+            );
+            let mut config = toolcrab_core::Settings::default();
+            config.set_key(ID, TRANSLATE_TO, code);
+            let read = config.section::<TextSettings>(ID).unwrap();
+            assert_eq!(read.translate_to(), Some(code), "{code}: read back");
+        }
     }
 
     #[test]

@@ -270,6 +270,29 @@ fn language_items(
     })
 }
 
+/// The Translate menu's groups of languages, a separator between two, and the languages of its
+/// "Other language" submenu (none when empty): `own` then `other` in the submenu, or both in
+/// the menu when `flat`; `other` alone without `own`.
+fn menu_groups(translate: &Translate) -> (Vec<&[String]>, &[String]) {
+    let Translate {
+        own, other, flat, ..
+    } = translate;
+    if own.is_empty() {
+        (vec![other.as_slice()], &[])
+    } else if *flat {
+        let groups = [own.as_slice(), other.as_slice()];
+        (
+            groups
+                .into_iter()
+                .filter(|codes| !codes.is_empty())
+                .collect(),
+            &[],
+        )
+    } else {
+        (vec![own.as_slice()], other)
+    }
+}
+
 /// What `line` shows inside the host's box (its height, padding, text size and colour): for
 /// `GetModel` its text cut to the room and the small Settings button `button`, whose click goes
 /// to `on_get_model`; for `Failed` the sentence in the current locale (`failure_text`), cut to
@@ -331,18 +354,22 @@ fn translate_button(
             .into_any_element();
     };
     let items = {
-        let Translate { target, own, other } = translate.clone();
+        let translate = translate.clone();
         let on_click = on_click.clone();
         move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
-            let menu = menu.max_h(px(room)).scrollable(true);
-            if own.is_empty() {
-                return language_items(menu, &other, target.as_ref(), &on_click);
+            let target = translate.target.as_ref();
+            let (groups, other) = menu_groups(&translate);
+            let mut menu = menu.max_h(px(room)).scrollable(true);
+            for (at, codes) in groups.into_iter().enumerate() {
+                if at > 0 {
+                    menu = menu.separator();
+                }
+                menu = language_items(menu, codes, target, &on_click);
             }
-            let menu = language_items(menu, &own, target.as_ref(), &on_click);
             if other.is_empty() {
                 return menu;
             }
-            let (other, target, on_click) = (other.clone(), target.clone(), on_click.clone());
+            let (other, target, on_click) = (other.to_vec(), target.cloned(), on_click.clone());
             menu.separator()
                 .submenu(t!(TRANSLATE_OTHER), window, cx, move |submenu, _, _| {
                     let submenu = submenu.max_h(px(room)).scrollable(true);
@@ -458,7 +485,30 @@ mod tests {
             target: Some("fr".into()),
             own: vec!["de".into()],
             other: vec!["it".into()],
+            flat: false,
         }
+    }
+
+    #[test]
+    fn the_menu_puts_other_languages_in_a_submenu_unless_flat() {
+        let translate = translate();
+        let (own, other) = (translate.own.clone(), translate.other.clone());
+        assert_eq!(
+            menu_groups(&translate),
+            (vec![own.as_slice()], other.as_slice())
+        );
+        let flat = translate.clone().flat();
+        let none: &[String] = &[];
+        assert_eq!(
+            menu_groups(&flat),
+            (vec![own.as_slice(), other.as_slice()], none)
+        );
+        let alone = Translate {
+            own: Vec::new(),
+            ..translate
+        };
+        assert_eq!(menu_groups(&alone), (vec![other.as_slice()], none));
+        assert_eq!(menu_groups(&alone.flat()), (vec![other.as_slice()], none));
     }
 
     /// Draws the group of `left` and gives its window and its clicks.
