@@ -246,6 +246,10 @@ keep = "five_minutes"          # how long the text model stays in memory after i
                                # "at_once", "five_minutes" (without an answer) or
                                # "while_running" (while the app runs); an idle model goes
                                # sooner when another model needs the memory
+translate_to = "auto"          # the language a selected text is translated into: "auto"
+                               # (the first of the system's languages that is not the
+                               # text's own) or the language code last picked in the
+                               # Translate menu; any other word reads as "auto"
 
 [color]
 history_limit = 50             # 1 to 500: colours the history keeps; older ones are dropped;

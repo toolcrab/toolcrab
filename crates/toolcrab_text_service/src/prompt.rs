@@ -129,6 +129,66 @@ pub fn source_language(tagged: Option<&str>, text: &str) -> Option<&'static str>
     mostly_in(text, scripts).then_some(known)
 }
 
+/// `code` when it is an offered language (a code of `ENGLISH_NAMES`), else `None`.
+pub fn offered(code: &str) -> Option<&'static str> {
+    ENGLISH_NAMES
+        .iter()
+        .find(|(known, ..)| *known == code)
+        .map(|(known, ..)| *known)
+}
+
+/// The languages a translation may be written in, most wanted first: `remembered` (the user's
+/// last pick) when it is an offered language, then each of `languages` (language subtags, most
+/// preferred first) that is one, `nb` / `nn` read as `no`, `fil` as `tl`, `iw` as `he`, `in` as
+/// `id`; no language twice.
+pub fn target_candidates(remembered: Option<&str>, languages: &[String]) -> Vec<&'static str> {
+    let subtags = languages.iter().map(|subtag| match subtag.as_str() {
+        "nb" | "nn" => "no",
+        "fil" => "tl",
+        "iw" => "he",
+        "in" => "id",
+        other => other,
+    });
+    let mut candidates = Vec::new();
+    for code in remembered
+        .and_then(offered)
+        .into_iter()
+        .chain(subtags.filter_map(offered))
+    {
+        if !candidates.contains(&code) {
+            candidates.push(code);
+        }
+    }
+    candidates
+}
+
+/// The language to translate `text` into: the first of `candidates` that is not the language
+/// of the text; `None` when there is none (the user chooses). `detected` is the language of the
+/// text when it is known for sure; without it, the first candidate whose scripts the text is not
+/// mostly in, else the first candidate (an instruction returns a text already in the target
+/// unchanged).
+pub fn target(
+    candidates: &[&'static str],
+    detected: Option<&str>,
+    text: &str,
+) -> Option<&'static str> {
+    let first = *candidates.first()?;
+    match detected {
+        Some(code) => candidates.iter().copied().find(|known| *known != code),
+        None => Some(
+            candidates
+                .iter()
+                .copied()
+                .find(|code| {
+                    ENGLISH_NAMES
+                        .iter()
+                        .any(|(known, _, scripts)| known == code && !mostly_in(text, scripts))
+                })
+                .unwrap_or(first),
+        ),
+    }
+}
+
 /// `instruction` with every `LANG` replaced by the English name of `source` (`UNKNOWN_LANGUAGE`
 /// without one) and, with a `target` code, every `TARGET` by its English name. `source` is
 /// already checked against the text (`source_language`).
@@ -144,4 +204,169 @@ pub fn fill(instruction: &str, source: Option<&str>, target: Option<&str>) -> St
 /// The user message of a rewrite of `text`.
 pub fn message(text: &str) -> String {
     format!("<text>\n{text}\n</text>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name, the text, its detected language, the candidates, the target.
+    type TargetCase = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        &'static [&'static str],
+        Option<&'static str>,
+    );
+
+    /// A name, the remembered pick, the language subtags, the candidates.
+    type CandidatesCase = (
+        &'static str,
+        Option<&'static str>,
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+
+    fn tags(subtags: &[&str]) -> Vec<String> {
+        subtags.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn target_is_the_first_candidate_not_in_the_language_of_the_text() {
+        const RUSSIAN: &str = "Отправь мне отчёт до пятницы.";
+        const UKRAINIAN: &str = "Надішли мені звіт до п'ятниці.";
+        const ENGLISH: &str = "Send me the report by Friday.";
+        const GERMAN: &str = "Schick mir den Bericht bis Freitag.";
+        const BELARUSIAN: &str = "Дашлі мне справаздачу да пятніцы.";
+        let cases: [TargetCase; 14] = [
+            (
+                "russian, en first",
+                RUSSIAN,
+                Some("ru"),
+                &["en", "ru"],
+                Some("en"),
+            ),
+            (
+                "russian, ru first",
+                RUSSIAN,
+                Some("ru"),
+                &["ru", "en"],
+                Some("en"),
+            ),
+            (
+                "ukrainian, ru first",
+                UKRAINIAN,
+                Some("uk"),
+                &["ru", "uk"],
+                Some("ru"),
+            ),
+            (
+                "english, de first",
+                ENGLISH,
+                Some("en"),
+                &["de", "en"],
+                Some("de"),
+            ),
+            (
+                "german, de first",
+                GERMAN,
+                Some("de"),
+                &["de", "en"],
+                Some("en"),
+            ),
+            ("english, only en", ENGLISH, Some("en"), &["en"], None),
+            ("russian, only ru", RUSSIAN, Some("ru"), &["ru"], None),
+            ("no candidates", RUSSIAN, Some("ru"), &[], None),
+            (
+                "not offered excludes nothing",
+                BELARUSIAN,
+                Some("be"),
+                &["ru", "en"],
+                Some("ru"),
+            ),
+            (
+                "unknown latin, other script next",
+                "Hello there",
+                None,
+                &["en", "ru"],
+                Some("ru"),
+            ),
+            (
+                "unknown cyrillic, other script next",
+                "Привет, как дела?",
+                None,
+                &["ru", "en"],
+                Some("en"),
+            ),
+            (
+                "unknown, all share the script",
+                "Hello there",
+                None,
+                &["en", "de"],
+                Some("en"),
+            ),
+            (
+                "unknown, no letters",
+                "12 345",
+                None,
+                &["en", "ru"],
+                Some("en"),
+            ),
+            ("unknown, no candidates", "Hello there", None, &[], None),
+        ];
+        for (name, text, detected, candidates, want) in cases {
+            assert_eq!(target(candidates, detected, text), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn target_candidates_put_the_remembered_first_and_keep_offered_languages_once() {
+        let cases: [CandidatesCase; 11] = [
+            (
+                "remembered first",
+                Some("de"),
+                &["en", "ru"],
+                &["de", "en", "ru"],
+            ),
+            ("remembered not a code", Some("xx"), &["en"], &["en"]),
+            ("remembered a tag", Some("pt-BR"), &["en"], &["en"]),
+            ("remembered auto", Some("auto"), &["en"], &["en"]),
+            ("remembered empty", Some(""), &["en"], &["en"]),
+            ("a language twice", None, &["en", "en", "ru"], &["en", "ru"]),
+            (
+                "remembered among the languages",
+                Some("ru"),
+                &["ru", "en"],
+                &["ru", "en"],
+            ),
+            (
+                "mapped subtags",
+                None,
+                &["nb", "fil", "iw", "in", "nn"],
+                &["no", "tl", "he", "id"],
+            ),
+            (
+                "unknown and empty subtags",
+                None,
+                &["xx", "", "be", "en"],
+                &["en"],
+            ),
+            ("nothing", None, &[], &[]),
+            ("no remembered", None, &["uk"], &["uk"]),
+        ];
+        for (name, remembered, languages, want) in cases {
+            assert_eq!(
+                target_candidates(remembered, &tags(languages)),
+                want,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn offered_is_a_code_of_the_table() {
+        assert_eq!(offered("uk"), Some("uk"));
+        assert_eq!(offered("be"), None);
+        assert_eq!(offered(""), None);
+    }
 }

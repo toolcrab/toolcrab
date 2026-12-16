@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 15] = [
+    const NO_SETTINGS_CONTROL: [&str; 16] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "agent_hub.try_asking",
@@ -1227,6 +1227,7 @@ pub(crate) mod tests {
         "processes.sort",
         "audio.device_controls_open",
         "update.move_declined",
+        "text.translate_to",
     ];
 
     /// Every key a settings struct of a section reads.
@@ -1678,6 +1679,15 @@ pub(crate) mod tests {
                             ..Default::default()
                         };
                         Some(settings.keep().as_config().into())
+                    }
+                    "text.translate_to" => {
+                        let settings = toolcrab_text::TextSettings {
+                            translate_to: word.to_string(),
+                            ..Default::default()
+                        };
+                        (*word == "auto")
+                            .then(|| "auto".to_string())
+                            .or_else(|| settings.translate_to().map(Into::into))
                     }
                     "read_aloud.keep" => {
                         let settings = toolcrab_read_aloud::ReadAloudSettings {

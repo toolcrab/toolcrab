@@ -162,8 +162,13 @@ impl FeatureUi for TextFeatureUi {
         })
     }
 
-    fn live(&self, _key: &str) -> Option<fn(&mut App)> {
-        Some(apply)
+    fn live(&self, key: &str) -> Option<fn(&mut App)> {
+        match key {
+            "model" | "keep" => Some(apply),
+            // Read where it is used: when a selection is translated.
+            "translate_to" => Some(|_| {}),
+            _ => None,
+        }
     }
 }
 
@@ -921,5 +926,28 @@ mod tests {
             ("Writes best, and uses the most memory".into(), None)
         );
         assert_eq!(text_advice(64 * GIB, E2B), (switch("Standard"), Some(E4B)));
+    }
+
+    #[gpui::test]
+    fn translate_to_applies_live_without_configuring_the_service_and_model_and_keep_do(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let service = unstarted();
+        install(&service, quiet_host(), cx);
+        assert_eq!(service.status().chosen, E4B, "the stored default");
+        let ui = TextFeature::new(service.clone()).ui();
+        for key in ["model", "keep"] {
+            service.configure(E2B, Keep::default());
+            cx.update(|cx| ui.live(key).unwrap()(cx));
+            assert_eq!(service.status().chosen, E4B, "{key} configures the service");
+        }
+        service.configure(E2B, Keep::default());
+        cx.update(|cx| ui.live("translate_to").unwrap()(cx));
+        assert_eq!(
+            service.status().chosen,
+            E2B,
+            "translate_to leaves the service alone"
+        );
+        assert!(ui.live("nope").is_none());
     }
 }

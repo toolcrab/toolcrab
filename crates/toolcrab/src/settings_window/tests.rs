@@ -1938,6 +1938,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "popover.section",
             "text.keep",
             "text.model",
+            "text.translate_to",
             "theme",
             "timer.default_minutes",
             "timer.keep_done",

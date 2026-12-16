@@ -225,12 +225,7 @@ pub fn resolve(chosen: &str, system: &[impl AsRef<str>], available: &[&str]) -> 
 /// know. Spanish of Spain (and plain `es`) is `es-ES`, every other Spanish `es-419`; French of
 /// Canada is `fr-CA`, every other French `fr-FR`; every Portuguese is `pt-BR`.
 pub fn system_language(tag: &str) -> Option<&'static str> {
-    let tag = tag
-        .split(['.', '@'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mut parts = tag.split(['-', '_']);
+    let mut parts = subtags(tag);
     let language = parts.next().unwrap_or_default();
     // The region is the first two-letter or three-digit subtag after the language (a script
     // such as `Latn` comes before it).
@@ -238,7 +233,7 @@ pub fn system_language(tag: &str) -> Option<&'static str> {
         (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
             || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
     });
-    Some(match (language, region) {
+    Some(match (language.as_str(), region.as_deref()) {
         ("en", _) => "en",
         ("uk", _) => "uk",
         ("ru", _) => "ru",
@@ -253,6 +248,22 @@ pub fn system_language(tag: &str) -> Option<&'static str> {
         ("tr", _) => "tr",
         _ => return None,
     })
+}
+
+/// The language subtag of an OS language tag, lower-cased: `uk-UA` → `uk`, `pt_BR.UTF-8` → `pt`,
+/// `zh-Hant-TW` → `zh`; empty for an empty tag.
+pub fn primary_subtag(tag: &str) -> String {
+    subtags(tag).next().unwrap_or_default()
+}
+
+/// The `-` or `_` separated subtags of an OS language tag, lower-cased, without a POSIX
+/// `.UTF-8` or `@…` tail.
+fn subtags(tag: &str) -> impl Iterator<Item = String> + '_ {
+    tag.split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .split(['-', '_'])
+        .map(str::to_ascii_lowercase)
 }
 
 /// Makes `code` the current locale for Toolcrab's and gpui-component's texts. Main thread;
@@ -960,6 +971,23 @@ mod tests {
         ];
         for (tag, want) in cases {
             assert_eq!(system_language(tag), want, "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn primary_subtag_is_the_lower_cased_language_of_a_tag() {
+        let cases = [
+            ("uk-UA", "uk"),
+            ("pt_BR.UTF-8", "pt"),
+            ("zh-Hant-TW", "zh"),
+            ("de_DE@euro", "de"),
+            ("FIL", "fil"),
+            ("en", "en"),
+            ("", ""),
+            ("-", ""),
+        ];
+        for (tag, want) in cases {
+            assert_eq!(primary_subtag(tag), want, "{tag:?}");
         }
     }
 
