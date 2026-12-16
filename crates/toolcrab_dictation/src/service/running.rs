@@ -6,9 +6,8 @@
 //! and sets the language of the text (`Dictation::text_lang`).
 
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
+
+use toolcrab_text_service::job::Job;
 
 use super::actions::{self, Action, SavedActions};
 use super::replacements;
@@ -59,12 +58,7 @@ pub(super) enum Then {
 }
 
 /// What the rewrite thread of step `seq` tells the controller.
-#[derive(Debug)]
-pub(super) enum RewriteEvent {
-    Piece(String),
-    /// The last message of the step.
-    End(Result<String, RewriteError>),
-}
+pub(super) use toolcrab_text_service::job::Event as RewriteEvent;
 
 pub(super) struct Rewriting {
     seq: u64,
@@ -78,8 +72,7 @@ pub(super) struct Rewriting {
     target: Option<String>,
     /// Set for a chain run by itself after Stop.
     then: Option<Then>,
-    cancel: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    job: Job,
     partial: String,
     /// `Running::partial`.
     shown: String,
@@ -99,7 +92,7 @@ impl Rewriting {
             action: self.action.clone(),
             partial: self.shown.clone(),
             chain_left: self.chain.len(),
-            cancelling: self.cancel.load(Ordering::Relaxed),
+            cancelling: self.job.cancelling(),
         }
     }
 
@@ -112,16 +105,13 @@ impl Rewriting {
     }
 
     pub(super) fn cancel(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.job.cancel();
         self.chain.clear();
     }
 
     /// Cancels and waits for the thread.
-    pub(super) fn end(mut self) {
-        self.cancel();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    pub(super) fn end(self) {
+        self.job.end();
     }
 }
 
@@ -307,18 +297,14 @@ impl Controller {
         let input_chars = d.text.chars().count();
         self.rewrite_seq += 1;
         let seq = self.rewrite_seq;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (rewriter, tx, flag) = (self.rewriter.clone(), self.tx.clone(), cancel.clone());
-        let spawned = thread::Builder::new()
-            .name("toolcrab-dictation-rewrite".into())
-            .spawn(move || {
-                let send = |event| drop(tx.send(Msg::Rewrite { seq, event }));
-                let mut on_piece = |piece: &str| send(RewriteEvent::Piece(piece.into()));
-                let result = rewriter.rewrite(&system, &user, &mut on_piece, &flag);
-                send(RewriteEvent::End(result));
-            });
-        match spawned {
-            Ok(thread) => {
+        let (rewriter, tx) = (self.rewriter.clone(), self.tx.clone());
+        let started = Job::start(
+            "toolcrab-dictation-rewrite",
+            move |on_piece, flag| rewriter.rewrite(&system, &user, on_piece, flag),
+            move |event| drop(tx.send(Msg::Rewrite { seq, event })),
+        );
+        match started {
+            Ok(job) => {
                 self.rewriting = Some(Rewriting {
                     seq,
                     id,
@@ -327,8 +313,7 @@ impl Controller {
                     to,
                     target,
                     then,
-                    cancel,
-                    thread: Some(thread),
+                    job,
                     partial: String::new(),
                     shown: String::new(),
                     shown_at: None,
@@ -384,19 +369,18 @@ impl Controller {
 
     /// The step ended: its text becomes the dictation's and the chain goes on, or it stops.
     fn rewritten(&mut self, result: Result<String, RewriteError>) {
-        let Some(mut r) = self.rewriting.take() else {
+        let Some(r) = self.rewriting.take() else {
             return;
         };
-        if let Some(thread) = r.thread.take() {
-            let _ = thread.join();
-        }
+        let cancelled = r.job.cancelling();
+        r.job.end();
         let Some(i) = self.index(&r.id) else {
             return;
         };
         // Without the panel a cancelled chain delivers nothing: its text stays listed.
         let cancelled_then = r.then.filter(|_| self.outlet.panel_offered());
         let result = match result {
-            _ if r.cancel.load(Ordering::Relaxed) => {
+            _ if cancelled => {
                 return self.auto_ended(&r.id, cancelled_then, false);
             }
             Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, cancelled_then, false),
