@@ -40,7 +40,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability, CaretSide};
 use toolcrab_speech::recorder::BANDS;
 use toolcrab_ui::escape::EscapeHold;
-use toolcrab_ui::i18n::speech_language_name;
+use toolcrab_ui::i18n::{label_text, speech_language_name};
 use toolcrab_ui::panel::{Anchor, Firmness, Occupant, PanelWindow, Wanted, reads_caret};
 use toolcrab_ui::popup_tip::PopupTips;
 use toolcrab_ui::{Lucide, host, hotkeys, key, labelled_icon_button, languages_icon, t};
@@ -1547,7 +1547,11 @@ pub(super) struct Measured {
 
 impl Measured {
     pub(super) fn of(actions: &ReviewActions, translate: &Translate, window: &Window) -> Self {
-        let labels: Vec<String> = actions.actions.iter().map(|a| label(a).text()).collect();
+        let labels: Vec<String> = actions
+            .actions
+            .iter()
+            .map(|a| label_text(&label(a)))
+            .collect();
         let texts: Vec<f64> = labels.iter().map(|l| label_width(l, window)).collect();
         let widths = texts
             .iter()
@@ -1618,7 +1622,7 @@ pub(super) fn action_group(
     match left {
         Left::Empty => Vec::new(),
         Left::Running { action, cancelling } => {
-            let label = t!("dictation.panel.action_cancel", action = action.text());
+            let label = t!("dictation.panel.action_cancel", action = label_text(action));
             vec![
                 Button::new(id("cancel"))
                     .small()
@@ -1710,7 +1714,7 @@ pub(super) fn action_group(
             }
             group.extend(undo.as_ref().map(|undo| {
                 let tooltip = match &undo.action {
-                    Some(action) => t!("dictation.panel.undo", action = action.text()),
+                    Some(action) => t!("dictation.panel.undo", action = label_text(action)),
                     None => t!("dictation.panel.undo_edit"),
                 };
                 let button = labelled_icon_button(id("undo"), IconName::Undo2, tooltip.clone())

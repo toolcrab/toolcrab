@@ -26,6 +26,7 @@ macro_rules! primary {
     };
 }
 
+pub mod action_row;
 pub mod attention;
 pub mod calendar;
 pub mod capture;

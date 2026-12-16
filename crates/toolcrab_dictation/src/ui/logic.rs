@@ -1007,7 +1007,7 @@ pub fn save_edit(original: &str, typed: &str) -> Save {
 }
 
 /// The text actions of an open row as drawn (`row_actions`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RowActions {
     /// The line of action buttons, Cancel or nothing (`panel_actions::left`).
     pub left: Left,

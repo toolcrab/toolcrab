@@ -17,12 +17,13 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_core::notice::Label;
 use toolcrab_ui::i18n::text_in;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{host, key, t};
 
 use super::contract::{DictationUi, dictation_settings};
-use super::panel_actions::{Label, Named, label};
+use super::panel_actions::{Named, label};
 use crate::commands::{ACTION_ADD, ACTION_REMOVE, ACTION_RESET, ACTION_UPDATE, action_refusal};
 use crate::service::actions::{self, AS_PROMPT, CLEAN_UP, MAX_OWN, SUMMARIZE, TRANSLATE};
 use crate::service::{Action, ActionError, RewriterState};
@@ -44,8 +45,8 @@ pub(super) fn builtin_label(locale: &str, id: &str) -> String {
         builtin: true,
     };
     match label(&named) {
-        Label::Key(key) => text_in(locale, key, &[]),
-        Label::Name(name) => name,
+        Label::Key { key, .. } => text_in(locale, key, &[]),
+        Label::Plain(name) => name,
     }
 }
 
