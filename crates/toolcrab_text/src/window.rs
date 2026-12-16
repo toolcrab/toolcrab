@@ -5,11 +5,13 @@
 //! failure shows the selected text again with a line saying why. The row runs Summarize on the
 //! text shown, translates it (into the rule's target, or a language picked in its menu, which is
 //! remembered), takes a result back (Undo, down to the selected text) and cancels a run; one run
-//! at a time. Translate with no language to translate into shows a line asking for one. There
-//! is one window at most: the next click moves it, replaces what it shows and cancels the run in
-//! flight. It never takes the focus. It closes on its close button, on Escape and when an app
-//! other than the selection's comes in front, which cancels the run; Escape and app switches are
-//! watched only while it shows.
+//! at a time. At the row's right, Read aloud speaks the text shown (offered only when the read
+//! aloud action is ready as the window shows) and Copy copies it and closes the window; both
+//! wait while a run is at work. Translate with no language to translate into shows a line asking
+//! for one. There is one window at most: the next click moves it, replaces what it shows and
+//! cancels the run in flight. It never takes the focus. It closes on its close button, on Copy,
+//! on Escape and when an app other than the selection's comes in front, which cancels the run;
+//! Escape and app switches are watched only while it shows.
 
 mod run;
 
@@ -20,10 +22,10 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Global, Point, ScrollHandle, SharedString, Window, div, px};
 use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_platform::{
-    ActivationWatch, AppId, CaretSide, Display, HotkeyRegistration, ScreenRect,
+    ActivationWatch, AppId, CaretSide, Display, HotkeyRegistration, Pasteboard, ScreenRect,
 };
 use toolcrab_text_service::actions;
 use toolcrab_text_service::job::{self, Job};
@@ -33,11 +35,11 @@ use toolcrab_ui::action_row::{
     self, FieldShows, GroupClick, Line, Measured, Translate, action_group,
 };
 use toolcrab_ui::escape::EscapeHold;
-use toolcrab_ui::feature::{Given, Origin};
+use toolcrab_ui::feature::{Given, Origin, read_given, registered_actions, run_if_ready};
 use toolcrab_ui::panel::{self, PopupWindow};
 use toolcrab_ui::popup_tip::PopupTips;
 use toolcrab_ui::scroll::ChainScroll as _;
-use toolcrab_ui::{follow, host, t, tokens};
+use toolcrab_ui::{copy, follow, host, labelled_icon_button, t, tokens};
 
 use self::run::{Languages, Plan, Target, Work, plan};
 use crate::ID;
@@ -70,6 +72,8 @@ struct System {
     languages: fn() -> Vec<String>,
     /// Whether the text model is there (`ui_contract::model_ready`).
     model: fn(&App) -> bool,
+    /// Opens the pasteboard Copy writes to (`toolcrab_platform::system_pasteboard`).
+    board: fn() -> anyhow::Result<Box<dyn Pasteboard>>,
 }
 
 /// An activation watch, held as a hold of `EscapeHold`.
@@ -182,6 +186,8 @@ fn paragraphs(text: &str) -> Vec<Paragraph> {
 enum Event {
     /// Its close button was clicked.
     Button,
+    /// Its Copy button copied the text shown.
+    Copy,
     Escape,
     /// An app other than Toolcrab became active; the app in front now, when known.
     Activated(Option<AppId>),
@@ -191,6 +197,7 @@ enum Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Why {
     Button,
+    Copy,
     Escape,
     OtherApp,
 }
@@ -199,6 +206,7 @@ impl Why {
     fn describe(self) -> &'static str {
         match self {
             Why::Button => "its close button",
+            Why::Copy => "copy",
             Why::Escape => "Escape",
             Why::OtherApp => "another app in front",
         }
@@ -210,6 +218,7 @@ impl Why {
 fn closes(event: &Event, app: Option<&AppId>) -> Option<Why> {
     match event {
         Event::Button => Some(Why::Button),
+        Event::Copy => Some(Why::Copy),
         Event::Escape => Some(Why::Escape),
         Event::Activated(front) => {
             (app.is_none() || front.as_ref() != app).then_some(Why::OtherApp)
@@ -228,6 +237,7 @@ pub(crate) fn install(service: TextService, cx: &mut App) {
             activations: watch_activations,
             languages: toolcrab_platform::preferred_languages,
             model: crate::ui_contract::model_ready,
+            board: toolcrab_platform::system_pasteboard,
         },
         service,
         cx,
@@ -306,7 +316,11 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
         remembered: text_settings(cx).translate_to(),
         system: (system.languages)(),
     };
-    let view = cx.new(|_| TextView::new(Work::new(given.text, None), model, languages));
+    let read_aloud = read_aloud(cx).is_some_and(|action| (action.ready)(cx));
+    let view = cx.new(|_| TextView {
+        read_aloud,
+        ..TextView::new(Work::new(given.text, None), model, languages)
+    });
     let job = run(id, action, None, &view, cx);
     let app = given.origin.and_then(|origin| origin.app);
     cx.update_global::<TextWindow, _>(|text, cx| {
@@ -539,6 +553,52 @@ fn clicked(click: GroupClick, cx: &mut App) {
     });
 }
 
+/// The read aloud feature's selection action, when it is registered.
+fn read_aloud(cx: &App) -> Option<toolcrab_ui::feature::SelectionAction> {
+    registered_actions(cx)
+        .into_iter()
+        .find(|action| action.id == read_given::ID)
+}
+
+/// The text the window shown shows, while no run is at work there.
+fn idle_text(cx: &App) -> Option<String> {
+    let shown = cx.try_global::<TextWindow>()?.shown.as_ref()?;
+    let work = &shown.view.read(cx).work;
+    work.at_work.is_none().then(|| work.text.clone())
+}
+
+/// Copy: the text shown goes to the clipboard as the user's plain copy, then the window closes.
+/// Nothing while a run is at work or with no window shown.
+fn copy_shown(cx: &mut App) {
+    let Some(text) = idle_text(cx) else {
+        return;
+    };
+    let board = cx.global::<TextWindow>().system.board;
+    copy::copy_in_background(Arc::new(board), text, "text window:".into(), cx);
+    on(Event::Copy, cx);
+}
+
+/// Read aloud: the read aloud action runs on the text shown, after this turn, as it may open a
+/// window; the window stays. Nothing while a run is at work, with no window shown, or when the
+/// action is no longer ready.
+fn read_shown(cx: &mut App) {
+    let Some(text) = idle_text(cx) else {
+        return;
+    };
+    let Some(action) = read_aloud(cx) else {
+        log::debug!("text window: {} is not registered, not run", read_given::ID);
+        return;
+    };
+    let given = Given {
+        text,
+        blocks: Vec::new(),
+        origin: None,
+    };
+    cx.defer(move |cx| {
+        run_if_ready(&action, given, cx);
+    });
+}
+
 /// Ends the run in flight and waits for it, so none is mid-answer when the app exits.
 fn quit(cx: &mut App) {
     if !installed(cx) {
@@ -588,6 +648,8 @@ struct TextView {
     work: Work,
     /// The text model is there.
     model: bool,
+    /// The read aloud action was ready when the window showed: Read aloud is offered.
+    read_aloud: bool,
     /// What the rule needs besides the text; the remembered one changes with a stored pick.
     languages: Languages,
     /// The Translate button for the text shown (`Languages::button`), made again only when that
@@ -606,6 +668,7 @@ impl TextView {
             title: t!("features.text.name").into(),
             work,
             model,
+            read_aloud: false,
             languages,
             translate: action_row::translate(None, &[], None),
             paragraphs: Vec::new(),
@@ -758,7 +821,25 @@ impl Render for TextView {
         };
         let translate = &self.translate;
         let measured = Measured::of(&row, translate, window);
-        let fit = measured.fit(action_row::left_room(SIZE.0, &[], measured.translate()));
+        let at_work = row.at_work.is_some();
+        let mut right = Vec::new();
+        if self.read_aloud {
+            let title: SharedString = t!("features.read_aloud.name").into();
+            let button =
+                labelled_icon_button("text-window-read-aloud", read_given::ICON, title.clone())
+                    .disabled(at_work)
+                    .debug_selector(|| "text-window-read-aloud".into())
+                    .on_click(|_, _, cx| read_shown(cx));
+            right.push(tips.tipped("text-window-read-aloud-tip", Some(title), button));
+        }
+        let title: SharedString = t!("menus.edit.copy").into();
+        let button = labelled_icon_button("text-window-copy", copy::COPY_ICON, title.clone())
+            .disabled(at_work)
+            .debug_selector(|| "text-window-copy".into())
+            .on_click(|_, _, cx| copy_shown(cx));
+        right.push(tips.tipped("text-window-copy-tip", Some(title), button));
+        let widths = vec![action_row::ICON_BUTTON; right.len()];
+        let fit = measured.fit(action_row::left_room(SIZE.0, &widths, measured.translate()));
         let group = action_group(
             &action_row::left(&row, true, fit),
             &self.work.actions,
@@ -769,14 +850,23 @@ impl Render for TextView {
             Rc::new(|click, _, cx| clicked(click, cx)),
             &|id, tip, element| tips.tipped(id, tip, element).into_any_element(),
         );
+        let gap = px(action_row::GAP as f32);
         let actions = (!group.is_empty()).then(|| {
             h_flex()
-                .gap_1()
+                .gap(gap)
                 .items_center()
                 .px_3()
                 .pb_3()
                 .debug_selector(|| "text-window-row".into())
-                .children(group)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(gap)
+                        .items_center()
+                        .children(group),
+                )
+                .child(h_flex().flex_none().gap(gap).items_center().children(right))
         });
         let root = v_flex()
             .id("text-window")
@@ -807,13 +897,15 @@ mod tests {
     use std::time::Duration;
 
     use gpui::{Modifiers, Pixels, TestAppContext, VisualTestContext};
+    use toolcrab_core::testing::{capture_logs, logged};
     use toolcrab_core::{Feature as _, Settings};
     use toolcrab_llm::fake::{FakeEngine, Reply};
-    use toolcrab_platform::{DisplayId, Editability};
+    use toolcrab_platform::keeper::Board;
+    use toolcrab_platform::{DisplayId, Editability, PasteboardContent, RichText};
     use toolcrab_text_service::actions;
     use toolcrab_text_service::testing::Gate;
     use toolcrab_ui::popup_tip::Tip;
-    use toolcrab_ui::testing::{TestSettings, quiet_host};
+    use toolcrab_ui::testing::{SharedBoard, TestSettings, quiet_host};
 
     use super::*;
     use crate::testing::{Rig, rig, rig_with};
@@ -830,6 +922,7 @@ mod tests {
         static ESCAPE_LIVE: Cell<usize> = const { Cell::new(0) };
         static ACTIVATION_LIVE: Cell<usize> = const { Cell::new(0) };
         static FRONT: RefCell<Option<AppId>> = const { RefCell::new(None) };
+        static BOARD: RefCell<SharedBoard> = RefCell::new(SharedBoard::new(Board::default()));
     }
 
     /// A fake watch; dropping it counts it gone.
@@ -859,6 +952,11 @@ mod tests {
 
     fn fake_activations(press: Press) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
         hold(&ACTIVATION_LIVE, &ACTIVATIONS, press)
+    }
+
+    /// Opens this thread's `BOARD`, as the background executor of a gpui test runs here too.
+    fn fake_board() -> anyhow::Result<Box<dyn Pasteboard>> {
+        Ok(Box::new(BOARD.with(|board| board.borrow().clone())))
     }
 
     fn fake_front() -> Option<AppId> {
@@ -967,6 +1065,7 @@ mod tests {
                     activations: fake_activations,
                     languages,
                     model: |_| true,
+                    board: fake_board,
                 },
                 service,
                 cx,
@@ -2128,5 +2227,278 @@ mod tests {
                 .debug_bounds("text-window-action-translate-tip")
                 .is_some()
         );
+    }
+
+    /// What the fake read aloud action ran on: the text, the number of blocks, the origin.
+    type Reads = Rc<RefCell<Vec<(String, usize, Option<Origin>)>>>;
+
+    /// Registers a read aloud action that is ready while `ready` holds and keeps what it runs on.
+    fn register_reader(ready: &Rc<Cell<bool>>, cx: &mut TestAppContext) -> Reads {
+        let (ready, reads) = (ready.clone(), Reads::default());
+        let kept = reads.clone();
+        let action = toolcrab_ui::feature::SelectionAction {
+            id: read_given::ID,
+            title_key: read_given::TITLE_KEY,
+            hint_key: read_given::HINT_KEY,
+            icon: read_given::ICON,
+            rank: read_given::RANK,
+            ready: Rc::new(move |_| ready.get()),
+            run: Rc::new(move |given, _| {
+                kept.borrow_mut()
+                    .push((given.text, given.blocks.len(), given.origin))
+            }),
+        };
+        cx.update(|cx| toolcrab_ui::testing::register(vec![action], cx));
+        reads
+    }
+
+    /// A new empty board behind the window's Copy; it is returned.
+    fn fresh_board() -> SharedBoard {
+        let board = SharedBoard::new(Board::default());
+        BOARD.with(|shared| *shared.borrow_mut() = board.clone());
+        board
+    }
+
+    /// The plain texts written to `board`, each with whether it was concealed.
+    fn copies(board: &SharedBoard) -> Vec<(String, bool)> {
+        board
+            .0
+            .writes()
+            .into_iter()
+            .map(|(content, rich, concealed)| {
+                assert_eq!(rich, RichText::default(), "plain");
+                let PasteboardContent::Text(text) = content else {
+                    panic!("a text");
+                };
+                (text, concealed)
+            })
+            .collect()
+    }
+
+    /// Clicks `selector` drawn in `window`.
+    fn press(window: &mut VisualTestContext, selector: &'static str) {
+        let bounds = window.debug_bounds(selector).expect(selector);
+        window.simulate_click(bounds.center(), Modifiers::none());
+        window.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn copy_writes_the_text_shown_as_a_plain_copy_and_closes_the_window(cx: &mut TestAppContext) {
+        capture_logs();
+        let mut rig = rig("window-copy");
+        rig.feature.start().unwrap();
+        let engine = rig.holder.engine();
+        installed_over(
+            desk,
+            english_then_russian,
+            rig.feature.service().clone(),
+            cx,
+        );
+        let board = fresh_board();
+        let selection = rect(300.0, 200.0, 200.0, 20.0);
+
+        engine.reply(Reply::text("Hola amigo"));
+        let frame = show_by(selection, None, cx);
+        until(&view(cx), "the translation's end", ended, cx);
+        let window = hosted(frame, cx);
+        assert!(
+            window.debug_bounds("text-window-read-aloud").is_none(),
+            "no read aloud registered"
+        );
+        press(window, "text-window-copy");
+        cx.run_until_parked();
+        assert_eq!(copies(&board), [("Hola amigo".into(), false)]);
+        assert_eq!(shown(cx), None, "closed");
+        assert_eq!(live(), (0, 0), "nothing watched");
+        let closed = format!("text window: closed for {} by copy", translate::ID);
+        assert!(logged().iter().any(|line| line.contains(&closed)));
+        assert!(
+            logged()
+                .iter()
+                .any(|line| line == "text window: copy written")
+        );
+
+        engine.reply(Reply::text("Hola amigo"));
+        show_by(selection, None, cx);
+        let view = view(cx);
+        until(&view, "the translation's end", ended, cx);
+        click(GroupClick::Undo, cx);
+        assert_eq!(seen(&view, cx).0, "Hello there");
+        cx.update(copy_shown);
+        cx.run_until_parked();
+        assert_eq!(
+            copies(&board),
+            [("Hola amigo".into(), false), ("Hello there".into(), false)],
+            "the earlier text after an undo"
+        );
+        assert_eq!(shown(cx), None);
+    }
+
+    #[gpui::test]
+    fn read_aloud_runs_the_action_once_on_the_text_shown_and_the_window_stays(
+        cx: &mut TestAppContext,
+    ) {
+        installed_on(desk, cx);
+        let board = fresh_board();
+        let ready = Rc::new(Cell::new(true));
+        let reads = register_reader(&ready, cx);
+        let selection = rect(300.0, 200.0, 200.0, 20.0);
+        let frame = show_by(selection, Some("com.example.notes"), cx);
+        until(&view(cx), "the run's end", ended, cx);
+        let window = hosted(frame, cx);
+        let tips = tips(cx);
+        for (selector, title) in [
+            ("text-window-read-aloud-tip", t!("features.read_aloud.name")),
+            ("text-window-copy-tip", t!("menus.edit.copy")),
+        ] {
+            hover(window, frame, selector);
+            let (text, _) = tips.shown().expect(selector);
+            assert_eq!(text, toolcrab_ui::tooltip::text(title), "{selector}");
+        }
+        press(window, "text-window-read-aloud");
+        cx.run_until_parked();
+        assert_eq!(*reads.borrow(), [("Hello there".into(), 0, None)]);
+        assert!(shown(cx).is_some(), "the window stays");
+        assert!(copies(&board).is_empty());
+
+        ready.set(false);
+        press(window, "text-window-read-aloud");
+        cx.run_until_parked();
+        assert_eq!(
+            reads.borrow().len(),
+            1,
+            "not ready at the click: nothing runs"
+        );
+
+        let frame = show_by(selection, None, cx);
+        until(&view(cx), "the run's end", ended, cx);
+        let window = hosted(frame, cx);
+        assert!(
+            window.debug_bounds("text-window-read-aloud").is_none(),
+            "not ready as the window shows"
+        );
+        assert!(window.debug_bounds("text-window-copy").is_some());
+    }
+
+    #[gpui::test]
+    fn while_a_run_is_at_work_both_buttons_are_disabled_and_a_click_does_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, starts, pass) = gated("window-right-busy");
+        let engine = rig.holder.engine();
+        engine.reply(Reply::text("Hola"));
+        installed_over(
+            desk,
+            english_then_russian,
+            rig.feature.service().clone(),
+            cx,
+        );
+        let board = fresh_board();
+        let reads = register_reader(&Rc::new(Cell::new(true)), cx);
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), None, cx);
+        let view = view(cx);
+        starts.recv_timeout(WAIT).unwrap();
+        let window = hosted(frame, cx);
+        press(window, "text-window-read-aloud");
+        press(window, "text-window-copy");
+        cx.update(|cx| {
+            read_shown(cx);
+            copy_shown(cx);
+        });
+        cx.run_until_parked();
+        assert!(reads.borrow().is_empty());
+        assert!(copies(&board).is_empty());
+        assert!(shown(cx).is_some(), "still shown");
+        assert_eq!(at_work(&view, cx), Some(actions::TRANSLATE));
+        pass.send(()).unwrap();
+        until(&view, "the run's end", ended, cx);
+    }
+
+    #[gpui::test]
+    fn the_right_group_fits_beside_the_left_group_in_every_locale(cx: &mut TestAppContext) {
+        let mut rig = rig("window-right-fit");
+        rig.feature.start().unwrap();
+        let engine = rig.holder.engine();
+        installed_over(
+            desk,
+            english_then_russian,
+            rig.feature.service().clone(),
+            cx,
+        );
+        register_reader(&Rc::new(Cell::new(true)), cx);
+        engine.reply(Reply::text(RUSSIAN));
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), None, cx);
+        let view = view(cx);
+        until(&view, "the translation's end", ended, cx);
+        assert!(
+            button_target(&view, cx).is_some(),
+            "a Translate target shows"
+        );
+        let window = hosted(frame, cx);
+
+        let points = |pixels: Pixels| f64::from(f32::from(pixels));
+        let drawn = |window: &mut VisualTestContext, selector: &'static str| {
+            window.debug_bounds(selector).map(|bounds| {
+                let x = points(bounds.origin.x);
+                (selector, x, x + points(bounds.size.width))
+            })
+        };
+        let first = drawn(window, "text-window-action-summarize-tip")
+            .or_else(|| drawn(window, "text-window-action-more"))
+            .expect("Summarize or More");
+        let row: Vec<_> = [
+            "text-window-action-translate-tip",
+            "text-window-action-undo-tip",
+            "text-window-read-aloud-tip",
+            "text-window-copy-tip",
+        ]
+        .into_iter()
+        .map(|selector| drawn(window, selector).expect(selector))
+        .collect();
+        let row: Vec<_> = std::iter::once(first).chain(row).collect();
+        for pair in row.windows(2) {
+            let ((left, _, end), (right, start, _)) = (pair[0], pair[1]);
+            assert!(
+                end <= start + 0.5,
+                "{left} ends at {end}, {right} starts at {start}"
+            );
+        }
+        // The row's width inside its padding and the surface's one-point border.
+        let inner = SIZE.0 - action_row::ROW_PADDING - 2.0;
+        let (_, _, end) = row[row.len() - 1];
+        assert!(
+            end <= 1.0 + 12.0 + inner + 0.5,
+            "the last right button ends at {end}"
+        );
+
+        // `t!` reads one locale for the whole process, so the other locales are laid out by the
+        // row's own measures, with the drawn Translate button.
+        let (_, start, end) = row[1];
+        let translate = end - start;
+        let icon = action_row::ICON_BUTTON;
+        let right = [icon, icon];
+        let room = action_row::left_room(SIZE.0, &right, translate);
+        let locales = toolcrab_ui::i18n::available();
+        assert_eq!(locales.len(), 12);
+        for locale in locales {
+            let (summarize, more) = window.update(|window, _| {
+                let text = |key| toolcrab_ui::i18n::text_in(locale, key, &[]);
+                (
+                    action_row::button_width(action_row::label_width(
+                        &text(action_row::SUMMARIZE_LABEL),
+                        window,
+                    )),
+                    action_row::more_width(&text("dictation.panel.more"), window),
+                )
+            });
+            let first = match action_row::fitting(&[summarize], more, room) {
+                1 => summarize,
+                _ => more,
+            };
+            let used = action_row::spread(&[first, translate, icon])
+                + action_row::GAP
+                + action_row::spread(&right);
+            assert!(used <= inner + 0.5, "{locale}: the row takes {used}");
+        }
     }
 }

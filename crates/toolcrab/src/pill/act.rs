@@ -18,13 +18,11 @@ use toolcrab_clipboard::{ClipboardSettings, QuickAction, Readiness, SELECTION, S
 use toolcrab_core::Settings;
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::selection::{Fetched, Inbox, Prepared, PressEngine};
-use toolcrab_platform::{
-    AppId, Capabilities, CopyOffer, Editability, Pasteboard, PasteboardContent, PasteboardRead, Pid,
-};
+use toolcrab_platform::{AppId, Capabilities, CopyOffer, Editability, Pasteboard, Pid};
 use toolcrab_ui::feature::{
     Given, Origin, SelectionAction, read_given, registered_actions, run_if_ready,
 };
-use toolcrab_ui::{Lucide, host, key};
+use toolcrab_ui::{Lucide, copy, host, key};
 
 use super::{Events, Msg, PillSource};
 use crate::island::Notices;
@@ -76,8 +74,8 @@ impl PillButton {
     pub fn icon(&self) -> Lucide {
         match self {
             Self::Action(action) => action.icon,
-            Self::Copy => Lucide::Copy,
-            Self::Paste => Lucide::ClipboardPaste,
+            Self::Copy => copy::COPY_ICON,
+            Self::Paste => copy::PASTE_ICON,
         }
     }
 }
@@ -170,8 +168,7 @@ pub fn quick_action(cx: &App) -> QuickAction {
     crate::settings::section::<SelectionSettings>(cx, SELECTION).quick_action
 }
 
-/// Opens the pasteboard Copy writes to; a fake in tests.
-pub type OpenBoard = Arc<dyn Fn() -> anyhow::Result<Box<dyn Pasteboard>> + Send + Sync>;
+pub use toolcrab_ui::copy::OpenBoard;
 
 /// The system's pasteboard.
 pub fn system_board() -> OpenBoard {
@@ -301,21 +298,10 @@ impl Clicks {
         );
     }
 
-    /// Writes `text` to the clipboard off the main thread: a pasteboard read may wait on the
-    /// app that holds the content.
+    /// Writes `text` to the clipboard off the main thread (`copy::copy_in_background`).
     fn copy(&self, text: String, cx: &mut App) {
-        let (board, gestures) = (self.board.clone(), self.gestures);
-        cx.background_spawn(async move {
-            let did = match board() {
-                Ok(board) => copy_logged(board.as_ref(), &text),
-                Err(error) => {
-                    log::error!("the pill cannot copy the selection: {error:#}");
-                    "copy failed"
-                }
-            };
-            log::debug!("pill: gesture {gestures} {did}");
-        })
-        .detach();
+        let who = format!("pill: gesture {}", self.gestures);
+        copy::copy_in_background(self.board.clone(), text, who, cx);
     }
 
     /// Fetches the text through the app's Copy (and writes a copy the press did not keep) on the
@@ -337,7 +323,9 @@ impl Clicks {
             let kind = fetched_kind(&fetched);
             let outcome = outcome(copy, fetched);
             let wrote = match (&outcome, board) {
-                (Outcome::Write(text), Some(board)) => copy_logged(board.as_ref(), text),
+                (Outcome::Write(text), Some(board)) => {
+                    copy::copy_logged(board.as_ref(), text, &format!("pill: gesture {gestures}"))
+                }
                 _ => "",
             };
             (kind, outcome, wrote)
@@ -610,7 +598,7 @@ fn fetched_kind(fetched: &anyhow::Result<Fetched>) -> String {
 pub enum Outcome {
     /// Run the action on the text.
     Run(String),
-    /// Write the text as a plain copy (`copy_text`): the press did not keep it.
+    /// Write the text as a plain copy (`copy::copy_text`): the press did not keep it.
     Write(String),
     /// Nothing more: the press kept the app's copy.
     Done,
@@ -659,32 +647,6 @@ fn notice_no_text(cx: &App) {
     }
 }
 
-/// `copy_text`, for the log: what became of the copy.
-fn copy_logged(board: &dyn Pasteboard, text: &str) -> &'static str {
-    match copy_text(board, text) {
-        Ok(true) => "copy written",
-        Ok(false) => "copy skipped, the clipboard holds the text",
-        Err(error) => {
-            log::error!("the pill cannot copy the selection: {error:#}");
-            "copy failed"
-        }
-    }
-}
-
-/// Writes `text` as a plain copy of the user (unmarked, not concealed) unless the clipboard
-/// holds exactly it; whether it wrote.
-pub fn copy_text(board: &dyn Pasteboard, text: &str) -> anyhow::Result<bool> {
-    let held = matches!(
-        board.read(),
-        Ok(PasteboardRead::Content { content: PasteboardContent::Text(held), .. }) if held == text
-    );
-    if held {
-        return Ok(false);
-    }
-    board.write_text(text, false)?;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
@@ -694,6 +656,7 @@ mod tests {
     use toolcrab_core::notice::{Glance, Notifier};
     use toolcrab_core::selection::{CopiedState, NotPressed};
     use toolcrab_core::testing::{capture_logs, logged};
+    use toolcrab_platform::{PasteboardContent, PasteboardRead};
     use toolcrab_ui::testing::register;
 
     use super::super::test_support::{
@@ -1061,28 +1024,6 @@ mod tests {
         cx.run_until_parked();
         assert!(clicked(&mut receiver), "the pill still closes");
         assert!(runs.borrow().is_empty());
-    }
-
-    #[gpui::test]
-    fn copy_writes_the_text_once_plain_unmarked_and_not_concealed(cx: &mut TestAppContext) {
-        let board = Writes::holding("something else");
-        let (clicks, mut receiver, _listener) = clicks(text_source("one two three"), board.open());
-        cx.update(|cx| clicks.click(&PillButton::Copy, cx));
-        cx.run_until_parked();
-        assert!(clicked(&mut receiver));
-        assert_eq!(board.written(), [("one two three".into(), false, false)]);
-        assert_eq!(board.change_count(), 1, "one write");
-    }
-
-    #[gpui::test]
-    fn copy_writes_nothing_when_the_clipboard_holds_the_text(cx: &mut TestAppContext) {
-        let board = Writes::holding("one two three");
-        let (clicks, mut receiver, _listener) = clicks(text_source("one two three"), board.open());
-        cx.update(|cx| clicks.click(&PillButton::Copy, cx));
-        cx.run_until_parked();
-        assert!(clicked(&mut receiver));
-        assert!(board.written().is_empty());
-        assert_eq!(board.change_count(), 0);
     }
 
     #[gpui::test]

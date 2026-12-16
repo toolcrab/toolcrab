@@ -1,11 +1,16 @@
-//! A quiet `Host` and a registry of fake selection actions for UI tests (feature
-//! `test-support`; not part of the app).
+//! A quiet `Host`, a registry of fake selection actions and a shared fake pasteboard for UI
+//! tests (feature `test-support`; not part of the app).
 
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{App, Global};
 use toolcrab_core::Settings;
+use toolcrab_platform::keeper::Board;
+use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
+use crate::copy::OpenBoard;
 use crate::feature::{FeatureUi, SelectionAction, UiRegistry};
 use crate::host::Host;
 
@@ -54,4 +59,55 @@ impl FeatureUi for Offers {
 /// Registers one feature that offers `actions` on a selection.
 pub fn register(actions: Vec<SelectionAction>, cx: &mut App) {
     cx.set_global(UiRegistry(vec![Rc::new(Offers(actions))]));
+}
+
+/// A fake pasteboard (`keeper::Board`) that every board `open` gives shares.
+#[derive(Clone)]
+pub struct SharedBoard(pub Arc<Board>);
+
+impl SharedBoard {
+    pub fn new(board: Board) -> Self {
+        Self(Arc::new(board))
+    }
+
+    /// Opens this board, as the system's pasteboard is opened.
+    pub fn open(&self) -> OpenBoard {
+        let this = self.clone();
+        Arc::new(move || Ok(Box::new(this.clone()) as Box<dyn Pasteboard>))
+    }
+}
+
+impl Pasteboard for SharedBoard {
+    fn change_count(&self) -> i64 {
+        self.0.change_count()
+    }
+
+    fn change_pending(&self) -> bool {
+        self.0.change_pending()
+    }
+
+    fn read(&self) -> anyhow::Result<PasteboardRead> {
+        self.0.read()
+    }
+
+    fn read_within(&self, limit: Duration) -> anyhow::Result<PasteboardRead> {
+        self.0.read_within(limit)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn write(
+        &self,
+        content: &PasteboardContent,
+        rich: &RichText,
+        concealed: bool,
+    ) -> anyhow::Result<()> {
+        self.0.write(content, rich, concealed)
+    }
+
+    fn clear(&self) -> anyhow::Result<()> {
+        self.0.clear()
+    }
 }

@@ -6,8 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# `testing`: a quiet test `Host` for the feature crates' UI tests.
-test-support = []
+# `testing`: a quiet test `Host`, fake selection actions and a shared fake pasteboard for the
+# feature crates' UI tests.
+test-support = ["toolcrab_platform/test-support"]
 
 [dependencies]
 anyhow.workspace = true
@@ -28,3 +29,4 @@ toolcrab_platform.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 toolcrab_core = { workspace = true, features = ["test-support"] }
+toolcrab_platform = { workspace = true, features = ["test-support"] }
