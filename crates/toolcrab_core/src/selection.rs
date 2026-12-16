@@ -10,7 +10,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -159,6 +159,8 @@ struct Waiting {
     state: Mutex<(Option<(SelectionEnd, u64)>, bool)>,
     wake: Condvar,
     on_click: Box<dyn Fn() + Send + Sync>,
+    /// Whether a plain click's end is also put as the newest end (`Listener::set_clicks`).
+    clicks: AtomicBool,
 }
 
 /// One read in flight, shared by everyone who asks for its end while it runs: `{:#}` of an
@@ -251,6 +253,7 @@ impl SelectionHub {
                     state: Mutex::default(),
                     wake: Condvar::new(),
                     on_click: Box::new(on_click),
+                    clicks: AtomicBool::new(false),
                 }),
                 source,
             },
@@ -269,7 +272,8 @@ impl Hub {
 
     /// Hands `gesture` to every listener that watches; after any gesture no asker joins the
     /// read in flight, and the hub keeps nothing of an earlier press of an app's Copy. A click
-    /// drops an end a listener has not taken yet.
+    /// drops an end a listener has not taken yet; a listener that asked for clicks then gets
+    /// the click's end as its newest.
     fn take(&self, gesture: SelectionGesture) {
         let gestures = {
             // Counted under the slot, which is checked against the count under it.
@@ -286,9 +290,13 @@ impl Hub {
                     lock(&waiting.state).0 = Some((end, gestures));
                     waiting.wake.notify_one();
                 }
-                SelectionGesture::Click => {
+                SelectionGesture::Click(end) => {
                     lock(&waiting.state).0 = None;
                     (waiting.on_click)();
+                    if waiting.clicks.load(Ordering::SeqCst) {
+                        lock(&waiting.state).0 = Some((end, gestures));
+                        waiting.wake.notify_one();
+                    }
                 }
             }
         }
@@ -391,6 +399,18 @@ impl Listener {
             let watch = self.hub.watch.borrow_mut().take();
             drop(watch);
         }
+    }
+
+    /// Whether this listener gets plain clicks' ends (`set_clicks`).
+    pub fn clicks(&self) -> bool {
+        self.inbox.waiting.clicks.load(Ordering::SeqCst)
+    }
+
+    /// Asks (`on`) or stops asking for plain clicks' ends: while on and watching, a click's end
+    /// is this listener's newest end, as a finished selection's is, after its `on_click`. Off by
+    /// default; kept across `set_watching`.
+    pub fn set_clicks(&mut self, on: bool) {
+        self.inbox.waiting.clicks.store(on, Ordering::SeqCst);
     }
 
     /// Whether this listener fetches.
@@ -646,7 +666,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::mpsc;
-    use toolcrab_platform::{Editability, Pid, SelectionRead};
+    use toolcrab_platform::{Editability, GestureKind, Pid, SelectionRead};
 
     #[test]
     fn a_moved_window_or_a_title_bar_never_presses_and_the_same_gesture_not_twice() {
@@ -787,6 +807,21 @@ mod tests {
         }
     }
 
+    fn plain_click() -> SelectionGesture {
+        SelectionGesture::Click(SelectionEnd {
+            kind: GestureKind::Click,
+            ..SelectionEnd::default()
+        })
+    }
+
+    fn click_at(x: f64) -> SelectionEnd {
+        SelectionEnd {
+            from: Some((x, 20.0)),
+            kind: GestureKind::Click,
+            ..end_at(x)
+        }
+    }
+
     fn hub(fake: &Fake) -> SelectionHub {
         let fake = fake.clone();
         SelectionHub::new(move || Ok(Box::new(fake.clone())))
@@ -868,7 +903,7 @@ mod tests {
         assert_eq!((a.reads(), b.reads()), (1, 1), "a joined ask starts none");
         b.read(end).unwrap();
         assert_eq!(a.reads(), 2, "an ask after the read ended starts one");
-        assert!(fake.gesture(SelectionGesture::Click));
+        assert!(fake.gesture(plain_click()));
         assert_eq!(a.reads(), 0, "a gesture starts the count again");
     }
 
@@ -993,7 +1028,7 @@ mod tests {
         assert!(fake.gesture(SelectionGesture::Selected(end_at(1.0))));
         assert!(fake.gesture(SelectionGesture::Selected(end_at(2.0))));
         let taken = inbox.next(Some(Instant::now())).unwrap();
-        assert!(fake.gesture(SelectionGesture::Click));
+        assert!(fake.gesture(plain_click()));
         assert_eq!(
             taken,
             Some((end_at(2.0), 2)),
@@ -1001,7 +1036,7 @@ mod tests {
         );
         assert_eq!(inbox.gestures(), 3);
         assert!(fake.gesture(SelectionGesture::Selected(end_at(3.0))));
-        assert!(fake.gesture(SelectionGesture::Click));
+        assert!(fake.gesture(plain_click()));
         assert_eq!(
             inbox.next(Some(Instant::now())).unwrap(),
             None,
@@ -1023,7 +1058,7 @@ mod tests {
             .unwrap()
         };
         listener.set_watching(true).unwrap();
-        assert!(fake.gesture(SelectionGesture::Click));
+        assert!(fake.gesture(plain_click()));
         assert!(
             free.load(Ordering::SeqCst),
             "on_click may touch the listeners"
@@ -1047,10 +1082,81 @@ mod tests {
             .collect();
         listeners[0].set_watching(true).unwrap();
         listeners[1].set_watching(true).unwrap();
-        assert!(fake.gesture(SelectionGesture::Click));
+        assert!(fake.gesture(plain_click()));
         let counts: Vec<usize> = clicks.iter().map(|c| c.load(Ordering::SeqCst)).collect();
         assert_eq!(counts, [1, 1, 0], "the third does not watch");
         assert_eq!(listeners[2].inbox().gestures(), 1);
+    }
+
+    /// A watching listener counting its `on_click` calls, asking for clicks or not.
+    fn counting(hub: &SelectionHub, clicks: bool) -> (Listener, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let mut listener = {
+            let count = count.clone();
+            hub.listen(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap()
+        };
+        listener.set_clicks(clicks);
+        listener.set_watching(true).unwrap();
+        (listener, count)
+    }
+
+    #[test]
+    fn a_listener_that_asked_for_clicks_gets_a_clicks_end_in_place_of_one_not_taken() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let (listener, clicked) = counting(&hub, true);
+        assert!(listener.clicks());
+        let inbox = listener.inbox();
+        assert!(fake.gesture(SelectionGesture::Selected(end_at(1.0))));
+        assert!(fake.gesture(SelectionGesture::Click(click_at(2.0))));
+        assert_eq!(clicked.load(Ordering::SeqCst), 1, "its on_click was called");
+        assert_eq!(
+            inbox.next(Some(Instant::now())).unwrap(),
+            Some((click_at(2.0), 2)),
+            "the click's end with its count replaced the end not taken"
+        );
+        assert_eq!(inbox.next(Some(Instant::now())).unwrap(), None);
+    }
+
+    #[test]
+    fn a_listener_that_did_not_ask_for_clicks_gets_no_clicks_end() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let (listener, clicked) = counting(&hub, false);
+        assert!(!listener.clicks(), "off by default");
+        let inbox = listener.inbox();
+        assert!(fake.gesture(SelectionGesture::Selected(end_at(1.0))));
+        assert!(fake.gesture(SelectionGesture::Click(click_at(2.0))));
+        assert_eq!(clicked.load(Ordering::SeqCst), 1);
+        assert_eq!(inbox.next(Some(Instant::now())).unwrap(), None);
+    }
+
+    #[test]
+    fn a_click_gives_its_end_only_to_the_listener_that_asked_until_it_stops_asking() {
+        let fake = Fake::default();
+        let hub = hub(&fake);
+        let (mut asking, asking_clicked) = counting(&hub, true);
+        let (plain, plain_clicked) = counting(&hub, false);
+        let (asking_inbox, plain_inbox) = (asking.inbox(), plain.inbox());
+        assert!(fake.gesture(SelectionGesture::Click(click_at(3.0))));
+        assert_eq!(
+            asking_inbox.next(Some(Instant::now())).unwrap(),
+            Some((click_at(3.0), 1))
+        );
+        assert_eq!(plain_inbox.next(Some(Instant::now())).unwrap(), None);
+        asking.set_clicks(false);
+        assert!(!asking.clicks());
+        assert!(fake.gesture(SelectionGesture::Click(click_at(4.0))));
+        assert_eq!(
+            asking_inbox.next(Some(Instant::now())).unwrap(),
+            None,
+            "no more ends once it stopped asking"
+        );
+        assert_eq!(asking_clicked.load(Ordering::SeqCst), 2);
+        assert_eq!(plain_clicked.load(Ordering::SeqCst), 2);
     }
 
     #[test]

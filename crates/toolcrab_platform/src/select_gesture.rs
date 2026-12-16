@@ -130,21 +130,24 @@ impl SelectGesture {
                     }
                     _ => PressWindow::Unknown,
                 };
-                self.scheduled = Some(if press.dragged || press.clicks >= 2 || press.shift {
-                    let kind = if press.dragged && press.clicks == 1 && !press.shift {
-                        GestureKind::Drag
-                    } else {
-                        GestureKind::Other
-                    };
-                    let end = SelectionEnd {
-                        at: Some(point),
-                        from: Some(press.from),
-                        window,
-                        kind,
-                    };
+                let selects = press.dragged || press.clicks >= 2 || press.shift;
+                let kind = if !selects {
+                    GestureKind::Click
+                } else if press.dragged && press.clicks == 1 && !press.shift {
+                    GestureKind::Drag
+                } else {
+                    GestureKind::Other
+                };
+                let end = SelectionEnd {
+                    at: Some(point),
+                    from: Some(press.from),
+                    window,
+                    kind,
+                };
+                self.scheduled = Some(if selects {
                     (SelectionGesture::Selected(end), at + SETTLE)
                 } else {
-                    (SelectionGesture::Click, at)
+                    (SelectionGesture::Click(end), at)
                 });
             }
         }
@@ -275,18 +278,47 @@ mod tests {
         }))
     }
 
-    /// `gesture` with only where it ended, as `end_at` builds it.
+    /// `gesture` with only where it ended, as `end_at` builds it; a click as `CLICK`.
     fn released(gesture: Option<SelectionGesture>) -> Option<SelectionGesture> {
         gesture.map(|gesture| match gesture {
             SelectionGesture::Selected(end) => SelectionGesture::Selected(SelectionEnd {
                 at: end.at,
                 ..SelectionEnd::default()
             }),
-            click => click,
+            SelectionGesture::Click(end) => SelectionGesture::Click(SelectionEnd {
+                kind: end.kind,
+                ..SelectionEnd::default()
+            }),
         })
     }
 
-    const CLICK: Option<SelectionGesture> = Some(SelectionGesture::Click);
+    /// A click with only its kind, as `released` gives it.
+    const CLICK: Option<SelectionGesture> = Some(SelectionGesture::Click(SelectionEnd {
+        at: None,
+        from: None,
+        window: PressWindow::Unknown,
+        kind: GestureKind::Click,
+    }));
+
+    #[test]
+    fn a_plain_click_carries_both_points_and_the_window_verdict_and_is_due_at_its_release() {
+        let front = window(1, 100.0, 100.0, 400.0, 300.0);
+        let mut gesture = SelectGesture::new(DOUBLE);
+        gesture.feed(down(200.0, 200.0), ms(1_000));
+        gesture.pressed_over(vec![front]);
+        gesture.released_over(vec![front]);
+        gesture.feed(Up { at: (202.0, 201.0) }, ms(1_080));
+        assert_eq!(gesture.next_due(), Some(ms(1_080)), "no settle");
+        assert_eq!(
+            gesture.due(ms(1_080)),
+            Some(SelectionGesture::Click(SelectionEnd {
+                at: Some((202.0, 201.0)),
+                from: Some((200.0, 200.0)),
+                window: PressWindow::Content,
+                kind: GestureKind::Click,
+            }))
+        );
+    }
 
     #[test]
     fn a_plain_click_selects_nothing_and_a_tiny_wobble_is_still_a_click() {
@@ -313,7 +345,11 @@ mod tests {
         gesture.feed(Up { at: (10.0, 10.0) }, ms(1_090));
         assert_eq!(gesture.next_due(), Some(ms(1_090)));
         assert_eq!(gesture.due(ms(1_089)), None, "just before");
-        assert_eq!(gesture.due(ms(1_090)), CLICK, "at the release, no settle");
+        assert_eq!(
+            released(gesture.due(ms(1_090))),
+            CLICK,
+            "at the release, no settle"
+        );
         assert_eq!(gesture.due(ms(1_091)), None, "taken");
         // The first click of a double click is a click; the second ends a selection.
         gesture.feed(down(10.0, 10.0), ms(1_200));
@@ -413,7 +449,7 @@ mod tests {
         // A fourth press long after starts again from a single click.
         gesture.feed(down(point.0, point.1), ms(5_000));
         gesture.feed(Up { at: point }, ms(5_050));
-        assert_eq!(gesture.due(ms(10_000)), CLICK);
+        assert_eq!(released(gesture.due(ms(10_000))), CLICK);
     }
 
     #[test]
@@ -563,7 +599,7 @@ mod tests {
         gesture.feed(Up { at: (40.0, 0.0) }, ms(1_100));
         gesture.feed(down(500.0, 500.0), ms(1_120));
         gesture.feed(Up { at: (500.0, 500.0) }, ms(1_140));
-        assert_eq!(gesture.due(ms(9_000)), CLICK);
+        assert_eq!(released(gesture.due(ms(9_000))), CLICK);
     }
 
     #[test]
@@ -615,7 +651,7 @@ mod tests {
         events.send((down(0.0, 0.0), start)).unwrap();
         events.send((Up { at: (1.0, 0.0) }, start)).unwrap();
         let click = reported.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(Some(click), CLICK, "a click is reported too");
+        assert_eq!(released(Some(click)), CLICK, "a click is reported too");
         // A cancelled end and a waiting one are never reported; far-off times keep them waiting.
         let later = Instant::now() + Duration::from_secs(60);
         events.send((down(0.0, 0.0), later)).unwrap();

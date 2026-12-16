@@ -756,6 +756,8 @@ mod tests {
             (GestureKind::Other, &copy, calm),
             (GestureKind::Unknown, &text, calm),
             (GestureKind::Unknown, &copy, calm),
+            (GestureKind::Click, &text, calm),
+            (GestureKind::Click, &copy, calm),
         ] {
             assert_eq!(calm_for(kind, source, calm), want, "{kind:?}, {source:?}");
         }

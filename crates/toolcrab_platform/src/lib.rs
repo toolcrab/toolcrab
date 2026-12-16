@@ -1717,6 +1717,9 @@ pub enum GestureKind {
     /// A double or triple click (dragged after or not) or a Shift-click: a newer click of the
     /// same chain may still follow.
     Other,
+    /// A plain click: one press and release with no drag and no Shift; it may have selected a
+    /// whole field.
+    Click,
 }
 
 /// Where a selection gesture's press landed and whether a window moved under it
@@ -1748,9 +1751,10 @@ pub struct WindowFrame {
 pub enum SelectionGesture {
     /// A selection gesture finished.
     Selected(SelectionEnd),
-    /// A plain left click: a press and release with no drag that ends no selection (the first
-    /// click of a double click included). Where the system tells selections itself, never.
-    Click,
+    /// A plain left click: a press and release with no drag and no Shift (the first click of a
+    /// double click included). Its end has both points, the `press_window` verdict and
+    /// `kind: Click`; it is due at the release. Where the system tells selections itself, never.
+    Click(SelectionEnd),
 }
 
 /// Text selected in another app (`SelectionSource::read`).
@@ -1994,9 +1998,18 @@ impl FakeSelection {
         self.report(SelectionGesture::Selected(end))
     }
 
-    /// Reports a plain `Click` to the live watch, if there is one (`true`).
+    /// Reports a plain `Click` with a default end of kind `Click` to the live watch, if there is
+    /// one (`true`).
     pub fn click(&self) -> bool {
-        self.report(SelectionGesture::Click)
+        self.click_at(SelectionEnd {
+            kind: GestureKind::Click,
+            ..SelectionEnd::default()
+        })
+    }
+
+    /// Reports `Click(end)` to the live watch, if there is one (`true`).
+    pub fn click_at(&self, end: SelectionEnd) -> bool {
+        self.report(SelectionGesture::Click(end))
     }
 
     fn report(&self, gesture: SelectionGesture) -> bool {
@@ -3434,7 +3447,24 @@ mod tests {
             SelectionGesture::Selected(none)
         );
         assert!(fake.click());
-        assert_eq!(later_ended.try_recv().unwrap(), SelectionGesture::Click);
+        assert_eq!(
+            later_ended.try_recv().unwrap(),
+            SelectionGesture::Click(SelectionEnd {
+                kind: GestureKind::Click,
+                ..none
+            })
+        );
+        let clicked = SelectionEnd {
+            at: Some((5.0, 6.0)),
+            from: Some((5.0, 6.0)),
+            window: PressWindow::Content,
+            kind: GestureKind::Click,
+        };
+        assert!(fake.click_at(clicked));
+        assert_eq!(
+            later_ended.try_recv().unwrap(),
+            SelectionGesture::Click(clicked)
+        );
         assert!(ended.try_recv().is_err());
         drop(second);
         assert!(!fake.end(end), "stopped");

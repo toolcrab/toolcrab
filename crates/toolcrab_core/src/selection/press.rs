@@ -778,6 +778,10 @@ mod tests {
         CopyFocus, Pid, Selected, SelectionGesture, SelectionSource, SelectionWatch,
     };
 
+    fn click() -> SelectionGesture {
+        SelectionGesture::Click(SelectionEnd::default())
+    }
+
     #[test]
     fn only_plain_text_without_files_or_an_image_is_a_copied_text() {
         let content = |content| PasteboardRead::Content {
@@ -1483,7 +1487,7 @@ mod tests {
         let fetched = thread::scope(|scope| {
             let fetching = scope.spawn(|| counted_fetch(&copier, &board, &inbox, gestures, &calls));
             wait_calls(&calls, 2);
-            inbox.hub.take(SelectionGesture::Click);
+            inbox.hub.take(click());
             fetching.join().unwrap().unwrap()
         });
         assert!(matches!(fetched, Fetched::Gone), "{fetched:?}");
@@ -1548,13 +1552,13 @@ mod tests {
         listener.set_fetching(true);
         press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
         assert_eq!(inbox.copied(), CopiedState::Text);
-        inbox.hub.take(SelectionGesture::Click);
+        inbox.hub.take(click());
         assert!(!kept(), "a new gesture");
 
         press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
         inbox.forget_copied(inbox.gestures());
         assert!(!kept(), "no longer wanted");
-        inbox.hub.take(SelectionGesture::Click);
+        inbox.hub.take(click());
 
         press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
         listener.set_fetching(false);
@@ -1663,7 +1667,7 @@ mod tests {
         press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
         assert_eq!(inbox.copied(), CopiedState::Empty, "a new press judged");
 
-        inbox.hub.take(SelectionGesture::Click);
+        inbox.hub.take(click());
         press_and_judge(&engine, &board, &inbox, PressVerdict::Keep(()));
         assert_eq!(inbox.copied(), CopiedState::Text, "the next gesture");
     }
@@ -1693,7 +1697,7 @@ mod tests {
         let (pill, board, _listener, inbox) = fetching("chat words");
         let hub = inbox.hub.clone();
         set(&board, |state| {
-            state.on_press = Some(Box::new(move || hub.take(SelectionGesture::Click)));
+            state.on_press = Some(Box::new(move || hub.take(click())));
         });
         let gestures = inbox.gestures();
         let fetched = pill
@@ -1712,7 +1716,7 @@ mod tests {
         set(&board, |state| state.copies_nothing = true);
         let hub = inbox.hub.clone();
         let mark = at_press(&board, engine.marks(), move || {
-            hub.take(SelectionGesture::Click);
+            hub.take(click());
         });
         let gestures = inbox.gestures();
         let fetched = pill
@@ -1783,7 +1787,7 @@ mod tests {
         let (copier, board, _listener, inbox) = fetching("chat words");
         set(&board, |state| state.copies_nothing = true);
         let _awaited = press(&copier, &board, &inbox);
-        inbox.hub.take(SelectionGesture::Click);
+        inbox.hub.take(click());
         let fetched = fetch(&copier.clone(), &board, &inbox, false);
         assert!(
             matches!(fetched, Fetched::NotPressed(NotPressed::Busy)),
