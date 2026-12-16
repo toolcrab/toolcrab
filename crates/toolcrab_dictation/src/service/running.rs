@@ -292,7 +292,8 @@ impl Controller {
                 return self.chain_on(id, chain, then, to);
             }
         }
-        let system = rewrite::fill(&found.instruction, d, target.as_deref());
+        let instruction = actions::for_text(&found.id, &found.instruction, &d.text);
+        let system = rewrite::fill(instruction, d, target.as_deref());
         let user = rewrite::message(&d.text);
         let input_chars = d.text.chars().count();
         self.rewrite_seq += 1;

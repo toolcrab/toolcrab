@@ -40,7 +40,8 @@ pub(super) enum Target<'a> {
 /// `text`, Translate writing in the language of `into`. The detected language of the text, when
 /// sure and in its script, is named in the instruction.
 pub(super) fn plan(action: &str, text: &str, into: Target) -> Plan {
-    let instruction = actions::shipped(action).expect("a built-in action");
+    let shipped = actions::shipped(action).expect("a built-in action");
+    let instruction = actions::for_text(action, shipped, text);
     let detected = toolcrab_tts::text_language(text);
     let source = prompt::source_language(detected, text);
     let (candidates, target) = match into {
@@ -250,6 +251,21 @@ mod tests {
         match plan {
             Plan::Run { system, .. } => system,
             Plan::NoTarget { .. } => panic!("no target"),
+        }
+    }
+
+    #[test]
+    fn summarize_plans_a_long_text_with_its_long_form_and_a_short_one_with_the_shipped_one() {
+        let shipped = actions::shipped(actions::SUMMARIZE).unwrap();
+        let long = format!("{ENGLISH} ").repeat(6);
+        for (text, is_long) in [(long.trim(), true), (ENGLISH, false)] {
+            let want = actions::for_text(actions::SUMMARIZE, shipped, text);
+            assert_eq!(want != shipped, is_long);
+            assert_eq!(
+                system(plan(actions::SUMMARIZE, text, Target::Picked("de"))),
+                prompt::fill(want, Some("en"), None),
+                "long: {is_long}"
+            );
         }
     }
 

@@ -1,0 +1,1 @@
+- Write 3 to 5 short points, each on its own line starting with "- ". The first says who or what the text is about and what happens to it; the others give its main points: decisions, costs, dates, risks, next steps.

@@ -201,6 +201,31 @@ pub fn fill(instruction: &str, source: Option<&str>, target: Option<&str>) -> St
     }
 }
 
+/// A text of more sentences than this is long (`is_long`).
+pub const LONG_SENTENCES: usize = 10;
+/// A text of more characters than this is long (`is_long`), whatever its sentences: one without
+/// marks to count by is not taken for short.
+pub const LONG_CHARS: usize = 1500;
+
+/// The sentences of `text`: each end is a run of `.`, `!`, `?`, `…`, `。`, `！`, `？` followed by
+/// white space or the end of the text ("3.8" ends none).
+pub fn sentences(text: &str) -> usize {
+    let end = |c: char| matches!(c, '.' | '!' | '?' | '…' | '。' | '！' | '？');
+    let mut chars = text.chars().peekable();
+    let mut count = 0;
+    while let Some(c) = chars.next() {
+        if end(c) && chars.peek().is_none_or(|next| next.is_whitespace()) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Whether `text` is long: more than `LONG_SENTENCES` sentences or `LONG_CHARS` characters.
+pub fn is_long(text: &str) -> bool {
+    sentences(text) > LONG_SENTENCES || text.chars().count() > LONG_CHARS
+}
+
 /// The user message of a rewrite of `text`.
 pub fn message(text: &str) -> String {
     format!("<text>\n{text}\n</text>")
@@ -368,5 +393,40 @@ mod tests {
         assert_eq!(offered("uk"), Some("uk"));
         assert_eq!(offered("be"), None);
         assert_eq!(offered(""), None);
+    }
+
+    #[test]
+    fn sentences_end_at_a_run_of_marks_before_white_space_or_the_end() {
+        let cases = [
+            ("plain", "One. Two! Three?", 3),
+            ("a run", "Really?! Yes... Fine…", 3),
+            (
+                "a number and an abbreviation",
+                "It costs 3.8 euros, e.g.x here.",
+                1,
+            ),
+            ("full-width", "今日は。 明日は！ 本当？", 3),
+            ("a line break", "One.\nTwo.", 2),
+            ("no marks", "words without any marks at all", 0),
+            ("empty", "", 0),
+        ];
+        for (name, text, want) in cases {
+            assert_eq!(sentences(text), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_long_past_ten_sentences_or_the_character_floor() {
+        let of = |n: usize| "A short one here. ".repeat(n);
+        let words = |chars: usize| "word ".repeat(chars / 5);
+        let cases = [
+            ("10 sentences", of(LONG_SENTENCES), false),
+            ("11 sentences", of(LONG_SENTENCES + 1), true),
+            ("no marks, under the floor", words(LONG_CHARS), false),
+            ("no marks, over the floor", words(LONG_CHARS + 5), true),
+        ];
+        for (name, text, want) in cases {
+            assert_eq!(is_long(&text), want, "{name}");
+        }
     }
 }

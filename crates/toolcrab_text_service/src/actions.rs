@@ -39,7 +39,14 @@ const BUILTINS: [Builtin; 4] = [
     Builtin {
         id: SUMMARIZE,
         name: "Summarize",
-        instruction: include_str!("summarize.txt"),
+        instruction: concat!(
+            include_str!("summarize/head.txt"),
+            include_str!("summarize/short.txt"),
+            " ",
+            include_str!("summarize/rules.txt"),
+            include_str!("summarize/short_size.txt"),
+            include_str!("summarize/answer.txt"),
+        ),
     },
     Builtin {
         id: TRANSLATE,
@@ -155,6 +162,26 @@ pub fn is_builtin(id: &str) -> bool {
 /// The shipped instruction of built-in action `id`, trimmed.
 pub fn shipped(id: &str) -> Option<&'static str> {
     builtin(id).map(|b| b.instruction.trim())
+}
+
+/// The shipped Summarize for a long text (`prompt::is_long`): its main points.
+const SUMMARIZE_LONG: &str = concat!(
+    include_str!("summarize/head.txt"),
+    include_str!("summarize/long.txt"),
+    " ",
+    include_str!("summarize/rules.txt"),
+    include_str!("summarize/answer.txt"),
+);
+
+/// The instruction a run of action `id` on `text` uses: for the shipped Summarize on a long text
+/// (`prompt::is_long`) its long form, else `instruction` as it is. An edited instruction wins
+/// for every length.
+pub fn for_text<'a>(id: &str, instruction: &'a str, text: &str) -> &'a str {
+    if id == SUMMARIZE && shipped(id) == Some(instruction) && crate::prompt::is_long(text) {
+        SUMMARIZE_LONG.trim()
+    } else {
+        instruction
+    }
 }
 
 /// Refuses `name` (cleaned) when another action than `except` has it, ignoring case.
@@ -387,6 +414,43 @@ mod tests {
     }
 
     #[test]
+    fn a_long_text_gets_the_long_summarize_only_when_its_instruction_is_the_shipped_one() {
+        let long = "A short one here. ".repeat(crate::prompt::LONG_SENTENCES + 1);
+        let short = "A short one here.";
+        let summarize = shipped(SUMMARIZE).unwrap();
+        assert_eq!(for_text(SUMMARIZE, summarize, &long), SUMMARIZE_LONG.trim());
+        assert_eq!(for_text(SUMMARIZE, summarize, short), summarize);
+        assert_ne!(SUMMARIZE_LONG.trim(), summarize);
+        let clean_up = shipped(CLEAN_UP).unwrap();
+        for (id, instruction) in [
+            (SUMMARIZE, "One line in {LANG}."),
+            (CLEAN_UP, clean_up),
+            ("a0000", summarize),
+        ] {
+            assert_eq!(for_text(id, instruction, &long), instruction, "{id}");
+        }
+    }
+
+    #[test]
+    fn both_forms_of_summarize_hold_the_same_language_paragraph_and_are_trimmed() {
+        let paragraph = |form: &'static str| {
+            form.split("\n\n")
+                .find(|p| p.contains(crate::prompt::LANG))
+                .unwrap()
+        };
+        let (short, long) = (shipped(SUMMARIZE).unwrap(), SUMMARIZE_LONG.trim());
+        assert_eq!(
+            paragraph(short),
+            "Write the summary in {LANG}. A text that is not in English gets a summary that is \
+             not in English. English technical terms stay in English."
+        );
+        assert_eq!(paragraph(long), paragraph(short));
+        let run = for_text(SUMMARIZE, short, &"A short one here. ".repeat(11));
+        assert_eq!(run, long);
+        assert_eq!(run, run.trim());
+    }
+
+    #[test]
     fn names_are_refused_empty_over_forty_characters_or_taken_in_any_case() {
         let mut saved = SavedActions::default();
         for empty in ["", "  ", "\n\t"] {
@@ -564,22 +628,35 @@ mod tests {
     #[test]
     fn the_shipped_translate_and_summarize_instructions_name_no_speech_and_read_without_a_source() {
         use crate::prompt::fill;
+        let summary = (
+            None,
+            "Write the summary in the language of the text.",
+            "Write the summary in Russian.",
+        );
         let cases = [
             (
                 TRANSLATE,
+                shipped(TRANSLATE).unwrap(),
                 Some("en"),
                 "Translate the text from the language of the text into English.",
                 "Translate the text from Russian into English.",
             ),
             (
                 SUMMARIZE,
-                None,
-                "Write the summary in the language of the text.",
-                "Write the summary in Russian.",
+                shipped(SUMMARIZE).unwrap(),
+                summary.0,
+                summary.1,
+                summary.2,
+            ),
+            (
+                "summarize long",
+                SUMMARIZE_LONG.trim(),
+                summary.0,
+                summary.1,
+                summary.2,
             ),
         ];
-        for (id, target, unknown, russian) in cases {
-            let instruction = shipped(id).unwrap();
+        for (id, instruction, target, unknown, russian) in cases {
             let filled = fill(instruction, None, target);
             assert!(
                 !filled.contains("{LANG}") && !filled.contains("{TARGET}"),
