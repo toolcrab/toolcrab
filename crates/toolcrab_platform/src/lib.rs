@@ -23,6 +23,7 @@ mod dirs;
 mod double_tap;
 mod geometry;
 mod hotkey;
+pub mod keeper;
 mod launch;
 pub mod linux;
 pub mod login_item;
@@ -620,6 +621,22 @@ pub trait Pasteboard: Send {
             .map(|put| (put.content.clone(), put.rich.clone()))
     }
 
+    /// Records that Toolcrab's concealed copy at change count `count` stands for `earlier`, what
+    /// the pasteboard held before it (`keeper::copy_keeping`); one record, the newest. Apart
+    /// from `put_back_content`, which never answers for it.
+    fn keep_earlier(&self, count: i64, earlier: &keeper::Earlier) {
+        *lock_kept() = Some((count, earlier.clone()));
+    }
+
+    /// What `keep_earlier` recorded, while the change count is still `count`; `None` for any
+    /// other concealed content.
+    fn kept_earlier(&self, count: i64) -> Option<keeper::Earlier> {
+        lock_kept()
+            .as_ref()
+            .filter(|(at, _)| *at == count)
+            .map(|(_, earlier)| earlier.clone())
+    }
+
     /// Writes what `put_back` wrote back as a plain copy while it is still on the pasteboard,
     /// for when this process ends: no later run tells it from another app's concealed copy.
     fn release_put_back(&self) -> Result<()> {
@@ -715,6 +732,15 @@ struct PutBack {
 fn lock_put_back() -> std::sync::MutexGuard<'static, Option<PutBack>> {
     PUT_BACK
         .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The last `Pasteboard::keep_earlier` on the system clipboard: the change count right after
+/// the kept copy and what it stands for. Process-wide, as `PUT_BACK`.
+static KEPT: std::sync::Mutex<Option<(i64, keeper::Earlier)>> = std::sync::Mutex::new(None);
+
+fn lock_kept() -> std::sync::MutexGuard<'static, Option<(i64, keeper::Earlier)>> {
+    KEPT.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
