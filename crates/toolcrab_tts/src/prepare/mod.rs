@@ -13,7 +13,7 @@ use std::ops::Range;
 use crate::engine::{MAX_DURATION_SECS, MAX_TEXT_CHARS};
 use clean::{Ch, LINK};
 
-pub use language::Language;
+pub use language::{Language, text_language};
 
 /// How `prepare` cuts and budgets.
 #[derive(Debug, Clone, Copy, PartialEq)]

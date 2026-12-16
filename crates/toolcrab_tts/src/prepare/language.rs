@@ -1,6 +1,8 @@
 //! The language of each sentence: its script first, then marker letters (Cyrillic) and a
 //! detector (Latin).
 
+use std::cmp::Ordering;
+
 use whatlang::{Detector, Lang};
 
 use super::{WIDE_UNITS, wide};
@@ -51,8 +53,89 @@ enum Guess {
 const UK_LETTERS: &str = "іїєґ";
 const RU_LETTERS: &str = "ыэъё";
 
-/// Lowest detector confidence taken for Latin text. On the test corpus every wrong answer for
-/// one of the seven Latin languages was at most 0.29.
+/// Letters of Cyrillic languages that neither Russian nor Ukrainian has.
+const OTHER_CYRILLIC_LETTERS: &str = "ўјђљњћџѓќѕ";
+
+/// Characters of a text [`text_language`] reads at most.
+const TEXT_PREFIX_CHARS: usize = 2_000;
+
+/// The ISO 639-1 code of each language the detector knows.
+const ISO_639_1: [(Lang, &str); 70] = [
+    (Lang::Epo, "eo"),
+    (Lang::Eng, "en"),
+    (Lang::Rus, "ru"),
+    (Lang::Cmn, "zh"),
+    (Lang::Spa, "es"),
+    (Lang::Por, "pt"),
+    (Lang::Ita, "it"),
+    (Lang::Ben, "bn"),
+    (Lang::Fra, "fr"),
+    (Lang::Deu, "de"),
+    (Lang::Ukr, "uk"),
+    (Lang::Kat, "ka"),
+    (Lang::Ara, "ar"),
+    (Lang::Hin, "hi"),
+    (Lang::Jpn, "ja"),
+    (Lang::Heb, "he"),
+    (Lang::Yid, "yi"),
+    (Lang::Pol, "pl"),
+    (Lang::Amh, "am"),
+    (Lang::Jav, "jv"),
+    (Lang::Kor, "ko"),
+    (Lang::Nob, "no"),
+    (Lang::Dan, "da"),
+    (Lang::Swe, "sv"),
+    (Lang::Fin, "fi"),
+    (Lang::Tur, "tr"),
+    (Lang::Nld, "nl"),
+    (Lang::Hun, "hu"),
+    (Lang::Ces, "cs"),
+    (Lang::Ell, "el"),
+    (Lang::Bul, "bg"),
+    (Lang::Bel, "be"),
+    (Lang::Mar, "mr"),
+    (Lang::Kan, "kn"),
+    (Lang::Ron, "ro"),
+    (Lang::Slv, "sl"),
+    (Lang::Hrv, "hr"),
+    (Lang::Srp, "sr"),
+    (Lang::Mkd, "mk"),
+    (Lang::Lit, "lt"),
+    (Lang::Lav, "lv"),
+    (Lang::Est, "et"),
+    (Lang::Tam, "ta"),
+    (Lang::Vie, "vi"),
+    (Lang::Urd, "ur"),
+    (Lang::Tha, "th"),
+    (Lang::Guj, "gu"),
+    (Lang::Uzb, "uz"),
+    (Lang::Pan, "pa"),
+    (Lang::Aze, "az"),
+    (Lang::Ind, "id"),
+    (Lang::Tel, "te"),
+    (Lang::Pes, "fa"),
+    (Lang::Mal, "ml"),
+    (Lang::Ori, "or"),
+    (Lang::Mya, "my"),
+    (Lang::Nep, "ne"),
+    (Lang::Sin, "si"),
+    (Lang::Khm, "km"),
+    (Lang::Tuk, "tk"),
+    (Lang::Aka, "ak"),
+    (Lang::Zul, "zu"),
+    (Lang::Sna, "sn"),
+    (Lang::Afr, "af"),
+    (Lang::Lat, "la"),
+    (Lang::Slk, "sk"),
+    (Lang::Cat, "ca"),
+    (Lang::Tgl, "tl"),
+    (Lang::Hye, "hy"),
+    (Lang::Cym, "cy"),
+];
+
+/// Lowest detector confidence taken for Latin text, and by [`text_language`] for any text. On the
+/// test corpus every wrong answer for one of the seven Latin languages was at most 0.29; for short
+/// Russian and Ukrainian sentences at most 0.16.
 const LATIN_CONFIDENCE: f64 = 0.35;
 /// Lowest confidence of an assumed language other than En against En alone. On the test corpus,
 /// of the English sentences German won this way all but one (0.43) were at most 0.03; German ones
@@ -100,15 +183,10 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
             .collect();
         latin(&parts.join(" "))
     };
-    let cyrillic_whole = {
-        let all: String = sentences.concat().to_lowercase();
-        let uk = all.chars().filter(|c| UK_LETTERS.contains(*c)).count();
-        let ru = all.chars().filter(|c| RU_LETTERS.contains(*c)).count();
-        match uk.cmp(&ru) {
-            std::cmp::Ordering::Greater => Some(Language::Uk),
-            std::cmp::Ordering::Less => Some(Language::Ru),
-            std::cmp::Ordering::Equal => None,
-        }
+    let cyrillic_whole = match uk_over_ru(&sentences.concat()) {
+        Ordering::Greater => Some(Language::Uk),
+        Ordering::Less => Some(Language::Ru),
+        Ordering::Equal => None,
     }
     .unwrap_or(match default {
         Language::Ru | Language::Uk => default,
@@ -145,14 +223,76 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
         .collect()
 }
 
+/// The ISO 639-1 code of the language most of `text` is written in, or `None` when the detector
+/// cannot tell for sure: no letters, a short or mixed text, a language without such a code. Reads
+/// only the first [`TEXT_PREFIX_CHARS`] characters; never falls back to a default.
+///
+/// Kana: `ja`; Han without kana: `zh`. Cyrillic: the side with more of `і ї є ґ` or `ы э ъ ё`
+/// unless the detector is sure of a third language (then `None`); with letters neither Russian
+/// nor Ukrainian has (`ў ј ђ …`) or a tie, the detector alone, never `ru` or `uk` in the first
+/// case. Any other script: the detector when sure.
+pub fn text_language(text: &str) -> Option<&'static str> {
+    let prefix = text
+        .char_indices()
+        .nth(TEXT_PREFIX_CHARS)
+        .map_or(text, |(end, _)| &text[..end]);
+    let lang = match guess(prefix) {
+        Guess::Known(Language::Ja) => Some(Lang::Jpn),
+        Guess::Han => Some(Lang::Cmn),
+        Guess::Known(Language::Ru | Language::Uk) | Guess::Cyrillic => cyrillic(prefix),
+        Guess::Known(_) | Guess::Latin => sure(prefix),
+        Guess::Unknown => None,
+    }?;
+    ISO_639_1
+        .iter()
+        .find(|(own, _)| *own == lang)
+        .map(|&(_, code)| code)
+}
+
+/// The language of a mostly Cyrillic `text`, as [`text_language`] decides it.
+fn cyrillic(text: &str) -> Option<Lang> {
+    let sure = sure(text);
+    let ours = |lang: &Lang| matches!(lang, Lang::Rus | Lang::Ukr);
+    if text
+        .to_lowercase()
+        .chars()
+        .any(|c| OTHER_CYRILLIC_LETTERS.contains(c))
+    {
+        return sure.filter(|lang| !ours(lang));
+    }
+    let marked = match uk_over_ru(text) {
+        Ordering::Greater => Lang::Ukr,
+        Ordering::Less => Lang::Rus,
+        Ordering::Equal => return sure,
+    };
+    match sure {
+        Some(lang) if !ours(&lang) => None,
+        _ => Some(marked),
+    }
+}
+
+/// The detector's language for `text` when its confidence reaches [`LATIN_CONFIDENCE`].
+fn sure(text: &str) -> Option<Lang> {
+    whatlang::detect(text)
+        .filter(|info| info.confidence() >= LATIN_CONFIDENCE)
+        .map(|info| info.lang())
+}
+
+/// The count of Ukrainian marker letters in `text` against that of Russian ones.
+fn uk_over_ru(text: &str) -> Ordering {
+    let text = text.to_lowercase();
+    let count = |letters: &str| text.chars().filter(|c| letters.contains(*c)).count();
+    count(UK_LETTERS).cmp(&count(RU_LETTERS))
+}
+
 /// The language of a Latin `text` when the detector is sure of it: one of the seven Latin
 /// languages, or Other.
 fn latin(text: &str) -> Option<Language> {
-    let info = whatlang::detect(text).filter(|info| info.confidence() >= LATIN_CONFIDENCE)?;
+    let found = sure(text)?;
     Some(
         LATIN
             .iter()
-            .find(|(_, lang)| *lang == info.lang())
+            .find(|(_, lang)| *lang == found)
             .map_or(Language::Other, |(language, _)| *language),
     )
 }
@@ -339,7 +479,9 @@ mod corpus;
 
 #[cfg(test)]
 mod tests {
-    use super::corpus::{DIGITS_DE, DIGITS_EN, DIGITS_OTHER, LONG, PARAGRAPHS, SHORT};
+    use super::corpus::{
+        CYRILLIC_SHORT, DIGITS_DE, DIGITS_EN, DIGITS_OTHER, LONG, PARAGRAPHS, SHORT,
+    };
     use super::*;
     use Language::{De, En, Es, Fr, It, Ja, Other, Pt, Ru, Tr, Uk};
 
@@ -749,5 +891,158 @@ mod tests {
         for c in ['π', 'ω', 'я', 'ש', '中', '𝐦', 'Ⓜ'] {
             assert!(foreign_letter(c), "{c:?}");
         }
+    }
+
+    const BULGARIAN: &str = "Магазинът отвори врати през 2019 година и бързо стана популярен в \
+        квартала. Всеки ден идват много хора, които търсят хубав хляб. Собственикът казва, че \
+        тайната е в доброто брашно. През лятото те отварят и малка градина отпред. Миналата \
+        седмица там свири местен оркестър.";
+    const SERBIAN: &str = "Продавница је отворена 2019. године и брзо је постала популарна у \
+        крају. Сваког дана долази много људи који траже добар хлеб. Власник каже да је тајна у \
+        добром брашну. Током лета отварају и малу башту испред. Прошле недеље је тамо свирао \
+        локални оркестар.";
+    const BELARUSIAN: &str = "Крама адкрылася ў 2019 годзе і хутка стала папулярнай у раёне. \
+        Кожны дзень сюды прыходзіць шмат людзей, якія шукаюць добры хлеб. Уладальнік кажа, што \
+        сакрэт у добрай муцэ. Улетку яны адкрываюць і маленькі сад перад крамай. На мінулым \
+        тыдні там іграў мясцовы аркестр.";
+    const RUSSIAN_QUOTING_UKRAINIAN: &str = "Мы долго спорили о том, как назвать новое кафе. В \
+        итоге выбрали украинское слово «їжа», потому что оно короткое и звучит тепло. Хозяин \
+        считает, что посетителям это понравится. Открытие назначено на следующую субботу.";
+
+    fn iso(lang: Lang) -> &'static str {
+        ISO_639_1.iter().find(|(own, _)| *own == lang).unwrap().1
+    }
+
+    /// The code of one of the seven Latin languages.
+    fn latin_code(language: Language) -> &'static str {
+        iso(LATIN.iter().find(|(own, _)| *own == language).unwrap().1)
+    }
+
+    #[test]
+    fn text_language_of_long_sentences_and_paragraphs() {
+        let mut others = ["pl", "nl", "pl", "nl", "sv"].into_iter();
+        for (language, text) in LONG.iter().chain(PARAGRAPHS) {
+            let expected = if *language == Other {
+                others.next().unwrap()
+            } else {
+                latin_code(*language)
+            };
+            assert_eq!(text_language(text), Some(expected), "{text}");
+        }
+        assert_eq!(others.next(), None);
+    }
+
+    /// Short sentences: a sure answer is always right; how many are sure is pinned.
+    #[test]
+    fn text_language_of_short_sentences_is_never_wrong() {
+        let latin = SHORT
+            .iter()
+            .map(|(language, sentences)| (latin_code(*language), sentences));
+        let cyrillic = CYRILLIC_SHORT
+            .iter()
+            .map(|(code, sentences)| (*code, sentences));
+        let mut table = Vec::new();
+        for (code, sentences) in latin.chain(cyrillic) {
+            let mut sure = 0;
+            for text in sentences {
+                if let Some(found) = text_language(text) {
+                    assert_eq!(found, code, "{text}");
+                    sure += 1;
+                }
+            }
+            table.push((code, sure));
+        }
+        assert_eq!(
+            table,
+            [
+                ("en", 6),
+                ("de", 5),
+                ("es", 1),
+                ("fr", 5),
+                ("it", 2),
+                ("pt", 4),
+                ("tr", 3),
+                ("ru", 7),
+                ("uk", 8),
+            ]
+        );
+    }
+
+    #[test]
+    fn text_language_of_cyrillic() {
+        let cases = [
+            ("Отправь мне отчёт до пятницы.", Some("ru")),
+            ("Надішли мені звіт до п'ятниці.", Some("uk")),
+            (RUSSIAN_QUOTING_UKRAINIAN, Some("ru")),
+            ("Мы используем Rust и cargo.", Some("ru")),
+            // No marker letter and the detector is not sure.
+            ("Завтра будет солнечно.", None),
+            // The marker majority says Russian, the detector is sure of Bulgarian.
+            (BULGARIAN, None),
+            (SERBIAN, Some("sr")),
+            (BELARUSIAN, Some("be")),
+            // Too short for the detector: "ъ" makes it Russian.
+            ("Мъжът чете книга.", Some("ru")),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(text_language(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_language_of_other_scripts_and_no_letters() {
+        let cases = [
+            ("Jutro jedziemy pociągiem do Krakowa.", Some("pl")),
+            (
+                "Το κατάστημα άνοιξε πέρυσι και έγινε γρήγορα δημοφιλές.",
+                Some("el"),
+            ),
+            (
+                "افتتح المتجر في العام الماضي وأصبح مشهورا بسرعة.",
+                Some("ar"),
+            ),
+            ("明日は東京へ行きます。", Some("ja")),
+            ("我们明天去北京。", Some("zh")),
+            ("12 345", None),
+            ("", None),
+            ("— … —", None),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(text_language(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_language_reads_a_prefix() {
+        let russian: String = "Ещё немного, и мы приедем. "
+            .chars()
+            .cycle()
+            .take(TEXT_PREFIX_CHARS)
+            .collect();
+        let english: String = "We take the train to London tomorrow. "
+            .chars()
+            .cycle()
+            .take(50_000)
+            .collect();
+        assert_eq!(text_language(&(russian.clone() + &english)), Some("ru"));
+        // Byte 2 000 falls inside a two-byte letter.
+        assert_eq!(text_language(&format!("a{russian}")), Some("ru"));
+        assert_eq!(text_language(&"😀".repeat(3 * TEXT_PREFIX_CHARS)), None);
+    }
+
+    #[test]
+    fn iso_table() {
+        for (lang, code) in ISO_639_1 {
+            assert!(
+                code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase()),
+                "{lang:?}"
+            );
+            assert_eq!(
+                ISO_639_1.iter().filter(|(own, _)| *own == lang).count(),
+                1,
+                "{lang:?}"
+            );
+        }
+        assert_eq!(Lang::all().len(), ISO_639_1.len());
     }
 }
