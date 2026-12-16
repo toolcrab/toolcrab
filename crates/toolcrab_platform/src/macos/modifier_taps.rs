@@ -3,9 +3,9 @@
 //! taps is seen through the event source's time of the last key press, which needs no
 //! permission (a global key-down monitor would need Accessibility). Which of a modifier's two
 //! keys is held comes from the flags' device bits: a `flagsChanged`'s key code names the key
-//! that changed, not whether it went down while the other one is held. Escape is watched the same
-//! way, a global and a local monitor, on key-downs; that global key-down monitor needs
-//! Accessibility, and without it other apps' Escape goes unseen.
+//! that changed, not whether it went down while the other one is held. Key-downs, all or Escape
+//! only, are watched the same way, a global and a local monitor; that global key-down monitor
+//! needs Accessibility, and without it other apps' keys go unseen.
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
@@ -86,15 +86,39 @@ const ESCAPE: u16 = 53;
 /// windows, leaving the key to them, until the result is dropped. Other apps' keys need the
 /// Accessibility permission; without it they go unseen. Main thread.
 pub(crate) fn watch_escape(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistration>> {
-    MainThreadMarker::new().context("Escape is watched from the main thread")?;
+    key_downs(
+        "Escape",
+        |event| escape(event.keyCode(), event.isARepeat()),
+        on_press,
+    )
+}
+
+/// Whether a key-down of `key_code`, a repeat or not, is an Escape press.
+fn escape(key_code: u16, repeat: bool) -> bool {
+    key_code == ESCAPE && !repeat
+}
+
+/// Calls `on_press` at each key-down, repeats included, of other apps and of Toolcrab's own
+/// windows, leaving the key to them, until the result is dropped. Other apps' keys need the
+/// Accessibility permission; without it they go unseen. Main thread.
+pub(crate) fn watch_key_downs(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistration>> {
+    key_downs("a key-down", |_| true, on_press)
+}
+
+/// Calls `on_press` at each key-down `wanted` takes, other apps' and ours, until the result is
+/// dropped; `what` names the watch in its errors. Main thread.
+fn key_downs(
+    what: &'static str,
+    wanted: fn(&NSEvent) -> bool,
+    on_press: Box<dyn Fn()>,
+) -> Result<Box<dyn HotkeyRegistration>> {
+    MainThreadMarker::new().with_context(|| format!("{what} is watched from the main thread"))?;
     let report = move |event: NonNull<NSEvent>| {
         // SAFETY: AppKit passes a valid event for the duration of the handler.
-        let event = unsafe { event.as_ref() };
-        if event.keyCode() == ESCAPE
-            && !event.isARepeat()
+        if wanted(unsafe { event.as_ref() })
             && std::panic::catch_unwind(std::panic::AssertUnwindSafe(&on_press)).is_err()
         {
-            log::error!("Escape handler panicked");
+            log::error!("{what} handler panicked");
         }
     };
     Ok(Box::new(monitor(NSEventMask::KeyDown, Rc::new(report))))
@@ -186,6 +210,13 @@ mod tests {
     const OPTION: usize = 1 << 19;
     const COMMAND: usize = 1 << 20;
     const FUNCTION: usize = 1 << 23;
+
+    #[test]
+    fn only_an_escape_that_is_no_repeat_is_an_escape_press() {
+        assert!(escape(ESCAPE, false));
+        assert!(!escape(ESCAPE, true), "a repeat");
+        assert!(!escape(51, false), "Delete");
+    }
 
     #[test]
     fn the_flag_names_match_appkit() {

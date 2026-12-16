@@ -1,6 +1,6 @@
-//! When a shown pill closes: a press outside it, a newer gesture, another app coming to the
-//! front, its time running out while the pointer is not over it, the switch going off, one of
-//! its buttons clicked, or its Close button. Pure: the time is passed in.
+//! When a shown pill closes: a press outside it, a key press, a newer gesture, another app
+//! coming to the front, its time running out while the pointer is not over it, the switch going
+//! off, one of its buttons clicked, or its Close button. Pure: the time is passed in.
 
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,8 @@ impl Countdown {
 pub enum CloseReason {
     /// A press outside its frame.
     OutsidePress,
+    /// A key went down.
+    KeyPress,
     /// A newer gesture was counted, or a newer pill replaced it.
     NewGesture,
     /// Another app came to the front.
@@ -56,6 +58,7 @@ impl CloseReason {
     pub fn name(self) -> &'static str {
         match self {
             Self::OutsidePress => "a press outside",
+            Self::KeyPress => "a key press",
             Self::NewGesture => "a newer gesture",
             Self::AppSwitch => "another app in front",
             Self::Timeout => "its time ran out",
@@ -77,6 +80,8 @@ impl CloseReason {
 pub enum Event {
     /// A pointer button went down at this point (global points).
     Pressed((f64, f64)),
+    /// A key went down.
+    KeyDown,
     /// The hub counted this many gestures.
     Counted(u64),
     /// Another app came to the front.
@@ -153,6 +158,7 @@ impl Closer {
         let open = self.open.as_mut()?;
         let reason = match event {
             Event::Pressed(at) if !open.frame.contains(at) => CloseReason::OutsidePress,
+            Event::KeyDown => CloseReason::KeyPress,
             Event::Counted(gestures) if gestures > open.gestures => CloseReason::NewGesture,
             Event::AppSwitched => CloseReason::AppSwitch,
             Event::Moved(at) => {
@@ -296,6 +302,7 @@ mod tests {
         let start = Instant::now();
         for (event, reason) in [
             (Event::AppSwitched, CloseReason::AppSwitch),
+            (Event::KeyDown, CloseReason::KeyPress),
             (Event::SwitchedOff, CloseReason::SwitchedOff),
             (Event::Clicked, CloseReason::Clicked),
             (Event::Dismissed, CloseReason::Dismissed),
@@ -310,6 +317,7 @@ mod tests {
         use CloseReason::*;
         let reasons = [
             OutsidePress,
+            KeyPress,
             NewGesture,
             AppSwitch,
             Timeout,
@@ -317,7 +325,7 @@ mod tests {
             Clicked,
         ];
         let forgets: Vec<bool> = reasons.iter().map(|reason| reason.forgets()).collect();
-        assert_eq!(forgets, [true, true, true, true, true, false]);
+        assert_eq!(forgets, [true, true, true, true, true, true, false]);
         assert!(Dismissed.forgets(), "a Close leaves no button to fetch it");
     }
 
@@ -431,6 +439,7 @@ mod tests {
         let mut closer = Closer::default();
         for event in [
             Event::Pressed(OUTSIDE),
+            Event::KeyDown,
             Event::Counted(9),
             Event::AppSwitched,
             Event::Moved(INSIDE),
@@ -463,6 +472,25 @@ mod tests {
         assert_eq!(
             closer.on(Event::Dismissed, start + ms(9)),
             closed(CloseReason::Dismissed, ms(9))
+        );
+        assert_eq!((closer.shown(), closer.deadline()), (None, None));
+    }
+
+    #[test]
+    fn a_key_closes_at_once_over_the_pill_and_with_its_time_stopped() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        assert_eq!(
+            closer.on(Event::KeyDown, start + ms(3)),
+            closed(CloseReason::KeyPress, ms(3)),
+            "well before its time"
+        );
+        let mut closer = shown(start);
+        assert_eq!(closer.on(Event::Moved(INSIDE), start + ms(5)), None);
+        assert_eq!(closer.deadline(), None, "stopped over it");
+        assert_eq!(
+            closer.on(Event::KeyDown, start + TIMEOUT * 2),
+            closed(CloseReason::KeyPress, TIMEOUT * 2)
         );
         assert_eq!((closer.shown(), closer.deadline()), (None, None));
     }

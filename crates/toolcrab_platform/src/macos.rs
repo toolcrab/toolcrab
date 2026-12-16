@@ -70,7 +70,7 @@ pub(crate) use icon::{
 };
 pub(crate) use level::{microphone, request_microphone};
 pub(crate) use media::send_media_key;
-pub(crate) use modifier_taps::watch_escape;
+pub(crate) use modifier_taps::{watch_escape, watch_key_downs};
 pub(crate) use monitor::system_sample;
 pub(crate) use mute::{Side as MuteSide, current_mute};
 pub(crate) use notifications::{notifications, notifications_within, request_notifications};

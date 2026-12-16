@@ -69,6 +69,8 @@ pub struct Candidate {
     pub rect: Option<ScreenRect>,
     /// Where the selecting button went up.
     pub pointer: (f64, f64),
+    /// When the worker got the gesture's end, before its read.
+    pub came: Instant,
 }
 
 /// Why a gesture gets no pill.
@@ -93,6 +95,8 @@ pub enum NoPill {
     Off,
     /// Another app came to the front meanwhile.
     AppLeft,
+    /// A key went down after the gesture's end.
+    KeyPressed,
     /// No display holds the place.
     NoDisplay,
 }
@@ -113,6 +117,7 @@ impl NoPill {
             Self::CopiedNothing => "the app's Copy gave no text",
             Self::Off => "switched off",
             Self::AppLeft => "another app is in front",
+            Self::KeyPressed => "a key went down",
             Self::NoDisplay => "no display there",
         }
     }
@@ -209,6 +214,15 @@ pub fn recheck(candidate: &Candidate, gestures: u64, front: Option<Pid>) -> Resu
     }
 }
 
+/// The main thread's check of `candidate` against the time the last key went down, `key`: a
+/// key after the gesture's end may have changed the selection.
+pub fn no_key_since(candidate: &Candidate, key: Option<Instant>) -> Result<(), NoPill> {
+    match key {
+        Some(at) if at > candidate.came => Err(NoPill::KeyPressed),
+        _ => Ok(()),
+    }
+}
+
 /// No pill for the gesture counted `gestures`, for `why`: the hub forgets what it keeps of an
 /// app's pressed Copy for it.
 pub fn decline(inbox: &Inbox, gestures: u64, why: NoPill) {
@@ -270,6 +284,7 @@ impl Trigger {
             editability: found.editability,
             rect,
             pointer: found.pointer,
+            came,
         })
     }
 
@@ -454,6 +469,7 @@ mod tests {
             editability: Editability::Unknown,
             rect: None,
             pointer: AT,
+            came: Instant::now(),
         }
     }
 
@@ -464,6 +480,21 @@ mod tests {
         assert_eq!(recheck(&candidate, 6, Some(APP)), Err(NoPill::Newer));
         assert_eq!(recheck(&candidate, 5, Some(Pid(8))), Err(NoPill::AppLeft));
         assert_eq!(recheck(&candidate, 5, None), Err(NoPill::AppLeft));
+    }
+
+    #[test]
+    fn a_key_after_the_gesture_s_end_turns_it_down_and_one_before_does_not() {
+        let candidate = candidate();
+        let came = candidate.came;
+        assert_eq!(no_key_since(&candidate, None), Ok(()), "no key yet");
+        let before = came - Duration::from_millis(1);
+        assert_eq!(no_key_since(&candidate, Some(before)), Ok(()));
+        assert_eq!(no_key_since(&candidate, Some(came)), Ok(()), "not after");
+        let after = came + Duration::from_millis(1);
+        assert_eq!(
+            no_key_since(&candidate, Some(after)),
+            Err(NoPill::KeyPressed)
+        );
     }
 
     #[test]
@@ -550,7 +581,8 @@ mod tests {
             }
         });
         let (end, gestures) = rig.gesture(end());
-        let considered = trigger.consider(&rig.inbox, end, gestures, Instant::now());
+        let came = Instant::now();
+        let considered = trigger.consider(&rig.inbox, end, gestures, came);
         assert_eq!(
             considered,
             Considered::Show(Candidate {
@@ -564,6 +596,7 @@ mod tests {
                 editability: Editability::Editable,
                 rect: Some(RECT),
                 pointer: AT,
+                came,
             })
         );
         assert_eq!(*asked.lock().unwrap(), [Some(AT)], "the rect at the end");

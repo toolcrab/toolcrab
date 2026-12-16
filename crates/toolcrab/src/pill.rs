@@ -14,6 +14,8 @@ mod test_support;
 mod trigger;
 mod view;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -25,7 +27,8 @@ use gpui::{App, BorrowAppContext, Global, Task};
 use toolcrab_clipboard::{QuickAction, Readiness};
 use toolcrab_core::selection::{CopiedState, Inbox, Listener, PressEngine, SelectionHub};
 use toolcrab_platform::{
-    ActivationWatch, CaretSide, Display, Editability, Pid, PointerEvent, PointerWatch, ScreenRect,
+    ActivationWatch, CaretSide, Display, Editability, HotkeyRegistration, Pid, PointerEvent,
+    PointerWatch, ScreenRect,
 };
 use toolcrab_ui::panel::selection_frame;
 
@@ -34,7 +37,7 @@ pub use act::{read_aloud_readiness, ready_action};
 pub use close::{Closed, Countdown};
 use close::{Closer, Event};
 pub use trigger::PillSource;
-use trigger::{Candidate, NoPill, Trigger, decline, recheck};
+use trigger::{Candidate, NoPill, Trigger, decline, no_key_since, recheck};
 
 /// A pill to show.
 pub struct Shown {
@@ -106,6 +109,8 @@ pub enum Msg {
     Pointer(PointerEvent),
     /// Another app came to the front while a pill is shown.
     AppSwitched,
+    /// A key went down while a pill is shown.
+    KeyDown,
     /// A timeout may be due.
     Tick,
     /// One of the pill's buttons was clicked; its copied text stays for the button.
@@ -168,15 +173,21 @@ impl Default for Denied {
 pub struct Watches {
     pub _pointer: Option<Box<dyn PointerWatch>>,
     pub _apps: Option<Box<dyn ActivationWatch>>,
+    pub _keys: Option<Box<dyn HotkeyRegistration>>,
 }
+
+/// When the last key went down, as the key watch notes it on the main thread; `None` before the
+/// first.
+pub type LastKey = Rc<Cell<Option<Instant>>>;
 
 /// What the pill asks of the system; fakes in tests.
 pub struct Platform {
     /// The selection's rect at a point (`selection_bounds`); on the worker.
     pub bounds: fn(Option<(f64, f64)>) -> Option<ScreenRect>,
     pub displays: fn() -> Vec<Display>,
-    /// Starts the pointer and app watches, which send to `events` while `shown` holds.
-    pub watch: fn(&Events, &Arc<AtomicBool>) -> Watches,
+    /// Starts the pointer, app and key watches, which send to `events` while `shown` holds;
+    /// the key watch also notes each key's time in `last_key`.
+    pub watch: fn(&Events, &Arc<AtomicBool>, &LastKey) -> Watches,
     pub calm: Duration,
     /// Starts the worker of run `run` on `inbox` (`spawn_worker`).
     pub worker: fn(Trigger, Inbox, Events, u64) -> std::io::Result<()>,
@@ -215,9 +226,9 @@ fn spawn_worker(trigger: Trigger, inbox: Inbox, events: Events, run: u64) -> std
     Ok(())
 }
 
-/// The pointer watch and the app watch, each when the system has it; each sends only while a
-/// pill is shown.
-fn system_watches(events: &Events, shown: &Arc<AtomicBool>) -> Watches {
+/// The pointer, app and key watches, each when the system has it; each sends only while a pill
+/// is shown. The key watch notes each key's time in `last_key` all along.
+fn system_watches(events: &Events, shown: &Arc<AtomicBool>, last_key: &LastKey) -> Watches {
     let pointer = {
         let (events, shown) = (events.clone(), shown.clone());
         toolcrab_platform::watch_pointer(Box::new(move |event| {
@@ -234,12 +245,24 @@ fn system_watches(events: &Events, shown: &Arc<AtomicBool>) -> Watches {
             }
         }))
     };
+    let keys = {
+        let (events, shown, last_key) = (events.clone(), shown.clone(), last_key.clone());
+        toolcrab_platform::watch_key_downs(Box::new(move || {
+            last_key.set(Some(Instant::now()));
+            if shown.load(Ordering::SeqCst) {
+                events.send(Msg::KeyDown);
+            }
+        }))
+    };
     Watches {
         _pointer: pointer
             .map_err(|error| log::warn!("the pill cannot watch the pointer: {error:#}"))
             .ok(),
         _apps: apps
             .map_err(|error| log::debug!("pill: no app switch watch, {error:#}"))
+            .ok(),
+        _keys: keys
+            .map_err(|error| log::debug!("pill: no key watch, {error:#}"))
             .ok(),
     }
 }
@@ -261,6 +284,7 @@ pub struct Pill {
     closer: Closer,
     /// Whether a pill is shown, for the watches' callbacks.
     shown: Arc<AtomicBool>,
+    last_key: LastKey,
     /// The tick due at the shown pill's timeout, and when.
     tick: Option<(Instant, Task<()>)>,
     /// The countdown the sink was told last.
@@ -345,6 +369,7 @@ fn install(
         running: None,
         closer: Closer::default(),
         shown: Arc::default(),
+        last_key: Rc::default(),
         tick: None,
         countdown: None,
         window: true,
@@ -444,7 +469,7 @@ impl Pill {
         self.running = Some(Running {
             listener,
             inbox,
-            _watches: (self.platform.watch)(&self.events, &self.shown),
+            _watches: (self.platform.watch)(&self.events, &self.shown, &self.last_key),
         });
         self.denied.set(false);
         log::info!("pill: switched on");
@@ -473,6 +498,7 @@ impl Pill {
             Msg::Pointer(PointerEvent::Moved(x, y)) => self.close_with(Event::Moved((x, y)), cx),
             Msg::Pointer(PointerEvent::Up(..)) => {}
             Msg::AppSwitched => self.close_with(Event::AppSwitched, cx),
+            Msg::KeyDown => self.close_with(Event::KeyDown, cx),
             Msg::Tick => {
                 // An early tick closes nothing; the next `schedule` arms a new one.
                 self.tick = None;
@@ -494,7 +520,9 @@ impl Pill {
         };
         let inbox = running.inbox.clone();
         let gestures = candidate.gestures;
-        if let Err(why) = recheck(&candidate, inbox.gestures(), inbox.source().front()) {
+        if let Err(why) = recheck(&candidate, inbox.gestures(), inbox.source().front())
+            .and_then(|()| no_key_since(&candidate, self.last_key.get()))
+        {
             return decline(&inbox, gestures, why);
         }
         self.quick_read(&candidate, &inbox, cx);
@@ -746,6 +774,7 @@ mod tests {
 
     impl PointerWatch for FakeWatch {}
     impl ActivationWatch for FakeWatch {}
+    impl HotkeyRegistration for FakeWatch {}
 
     fn live_watches() -> usize {
         LIVE_WATCHES.with(Cell::get)
@@ -768,9 +797,10 @@ mod tests {
                     scale: 2.0,
                 }]
             },
-            watch: |_, _| Watches {
+            watch: |_, _, _| Watches {
                 _pointer: Some(FakeWatch::boxed()),
                 _apps: Some(FakeWatch::boxed()),
+                _keys: Some(FakeWatch::boxed()),
             },
             calm: Duration::ZERO,
             // The test drives the worker's steps itself: the test scheduler allows one thread.
@@ -908,7 +938,11 @@ mod tests {
             (running.listener.watching(), running.listener.fetching())
         });
         assert!(watching && fetching);
-        assert_eq!(live_watches(), 2, "the pointer and the app watches");
+        assert_eq!(
+            live_watches(),
+            3,
+            "the pointer, the app and the key watches"
+        );
         cx.update(|cx| set_on(false, cx));
         assert!(cx.update(|cx| cx.global::<Pill>().running.is_none()));
         assert_eq!(live_watches(), 0, "dropped");
@@ -916,7 +950,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(rig.told(), [], "nothing shown");
         cx.update(|cx| set_on(true, cx));
-        assert_eq!(live_watches(), 2, "on again");
+        assert_eq!(live_watches(), 3, "on again");
         assert_eq!(rig.shown(cx), 1, "a new listener");
     }
 
@@ -1136,6 +1170,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_key_closes_the_pill_and_forgets_the_copied_text(cx: &mut TestAppContext) {
+        let rig = on(cx);
+        rig.shown(cx);
+        let _press = rig.press(cx);
+        send(Msg::KeyDown, cx);
+        assert_eq!(
+            rig.told().last(),
+            Some(&Told::Closed(CloseReason::KeyPress))
+        );
+        assert!(!cx.update(|cx| cx.global::<Pill>().shown.load(Ordering::SeqCst)));
+        assert_eq!(inbox(cx).copied(), CopiedState::Empty, "forgotten");
+    }
+
+    #[gpui::test]
     fn a_new_pill_replaces_the_shown_one(cx: &mut TestAppContext) {
         let rig = on(cx);
         assert_eq!(rig.shown(cx), 1);
@@ -1167,7 +1215,7 @@ mod tests {
         assert_eq!(live_watches(), 0);
         with(true, cx);
         assert!(cx.update(|cx| cx.global::<Pill>().running.is_some()), "on");
-        assert_eq!(live_watches(), 2);
+        assert_eq!(live_watches(), 3);
     }
 
     #[gpui::test]
@@ -1197,6 +1245,7 @@ mod tests {
             editability: Editability::Editable,
             rect: None,
             pointer: test_support::AT,
+            came: Instant::now(),
         }
     }
 
@@ -1249,6 +1298,49 @@ mod tests {
             cx,
         );
         assert!(matches!(rig.told()[..], [Told::Shown { .. }]));
+    }
+
+    #[gpui::test]
+    fn a_key_after_the_gesture_s_end_means_no_pill_and_no_read_and_one_before_does_not(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, _ready, runs) = reader(cx);
+        apply_settings(selection(true, "read_aloud"), cx);
+        assert!(rig.selection.click());
+        let (gestures, run) = (inbox(cx).gestures(), run(cx));
+        let _press = rig.press(cx);
+        let typed = Candidate {
+            editability: Editability::ReadOnly,
+            ..candidate(gestures, Some(APP))
+        };
+        let key = typed.came + Duration::from_millis(1);
+        cx.update(|cx| cx.global::<Pill>().last_key.set(Some(key)));
+        send(
+            Msg::Found {
+                run,
+                candidate: typed.clone(),
+            },
+            cx,
+        );
+        assert_eq!(rig.told(), [], "no pill");
+        assert_eq!(ran(&runs), Vec::<String>::new(), "no quick read");
+        assert_eq!(inbox(cx).copied(), CopiedState::Empty, "forgotten");
+        let later = Candidate {
+            came: key + Duration::from_millis(1),
+            ..typed
+        };
+        send(
+            Msg::Found {
+                run,
+                candidate: later,
+            },
+            cx,
+        );
+        assert!(
+            matches!(rig.told()[..], [Told::Shown { .. }]),
+            "the key came before"
+        );
+        assert_eq!(ran(&runs), ["hello world"]);
     }
 
     /// `[selection]` with `buttons` and `quick_action`.
@@ -1336,7 +1428,7 @@ mod tests {
         assert!(!running(cx), "neither wanted");
         apply_settings(selection(false, "read_aloud"), cx);
         assert!(running(cx), "the listener runs for Read aloud");
-        assert_eq!(live_watches(), 2);
+        assert_eq!(live_watches(), 3);
         let before = run(cx);
         rig.gesture(cx);
         assert_eq!(ran(&runs), ["hello world"], "read by itself");
