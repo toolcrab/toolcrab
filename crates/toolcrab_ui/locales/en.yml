@@ -1878,6 +1878,8 @@ text:
   selection:
     summarize: "Summarize the selected text"
     translate: "Translate the selected text"
+  window:
+    paste: "Paste this text over the selection"
 
 timer:
   action:

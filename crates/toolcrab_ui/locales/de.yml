@@ -1852,6 +1852,8 @@ text:
   selection:
     summarize: "Markierten Text zusammenfassen"
     translate: "Markierten Text übersetzen"
+  window:
+    paste: "Diesen Text anstelle der Auswahl einfügen"
 
 timer:
   action:

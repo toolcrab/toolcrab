@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{App, Context, Global, Window};
 use toolcrab_platform::keeper::{self, Kept};
-use toolcrab_platform::{Capabilities, Capability, PASTE_DELAY, Pasteboard, Pid};
+use toolcrab_platform::{Capabilities, Capability, Editability, PASTE_DELAY, Pasteboard, Pid};
 
 use crate::copy::OpenBoard;
 
@@ -172,9 +172,26 @@ fn paste_into_app_with(
 }
 
 /// Whether a paste meant for the app `shown_for` goes to the app in front now (`front`): the
-/// same app, both known.
-pub fn pastes_into(shown_for: Option<Pid>, front: Option<Pid>) -> bool {
+/// same app, both known. `Id` is how the caller names an app (a `Pid`, an `AppId`).
+pub fn pastes_into<Id: PartialEq>(shown_for: Option<Id>, front: Option<Id>) -> bool {
     shown_for.is_some() && shown_for == front
+}
+
+/// Whether Paste is offered at a selection where it is `editability`: the place takes text
+/// and the session sends the paste keys (`capabilities`) with Accessibility `granted`.
+pub fn pastes(editability: Editability, capabilities: &Capabilities, granted: bool) -> bool {
+    editability.takes_text() && effective_paste(wants_paste(true, capabilities), granted)
+}
+
+/// `pastes` with this session's capabilities and permission; the system is asked only where
+/// the place takes text.
+pub fn system_pastes(editability: Editability) -> bool {
+    editability.takes_text()
+        && pastes(
+            editability,
+            &toolcrab_platform::capabilities(),
+            toolcrab_platform::accessibility_granted(),
+        )
 }
 
 /// The OS calls a paste makes; fakes in tests.
@@ -322,17 +339,9 @@ struct Pending {
 impl Global for Pending {}
 
 impl Pending {
-    /// A new copy's id; the first one sets the store up and the quit hook that flushes it.
+    /// A new copy's id; the first one sets the store up.
     fn next_id(cx: &mut App) -> u64 {
-        if !cx.has_global::<Pending>() {
-            cx.set_global(Pending::default());
-            cx.on_app_quit(|cx| {
-                flush_pending(cx);
-                async {}
-            })
-            .detach();
-        }
-        let pending = cx.global_mut::<Pending>();
+        let pending = cx.default_global::<Pending>();
         pending.next += 1;
         pending.next
     }
@@ -343,7 +352,8 @@ impl Pending {
 }
 
 /// At quit: a put-back still to come is done at once, and a copy whose keys did not go out is
-/// left as a plain copy. On the main thread, as the app ends right after.
+/// left as a plain copy. On the main thread, as the app ends right after. Called by the app's
+/// one quit hook, before it releases the put-back for the next run (`release_put_back`).
 pub fn flush_pending(cx: &mut App) {
     if !cx.has_global::<Pending>() {
         return;
@@ -423,7 +433,44 @@ mod tests {
             "the app in front is not known"
         );
         assert!(!pastes_into(None, other), "not known where it showed");
-        assert!(!pastes_into(None, None));
+        assert!(!pastes_into::<Pid>(None, None));
+    }
+
+    #[test]
+    fn a_text_is_pasted_only_into_the_app_still_in_front_by_its_app_id() {
+        use toolcrab_platform::AppId;
+        let (shown_for, other) = (
+            Some(AppId::bundle("com.example.Notes")),
+            Some(AppId::bundle("com.example.Mail")),
+        );
+        assert!(pastes_into(shown_for.clone(), shown_for.clone()));
+        assert!(!pastes_into(shown_for.clone(), other.clone()));
+        assert!(!pastes_into(shown_for, None));
+        assert!(!pastes_into(None, other));
+        assert!(!pastes_into::<AppId>(None, None));
+    }
+
+    #[test]
+    fn paste_is_offered_where_the_place_takes_text_and_a_paste_can_work() {
+        use toolcrab_platform::Support;
+        let all = Capabilities::ALL;
+        let without = all.with(Capability::SyntheticPaste, Support::Absent);
+        for editability in [Editability::Editable, Editability::Unknown] {
+            assert!(pastes(editability, &all, true), "{editability:?}");
+            assert!(
+                !pastes(editability, &without, true),
+                "{editability:?}: the session sends no paste keys"
+            );
+            assert!(
+                !pastes(editability, &all, false),
+                "{editability:?}: no Accessibility"
+            );
+        }
+        assert!(
+            !pastes(Editability::ReadOnly, &all, true),
+            "the place takes no text"
+        );
+        assert!(!system_pastes(Editability::ReadOnly));
     }
 
     const JUST_BELOW: Duration = FOCUS_WAIT.saturating_sub(Duration::from_millis(1));

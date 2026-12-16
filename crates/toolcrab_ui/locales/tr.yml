@@ -1852,6 +1852,8 @@ text:
   selection:
     summarize: "Seçili metni özetle"
     translate: "Seçili metni çevir"
+  window:
+    paste: "Bu metni seçimin yerine yapıştır"
 
 timer:
   action:

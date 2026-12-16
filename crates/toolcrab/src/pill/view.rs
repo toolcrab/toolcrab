@@ -519,7 +519,7 @@ pub struct WindowSink {
     view: Option<Entity<PillView>>,
     /// Whether the system asks for reduced motion now.
     reduce_motion: fn() -> bool,
-    /// Whether Paste is offered at a place of this editability now (`act::pastes`).
+    /// Whether Paste is offered now at a place of this editability (`paste::pastes`, toolcrab_ui).
     pastes: fn(Editability) -> bool,
     paste: PasteInto,
 }
@@ -533,7 +533,7 @@ impl WindowSink {
             laid: None,
             view: None,
             reduce_motion: toolcrab_platform::reduce_motion,
-            pastes: act::system_pastes,
+            pastes: toolcrab_ui::paste::system_pastes,
             paste: act::system_paste(),
         }
     }

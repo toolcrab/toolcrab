@@ -346,6 +346,7 @@ pub fn start_features(cx: &mut App) {
             log::warn!("read aloud: the speech helper may outlive the app");
         }
         // After the clipboard history stopped, so it does not record the release as a copy.
+        toolcrab_ui::paste::flush_pending(cx);
         if let Ok(pasteboard) = toolcrab_platform::system_pasteboard()
             && let Err(error) = pasteboard.release_put_back()
         {

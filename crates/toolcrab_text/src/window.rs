@@ -25,7 +25,8 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_platform::{
-    ActivationWatch, AppId, CaretSide, Display, HotkeyRegistration, Pasteboard, ScreenRect,
+    ActivationWatch, AppId, CaretSide, Display, Editability, HotkeyRegistration, Pasteboard,
+    ScreenRect,
 };
 use toolcrab_text_service::actions;
 use toolcrab_text_service::job::{self, Job};
@@ -37,6 +38,7 @@ use toolcrab_ui::action_row::{
 use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::feature::{Given, Origin, read_given, registered_actions, run_if_ready};
 use toolcrab_ui::panel::{self, PopupWindow};
+use toolcrab_ui::paste::{self, PasteOs};
 use toolcrab_ui::popup_tip::PopupTips;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{copy, follow, host, labelled_icon_button, t, tokens};
@@ -74,6 +76,10 @@ struct System {
     model: fn(&App) -> bool,
     /// Opens the pasteboard Copy writes to (`toolcrab_platform::system_pasteboard`).
     board: fn() -> anyhow::Result<Box<dyn Pasteboard>>,
+    /// Whether Paste is offered at a place of this editability (`paste::system_pastes`).
+    pastes: fn(Editability) -> bool,
+    /// The OS calls of Paste (`PasteOs::system`).
+    paste: fn() -> PasteOs,
 }
 
 /// An activation watch, held as a hold of `EscapeHold`.
@@ -188,6 +194,8 @@ enum Event {
     Button,
     /// Its Copy button copied the text shown.
     Copy,
+    /// Its Paste button started the paste of the text shown.
+    Paste,
     Escape,
     /// An app other than Toolcrab became active; the app in front now, when known.
     Activated(Option<AppId>),
@@ -198,6 +206,7 @@ enum Event {
 enum Why {
     Button,
     Copy,
+    Paste,
     Escape,
     OtherApp,
 }
@@ -207,6 +216,7 @@ impl Why {
         match self {
             Why::Button => "its close button",
             Why::Copy => "copy",
+            Why::Paste => "paste",
             Why::Escape => "Escape",
             Why::OtherApp => "another app in front",
         }
@@ -219,6 +229,7 @@ fn closes(event: &Event, app: Option<&AppId>) -> Option<Why> {
     match event {
         Event::Button => Some(Why::Button),
         Event::Copy => Some(Why::Copy),
+        Event::Paste => Some(Why::Paste),
         Event::Escape => Some(Why::Escape),
         Event::Activated(front) => {
             (app.is_none() || front.as_ref() != app).then_some(Why::OtherApp)
@@ -238,6 +249,8 @@ pub(crate) fn install(service: TextService, cx: &mut App) {
             languages: toolcrab_platform::preferred_languages,
             model: crate::ui_contract::model_ready,
             board: toolcrab_platform::system_pasteboard,
+            pastes: paste::system_pastes,
+            paste: PasteOs::system,
         },
         service,
         cx,
@@ -317,8 +330,13 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
         system: (system.languages)(),
     };
     let read_aloud = read_aloud(cx).is_some_and(|action| (action.ready)(cx));
+    let pastes = given
+        .origin
+        .as_ref()
+        .is_some_and(|origin| origin.app.is_some() && (system.pastes)(origin.editability));
     let view = cx.new(|_| TextView {
         read_aloud,
+        pastes,
         ..TextView::new(Work::new(given.text, None), model, languages)
     });
     let job = run(id, action, None, &view, cx);
@@ -578,6 +596,26 @@ fn copy_shown(cx: &mut App) {
     on(Event::Copy, cx);
 }
 
+/// Paste: the text shown goes in place of the selection (`paste::paste_text`) while the app it
+/// was selected in is in front, at the click and again before the keys; the window closes once
+/// the paste started. Nothing while a run is at work or with no window shown; the window stays,
+/// its text kept, when another app is in front.
+fn paste_shown(cx: &mut App) {
+    let Some(text) = idle_text(cx) else {
+        return;
+    };
+    let Some((system, app)) = cx
+        .try_global::<TextWindow>()
+        .and_then(|window| Some((window.system, window.shown.as_ref()?.app.clone())))
+    else {
+        return;
+    };
+    let still_in_front = move || paste::pastes_into(app.clone(), (system.front)());
+    if paste::paste_text((system.paste)(), text, still_in_front, |_| {}, cx) {
+        on(Event::Paste, cx);
+    }
+}
+
 /// Read aloud: the read aloud action runs on the text shown, after this turn, as it may open a
 /// window; the window stays. Nothing while a run is at work, with no window shown, or when the
 /// action is no longer ready.
@@ -650,6 +688,9 @@ struct TextView {
     model: bool,
     /// The read aloud action was ready when the window showed: Read aloud is offered.
     read_aloud: bool,
+    /// When the window showed, the selection's place took text in a known app and a paste
+    /// could work there (`System::pastes`): Paste is offered.
+    pastes: bool,
     /// What the rule needs besides the text; the remembered one changes with a stored pick.
     languages: Languages,
     /// The Translate button for the text shown (`Languages::button`), made again only when that
@@ -669,6 +710,7 @@ impl TextView {
             work,
             model,
             read_aloud: false,
+            pastes: false,
             languages,
             translate: action_row::translate(None, &[], None),
             paragraphs: Vec::new(),
@@ -832,6 +874,15 @@ impl Render for TextView {
                     .on_click(|_, _, cx| read_shown(cx));
             right.push(tips.tipped("text-window-read-aloud-tip", Some(title), button));
         }
+        if self.pastes {
+            let label: SharedString = t!("menus.edit.paste").into();
+            let button = labelled_icon_button("text-window-paste", copy::PASTE_ICON, label)
+                .disabled(at_work)
+                .debug_selector(|| "text-window-paste".into())
+                .on_click(|_, _, cx| paste_shown(cx));
+            let tip: SharedString = t!("text.window.paste").into();
+            right.push(tips.tipped("text-window-paste-tip", Some(tip), button));
+        }
         let title: SharedString = t!("menus.edit.copy").into();
         let button = labelled_icon_button("text-window-copy", copy::COPY_ICON, title.clone())
             .disabled(at_work)
@@ -900,8 +951,10 @@ mod tests {
     use toolcrab_core::testing::{capture_logs, logged};
     use toolcrab_core::{Feature as _, Settings};
     use toolcrab_llm::fake::{FakeEngine, Reply};
-    use toolcrab_platform::keeper::Board;
-    use toolcrab_platform::{DisplayId, Editability, PasteboardContent, RichText};
+    use toolcrab_platform::keeper::{Board, RESTORE_DELAY};
+    use toolcrab_platform::{
+        Capabilities, DisplayId, PASTE_DELAY, PasteboardContent, PasteboardRead, RichText,
+    };
     use toolcrab_text_service::actions;
     use toolcrab_text_service::testing::Gate;
     use toolcrab_ui::popup_tip::Tip;
@@ -923,6 +976,10 @@ mod tests {
         static ACTIVATION_LIVE: Cell<usize> = const { Cell::new(0) };
         static FRONT: RefCell<Option<AppId>> = const { RefCell::new(None) };
         static BOARD: RefCell<SharedBoard> = RefCell::new(SharedBoard::new(Board::default()));
+        /// Whether the session sends the paste keys with Accessibility granted.
+        static PASTE_ALLOWED: Cell<bool> = const { Cell::new(true) };
+        /// What the board held each time the paste keys went out.
+        static KEYS: RefCell<Vec<Option<(PasteboardContent, bool)>>> = RefCell::default();
     }
 
     /// A fake watch; dropping it counts it gone.
@@ -961,6 +1018,34 @@ mod tests {
 
     fn fake_front() -> Option<AppId> {
         FRONT.with(|front| front.borrow().clone())
+    }
+
+    /// The real rule, with `PASTE_ALLOWED` for the session's keys and permission.
+    fn fake_pastes(editability: Editability) -> bool {
+        paste::pastes(
+            editability,
+            &Capabilities::ALL,
+            PASTE_ALLOWED.with(Cell::get),
+        )
+    }
+
+    fn fake_keys() -> anyhow::Result<()> {
+        let held = BOARD.with(|board| board.borrow().0.held());
+        KEYS.with(|keys| keys.borrow_mut().push(held));
+        Ok(())
+    }
+
+    /// `BOARD` and keys that record, with Toolcrab never the active app.
+    fn fake_paste() -> PasteOs {
+        PasteOs {
+            board: Arc::new(fake_board),
+            is_active: || false,
+            send_keys: fake_keys,
+        }
+    }
+
+    fn sent_keys() -> Vec<Option<(PasteboardContent, bool)>> {
+        KEYS.with(|keys| keys.borrow().clone())
     }
 
     /// The watches held now: Escape's, the activations'.
@@ -1053,6 +1138,8 @@ mod tests {
     ) {
         // A run's events wake its follower from the job's thread, outside the test scheduler.
         cx.executor().allow_parking();
+        PASTE_ALLOWED.with(|allowed| allowed.set(true));
+        KEYS.with(|keys| keys.borrow_mut().clear());
         cx.update(|cx| {
             gpui_component::init(cx);
             cx.set_global(quiet_host());
@@ -1066,6 +1153,8 @@ mod tests {
                     languages,
                     model: |_| true,
                     board: fake_board,
+                    pastes: fake_pastes,
+                    paste: fake_paste,
                 },
                 service,
                 cx,
@@ -2414,6 +2503,166 @@ mod tests {
         until(&view, "the run's end", ended, cx);
     }
 
+    const NOTES: &str = "com.example.notes";
+
+    /// A new board behind the window's Copy and Paste, holding the user's "X"; it is returned.
+    fn board_holding_x() -> SharedBoard {
+        let board = SharedBoard::new(Board::holding(PasteboardRead::Content {
+            content: PasteboardContent::Text("X".into()),
+            source_app: None,
+            rich: RichText::default(),
+        }));
+        BOARD.with(|shared| *shared.borrow_mut() = board.clone());
+        board
+    }
+
+    fn held(text: &str, concealed: bool) -> Option<(PasteboardContent, bool)> {
+        Some((PasteboardContent::Text(text.into()), concealed))
+    }
+
+    fn after(elapsed: Duration, cx: &mut TestAppContext) {
+        cx.executor().advance_clock(elapsed);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn paste_shows_only_where_the_selection_takes_text_in_a_known_app_and_a_paste_can_work(
+        cx: &mut TestAppContext,
+    ) {
+        installed_on(desk, cx);
+        let at = |editability, app: Option<&str>| {
+            Some(Origin {
+                editability,
+                ..origin(app, Some(rect(300.0, 200.0, 200.0, 20.0)))
+            })
+        };
+        for (origin, allowed, offered, case) in [
+            (
+                at(Editability::Editable, Some(NOTES)),
+                true,
+                true,
+                "editable",
+            ),
+            (at(Editability::Unknown, Some(NOTES)), true, true, "unknown"),
+            (
+                at(Editability::ReadOnly, Some(NOTES)),
+                true,
+                false,
+                "read-only",
+            ),
+            (at(Editability::Editable, None), true, false, "no app"),
+            (None, true, false, "no origin"),
+            (
+                at(Editability::Editable, Some(NOTES)),
+                false,
+                false,
+                "not allowed",
+            ),
+        ] {
+            PASTE_ALLOWED.with(|cell| cell.set(allowed));
+            let (frame, _) = place(origin.as_ref(), &desk()).expect("a frame");
+            let given = given("Hello there", origin);
+            cx.update(|cx| show(translate::ID, translate::ACTION, given, cx));
+            until(&view(cx), "the run's end", ended, cx);
+            assert_eq!(
+                view(cx).read_with(cx, |view, _| view.pastes),
+                offered,
+                "{case}"
+            );
+            let window = hosted(frame, cx);
+            assert_eq!(
+                window.debug_bounds("text-window-paste").is_some(),
+                offered,
+                "{case}"
+            );
+            assert!(window.debug_bounds("text-window-copy").is_some(), "{case}");
+        }
+    }
+
+    #[gpui::test]
+    fn paste_puts_the_result_shown_over_the_selection_then_the_clipboard_back_and_closes_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        capture_logs();
+        let mut rig = rig("window-paste");
+        rig.feature.start().unwrap();
+        let engine = rig.holder.engine();
+        installed_over(
+            desk,
+            english_then_russian,
+            rig.feature.service().clone(),
+            cx,
+        );
+        let board = board_holding_x();
+        engine.reply(Reply::text("Hola amigo"));
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), Some(NOTES), cx);
+        until(&view(cx), "the translation's end", ended, cx);
+        let window = hosted(frame, cx);
+        hover(window, frame, "text-window-paste-tip");
+        let (tip, _) = tips(cx).shown().expect("the tooltip");
+        assert_eq!(tip, toolcrab_ui::tooltip::text(t!("text.window.paste")));
+
+        FRONT.with(|front| *front.borrow_mut() = Some(AppId::bundle(NOTES)));
+        press(window, "text-window-paste");
+        assert_eq!(shown(cx), None, "closed before the keys");
+        assert!(sent_keys().is_empty());
+        let closed = format!("text window: closed for {} by paste", translate::ID);
+        assert!(logged().iter().any(|line| line.contains(&closed)));
+        after(PASTE_DELAY, cx);
+        assert_eq!(sent_keys(), [held("Hola amigo", true)], "the result, once");
+        after(RESTORE_DELAY, cx);
+        assert_eq!(board.0.held(), held("X", true), "put back");
+        assert_eq!(sent_keys().len(), 1);
+        assert_eq!(live(), (0, 0), "nothing watched");
+    }
+
+    #[gpui::test]
+    fn paste_with_another_app_in_front_keeps_the_window_and_its_text(cx: &mut TestAppContext) {
+        installed_on(desk, cx);
+        let board = board_holding_x();
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), Some(NOTES), cx);
+        let view = view(cx);
+        until(&view, "the run's end", ended, cx);
+        let before = seen(&view, cx).0;
+        let window = hosted(frame, cx);
+        FRONT.with(|front| *front.borrow_mut() = Some(AppId::bundle("com.example.mail")));
+        press(window, "text-window-paste");
+        assert!(shown(cx).is_some(), "the window stays");
+        assert_eq!(seen(&view, cx).0, before);
+        after(RESTORE_DELAY * 2, cx);
+        assert!(board.0.writes().is_empty(), "the board untouched");
+        assert!(sent_keys().is_empty());
+        assert!(shown(cx).is_some());
+    }
+
+    #[gpui::test]
+    fn while_a_run_is_at_work_paste_is_disabled_and_a_click_does_nothing(cx: &mut TestAppContext) {
+        let (rig, starts, pass) = gated("window-paste-busy");
+        let engine = rig.holder.engine();
+        engine.reply(Reply::text("Hola"));
+        installed_over(
+            desk,
+            english_then_russian,
+            rig.feature.service().clone(),
+            cx,
+        );
+        let board = board_holding_x();
+        FRONT.with(|front| *front.borrow_mut() = Some(AppId::bundle(NOTES)));
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), Some(NOTES), cx);
+        let view = view(cx);
+        starts.recv_timeout(WAIT).unwrap();
+        let window = hosted(frame, cx);
+        press(window, "text-window-paste");
+        cx.update(paste_shown);
+        after(RESTORE_DELAY * 2, cx);
+        assert!(board.0.writes().is_empty());
+        assert!(sent_keys().is_empty());
+        assert!(shown(cx).is_some(), "still shown");
+        assert_eq!(at_work(&view, cx), Some(actions::TRANSLATE));
+        pass.send(()).unwrap();
+        until(&view, "the run's end", ended, cx);
+    }
+
     #[gpui::test]
     fn the_right_group_fits_beside_the_left_group_in_every_locale(cx: &mut TestAppContext) {
         let mut rig = rig("window-right-fit");
@@ -2427,7 +2676,7 @@ mod tests {
         );
         register_reader(&Rc::new(Cell::new(true)), cx);
         engine.reply(Reply::text(RUSSIAN));
-        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), None, cx);
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), Some(NOTES), cx);
         let view = view(cx);
         until(&view, "the translation's end", ended, cx);
         assert!(
@@ -2450,6 +2699,7 @@ mod tests {
             "text-window-action-translate-tip",
             "text-window-action-undo-tip",
             "text-window-read-aloud-tip",
+            "text-window-paste-tip",
             "text-window-copy-tip",
         ]
         .into_iter()
@@ -2476,7 +2726,7 @@ mod tests {
         let (_, start, end) = row[1];
         let translate = end - start;
         let icon = action_row::ICON_BUTTON;
-        let right = [icon, icon];
+        let right = [icon, icon, icon];
         let room = action_row::left_room(SIZE.0, &right, translate);
         let locales = toolcrab_ui::i18n::available();
         assert_eq!(locales.len(), 12);

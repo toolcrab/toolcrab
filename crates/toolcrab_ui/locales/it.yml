@@ -1899,6 +1899,8 @@ text:
   selection:
     summarize: "Riassumi il testo selezionato"
     translate: "Traduci il testo selezionato"
+  window:
+    paste: "Incolla questo testo al posto della selezione"
 
 timer:
   action:

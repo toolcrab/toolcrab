@@ -1808,6 +1808,8 @@ text:
   selection:
     summarize: "選択したテキストを要約"
     translate: "選択したテキストを翻訳"
+  window:
+    paste: "選択範囲にこのテキストを貼り付ける"
 
 timer:
   action:

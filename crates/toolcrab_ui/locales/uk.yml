@@ -1940,6 +1940,8 @@ text:
   selection:
     summarize: "Стисло викласти виділений текст"
     translate: "Перекласти виділений текст"
+  window:
+    paste: "Вставити цей текст замість виділеного"
 
 timer:
   action:

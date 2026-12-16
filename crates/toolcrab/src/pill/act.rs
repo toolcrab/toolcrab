@@ -18,7 +18,7 @@ use toolcrab_clipboard::{ClipboardSettings, QuickAction, Readiness, SELECTION, S
 use toolcrab_core::Settings;
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::selection::{Fetched, Inbox, Prepared, PressEngine};
-use toolcrab_platform::{AppId, Capabilities, CopyOffer, Editability, Pasteboard, Pid};
+use toolcrab_platform::{AppId, CopyOffer, Editability, Pasteboard, Pid};
 use toolcrab_ui::feature::{
     Given, Origin, SelectionAction, read_given, registered_actions, run_if_ready,
 };
@@ -81,7 +81,7 @@ impl PillButton {
 }
 
 /// The pill's buttons now: each of `actions` that is ready, in order, then Copy, then Paste
-/// when `paste` (`pastes`).
+/// when `paste` (`toolcrab_ui::paste::pastes`).
 pub fn buttons(actions: Vec<SelectionAction>, paste: bool, cx: &App) -> Vec<PillButton> {
     actions
         .into_iter()
@@ -90,27 +90,6 @@ pub fn buttons(actions: Vec<SelectionAction>, paste: bool, cx: &App) -> Vec<Pill
         .chain([PillButton::Copy])
         .chain(paste.then_some(PillButton::Paste))
         .collect()
-}
-
-/// Whether Paste is offered at a selection where it is `editability`: the place takes text
-/// and the session sends the paste keys (`capabilities`) with Accessibility `granted`.
-pub fn pastes(editability: Editability, capabilities: &Capabilities, granted: bool) -> bool {
-    editability.takes_text()
-        && toolcrab_ui::paste::effective_paste(
-            toolcrab_ui::paste::wants_paste(true, capabilities),
-            granted,
-        )
-}
-
-/// `pastes` with this session's capabilities and permission; the system is asked only where
-/// the place takes text.
-pub fn system_pastes(editability: Editability) -> bool {
-    editability.takes_text()
-        && pastes(
-            editability,
-            &toolcrab_platform::capabilities(),
-            toolcrab_platform::accessibility_granted(),
-        )
 }
 
 /// The id of the selection action that quick action `action` runs; `None` for those the
@@ -918,7 +897,8 @@ mod tests {
 
     #[gpui::test]
     fn paste_comes_right_after_copy_where_a_paste_can_work(cx: &mut TestAppContext) {
-        use toolcrab_platform::{Capability, Support};
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        use toolcrab_ui::paste::{pastes, system_pastes};
         let (yes, runs) = (Rc::new(Cell::new(true)), Runs::default());
         let all = Capabilities::ALL;
         let without = all.with(Capability::SyntheticPaste, Support::Absent);
