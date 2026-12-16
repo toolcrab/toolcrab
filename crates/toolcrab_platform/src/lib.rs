@@ -68,8 +68,8 @@ pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};
 pub use geometry::{
     Caret, CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, MAX_FIELD_HEIGHT,
-    bottom_centre, caret_clearance, caret_known, caret_side, click_anchor, display_holding,
-    display_under, near_caret, near_selection,
+    below_selection, bottom_centre, caret_clearance, caret_known, caret_side, click_anchor,
+    display_holding, display_under, near_caret, near_selection,
 };
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,

@@ -86,20 +86,44 @@ pub fn selection_frame(
     displays: &[Display],
     size: (f64, f64),
 ) -> Option<ScreenRect> {
+    Some(toolcrab_platform::near_selection(
+        selection,
+        pointer,
+        visible_at(pointer, displays)?,
+        size,
+        SELECTION_GAP,
+    ))
+}
+
+/// The frame of a result window of `size` points by a text selection (`below_selection`), at
+/// least `floor` points tall: `selection`, `pointer` and the display as for `selection_frame`.
+pub fn result_frame(
+    selection: Option<ScreenRect>,
+    pointer: (f64, f64),
+    displays: &[Display],
+    size: (f64, f64),
+    floor: f64,
+) -> Option<ScreenRect> {
+    Some(toolcrab_platform::below_selection(
+        selection,
+        pointer,
+        visible_at(pointer, displays)?,
+        size,
+        SELECTION_GAP,
+        floor,
+    ))
+}
+
+/// The visible area of the display holding `pointer`, else of the primary display (the first of
+/// `displays`); `None` without a display.
+fn visible_at(pointer: (f64, f64), displays: &[Display]) -> Option<ScreenRect> {
     let at = ScreenRect {
         x: pointer.0,
         y: pointer.1,
         width: 0.0,
         height: 0.0,
     };
-    let visible = toolcrab_platform::display_under(at, displays)?.visible;
-    Some(toolcrab_platform::near_selection(
-        selection,
-        pointer,
-        visible,
-        size,
-        SELECTION_GAP,
-    ))
+    Some(toolcrab_platform::display_under(at, displays)?.visible)
 }
 
 /// The caret anchor on the display holding the caret, clear of its one-line field when there
@@ -905,6 +929,29 @@ mod tests {
             at(None, (1275.0, 30.0), (180.0, 36.0)),
             Some(rect(1100.0, 38.0, 180.0, 36.0)),
             "no room above the pointer: below it, pushed in from the right edge"
+        );
+    }
+
+    #[test]
+    fn the_result_frame_is_on_the_display_holding_the_pointer_else_the_primary() {
+        let desk = [
+            display(1, rect(0.0, 0.0, 1280.0, 800.0)),
+            display(2, rect(-1920.0, -280.0, 1920.0, 1080.0)),
+        ];
+        let lines = Some(rect(-900.0, 300.0, 400.0, 36.0));
+        assert_eq!(
+            result_frame(lines, (-700.0, 320.0), &desk, (420.0, 260.0), 120.0),
+            Some(rect(-910.0, 344.0, 420.0, 260.0)),
+            "below the selection, centred over it"
+        );
+        assert_eq!(
+            result_frame(None, (5000.0, 300.0), &desk, (420.0, 260.0), 120.0),
+            Some(rect(860.0, 308.0, 420.0, 260.0)),
+            "off every display: the primary"
+        );
+        assert_eq!(
+            result_frame(lines, (10.0, 10.0), &[], (420.0, 260.0), 120.0),
+            None
         );
     }
 
