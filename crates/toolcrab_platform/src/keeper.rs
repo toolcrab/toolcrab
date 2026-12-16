@@ -108,17 +108,21 @@ pub fn copy_keeping(pasteboard: &dyn Pasteboard, text: &str) -> Result<Kept> {
 
 /// Unless the pasteboard changed since the copy of `kept`: writes what it held before back,
 /// marked concealed, or clears it when it held nothing to keep (empty, concealed, transient);
-/// leaves the copy when what it held could not be read (`Earlier::Unreadable`).
+/// leaves the copy when what it held could not be read (`Earlier::Unreadable`), which from then
+/// on stands for nothing: a later copy over it keeps `Earlier::Nothing`.
 pub fn put_back(pasteboard: &dyn Pasteboard, kept: &Kept) -> Result<()> {
+    let _keeping = keeping();
     let earlier = match &kept.earlier {
         Earlier::Content(content, rich) => Some((content, rich)),
         Earlier::Nothing => None,
         Earlier::Unreadable => {
             log::info!("the clipboard is left as is after the paste: what it held was unreadable");
+            if pasteboard.kept_earlier(kept.count).is_some() {
+                pasteboard.keep_earlier(kept.count, &Earlier::Nothing);
+            }
             return Ok(());
         }
     };
-    let _keeping = keeping();
     pasteboard.restore(earlier, kept.count)?;
     Ok(())
 }
@@ -719,5 +723,18 @@ mod tests {
         put_back(&board, &first).unwrap();
         put_back(&board, &second).unwrap();
         assert_eq!(board.held(), Some((text("Newer"), true)));
+    }
+
+    #[test]
+    fn one_keeper_after_an_unreadable_content_left_as_is_clears_after_its_next_copy() {
+        let board = Board::holding(PasteboardRead::Empty);
+        let first = copy_keeping(&board, "One.").unwrap();
+        put_back(&board, &first).unwrap();
+        assert_eq!(board.held(), Some((text("One."), true)), "the copy is left");
+        let second = copy_keeping(&board, "Two.").unwrap();
+        assert_eq!(second.earlier, Earlier::Nothing);
+        put_back(&board, &second).unwrap();
+        assert_eq!(board.held(), None, "cleared");
+        assert_eq!(board.read().unwrap(), PasteboardRead::Empty);
     }
 }

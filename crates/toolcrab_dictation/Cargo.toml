@@ -27,5 +27,6 @@ gpui = { workspace = true, features = ["test-support"] }
 rtrb.workspace = true
 toolcrab_core = { workspace = true, features = ["test-support"] }
 toolcrab_fetch = { workspace = true, features = ["test-support"] }
+toolcrab_platform = { workspace = true, features = ["test-support"] }
 toolcrab_text_service = { workspace = true, features = ["test-support"] }
 toolcrab_ui = { workspace = true, features = ["test-support"] }
