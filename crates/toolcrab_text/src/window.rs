@@ -18,14 +18,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, App, Context, Entity, Global, Point, ScrollHandle, SharedString, Window, div, px,
-};
+use gpui::{App, Context, Entity, Global, Point, ScrollHandle, SharedString, Window, div, px};
 use gpui_component::spinner::Spinner;
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use serde_json::json;
-use toolcrab_platform::{ActivationWatch, AppId, Display, HotkeyRegistration, ScreenRect};
+use toolcrab_platform::{
+    ActivationWatch, AppId, CaretSide, Display, HotkeyRegistration, ScreenRect,
+};
 use toolcrab_text_service::actions;
 use toolcrab_text_service::job::{self, Job};
 use toolcrab_text_service::prompt::{self, RewriteError};
@@ -36,6 +35,7 @@ use toolcrab_ui::action_row::{
 use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::feature::{Given, Origin};
 use toolcrab_ui::panel::{self, PopupWindow};
+use toolcrab_ui::popup_tip::PopupTips;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{follow, host, t, tokens};
 
@@ -95,6 +95,8 @@ struct TextWindow {
     /// What runs the actions.
     service: TextService,
     window: PopupWindow,
+    /// The tooltips of its buttons, each in a window of its own (`PopupTips::tipped`).
+    tips: PopupTips,
     /// What the window shows while it is to show (also where it could not be opened).
     shown: Option<Shown>,
     /// Escape, held while it shows.
@@ -257,6 +259,7 @@ fn install_with(system: System, service: TextService, cx: &mut App) {
         system,
         service,
         window: PopupWindow::default(),
+        tips: PopupTips::with_displays(system.displays),
         shown: None,
         escape,
         activations,
@@ -309,6 +312,9 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
     cx.update_global::<TextWindow, _>(|text, cx| {
         text.window
             .show(frame, view.clone().into(), "text window", cx);
+        // The frame may be the same as before, which keeps the body, while the view is new.
+        text.tips.hide(cx);
+        text.tips.set_body(Some((frame, CaretSide::Above)), cx);
         text.shown = Some(Shown { id, app, view, job });
         text.escape.set(true);
         text.activations.set(true);
@@ -563,6 +569,7 @@ fn on(event: Event, cx: &mut App) {
         return;
     };
     let shown = cx.update_global::<TextWindow, _>(|text, cx| {
+        text.tips.set_body(None, cx);
         text.window.close(cx);
         text.escape.set(false);
         text.activations.set(false);
@@ -671,6 +678,11 @@ impl Render for TextView {
         let row = self.work.row(self.model);
         let line = action_row::line(&row, self.work.failure.as_ref());
         let close = t!("menus.window.close");
+        // A view drawn without the installed window (tests only) gets tooltips that never show.
+        let tips = cx
+            .try_global::<TextWindow>()
+            .map(|text| text.tips.clone())
+            .unwrap_or_default();
         let header = toolcrab_ui::panel_top_row()
             .pl_3()
             .child(
@@ -689,9 +701,12 @@ impl Render for TextView {
                 )
             })
             .child(
-                toolcrab_ui::panel_close_button("text-window-close", close.clone())
-                    .tooltip(toolcrab_ui::tooltip::text(close))
-                    .on_click(|_, _, cx| on(Event::Button, cx)),
+                tips.tipped(
+                    "text-window-close-tip",
+                    Some(close.clone().into()),
+                    toolcrab_ui::panel_close_button("text-window-close", close)
+                        .on_click(|_, _, cx| on(Event::Button, cx)),
+                ),
             );
         let body = div()
             .id("text-window-text")
@@ -752,7 +767,7 @@ impl Render for TextView {
             "text-window-action",
             (gpui::Anchor::BottomLeft, menu_room(window)),
             Rc::new(|click, _, cx| clicked(click, cx)),
-            &tip,
+            &|id, tip, element| tips.tipped(id, tip, element).into_any_element(),
         );
         let actions = (!group.is_empty()).then(|| {
             h_flex()
@@ -763,7 +778,15 @@ impl Render for TextView {
                 .debug_selector(|| "text-window-row".into())
                 .children(group)
         });
-        toolcrab_ui::popup_surface(v_flex().size_full(), px(tokens::RADIUS_PANEL), cx)
+        let root = v_flex()
+            .id("text-window")
+            .size_full()
+            .on_hover(move |over, _, cx| {
+                if !over {
+                    tips.hide(cx);
+                }
+            });
+        toolcrab_ui::popup_surface(root, px(tokens::RADIUS_PANEL), cx)
             .child(header)
             .child(body)
             .children(line)
@@ -776,21 +799,6 @@ fn menu_room(window: &Window) -> f32 {
     f32::from(window.viewport_size().height) - ROW_BOX as f32
 }
 
-/// A button of the row in a holder `id`, with GPUI's tooltip `tip` when there is one.
-fn tip(id: SharedString, tip: Option<SharedString>, button: AnyElement) -> AnyElement {
-    let selector = id.to_string();
-    div()
-        .id(id)
-        .flex_none()
-        .debug_selector(move || selector)
-        .child(button)
-        .when_some(tip, |holder, tip| {
-            let tip = toolcrab_ui::tooltip::text(tip);
-            holder.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        })
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
@@ -798,12 +806,13 @@ mod tests {
     use std::thread::LocalKey;
     use std::time::Duration;
 
-    use gpui::TestAppContext;
+    use gpui::{Modifiers, Pixels, TestAppContext, VisualTestContext};
     use toolcrab_core::{Feature as _, Settings};
     use toolcrab_llm::fake::{FakeEngine, Reply};
     use toolcrab_platform::{DisplayId, Editability};
     use toolcrab_text_service::actions;
     use toolcrab_text_service::testing::Gate;
+    use toolcrab_ui::popup_tip::Tip;
     use toolcrab_ui::testing::{TestSettings, quiet_host};
 
     use super::*;
@@ -1705,6 +1714,202 @@ mod tests {
                 None
             )),
             Some(Line::GetModel)
+        );
+    }
+
+    /// Draws a view as the text window does.
+    struct Hosted(Entity<TextView>);
+
+    impl Render for Hosted {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.clone()
+        }
+    }
+
+    /// The view the window shows, drawn in a test window at `frame`.
+    fn hosted(frame: ScreenRect, cx: &mut TestAppContext) -> &'static mut VisualTestContext {
+        let view = view(cx);
+        let bounds = gpui::Bounds::new(
+            gpui::point(px(frame.x as f32), px(frame.y as f32)),
+            gpui::size(px(frame.width as f32), px(frame.height as f32)),
+        );
+        let window = cx
+            .update(|cx| {
+                cx.open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|_| Hosted(view)),
+                )
+            })
+            .expect("a test window");
+        let window = VisualTestContext::from_window(window.into(), cx).into_mut();
+        window.run_until_parked();
+        window
+    }
+
+    fn tips(cx: &mut TestAppContext) -> PopupTips {
+        cx.update(|cx| cx.global::<TextWindow>().tips.clone())
+    }
+
+    /// Shows "Hello there" for Translate by a selection at `selection` in `app`; the window's
+    /// frame.
+    fn show_by(selection: ScreenRect, app: Option<&str>, cx: &mut TestAppContext) -> ScreenRect {
+        let origin = origin(app, Some(selection));
+        let (frame, _) = place(Some(&origin), &desk()).expect("a frame");
+        let given = given("Hello there", Some(origin));
+        cx.update(|cx| show(translate::ID, translate::ACTION, given, cx));
+        cx.run_until_parked();
+        frame
+    }
+
+    /// Moves the pointer over `selector` of the window at `frame` and waits out a tooltip's
+    /// delay; the element's frame in global points.
+    fn hover(
+        window: &mut VisualTestContext,
+        frame: ScreenRect,
+        selector: &'static str,
+    ) -> ScreenRect {
+        let bounds = window.debug_bounds(selector).expect(selector);
+        window.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        window.executor().advance_clock(Duration::from_millis(500));
+        window.run_until_parked();
+        let points = |pixels: Pixels| f64::from(f32::from(pixels));
+        rect(
+            frame.x + points(bounds.origin.x),
+            frame.y + points(bounds.origin.y),
+            points(bounds.size.width),
+            points(bounds.size.height),
+        )
+    }
+
+    #[gpui::test]
+    fn a_tooltip_shows_in_a_window_of_its_own_right_against_its_button_below_or_above_a_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = rig("window-tips");
+        rig.feature.start().unwrap();
+        let engine = rig.holder.engine();
+        installed_over(
+            desk,
+            english_then_russian,
+            rig.feature.service().clone(),
+            cx,
+        );
+        let tips = tips(cx);
+        let close = toolcrab_ui::tooltip::text(t!("menus.window.close"));
+        let visible = desk()[0].visible;
+        let high = rect(300.0, 200.0, 200.0, 20.0);
+        let low = rect(300.0, 700.0, 200.0, 20.0);
+        for (selection, below) in [(high, true), (low, false)] {
+            engine.reply(Reply::text("Hola amigo"));
+            let frame = show_by(selection, None, cx);
+            assert_eq!(
+                frame.y >= selection.y + selection.height,
+                below,
+                "{frame:?}"
+            );
+            until(&view(cx), "the run's end", ended, cx);
+            let window = hosted(frame, cx);
+            for selector in [
+                "text-window-close-tip",
+                "text-window-action-translate-tip",
+                "text-window-action-undo-tip",
+            ] {
+                let on = hover(window, frame, selector);
+                let (text, tip) = tips.shown().expect(selector);
+                if selector == "text-window-close-tip" {
+                    assert_eq!(text, close);
+                }
+                let centre = |r: ScreenRect| r.x + r.width / 2.0;
+                assert!(
+                    (centre(tip) - centre(on)).abs() <= 0.5,
+                    "centred: {selector} {tip:?} {on:?}"
+                );
+                let against = (tip.y + tip.height - on.y).abs() < 0.01
+                    || (tip.y - (on.y + on.height)).abs() < 0.01;
+                assert!(against, "against: {selector} {tip:?} {on:?}");
+                let overlaps = tip.x < on.x + on.width
+                    && on.x < tip.x + tip.width
+                    && tip.y < on.y + on.height
+                    && on.y < tip.y + tip.height;
+                assert!(!overlaps, "{selector} {tip:?} {on:?}");
+                assert!(
+                    tip.x >= visible.x
+                        && tip.y >= visible.y
+                        && tip.x + tip.width <= visible.x + visible.width
+                        && tip.y + tip.height <= visible.y + visible.height,
+                    "inside the display: {selector} {tip:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_tooltip_goes_when_the_window_closes_or_a_new_click_replaces_what_it_shows(
+        cx: &mut TestAppContext,
+    ) {
+        installed_on(desk, cx);
+        let tips = tips(cx);
+        let selection = rect(300.0, 200.0, 200.0, 20.0);
+        let app = Some("com.example.notes");
+        let up = |cx: &mut TestAppContext| {
+            let frame = show_by(selection, app, cx);
+            hover(hosted(frame, cx), frame, "text-window-close-tip");
+            assert!(tips.shown().is_some(), "up");
+        };
+
+        up(cx);
+        cx.update(|cx| on(Event::Button, cx));
+        assert_eq!(tips.shown(), None, "gone with the close button");
+
+        up(cx);
+        show_by(selection, app, cx);
+        assert_eq!(
+            tips.shown(),
+            None,
+            "gone with a new click at the same frame"
+        );
+
+        up(cx);
+        report(&ESCAPES, app, cx);
+        assert_eq!(tips.shown(), None, "gone with Escape");
+
+        up(cx);
+        report(&ACTIVATIONS, Some("com.example.other"), cx);
+        assert_eq!(shown(cx), None);
+        assert_eq!(tips.shown(), None, "gone with another app in front");
+    }
+
+    #[gpui::test]
+    fn the_tooltip_goes_when_the_pointer_leaves_the_window(cx: &mut TestAppContext) {
+        installed_on(desk, cx);
+        let tips = tips(cx);
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), None, cx);
+        let window = hosted(frame, cx);
+        let text = window
+            .debug_bounds("text-window-paragraph-0")
+            .expect("the text");
+        window.simulate_mouse_move(text.center(), None, Modifiers::none());
+        // A tooltip no holder of the window owns, so only the window's own hover-out takes it.
+        let elsewhere = Tip {
+            id: "elsewhere".into(),
+            text: "Elsewhere".into(),
+            span: (0.0, 20.0),
+            extent: None,
+        };
+        cx.update(|cx| tips.hover(elsewhere, true, cx));
+        window.executor().advance_clock(Duration::from_millis(500));
+        window.run_until_parked();
+        assert!(tips.shown().is_some(), "up");
+
+        window.simulate_mouse_move(gpui::point(px(-10.0), px(-10.0)), None, Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            tips.shown(),
+            None,
+            "gone with the pointer out of the window"
         );
     }
 
