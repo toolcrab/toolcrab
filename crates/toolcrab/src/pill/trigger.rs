@@ -12,13 +12,14 @@ use toolcrab_core::selection::{
     CopiedState, Inbox, NoPress, Stopped, gesture_may_press, is_own_app, too_short,
 };
 use toolcrab_platform::{
-    AppId, CopyOffer, Editability, Pid, ScreenRect, Selected, SelectionEnd, TextBlock,
+    AppId, CopyOffer, Editability, GestureKind, Pid, ScreenRect, Selected, SelectionEnd, TextBlock,
 };
 
 use super::Denied;
 
 /// How long after a gesture's end the pill waits before it shows, so a quick newer gesture
-/// (a double click that becomes a triple click) shows one pill.
+/// (a double click that becomes a triple click) shows one pill; a plain drag of read text does
+/// not wait (`calm_for`).
 pub const CALM: Duration = Duration::from_millis(300);
 
 /// What the pill offers for: the read's text, or the app's own Copy. No `Debug` of the text.
@@ -194,6 +195,16 @@ pub fn judge(
     })
 }
 
+/// How long the pill waits after an end of `kind` whose read gave `source`: nothing for a
+/// plain drag of read text, which no newer click continues and for which nobody pressed the
+/// app's Copy; else `calm`.
+pub fn calm_for(kind: GestureKind, source: &PillSource, calm: Duration) -> Duration {
+    match (kind, source) {
+        (GestureKind::Drag, PillSource::Text { .. }) => Duration::ZERO,
+        _ => calm,
+    }
+}
+
 /// What the hub keeps of a press of the app's Copy for the gesture, once the calm is over.
 pub fn after_calm(copied: CopiedState) -> Result<(), NoPill> {
     match copied {
@@ -262,7 +273,8 @@ impl Trigger {
             Err(why) => return skip(why),
         };
         let rect = (self.bounds)(Some(found.pointer));
-        match inbox.next(Some(came + self.calm)) {
+        let calm = calm_for(end.kind, &found.source, self.calm);
+        match inbox.next(Some(came + calm)) {
             Ok(Some(newer)) => {
                 decline(inbox, gestures, NoPill::Newer);
                 return Considered::Newer(newer);
@@ -726,6 +738,105 @@ mod tests {
         assert!(
             came.elapsed() >= trigger.calm,
             "not before the calm is over"
+        );
+    }
+
+    #[test]
+    fn only_a_plain_drag_of_read_text_skips_the_calm() {
+        let calm = Duration::from_millis(300);
+        let text = PillSource::Text {
+            text: "hello".into(),
+            blocks: Vec::new(),
+        };
+        let copy = PillSource::CanCopy(offer(None));
+        for (kind, source, want) in [
+            (GestureKind::Drag, &text, Duration::ZERO),
+            (GestureKind::Drag, &copy, calm),
+            (GestureKind::Other, &text, calm),
+            (GestureKind::Other, &copy, calm),
+            (GestureKind::Unknown, &text, calm),
+            (GestureKind::Unknown, &copy, calm),
+        ] {
+            assert_eq!(calm_for(kind, source, calm), want, "{kind:?}, {source:?}");
+        }
+    }
+
+    fn drag() -> SelectionEnd {
+        SelectionEnd {
+            kind: GestureKind::Drag,
+            ..end()
+        }
+    }
+
+    #[test]
+    fn a_plain_drag_of_read_text_shows_at_once_and_other_ends_wait_the_calm() {
+        let rig = rig();
+        let trigger = Trigger {
+            calm: Duration::from_secs(1),
+            ..trigger(|_| None)
+        };
+        let consider = |end: SelectionEnd| {
+            let (end, gestures) = rig.gesture(end);
+            let came = Instant::now();
+            let considered = trigger.consider(&rig.inbox, end, gestures, came);
+            assert!(matches!(considered, Considered::Show(_)), "{considered:?}");
+            came.elapsed()
+        };
+        rig.selection.select(Some(read_of("hello", None)));
+        assert!(
+            consider(drag()) < trigger.calm / 2,
+            "a drag of read text: at once"
+        );
+        let double = SelectionEnd {
+            kind: GestureKind::Other,
+            ..end()
+        };
+        assert!(consider(double) >= trigger.calm, "a double click waits");
+        rig.selection.offer_copy(offer(None), || {});
+        assert!(
+            consider(drag()) >= trigger.calm,
+            "a drag the app's Copy may give waits"
+        );
+    }
+
+    #[test]
+    fn a_newer_end_or_a_click_still_cancels_a_plain_drag() {
+        let rig = rig();
+        rig.selection.select(Some(read_of("hello", None)));
+        let newer = SelectionEnd {
+            at: Some((10.0, 10.0)),
+            ..drag()
+        };
+        let waiting = Trigger {
+            calm: Duration::from_secs(60),
+            ..trigger({
+                let selection = rig.selection.clone();
+                move |_| {
+                    assert!(selection.end(newer));
+                    None
+                }
+            })
+        };
+        let (end, gestures) = rig.gesture(drag());
+        assert_eq!(
+            waiting.consider(&rig.inbox, end, gestures, Instant::now()),
+            Considered::Newer((newer, gestures + 1)),
+            "the newer end waiting is taken first"
+        );
+        let clicked = Trigger {
+            calm: Duration::from_secs(60),
+            ..trigger({
+                let selection = rig.selection.clone();
+                move |_| {
+                    assert!(selection.click());
+                    None
+                }
+            })
+        };
+        let (end, gestures) = rig.gesture(drag());
+        assert_eq!(
+            clicked.consider(&rig.inbox, end, gestures, Instant::now()),
+            Considered::Skip(NoPill::Newer)
         );
     }
 

@@ -560,12 +560,12 @@ impl PillSink for WindowSink {
         events: &Events,
         cx: &mut App,
     ) {
-        log_shown(&shown);
         let view = self.view(&shown, engine, inbox, events, cx);
         let view = cx.new(|_| view);
         self.view = Some(view.clone());
         self.tips.set_body(Some((shown.frame, shown.away)), cx);
         self.popup.show(shown.frame, view.into(), "pill", cx);
+        log_shown(&shown);
     }
 
     fn countdown(&mut self, countdown: Countdown, cx: &mut App) {
@@ -1133,6 +1133,7 @@ mod tests {
             rect_found: false,
             away: CaretSide::Above,
             copied: CopiedState::Empty,
+            came: Instant::now(),
         }
     }
 

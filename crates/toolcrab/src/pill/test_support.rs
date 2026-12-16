@@ -11,9 +11,9 @@ use gpui::{App, Global};
 use serde_json::Value;
 use toolcrab_core::selection::{Inbox, Listener, Press, PressEngine, Pressing, SelectionHub};
 use toolcrab_platform::{
-    AppId, CopyFocus, CopyOffer, Editability, FakeSelection, Pasteboard, PasteboardContent,
-    PasteboardRead, PasteboardSnapshot, Pid, PressWindow, RichText, SelectionEnd, SelectionRead,
-    TextBlock,
+    AppId, CopyFocus, CopyOffer, Editability, FakeSelection, GestureKind, Pasteboard,
+    PasteboardContent, PasteboardRead, PasteboardSnapshot, Pid, PressWindow, RichText,
+    SelectionEnd, SelectionRead, TextBlock,
 };
 use toolcrab_ui::feature::{FeatureUi, SelectionAction, UiRegistry, read_given};
 use toolcrab_ui::host::Host;
@@ -31,6 +31,7 @@ pub fn end() -> SelectionEnd {
         at: Some(AT),
         from: Some((200.0, 400.0)),
         window: PressWindow::Content,
+        kind: GestureKind::Unknown,
     }
 }
 

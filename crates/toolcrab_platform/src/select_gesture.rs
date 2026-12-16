@@ -7,7 +7,7 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use crate::{PressWindow, SelectionEnd, SelectionGesture, WindowFrame};
+use crate::{GestureKind, PressWindow, SelectionEnd, SelectionGesture, WindowFrame};
 
 /// How far, in points, the pointer must get from where the button went down for the press to
 /// be a drag that selects; less is a click. Also how near a click must land to the one before
@@ -131,10 +131,16 @@ impl SelectGesture {
                     _ => PressWindow::Unknown,
                 };
                 self.scheduled = Some(if press.dragged || press.clicks >= 2 || press.shift {
+                    let kind = if press.dragged && press.clicks == 1 && !press.shift {
+                        GestureKind::Drag
+                    } else {
+                        GestureKind::Other
+                    };
                     let end = SelectionEnd {
                         at: Some(point),
                         from: Some(press.from),
                         window,
+                        kind,
                     };
                     (SelectionGesture::Selected(end), at + SETTLE)
                 } else {
@@ -433,6 +439,66 @@ mod tests {
         assert_eq!(
             ends(&[(shift, 0), (Up { at: (70.0, 5.0) }, 40)]),
             end_at(70.0, 5.0)
+        );
+    }
+
+    #[test]
+    fn an_end_tells_a_plain_drag_from_clicks_and_shift() {
+        let kinds = |inputs: &[(GestureInput, u64)]| {
+            let mut gesture = SelectGesture::new(DOUBLE);
+            let mut kinds = Vec::new();
+            for (input, at) in inputs {
+                gesture.feed(*input, ms(*at));
+                if let Some(SelectionGesture::Selected(end)) = gesture.due(ms(*at) + SETTLE * 10) {
+                    kinds.push(end.kind);
+                }
+            }
+            kinds
+        };
+        let click = |at: u64| [(down(0.0, 0.0), at), (Up { at: (0.0, 0.0) }, at + 40)];
+        let shift = Down {
+            at: (0.0, 0.0),
+            shift: true,
+        };
+        assert_eq!(
+            kinds(&[(down(0.0, 0.0), 0), (Up { at: (40.0, 0.0) }, 40)]),
+            [GestureKind::Drag],
+            "a drag"
+        );
+        assert_eq!(
+            kinds(&[click(0), click(100)].concat()),
+            [GestureKind::Other],
+            "a double click"
+        );
+        assert_eq!(
+            kinds(&[click(0), click(100), click(200)].concat()),
+            [GestureKind::Other, GestureKind::Other],
+            "a triple click, at its second and third release"
+        );
+        assert_eq!(
+            kinds(&[(shift, 0), (Up { at: (0.0, 0.0) }, 40)]),
+            [GestureKind::Other],
+            "a Shift-click"
+        );
+        assert_eq!(
+            kinds(&[(shift, 0), (Up { at: (40.0, 0.0) }, 40)]),
+            [GestureKind::Other],
+            "a Shift-drag"
+        );
+        assert_eq!(
+            kinds(
+                &[
+                    &click(0)[..],
+                    &[
+                        (down(0.0, 0.0), 100),
+                        (Drag { at: (40.0, 0.0) }, 120),
+                        (Up { at: (40.0, 0.0) }, 140),
+                    ],
+                ]
+                .concat()
+            ),
+            [GestureKind::Other],
+            "a double-click-and-drag"
         );
     }
 

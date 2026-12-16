@@ -101,17 +101,17 @@ pre-release.
   the clipboard holds over the selection, so a text copied once can replace selection after
   selection; it shows only where the selection is not read-only text and Toolcrab may send the
   paste keys, and pastes nothing once another app is in front. The buttons never take the
-  keyboard focus, and each has a tooltip. They close by themselves after 6 seconds: a thin ring
-  around Close shows the time left, stands while the pointer is over the buttons and runs on
-  when it leaves, with at least 2 seconds left. They also close at a click elsewhere, a key
-  press, a new selection or a switch of apps. They do not show for a selection of fewer than 2
-  characters, in Toolcrab's own windows or after dragging a window, and password fields are
-  never read. They
-  show for every app and kind of text: the per-app list and the kinds of text of the Selection
-  page apply to the quick action only. `[selection] buttons` (on by default) turns them off and
-  `[selection] button_size` is `compact` (at first) or `large`; both are on Settings →
-  Selection. Like copy on select they need the Accessibility permission: after a read failed for
-  want of it, the attention items and the Permissions page show it.
+  keyboard focus, and each has a tooltip. After a drag that selected text they can read, they
+  show at once. They close by themselves after 6 seconds: a thin ring around Close shows the
+  time left, stands while the pointer is over the buttons and runs on when it leaves, with at
+  least 2 seconds left. They also close at a click elsewhere, a key press, a new selection or a
+  switch of apps. They do not show for a selection of fewer than 2 characters, in Toolcrab's own
+  windows or after dragging a window, and password fields are never read. They show for every
+  app and kind of text: the per-app list and the kinds of text of the Selection page apply to
+  the quick action only. `[selection] buttons` (on by default) turns them off and `[selection]
+  button_size` is `compact` (at first) or `large`; both are on Settings → Selection. Like copy
+  on select they need the Accessibility permission: after a read failed for want of it, the
+  attention items and the Permissions page show it.
 - The Text module has the text model's commands, for the CLI and agents, also while Dictation
   is off: `text.status` lists each model's file, the chosen and the advised model and, after a
   failed deletion, `delete_error`; `text.model_download` downloads the chosen model or the one

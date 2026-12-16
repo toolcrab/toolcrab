@@ -1676,6 +1676,21 @@ pub struct SelectionEnd {
     pub from: Option<(f64, f64)>,
     /// What the window under the press did during the gesture (`press_window`).
     pub window: PressWindow,
+    /// What the button did to make the selection.
+    pub kind: GestureKind,
+}
+
+/// What the left button did to end a selection gesture (`select_gesture::SelectGesture`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GestureKind {
+    /// Not told: the mouse is not watched, or the system told the selection itself.
+    #[default]
+    Unknown,
+    /// One press dragged at least `select_gesture::DRAG_MIN`, without Shift.
+    Drag,
+    /// A double or triple click (dragged after or not) or a Shift-click: a newer click of the
+    /// same chain may still follow.
+    Other,
 }
 
 /// Where a selection gesture's press landed and whether a window moved under it

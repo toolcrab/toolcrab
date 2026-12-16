@@ -56,6 +56,8 @@ pub struct Shown {
     pub away: CaretSide,
     /// What the hub keeps of a press of the app's Copy for the gesture now.
     pub copied: CopiedState,
+    /// When the worker got the gesture's end (`Candidate::came`).
+    pub came: Instant,
 }
 
 /// The side of the pill at `frame` away from the selection at `rect`, or from `pointer` where
@@ -549,6 +551,7 @@ impl Pill {
             rect_found: candidate.rect.is_some(),
             away: away(frame, candidate.rect, candidate.pointer),
             copied: inbox.copied(),
+            came: candidate.came,
         };
         self.sink
             .show(shown, &self.engine, &inbox, &self.events, cx);
@@ -622,7 +625,7 @@ fn log_shown(shown: &Shown) {
     let frame = shown.frame;
     log::debug!(
         "pill: gesture {} shown for {} in pid {}, at x {:.0} y {:.0} w {:.0} h {:.0}, {}, \
-         copied {}",
+         copied {}, {} ms after its end",
         shown.gestures,
         shown.source.describe(),
         act::pid_text(shown.pid),
@@ -636,6 +639,7 @@ fn log_shown(shown: &Shown) {
             "by the pointer"
         },
         copied_name(shown.copied),
+        shown.came.elapsed().as_millis(),
     );
 }
 

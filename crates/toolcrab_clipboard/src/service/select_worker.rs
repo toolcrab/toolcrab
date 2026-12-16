@@ -2187,6 +2187,7 @@ mod tests {
             at: Some((at, 300.0)),
             from: Some((from, 300.0)),
             window,
+            ..SelectionEnd::default()
         }
     }
 
