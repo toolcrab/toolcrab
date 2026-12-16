@@ -559,7 +559,7 @@ fn a_translation_names_both_languages_sets_the_language_of_the_text_and_undo_giv
     assert_eq!(d.versions[0].action.as_deref(), Some(TRANSLATE));
     let (system, user) = calls(&rig).remove(0);
     assert!(
-        system.contains("The text is in Russian. Translate it into German."),
+        system.contains("Translate the text from Russian into German."),
         "{system}"
     );
     assert!(!system.contains("{TARGET}") && !system.contains("{LANG}"));
@@ -597,8 +597,7 @@ fn a_text_that_is_not_surely_in_its_tagged_language_still_leaves_that_language_b
     finished(&handle);
     let (system, _) = calls(&rig).remove(0);
     assert!(
-        system
-            .contains("The text is in the language of the transcript. Translate it into English."),
+        system.contains("Translate the text from the language of the text into English."),
         "{system}"
     );
     handle.shutdown();

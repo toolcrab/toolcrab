@@ -562,6 +562,43 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_translate_and_summarize_instructions_name_no_speech_and_read_without_a_source() {
+        use crate::prompt::fill;
+        let cases = [
+            (
+                TRANSLATE,
+                Some("en"),
+                "Translate the text from the language of the text into English.",
+                "Translate the text from Russian into English.",
+            ),
+            (
+                SUMMARIZE,
+                None,
+                "Write the summary in the language of the text.",
+                "Write the summary in Russian.",
+            ),
+        ];
+        for (id, target, unknown, russian) in cases {
+            let instruction = shipped(id).unwrap();
+            let filled = fill(instruction, None, target);
+            assert!(
+                !filled.contains("{LANG}") && !filled.contains("{TARGET}"),
+                "{id}"
+            );
+            let lower = filled.to_lowercase();
+            // "the speaker", not "speaker": a native speaker of the target language is the reader.
+            for speech in ["dictat", "transcript", "speech", "the speaker"] {
+                assert!(!lower.contains(speech), "{id} names {speech}");
+            }
+            assert!(filled.contains(unknown), "{id}: {filled}");
+            assert!(
+                fill(instruction, Some("ru"), target).contains(russian),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn an_own_action_with_a_taken_name_loads_under_the_first_free_numbered_name() {
         let own = |id: &str, name: &str, instruction: &str| OwnAction {
             id: id.into(),

@@ -1769,7 +1769,9 @@ mod feature_tests {
         let calls = rig.rewrite.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 1);
         assert!(
-            calls[0].0.contains("Translate it into German."),
+            calls[0]
+                .0
+                .contains("Translate the text from English into German."),
             "{}",
             calls[0].0
         );

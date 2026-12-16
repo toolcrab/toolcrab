@@ -58,7 +58,7 @@ pub const LANG: &str = "{LANG}";
 /// The placeholder in an instruction for the language a translation is written in.
 pub const TARGET: &str = "{TARGET}";
 /// What `LANG` becomes when the language of the text is not known for sure (`language_name`).
-pub const UNKNOWN_LANGUAGE: &str = "the language of the transcript";
+pub const UNKNOWN_LANGUAGE: &str = "the language of the text";
 
 const LATIN: &[Script] = &[Script::Latin];
 const CYRILLIC: &[Script] = &[Script::Cyrillic];
