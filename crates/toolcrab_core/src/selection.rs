@@ -22,7 +22,7 @@ use toolcrab_platform::{
 mod apps;
 mod press;
 
-pub use apps::{is_own_app, is_protected};
+pub use apps::{is_own_app, is_protected, shows_a_panel_above_selection};
 pub use press::{
     ChangeBy, Fetched, Judged, Marks, NotPressed, OwnWrite, OwnWrites, PRESS_PENDING, PRESS_POLL,
     PRESS_WAIT, Prepared, Press, PressEngine, PressVerdict, Pressing, SNAPSHOT_CAP, Waited,

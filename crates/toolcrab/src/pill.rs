@@ -25,7 +25,9 @@ use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedSender};
 use gpui::{App, BorrowAppContext, Global, Task};
 use toolcrab_clipboard::{QuickAction, Readiness};
-use toolcrab_core::selection::{CopiedState, Inbox, Listener, PressEngine, SelectionHub};
+use toolcrab_core::selection::{
+    CopiedState, Inbox, Listener, PressEngine, SelectionHub, shows_a_panel_above_selection,
+};
 use toolcrab_platform::{
     ActivationWatch, CaretSide, Display, Editability, HotkeyRegistration, PointerEvent,
     PointerWatch, ScreenRect,
@@ -532,7 +534,14 @@ impl Pill {
         let displays = (self.platform.displays)();
         let origin = &candidate.origin;
         let size = self.sink.size(&candidate.source, origin.editability, cx);
-        let frame = match selection_frame(origin.rect, origin.pointer, &displays, size) {
+        let side = match &origin.app {
+            Some(app) if shows_a_panel_above_selection(app) => {
+                log::debug!("pill: below the selection in {app}, its own panel is above");
+                CaretSide::Below
+            }
+            _ => CaretSide::Above,
+        };
+        let frame = match selection_frame(origin.rect, origin.pointer, &displays, size, side) {
             Some(frame) => frame,
             None => return decline(&inbox, gestures, NoPill::NoDisplay),
         };
@@ -720,6 +729,7 @@ mod tests {
         Shown {
             gestures: u64,
             frame: ScreenRect,
+            away: CaretSide,
             rect_found: bool,
         },
         Closed(CloseReason),
@@ -741,6 +751,7 @@ mod tests {
             self.0.borrow_mut().push(Told::Shown {
                 gestures: shown.gestures,
                 frame: shown.frame,
+                away: shown.away,
                 rect_found: shown.origin.rect.is_some(),
             });
         }
@@ -1301,6 +1312,51 @@ mod tests {
             cx,
         );
         assert!(matches!(rig.told()[..], [Told::Shown { .. }]));
+    }
+
+    #[gpui::test]
+    fn in_an_app_with_its_own_panel_above_a_selection_the_pill_goes_below_it(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        let lines = ScreenRect {
+            x: 200.0,
+            y: 390.0,
+            width: 400.0,
+            height: 20.0,
+        };
+        let mut shown_in = |app: Option<&str>| {
+            assert!(rig.selection.click());
+            let mut found = candidate(inbox(cx).gestures(), Some(APP));
+            found.origin.app = app.map(toolcrab_platform::AppId::parse);
+            found.origin.rect = Some(lines);
+            send(
+                Msg::Found {
+                    run: run(cx),
+                    candidate: found,
+                },
+                cx,
+            );
+            match rig.told().last() {
+                Some(Told::Shown { frame, away, .. }) => (*frame, *away),
+                other => panic!("not shown: {other:?}"),
+            }
+        };
+        let (below, away) = shown_in(Some("com.anthropic.claudefordesktop"));
+        assert_eq!(below.y, lines.y + lines.height + 8.0, "under the selection");
+        assert_eq!(away, CaretSide::Below, "the tooltips under the pill");
+        let today = (
+            ScreenRect {
+                x: 210.0,
+                y: 346.0,
+                width: PILL_SIZE.0,
+                height: PILL_SIZE.1,
+            },
+            CaretSide::Above,
+        );
+        assert_eq!(shown_in(Some("com.apple.TextEdit")), today, "another app");
+        assert_eq!(shown_in(None), today, "no app");
+        assert_eq!(below.x, today.0.x, "the same x");
     }
 
     #[gpui::test]

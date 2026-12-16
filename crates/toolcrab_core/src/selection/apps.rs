@@ -167,6 +167,18 @@ pub fn is_own_app(app: &AppId) -> bool {
         .any(|(kind, id)| app.kind == *kind && app.value == *id)
 }
 
+/// Apps that show a panel of their own above a text selection.
+const APPS_WITH_A_PANEL_ABOVE_SELECTION: [(AppIdKind, &str); 1] =
+    [(AppIdKind::Bundle, "com.anthropic.claudefordesktop")];
+
+/// Whether `app` shows a panel of its own above a text selection
+/// (`APPS_WITH_A_PANEL_ABOVE_SELECTION`, exact kind and id).
+pub fn shows_a_panel_above_selection(app: &AppId) -> bool {
+    APPS_WITH_A_PANEL_ABOVE_SELECTION
+        .iter()
+        .any(|(kind, id)| app.kind == *kind && app.value == *id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,6 +391,21 @@ mod tests {
             "",
         ] {
             assert!(!is_own_app(&id(other)), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn only_claude_desktop_shows_a_panel_above_a_selection() {
+        assert!(shows_a_panel_above_selection(&id(
+            "com.anthropic.claudefordesktop"
+        )));
+        for other in [
+            "com.apple.TextEdit",
+            "desktop:com.anthropic.claudefordesktop",
+            "com.anthropic.claudefordesktop.helper",
+            "com.anthropic.claudefordesktopx",
+        ] {
+            assert!(!shows_a_panel_above_selection(&id(other)), "{other:?}");
         }
     }
 }
