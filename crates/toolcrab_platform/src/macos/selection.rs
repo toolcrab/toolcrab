@@ -9,7 +9,7 @@
 //! `selection_bounds` reads the selection's rect on screen by the same walk up from the element
 //! under the release point (`walk_up`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -36,9 +36,9 @@ use crate::selection_text::{
     Kept, Reach, end_of, solid_len, split_repair, start_of, unrepaired, within_leaf,
 };
 use crate::{
-    BlockKind, CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect,
-    Selected, SelectionEnd, SelectionGesture, SelectionHold, SelectionRead, SelectionSource,
-    SelectionWatch, TextBlock, WindowFrame, pump_gestures,
+    BlockKind, ClickRead, CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid,
+    ScreenRect, Selected, SelectionEnd, SelectionGesture, SelectionHold, SelectionRead,
+    SelectionSource, SelectionWatch, TextBlock, WindowFrame, pump_gestures,
 };
 
 /// How many parents of the element under the pointer are asked for a selection.
@@ -412,6 +412,20 @@ impl SelectionSource for MacSelection {
         autoreleasepool(|_| {
             let system = ax::system_wide().context("no system-wide Accessibility element")?;
             self.read_in(&system, end)
+        })
+    }
+
+    fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
+        if !super::paste::accessibility_granted() {
+            bail!("reading the selection needs the Accessibility permission");
+        }
+        let (Some(from), Some(at)) = (end.from, end.at) else {
+            log::debug!("click read: the click has no press or release point");
+            return Ok(ClickRead::Nothing);
+        };
+        autoreleasepool(|_| {
+            let system = ax::system_wide().context("no system-wide Accessibility element")?;
+            Ok(read_click_in(&system, from, at))
         })
     }
 
@@ -877,6 +891,237 @@ fn copy_focus(traits: Traits, empty: impl FnOnce() -> bool) -> Option<CopyFocus>
     } else {
         Some(CopyFocus::Field)
     }
+}
+
+/// [`SelectionSource::read_click`] asking `system` for its focused element, for a plain click
+/// pressed at `from` and released at `at`, within `READ_BUDGET`. Logs one line at debug.
+fn read_click_in(system: &Owned, from: (f64, f64), at: (f64, f64)) -> ClickRead {
+    let deadline = Instant::now() + READ_BUDGET;
+    let in_time = || Instant::now() < deadline;
+    let debug = log::log_enabled!(log::Level::Debug);
+    let Some(focused) = ax::element_attribute(system, ns_string!("AXFocusedUIElement")) else {
+        if debug {
+            let app =
+                frontmost().map_or_else(|| "no app in front".to_string(), |(pid, _)| app_name(pid));
+            log::debug!("click read: no focused element, {app} in front");
+        }
+        return ClickRead::Nothing;
+    };
+    let role = ax::string_attribute(&focused, ns_string!("AXRole"));
+    let subrole = ax::string_attribute(&focused, ns_string!("AXSubrole"));
+    let (inside, range, total) = (Cell::new(None), Cell::new(None), Cell::new(None));
+    let verdict = click_verdict(
+        role.as_deref(),
+        subrole.as_deref(),
+        || {
+            let frame = in_time().then(|| super::caret::frame(&focused)).flatten();
+            let seen = frame.map_or((false, false), |frame| {
+                (frame.contains(from), frame.contains(at))
+            });
+            inside.set(Some(seen));
+            seen
+        },
+        || {
+            let seen = in_time()
+                .then(|| ax::attribute(&focused, ns_string!("AXSelectedTextRange")))
+                .flatten()
+                .and_then(|range| ax::range(&range));
+            range.set(seen);
+            seen
+        },
+        || {
+            let seen = in_time().then(|| field_length(&focused)).flatten();
+            total.set(seen);
+            seen
+        },
+    );
+    let text = (verdict == ClickVerdict::Whole && in_time())
+        .then(|| selected_text(&focused, deadline))
+        .flatten()
+        .map(|(text, _, _)| text)
+        .filter(|text| !text.is_empty());
+    let app = (text.is_some() || debug)
+        .then(|| ax::pid(&focused).and_then(|pid| super::owning_app(Pid(pid as u32))))
+        .flatten()
+        .and_then(|app| app.app_id);
+    if debug {
+        let app = app
+            .as_ref()
+            .map_or_else(|| "an unknown app".into(), ToString::to_string);
+        log::debug!(
+            "{}",
+            click_line(&ClickSeen {
+                role: role.as_deref(),
+                subrole: subrole.as_deref(),
+                inside: inside.get(),
+                range: range.get(),
+                total: total.get(),
+                verdict,
+                text_read: text.is_some(),
+                app: &app,
+            })
+        );
+    }
+    match (verdict, text) {
+        (ClickVerdict::Whole, Some(text)) => ClickRead::Selected(SelectionRead {
+            text,
+            app,
+            editability: editability(Traits {
+                role: role.as_deref(),
+                subrole: subrole.as_deref(),
+                ..Traits::default()
+            }),
+            blocks: Vec::new(),
+        }),
+        (ClickVerdict::Soon, _) => ClickRead::Soon,
+        _ => ClickRead::Nothing,
+    }
+}
+
+/// `element`'s length in UTF-16 units: its `AXNumberOfCharacters`, else its `AXValue`'s.
+fn field_length(element: &Owned) -> Option<i64> {
+    ax::attribute(element, ns_string!("AXNumberOfCharacters"))
+        .and_then(|total| ax::number(&total))
+        .or_else(|| {
+            ax::string_attribute(element, ns_string!("AXValue")).map(|value| utf16_len(&value))
+        })
+}
+
+/// `text`'s length as Accessibility counts it: in UTF-16 units.
+fn utf16_len(text: &str) -> i64 {
+    i64::try_from(text.encode_utf16().count()).unwrap_or(i64::MAX)
+}
+
+/// What a plain click left in its focused element (`click_verdict`): one variant per refusal,
+/// in the order they are checked, then the two passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClickVerdict {
+    /// A password field: nothing more was asked.
+    Secure,
+    /// Not a text field role, whatever its value or its ancestors tell.
+    NotField,
+    /// The field's frame does not hold the press or the release, or it tells no frame.
+    Outside,
+    /// It tells no selected range.
+    NoRange,
+    /// It tells neither its character count nor its value.
+    NoTotal,
+    /// Nothing selected, in a text area or an empty field.
+    Empty,
+    /// Only a part of its value is selected.
+    Part,
+    /// A single-line field that holds text and shows no selection yet.
+    Soon,
+    /// All of its value is selected.
+    Whole,
+}
+
+/// The verdict on a plain click's focused element of `role` and `subrole`. Asks, each only
+/// once the ones before passed: `inside` (whether its frame holds the press and the release),
+/// `range` (its selected range) and `total` (its length in UTF-16 units).
+fn click_verdict(
+    role: Option<&str>,
+    subrole: Option<&str>,
+    inside: impl FnOnce() -> (bool, bool),
+    range: impl FnOnce() -> Option<(isize, isize)>,
+    total: impl FnOnce() -> Option<i64>,
+) -> ClickVerdict {
+    let role = role.unwrap_or_default();
+    if is_secure(subrole) {
+        return ClickVerdict::Secure;
+    }
+    if !FIELDS.contains(&role) {
+        return ClickVerdict::NotField;
+    }
+    if inside() != (true, true) {
+        return ClickVerdict::Outside;
+    }
+    let Some((location, length)) =
+        range().filter(|&(location, length)| location >= 0 && length >= 0)
+    else {
+        return ClickVerdict::NoRange;
+    };
+    let Some(total) = total().and_then(|total| isize::try_from(total).ok()) else {
+        return ClickVerdict::NoTotal;
+    };
+    if length == 0 {
+        if role != TEXT_AREA && total > 0 {
+            ClickVerdict::Soon
+        } else {
+            ClickVerdict::Empty
+        }
+    } else if location == 0 && length == total {
+        ClickVerdict::Whole
+    } else {
+        ClickVerdict::Part
+    }
+}
+
+/// What a click read saw, for its debug line: roles, numbers and the app, never a text.
+struct ClickSeen<'a> {
+    role: Option<&'a str>,
+    subrole: Option<&'a str>,
+    /// Whether the press and the release lay in the field's frame; `None` when not asked.
+    inside: Option<(bool, bool)>,
+    /// The selected range; `None` when not asked or unreadable.
+    range: Option<(isize, isize)>,
+    /// The field's length; `None` when not asked or untold.
+    total: Option<i64>,
+    verdict: ClickVerdict,
+    /// Whether the text of a `Whole` field was read.
+    text_read: bool,
+    app: &'a str,
+}
+
+/// The debug line of a click read, in plain words.
+fn click_line(seen: &ClickSeen) -> String {
+    let role = seen.role.unwrap_or("no role");
+    let words = match seen.verdict {
+        ClickVerdict::Secure => return format!("click read: focus {role}, a password field"),
+        ClickVerdict::NotField => {
+            return format!(
+                "click read: focus {role}, not a text field, in {}",
+                seen.app
+            );
+        }
+        ClickVerdict::Outside => "gives nothing, the click was outside the field",
+        ClickVerdict::NoRange => "gives nothing, no selected range",
+        ClickVerdict::NoTotal => "gives nothing, no length",
+        ClickVerdict::Empty => "gives nothing, nothing selected",
+        ClickVerdict::Part => "gives nothing, only a part selected",
+        ClickVerdict::Soon => "gives nothing yet, the field may select all soon",
+        ClickVerdict::Whole if seen.text_read => "gives the whole field",
+        ClickVerdict::Whole => "gives nothing, its text could not be read",
+    };
+    let subrole = seen.subrole.map_or_else(
+        || "no subrole".to_string(),
+        |subrole| format!("subrole {subrole}"),
+    );
+    let range = match (seen.range, seen.total) {
+        (Some((location, length)), Some(total)) => {
+            format!(
+                "range {location} to {} of {total}",
+                location.saturating_add(length)
+            )
+        }
+        (Some((location, length)), None) => {
+            format!(
+                "range {location} to {} of an unknown length",
+                location.saturating_add(length)
+            )
+        }
+        (None, _) if seen.verdict == ClickVerdict::Outside => "range not asked".to_string(),
+        (None, _) => "range unreadable".to_string(),
+    };
+    let yes = |inside: bool| if inside { "yes" } else { "no" };
+    let (press, release) = seen.inside.unwrap_or_default();
+    format!(
+        "click read: focus {role} with {subrole}, {range}, press inside {}, release inside {}, \
+         {words} in {}",
+        yes(press),
+        yes(release),
+        seen.app
+    )
 }
 
 /// Switches `flag` on in `pid` unless it is on already (set by VoiceOver or another tool,
@@ -1562,10 +1807,15 @@ fn is_secure(subrole: Option<&str>) -> bool {
     subrole == Some("AXSecureTextField")
 }
 
+/// The one text field role that holds more than one line.
+const TEXT_AREA: &str = "AXTextArea";
+
+/// The text field roles.
+const FIELDS: [&str; 3] = ["AXTextField", TEXT_AREA, "AXComboBox"];
+
 /// Text roles count as fields whatever they say of their value: a terminal's text area takes
 /// typing but no `AXValue`.
 fn editability(traits: Traits) -> Editability {
-    const FIELDS: [&str; 3] = ["AXTextField", "AXTextArea", "AXComboBox"];
     const READ_ONLY: [&str; 3] = ["AXStaticText", "AXWebArea", "AXGroup"];
     let role = traits.role.unwrap_or_default();
     if FIELDS.contains(&role)
@@ -1923,6 +2173,195 @@ mod tests {
                 "{other:?}"
             );
         }
+    }
+
+    /// `click_verdict` of a field of `role` with nothing secure, the click inside, `range` and
+    /// `total`.
+    fn clicked(role: &str, range: Option<(isize, isize)>, total: i64) -> ClickVerdict {
+        click_verdict(Some(role), None, || (true, true), || range, || Some(total))
+    }
+
+    #[test]
+    fn a_click_outside_a_text_field_role_asks_nothing_more() {
+        for role in [
+            Some("AXWebArea"),
+            Some("AXStaticText"),
+            Some("AXButton"),
+            None,
+        ] {
+            assert_eq!(
+                click_verdict(
+                    role,
+                    Some("AXSearchField"),
+                    || panic!("asked the frame"),
+                    || panic!("asked the range"),
+                    || panic!("asked the length"),
+                ),
+                ClickVerdict::NotField,
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_in_a_password_field_asks_nothing_more() {
+        for role in [Some("AXTextField"), Some("AXGroup"), None] {
+            assert_eq!(
+                click_verdict(
+                    role,
+                    Some("AXSecureTextField"),
+                    || panic!("asked the frame"),
+                    || panic!("asked the range"),
+                    || panic!("asked the length"),
+                ),
+                ClickVerdict::Secure,
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_pressed_or_released_outside_the_field_asks_no_range() {
+        for inside in [(false, true), (true, false), (false, false)] {
+            assert_eq!(
+                click_verdict(
+                    Some("AXTextField"),
+                    None,
+                    || inside,
+                    || panic!("asked the range"),
+                    || panic!("asked the length"),
+                ),
+                ClickVerdict::Outside,
+                "{inside:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_in_a_field_with_no_readable_range_gives_nothing() {
+        for range in [None, Some((-1, 3)), Some((0, -1))] {
+            assert_eq!(
+                click_verdict(
+                    Some("AXTextField"),
+                    None,
+                    || (true, true),
+                    || range,
+                    || panic!("asked the length"),
+                ),
+                ClickVerdict::NoRange,
+                "{range:?}"
+            );
+        }
+        assert_eq!(
+            click_verdict(
+                Some("AXTextField"),
+                None,
+                || (true, true),
+                || Some((0, 3)),
+                || None
+            ),
+            ClickVerdict::NoTotal
+        );
+    }
+
+    #[test]
+    fn an_empty_selection_may_come_soon_only_in_a_single_line_field_with_text() {
+        assert_eq!(clicked("AXTextField", Some((0, 0)), 23), ClickVerdict::Soon);
+        assert_eq!(clicked("AXComboBox", Some((5, 0)), 23), ClickVerdict::Soon);
+        assert_eq!(clicked("AXTextArea", Some((0, 0)), 23), ClickVerdict::Empty);
+        assert_eq!(clicked("AXTextField", Some((0, 0)), 0), ClickVerdict::Empty);
+        assert_eq!(clicked("AXComboBox", Some((0, 0)), 0), ClickVerdict::Empty);
+    }
+
+    #[test]
+    fn only_the_whole_value_of_a_field_passes() {
+        for role in FIELDS {
+            assert_eq!(
+                clicked(role, Some((0, 23)), 23),
+                ClickVerdict::Whole,
+                "{role}"
+            );
+            assert_eq!(
+                clicked(role, Some((1, 22)), 23),
+                ClickVerdict::Part,
+                "{role}"
+            );
+            assert_eq!(
+                clicked(role, Some((0, 22)), 23),
+                ClickVerdict::Part,
+                "{role}"
+            );
+            assert_ne!(
+                clicked(role, Some((3, 0)), 23),
+                ClickVerdict::Whole,
+                "{role}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_length_from_its_value_counts_utf16_units() {
+        let total = utf16_len("a😀");
+        assert_eq!(total, 3);
+        assert_eq!(
+            clicked("AXTextField", Some((0, 3)), total),
+            ClickVerdict::Whole
+        );
+        assert_eq!(
+            clicked("AXTextField", Some((0, 2)), total),
+            ClickVerdict::Part
+        );
+        assert_eq!(utf16_len(""), 0);
+    }
+
+    #[test]
+    fn a_click_read_line_tells_roles_numbers_and_the_app_only() {
+        let seen = ClickSeen {
+            role: Some("AXTextField"),
+            subrole: None,
+            inside: Some((true, true)),
+            range: Some((0, 23)),
+            total: Some(23),
+            verdict: ClickVerdict::Whole,
+            text_read: true,
+            app: "com.google.Chrome",
+        };
+        assert_eq!(
+            click_line(&seen),
+            "click read: focus AXTextField with no subrole, range 0 to 23 of 23, press inside \
+             yes, release inside yes, gives the whole field in com.google.Chrome"
+        );
+        let outside = ClickSeen {
+            subrole: Some("AXSearchField"),
+            inside: Some((true, false)),
+            range: None,
+            total: None,
+            verdict: ClickVerdict::Outside,
+            ..seen
+        };
+        assert_eq!(
+            click_line(&outside),
+            "click read: focus AXTextField with subrole AXSearchField, range not asked, press \
+             inside yes, release inside no, gives nothing, the click was outside the field in \
+             com.google.Chrome"
+        );
+        let not_field = ClickSeen {
+            role: Some("AXWebArea"),
+            verdict: ClickVerdict::NotField,
+            ..seen
+        };
+        assert_eq!(
+            click_line(&not_field),
+            "click read: focus AXWebArea, not a text field, in com.google.Chrome"
+        );
+        let secure = ClickSeen {
+            verdict: ClickVerdict::Secure,
+            ..seen
+        };
+        assert_eq!(
+            click_line(&secure),
+            "click read: focus AXTextField, a password field"
+        );
     }
 
     #[test]

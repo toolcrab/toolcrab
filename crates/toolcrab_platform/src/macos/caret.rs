@@ -114,7 +114,7 @@ pub(crate) fn caret() -> Option<Caret> {
 }
 
 /// `element`'s frame from its `AXPosition` and `AXSize`.
-fn frame(element: &Owned) -> Option<ScreenRect> {
+pub(super) fn frame(element: &Owned) -> Option<ScreenRect> {
     let at: CGPoint = value(&attribute(element, ns_string!("AXPosition"))?)?;
     let size: CGSize = value(&attribute(element, ns_string!("AXSize"))?)?;
     Some(ScreenRect {

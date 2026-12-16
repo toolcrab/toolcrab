@@ -1807,6 +1807,19 @@ pub enum Selected {
     CanCopy(CopyOffer),
 }
 
+/// What `SelectionSource::read_click` found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClickRead {
+    /// The click left the whole value of the text field it landed in selected; no blocks.
+    Selected(SelectionRead),
+    /// It landed in a single-line text field that holds text and shows no selection yet: the
+    /// app may select all of it a moment later, so the caller may ask once more after a short
+    /// wait.
+    Soon,
+    /// Anything else.
+    Nothing,
+}
+
 /// The app in front offers its own Copy (`Selected::CanCopy`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyOffer {
@@ -1880,6 +1893,18 @@ pub trait SelectionSource: Send + Sync {
     /// up to about half a second, never on the main thread.
     fn read(&self, end: SelectionEnd) -> Result<Option<Selected>>;
 
+    /// Whether the plain click `end` (both points known) left the whole value of the text field
+    /// it landed in selected: asks only the focused element, a text field whose frame holds the
+    /// press and the release, for its selected range, its length and then its selected text.
+    /// Never offers the app's Copy, never switches an app's Accessibility tree on, never retries
+    /// nor waits; a password field is never read. An error without the permission it needs
+    /// (macOS: `accessibility`). Asks the app, which may hang: blocks up to about half a second,
+    /// never on the main thread. Elsewhere always `Nothing` (the default).
+    fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
+        let _ = end;
+        Ok(ClickRead::Nothing)
+    }
+
     /// Presses the Copy of `offer`'s app, so the app itself copies its selection to the
     /// clipboard (macOS: `AXPress` on its menu item; no key event is sent); whether it was
     /// pressed: never when that app left the front meanwhile. The copy may land a moment later.
@@ -1943,7 +1968,8 @@ pub fn selection_tells_editability() -> bool {
 }
 
 /// A `SelectionSource` a test drives: `end` and `click` reach the live watch, `read` answers what
-/// `select` set and logs the end it was asked with. Clones share one state.
+/// `select` set and `read_click` what `select_on_click` set, each logging the end it was asked
+/// with. Clones share one state.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Default)]
 pub struct FakeSelection(std::sync::Arc<std::sync::Mutex<FakeSelectionState>>);
@@ -1957,6 +1983,8 @@ struct FakeSelectionState {
     watch: Option<OnSelectionEnd>,
     selected: Option<Selected>,
     reads: Vec<SelectionEnd>,
+    clicked: Option<ClickRead>,
+    click_reads: Vec<SelectionEnd>,
     on_press: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     presses: usize,
     copy_key: bool,
@@ -2024,6 +2052,16 @@ impl FakeSelection {
     pub fn reads(&self) -> Vec<SelectionEnd> {
         self.0.lock().unwrap().reads.clone()
     }
+
+    /// What `read_click` answers from now on (`Nothing` until set).
+    pub fn select_on_click(&self, clicked: ClickRead) {
+        self.0.lock().unwrap().clicked = Some(clicked);
+    }
+
+    /// The ends `read_click` was asked with, oldest first.
+    pub fn click_reads(&self) -> Vec<SelectionEnd> {
+        self.0.lock().unwrap().click_reads.clone()
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2062,6 +2100,12 @@ impl SelectionSource for FakeSelection {
         let mut state = self.0.lock().unwrap();
         state.reads.push(end);
         Ok(state.selected.clone())
+    }
+
+    fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
+        let mut state = self.0.lock().unwrap();
+        state.click_reads.push(end);
+        Ok(state.clicked.clone().unwrap_or(ClickRead::Nothing))
     }
 
     fn press_copy(&self, _offer: &CopyOffer) -> Result<bool> {
@@ -3400,6 +3444,38 @@ mod tests {
                 assert!(is_unsupported(&error), "{error:#}");
             }
         }
+    }
+
+    #[test]
+    fn the_fake_selection_answers_a_click_read_with_what_was_set_and_logs_its_ends() {
+        let fake = FakeSelection::default();
+        let first = SelectionEnd {
+            at: Some((3.0, 4.0)),
+            from: Some((3.0, 4.0)),
+            kind: GestureKind::Click,
+            ..SelectionEnd::default()
+        };
+        assert_eq!(
+            fake.read_click(first).unwrap(),
+            ClickRead::Nothing,
+            "the default"
+        );
+        let whole = SelectionRead {
+            text: "a field".into(),
+            app: None,
+            editability: Editability::Editable,
+            blocks: Vec::new(),
+        };
+        fake.select_on_click(ClickRead::Selected(whole.clone()));
+        let second = SelectionEnd {
+            at: Some((5.0, 6.0)),
+            ..first
+        };
+        assert_eq!(fake.read_click(second).unwrap(), ClickRead::Selected(whole));
+        fake.select_on_click(ClickRead::Soon);
+        assert_eq!(fake.read_click(second).unwrap(), ClickRead::Soon);
+        assert_eq!(fake.click_reads(), vec![first, second, second]);
+        assert!(fake.reads().is_empty(), "a click read is not a read");
     }
 
     #[test]
