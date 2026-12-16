@@ -53,9 +53,6 @@ enum Guess {
 const UK_LETTERS: &str = "іїєґ";
 const RU_LETTERS: &str = "ыэъё";
 
-/// Letters of Cyrillic languages that neither Russian nor Ukrainian has.
-const OTHER_CYRILLIC_LETTERS: &str = "ўјђљњћџѓќѕ";
-
 /// Characters of a text [`text_language`] reads at most.
 const TEXT_PREFIX_CHARS: usize = 2_000;
 
@@ -229,7 +226,7 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
 ///
 /// Kana: `ja`; Han without kana: `zh`. Cyrillic: the side with more of `і ї є ґ` or `ы э ъ ё`
 /// unless the detector is sure of a third language (then `None`); with letters neither Russian
-/// nor Ukrainian has (`ў ј ђ …`) or a tie, the detector alone, never `ru` or `uk` in the first
+/// nor Ukrainian has (`ў ј ә ө …`) or a tie, the detector alone, never `ru` or `uk` in the first
 /// case. Any other script: the detector when sure.
 pub fn text_language(text: &str) -> Option<&'static str> {
     let prefix = text
@@ -253,11 +250,7 @@ pub fn text_language(text: &str) -> Option<&'static str> {
 fn cyrillic(text: &str) -> Option<Lang> {
     let sure = sure(text);
     let ours = |lang: &Lang| matches!(lang, Lang::Rus | Lang::Ukr);
-    if text
-        .to_lowercase()
-        .chars()
-        .any(|c| OTHER_CYRILLIC_LETTERS.contains(c))
-    {
+    if text.to_lowercase().chars().any(other_cyrillic) {
         return sure.filter(|lang| !ours(lang));
     }
     let marked = match uk_over_ru(text) {
@@ -269,6 +262,14 @@ fn cyrillic(text: &str) -> Option<Lang> {
         Some(lang) if !ours(&lang) => None,
         _ => Some(marked),
     }
+}
+
+/// Whether the lower-case `c` is a letter of the Cyrillic blocks (U+0400–U+052F) that neither the
+/// Russian alphabet (`а`–`я`, `ё`) nor the Ukrainian one (`і ї є ґ`) has.
+fn other_cyrillic(c: char) -> bool {
+    matches!(c, '\u{0400}'..='\u{052F}')
+        && c.is_alphabetic()
+        && !matches!(c, 'а'..='я' | 'ё' | 'і' | 'ї' | 'є' | 'ґ')
 }
 
 /// The detector's language for `text` when its confidence reaches [`LATIN_CONFIDENCE`].
@@ -983,6 +984,16 @@ mod tests {
             (BELARUSIAN, Some("be")),
             // Too short for the detector: "ъ" makes it Russian.
             ("Мъжът чете книга.", Some("ru")),
+            // Kazakh and Mongolian have "ы" or "э" but also letters Russian lacks: never "ru". The
+            // detector has no Kazakh and is sure of Belarusian.
+            (
+                "Біз ертең Алматыға пойызбен барамыз, ол жерде қар жауып тұр.",
+                Some("be"),
+            ),
+            (
+                "Өнөөдөр бид Улаанбаатар руу галт тэргээр явна, тэнд цас орж байна.",
+                None,
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(text_language(text), expected, "{text}");
@@ -1025,8 +1036,10 @@ mod tests {
             .take(50_000)
             .collect();
         assert_eq!(text_language(&(russian.clone() + &english)), Some("ru"));
-        // Byte 2 000 falls inside a two-byte letter.
         assert_eq!(text_language(&format!("a{russian}")), Some("ru"));
+        let split = format!("a{}", "ы".repeat(3 * TEXT_PREFIX_CHARS / 2));
+        assert!(!split.is_char_boundary(TEXT_PREFIX_CHARS));
+        assert_eq!(text_language(&split), Some("ru"));
         assert_eq!(text_language(&"😀".repeat(3 * TEXT_PREFIX_CHARS)), None);
     }
 
