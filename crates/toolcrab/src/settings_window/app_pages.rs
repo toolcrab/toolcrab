@@ -342,10 +342,10 @@ pub fn island_page() -> PageSpec {
 /// The Selection page, right after Clipboard: what happens by itself when text is selected
 /// (`toolcrab_clipboard::ui::contract::selection_groups`, while Read aloud's selection action is
 /// `read_aloud_ready` or not, or Read aloud is not offered here, with its one permission row
-/// while a quick action is chosen or the buttons are on), then the buttons by the selection (`pill_group`) and, while they are on,
-/// the text actions shown as buttons (`pinned_group`). Every row needs the
-/// selection-copy capability, so the page is not listed where the system cannot read
-/// selections.
+/// while a quick action is chosen or the buttons are on), then the buttons by the selection
+/// (`pill_group`) and, while they are on, the text actions shown as buttons (`pinned_group`).
+/// Every row needs the selection-copy capability, so the page is not listed where the system
+/// cannot read selections.
 pub fn selection_page(read_aloud_ready: bool) -> PageSpec {
     PageSpec {
         id: toolcrab_clipboard::SELECTION,

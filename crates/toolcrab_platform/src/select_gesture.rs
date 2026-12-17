@@ -236,9 +236,9 @@ pub fn press_window(
 
 /// Feeds `events` (what the left button did and when) to a `SelectGesture` with
 /// `double_click`, with `windows` (those on screen now, front to back) asked right after each
-/// press and before each release and `displays` (their frames) after each press, and calls `on_gesture` with each gesture once it is due.
-/// Returns when every sender is gone, dropping an end still waiting. Blocks: for its own
-/// thread.
+/// press and before each release and `displays` (their frames) after each press, and calls
+/// `on_gesture` with each gesture once it is due. Returns when every sender is gone, dropping
+/// an end still waiting. Blocks: for its own thread.
 pub fn pump_gestures(
     events: Receiver<(GestureInput, Instant)>,
     double_click: Duration,
