@@ -217,16 +217,34 @@ pub fn pump_gestures(
     windows: impl Fn() -> Vec<WindowFrame>,
     on_gesture: impl Fn(SelectionGesture),
 ) {
+    pump_gestures_except(events, double_click, windows, |_| false, on_gesture);
+}
+
+/// `pump_gestures` where a press at a point `ours` holds (a window of Toolcrab's own, which a
+/// system-wide hook sees too) is dropped with its drags and its release, as if it never came:
+/// it neither starts nor cancels a gesture.
+pub fn pump_gestures_except(
+    events: Receiver<(GestureInput, Instant)>,
+    double_click: Duration,
+    windows: impl Fn() -> Vec<WindowFrame>,
+    ours: impl Fn((f64, f64)) -> bool,
+    on_gesture: impl Fn(SelectionGesture),
+) {
     let origin = Instant::now();
     let since = |instant: Instant| instant.saturating_duration_since(origin);
     let mut gesture = SelectGesture::new(double_click);
+    let mut skipping = false;
     loop {
         let event = match gesture.next_due() {
             Some(due) => events.recv_timeout(due.saturating_sub(since(Instant::now()))),
             None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match event {
+            Ok((GestureInput::Down { at: point, .. }, _)) if ours(point) => skipping = true,
+            Ok((GestureInput::Up { .. }, _)) if skipping => skipping = false,
+            Ok((GestureInput::Drag { .. }, _)) if skipping => {}
             Ok((input @ GestureInput::Down { .. }, at)) => {
+                skipping = false;
                 gesture.feed(input, since(at));
                 gesture.pressed_over(windows());
             }
@@ -735,6 +753,42 @@ mod tests {
             PressWindow::Content,
             "closed meanwhile, not moved"
         );
+    }
+
+    #[test]
+    fn a_press_on_our_own_window_neither_starts_nor_cancels_a_gesture() {
+        let (events, inputs) = std::sync::mpsc::channel();
+        let (ends, reported) = std::sync::mpsc::channel();
+        let pumping = std::thread::spawn(move || {
+            let ours = |at: (f64, f64)| at.0 >= 1000.0;
+            pump_gestures_except(inputs, DOUBLE, Vec::new, ours, move |end| {
+                ends.send(end).unwrap()
+            });
+        });
+        let start = Instant::now();
+        // A drag on our window, then a drag in the app whose end the next own click must not
+        // cancel; the own click's release would else make a click of its own.
+        events.send((down(1000.0, 0.0), start)).unwrap();
+        events.send((Drag { at: (1050.0, 0.0) }, start)).unwrap();
+        events.send((Up { at: (1050.0, 0.0) }, start)).unwrap();
+        events.send((down(0.0, 0.0), start)).unwrap();
+        events.send((Up { at: (30.0, 0.0) }, start)).unwrap();
+        events.send((down(1000.0, 0.0), start)).unwrap();
+        events.send((Up { at: (1000.0, 0.0) }, start)).unwrap();
+        let end = reported.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            released(Some(end)),
+            end_at(30.0, 0.0),
+            "the app's drag only"
+        );
+        // Right after an own press, a press in the app counts again, a click included.
+        events.send((down(5.0, 5.0), start)).unwrap();
+        events.send((Up { at: (5.0, 5.0) }, start)).unwrap();
+        let click = reported.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(released(Some(click)), CLICK);
+        drop(events);
+        pumping.join().unwrap();
+        assert!(reported.try_recv().is_err(), "nothing from our own window");
     }
 
     #[test]

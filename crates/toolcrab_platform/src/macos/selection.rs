@@ -33,6 +33,7 @@ use objc2_foundation::{NSNotification, NSPoint, NSString, ns_string};
 use super::ax::{self, Owned};
 use super::{Observer, primary_height};
 use crate::geometry::solid;
+use crate::select_read::{self, ClickVerdict, Field, MAX_PARENTS, READ_BUDGET};
 use crate::selection_text::{
     Kept, Reach, end_of, solid_len, split_repair, start_of, unrepaired, within_leaf,
 };
@@ -43,10 +44,6 @@ use crate::{
     too_short,
 };
 
-/// How many parents of the element under the pointer are asked for a selection.
-const MAX_PARENTS: usize = 5;
-/// The longest a read keeps asking a slow app, over all its questions.
-const READ_BUDGET: Duration = Duration::from_millis(500);
 /// How many empty paragraphs in a row a block walk goes on through.
 const MAX_EMPTY_BLOCKS: usize = 32;
 /// How long an Electron app gets to build its tree after `AXManualAccessibility` is set.
@@ -1161,52 +1158,30 @@ fn utf16_len(text: &str) -> i64 {
     i64::try_from(text.encode_utf16().count()).unwrap_or(i64::MAX)
 }
 
-/// What a plain click left in its focused element (`click_verdict`): one variant per refusal,
-/// in the order they are checked, then the two passes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClickVerdict {
-    /// A password field: nothing more was asked.
-    Secure,
-    /// Not a text field role, whatever its value or its ancestors tell.
-    NotField,
-    /// The field's frame does not hold the press or the release, or it tells no frame.
-    Outside,
-    /// It tells no selected range.
-    NoRange,
-    /// It tells neither its character count nor its value.
-    NoTotal,
-    /// Nothing selected, in a text area or an empty field.
-    Empty,
-    /// Only a part of its value is selected.
-    Part,
-    /// A single-line field that holds text and shows no selection yet.
-    Soon,
-    /// All of its value is selected.
-    Whole,
+/// What a focused element of `role` and `subrole` is to a click's read.
+fn field_of(role: Option<&str>, subrole: Option<&str>) -> Field {
+    let role = role.unwrap_or_default();
+    if is_secure(subrole) {
+        Field::Secure
+    } else if !FIELDS.contains(&role) {
+        Field::Other
+    } else if role == TEXT_AREA {
+        Field::MultiLine
+    } else {
+        Field::SingleLine
+    }
 }
 
-/// The first refusals of a focused element of `role` and `subrole` (`Secure`, `NotField`,
-/// `Outside`), `None` when it is a text field holding the points: asks `inside` only for a
-/// field that is no password field.
+/// [`select_read::field_refusal`] of a focused element of `role` and `subrole`.
 fn field_refusal(
     role: Option<&str>,
     subrole: Option<&str>,
     inside: impl FnOnce() -> bool,
 ) -> Option<ClickVerdict> {
-    if is_secure(subrole) {
-        Some(ClickVerdict::Secure)
-    } else if !FIELDS.contains(&role.unwrap_or_default()) {
-        Some(ClickVerdict::NotField)
-    } else if !inside() {
-        Some(ClickVerdict::Outside)
-    } else {
-        None
-    }
+    select_read::field_refusal(field_of(role, subrole), inside)
 }
 
-/// The verdict on a plain click's focused element of `role` and `subrole`. Asks, each only
-/// once the ones before passed: `inside` (whether its frame holds the press and the release),
-/// `range` (its selected range) and `total` (its length in UTF-16 units).
+/// [`select_read::click_verdict`] of a focused element of `role` and `subrole`.
 fn click_verdict(
     role: Option<&str>,
     subrole: Option<&str>,
@@ -1214,29 +1189,7 @@ fn click_verdict(
     range: impl FnOnce() -> Option<(isize, isize)>,
     total: impl FnOnce() -> Option<i64>,
 ) -> ClickVerdict {
-    if let Some(refusal) = field_refusal(role, subrole, || inside() == (true, true)) {
-        return refusal;
-    }
-    let role = role.unwrap_or_default();
-    let Some((location, length)) =
-        range().filter(|&(location, length)| location >= 0 && length >= 0)
-    else {
-        return ClickVerdict::NoRange;
-    };
-    let Some(total) = total().and_then(|total| isize::try_from(total).ok()) else {
-        return ClickVerdict::NoTotal;
-    };
-    if length == 0 {
-        if role != TEXT_AREA && total > 0 {
-            ClickVerdict::Soon
-        } else {
-            ClickVerdict::Empty
-        }
-    } else if location == 0 && length == total {
-        ClickVerdict::Whole
-    } else {
-        ClickVerdict::Part
-    }
+    select_read::click_verdict(field_of(role, subrole), inside, range, total)
 }
 
 /// What a click read saw, for its debug line: roles, numbers and the app, never a text.

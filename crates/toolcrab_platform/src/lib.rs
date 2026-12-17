@@ -38,6 +38,8 @@ pub mod pasteboard_kind;
 mod process;
 mod select_gesture;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod select_read;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod selection_text;
 pub mod sizes;
 pub mod spectrum;
@@ -91,7 +93,9 @@ pub use own_program::{appimage_program, lasting_program, own_appimage};
 pub use process::{
     ForceNeeded, Pid, StopMode, app_label, listen_address, nul_separated, walk_to_app,
 };
-pub use select_gesture::{DRAG_MIN, GestureInput, SETTLE, SelectGesture, pump_gestures};
+pub use select_gesture::{
+    DRAG_MIN, GestureInput, SETTLE, SelectGesture, pump_gestures, pump_gestures_except,
+};
 
 /// Mouse button that clicked the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
