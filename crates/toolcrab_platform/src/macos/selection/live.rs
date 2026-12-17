@@ -166,7 +166,7 @@ impl Chrome {
                         .element()?;
                 assert_eq!(ax::pid(&leaf), Some(self.pid()), "asked another process");
                 match selection_in(&leaf, MAX_PARENTS, Instant::now() + READ_BUDGET) {
-                    Found::Text(read) => Some(read),
+                    Found::Text(read, _) => Some(read),
                     _ => None,
                 }
             })

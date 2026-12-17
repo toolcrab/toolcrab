@@ -29,13 +29,7 @@ pub use press::{
     read_clipboard,
 };
 
-/// The fewest characters (without the surrounding whitespace) a copied selection has.
-pub const MIN_CHARS: usize = 2;
-
-/// Whether `text` has fewer than `MIN_CHARS` characters without the surrounding whitespace.
-pub fn too_short(text: &str) -> bool {
-    text.trim().chars().nth(MIN_CHARS - 1).is_none()
-}
+pub use toolcrab_platform::{MIN_CHARS, too_short};
 
 /// Why a gesture never presses an app's own Copy, whatever the app and the switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -905,22 +899,6 @@ mod tests {
         assert_eq!(a.reads(), 2, "an ask after the read ended starts one");
         assert!(fake.gesture(plain_click()));
         assert_eq!(a.reads(), 0, "a gesture starts the count again");
-    }
-
-    #[test]
-    fn too_short_counts_the_characters_without_the_surrounding_whitespace() {
-        let short = "a".repeat(MIN_CHARS - 1);
-        for (text, want) in [
-            (String::new(), true),
-            ("   ".into(), true),
-            (short.clone(), true),
-            (format!("  {short}\n"), true),
-            ("é".repeat(MIN_CHARS - 1), true),
-            ("é".repeat(MIN_CHARS), false),
-            (format!(" {} ", "b".repeat(MIN_CHARS)), false),
-        ] {
-            assert_eq!(too_short(&text), want, "{text:?}");
-        }
     }
 
     #[test]

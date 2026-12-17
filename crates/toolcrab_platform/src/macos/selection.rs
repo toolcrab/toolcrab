@@ -3,13 +3,14 @@
 //! focused element, else of the element under the release point: its `AXSelectedText`, else the
 //! string of its selected range or text markers; else whether the app's own Copy menu item is
 //! enabled, which `press_copy` presses, unless the gesture's press worked a control
-//! (`on_control`). The window server's window list (`on_screen_windows`) tells the gesture
+//! (`on_control`). A drag's too-short text read while the focus lies away from both its ends
+//! (`held_back`) counts as nothing until no Copy is offered. The window server's window list (`on_screen_windows`) tells the gesture
 //! whether a window moved under it. Apps that show no tree to a reader get the switch that
 //! builds it (`TreeFlag`) while a watch or a hold is alive, as soon as they come to the front.
 //! `selection_bounds` reads the selection's rect on screen by the same walk up from the element
 //! under the release point (`walk_up`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -36,9 +37,10 @@ use crate::selection_text::{
     Kept, Reach, end_of, solid_len, split_repair, start_of, unrepaired, within_leaf,
 };
 use crate::{
-    AppId, BlockKind, ClickRead, CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid,
-    ScreenRect, Selected, SelectionEnd, SelectionGesture, SelectionHold, SelectionRead,
-    SelectionSource, SelectionWatch, TextBlock, WindowFrame, pump_gestures,
+    AppId, BlockKind, ClickRead, CopyFocus, CopyOffer, Editability, GestureInput, GestureKind,
+    ModifierKey, Pid, ScreenRect, Selected, SelectionEnd, SelectionGesture, SelectionHold,
+    SelectionRead, SelectionSource, SelectionWatch, TextBlock, WindowFrame, pump_gestures,
+    too_short,
 };
 
 /// How many parents of the element under the pointer are asked for a selection.
@@ -498,6 +500,10 @@ impl MacSelection {
         read
     }
 
+    /// The selection the focused element gives, else the element under the release point, else
+    /// the app's Copy (`copy_offer`). A text `held_back` (a drag's too-short text while the
+    /// focus lies away from the pointer: a page that draws its own text, Google Docs) counts as
+    /// nothing; the first one held comes back only when no Copy is offered.
     fn read_unlogged(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
         let deadline = Instant::now() + READ_BUDGET;
         let mut focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
@@ -505,10 +511,41 @@ impl MacSelection {
             std::thread::sleep(TREE_WAIT);
             focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
         }
+        let inside = OnceCell::new();
+        let hold = |read: &SelectionRead, route: &str, step: &str, next: &str| {
+            let held = held_back(end.kind, &read.text, || {
+                *inside.get_or_init(|| {
+                    focused
+                        .as_ref()
+                        .and_then(|focused| focus_holds(focused, end, deadline))
+                })
+            });
+            if held && log::log_enabled!(log::Level::Debug) {
+                let focused = focused.as_ref();
+                let ask = |name| focused.and_then(|focused| ax::string_attribute(focused, name));
+                let role = ask(ns_string!("AXRole")).unwrap_or_else(|| "no role".into());
+                let subrole = ask(ns_string!("AXSubrole")).map_or_else(
+                    || "no subrole".into(),
+                    |subrole| format!("subrole {subrole}"),
+                );
+                log::debug!(
+                    "selection read: {step} gave {} chars by {route}, held back: the drag's press \
+                     and release lie outside the focus {role} with {subrole}; going on to {next}",
+                    read.text.chars().count(),
+                );
+            }
+            held
+        };
+        let mut held = None;
         if let Some(focused) = &focused {
             match selection_in(focused, 0, deadline) {
                 Found::Secure => return Ok(None),
-                Found::Text(read) => return Ok(Some(Selected::Text(read))),
+                Found::Text(read, route)
+                    if hold(&read, route, "the focus", "the element under the release") =>
+                {
+                    held = Some(read);
+                }
+                Found::Text(read, _) => return Ok(Some(Selected::Text(read))),
                 Found::Nothing => {}
             }
         }
@@ -518,18 +555,30 @@ impl MacSelection {
             .as_ref()
             .map(|under| selection_in(under, MAX_PARENTS, deadline))
         {
-            Some(Found::Text(read)) => return Ok(Some(Selected::Text(read))),
+            Some(Found::Text(read, route))
+                if hold(
+                    &read,
+                    route,
+                    "the element under the release",
+                    "the app's Copy",
+                ) =>
+            {
+                held.get_or_insert(read);
+            }
+            Some(Found::Text(read, _)) => return Ok(Some(Selected::Text(read))),
             Some(Found::Secure) => return Ok(None),
             _ => {}
         }
         Ok(self
             .copy_offer(focused.as_ref(), under.as_ref(), pressed.as_ref(), deadline)
-            .map(Selected::CanCopy))
+            .map(Selected::CanCopy)
+            .or_else(|| held.map(Selected::Text)))
     }
 
     /// The app in front's own Copy, when it is enabled and `under` (the element at the end of
     /// the gesture) is that app's: never Toolcrab's, nor when the gesture worked a control
-    /// (`pressed`: the element at its press). Logs why not at debug.
+    /// (`pressed`: the element at its press). Asked when no text was read or the text read was
+    /// held back (`held_back`). Logs why not at debug.
     fn copy_offer(
         &self,
         focused: Option<&Owned>,
@@ -923,7 +972,8 @@ fn read_click_in(system: &Owned, from: (f64, f64), at: (f64, f64)) -> ClickRead 
         role.as_deref(),
         subrole.as_deref(),
         || {
-            let [press, release] = frame_holds(&focused, [from, at], in_time());
+            let [press, release] =
+                frame_holds(&focused, [from, at], in_time()).unwrap_or([false; 2]);
             inside.set(Some((press, release)));
             (press, release)
         },
@@ -995,8 +1045,7 @@ fn pressed_in_field_in(system: &Owned, from: (f64, f64)) -> bool {
         return false;
     };
     let refusal = field_refusal(role.as_deref(), subrole.as_deref(), || {
-        let [press] = frame_holds(&element, [from], true);
-        press
+        frame_holds(&element, [from], true).is_some_and(|[press]| press)
     });
     if log::log_enabled!(log::Level::Debug) {
         let role = role.as_deref().unwrap_or("no role");
@@ -1040,11 +1089,32 @@ fn focus_in(system: &Owned, prefix: &str) -> Option<Focus> {
     })
 }
 
-/// Whether `element`'s frame holds each of `points`, the frame asked once when `ask`; all
-/// `false` when not asked or it tells no frame.
-fn frame_holds<const N: usize>(element: &Owned, points: [(f64, f64); N], ask: bool) -> [bool; N] {
-    let frame = ask.then(|| super::caret::frame(element)).flatten();
-    points.map(|point| frame.is_some_and(|frame| frame.contains(point)))
+/// Whether `element`'s frame holds each of `points`, the frame asked once when `ask`; `None`
+/// when not asked or it tells no frame.
+fn frame_holds<const N: usize>(
+    element: &Owned,
+    points: [(f64, f64); N],
+    ask: bool,
+) -> Option<[bool; N]> {
+    let frame = ask.then(|| super::caret::frame(element)).flatten()?;
+    Some(points.map(|point| frame.contains(point)))
+}
+
+/// Whether the frame of `focused` holds `end`'s press and its release, asked while `deadline`
+/// lasts; `None` when either point or the frame is not known.
+fn focus_holds(focused: &Owned, end: SelectionEnd, deadline: Instant) -> Option<(bool, bool)> {
+    let (Some(from), Some(at)) = (end.from, end.at) else {
+        return None;
+    };
+    let [press, release] = frame_holds(focused, [from, at], Instant::now() < deadline)?;
+    Some((press, release))
+}
+
+/// Whether a read's `text` counts as nothing: a drag's text that is `too_short` while the
+/// focused element's known frame (`inside`, asked only then) holds neither the press nor the
+/// release. A page that draws its own text keeps the focus on a hidden target of one character.
+fn held_back(kind: GestureKind, text: &str, inside: impl FnOnce() -> Option<(bool, bool)>) -> bool {
+    kind == GestureKind::Drag && too_short(text) && inside() == Some((false, false))
 }
 
 /// The app that owns `element`, by its process.
@@ -1268,7 +1338,8 @@ fn app_name(pid: i32) -> String {
 }
 
 enum Found {
-    Text(SelectionRead),
+    /// The text read, with the route that read it (`selected_text`).
+    Text(SelectionRead, &'static str),
     /// A password field: nothing was read.
     Secure,
     Nothing,
@@ -1300,12 +1371,15 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
             app.as_ref()
                 .map_or_else(|| "an unknown app".into(), ToString::to_string),
         );
-        Some(Found::Text(SelectionRead {
-            text,
-            app,
-            editability: editability(traits),
-            blocks,
-        }))
+        Some(Found::Text(
+            SelectionRead {
+                text,
+                app,
+                editability: editability(traits),
+                blocks,
+            },
+            route,
+        ))
     })
     .unwrap_or(Found::Nothing)
 }
@@ -2088,6 +2162,37 @@ mod tests {
 
     fn now() -> Instant {
         Instant::now()
+    }
+
+    #[test]
+    fn only_a_drag_s_short_text_with_the_focus_away_from_both_ends_is_held_back() {
+        use GestureKind::{Click, Drag, Other, Unknown};
+        let (short, long) = (
+            "a".repeat(crate::MIN_CHARS - 1),
+            "a".repeat(crate::MIN_CHARS),
+        );
+        let pairs = [
+            None,
+            Some((false, false)),
+            Some((true, false)),
+            Some((false, true)),
+            Some((true, true)),
+        ];
+        for kind in [Unknown, Drag, Other, Click] {
+            for (text, is_short) in [(&short, true), (&long, false), (&" a \n".into(), true)] {
+                for inside in pairs {
+                    let asked = Cell::new(false);
+                    let held = held_back(kind, text, || {
+                        asked.set(true);
+                        inside
+                    });
+                    let case = format!("{kind:?}, {text:?}, inside {inside:?}");
+                    let want = kind == Drag && is_short && inside == Some((false, false));
+                    assert_eq!(held, want, "{case}");
+                    assert_eq!(asked.get(), kind == Drag && is_short, "frame asked: {case}");
+                }
+            }
+        }
     }
 
     fn traits<'a>(role: &'a str, subrole: Option<&'a str>, settable: Option<bool>) -> Traits<'a> {

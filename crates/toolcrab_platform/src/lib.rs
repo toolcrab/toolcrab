@@ -1722,6 +1722,14 @@ pub enum GestureKind {
     Click,
 }
 
+/// The fewest characters (without the surrounding whitespace) a copied selection has.
+pub const MIN_CHARS: usize = 2;
+
+/// Whether `text` has fewer than `MIN_CHARS` characters without the surrounding whitespace.
+pub fn too_short(text: &str) -> bool {
+    text.trim().chars().nth(MIN_CHARS - 1).is_none()
+}
+
 /// Where a selection gesture's press landed and whether a window moved under it
 /// (`select_gesture::press_window`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -3192,6 +3200,23 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn too_short_counts_the_characters_without_the_surrounding_whitespace() {
+        use super::{MIN_CHARS, too_short};
+        let short = "a".repeat(MIN_CHARS - 1);
+        for (text, want) in [
+            (String::new(), true),
+            ("   ".into(), true),
+            (short.clone(), true),
+            (format!("  {short}\n"), true),
+            ("é".repeat(MIN_CHARS - 1), true),
+            ("é".repeat(MIN_CHARS), false),
+            (format!(" {} ", "b".repeat(MIN_CHARS)), false),
+        ] {
+            assert_eq!(too_short(&text), want, "{text:?}");
+        }
+    }
+
     #[test]
     fn a_text_field_and_an_unknown_place_take_text() {
         use super::Editability;

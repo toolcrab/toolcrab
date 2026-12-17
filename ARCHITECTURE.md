@@ -520,7 +520,8 @@ read of a finished selection (`Inbox::read`, with the retries while an app build
 shared with every listener asking for the same end while it is in flight and no gesture came
 since; once it ends the hub keeps nothing, and a later ask reads again. What a feature judged or
 pressed before stays in the feature, but for what an app's pressed Copy gave a fetcher (below).
-Where an app gives no text but offers its own Copy, the
+Where an app gives no text (or, after a drag, only a too-short text of a focused element whose
+frame holds neither end of the drag: a page that draws its own text) but offers its own Copy, the
 `PressEngine` (`selection/press.rs`) does the mechanics once for every feature: it snapshots the
 clipboard, marks the press as awaited in the app's one `OwnWrites` (which the clipboard's
 watcher reads, so it leaves the change alone), presses Copy, waits, tells whose change it is
