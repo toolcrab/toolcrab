@@ -203,7 +203,7 @@ settings:
         label: "Pulsanti accanto alla selezione"
         description:
           macos: "Mostra dei pulsanti accanto al testo che selezioni in qualsiasi app: Lettura ad alta voce, Traduci, Riassumi, Copia e Incolla. Traduci e Riassumi richiedono il modello di testo (Impostazioni → Modello di testo). Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser mentre legge le selezioni; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
-          others: "Mostra dei pulsanti accanto al testo che selezioni in qualsiasi app: Lettura ad alta voce, Traduci, Riassumi, Copia e Incolla. Traduci e Riassumi richiedono il modello di testo (Impostazioni → Modello di testo)."
+          others: "Mostra dei pulsanti accanto al testo che selezioni in qualsiasi app: Traduci, Riassumi, Copia e Incolla. Traduci e Riassumi richiedono il modello di testo (Impostazioni → Modello di testo)."
       button_size:
         label: "Dimensione dei pulsanti"
       pinned:
@@ -467,9 +467,8 @@ settings:
       macos: "Il testo selezionato va subito negli appunti, come se lo avessi copiato. I campi password non vengono mai letti. Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser mentre legge le selezioni; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
       others: "Il testo selezionato va subito negli appunti, come se lo avessi copiato. I campi password non vengono mai letti."
     select_read_only_description: "Pagine web, documenti, chat: in ogni app."
-    select_fields_description:
-      macos: "Campi di testo ed editor, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque."
-      others: "Ogni selezione, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque (all’inizio, i terminali), perché questo sistema non distingue i campi di testo dal resto del testo."
+    select_fields_description: "Ogni selezione, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque (all’inizio, i terminali), perché questo sistema non distingue i campi di testo dal resto del testo."
+    select_fields_told_description: "Campi di testo ed editor, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque."
     select_apps_description: "Ovunque: l’azione rapida agisce su ogni selezione nell’app, anche nei campi di testo. Disattivato: su nessuna. Se le selezioni di un terminale non vengono lette, attiva la sua copia alla selezione; in tmux aggiungi set -g set-clipboard on."
     select_remove: "Usa gli interruttori qui sopra in %{app}"
     allow_accessibility:
@@ -488,6 +487,7 @@ settings:
       others: "Mostra in %{file_manager}"
   selection:
     quick_action_description: "Cosa succede da sé quando selezioni del testo. Copia: la selezione va negli appunti, come se l’avessi copiata. Lettura ad alta voce: la selezione viene letta ad alta voce."
+    quick_action_copy_description: "Cosa succede da sé quando selezioni del testo. Copia: la selezione va negli appunti, come se l’avessi copiata."
     nothing: "Niente"
     copy: "Copia"
     clipboard_off: "Copia funziona finché Cronologia appunti è attiva: attivala in Moduli."

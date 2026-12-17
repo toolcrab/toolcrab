@@ -420,6 +420,33 @@ fn the_selection_page_has_one_permission_row_while_the_buttons_or_a_quick_action
 }
 
 #[test]
+fn without_read_aloud_the_selection_page_neither_offers_nor_names_it() {
+    let without = Capabilities::ALL.with(Capability::ModelGpu, toolcrab_platform::Support::Absent);
+    for action in ["nothing", "read_aloud"] {
+        let mut config = Config::default();
+        config.set_key(toolcrab_clipboard::SELECTION, "quick_action", action);
+        config.features.insert(toolcrab_read_aloud::ID.into(), true);
+        let groups = (super::app_pages::selection_page(true).groups)(&config, &without);
+        let main = &groups[0].rows[0];
+        let Control::Dropdown { options, .. } = &main.control else {
+            panic!("a dropdown");
+        };
+        let values: Vec<&str> = options.iter().map(|(value, _)| value.as_ref()).collect();
+        assert_eq!(values, ["nothing", "copy"], "{action}");
+        assert_eq!(
+            main.description.as_ref().map(Text::text),
+            Some(t!("settings.selection.quick_action_copy_description").to_string()),
+            "{action}"
+        );
+        let fields = t!("settings.specs.selection.fields.label");
+        assert!(
+            groups[0].rows.iter().all(|row| row.label.text() != fields),
+            "{action}: as Nothing, no gates"
+        );
+    }
+}
+
+#[test]
 fn the_selection_page_tells_whether_read_aloud_can_run_and_keeps_the_gates() {
     let first_group = |action: &str, module_on: bool, ready: bool| {
         let mut config = Config::default();

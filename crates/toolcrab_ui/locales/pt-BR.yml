@@ -203,7 +203,7 @@ settings:
         label: "Botões junto à seleção"
         description:
           macos: "Mostra botões ao lado do texto que você seleciona em qualquer app: Ler em voz alta, Traduzir, Resumir, Copiar e Colar. Traduzir e Resumir precisam do modelo de texto (Ajustes → Modelo de texto). Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto lê as seleções; ferramentas que organizam janelas podem movê-las com menos fluidez."
-          others: "Mostra botões ao lado do texto que você seleciona em qualquer app: Ler em voz alta, Traduzir, Resumir, Copiar e Colar. Traduzir e Resumir precisam do modelo de texto (Ajustes → Modelo de texto)."
+          others: "Mostra botões ao lado do texto que você seleciona em qualquer app: Traduzir, Resumir, Copiar e Colar. Traduzir e Resumir precisam do modelo de texto (Ajustes → Modelo de texto)."
       button_size:
         label: "Tamanho dos botões"
       pinned:
@@ -467,9 +467,8 @@ settings:
       macos: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto lê as seleções; ferramentas que organizam janelas podem movê-las com menos fluidez."
       others: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos."
     select_read_only_description: "Páginas web, documentos, chats — em todos os apps."
-    select_fields_description:
-      macos: "Campos de texto e editores, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar."
-      others: "Qualquer seleção, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar (no início, os terminais), pois este sistema não distingue campos de texto do restante do texto."
+    select_fields_description: "Qualquer seleção, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar (no início, os terminais), pois este sistema não distingue campos de texto do restante do texto."
+    select_fields_told_description: "Campos de texto e editores, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar."
     select_apps_description: "Em todo lugar: a ação rápida age em toda seleção no app, também em campos de texto. Desativado: em nenhuma. Se as seleções de um terminal não são lidas, ative a cópia ao selecionar dele; no tmux, adicione set -g set-clipboard on."
     select_remove: "Usar as chaves acima em %{app}"
     allow_accessibility:
@@ -488,6 +487,7 @@ settings:
       others: "Mostrar em %{file_manager}"
   selection:
     quick_action_description: "O que acontece sozinho quando você seleciona texto. Copiar: a seleção vai para a Área de Transferência, como se você a tivesse copiado. Ler em voz alta: a seleção é lida em voz alta."
+    quick_action_copy_description: "O que acontece sozinho quando você seleciona texto. Copiar: a seleção vai para a Área de Transferência, como se você a tivesse copiado."
     nothing: "Nada"
     copy: "Copiar"
     clipboard_off: "Copiar funciona enquanto o Histórico da Área de Transferência está ativado: ative-o em Módulos."

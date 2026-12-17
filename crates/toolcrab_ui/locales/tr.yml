@@ -197,7 +197,7 @@ settings:
         label: "Seçimin yanında düğmeler"
         description:
           macos: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Çevir, Özetle, Kopyala ve Yapıştır düğmelerini gösterir. Çevir ve Özetle metin modeline ihtiyaç duyar (Ayarlar → Metin modeli). Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) Toolcrab, seçimleri okurken tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
-          others: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Çevir, Özetle, Kopyala ve Yapıştır düğmelerini gösterir. Çevir ve Özetle metin modeline ihtiyaç duyar (Ayarlar → Metin modeli)."
+          others: "Herhangi bir uygulamada seçtiğiniz metnin yanında Çevir, Özetle, Kopyala ve Yapıştır düğmelerini gösterir. Çevir ve Özetle metin modeline ihtiyaç duyar (Ayarlar → Metin modeli)."
       button_size:
         label: "Düğme boyutu"
       pinned:
@@ -461,9 +461,8 @@ settings:
       macos: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) Toolcrab, seçimleri okurken tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
       others: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz."
     select_read_only_description: "Web sayfaları, belgeler, sohbetler — her uygulamada."
-    select_fields_description:
-      macos: "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
-      others: "Her seçim, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda (başlangıçta terminaller), çünkü bu sistem metin alanlarını diğer metinlerden ayırt edemiyor."
+    select_fields_description: "Her seçim, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda (başlangıçta terminaller), çünkü bu sistem metin alanlarını diğer metinlerden ayırt edemiyor."
+    select_fields_told_description: "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
     select_apps_description: "Her yerde: hızlı eylem uygulamadaki her seçimde çalışır, metin alanlarında da. Kapalı: hiçbirinde. Seçimleri okunmayan bir terminalde onun kendi seçince kopyalama ayarı açılmalı; tmux’ta set -g set-clipboard on eklenmeli."
     select_remove: "%{app} içinde yukarıdaki anahtarları kullan"
     allow_accessibility:
@@ -482,6 +481,7 @@ settings:
       others: "%{file_manager} Uygulamasında Göster"
   selection:
     quick_action_description: "Metin seçtiğinizde kendiliğinden olan. Kopyala: seçim, kopyalanmış gibi panoya gider. Sesli okuma: seçim sesli okunur."
+    quick_action_copy_description: "Metin seçtiğinizde kendiliğinden olan. Kopyala: seçim, kopyalanmış gibi panoya gider."
     nothing: "Hiçbir şey"
     copy: "Kopyala"
     clipboard_off: "Kopyala yalnızca “Pano geçmişi” açıkken çalışır: Modüller'de açın."

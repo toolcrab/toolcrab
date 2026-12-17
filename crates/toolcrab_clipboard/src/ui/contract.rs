@@ -371,7 +371,9 @@ impl FeatureUi for ClipboardFeatureUi {
     }
 
     fn needs_accessibility(&self, cx: &App) -> bool {
-        host::is_running(cx, ID) && (pastes_on_select(cx) || self.handle.selection_denied())
+        let denied =
+            toolcrab_platform::selection_needs_accessibility() && self.handle.selection_denied();
+        host::is_running(cx, ID) && (pastes_on_select(cx) || denied)
     }
 
     /// Its own `[clipboard]` settings and the `[selection]` ones, whose quick action Copy it runs.
@@ -556,22 +558,31 @@ pub fn selection_groups(settings: &Settings, read_aloud: Readiness, buttons: boo
     let action = host::read_section::<SelectionSettings>(settings, SELECTION)
         .0
         .quick_action;
+    let readiness = action.readiness(settings, read_aloud);
+    let (action, readiness) = if readiness == Readiness::Absent {
+        (QuickAction::Nothing, Readiness::Ready)
+    } else {
+        (action, readiness)
+    };
     vec![quick_action_group(
         action,
-        action.readiness(settings, read_aloud),
+        readiness,
+        read_aloud == Readiness::Absent,
         toolcrab_platform::selection_tells_editability(),
         buttons,
     )]
 }
 
-/// The quick action: its choice, and while one is chosen the kinds of text (text that cannot be
-/// edited only where the system tells it apart: `tells_editability`) and the per-app list; then
-/// the permission that reading the selection needs, while an action is chosen or the buttons at
-/// a selection are on (`buttons`). While the chosen action is not `Ready`, its description says
-/// what it waits for instead of what it does.
+/// The quick action: its choice (Read aloud only while it is offered: not `no_read_aloud`), and
+/// while one is chosen the kinds of text (text that cannot be edited only where the system tells
+/// it apart: `tells_editability`) and the per-app list; then the permission that reading the
+/// selection needs, while an action is chosen or the buttons at a selection are on (`buttons`).
+/// While the chosen action is not `Ready`, its description says what it waits for instead of
+/// what it does.
 fn quick_action_group(
     action: QuickAction,
     readiness: Readiness,
+    no_read_aloud: bool,
     tells_editability: bool,
     buttons: bool,
 ) -> Group {
@@ -582,6 +593,7 @@ fn quick_action_group(
     };
     let options = QuickAction::ALL
         .into_iter()
+        .filter(|action| !(no_read_aloud && *action == QuickAction::ReadAloud))
         .map(|action| {
             (
                 SharedString::from(action.as_config()),
@@ -590,7 +602,12 @@ fn quick_action_group(
         })
         .collect();
     let description = Text::Key(match (action, readiness) {
-        (QuickAction::Nothing, _) => key!("settings.selection.quick_action_description"),
+        (QuickAction::Nothing, _) | (_, Readiness::Absent) if no_read_aloud => {
+            key!("settings.selection.quick_action_copy_description")
+        }
+        (QuickAction::Nothing, _) | (_, Readiness::Absent) => {
+            key!("settings.selection.quick_action_description")
+        }
         (QuickAction::Copy, Readiness::ModuleOff) => key!("settings.selection.clipboard_off"),
         (QuickAction::Copy, Readiness::Ready | Readiness::NotReady) => {
             key!("settings.clipboard.copy_on_select_description")
@@ -630,7 +647,11 @@ fn quick_action_group(
     let fields = row(
         "selection.fields",
         Control::switch("selection.fields", |cx| selection_settings(cx).fields),
-        Text::Key(key!("settings.clipboard.select_fields_description")),
+        Text::Key(if tells_editability {
+            key!("settings.clipboard.select_fields_told_description")
+        } else {
+            key!("settings.clipboard.select_fields_description")
+        }),
     );
     let apps = row(
         "selection.apps",
@@ -681,6 +702,16 @@ impl QuickAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The quick action's group with Read aloud offered.
+    fn quick_action_group(
+        action: QuickAction,
+        readiness: Readiness,
+        tells_editability: bool,
+        buttons: bool,
+    ) -> Group {
+        super::quick_action_group(action, readiness, false, tells_editability, buttons)
+    }
 
     fn clipboard_of(text: &str) -> ClipboardSettings {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1137,6 +1168,37 @@ mod tests {
     }
 
     #[test]
+    fn without_read_aloud_it_is_neither_offered_nor_described_and_a_stored_choice_acts_as_nothing()
+    {
+        let values = |group: &Group| -> Vec<String> {
+            let Control::Dropdown { options, .. } = &group.rows[0].control else {
+                panic!("a dropdown");
+            };
+            options.iter().map(|(value, _)| value.to_string()).collect()
+        };
+        let description = |group: &Group| group.rows[0].description.as_ref().map(Text::text);
+        let mut stored = Settings::default();
+        stored.set_key(SELECTION, "quick_action", "read_aloud");
+        for buttons in [false, true] {
+            for settings in [Settings::default(), stored.clone()] {
+                let groups = selection_groups(&settings, Readiness::Absent, buttons);
+                assert_eq!(values(&groups[0]), ["nothing", "copy"], "{buttons}");
+                assert_eq!(
+                    description(&groups[0]),
+                    Some(t!("settings.selection.quick_action_copy_description").to_string())
+                );
+                assert!(!description(&groups[0]).unwrap().contains("Read aloud"));
+                let nothing = selection_groups(&Settings::default(), Readiness::Absent, buttons);
+                assert_eq!(groups[0].rows.len(), nothing[0].rows.len(), "no gates");
+            }
+        }
+        for readiness in [Readiness::Ready, Readiness::ModuleOff, Readiness::NotReady] {
+            let groups = selection_groups(&Settings::default(), readiness, false);
+            assert_eq!(values(&groups[0]), ["nothing", "copy", "read_aloud"]);
+        }
+    }
+
+    #[test]
     fn the_quick_action_offers_each_with_its_config_word_and_name() {
         let Control::Dropdown {
             setting, options, ..
@@ -1211,14 +1273,22 @@ mod tests {
         );
         assert_eq!(
             toolcrab_platform::selection_tells_editability(),
-            cfg!(target_os = "macos")
+            cfg!(any(target_os = "macos", target_os = "windows"))
         );
-        let fields = "settings.clipboard.select_fields_description";
-        let read = |os| toolcrab_ui::i18n::text_for("en", &os, fields, &[]);
-        assert!(read(toolcrab_platform::os_words::MACOS).starts_with("Text fields and editors"));
-        let linux = read(toolcrab_platform::os_words::LINUX);
-        assert!(linux.contains("terminals"), "{linux}");
-        assert!(linux.contains("Everywhere"), "{linux}");
+        let description = |tells| {
+            let group = quick_action_group(QuickAction::Copy, Readiness::Ready, tells, false);
+            let fields = group.rows.iter().find(
+                |row| matches!(row.control, Control::Switch { setting, .. } if setting == "selection.fields"),
+            );
+            fields
+                .and_then(|row| row.description.as_ref())
+                .map(Text::text)
+        };
+        let told = description(true).unwrap();
+        assert!(told.starts_with("Text fields and editors"), "{told}");
+        let untold = description(false).unwrap();
+        assert!(untold.contains("terminals"), "{untold}");
+        assert!(untold.contains("Everywhere"), "{untold}");
     }
 
     #[test]

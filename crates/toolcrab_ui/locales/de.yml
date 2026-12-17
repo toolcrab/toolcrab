@@ -197,7 +197,7 @@ settings:
         label: "Schaltflächen an der Markierung"
         description:
           macos: "Zeigt neben markiertem Text in jeder App die Schaltflächen „Vorlesen“, „Übersetzen“, „Zusammenfassen“, „Kopieren“ und „Einfügen“. „Übersetzen“ und „Zusammenfassen“ brauchen das Textmodell (Einstellungen → Textmodell). In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange es markierten Text liest, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
-          others: "Zeigt neben markiertem Text in jeder App die Schaltflächen „Vorlesen“, „Übersetzen“, „Zusammenfassen“, „Kopieren“ und „Einfügen“. „Übersetzen“ und „Zusammenfassen“ brauchen das Textmodell (Einstellungen → Textmodell)."
+          others: "Zeigt neben markiertem Text in jeder App die Schaltflächen „Übersetzen“, „Zusammenfassen“, „Kopieren“ und „Einfügen“. „Übersetzen“ und „Zusammenfassen“ brauchen das Textmodell (Einstellungen → Textmodell)."
       button_size:
         label: "Größe der Schaltflächen"
       pinned:
@@ -461,9 +461,8 @@ settings:
       macos: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange es markierten Text liest, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
       others: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen."
     select_read_only_description: "Webseiten, Dokumente, Chats – in jeder App."
-    select_fields_description:
-      macos: "Textfelder und Editoren, in jeder App. Aus: nur in den Apps unten mit „Überall“."
-      others: "Jede Markierung, in jeder App. Aus: nur in den Apps unten mit „Überall“ (anfangs die Terminals), da dieses System Textfelder nicht von anderem Text unterscheiden kann."
+    select_fields_description: "Jede Markierung, in jeder App. Aus: nur in den Apps unten mit „Überall“ (anfangs die Terminals), da dieses System Textfelder nicht von anderem Text unterscheiden kann."
+    select_fields_told_description: "Textfelder und Editoren, in jeder App. Aus: nur in den Apps unten mit „Überall“."
     select_apps_description: "Überall: Die Schnellaktion wirkt bei jeder Markierung in der App, auch in Textfeldern. Aus: bei keiner. Liest Toolcrab in einem Terminal keine Markierung, muss dort dessen eigenes Kopieren beim Markieren eingeschaltet werden; in tmux set -g set-clipboard on hinzufügen."
     select_remove: "Für %{app} die Schalter oben verwenden"
     allow_accessibility:
@@ -482,6 +481,7 @@ settings:
       others: "In „%{file_manager}“ zeigen"
   selection:
     quick_action_description: "Was von selbst passiert, wenn Text markiert wird. Kopieren: Die Markierung kommt in die Zwischenablage, als wäre sie kopiert worden. Vorlesen: Die Markierung wird vorgelesen."
+    quick_action_copy_description: "Was von selbst passiert, wenn Text markiert wird. Kopieren: Die Markierung kommt in die Zwischenablage, als wäre sie kopiert worden."
     nothing: "Nichts"
     copy: "Kopieren"
     clipboard_off: "Kopieren wirkt nur, solange der „Zwischenablage-Verlauf“ an ist: in „Module“ einschalten."

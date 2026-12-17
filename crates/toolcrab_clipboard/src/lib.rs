@@ -120,6 +120,9 @@ pub enum Readiness {
     ModuleOff,
     /// Its module is on but not ready to run it (Read aloud without its voice model).
     NotReady,
+    /// Its module is not offered on this computer (Read aloud without its `ModelGpu`): the
+    /// action is neither listed nor run, and a stored choice of it acts as `Nothing`.
+    Absent,
 }
 
 /// The `[selection]` section of the config: the quick action and the gates it runs behind.
