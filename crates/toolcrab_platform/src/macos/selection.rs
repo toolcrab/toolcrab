@@ -348,7 +348,15 @@ impl SelectionSource for MacSelection {
         let double_click = Duration::from_secs_f64(NSEvent::doubleClickInterval().max(0.0));
         std::thread::Builder::new()
             .name("selection gestures".into())
-            .spawn(move || pump_gestures(events, double_click, on_screen_windows, on_gesture))
+            .spawn(move || {
+                pump_gestures(
+                    events,
+                    double_click,
+                    on_screen_windows,
+                    on_screen_displays,
+                    on_gesture,
+                )
+            })
             .context("cannot start the selection gesture thread")?;
         let events: Events = Rc::new(RefCell::new(Some(sender)));
         let handler_events = events.clone();
@@ -766,6 +774,8 @@ unsafe extern "C" {
     static kCGWindowLayer: ax::CFTypeRef;
     static kCGWindowBounds: ax::CFTypeRef;
     static kCGWindowOwnerPID: ax::CFTypeRef;
+    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayBounds(display: u32) -> WindowRect;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -836,6 +846,30 @@ fn on_screen_windows() -> Vec<WindowFrame> {
                     height: rect.height,
                 },
             })
+        })
+        .collect()
+}
+
+/// The active displays' frames in the window server's global points (top-left origin, y down,
+/// as `on_screen_windows`); callable off the main thread, unlike `NSScreen`.
+fn on_screen_displays() -> Vec<ScreenRect> {
+    let mut ids = [0u32; 16];
+    let mut count = 0u32;
+    // SAFETY: the list has room for the 16 ids it is told of; `count` is a live local.
+    if unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &raw mut count) } != 0 {
+        return Vec::new();
+    }
+    ids.iter()
+        .take(count as usize)
+        .map(|&id| {
+            // SAFETY: a plain query; an id gone meanwhile answers an empty rect.
+            let rect = unsafe { CGDisplayBounds(id) };
+            ScreenRect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            }
         })
         .collect()
 }

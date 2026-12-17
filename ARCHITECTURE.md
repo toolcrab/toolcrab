@@ -591,7 +591,9 @@ address bar): after a settle wait the pill's worker asks `SelectionSource::read_
 gets no pill, but for a click and for another gesture that read a text whose press landed in
 the focused text field (`SelectionSource::pressed_in_field`, asked by the pill's `judge` only
 then), as an address bar sits in the window's top strip; a moved window, a password field and
-an offered Copy there stay refused.
+an offered Copy there stay refused. A window that covers a whole display at the press or the
+release (`select_gesture::FULL_SCREEN_SLACK`) has no title bar, and a shift of its edges within
+that slack is no move: activating a full-screen window may redraw its frame by a point.
 
 Paste is always in the row, enabled where the selection's place takes text
 (`Editability::takes_text`, the rule copy on select has for a text field) and the paste keys

@@ -46,7 +46,7 @@ use ::windows::core::{BSTR, Interface};
 use anyhow::{Context, Result};
 
 use super::imaging::Com;
-use super::screens::{PixelRect, primary_scale, to_global};
+use super::screens::{PixelRect, displays_from, primary_scale, to_global};
 use super::selection_model::{
     self, Control, Ends, OnScreen, Seen, Walked, Warming, focus_counts, point_counts, to_pixels,
     to_points,
@@ -112,8 +112,12 @@ impl SelectionSource for WindowsSelection {
                     pump_scale.store(scale.to_bits(), Ordering::Relaxed);
                     selection_model::others(&windows, own)
                 };
+                let displays = || {
+                    let displays = displays_from(&monitors::monitors());
+                    displays.into_iter().map(|display| display.frame).collect()
+                };
                 let ours = |at| selection_model::own_press(at, &on_screen().0, own);
-                pump_gestures_except(events, double_click, windows, ours, on_gesture);
+                pump_gestures_except(events, double_click, windows, displays, ours, on_gesture);
             })
             .context("cannot start the selection gesture thread")?;
         let (started, start) = mpsc::sync_channel(1);
