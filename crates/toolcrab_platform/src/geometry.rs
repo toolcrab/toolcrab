@@ -236,14 +236,25 @@ pub fn near_caret(
     pushed_in(caret.x, y, (width, height), visible)
 }
 
+/// How far, in points, the edge of a selection a small window stands by may be from the
+/// pointer's y (`near_selection`): an app's rect for a selection across several blocks can reach
+/// far past the selected text.
+pub const SELECTION_REACH: f64 = 160.0;
+
+/// Whether a selection's edge at `edge` is within `SELECTION_REACH` of `pointer_y`.
+pub fn within_reach(edge: f64, pointer_y: f64) -> bool {
+    (edge - pointer_y).abs() <= SELECTION_REACH
+}
+
 /// A `(width, height)` rect for a small window at a text selection (global points, y down),
 /// `gap` from what it sits by, inside `visible`, the visible area of the display holding
 /// `pointer` (where the selecting button went up), on `side` when it can (`Above` shown; `Below`
 /// swaps every "above" and "below"):
-/// - above `selection` when its top edge is inside `visible` and the window fits above it, else
-///   below it when it fits there;
-/// - else (no `selection`, its top edge outside `visible`, no room on either side) above
-///   `pointer`, or below it without room above.
+/// - above `selection` when its top edge is inside `visible`, within reach of `pointer`'s y
+///   (`within_reach`) and the window fits above it, else below it when its bottom edge is within
+///   reach and the window fits there;
+/// - else (no `selection`, its top edge outside `visible`, no side within reach and with room)
+///   above `pointer`, or below it without room above.
 ///
 /// Its point `lead` from its left edge follows `pointer`'s x, kept between `selection`'s left and
 /// right edges whatever the selection's width, then the window is pushed into `visible`; a side
@@ -271,10 +282,17 @@ pub fn near_selection(
         CaretSide::Above => Some(upper - gap - height).filter(|y| *y >= top),
         CaretSide::Below => Some(lower + gap).filter(|y| y + height <= bottom),
     };
+    let near = |side: CaretSide, (upper, lower): (f64, f64)| {
+        let edge = match side {
+            CaretSide::Above => upper,
+            CaretSide::Below => lower,
+        };
+        on(side, (upper, lower)).filter(|_| within_reach(edge, pointer.1))
+    };
     let point = (pointer.1, pointer.1);
     let y = in_sight
         .map(|rect| (rect.y, rect.y + rect.height))
-        .and_then(|edges| on(side, edges).or_else(|| on(other, edges)))
+        .and_then(|edges| near(side, edges).or_else(|| near(other, edges)))
         .or_else(|| on(side, point))
         .unwrap_or(match other {
             CaretSide::Above => pointer.1 - gap - height,
@@ -1359,6 +1377,161 @@ mod tests {
                 "the same x on both sides: {why}"
             );
         }
+    }
+
+    /// `window` preferring below the selection.
+    fn window_below(
+        selection: Option<ScreenRect>,
+        pointer: (f64, f64),
+        size: (f64, f64),
+    ) -> ScreenRect {
+        near_selection(
+            selection,
+            pointer,
+            SCREEN,
+            size,
+            LEAD,
+            8.0,
+            CaretSide::Below,
+        )
+    }
+
+    #[test]
+    fn a_rect_whose_top_is_far_above_the_pointer_and_whose_bottom_is_near_it_puts_the_window_below()
+    {
+        let messages = Some(rect(300.0, 164.0, 600.0, 596.0));
+        assert_eq!(
+            window(messages, (500.0, 755.0), SMALL),
+            rect(482.0, 768.0, 180.0, 36.0),
+            "the top 591 points up is out of reach: below the bottom edge, 5 points from the pointer"
+        );
+        assert_eq!(window(messages, (500.0, 755.0), LARGE).y, 768.0);
+    }
+
+    #[test]
+    fn a_rect_with_both_edges_out_of_reach_puts_the_window_by_the_pointer_as_without_a_rect() {
+        let tall = Some(rect(300.0, 100.0, 600.0, 700.0));
+        for size in [SMALL, LARGE] {
+            assert_eq!(
+                window(tall, (500.0, 450.0), size).y,
+                window(None, (500.0, 450.0), size).y,
+                "{size:?}"
+            );
+            assert_eq!(
+                window_below(tall, (500.0, 450.0), size).y,
+                window_below(None, (500.0, 450.0), size).y,
+                "{size:?}"
+            );
+        }
+        assert_eq!(
+            window(tall, (500.0, 450.0), SMALL).y,
+            406.0,
+            "above the pointer"
+        );
+        assert_eq!(
+            window_below(tall, (500.0, 450.0), SMALL).y,
+            458.0,
+            "below the pointer"
+        );
+        assert_eq!(
+            first_button(window(tall, (500.0, 450.0), SMALL)),
+            500.0,
+            "the x as before"
+        );
+    }
+
+    #[test]
+    fn a_rect_whose_top_is_within_reach_keeps_the_window_above_it() {
+        let block = Some(rect(300.0, 600.0, 600.0, 300.0));
+        assert_eq!(
+            window(block, (500.0, 750.0), SMALL),
+            rect(482.0, 556.0, 180.0, 36.0)
+        );
+    }
+
+    #[test]
+    fn an_edge_exactly_at_the_reach_counts_and_one_point_over_it_does_not() {
+        let reach = SELECTION_REACH;
+        let lower = Some(rect(300.0, 400.0, 600.0, 400.0));
+        assert_eq!(
+            window(lower, (500.0, 400.0 + reach), SMALL).y,
+            356.0,
+            "the top exactly at the reach: above it"
+        );
+        assert_eq!(
+            window(lower, (500.0, 401.0 + reach), SMALL).y,
+            401.0 + reach - 44.0,
+            "one point over, the bottom 239 away: above the pointer"
+        );
+        let upper = Some(rect(300.0, 200.0, 600.0, 400.0));
+        assert_eq!(
+            window(upper, (500.0, 600.0 - reach), SMALL).y,
+            608.0,
+            "the bottom exactly at the reach: below it"
+        );
+        assert_eq!(
+            window(upper, (500.0, 599.0 - reach), SMALL).y,
+            599.0 - reach - 44.0,
+            "one point over, the top 239 away: above the pointer"
+        );
+        assert_eq!(
+            window_below(lower, (500.0, 800.0 - reach), SMALL).y,
+            808.0,
+            "preferring below, the bottom exactly at the reach: below it"
+        );
+        assert_eq!(
+            window_below(lower, (500.0, 799.0 - reach), SMALL).y,
+            799.0 - reach + 8.0,
+            "one point over, the top 239 away: below the pointer"
+        );
+    }
+
+    #[test]
+    fn preferring_below_a_far_bottom_puts_the_window_above_a_near_top_or_by_the_pointer() {
+        let messages = Some(rect(300.0, 164.0, 600.0, 596.0));
+        assert_eq!(
+            window_below(messages, (500.0, 170.0), SMALL),
+            rect(482.0, 120.0, 180.0, 36.0),
+            "the bottom 590 points down is out of reach: above the top, 6 points from the pointer"
+        );
+        assert_eq!(
+            window_below(messages, (500.0, 755.0), SMALL).y,
+            768.0,
+            "the bottom in reach: below it"
+        );
+        let upper = Some(rect(300.0, 200.0, 600.0, 400.0));
+        assert_eq!(
+            window_below(upper, (500.0, 400.0), SMALL).y,
+            408.0,
+            "both edges 200 away: below the pointer"
+        );
+    }
+
+    #[test]
+    fn near_the_displays_bottom_a_bottom_in_reach_without_room_below_puts_the_window_by_the_pointer()
+     {
+        let low = Some(rect(300.0, 300.0, 600.0, 600.0));
+        assert_eq!(
+            window(low, (500.0, 890.0), SMALL).y,
+            846.0,
+            "the top 590 up, no room under the bottom: above the pointer"
+        );
+        assert_eq!(
+            window_below(low, (500.0, 890.0), SMALL).y,
+            846.0,
+            "preferring below: no room below the pointer either, so above it"
+        );
+    }
+
+    #[test]
+    fn a_drag_upwards_over_a_tall_selection_puts_the_window_above_it() {
+        let tall = Some(rect(300.0, 200.0, 600.0, 500.0));
+        assert_eq!(window(tall, (500.0, 205.0), SMALL).y, 156.0);
+        assert_eq!(
+            window_below(tall, (500.0, 205.0), SMALL).y,
+            156.0,
+            "preferring below, the bottom 495 down: above the top"
+        );
     }
 
     const RESULT: (f64, f64) = (420.0, 260.0);

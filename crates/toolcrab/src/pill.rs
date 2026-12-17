@@ -64,14 +64,23 @@ pub struct Shown {
     pub came: Instant,
 }
 
-/// The side of the pill at `frame` away from the selection at `rect`, or from `pointer` where
-/// the app told no rect or the pill stands across it.
+/// `rect` when the pill at `frame` stands by it: wholly above it with its top edge within reach
+/// of `pointer`'s y, or wholly below it with its bottom edge within reach; `None` when it stands
+/// by `pointer` (`near_selection`).
+fn by_rect(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> Option<ScreenRect> {
+    rect.filter(|rect| {
+        let bottom = rect.y + rect.height;
+        (frame.y + frame.height <= rect.y && toolcrab_platform::within_reach(rect.y, pointer.1))
+            || (frame.y >= bottom && toolcrab_platform::within_reach(bottom, pointer.1))
+    })
+}
+
+/// The side of the pill at `frame` away from the selection at `rect` when it stands by it
+/// (`by_rect`), else away from `pointer`.
 fn away(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> CaretSide {
-    let mark = match rect {
-        Some(rect) if frame.y + frame.height <= rect.y || frame.y >= rect.y + rect.height => {
-            rect.y + rect.height / 2.0
-        }
-        _ => pointer.1,
+    let mark = match by_rect(frame, rect, pointer) {
+        Some(rect) => rect.y + rect.height / 2.0,
+        None => pointer.1,
     };
     if frame.y + frame.height / 2.0 <= mark {
         CaretSide::Above
@@ -780,25 +789,36 @@ impl Pill {
 
 /// The debug line of a pill shown.
 fn log_shown(shown: &Shown) {
-    let frame = shown.frame;
     log::debug!(
-        "pill: gesture {} shown for {} in pid {}, at x {:.0} y {:.0} w {:.0} h {:.0}, {}, \
-         copied {}, {} ms after its end",
+        "pill: gesture {} shown for {} in pid {}, {}, copied {}, {} ms after its end",
         shown.gestures,
         shown.source.describe(),
         act::pid_text(shown.origin.pid),
-        frame.x,
-        frame.y,
-        frame.width,
-        frame.height,
-        if shown.origin.rect.is_some() {
-            "by the selection's rect"
-        } else {
-            "by the pointer"
-        },
+        place_text(shown.frame, shown.origin.rect, shown.origin.pointer),
         copied_name(shown.copied),
         shown.came.elapsed().as_millis(),
     );
+}
+
+/// Where a pill at `frame` stands, the selection's rect `rect` the app told and `pointer`, and
+/// which of them it stands by (`by_rect`): numbers in whole points only.
+fn place_text(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> String {
+    let told = match rect {
+        Some(rect) => format!(
+            "rect x {:.0} y {:.0} w {:.0} h {:.0}",
+            rect.x, rect.y, rect.width, rect.height
+        ),
+        None => "no rect".to_owned(),
+    };
+    let by = if by_rect(frame, rect, pointer).is_some() {
+        "the selection's rect"
+    } else {
+        "the pointer"
+    };
+    format!(
+        "at x {:.0} y {:.0} w {:.0} h {:.0}, {told}, pointer x {:.0} y {:.0}, by {by}",
+        frame.x, frame.y, frame.width, frame.height, pointer.0, pointer.1
+    )
 }
 
 /// The debug line of a pill closed.
@@ -874,6 +894,90 @@ mod tests {
             away(at(320.0), selection, (200.0, 310.0)),
             CaretSide::Below,
             "across the selection: by the pointer"
+        );
+    }
+
+    #[test]
+    fn a_pill_by_the_pointer_far_from_the_selections_rect_turns_its_tooltips_from_the_pointer() {
+        let at = |y: f64| ScreenRect {
+            x: 100.0,
+            y,
+            width: 180.0,
+            height: 36.0,
+        };
+        let far_above = Some(ScreenRect {
+            x: 50.0,
+            y: 100.0,
+            width: 400.0,
+            height: 100.0,
+        });
+        assert_eq!(
+            away(at(556.0), far_above, (200.0, 600.0)),
+            CaretSide::Above,
+            "wholly below a rect 400 points up, above the pointer: away from the pointer"
+        );
+        let far_below = Some(ScreenRect {
+            x: 50.0,
+            y: 800.0,
+            width: 400.0,
+            height: 100.0,
+        });
+        assert_eq!(
+            away(at(308.0), far_below, (200.0, 300.0)),
+            CaretSide::Below,
+            "wholly above a rect 500 points down, below the pointer: away from the pointer"
+        );
+        let slack = Some(ScreenRect {
+            x: 50.0,
+            y: 164.0,
+            width: 400.0,
+            height: 596.0,
+        });
+        assert_eq!(
+            away(at(768.0), slack, (200.0, 755.0)),
+            CaretSide::Below,
+            "below the rect's bottom edge in reach: away from the rect"
+        );
+        assert_eq!(
+            away(at(711.0), slack, (200.0, 755.0)),
+            CaretSide::Above,
+            "across the rect: away from the pointer"
+        );
+    }
+
+    #[test]
+    fn the_shown_line_tells_the_rect_the_pointer_and_what_the_pill_stands_by() {
+        let frame = ScreenRect {
+            x: 282.4,
+            y: 411.6,
+            width: 180.0,
+            height: 36.0,
+        };
+        let far = ScreenRect {
+            x: 200.0,
+            y: 100.0,
+            width: 600.0,
+            height: 900.0,
+        };
+        assert_eq!(
+            place_text(frame, Some(far), (300.0, 455.5)),
+            "at x 282 y 412 w 180 h 36, rect x 200 y 100 w 600 h 900, pointer x 300 y 456, \
+             by the pointer",
+            "a rect told but out of reach: by the pointer, whole points"
+        );
+        assert_eq!(
+            place_text(frame, None, (300.0, 455.5)),
+            "at x 282 y 412 w 180 h 36, no rect, pointer x 300 y 456, by the pointer"
+        );
+        let near = ScreenRect {
+            y: 456.0,
+            height: 20.0,
+            ..far
+        };
+        assert_eq!(
+            place_text(frame, Some(near), (300.0, 466.0)),
+            "at x 282 y 412 w 180 h 36, rect x 200 y 456 w 600 h 20, pointer x 300 y 466, \
+             by the selection's rect"
         );
     }
 
@@ -1301,8 +1405,8 @@ mod tests {
         (frame, menus, placed)
     }
 
-    /// A pill shown for a selection at `rect`, its quick menu opened: as `menu_opened`, with the
-    /// side away from the selection.
+    /// A pill shown for a selection at `rect`, released at its middle line, its quick menu
+    /// opened: as `menu_opened`, with the side away from the selection.
     fn opened_by(
         rig: &Rig,
         rect: ScreenRect,
@@ -1311,6 +1415,7 @@ mod tests {
         assert!(rig.selection.click());
         let mut found = candidate(inbox(cx).gestures(), Some(APP));
         found.origin.rect = Some(rect);
+        found.origin.pointer = (test_support::AT.0, rect.y + rect.height / 2.0);
         let run = run(cx);
         send(
             Msg::Found {
@@ -1940,6 +2045,50 @@ mod tests {
         assert_eq!(shown_in(Some("com.apple.TextEdit")), today, "another app");
         assert_eq!(shown_in(None), today, "no app");
         assert_eq!(below.x, today.0.x, "the same x");
+    }
+
+    #[gpui::test]
+    fn a_selection_across_messages_whose_rect_starts_far_above_puts_the_pill_by_the_pointer(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        let messages = ScreenRect {
+            x: 200.0,
+            y: 164.0,
+            width: 600.0,
+            height: 596.0,
+        };
+        let pointer = (300.0, 755.0);
+        assert!(rig.selection.click());
+        let mut found = candidate(inbox(cx).gestures(), Some(APP));
+        found.origin.rect = Some(messages);
+        found.origin.pointer = pointer;
+        send(
+            Msg::Found {
+                run: run(cx),
+                candidate: found,
+            },
+            cx,
+        );
+        let Some(Told::Shown { frame, away, .. }) = rig.told().pop() else {
+            panic!("not shown: {:?}", rig.told())
+        };
+        assert_eq!(
+            frame,
+            ScreenRect {
+                x: pointer.0 - PILL_LEAD,
+                y: messages.y + messages.height + 8.0,
+                width: PILL_SIZE.0,
+                height: PILL_SIZE.1,
+            },
+            "under the rect's bottom edge, 5 points from the pointer, not at the top far above"
+        );
+        assert_eq!(away, CaretSide::Below, "the tooltips under the pill");
+        assert_eq!(
+            place_text(frame, Some(messages), pointer),
+            "at x 282 y 768 w 180 h 36, rect x 200 y 164 w 600 h 596, pointer x 300 y 755, \
+             by the selection's rect"
+        );
     }
 
     #[gpui::test]
