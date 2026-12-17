@@ -208,6 +208,8 @@ settings:
           others: "Shows buttons next to the text you select in any app: Read aloud, Translate, Summarize, Copy and Paste. Translate and Summarize need the text model (Settings → Text model)."
       button_size:
         label: "Button size"
+      pinned:
+        label: "Text actions shown as buttons"
     audio:
       sort:
         label: "Playing apps first"
@@ -1836,6 +1838,9 @@ pill:
   quick_action: "%{action} every selection"
   quick_choose: "Choose what happens at every selection"
   quick_header: "At every selection"
+  more: "More actions"
+  pin: "Show at the selection"
+  unpin: "Hide from the selection"
   copy_selection: "Copy selection"
   paste: "Paste"
   paste_clipboard: "Paste the clipboard over the selection"

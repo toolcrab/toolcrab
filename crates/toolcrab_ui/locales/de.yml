@@ -200,6 +200,8 @@ settings:
           others: "Zeigt neben markiertem Text in jeder App die Schaltflächen „Vorlesen“, „Übersetzen“, „Zusammenfassen“, „Kopieren“ und „Einfügen“. „Übersetzen“ und „Zusammenfassen“ brauchen das Textmodell (Einstellungen → Textmodell)."
       button_size:
         label: "Größe der Schaltflächen"
+      pinned:
+        label: "Als Schaltflächen gezeigte Textaktionen"
     audio:
       sort:
         label: "Spielende Apps zuerst"
@@ -1810,6 +1812,9 @@ pill:
   quick_action: "%{action} bei jeder Markierung"
   quick_choose: "Auswählen, was bei jeder Markierung passiert"
   quick_header: "Bei jeder Markierung"
+  more: "Weitere Aktionen"
+  pin: "Bei der Markierung zeigen"
+  unpin: "Bei der Markierung ausblenden"
   copy_selection: "Auswahl kopieren"
   paste: "Einfügen"
   paste_clipboard: "Zwischenablage anstelle der Auswahl einfügen"

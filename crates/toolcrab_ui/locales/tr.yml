@@ -200,6 +200,8 @@ settings:
           others: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Çevir, Özetle, Kopyala ve Yapıştır düğmelerini gösterir. Çevir ve Özetle metin modeline ihtiyaç duyar (Ayarlar → Metin modeli)."
       button_size:
         label: "Düğme boyutu"
+      pinned:
+        label: "Düğme olarak gösterilen metin eylemleri"
     audio:
       sort:
         label: "Önce çalan uygulamalar"
@@ -1810,6 +1812,9 @@ pill:
   quick_action: "Her seçimde: %{action}"
   quick_choose: "Her seçimde ne olacağını seç"
   quick_header: "Her seçimde"
+  more: "Diğer eylemler"
+  pin: "Seçimde göster"
+  unpin: "Seçimde gizle"
   copy_selection: "Seçimi kopyala"
   paste: "Yapıştır"
   paste_clipboard: "Panoyu seçimin yerine yapıştır"

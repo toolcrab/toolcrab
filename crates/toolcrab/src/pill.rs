@@ -1546,6 +1546,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_pin_keeps_the_more_menu_at_its_rect_and_the_time_left_while_the_row_changes_and_the_other_menu_replaces_it(
+        cx: &mut TestAppContext,
+    ) {
+        let more = MenuKind::More("text");
+        let rig = on(cx);
+        rig.shown(cx);
+        send(Msg::Menu(Some(more)), cx);
+        let placed = placed_now(&rig);
+        let open = placed.menu.expect("open");
+        let deadline =
+            |cx: &mut TestAppContext| cx.update(|cx| cx.global::<Pill>().closer.deadline());
+        let left = deadline(cx);
+        for wider in [40.0, -20.0] {
+            rig.told.2.set(wider);
+            send(Msg::Menu(Some(more)), cx);
+            let kept = placed_now(&rig);
+            assert_eq!(kept.row.width, placed.row.width + wider, "the row changed");
+            assert_eq!((kept.row.x, kept.row.y), (placed.row.x, placed.row.y));
+            assert_eq!(kept.menu, Some(open), "{wider}: the menu where it was");
+            assert_eq!(deadline(cx), left, "{wider}: the time left kept");
+        }
+        rig.told.2.set(40.0);
+        send(Msg::Menu(Some(MenuKind::Quick)), cx);
+        let quick = placed_now(&rig).menu.expect("open");
+        assert_eq!(
+            quick.x,
+            placed.row.x + MENU_SPAN.0,
+            "opened anew under its button"
+        );
+        assert_ne!(quick.x, open.x);
+        assert_eq!(
+            cx.update(|cx| cx.global::<Pill>().placed.unwrap().open),
+            Some(MenuKind::Quick)
+        );
+        send(Msg::Menu(Some(more)), cx);
+        assert_eq!(
+            cx.update(|cx| cx.global::<Pill>().placed.unwrap().open),
+            Some(more)
+        );
+    }
+
+    #[gpui::test]
     fn a_menu_that_closes_under_a_still_pointer_lets_the_time_run_on(cx: &mut TestAppContext) {
         let rig = on(cx);
         rig.shown(cx);

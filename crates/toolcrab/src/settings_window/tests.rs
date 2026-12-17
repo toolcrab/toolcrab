@@ -1850,6 +1850,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "selection.button_size",
             "selection.buttons",
             "selection.fields",
+            "selection.pinned",
             "selection.quick_action",
             "selection.read_only",
         ]

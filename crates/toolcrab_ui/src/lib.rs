@@ -711,7 +711,8 @@ gpui_kit_assets::icon_assets!(
         TextCursor,
         TextQuote,
         ClipboardType,
-        Zap
+        Zap,
+        Pin
     ]
 );
 

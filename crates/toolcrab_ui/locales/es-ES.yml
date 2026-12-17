@@ -206,6 +206,8 @@ settings:
           others: "Muestra botones junto al texto seleccionado en cualquier app: Leer en voz alta, Traducir, Resumir, Copiar y Pegar. Traducir y Resumir necesitan el modelo de texto (Ajustes → Modelo de texto)."
       button_size:
         label: "Tamaño de los botones"
+      pinned:
+        label: "Acciones de texto que se muestran como botones"
     audio:
       sort:
         label: "Primero las apps que reproducen"
@@ -1854,6 +1856,9 @@ pill:
   quick_action: "%{action} cada selección"
   quick_choose: "Elegir qué ocurre con cada selección"
   quick_header: "Con cada selección"
+  more: "Más acciones"
+  pin: "Mostrar junto a la selección"
+  unpin: "Ocultar de la selección"
   copy_selection: "Copiar selección"
   paste: "Pegar"
   paste_clipboard: "Pegar el portapapeles en lugar de la selección"

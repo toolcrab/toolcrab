@@ -120,6 +120,9 @@ buttons = true                 # Read aloud, Translate, Summarize, Copy and Past
                                # themselves after 6 seconds. Translate and Summarize need
                                # the text model (Settings → Text model)
 button_size = "compact"        # those buttons: "compact" or "large"
+pinned = []                    # the text actions shown as buttons, e.g. ["text.translate",
+                               # "text.summarize"]; the others are in the … menu; empty:
+                               # the first one
 
 [selection.apps]               # the quick action per app, keyed like [clipboard.apps]:
 "com.apple.Terminal" = "everywhere"      # every selection there, in text fields too

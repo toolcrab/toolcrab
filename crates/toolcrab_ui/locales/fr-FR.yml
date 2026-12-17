@@ -206,6 +206,8 @@ settings:
           others: "Affiche des boutons près du texte que vous sélectionnez dans n’importe quelle app : Lecture à voix haute, Traduire, Résumer, Copier et Coller. Traduire et Résumer ont besoin du modèle de texte (Réglages → Modèle de texte)."
       button_size:
         label: "Taille des boutons"
+      pinned:
+        label: "Actions sur le texte affichées en boutons"
     audio:
       sort:
         label: "Apps en lecture en premier"
@@ -1854,6 +1856,9 @@ pill:
   quick_action: "%{action} à chaque sélection"
   quick_choose: "Choisir ce qui se passe à chaque sélection"
   quick_header: "À chaque sélection"
+  more: "Plus d’actions"
+  pin: "Afficher près de la sélection"
+  unpin: "Masquer près de la sélection"
   copy_selection: "Copier la sélection"
   paste: "Coller"
   paste_clipboard: "Coller le presse-papiers à la place de la sélection"

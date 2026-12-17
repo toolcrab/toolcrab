@@ -1076,7 +1076,7 @@ pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("window", "home_widgets" | "home_wide_widgets") => {
             |cx| crate::widgets::apply(crate::widgets::Place::Home, cx)
         }
-        (toolcrab_clipboard::SELECTION, "buttons" | "button_size") => crate::pill::apply,
+        (toolcrab_clipboard::SELECTION, "buttons" | "button_size" | "pinned") => crate::pill::apply,
         // The clipboard runs the quick action Copy, the pill Read aloud.
         (toolcrab_clipboard::SELECTION, "quick_action") => |cx| {
             if let Some(apply) = crate::features::uis()
@@ -1770,6 +1770,10 @@ pub(crate) mod tests {
                     "popover.quick" | "island.quick" => {
                         crate::quick::items().iter().any(|item| item.id == *member)
                     }
+                    "selection.pinned" => crate::features::uis()
+                        .selection_actions()
+                        .iter()
+                        .any(|action| action.id == *member),
                     "island.widgets"
                     | "island.wide_widgets"
                     | "window.home_widgets"
@@ -1886,11 +1890,14 @@ pub(crate) mod tests {
         // Its row is left out where the system never tells it apart: no dead switch there.
         let hidden_here =
             (!toolcrab_platform::selection_tells_editability()).then_some("selection.read_only");
+        // On the Selection page; the pill's "…" menu changes it until its row is drawn.
+        let no_row_yet = "selection.pinned";
         assert_eq!(
             without,
             NO_SETTINGS_CONTROL
                 .into_iter()
                 .chain(hidden_here)
+                .chain([no_row_yet])
                 .map(String::from)
                 .collect(),
             "a new setting needs a row on its feature's page, or a place in NO_SETTINGS_CONTROL"
@@ -2433,6 +2440,7 @@ pub(crate) mod tests {
                 "selection.apps",
                 "selection.buttons",
                 "selection.button_size",
+                "selection.pinned",
             ]
         );
         assert_eq!(clipboard[2]["agent_writable"], false);

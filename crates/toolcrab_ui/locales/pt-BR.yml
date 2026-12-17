@@ -206,6 +206,8 @@ settings:
           others: "Mostra botões ao lado do texto que você seleciona em qualquer app: Ler em voz alta, Traduzir, Resumir, Copiar e Colar. Traduzir e Resumir precisam do modelo de texto (Ajustes → Modelo de texto)."
       button_size:
         label: "Tamanho dos botões"
+      pinned:
+        label: "Ações de texto mostradas como botões"
     audio:
       sort:
         label: "Apps em reprodução primeiro"
@@ -1854,6 +1856,9 @@ pill:
   quick_action: "%{action} cada seleção"
   quick_choose: "Escolher o que acontece a cada seleção"
   quick_header: "A cada seleção"
+  more: "Mais ações"
+  pin: "Mostrar junto à seleção"
+  unpin: "Ocultar da seleção"
   copy_selection: "Copiar seleção"
   paste: "Colar"
   paste_clipboard: "Colar a área de transferência no lugar da seleção"

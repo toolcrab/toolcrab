@@ -2,9 +2,12 @@
 //! where a paste can work (`pastes`), then the selection actions ready when the pill shows
 //! (`FeatureUi::selection_actions`). A click closes the pill first (`Msg::Clicked`), then acts
 //! on the pill's source; Paste pastes the clipboard as it is and reads neither it nor the
-//! selection, and a disabled Paste does nothing. Beside
-//! them, the ⚡ button opens the quick menu (`Msg::Menu`), whose rows, the quick actions that can
-//! run, switch `[selection] quick_action` and leave the pill open; Close closes it.
+//! selection, and a disabled Paste does nothing. A service with several actions shows only
+//! those pinned (`settings::pinned`) and a "…" button that opens the menu of all of them
+//! (`Msg::Menu`): a click on a name acts as its button, a pin shows or hides that button,
+//! stored in `[selection] pinned`, and leaves the menu open. Beside them, the ⚡ button opens
+//! the quick menu, whose rows, the quick actions that can run, switch `[selection]
+//! quick_action` and leave the pill open; Close closes it.
 //! The selected text is never logged.
 
 use std::cell::Cell;
@@ -23,7 +26,7 @@ use toolcrab_platform::{AppId, CopyOffer, Editability, Pasteboard, Pid};
 use toolcrab_ui::feature::{Given, Origin, SelectionAction, read_given, run_if_ready};
 use toolcrab_ui::{Lucide, copy, host, key};
 
-use super::{Events, MenuKind, Msg, PillSource};
+use super::{Events, MenuKind, Msg, PillSource, settings};
 use crate::island::Notices;
 
 /// The id of the built-in Copy button.
@@ -90,7 +93,8 @@ impl PillButton {
 }
 
 /// The pill's buttons now: Copy, then Paste, enabled when `paste`
-/// (`toolcrab_ui::paste::pastes`), then each of `actions` that is ready, in order.
+/// (`toolcrab_ui::paste::pastes`), then each of `actions` that is ready, in order; the row
+/// shows only the pinned actions of a service with several (`view::layout`).
 pub fn buttons(actions: Vec<SelectionAction>, paste: bool, cx: &App) -> Vec<PillButton> {
     [PillButton::Copy, PillButton::Paste { enabled: paste }]
         .into_iter()
@@ -258,8 +262,8 @@ impl Clicks {
         self.events.send(Msg::Dismissed);
     }
 
-    /// A click on the ⚡ button: the pill lays itself out with `menu` open (`None`: closed). The
-    /// pill stays and a button still acts.
+    /// A click on the ⚡ or a "…" button: the pill lays itself out with `menu` open (`None`:
+    /// closed). The pill stays and a button still acts.
     pub fn menu(&self, menu: Option<MenuKind>) {
         self.events.send(Msg::Menu(menu));
     }
@@ -282,6 +286,27 @@ impl Clicks {
             new.as_config()
         );
         self.store_then_menu("selection.quick_action", json!(new.as_config()), None, cx);
+    }
+
+    /// A click on the pin of `id` in the "…" menu of `service`, whose rows are `actions` (ids
+    /// in rank order): `id` is shown as a button, or hidden while it is one (`settings::pin`),
+    /// stored after the click's turn; then the pill is laid out with that menu still open.
+    /// Nothing runs; the pill stays and a button still acts.
+    pub fn pin(&self, actions: &[&str], id: &str, service: &'static str, cx: &mut App) {
+        let list = settings::read(cx).pinned;
+        let on = !settings::pinned(actions, &list).contains(&id);
+        log::debug!(
+            "pill: gesture {} {} {id}",
+            self.gestures,
+            if on { "pins" } else { "unpins" }
+        );
+        let list = settings::pin(actions, &list, id, on);
+        self.store_then_menu(
+            "selection.pinned",
+            json!(list),
+            Some(MenuKind::More(service)),
+            cx,
+        );
     }
 
     /// Stores `value` at `key` after the click's turn, then asks for `menu` open, in that order

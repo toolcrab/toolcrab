@@ -355,6 +355,17 @@ impl UiRegistry {
         items
     }
 
+    /// Every selection action, by rank, equal ranks in registry order.
+    pub fn selection_actions(&self) -> Vec<SelectionAction> {
+        let mut actions: Vec<SelectionAction> = self
+            .0
+            .iter()
+            .flat_map(|ui| ui.selection_actions())
+            .collect();
+        actions.sort_by_key(|action| action.rank);
+        actions
+    }
+
     /// Every widget with the feature it needs, by rank.
     pub fn widgets(&self) -> Vec<(WidgetSpec, &'static str)> {
         let mut widgets: Vec<(WidgetSpec, &'static str)> = self
@@ -384,12 +395,9 @@ impl UiRegistry {
 /// Every selection action of the app's features, by rank, equal ranks in registry order; none
 /// without a registry.
 pub fn registered_actions(cx: &App) -> Vec<SelectionAction> {
-    let mut actions: Vec<_> = cx
-        .try_global::<UiRegistry>()
-        .map(|uis| uis.iter().flat_map(|ui| ui.selection_actions()).collect())
-        .unwrap_or_default();
-    actions.sort_by_key(|action| action.rank);
-    actions
+    cx.try_global::<UiRegistry>()
+        .map(UiRegistry::selection_actions)
+        .unwrap_or_default()
 }
 
 /// The registered selection action `id`, while it is ready.

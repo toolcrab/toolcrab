@@ -194,6 +194,8 @@ settings:
           others: "どのアプリでも、選択したテキストの横に「読み上げ」、「翻訳」、「要約」、「コピー」、「貼り付け」のボタンを表示します。「翻訳」と「要約」にはテキストモデルが必要です（設定 → テキストモデル）。"
       button_size:
         label: "ボタンのサイズ"
+      pinned:
+        label: "ボタンで表示するテキスト操作"
     audio:
       sort:
         label: "再生中のアプリを先頭に"
@@ -1766,6 +1768,9 @@ pill:
   quick_action: "選択するたびに%{action}"
   quick_choose: "選択するたびに行う操作を選ぶ"
   quick_header: "選択するたびに"
+  more: "その他の操作"
+  pin: "選択したときに表示"
+  unpin: "選択したときに表示しない"
   copy_selection: "選択範囲をコピー"
   paste: "貼り付け"
   paste_clipboard: "選択範囲にクリップボードを貼り付ける"

@@ -206,6 +206,8 @@ settings:
           others: "Mostra dei pulsanti accanto al testo che selezioni in qualsiasi app: Lettura ad alta voce, Traduci, Riassumi, Copia e Incolla. Traduci e Riassumi richiedono il modello di testo (Impostazioni → Modello di testo)."
       button_size:
         label: "Dimensione dei pulsanti"
+      pinned:
+        label: "Azioni sul testo mostrate come pulsanti"
     audio:
       sort:
         label: "Prima le app in riproduzione"
@@ -1857,6 +1859,9 @@ pill:
   quick_action: "%{action} a ogni selezione"
   quick_choose: "Scegli cosa succede a ogni selezione"
   quick_header: "A ogni selezione"
+  more: "Altre azioni"
+  pin: "Mostra accanto alla selezione"
+  unpin: "Nascondi accanto alla selezione"
   copy_selection: "Copia selezione"
   paste: "Incolla"
   paste_clipboard: "Incolla gli appunti al posto della selezione"

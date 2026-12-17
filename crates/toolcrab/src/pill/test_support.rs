@@ -332,7 +332,7 @@ pub struct Stored(pub Vec<(String, Value)>);
 
 impl Global for Stored {}
 
-/// Installs a host whose `store` keeps each value in `Stored` and puts a word into the app's
+/// Installs a host whose `store` keeps each value in `Stored` and puts it into the app's
 /// settings (`section.key`), then redraws the windows, as the Settings window's store does.
 pub fn install_host(cx: &mut App) {
     cx.set_global(Stored::default());
@@ -342,7 +342,7 @@ pub fn install_host(cx: &mut App) {
         update: |cx, change| crate::settings::update(cx, |settings| change(settings)),
         store: |name, value, cx| {
             let (section, key) = name.split_once('.').unwrap();
-            let word = value.as_str().unwrap().to_owned();
+            let word = toml::Value::try_from(&value).unwrap();
             crate::settings::update(cx, |settings| settings.set_key(section, key, word));
             cx.global_mut::<Stored>().0.push((name.into(), value));
             cx.refresh_windows();

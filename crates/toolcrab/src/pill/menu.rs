@@ -11,6 +11,9 @@ pub const GAP: f64 = 4.0;
 pub enum MenuKind {
     /// The quick actions, from the ⚡ button.
     Quick,
+    /// Every ready action of this service (the id before the `.` of theirs), from its "…"
+    /// button.
+    More(&'static str),
 }
 
 /// Where a shown pill's parts go (global points).
