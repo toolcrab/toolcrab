@@ -32,7 +32,8 @@ use toolcrab_platform::Editability;
 use super::act::{self, Clicks, OpenBoard, PasteInto, PillButton};
 use super::close::TIMEOUT;
 use super::{
-    Closed, Countdown, Events, PillSink, PillSource, Shown, log_closed, log_shown, settings,
+    Closed, Countdown, Events, PillShape, PillSink, PillSource, Shown, log_closed, log_shown,
+    settings,
 };
 
 /// The measures of one pill size, in points.
@@ -122,8 +123,8 @@ pub enum Part {
     Close,
 }
 
-/// The pill's buttons, toggles and Close as laid out in `metrics`, and the pill's size for
-/// them.
+/// The pill's buttons, toggles and Close as laid out in `metrics`, and the pill's size and lead
+/// for them.
 pub struct Layout {
     pub buttons: Vec<Laid>,
     pub toggles: Vec<Toggle>,
@@ -135,6 +136,8 @@ pub struct Layout {
     pub tips: Vec<Tip>,
     pub metrics: &'static Metrics,
     pub size: (f64, f64),
+    /// From the pill's left edge to the centre of its first button (of its middle without one).
+    pub lead: f64,
 }
 
 /// Lays `buttons` out with their titles in `locale`: Copy and Paste as squares of the button
@@ -215,6 +218,12 @@ pub fn layout(
             Some(span)
         })
         .collect();
+    let width = width.ceil();
+    let lead = parts
+        .iter()
+        .zip(&spans)
+        .find(|(part, _)| matches!(part, Part::Button(_)))
+        .map_or(width / 2.0, |(_, (left, wide))| left + wide / 2.0);
     let height = metrics.button + 2.0 * metrics.gap + 2.0 * BORDER;
     let close: SharedString = i18n::text_in(locale, key!("menus.window.close"), &[]).into();
     let tips = parts
@@ -249,7 +258,8 @@ pub fn layout(
         close,
         tips,
         metrics,
-        size: (width.ceil(), height),
+        size: (width, height),
+        lead,
     }
 }
 
@@ -536,7 +546,7 @@ pub struct WindowSink {
     /// The tooltips of the pill shown.
     tips: PopupTips,
     board: OpenBoard,
-    /// What the last `size` laid out, for the `show` that follows it.
+    /// What the last `shape` laid out, for the `show` that follows it.
     laid: Option<Layout>,
     /// The view of the pill shown, told its countdown.
     view: Option<Entity<PillView>>,
@@ -603,11 +613,14 @@ impl WindowSink {
 }
 
 impl PillSink for WindowSink {
-    fn size(&mut self, _: &PillSource, editability: Editability, cx: &App) -> (f64, f64) {
+    fn shape(&mut self, _: &PillSource, editability: Editability, cx: &App) -> PillShape {
         let layout = self.layout_now(editability, cx);
-        let size = layout.size;
+        let shape = PillShape {
+            size: layout.size,
+            lead: layout.lead,
+        };
         self.laid = Some(layout);
-        size
+        shape
     }
 
     fn show(
@@ -758,6 +771,33 @@ mod tests {
                     "an action keeps its title"
                 );
             }
+        }
+    }
+
+    #[gpui::test]
+    fn the_lead_is_the_centre_of_the_first_button_drawn_in_both_sizes(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        cx.update(gpui_component::init);
+        for metrics in [&COMPACT, &LARGE] {
+            let laid =
+                cx.update(|cx| layout(row(true, &ready, &runs, cx), Vec::new(), "en", metrics, cx));
+            let (size, lead) = (laid.size, laid.lead);
+            let (clicks, _receiver, _listener) =
+                clicks(text_source("one two"), Writes::default().open());
+            let (_, window) = cx.add_window_view(|_, cx| Frame {
+                size,
+                pill: cx.new(|_| PillView::new(laid, clicks)),
+            });
+            window.run_until_parked();
+            let copy = window
+                .debug_bounds(format!("pill-{}", act::COPY).leak())
+                .expect("drawn");
+            assert_eq!(
+                f64::from(f32::from(copy.center().x)),
+                lead,
+                "{}",
+                metrics.button
+            );
         }
     }
 
@@ -1444,7 +1484,11 @@ mod tests {
                 settings.features.insert("clipboard".into(), on);
                 crate::settings::store_for_test(cx, settings);
                 let mut sink = WindowSink::new(Writes::default().open());
-                sizes.push(sink.size(&text_source("x"), Editability::ReadOnly, cx).0);
+                sizes.push(
+                    sink.shape(&text_source("x"), Editability::ReadOnly, cx)
+                        .size
+                        .0,
+                );
                 let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
                 assert_eq!(view.toggles.len(), usize::from(on), "{on}");
             }
@@ -1478,7 +1522,7 @@ mod tests {
                 shown.origin.editability = editability;
                 let mut sink = WindowSink::new(Writes::default().open());
                 sink.pastes = Editability::takes_text;
-                let size = sink.size(&shown.source, editability, cx);
+                let size = sink.shape(&shown.source, editability, cx).size;
                 let view = sink.view(&shown, &engine, &inbox, &events, cx);
                 assert_eq!(ids(&view), want, "{editability:?}");
                 let laid = view.buttons.iter().map(|laid| laid.width).sum::<f64>();
@@ -1556,11 +1600,11 @@ mod tests {
             crate::settings::store_for_test(cx, Settings::default());
             for source in [PillSource::CanCopy(offer(None)), text_source("x")] {
                 let mut sink = WindowSink::new(Writes::default().open());
-                let size = sink.size(&source, Editability::ReadOnly, cx);
+                let size = sink.shape(&source, Editability::ReadOnly, cx).size;
                 let view = sink.view(&shown(source.clone()), &engine, &inbox, &events, cx);
                 assert_eq!(view.buttons.len(), 2, "Copy and Paste");
                 assert_eq!(view.clicks.source, source);
-                assert!(sink.laid.is_none(), "the view took the layout `size` made");
+                assert!(sink.laid.is_none(), "the view took the layout `shape` made");
                 assert_eq!(size.1, 36.0);
                 let before = failed_shows();
                 sink.show(shown(source), &engine, &inbox, &events, cx);
@@ -1631,7 +1675,9 @@ mod tests {
             large.set_key(toolcrab_clipboard::SELECTION, "button_size", "large");
             crate::settings::store_for_test(cx, large);
             let mut sink = WindowSink::new(Writes::default().open());
-            let size = sink.size(&text_source("x"), Editability::ReadOnly, cx);
+            let size = sink
+                .shape(&text_source("x"), Editability::ReadOnly, cx)
+                .size;
             assert_eq!(size.1, 54.0, "44 pt buttons inside");
             let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
             assert_eq!(view.metrics.button, 44.0, "the view of the frame's size");

@@ -79,13 +79,15 @@ pub enum Anchor {
 /// The frame of a popup of `size` points by a text selection (`near_selection`): `selection` is
 /// its rect when the app gives one, `pointer` where the selecting button went up (global
 /// points). It is on the display holding `pointer`, or on the primary display (the first of
-/// `displays`) when it is off every display; `None` without a display. `side` is the side of the
-/// selection it goes on when it can.
+/// `displays`) when it is off every display; `None` without a display. Its point `lead` points
+/// from its left edge goes at `pointer`'s x as far as the selection's edges and the display let
+/// it. `side` is the side of the selection it goes on when it can.
 pub fn selection_frame(
     selection: Option<ScreenRect>,
     pointer: (f64, f64),
     displays: &[Display],
     size: (f64, f64),
+    lead: f64,
     side: CaretSide,
 ) -> Option<ScreenRect> {
     Some(toolcrab_platform::near_selection(
@@ -93,6 +95,7 @@ pub fn selection_frame(
         pointer,
         visible_at(pointer, displays)?,
         size,
+        lead,
         SELECTION_GAP,
         side,
     ))
@@ -905,9 +908,10 @@ mod tests {
                 (-700.0, 320.0),
                 &desk,
                 (180.0, 36.0),
+                18.0,
                 CaretSide::Above
             ),
-            Some(rect(-790.0, 256.0, 180.0, 36.0))
+            Some(rect(-718.0, 256.0, 180.0, 36.0))
         );
         assert_eq!(
             selection_frame(
@@ -915,35 +919,43 @@ mod tests {
                 (5000.0, 300.0),
                 &desk,
                 (180.0, 36.0),
+                18.0,
                 CaretSide::Above
             ),
             Some(rect(1100.0, 256.0, 180.0, 36.0)),
             "off every display: the primary"
         );
         assert_eq!(
-            selection_frame(lines, (10.0, 10.0), &[], (180.0, 36.0), CaretSide::Above),
+            selection_frame(
+                lines,
+                (10.0, 10.0),
+                &[],
+                (180.0, 36.0),
+                18.0,
+                CaretSide::Above
+            ),
             None
         );
     }
 
     #[test]
-    fn by_a_selection_the_frame_sits_above_it_at_the_pointer_in_either_size() {
+    fn by_a_selection_the_frame_sits_above_it_with_its_lead_at_the_pointer_in_either_size() {
         let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
         assert_eq!(desk[0].visible, rect(0.0, 25.0, 1280.0, 775.0));
-        let at = |selection, pointer, size| {
-            selection_frame(selection, pointer, &desk, size, CaretSide::Above)
+        let at = |selection, pointer, size, lead| {
+            selection_frame(selection, pointer, &desk, size, lead, CaretSide::Above)
         };
         let lines = Some(rect(300.0, 400.0, 600.0, 40.0));
         assert_eq!(
-            at(lines, (500.0, 420.0), (180.0, 36.0)),
-            Some(rect(410.0, 356.0, 180.0, 36.0))
+            at(lines, (500.0, 420.0), (180.0, 36.0), 18.0),
+            Some(rect(482.0, 356.0, 180.0, 36.0))
         );
         assert_eq!(
-            at(lines, (500.0, 420.0), (260.0, 52.0)),
-            Some(rect(370.0, 340.0, 260.0, 52.0))
+            at(lines, (500.0, 420.0), (260.0, 52.0), 27.0),
+            Some(rect(473.0, 340.0, 260.0, 52.0))
         );
         assert_eq!(
-            at(None, (1275.0, 30.0), (180.0, 36.0)),
+            at(None, (1275.0, 30.0), (180.0, 36.0), 18.0),
             Some(rect(1100.0, 38.0, 180.0, 36.0)),
             "no room above the pointer: below it, pushed in from the right edge"
         );
@@ -959,9 +971,10 @@ mod tests {
                 (500.0, 420.0),
                 &desk,
                 (180.0, 36.0),
+                18.0,
                 CaretSide::Below
             ),
-            Some(rect(410.0, 448.0, 180.0, 36.0)),
+            Some(rect(482.0, 448.0, 180.0, 36.0)),
             "the gap under the selection's bottom edge"
         );
     }

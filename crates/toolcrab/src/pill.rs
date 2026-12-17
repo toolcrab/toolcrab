@@ -76,11 +76,19 @@ fn away(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> Car
     }
 }
 
+/// A pill's size in points and its lead: the distance from its left edge to the centre of its
+/// first button, the point that goes right above the pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PillShape {
+    pub size: (f64, f64),
+    pub lead: f64,
+}
+
 /// Where the pill appears and goes: its window in the app, a log in tests.
 pub trait PillSink {
-    /// The size in points of the pill for `source` selected where it is `editability` now; the
-    /// `show` that follows in the same turn shows that pill at a frame of this size.
-    fn size(&mut self, source: &PillSource, editability: Editability, cx: &App) -> (f64, f64);
+    /// The shape of the pill for `source` selected where it is `editability` now; the `show`
+    /// that follows in the same turn shows that pill at a frame of its size.
+    fn shape(&mut self, source: &PillSource, editability: Editability, cx: &App) -> PillShape;
 
     /// Shows `shown`, replacing a pill shown before. `engine` and `inbox` fetch the text of an
     /// offered Copy for its gesture; `events` takes what the pill's window tells (`Msg`).
@@ -540,7 +548,7 @@ impl Pill {
         }
         let displays = (self.platform.displays)();
         let origin = &candidate.origin;
-        let size = self.sink.size(&candidate.source, origin.editability, cx);
+        let shape = self.sink.shape(&candidate.source, origin.editability, cx);
         let side = match &origin.app {
             Some(app) if shows_a_panel_above_selection(app) => {
                 log::debug!("pill: below the selection in {app}, its own panel is above");
@@ -548,9 +556,16 @@ impl Pill {
             }
             _ => CaretSide::Above,
         };
-        let frame = match selection_frame(origin.rect, origin.pointer, &displays, size, side) {
-            Some(frame) => frame,
-            None => return decline(&inbox, gestures, NoPill::NoDisplay),
+        let frame = selection_frame(
+            origin.rect,
+            origin.pointer,
+            &displays,
+            shape.size,
+            shape.lead,
+            side,
+        );
+        let Some(frame) = frame else {
+            return decline(&inbox, gestures, NoPill::NoDisplay);
         };
         let now = Instant::now();
         if let Some(closed) = self.closer.show(gestures, frame, now) {
@@ -753,10 +768,15 @@ mod tests {
 
     /// The size every test pill is.
     const PILL_SIZE: (f64, f64) = (180.0, 36.0);
+    /// Every test pill's lead.
+    const PILL_LEAD: f64 = 18.0;
 
     impl PillSink for Recorder {
-        fn size(&mut self, _: &PillSource, _: Editability, _: &App) -> (f64, f64) {
-            PILL_SIZE
+        fn shape(&mut self, _: &PillSource, _: Editability, _: &App) -> PillShape {
+            PillShape {
+                size: PILL_SIZE,
+                lead: PILL_LEAD,
+            }
         }
 
         fn show(&mut self, shown: Shown, _: &PressEngine, _: &Inbox, _: &Events, _: &mut App) {
@@ -1091,6 +1111,11 @@ mod tests {
         };
         assert!(!rect_found);
         assert_eq!((frame.width, frame.height), PILL_SIZE);
+        assert_eq!(
+            frame.x + PILL_LEAD,
+            test_support::AT.0,
+            "the first button's centre at the pointer's x"
+        );
         let tick = cx.update(|cx| cx.global::<Pill>().tick.as_ref().map(|(at, _)| *at));
         assert!(tick.is_some(), "a tick due at its timeout");
         send(Msg::Tick, cx);
@@ -1347,6 +1372,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_pill_shown_on_a_double_clicked_word_has_its_first_button_right_above_the_pointer(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        let word = ScreenRect {
+            x: test_support::AT.0 - 20.0,
+            y: 390.0,
+            width: 60.0,
+            height: 20.0,
+        };
+        assert!(rig.selection.click());
+        let mut found = candidate(inbox(cx).gestures(), Some(APP));
+        found.origin.rect = Some(word);
+        send(
+            Msg::Found {
+                run: run(cx),
+                candidate: found,
+            },
+            cx,
+        );
+        let Some(Told::Shown { frame, .. }) = rig.told().pop() else {
+            panic!("not shown: {:?}", rig.told())
+        };
+        assert_eq!(
+            frame,
+            ScreenRect {
+                x: test_support::AT.0 - PILL_LEAD,
+                y: word.y - 8.0 - PILL_SIZE.1,
+                width: PILL_SIZE.0,
+                height: PILL_SIZE.1,
+            },
+            "not centred on the word"
+        );
+    }
+
+    #[gpui::test]
     fn in_an_app_with_its_own_panel_above_a_selection_the_pill_goes_below_it(
         cx: &mut TestAppContext,
     ) {
@@ -1379,7 +1440,7 @@ mod tests {
         assert_eq!(away, CaretSide::Below, "the tooltips under the pill");
         let today = (
             ScreenRect {
-                x: 210.0,
+                x: test_support::AT.0 - PILL_LEAD,
                 y: 346.0,
                 width: PILL_SIZE.0,
                 height: PILL_SIZE.1,
