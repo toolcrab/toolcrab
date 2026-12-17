@@ -371,6 +371,23 @@ class BuiltSite(unittest.TestCase):
                     self.assertNotIn("opacity:0", body, f"{selector} shows in the still picture")
                     self.assertNotIn("display:none", body, f"{selector} shows in the still picture")
 
+    def test_selection_row_is_the_apps_row(self):
+        # Copy, Paste | Read aloud | Translate, More | quick action | Close; Summarize waits under More.
+        for code, text in self.pages.items():
+            texts = build.load_language(code)
+            esc = lambda key: build.html.escape(texts[key], quote=True)
+            row = re.search(r'<div class="sx-p">(.*?)</div>', text).group(1)
+            groups = re.findall(r'<span class="sx-g( sx-x)?">', row)
+            self.assertEqual(len(groups), 5, code)
+            self.assertTrue(row.endswith('<span class="sx-g sx-x">×</span>'), code)
+            self.assertEqual(re.findall(r'<use href="#(i-[\w-]+)"/>', row), ["i-cp", "i-ps", "i-sp", "i-tr", "i-mo", "i-qk"], code)
+            self.assertLess(row.index(esc("ui.read_aloud")), row.index(esc("act.translate")), code)
+            self.assertIn(f'<span class="kb sx-go"><svg class="i"><use href="#i-tr"/></svg>{esc("act.translate")}</span>', row, code)
+            self.assertNotIn(esc("act.summarize"), row, code)
+            self.assertNotIn("i-sm", text, code)
+            for symbol in ("i-mo", "i-qk"):
+                self.assertEqual(text.count(f'<symbol id="{symbol}"'), 1, f"{code} {symbol}")
+
     def test_the_first_start_note_is_for_windows_only(self):
         # The macOS "Open Anyway" button as the old notes named it, in every language.
         open_anyway = ["Open Anyway", "Dennoch öffnen", "Abrir de todos modos", "Abrir igualmente", "Ouvrir quand même",
