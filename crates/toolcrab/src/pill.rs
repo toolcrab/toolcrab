@@ -8,6 +8,7 @@
 
 mod act;
 mod close;
+mod menu;
 pub mod settings;
 #[cfg(test)]
 mod test_support;
@@ -39,6 +40,7 @@ use act::{Keeps, OpenBoard, QuickRead};
 pub use act::{read_aloud_readiness, ready_action};
 pub use close::{Closed, Countdown};
 use close::{Closer, Event};
+pub use menu::{MenuKind, Placed};
 pub use trigger::PillSource;
 use trigger::{Candidate, NoPill, Trigger, decline, no_key_since, recheck};
 
@@ -84,11 +86,27 @@ pub struct PillShape {
     pub lead: f64,
 }
 
+/// The pill shown laid out again: its row's size and, with a menu, the span of the button it
+/// opens from (its left edge from the row's left edge, and its width) and the menu's size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reshaped {
+    pub size: (f64, f64),
+    pub menu: Option<((f64, f64), (f64, f64))>,
+}
+
 /// Where the pill appears and goes: its window in the app, a log in tests.
 pub trait PillSink {
     /// The shape of the pill for `source` selected where it is `editability` now; the `show`
     /// that follows in the same turn shows that pill at a frame of its size.
     fn shape(&mut self, source: &PillSource, editability: Editability, cx: &App) -> PillShape;
+
+    /// The pill shown laid out again now, with `menu` open (`None`: no menu); `None` while no
+    /// pill is shown. The `place` that follows in the same turn shows it.
+    fn reshape(&mut self, menu: Option<MenuKind>, cx: &App) -> Option<Reshaped>;
+
+    /// Shows the pill shown as `reshape` laid it out, at `placed`, its menu only with a menu
+    /// rect; its clicks and its countdown stay.
+    fn place(&mut self, placed: Placed, cx: &mut App);
 
     /// Shows `shown`, replacing a pill shown before. `engine` and `inbox` fetch the text of an
     /// offered Copy for its gesture; `events` takes what the pill's window tells (`Msg`).
@@ -127,6 +145,9 @@ pub enum Msg {
     Clicked,
     /// The pill's Close button was clicked.
     Dismissed,
+    /// The shown pill's view asks for this menu open on it (`None`: none), laid out with the
+    /// quick action now.
+    Menu(Option<MenuKind>),
     /// Whether the pill needs the Accessibility permission changed (`Denied`).
     NeedChanged,
 }
@@ -292,6 +313,10 @@ pub struct Pill {
     run: u64,
     running: Option<Running>,
     closer: Closer,
+    /// Where the pill shown now is, and the side away from its selection.
+    placed: Option<(Placed, CaretSide)>,
+    /// Where the pointer was last seen since the pill shown now showed.
+    pointer: Option<(f64, f64)>,
     /// Whether a pill is shown, for the watches' callbacks.
     shown: Arc<AtomicBool>,
     last_key: LastKey,
@@ -378,6 +403,8 @@ fn install(
         run: 0,
         running: None,
         closer: Closer::default(),
+        placed: None,
+        pointer: None,
         shown: Arc::default(),
         last_key: Rc::default(),
         tick: None,
@@ -511,8 +538,29 @@ impl Pill {
                 }
             }
             Msg::Found { .. } | Msg::Counted { .. } => {}
-            Msg::Pointer(PointerEvent::Down { at, .. }) => self.close_with(Event::Pressed(at), cx),
-            Msg::Pointer(PointerEvent::Moved(x, y)) => self.close_with(Event::Moved((x, y)), cx),
+            Msg::Pointer(PointerEvent::Down { at, .. }) => {
+                self.pointer = Some(at);
+                self.close_with(Event::Pressed(at), cx);
+                // A press beside an open menu, inside the pill, closes the menu alone.
+                if let Some((
+                    Placed {
+                        row,
+                        menu: Some(menu),
+                        ..
+                    },
+                    _,
+                )) = self.placed
+                    && !row.contains(at)
+                    && !menu.contains(at)
+                {
+                    self.relayout(None, cx);
+                }
+            }
+            Msg::Pointer(PointerEvent::Moved(x, y)) => {
+                self.pointer = Some((x, y));
+                self.close_with(Event::Moved((x, y)), cx);
+            }
+            Msg::Menu(menu) => self.relayout(menu, cx),
             Msg::Pointer(PointerEvent::Up(..)) => {}
             Msg::AppSwitched => self.close_with(Event::AppSwitched, cx),
             Msg::KeyDown => self.close_with(Event::KeyDown, cx),
@@ -572,9 +620,12 @@ impl Pill {
             self.closed(closed, cx);
         }
         self.shown.store(true, Ordering::SeqCst);
+        let side = away(frame, origin.rect, origin.pointer);
+        self.placed = Some((Placed::row(frame), side));
+        self.pointer = None;
         let shown = Shown {
             gestures,
-            away: away(frame, origin.rect, origin.pointer),
+            away: side,
             source: candidate.source,
             origin: candidate.origin,
             frame,
@@ -615,8 +666,39 @@ impl Pill {
         }
     }
 
-    /// A pill closed: the hub forgets its gesture's copied text, but for a click.
+    /// Lays the pill shown out again with `menu` open: its row stays where it is, a menu goes
+    /// beside it (`Placed::with_menu`), and the closer gets the new frame, its time kept.
+    fn relayout(&mut self, menu: Option<MenuKind>, cx: &mut App) {
+        let Some((placed, side)) = self.placed else {
+            return;
+        };
+        let Some(reshaped) = self.sink.reshape(menu, cx) else {
+            return;
+        };
+        let row = ScreenRect {
+            width: reshaped.size.0,
+            ..placed.row
+        };
+        let displays = (self.platform.displays)();
+        let placed = match (
+            reshaped.menu,
+            toolcrab_platform::display_under(row, &displays),
+        ) {
+            (Some((span, size)), Some(display)) => {
+                Placed::with_menu(row, span, size, display.visible, side)
+            }
+            _ => Placed::row(row),
+        };
+        self.placed = Some((placed, side));
+        self.closer
+            .reframe(placed.frame, self.pointer, Instant::now());
+        self.sink.place(placed, cx);
+    }
+
+    /// A pill closed, its menu with it: the hub forgets its gesture's copied text, but for a
+    /// click.
     fn closed(&mut self, closed: Closed, cx: &mut App) {
+        self.placed = None;
         if closed.reason.forgets()
             && let Some(running) = &self.running
         {
@@ -760,7 +842,12 @@ mod tests {
             rect_found: bool,
         },
         Closed(CloseReason),
+        Placed(Placed),
     }
+
+    /// The span of every test pill's ⚡ button, and the size of its menu.
+    const MENU_SPAN: (f64, f64) = (120.0, 28.0);
+    const MENU_SIZE: (f64, f64) = (100.0, 90.0);
 
     /// What the sink was told, and apart the countdowns it was told.
     #[derive(Clone, Default)]
@@ -786,6 +873,17 @@ mod tests {
                 away: shown.away,
                 rect_found: shown.origin.rect.is_some(),
             });
+        }
+
+        fn reshape(&mut self, menu: Option<MenuKind>, _: &App) -> Option<Reshaped> {
+            Some(Reshaped {
+                size: PILL_SIZE,
+                menu: menu.map(|_| (MENU_SPAN, MENU_SIZE)),
+            })
+        }
+
+        fn place(&mut self, placed: Placed, _: &mut App) {
+            self.0.borrow_mut().push(Told::Placed(placed));
         }
 
         fn countdown(&mut self, countdown: Countdown, _: &mut App) {
@@ -1123,6 +1221,130 @@ mod tests {
         let again = cx.update(|cx| cx.global::<Pill>().tick.as_ref().map(|(at, _)| *at));
         assert_eq!(again, tick, "and is armed again");
         assert!(cx.update(|cx| cx.global::<Pill>().shown.load(Ordering::SeqCst)));
+    }
+
+    fn press_at(at: (f64, f64), cx: &mut TestAppContext) {
+        send(Msg::Pointer(PointerEvent::Down { at, from: at }), cx);
+    }
+
+    fn centre(rect: ScreenRect) -> (f64, f64) {
+        (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
+    }
+
+    /// The last pill `rig` showed, its quick menu opened now: the row's rect, the side away from
+    /// the selection, and where the menu went.
+    fn menu_opened(rig: &Rig, cx: &mut TestAppContext) -> (ScreenRect, CaretSide, Placed) {
+        let Some((frame, away)) = rig.told().into_iter().rev().find_map(|told| match told {
+            Told::Shown { frame, away, .. } => Some((frame, away)),
+            _ => None,
+        }) else {
+            panic!("not shown")
+        };
+        send(Msg::Menu(Some(MenuKind::Quick)), cx);
+        let Some(Told::Placed(placed)) = rig.told().pop() else {
+            panic!("{:?}", rig.told())
+        };
+        (frame, away, placed)
+    }
+
+    #[gpui::test]
+    fn with_the_menu_open_the_row_stays_the_frame_holds_both_and_the_menu_is_away_from_the_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        let countdown =
+            |cx: &mut TestAppContext| cx.update(|cx| cx.global::<Pill>().closer.countdown());
+        rig.shown(cx);
+        let before = countdown(cx);
+        let (row, away, placed) = menu_opened(&rig, cx);
+        assert_eq!(placed.row, row, "the row in the same place");
+        let menu = placed.menu.expect("the menu open");
+        let frame = placed.frame;
+        for rect in [row, menu] {
+            assert!(
+                frame.x <= rect.x
+                    && frame.y <= rect.y
+                    && rect.x + rect.width <= frame.x + frame.width
+                    && rect.y + rect.height <= frame.y + frame.height,
+                "{frame:?} holds {rect:?}"
+            );
+        }
+        match away {
+            CaretSide::Above => assert!(menu.y + menu.height < row.y, "above: {menu:?}"),
+            CaretSide::Below => assert!(menu.y > row.y + row.height, "below: {menu:?}"),
+        }
+        assert_eq!(countdown(cx), before, "the time left kept");
+        assert!(cx.update(|cx| cx.global::<Pill>().shown.load(Ordering::SeqCst)));
+        send(Msg::Menu(None), cx);
+        assert_eq!(rig.told().pop(), Some(Told::Placed(Placed::row(row))));
+        assert_eq!(countdown(cx), before);
+    }
+
+    #[gpui::test]
+    fn a_press_on_the_menu_keeps_it_one_beside_it_closes_it_and_one_outside_closes_the_pill(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        rig.shown(cx);
+        let (row, _, placed) = menu_opened(&rig, cx);
+        let menu = placed.menu.expect("open");
+        let told = rig.told().len();
+        press_at(centre(menu), cx);
+        press_at(centre(row), cx);
+        assert_eq!(
+            rig.told().len(),
+            told,
+            "a press on the menu or the row does nothing"
+        );
+        let beside = (row.x + 1.0, menu.y + 1.0);
+        assert!(placed.frame.contains(beside) && !menu.contains(beside));
+        press_at(beside, cx);
+        assert_eq!(
+            rig.told()[told..],
+            [Told::Placed(Placed::row(row))],
+            "the menu closed, the pill stays"
+        );
+        assert!(cx.update(|cx| cx.global::<Pill>().shown.load(Ordering::SeqCst)));
+        let (_, _, placed) = menu_opened(&rig, cx);
+        press_at((placed.frame.x - 5.0, placed.frame.y - 5.0), cx);
+        assert_eq!(
+            rig.told().pop(),
+            Some(Told::Closed(CloseReason::OutsidePress))
+        );
+        send(Msg::Menu(Some(MenuKind::Quick)), cx);
+        assert_eq!(
+            rig.told().pop(),
+            Some(Told::Closed(CloseReason::OutsidePress)),
+            "a closed pill opens no menu"
+        );
+    }
+
+    #[gpui::test]
+    fn a_menu_that_closes_under_a_still_pointer_lets_the_time_run_on(cx: &mut TestAppContext) {
+        let rig = on(cx);
+        rig.shown(cx);
+        let (_, _, placed) = menu_opened(&rig, cx);
+        let on_menu = centre(placed.menu.expect("open"));
+        send(Msg::Pointer(PointerEvent::Moved(on_menu.0, on_menu.1)), cx);
+        let deadline =
+            |cx: &mut TestAppContext| cx.update(|cx| cx.global::<Pill>().closer.deadline());
+        assert_eq!(deadline(cx), None, "stopped over the menu");
+        send(Msg::Menu(None), cx);
+        assert!(deadline(cx).is_some(), "runs on with no move");
+        assert!(
+            cx.update(|cx| cx.global::<Pill>().tick.is_some()),
+            "a tick due"
+        );
+    }
+
+    #[gpui::test]
+    fn a_new_pill_starts_with_no_menu(cx: &mut TestAppContext) {
+        let rig = on(cx);
+        rig.shown(cx);
+        menu_opened(&rig, cx);
+        rig.shown(cx);
+        let placed = cx.update(|cx| cx.global::<Pill>().placed.map(|(placed, _)| placed));
+        assert_eq!(placed.and_then(|placed| placed.menu), None);
     }
 
     #[gpui::test]

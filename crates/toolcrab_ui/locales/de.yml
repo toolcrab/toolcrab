@@ -1808,6 +1808,8 @@ pill:
   notice:
     no_text: "Markierter Text nicht abgerufen"
   quick_action: "%{action} bei jeder Markierung"
+  quick_choose: "Auswählen, was bei jeder Markierung passiert"
+  quick_header: "Bei jeder Markierung"
   copy_selection: "Auswahl kopieren"
   paste: "Einfügen"
   paste_clipboard: "Zwischenablage anstelle der Auswahl einfügen"

@@ -1855,6 +1855,8 @@ pill:
   notice:
     no_text: "Impossibile ottenere il testo selezionato"
   quick_action: "%{action} a ogni selezione"
+  quick_choose: "Scegli cosa succede a ogni selezione"
+  quick_header: "A ogni selezione"
   copy_selection: "Copia selezione"
   paste: "Incolla"
   paste_clipboard: "Incolla gli appunti al posto della selezione"

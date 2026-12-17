@@ -3,8 +3,8 @@
 //! (`FeatureUi::selection_actions`). A click closes the pill first (`Msg::Clicked`), then acts
 //! on the pill's source; Paste pastes the clipboard as it is and reads neither it nor the
 //! selection, and a disabled Paste does nothing. Beside
-//! them, a toggle per quick action that can run switches `[selection] quick_action` and leaves
-//! the pill open, and Close closes it.
+//! them, the ⚡ button opens the quick menu (`Msg::Menu`), whose rows, the quick actions that can
+//! run, switch `[selection] quick_action` and leave the pill open; Close closes it.
 //! The selected text is never logged.
 
 use std::cell::Cell;
@@ -23,7 +23,7 @@ use toolcrab_platform::{AppId, CopyOffer, Editability, Pasteboard, Pid};
 use toolcrab_ui::feature::{Given, Origin, SelectionAction, read_given, run_if_ready};
 use toolcrab_ui::{Lucide, copy, host, key};
 
-use super::{Events, Msg, PillSource};
+use super::{Events, MenuKind, Msg, PillSource};
 use crate::island::Notices;
 
 /// The id of the built-in Copy button.
@@ -137,7 +137,7 @@ pub fn read_aloud(cx: &App) -> Readiness {
     )
 }
 
-/// The quick actions offered as toggles now: each that does something and can run.
+/// The quick actions the quick menu offers now: each that does something and can run.
 pub fn toggles(cx: &App) -> Vec<QuickAction> {
     let settings = crate::settings::get(cx);
     let read_aloud = read_aloud(cx);
@@ -258,9 +258,22 @@ impl Clicks {
         self.events.send(Msg::Dismissed);
     }
 
-    /// A click on the toggle of `action`: the global quick action becomes `action`, or nothing
-    /// when it is `action` already, stored the way a Settings control stores it after the
-    /// click's turn. The pill stays open and a button still acts.
+    /// A click on the ⚡ button: the pill lays itself out with `menu` open (`None`: closed). The
+    /// pill stays and a button still acts.
+    pub fn menu(&self, menu: Option<MenuKind>) {
+        self.events.send(Msg::Menu(menu));
+    }
+
+    /// A click on the quick menu's row of `action`: switches the quick action (`toggle`), then
+    /// the menu closes, the pill laid out with the quick action stored by then.
+    pub fn choose(&self, action: QuickAction, cx: &mut App) {
+        self.toggle(action, cx);
+        self.menu(None);
+    }
+
+    /// The global quick action becomes `action`, or nothing when it is `action` already, stored
+    /// the way a Settings control stores it after the click's turn. The pill stays open and a
+    /// button still acts.
     pub fn toggle(&self, action: QuickAction, cx: &mut App) {
         let old = quick_action(cx);
         let new = if old == action {

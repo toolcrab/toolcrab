@@ -162,20 +162,7 @@ impl Closer {
             Event::Counted(gestures) if gestures > open.gestures => CloseReason::NewGesture,
             Event::AppSwitched => CloseReason::AppSwitch,
             Event::Moved(at) => {
-                let over = open.frame.contains(at);
-                match open.running {
-                    Some(since) if over => {
-                        open.left = open
-                            .left
-                            .saturating_sub(now.saturating_duration_since(since));
-                        open.running = None;
-                    }
-                    None if !over => {
-                        open.left = open.left.max(FLOOR);
-                        open.running = Some(now);
-                    }
-                    _ => {}
-                }
+                open.pointer_at(at, now);
                 return None;
             }
             Event::Tick if open.running.is_some_and(|since| now >= since + open.left) => {
@@ -189,6 +176,18 @@ impl Closer {
         self.close(reason, now)
     }
 
+    /// Gives the pill shown now a new `frame` (its layout changed) and keeps its time; with the
+    /// pointer last seen at `pointer`, the time stops or runs on as at a move there.
+    pub fn reframe(&mut self, frame: ScreenRect, pointer: Option<(f64, f64)>, now: Instant) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        open.frame = frame;
+        if let Some(at) = pointer {
+            open.pointer_at(at, now);
+        }
+    }
+
     fn close(&mut self, reason: CloseReason, now: Instant) -> Option<Closed> {
         let open = self.open.take()?;
         Some(Closed {
@@ -196,6 +195,27 @@ impl Closer {
             gestures: open.gestures,
             shown_for: now.saturating_duration_since(open.since),
         })
+    }
+}
+
+impl Open {
+    /// The pointer is at `at`: over the frame the time stops; off it the time left runs on, at
+    /// least `FLOOR`.
+    fn pointer_at(&mut self, at: (f64, f64), now: Instant) {
+        let over = self.frame.contains(at);
+        match self.running {
+            Some(since) if over => {
+                self.left = self
+                    .left
+                    .saturating_sub(now.saturating_duration_since(since));
+                self.running = None;
+            }
+            None if !over => {
+                self.left = self.left.max(FLOOR);
+                self.running = Some(now);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -493,5 +513,79 @@ mod tests {
             closed(CloseReason::KeyPress, TIMEOUT * 2)
         );
         assert_eq!((closer.shown(), closer.deadline()), (None, None));
+    }
+
+    /// `FRAME` grown downwards by a menu below it.
+    const GROWN: ScreenRect = ScreenRect {
+        height: 120.0,
+        ..FRAME
+    };
+    /// Inside `GROWN`, outside `FRAME`: on the menu.
+    const ON_MENU: (f64, f64) = (150.0, 300.0);
+
+    #[test]
+    fn a_reframe_keeps_the_time_left_and_closes_nothing() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        let before = closer.countdown();
+        closer.reframe(GROWN, None, start + ms(700));
+        assert_eq!(closer.countdown(), before, "the same time left");
+        assert_eq!(closer.deadline(), Some(start + TIMEOUT));
+        assert_eq!((closer.shown(), closer.frame()), (Some(3), Some(GROWN)));
+        closer.reframe(GROWN, Some(OUTSIDE), start + ms(800));
+        assert_eq!(
+            closer.countdown(),
+            before,
+            "a pointer off it changes nothing"
+        );
+        assert_eq!(
+            closer.on(Event::Pressed(ON_MENU), start + ms(900)),
+            None,
+            "a press on the new part is inside"
+        );
+    }
+
+    #[test]
+    fn a_reframe_under_the_pointer_stops_the_time() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        assert_eq!(closer.on(Event::Moved(ON_MENU), start + ms(500)), None);
+        assert_eq!(
+            closer.deadline(),
+            Some(start + TIMEOUT),
+            "off the row alone"
+        );
+        closer.reframe(GROWN, Some(ON_MENU), start + ms(1000));
+        assert_eq!(closer.deadline(), None, "stopped over the new part");
+        assert_eq!(closer.on(Event::Tick, start + TIMEOUT * 3), None);
+    }
+
+    #[test]
+    fn a_pill_shrunk_from_under_a_still_pointer_still_closes_at_its_deadline() {
+        let start = Instant::now();
+        let mut closer = shown(start);
+        closer.reframe(GROWN, None, start + ms(100));
+        assert_eq!(closer.on(Event::Moved(ON_MENU), start + ms(1000)), None);
+        assert_eq!(closer.deadline(), None, "over the menu");
+        let click = start + ms(4000);
+        closer.reframe(FRAME, Some(ON_MENU), click);
+        let left = TIMEOUT - ms(1000);
+        assert_eq!(
+            closer.deadline(),
+            Some(click + left),
+            "runs on with no move"
+        );
+        assert_eq!(closer.on(Event::Tick, click + left - ms(1)), None);
+        assert_eq!(
+            closer.on(Event::Tick, click + left),
+            closed(CloseReason::Timeout, ms(4000) + left)
+        );
+    }
+
+    #[test]
+    fn a_reframe_with_nothing_shown_shows_nothing() {
+        let mut closer = Closer::default();
+        closer.reframe(GROWN, Some(INSIDE), Instant::now());
+        assert_eq!((closer.shown(), closer.frame()), (None, None));
     }
 }

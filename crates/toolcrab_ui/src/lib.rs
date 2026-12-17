@@ -823,7 +823,7 @@ mod tests {
         for (file, surfaces) in [
             ("toolcrab_dictation/src/ui/panel.rs", 2),
             ("toolcrab_read_aloud/src/ui/player.rs", 1),
-            ("toolcrab/src/pill/view.rs", 1),
+            ("toolcrab/src/pill/view.rs", 2),
         ] {
             let text = std::fs::read_to_string(crates.join(file)).unwrap();
             assert_eq!(

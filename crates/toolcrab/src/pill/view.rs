@@ -1,11 +1,12 @@
 //! The pill's window: one row in a `PopupWindow` that never takes the focus, in the theme's
 //! popover colours: the buttons (`act::buttons`), Copy and Paste as icon-only squares first, a
-//! divider wherever their service changes; after a divider a mark and an icon-only toggle
-//! per quick action that can run (`act::toggles`); after another divider an icon-only Close.
-//! Its size is laid out from the titles' widths in the current language before the frame is
-//! placed (`WindowSink::size`). A ring around Close shows the time the pill still has. Every
-//! button has a tooltip; the window is no larger than the pill, so each shows in a window of its
-//! own beside it (`PopupTips`).
+//! divider wherever their service changes; after a divider, while a quick action can run
+//! (`act::toggles`), the ⚡ button, which opens the quick menu; after another divider an
+//! icon-only Close. Its size is laid out from the titles' widths in the current language before
+//! the frame is placed (`WindowSink::shape`). A ring around Close shows the time the pill still
+//! has. An open menu is drawn in the same window beside the row, the window growing to hold both
+//! (`menu::Placed`). Every button has a tooltip, none while a menu is open; the window is no
+//! larger than the pill, so each shows in a window of its own beside it (`PopupTips`).
 
 use std::cell::Cell;
 use std::f32::consts::TAU;
@@ -27,13 +28,13 @@ use toolcrab_ui::panel::PopupWindow;
 use toolcrab_ui::popup_tip::{PopupTips, Tip};
 use toolcrab_ui::{Lucide, i18n, key, tooltip};
 
-use toolcrab_platform::Editability;
+use toolcrab_platform::{CaretSide, Editability};
 
 use super::act::{self, Clicks, OpenBoard, PasteInto, PillButton};
 use super::close::TIMEOUT;
 use super::{
-    Closed, Countdown, Events, PillShape, PillSink, PillSource, Shown, log_closed, log_shown,
-    settings,
+    Closed, Countdown, Events, MenuKind, PillShape, PillSink, PillSource, Placed, Reshaped, Shown,
+    log_closed, log_shown, settings,
 };
 
 /// The measures of one pill size, in points.
@@ -85,10 +86,12 @@ pub const LARGE: Metrics = Metrics {
 
 /// The pill's border, each side.
 const BORDER: f64 = 1.0;
-/// The width of the lines between the buttons' services, the toggles and Close.
+/// The width of the lines between the buttons' services, the ⚡ button and Close.
 const DIVIDER: f64 = 1.0;
 /// The id of the Close button.
 const CLOSE: &str = "pill.close";
+/// The id of the ⚡ button.
+const QUICK: &str = "pill.quick";
 /// How often a running ring is drawn anew, per second.
 const RING_FPS: f32 = 20.0;
 
@@ -101,12 +104,11 @@ pub struct Laid {
     pub width: f64,
 }
 
-/// A quick action's toggle: a square of the button height.
+/// A row of the quick menu: a quick action and its name.
 #[derive(Clone)]
-pub struct Toggle {
+pub struct QuickRow {
     pub action: QuickAction,
-    /// What a click does, for its tooltip and its accessibility label.
-    pub label: SharedString,
+    pub name: SharedString,
 }
 
 /// One element of the pill's row.
@@ -116,37 +118,46 @@ pub enum Part {
     Button(usize),
     /// A divider before the element drawn as `pill-<id>`; itself drawn as `pill-divider-<id>`.
     Divider(&'static str),
-    /// The quick actions' mark, before the toggles.
-    Mark,
-    /// The toggle at this index of `Layout::toggles`.
-    Toggle(usize),
+    /// The ⚡ button, which opens the quick menu.
+    Quick,
     Close,
 }
 
-/// The pill's buttons, toggles and Close as laid out in `metrics`, and the pill's size and lead
-/// for them.
+/// The pill's buttons, ⚡ button and Close as laid out in `metrics`, the pill's size and lead
+/// for them, and its quick menu.
 pub struct Layout {
     pub buttons: Vec<Laid>,
-    pub toggles: Vec<Toggle>,
+    /// The quick menu's rows: the quick actions that can run.
+    pub quick: Vec<QuickRow>,
+    /// The quick action, while it is one of `quick`: the ⚡ button is on.
+    pub on: Option<QuickAction>,
     /// The row, left to right.
     pub parts: Vec<Part>,
     /// Close's accessibility label and tooltip.
     pub close: SharedString,
-    /// The tooltips: one per button, then per toggle, then Close's.
+    /// The tooltips: one per button, then the ⚡ button's, then Close's.
     pub tips: Vec<Tip>,
     pub metrics: &'static Metrics,
     pub size: (f64, f64),
     /// From the pill's left edge to the centre of its first button (of its middle without one).
     pub lead: f64,
+    /// The quick menu's header.
+    pub header: SharedString,
+    /// The ⚡ button's span in the row (as `Tip::span`) and the quick menu's size; `None`
+    /// without the button.
+    pub menu: Option<((f64, f64), (f64, f64))>,
 }
 
 /// Lays `buttons` out with their titles in `locale`: Copy and Paste as squares of the button
 /// height, each action as wide as its icon and its title measured in the theme's font, so no
 /// title is cut, with a divider between two neighbours of different services; then, with any
-/// `toggles`, a divider, the mark and a square per toggle; then a divider and a square Close.
+/// `toggles`, a divider and the ⚡ button, a square while `quick` is not one of them, else as
+/// wide as ⚡ and `quick`'s icon; then a divider and a square Close. The quick menu is as wide
+/// as its header and its widest row, measured the same way.
 pub fn layout(
     buttons: Vec<PillButton>,
     toggles: Vec<QuickAction>,
+    quick: QuickAction,
     locale: &str,
     metrics: &'static Metrics,
     cx: &App,
@@ -172,15 +183,12 @@ pub fn layout(
             }
         })
         .collect();
-    let toggles: Vec<Toggle> = toggles
+    let on = toggles.contains(&quick).then_some(quick);
+    let rows: Vec<QuickRow> = toggles
         .into_iter()
-        .map(|action| {
-            let name = i18n::text_in(locale, action.label_key(), &[]);
-            let label = i18n::text_in(locale, key!("pill.quick_action"), &[("action", &name)]);
-            Toggle {
-                action,
-                label: label.into(),
-            }
+        .map(|action| QuickRow {
+            action,
+            name: i18n::text_in(locale, action.label_key(), &[]).into(),
         })
         .collect();
     let mut parts: Vec<Part> = laid
@@ -194,9 +202,8 @@ pub fn layout(
                 .chain([Part::Button(at)])
         })
         .collect();
-    if !toggles.is_empty() {
-        parts.extend([Part::Divider("mark"), Part::Mark]);
-        parts.extend((0..toggles.len()).map(Part::Toggle));
+    if !rows.is_empty() {
+        parts.extend([Part::Divider(QUICK), Part::Quick]);
     }
     parts.extend([Part::Divider(CLOSE), Part::Close]);
     let widths: Vec<f64> = parts
@@ -204,8 +211,8 @@ pub fn layout(
         .map(|part| match part {
             Part::Button(at) => laid[*at].width,
             Part::Divider(_) => DIVIDER,
-            Part::Mark => metrics.icon,
-            Part::Toggle(_) | Part::Close => metrics.button,
+            Part::Quick => quick_width(on.is_some(), metrics),
+            Part::Close => metrics.button,
         })
         .collect();
     let gaps = (widths.len() + 1) as f64 * metrics.gap;
@@ -226,6 +233,27 @@ pub fn layout(
         .map_or(width / 2.0, |(_, (left, wide))| left + wide / 2.0);
     let height = metrics.button + 2.0 * metrics.gap + 2.0 * BORDER;
     let close: SharedString = i18n::text_in(locale, key!("menus.window.close"), &[]).into();
+    let header = i18n::text_in(locale, key!("pill.quick_header"), &[]);
+    let menu = parts
+        .iter()
+        .zip(&spans)
+        .find(|(part, _)| **part == Part::Quick)
+        .map(|(_, span)| {
+            let widest = rows
+                .iter()
+                .map(|row| {
+                    metrics.icon
+                        + metrics.icon_gap
+                        + metrics.icon
+                        + metrics.icon_gap
+                        + title_width(&row.name, metrics, cx)
+                })
+                .fold(title_width(&header, metrics, cx), f64::max);
+            // A point more than measured, as for a title.
+            let width = 2.0 * (BORDER + metrics.gap + metrics.pad) + widest + 1.0;
+            let height = 2.0 * (BORDER + metrics.gap) + (rows.len() + 1) as f64 * metrics.button;
+            (*span, (width.ceil(), height))
+        });
     let tips = parts
         .iter()
         .zip(spans)
@@ -236,12 +264,9 @@ pub fn layout(
                     let hint = i18n::text_in(locale, button.hint_key(), &[]);
                     (button.id().to_owned(), hint)
                 }
-                Part::Toggle(at) => {
-                    let toggle = &toggles[*at];
-                    (toggle_id(toggle.action), toggle.label.to_string())
-                }
+                Part::Quick => (QUICK.to_owned(), quick_label(on, locale)),
                 Part::Close => (CLOSE.to_owned(), close.to_string()),
-                Part::Divider(_) | Part::Mark => return None,
+                Part::Divider(_) => return None,
             };
             Some(Tip {
                 id: id.into(),
@@ -253,13 +278,38 @@ pub fn layout(
         .collect();
     Layout {
         buttons: laid,
-        toggles,
+        quick: rows,
+        on,
         parts,
         close,
         tips,
         metrics,
         size: (width, height),
         lead,
+        header: header.into(),
+        menu,
+    }
+}
+
+/// The ⚡ button's width: a square while the quick action is off, else as wide as ⚡ and the
+/// quick action's icon.
+fn quick_width(on: bool, metrics: &Metrics) -> f64 {
+    if on {
+        2.0 * (metrics.pad + metrics.icon) + metrics.icon_gap
+    } else {
+        metrics.button
+    }
+}
+
+/// The ⚡ button's tooltip and accessibility label: what happens at every selection, or how to
+/// choose it while it is nothing.
+fn quick_label(on: Option<QuickAction>, locale: &str) -> String {
+    match on {
+        Some(action) => {
+            let name = i18n::text_in(locale, action.label_key(), &[]);
+            i18n::text_in(locale, key!("pill.quick_action"), &[("action", &name)])
+        }
+        None => i18n::text_in(locale, key!("pill.quick_choose"), &[]),
     }
 }
 
@@ -274,11 +324,6 @@ fn group(button: &PillButton) -> &'static str {
     id.split_once('.').map_or(id, |(group, _)| group)
 }
 
-/// The id of the toggle of `action`.
-fn toggle_id(action: QuickAction) -> String {
-    format!("pill.quick.{}", action.as_config())
-}
-
 /// The width of `title` in the theme's font at the titles' size, rounded up: the sum of each
 /// char shaped alone, which kerning only narrows.
 fn title_width(title: &str, metrics: &Metrics, cx: &App) -> f64 {
@@ -288,10 +333,16 @@ fn title_width(title: &str, metrics: &Metrics, cx: &App) -> f64 {
 /// The pill's view: its row as laid out. No `Debug`: its clicks hold the selected text.
 pub struct PillView {
     buttons: Vec<Laid>,
-    toggles: Vec<Toggle>,
+    quick: Vec<QuickRow>,
+    on: Option<QuickAction>,
     parts: Vec<Part>,
     close: SharedString,
     metrics: &'static Metrics,
+    size: (f64, f64),
+    header: SharedString,
+    menu_size: (f64, f64),
+    /// The menu open, if any.
+    opened: Option<Opened>,
     clicks: Rc<Clicks>,
     tips: Vec<Tip>,
     /// Shows the tooltips beside the pill.
@@ -306,16 +357,43 @@ pub struct PillView {
     renders: usize,
 }
 
+/// A menu open on the pill: which, and where the row and the menu are drawn from the window's
+/// top left corner, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opened {
+    pub kind: MenuKind,
+    pub row: (f64, f64),
+    pub menu: (f64, f64),
+}
+
+impl Opened {
+    /// The menu `kind` as placed at `placed`; `None` without a menu rect.
+    pub fn at(kind: MenuKind, placed: &Placed) -> Option<Self> {
+        let menu = placed.menu?;
+        let frame = placed.frame;
+        Some(Self {
+            kind,
+            row: (placed.row.x - frame.x, placed.row.y - frame.y),
+            menu: (menu.x - frame.x, menu.y - frame.y),
+        })
+    }
+}
+
 impl PillView {
     pub fn new(layout: Layout, clicks: Clicks) -> Self {
-        Self {
-            buttons: layout.buttons,
-            toggles: layout.toggles,
-            parts: layout.parts,
-            close: layout.close,
+        let mut view = Self {
+            buttons: Vec::new(),
+            quick: Vec::new(),
+            on: None,
+            parts: Vec::new(),
+            close: SharedString::default(),
             metrics: layout.metrics,
+            size: (0.0, 0.0),
+            header: SharedString::default(),
+            menu_size: (0.0, 0.0),
+            opened: None,
             clicks: Rc::new(clicks),
-            tips: layout.tips,
+            tips: Vec::new(),
             popup_tips: PopupTips::default(),
             countdown: Countdown {
                 left: TIMEOUT,
@@ -325,7 +403,105 @@ impl PillView {
             still: false,
             #[cfg(test)]
             renders: 0,
-        }
+        };
+        view.lay(layout, None);
+        view
+    }
+
+    /// Draws the pill as `layout` with the menu `opened` from now on; its clicks and its
+    /// countdown stay.
+    pub fn relay(&mut self, layout: Layout, opened: Option<Opened>, cx: &mut Context<Self>) {
+        self.lay(layout, opened);
+        cx.notify();
+    }
+
+    fn lay(&mut self, layout: Layout, opened: Option<Opened>) {
+        self.buttons = layout.buttons;
+        self.quick = layout.quick;
+        self.on = layout.on;
+        self.parts = layout.parts;
+        self.close = layout.close;
+        self.metrics = layout.metrics;
+        self.size = layout.size;
+        self.header = layout.header;
+        self.menu_size = layout.menu.map_or((0.0, 0.0), |(_, size)| size);
+        self.opened = opened;
+        self.tips = layout.tips;
+    }
+
+    /// The quick menu: its header, then a row per quick action that can run, the one that is
+    /// on checked; a click on a row switches the quick action (`Clicks::toggle`) and closes
+    /// the menu.
+    fn quick_menu(&self, cx: &App) -> gpui::Div {
+        let metrics = self.metrics;
+        let theme = cx.theme();
+        let icon = |icon: Lucide| Icon::from(icon).size(px(metrics.icon as f32)).flex_none();
+        let header = div()
+            .h(px(metrics.button as f32))
+            .px(px(metrics.pad as f32))
+            .flex()
+            .items_center()
+            .text_size(px(metrics.text as f32))
+            .text_color(theme.muted_foreground)
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "pill-menu-header".into())
+                    .whitespace_nowrap()
+                    .child(self.header.clone()),
+            );
+        let rows = self.quick.iter().map(|row| {
+            let (clicks, action) = (self.clicks.clone(), row.action);
+            let checked = self.on == Some(action);
+            let selector = format!("pill-menu-title-{}", action.as_config());
+            let holder = format!("pill-menu-{}", action.as_config());
+            let button = Button::new(SharedString::from(format!(
+                "pill-menu-{}",
+                action.as_config()
+            )))
+            .ghost()
+            .small()
+            .w_full()
+            .h(px(metrics.button as f32))
+            .px(px(metrics.pad as f32))
+            .justify_start()
+            .accessibility_label(row.name.clone())
+            .selected(checked)
+            .child(
+                h_flex()
+                    .gap(px(metrics.icon_gap as f32))
+                    .child(div().size(px(metrics.icon as f32)).flex_none().when(
+                        checked,
+                        |holder| {
+                            holder
+                                .debug_selector(|| "pill-check".into())
+                                .child(icon(Lucide::Check))
+                        },
+                    ))
+                    .child(icon(action.icon()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || selector)
+                            .whitespace_nowrap()
+                            .text_size(px(metrics.text as f32))
+                            .child(row.name.clone()),
+                    ),
+            )
+            .on_click(move |_, _, cx| clicks.choose(action, cx));
+            div().debug_selector(move || holder).child(button)
+        });
+        toolcrab_ui::popup_surface(
+            div()
+                .debug_selector(|| "pill-menu".into())
+                .flex()
+                .flex_col()
+                .p(px(metrics.gap as f32)),
+            px(metrics.radius as f32),
+            cx,
+        )
+        .child(header)
+        .children(rows)
     }
 
     /// Draws the ring for `countdown` from now on; nothing changes while the ring stands full
@@ -425,7 +601,6 @@ impl Render for PillView {
         let metrics = self.metrics;
         let theme = cx.theme();
         let tip = |at: usize| tipped(&self.tips[at], &self.popup_tips);
-        let active = (!self.toggles.is_empty()).then(|| act::quick_action(cx));
         let parts = self.parts.iter().map(|part| match *part {
             Part::Button(at) if squared(&self.buttons[at].button) => {
                 let laid = &self.buttons[at];
@@ -472,20 +647,36 @@ impl Render for PillView {
                     .into_any_element()
             }
             Part::Divider(before) => divider(before, metrics, cx).into_any_element(),
-            Part::Mark => div()
-                .flex_none()
-                .debug_selector(|| "pill-mark".into())
-                .text_color(theme.muted_foreground)
-                .child(Icon::from(Lucide::Zap).size(px(metrics.icon as f32)))
-                .into_any_element(),
-            Part::Toggle(at) => {
-                let toggle = &self.toggles[at];
-                let (clicks, action) = (self.clicks.clone(), toggle.action);
-                tip(self.buttons.len() + at)
+            Part::Quick => {
+                let clicks = self.clicks.clone();
+                let open = self
+                    .opened
+                    .is_some_and(|opened| opened.kind == MenuKind::Quick);
+                let tip = &self.tips[self.buttons.len()];
+                let icon = |icon: Lucide| Icon::from(icon).size(px(metrics.icon as f32));
+                let zap = match self.on {
+                    Some(_) => icon(Lucide::Zap),
+                    None => icon(Lucide::Zap).text_color(theme.muted_foreground),
+                };
+                tipped(tip, &self.popup_tips)
                     .child(
-                        square(toggle_id(action), action.icon(), &toggle.label, metrics)
-                            .selected(active == Some(action))
-                            .on_click(move |_, _, cx| clicks.toggle(action, cx)),
+                        Button::new(QUICK)
+                            .ghost()
+                            .small()
+                            .w(px(quick_width(self.on.is_some(), metrics) as f32))
+                            .h(px(metrics.button as f32))
+                            .p_0()
+                            .accessibility_label(tip.text.clone())
+                            .selected(self.on.is_some())
+                            .child(
+                                h_flex()
+                                    .gap(px(metrics.icon_gap as f32))
+                                    .child(zap)
+                                    .children(self.on.map(|action| icon(action.icon()))),
+                            )
+                            .on_click(move |_, _, _| {
+                                clicks.menu((!open).then_some(MenuKind::Quick));
+                            }),
                     )
                     .into_any_element()
             }
@@ -528,15 +719,36 @@ impl Render for PillView {
                     .into_any_element()
             }
         });
-        toolcrab_ui::popup_surface(
+        let row = toolcrab_ui::popup_surface(
             h_flex()
-                .size_full()
                 .p(px(metrics.gap as f32))
                 .gap(px(metrics.gap as f32)),
             px(metrics.radius as f32),
             cx,
         )
-        .children(parts)
+        .children(parts);
+        let at = |element: gpui::Div, (left, top): (f64, f64), (width, height): (f64, f64)| {
+            element
+                .absolute()
+                .left(px(left as f32))
+                .top(px(top as f32))
+                .w(px(width as f32))
+                .h(px(height as f32))
+        };
+        let (row_at, menu) = match self.opened {
+            Some(opened) => {
+                let menu = match opened.kind {
+                    MenuKind::Quick => self.quick_menu(cx),
+                };
+                (opened.row, Some(at(menu, opened.menu, self.menu_size)))
+            }
+            None => ((0.0, 0.0), None),
+        };
+        div()
+            .size_full()
+            .relative()
+            .child(at(row, row_at, self.size))
+            .children(menu)
     }
 }
 
@@ -546,8 +758,13 @@ pub struct WindowSink {
     /// The tooltips of the pill shown.
     tips: PopupTips,
     board: OpenBoard,
-    /// What the last `shape` laid out, for the `show` that follows it.
+    /// What the last `shape` or `reshape` laid out, for the `show` or `place` that follows it,
+    /// with the menu `reshape` laid out.
     laid: Option<Layout>,
+    menu: Option<MenuKind>,
+    /// Where the pill shown was selected, and the side away from it, for `reshape` and `place`.
+    editability: Editability,
+    away: CaretSide,
     /// The view of the pill shown, told its countdown.
     view: Option<Entity<PillView>>,
     /// Whether the system asks for reduced motion now.
@@ -564,6 +781,9 @@ impl WindowSink {
             tips: PopupTips::default(),
             board,
             laid: None,
+            menu: None,
+            editability: Editability::Unknown,
+            away: CaretSide::Above,
             view: None,
             reduce_motion: toolcrab_platform::reduce_motion,
             pastes: toolcrab_ui::paste::system_pastes,
@@ -572,12 +792,20 @@ impl WindowSink {
     }
 
     /// The layout of the pill now for a selection where it is `editability`: its buttons and
-    /// toggles, in the current language and the size set.
+    /// the quick action, in the current language and the size set.
     fn layout_now(&self, editability: Editability, cx: &App) -> Layout {
         let paste = (self.pastes)(editability);
         let buttons = act::buttons(registered_actions(cx), paste, cx);
         let metrics = settings::read(cx).button_size.metrics();
-        layout(buttons, act::toggles(cx), &i18n::locale(), metrics, cx)
+        let quick = act::quick_action(cx);
+        layout(
+            buttons,
+            act::toggles(cx),
+            quick,
+            &i18n::locale(),
+            metrics,
+            cx,
+        )
     }
 
     /// The view `shown` gets; `engine` and `inbox` fetch the text of an offered Copy.
@@ -634,9 +862,34 @@ impl PillSink for WindowSink {
         let view = self.view(&shown, engine, inbox, events, cx);
         let view = cx.new(|_| view);
         self.view = Some(view.clone());
+        (self.editability, self.away) = (shown.origin.editability, shown.away);
         self.tips.set_body(Some((shown.frame, shown.away)), cx);
         self.popup.show(shown.frame, view.into(), "pill", cx);
         log_shown(&shown);
+    }
+
+    fn reshape(&mut self, menu: Option<MenuKind>, cx: &App) -> Option<Reshaped> {
+        self.view.as_ref()?;
+        let layout = self.layout_now(self.editability, cx);
+        let reshaped = Reshaped {
+            size: layout.size,
+            menu: menu.and(layout.menu),
+        };
+        self.menu = menu.filter(|_| reshaped.menu.is_some());
+        self.laid = Some(layout);
+        Some(reshaped)
+    }
+
+    fn place(&mut self, placed: Placed, cx: &mut App) {
+        let (Some(view), Some(layout)) = (self.view.clone(), self.laid.take()) else {
+            return;
+        };
+        let opened = self.menu.and_then(|kind| Opened::at(kind, &placed));
+        view.update(cx, |view, cx| view.relay(layout, opened, cx));
+        // No tooltip while a menu is open; they come back against the row once it closes.
+        let body = opened.is_none().then_some((placed.row, self.away));
+        self.tips.set_body(body, cx);
+        self.popup.show(placed.frame, view.into(), "pill", cx);
     }
 
     fn countdown(&mut self, countdown: Countdown, cx: &mut App) {
@@ -717,7 +970,14 @@ mod tests {
                 false,
                 cx,
             );
-            let laid = layout(buttons, Vec::new(), "en", &COMPACT, cx);
+            let laid = layout(
+                buttons,
+                Vec::new(),
+                QuickAction::Nothing,
+                "en",
+                &COMPACT,
+                cx,
+            );
             let ids: Vec<&str> = laid.buttons.iter().map(|laid| laid.button.id()).collect();
             assert_eq!(ids, [act::COPY, act::PASTE, "a.read", "a.more"]);
             assert_eq!(
@@ -744,7 +1004,14 @@ mod tests {
         for metrics in [&COMPACT, &LARGE] {
             for paste in [true, false] {
                 let laid = cx.update(|cx| {
-                    layout(row(paste, &ready, &runs, cx), Vec::new(), "en", metrics, cx)
+                    layout(
+                        row(paste, &ready, &runs, cx),
+                        Vec::new(),
+                        QuickAction::Nothing,
+                        "en",
+                        metrics,
+                        cx,
+                    )
                 });
                 let size = laid.size;
                 let (clicks, _receiver, _listener) =
@@ -779,8 +1046,16 @@ mod tests {
         let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
         cx.update(gpui_component::init);
         for metrics in [&COMPACT, &LARGE] {
-            let laid =
-                cx.update(|cx| layout(row(true, &ready, &runs, cx), Vec::new(), "en", metrics, cx));
+            let laid = cx.update(|cx| {
+                layout(
+                    row(true, &ready, &runs, cx),
+                    Vec::new(),
+                    QuickAction::Nothing,
+                    "en",
+                    metrics,
+                    cx,
+                )
+            });
             let (size, lead) = (laid.size, laid.lead);
             let (clicks, _receiver, _listener) =
                 clicks(text_source("one two"), Writes::default().open());
@@ -826,6 +1101,7 @@ mod tests {
             layout(
                 row(paste, &ready, &runs, cx),
                 Vec::new(),
+                QuickAction::Nothing,
                 "en",
                 &COMPACT,
                 cx,
@@ -895,8 +1171,22 @@ mod tests {
         let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
         cx.update(|cx| {
             gpui_component::init(cx);
-            let one = layout(vec![PillButton::Copy], Vec::new(), "en", &COMPACT, cx);
-            let two = layout(three_buttons(&ready, &runs), Vec::new(), "en", &COMPACT, cx);
+            let one = layout(
+                vec![PillButton::Copy],
+                Vec::new(),
+                QuickAction::Nothing,
+                "en",
+                &COMPACT,
+                cx,
+            );
+            let two = layout(
+                three_buttons(&ready, &runs),
+                Vec::new(),
+                QuickAction::Nothing,
+                "en",
+                &COMPACT,
+                cx,
+            );
             assert_eq!(one.size.1, 36.0, "28 pt buttons inside");
             assert_eq!(two.size.1, one.size.1);
             assert!(two.size.0 > one.size.0 + two.buttons[0].width);
@@ -917,8 +1207,16 @@ mod tests {
             .flat_map(|locale| [(locale, &COMPACT), (locale, &LARGE)])
         {
             let toggles = vec![QuickAction::Copy, QuickAction::ReadAloud];
-            let laid =
-                cx.update(|cx| layout(three_buttons(&ready, &runs), toggles, locale, metrics, cx));
+            let laid = cx.update(|cx| {
+                layout(
+                    three_buttons(&ready, &runs),
+                    toggles,
+                    QuickAction::Nothing,
+                    locale,
+                    metrics,
+                    cx,
+                )
+            });
             let size = laid.size;
             let widths: Vec<f64> = laid.buttons.iter().map(|laid| laid.width).collect();
             for button in &laid.buttons {
@@ -926,13 +1224,11 @@ mod tests {
             }
             let close_key = key!("menus.window.close");
             assert_ne!(laid.close.as_ref(), close_key, "{locale}");
-            assert_eq!(laid.toggles.len(), 2);
-            for toggle in &laid.toggles {
-                let label = toggle.label.as_ref();
-                assert!(!label.contains("pill.quick_action") && !label.contains("%{"));
-                let name = i18n::text_in(locale, toggle.action.label_key(), &[]);
-                assert!(label.contains(&name), "{locale}: {label}");
+            assert_eq!(laid.quick.len(), 2);
+            for row in &laid.quick {
+                assert_ne!(row.name.as_ref(), row.action.label_key(), "{locale}");
             }
+            assert_ne!(laid.header.as_ref(), key!("pill.quick_header"), "{locale}");
             let (clicks, _receiver, _listener) =
                 clicks(text_source("one two"), Writes::default().open());
             let (_, window) = cx.add_window_view(|_, cx| Frame {
@@ -956,11 +1252,7 @@ mod tests {
                     "{locale}: {selector} inside the pill"
                 );
             }
-            for selector in [
-                "pill-pill.quick.copy",
-                "pill-pill.quick.read_aloud",
-                "pill-pill.close",
-            ] {
+            for selector in ["pill-pill.quick", "pill-pill.close"] {
                 let bounds = window.debug_bounds(selector).expect("drawn");
                 let side = (bounds.size.width, bounds.size.height);
                 let side = (f64::from(f32::from(side.0)), f64::from(f32::from(side.1)));
@@ -970,8 +1262,6 @@ mod tests {
                     "{locale}: {selector}"
                 );
             }
-            let mark = window.debug_bounds("pill-mark").expect("drawn");
-            assert_eq!(f64::from(f32::from(mark.size.width)), metrics.icon);
             let close = window.debug_bounds("pill-pill.close").expect("drawn");
             assert!(
                 (f64::from(f32::from(close.right())) - right).abs() <= 0.5,
@@ -1037,8 +1327,16 @@ mod tests {
             .iter()
             .flat_map(|locale| [(locale, &COMPACT), (locale, &LARGE)])
         {
-            let laid =
-                cx.update(|cx| layout(buttons.clone(), toggles.clone(), locale, metrics, cx));
+            let laid = cx.update(|cx| {
+                layout(
+                    buttons.clone(),
+                    toggles.clone(),
+                    QuickAction::Nothing,
+                    locale,
+                    metrics,
+                    cx,
+                )
+            });
             let size = laid.size;
             assert!(
                 size.0 <= NARROWEST_SCREEN,
@@ -1134,10 +1432,18 @@ mod tests {
             gpui_component::init(cx);
             for (ids, apart) in table {
                 for metrics in [&COMPACT, &LARGE] {
-                    let laid = layout(row(ids), Vec::new(), "en", metrics, cx);
+                    let laid = layout(
+                        row(ids),
+                        Vec::new(),
+                        QuickAction::Nothing,
+                        "en",
+                        metrics,
+                        cx,
+                    );
                     let one = layout(
                         row(&["o.a", "o.b", "o.c"][..ids.len()]),
                         Vec::new(),
+                        QuickAction::Nothing,
                         "en",
                         metrics,
                         cx,
@@ -1175,44 +1481,107 @@ mod tests {
         window.update(|_, cx| act::quick_action(cx))
     }
 
-    #[gpui::test]
-    fn a_toggle_click_switches_the_quick_action_and_leaves_the_pill_to_act(
-        cx: &mut TestAppContext,
-    ) {
-        capture_logs();
-        let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
-        let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
-        let laid = cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::settings::store_for_test(cx, Settings::default());
-            install_host(cx);
-            layout(
-                three_buttons(&ready, &runs),
-                act::toggles(cx),
-                "en",
-                &COMPACT,
-                cx,
-            )
+    /// The quick action now laid out for `three_buttons` and, when `open`, its quick menu open
+    /// below the row.
+    fn quick_laid(
+        open: bool,
+        ready: &Rc<Cell<bool>>,
+        runs: &Runs,
+        cx: &App,
+    ) -> (Layout, Option<Opened>) {
+        let quick = act::quick_action(cx);
+        let laid = layout(
+            three_buttons(ready, runs),
+            act::toggles(cx),
+            quick,
+            "en",
+            &COMPACT,
+            cx,
+        );
+        let opened = open.then_some(Opened {
+            kind: MenuKind::Quick,
+            row: (0.0, 0.0),
+            menu: (0.0, laid.size.1 + super::super::menu::GAP),
         });
-        assert_eq!(laid.toggles.len(), 1, "Copy, with the Clipboard module on");
-        assert_eq!(laid.toggles[0].label.as_ref(), "Copy every selection");
-        let size = laid.size;
-        let pill = cx.new(|_| PillView::new(laid, clicks));
+        (laid, opened)
+    }
+
+    /// The pill of `quick_laid` in a window holding its row and its open menu.
+    fn quick_pill<'a>(
+        clicks: Clicks,
+        open: bool,
+        ready: &Rc<Cell<bool>>,
+        runs: &Runs,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<PillView>, &'a mut VisualTestContext) {
+        let (laid, opened) = cx.update(|cx| quick_laid(open, ready, runs, cx));
+        let size = match (opened, laid.menu) {
+            (Some(opened), Some((_, menu))) => (
+                laid.size.0.max(opened.menu.0 + menu.0),
+                opened.menu.1 + menu.1,
+            ),
+            _ => laid.size,
+        };
+        let pill = cx.new(|_| PillView {
+            opened,
+            ..PillView::new(laid, clicks)
+        });
         let (_, window) = cx.add_window_view(|_, _| Frame {
             size,
             pill: pill.clone(),
         });
         window.run_until_parked();
-        click_on(window, "pill-pill.quick.copy");
+        (pill, window)
+    }
+
+    fn quick_host(ready: &Rc<Cell<bool>>, runs: &Runs, read: bool, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            install_host(cx);
+            if read {
+                register(vec![action(read_given::ID, ready, runs)], cx);
+            }
+        });
+    }
+
+    fn menu_asked(
+        receiver: &mut futures::channel::mpsc::UnboundedReceiver<super::super::Msg>,
+    ) -> Vec<Option<MenuKind>> {
+        std::iter::from_fn(|| receiver.try_recv().ok())
+            .map(|msg| match msg {
+                super::super::Msg::Menu(menu) => menu,
+                _ => panic!("not a menu"),
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_menu_row_click_switches_the_quick_action_closes_the_menu_and_leaves_the_pill_to_act(
+        cx: &mut TestAppContext,
+    ) {
+        capture_logs();
+        let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
+        let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
+        quick_host(&ready, &runs, false, cx);
+        let (pill, window) = quick_pill(clicks, true, &ready, &runs, cx);
+        let rows = window.update(|_, cx| pill.read(cx).quick.len());
+        assert_eq!(rows, 1, "Copy, with the Clipboard module on");
+        click_on(window, "pill-menu-copy");
         assert_eq!(selected_quick_action(window), QuickAction::Copy);
-        click_on(window, "pill-pill.quick.copy");
+        assert_eq!(menu_asked(&mut receiver), [None], "the menu closes");
+        click_on(window, "pill-menu-copy");
         assert_eq!(selected_quick_action(window), QuickAction::Nothing);
+        assert_eq!(
+            menu_asked(&mut receiver),
+            [None],
+            "no Clicked, the pill stays"
+        );
         let word = |word: &str| ("selection.quick_action".to_owned(), serde_json::json!(word));
         assert_eq!(
             window.update(|_, cx| stored(cx)),
             [word("copy"), word("nothing")]
         );
-        assert!(receiver.try_recv().is_err(), "no Clicked, the pill stays");
         assert!(!window.update(|_, cx| pill.read(cx).clicks.acted.get()));
         let lines = logged();
         for line in [
@@ -1261,38 +1630,27 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_toggles_take_turns_and_a_click_on_the_active_one_turns_it_off(cx: &mut TestAppContext) {
+    fn the_menu_rows_take_turns_and_a_click_on_the_checked_one_turns_it_off(
+        cx: &mut TestAppContext,
+    ) {
         let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
         let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
-        let laid = cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::settings::store_for_test(cx, Settings::default());
-            install_host(cx);
-            register(vec![action(read_given::ID, &ready, &runs)], cx);
-            layout(
-                three_buttons(&ready, &runs),
-                act::toggles(cx),
-                "en",
-                &COMPACT,
-                cx,
-            )
+        quick_host(&ready, &runs, true, cx);
+        let (pill, window) = quick_pill(clicks, true, &ready, &runs, cx);
+        let names: Vec<String> = window.update(|_, cx| {
+            pill.read(cx)
+                .quick
+                .iter()
+                .map(|row| row.name.to_string())
+                .collect()
         });
-        let labels: Vec<&str> = laid
-            .toggles
-            .iter()
-            .map(|toggle| toggle.label.as_ref())
-            .collect();
         assert_eq!(
-            labels,
-            ["Copy every selection", "Read aloud every selection"]
+            names,
+            ["Copy", "Read aloud"],
+            "only the quick actions that can run"
         );
-        let size = laid.size;
-        let (_, window) = cx.add_window_view(|_, cx| Frame {
-            size,
-            pill: cx.new(|_| PillView::new(laid, clicks)),
-        });
-        window.run_until_parked();
-        let (copy, read) = ("pill-pill.quick.copy", "pill-pill.quick.read_aloud");
+        assert!(window.debug_bounds("pill-check").is_none(), "none checked");
+        let (copy, read) = ("pill-menu-copy", "pill-menu-read_aloud");
         for (selector, then) in [
             (read, QuickAction::ReadAloud),
             (copy, QuickAction::Copy),
@@ -1302,6 +1660,23 @@ mod tests {
         ] {
             click_on(window, selector);
             assert_eq!(selected_quick_action(window), then, "{selector}");
+            // As the pill does at the menu's `Msg::Menu`, here with the menu left open.
+            window.update(|_, cx| {
+                let (laid, opened) = quick_laid(true, &ready, &runs, cx);
+                pill.update(cx, |view, cx| view.relay(laid, opened, cx));
+            });
+            window.run_until_parked();
+            let check = window.debug_bounds("pill-check");
+            match then {
+                QuickAction::Nothing => assert!(check.is_none(), "{selector}"),
+                _ => {
+                    let row = window.debug_bounds(selector).expect("drawn");
+                    assert!(
+                        row.contains(&check.expect("checked").center()),
+                        "{selector}"
+                    );
+                }
+            }
         }
         let word = |word: &str| ("selection.quick_action".to_owned(), serde_json::json!(word));
         assert_eq!(
@@ -1314,9 +1689,213 @@ mod tests {
                 word("nothing")
             ]
         );
-        assert!(receiver.try_recv().is_err(), "no Clicked, the pill stays");
+        assert_eq!(
+            menu_asked(&mut receiver),
+            [None; 5],
+            "no Clicked, the pill stays"
+        );
         assert!(runs.borrow().is_empty(), "nothing is read by itself");
         assert!(board.written().is_empty());
+    }
+
+    #[gpui::test]
+    fn the_row_ends_with_the_quick_button_and_close_and_has_none_while_no_quick_action_can_run(
+        cx: &mut TestAppContext,
+    ) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let ends = |toggles: Vec<QuickAction>| {
+                let laid = layout(
+                    three_buttons(&ready, &runs),
+                    toggles,
+                    QuickAction::Copy,
+                    "en",
+                    &COMPACT,
+                    cx,
+                );
+                laid.parts[laid.parts.len() - 4..].to_vec()
+            };
+            assert_eq!(
+                ends(vec![QuickAction::Copy]),
+                [
+                    Part::Divider(QUICK),
+                    Part::Quick,
+                    Part::Divider(CLOSE),
+                    Part::Close
+                ]
+            );
+            assert_eq!(
+                ends(Vec::new()),
+                [
+                    Part::Divider("a.read"),
+                    Part::Button(2),
+                    Part::Divider(CLOSE),
+                    Part::Close
+                ],
+                "no ⚡ button"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_quick_button_is_a_square_while_off_and_one_selected_button_with_the_actions_icon_while_on(
+        cx: &mut TestAppContext,
+    ) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let both = vec![QuickAction::Copy, QuickAction::ReadAloud];
+            let quick = |toggles: Vec<QuickAction>, quick: QuickAction| {
+                let laid = layout(
+                    three_buttons(&ready, &runs),
+                    toggles,
+                    quick,
+                    "en",
+                    &COMPACT,
+                    cx,
+                );
+                let tip = laid.tips[laid.buttons.len()].clone();
+                (laid.on, tip.span.1, tip.text.to_string(), laid.size.0)
+            };
+            let choose = "Choose what happens at every selection";
+            let off = quick(both.clone(), QuickAction::Nothing);
+            assert_eq!(
+                (off.0, off.1, off.2.as_str()),
+                (None, COMPACT.button, choose)
+            );
+            let on = quick(both.clone(), QuickAction::Copy);
+            let wide = 2.0 * (COMPACT.pad + COMPACT.icon) + COMPACT.icon_gap;
+            assert_eq!(
+                (on.0, on.1, on.2.as_str()),
+                (Some(QuickAction::Copy), wide, "Copy every selection")
+            );
+            assert_eq!(
+                on.3 - off.3,
+                (wide - COMPACT.button).ceil(),
+                "only it grows"
+            );
+            let gone = quick(vec![QuickAction::Copy], QuickAction::ReadAloud);
+            assert_eq!(
+                (gone.0, gone.2.as_str()),
+                (None, choose),
+                "an action that cannot run"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_quick_button_opens_its_menu_and_changes_nothing_else_and_a_second_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
+        quick_host(&ready, &runs, false, cx);
+        for (open, asked) in [(false, Some(MenuKind::Quick)), (true, None)] {
+            let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
+            let (pill, window) = quick_pill(clicks, open, &ready, &runs, cx);
+            assert_eq!(window.debug_bounds("pill-menu").is_some(), open);
+            click_on(window, "pill-pill.quick");
+            assert_eq!(menu_asked(&mut receiver), [asked], "{open}");
+            assert!(
+                window.update(|_, cx| stored(cx)).is_empty(),
+                "the setting as it was"
+            );
+            assert_eq!(selected_quick_action(window), QuickAction::Nothing);
+            assert!(!window.update(|_, cx| pill.read(cx).clicks.acted.get()));
+        }
+        assert!(board.written().is_empty());
+    }
+
+    #[gpui::test]
+    fn the_quick_menu_fits_every_language_in_both_sizes(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+        });
+        for (locale, metrics) in i18n::available()
+            .iter()
+            .flat_map(|locale| [(locale, &COMPACT), (locale, &LARGE)])
+        {
+            let toggles = vec![QuickAction::Copy, QuickAction::ReadAloud];
+            let laid = cx.update(|cx| {
+                layout(
+                    three_buttons(&ready, &runs),
+                    toggles,
+                    QuickAction::Copy,
+                    locale,
+                    metrics,
+                    cx,
+                )
+            });
+            let (_, menu) = laid.menu.expect("a menu");
+            let opened = Opened {
+                kind: MenuKind::Quick,
+                row: (0.0, 0.0),
+                menu: (0.0, laid.size.1),
+            };
+            let size = (laid.size.0.max(menu.0), laid.size.1 + menu.1);
+            let (clicks, _receiver, _listener) =
+                clicks(text_source("one two"), Writes::default().open());
+            let (_, window) = cx.add_window_view(|_, cx| Frame {
+                size,
+                pill: cx.new(|_| PillView {
+                    opened: Some(opened),
+                    ..PillView::new(laid, clicks)
+                }),
+            });
+            window.run_until_parked();
+            let drawn = window.debug_bounds("pill-menu").expect("drawn");
+            assert_eq!(f64::from(f32::from(drawn.size.width)), menu.0, "{locale}");
+            let right = drawn.right() - px((BORDER + metrics.gap + metrics.pad) as f32);
+            for title in [
+                "pill-menu-header",
+                "pill-menu-title-copy",
+                "pill-menu-title-read_aloud",
+            ] {
+                let bounds = window.debug_bounds(title).expect("drawn");
+                assert!(bounds.right() <= right, "{locale}: {title} cut");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn no_tooltip_shows_while_the_menu_is_open(cx: &mut TestAppContext) {
+        let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
+        let (inbox, events, engine) = (clicks.inbox, clicks.events, PressEngine::default());
+        let mut sink = WindowSink {
+            tips: PopupTips::with_displays(desk),
+            ..WindowSink::new(Writes::default().open())
+        };
+        let tips = sink.tips.clone();
+        let shown = shown(text_source("x"));
+        let row = shown.frame;
+        let tip = cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            sink.shape(&text_source("x"), Editability::ReadOnly, cx);
+            sink.show(shown, &engine, &inbox, &events, cx);
+            let reshaped = sink.reshape(Some(MenuKind::Quick), cx).expect("shown");
+            let (span, size) = reshaped.menu.expect("a quick menu");
+            let visible = desk()[0].visible;
+            sink.place(
+                Placed::with_menu(row, span, size, visible, CaretSide::Above),
+                cx,
+            );
+            sink.view.as_ref().expect("shown").read(cx).tips[0].clone()
+        });
+        let hover = |cx: &mut TestAppContext| {
+            cx.update(|cx| tips.hover(tip.clone(), true, cx));
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            cx.update(|_| tips.shown())
+        };
+        assert_eq!(hover(cx), None, "the menu open");
+        cx.update(|cx| {
+            sink.reshape(None, cx);
+            sink.place(Placed::row(row), cx);
+        });
+        assert!(hover(cx).is_some(), "back once it closed");
     }
 
     #[gpui::test]
@@ -1325,7 +1904,14 @@ mod tests {
         let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
         let laid = cx.update(|cx| {
             gpui_component::init(cx);
-            layout(three_buttons(&ready, &runs), Vec::new(), "en", &COMPACT, cx)
+            layout(
+                three_buttons(&ready, &runs),
+                Vec::new(),
+                QuickAction::Nothing,
+                "en",
+                &COMPACT,
+                cx,
+            )
         });
         let size = laid.size;
         let (_, window) = cx.add_window_view(|_, cx| Frame {
@@ -1382,7 +1968,14 @@ mod tests {
         let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
         let laid = cx.update(|cx| {
             gpui_component::init(cx);
-            layout(Vec::new(), Vec::new(), "en", &COMPACT, cx)
+            layout(
+                Vec::new(),
+                Vec::new(),
+                QuickAction::Nothing,
+                "en",
+                &COMPACT,
+                cx,
+            )
         });
         let size = laid.size;
         let pill = cx.new(|_| PillView {
@@ -1490,10 +2083,11 @@ mod tests {
                         .0,
                 );
                 let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
-                assert_eq!(view.toggles.len(), usize::from(on), "{on}");
+                assert_eq!(view.quick.len(), usize::from(on), "{on}");
+                assert_eq!(view.parts.contains(&Part::Quick), on, "{on}");
             }
-            let quick = DIVIDER + COMPACT.icon + COMPACT.button + 3.0 * COMPACT.gap;
-            assert_eq!(sizes[0] - sizes[1], quick, "no toggle, divider nor mark");
+            let quick = DIVIDER + COMPACT.button + 2.0 * COMPACT.gap;
+            assert_eq!(sizes[0] - sizes[1], quick, "no ⚡ button nor its divider");
         });
     }
 
@@ -1541,7 +2135,14 @@ mod tests {
         let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
         let laid = cx.update(|cx| {
             gpui_component::init(cx);
-            layout(vec![PillButton::Copy], Vec::new(), "en", &COMPACT, cx)
+            layout(
+                vec![PillButton::Copy],
+                Vec::new(),
+                QuickAction::Nothing,
+                "en",
+                &COMPACT,
+                cx,
+            )
         });
         let size = laid.size;
         let (_, window): (_, &mut VisualTestContext) = cx.add_window_view(|_, cx| Frame {
@@ -1746,18 +2347,22 @@ mod tests {
             .flat_map(|locale| sizes.map(|size| (locale, size)))
         {
             let toggles = vec![QuickAction::Copy, QuickAction::ReadAloud];
-            let laid =
-                cx.update(|cx| layout(row(paste, &ready, &runs, cx), toggles, locale, metrics, cx));
-            assert_eq!(
-                laid.tips.len(),
-                3 + 2 + 1,
-                "{locale}: buttons, toggles, Close"
-            );
+            let laid = cx.update(|cx| {
+                layout(
+                    row(paste, &ready, &runs, cx),
+                    toggles,
+                    QuickAction::Nothing,
+                    locale,
+                    metrics,
+                    cx,
+                )
+            });
+            assert_eq!(laid.tips.len(), 3 + 1 + 1, "{locale}: buttons, ⚡, Close");
             let keys = laid
                 .buttons
                 .iter()
                 .map(|laid| laid.button.hint_key())
-                .chain([QuickAction::Copy, QuickAction::ReadAloud].map(|q| q.label_key()))
+                .chain([key!("pill.quick_choose")])
                 .chain([key!("menus.window.close")]);
             for (tip, key) in laid.tips.iter().zip(keys) {
                 let text = tip.text.as_ref();
@@ -1834,7 +2439,14 @@ mod tests {
         let laid = cx.update(|cx| {
             gpui_component::init(cx);
             crate::settings::store_for_test(cx, Settings::default());
-            layout(vec![PillButton::Copy], Vec::new(), "en", &COMPACT, cx)
+            layout(
+                vec![PillButton::Copy],
+                Vec::new(),
+                QuickAction::Nothing,
+                "en",
+                &COMPACT,
+                cx,
+            )
         });
         let size = laid.size;
         let tips = PopupTips::with_displays(desk);

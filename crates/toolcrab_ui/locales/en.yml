@@ -1834,6 +1834,8 @@ pill:
   notice:
     no_text: "Could not get the selected text"
   quick_action: "%{action} every selection"
+  quick_choose: "Choose what happens at every selection"
+  quick_header: "At every selection"
   copy_selection: "Copy selection"
   paste: "Paste"
   paste_clipboard: "Paste the clipboard over the selection"

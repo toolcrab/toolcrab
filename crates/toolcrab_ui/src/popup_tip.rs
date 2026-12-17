@@ -54,12 +54,7 @@ pub fn frame(
         width: 0.0,
         height,
     };
-    let above_fits = band.y - visible.y >= size.1;
-    let side = if prefer == CaretSide::Above && above_fits {
-        CaretSide::Above
-    } else {
-        toolcrab_platform::caret_side(band, visible, size.1, 0.0)
-    };
+    let side = toolcrab_platform::preferred_side(band, visible, size.1, 0.0, prefer);
     toolcrab_platform::near_caret(band, visible, size, 0.0, side)
 }
 

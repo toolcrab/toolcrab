@@ -184,6 +184,28 @@ pub fn caret_side(caret: ScreenRect, visible: ScreenRect, height: f64, gap: f64)
     }
 }
 
+/// Where a window `height` tall goes by `caret` in `visible`, `gap` away from the caret's line:
+/// on `prefer` when it fits there, else as `caret_side` (the other side when it fits there, else
+/// the side with more room).
+pub fn preferred_side(
+    caret: ScreenRect,
+    visible: ScreenRect,
+    height: f64,
+    gap: f64,
+    prefer: CaretSide,
+) -> CaretSide {
+    let (below, above) = rooms(caret, visible, gap);
+    let room = match prefer {
+        CaretSide::Below => below,
+        CaretSide::Above => above,
+    };
+    if room >= height {
+        prefer
+    } else {
+        caret_side(caret, visible, height, gap)
+    }
+}
+
 /// The heights free below and above `rect` in `visible`, `gap` from it (negative when there is
 /// none). A negative gap counts as zero.
 fn rooms(rect: ScreenRect, visible: ScreenRect, gap: f64) -> (f64, f64) {
@@ -596,6 +618,31 @@ mod tests {
             place(rect(10.0, 41.0, 2.0, 18.0), 60.0).0,
             CaretSide::Below,
             "33 each: below"
+        );
+    }
+
+    #[test]
+    fn the_preferred_side_wins_where_it_fits_else_the_other_else_the_roomier() {
+        let low = rect(0.0, 0.0, 500.0, 100.0);
+        let caret = rect(10.0, 40.0, 2.0, 18.0);
+        let side = |height: f64, prefer| preferred_side(caret, low, height, 8.0, prefer);
+        assert_eq!(side(30.0, CaretSide::Above), CaretSide::Above, "32 above");
+        assert_eq!(side(30.0, CaretSide::Below), CaretSide::Below, "34 below");
+        assert_eq!(
+            side(33.0, CaretSide::Above),
+            CaretSide::Below,
+            "no room above"
+        );
+        assert_eq!(
+            side(40.0, CaretSide::Above),
+            CaretSide::Below,
+            "neither: roomier"
+        );
+        let high = rect(10.0, 50.0, 2.0, 18.0);
+        assert_eq!(
+            preferred_side(high, low, 30.0, 8.0, CaretSide::Below),
+            CaretSide::Above,
+            "24 below, 42 above"
         );
     }
 

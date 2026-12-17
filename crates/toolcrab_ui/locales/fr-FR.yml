@@ -1852,6 +1852,8 @@ pill:
   notice:
     no_text: "Impossible d'obtenir le texte sélectionné"
   quick_action: "%{action} à chaque sélection"
+  quick_choose: "Choisir ce qui se passe à chaque sélection"
+  quick_header: "À chaque sélection"
   copy_selection: "Copier la sélection"
   paste: "Coller"
   paste_clipboard: "Coller le presse-papiers à la place de la sélection"

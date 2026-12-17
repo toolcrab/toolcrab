@@ -1808,6 +1808,8 @@ pill:
   notice:
     no_text: "Seçili metin alınamadı"
   quick_action: "Her seçimde: %{action}"
+  quick_choose: "Her seçimde ne olacağını seç"
+  quick_header: "Her seçimde"
   copy_selection: "Seçimi kopyala"
   paste: "Yapıştır"
   paste_clipboard: "Panoyu seçimin yerine yapıştır"
