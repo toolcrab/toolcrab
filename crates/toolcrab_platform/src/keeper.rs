@@ -94,12 +94,22 @@ fn earlier(pasteboard: &dyn Pasteboard, count: i64) -> Earlier {
 }
 
 /// Puts `text` on the pasteboard, concealed so no clipboard history records it, and keeps what
-/// the pasteboard held before, to `put_back` once pasted.
+/// the pasteboard held before, to `put_back` once pasted. A write that fails after it may have
+/// cleared the pasteboard writes the content read before back (as `Pasteboard::put_back`) and
+/// still returns its own error.
 pub fn copy_keeping(pasteboard: &dyn Pasteboard, text: &str) -> Result<Kept> {
     let _keeping = keeping();
     let found = pasteboard.change_count();
     let earlier = earlier(pasteboard, found);
-    pasteboard.write_text(text, true)?;
+    if let Err(error) = pasteboard.write_text(text, true) {
+        if !crate::is_pasteboard_untouched(&error)
+            && let Earlier::Content(content, rich) = &earlier
+            && let Err(back) = pasteboard.put_back(content, rich)
+        {
+            log::error!("the clipboard is not given back after a failed copy: {back:#}");
+        }
+        return Err(error);
+    }
     let count = pasteboard.change_count();
     pasteboard.keep_earlier(count, &earlier);
     Ok(Kept {
@@ -149,10 +159,12 @@ mod board {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use anyhow::{Result, bail};
+    use anyhow::{Result, anyhow, bail};
 
     use super::Earlier;
-    use crate::{AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText};
+    use crate::{
+        AppId, Pasteboard, PasteboardContent, PasteboardRead, PasteboardUntouched, RichText,
+    };
 
     /// A pasteboard in memory: a write bumps the count and reads back as written (concealed
     /// as `Concealed`); `copy_elsewhere` is another app's copy. Its put-back and kept-copy
@@ -167,6 +179,11 @@ mod board {
         writes: Mutex<Vec<(PasteboardContent, RichText, bool)>>,
         /// A write or a clear fails while set.
         pub failing: Mutex<bool>,
+        /// The next write fails, saying the board is untouched (`is_pasteboard_untouched`).
+        pub untouched: Mutex<bool>,
+        /// The next writes clear the board, then fail with these errors, first to last, as a
+        /// write that macOS refuses after its clear.
+        pub refusing: Mutex<Vec<&'static str>>,
         /// The last `put_back`: the change count right after it and its content.
         put_back: Mutex<Option<(i64, PasteboardContent, RichText)>>,
         /// The last `keep_earlier`.
@@ -252,6 +269,17 @@ mod board {
         ) -> Result<()> {
             if *self.failing.lock().unwrap() {
                 bail!("the board fails");
+            }
+            if std::mem::take(&mut *self.untouched.lock().unwrap()) {
+                return Err(anyhow!(PasteboardUntouched));
+            }
+            let refusal = {
+                let mut refusing = self.refusing.lock().unwrap();
+                (!refusing.is_empty()).then(|| refusing.remove(0))
+            };
+            if let Some(refusal) = refusal {
+                self.clear()?;
+                bail!(refusal);
             }
             *self.count.lock().unwrap() += 1;
             let read = if concealed {
@@ -676,6 +704,64 @@ mod tests {
         *board.failing.lock().unwrap() = false;
         let again = copy_keeping(&board, "Three.").unwrap();
         assert_eq!(again.earlier, Earlier::Content(text("Mine"), rich()));
+    }
+
+    #[test]
+    fn a_copy_refused_after_the_clear_gives_back_the_text_or_image_held() {
+        let image = PasteboardContent::Image(vec![0x89, b'P', b'N', b'G']);
+        for (content, formatting) in [(text("Mine"), rich()), (image, RichText::default())] {
+            let board = Board::holding(held(content.clone(), formatting.clone()));
+            *board.refusing.lock().unwrap() = vec!["refused"];
+            let error = copy_keeping(&board, "Dictated.").unwrap_err();
+            assert_eq!(error.to_string(), "refused");
+            assert_eq!(board.held(), Some((content.clone(), true)), "{content:?}");
+            assert_eq!(
+                board.writes(),
+                [(content.clone(), formatting.clone(), true)],
+                "only the content given back"
+            );
+            assert_eq!(
+                board.put_back_content(board.change_count()),
+                Some((content, formatting)),
+                "recorded as a put-back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_copy_refused_after_the_clear_leaves_an_empty_board_empty() {
+        let board = Board::default();
+        *board.refusing.lock().unwrap() = vec!["refused"];
+        assert_eq!(
+            copy_keeping(&board, "Dictated.").unwrap_err().to_string(),
+            "refused"
+        );
+        assert!(board.writes().is_empty());
+        assert!(board.is_empty());
+    }
+
+    #[test]
+    fn a_copy_that_failed_untouched_leaves_the_board_as_it_was() {
+        let board = Board::holding(held(text("Mine"), rich()));
+        *board.untouched.lock().unwrap() = true;
+        let error = copy_keeping(&board, "Dictated.").unwrap_err();
+        assert!(crate::is_pasteboard_untouched(&error));
+        assert!(board.writes().is_empty());
+        assert_eq!(board.change_count(), 0);
+        assert_eq!(board.read().unwrap(), held(text("Mine"), rich()));
+    }
+
+    #[test]
+    fn a_failed_give_back_after_a_refused_copy_still_tells_the_first_error() {
+        let board = Board::holding(held(text("Mine"), rich()));
+        *board.refusing.lock().unwrap() = vec!["first", "second"];
+        let error = copy_keeping(&board, "Dictated.").unwrap_err();
+        assert_eq!(error.to_string(), "first");
+        assert!(
+            board.refusing.lock().unwrap().is_empty(),
+            "given back, refused"
+        );
+        assert!(board.writes().is_empty());
     }
 
     #[test]

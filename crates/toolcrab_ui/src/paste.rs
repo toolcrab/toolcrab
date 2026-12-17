@@ -222,7 +222,7 @@ impl PasteOs {
 /// started: not when `still_in_front` is false now, and then the clipboard is not touched.
 /// `still_in_front` is asked again right before the keys; when false then, when the focus did
 /// not leave or the keys fail, the text stays as a plain copy (`keeper::unconceal`) the user
-/// can paste by hand; `failed` gets a keys error. The wait is that of a closed surface (as the
+/// can paste by hand; `failed` gets a copy or keys error. The wait is that of a closed surface (as the
 /// pill's paste): the caller closes its surface on `true`, a surface that never had the focus,
 /// so the app in front keeps it or gets it back. A quit before the put-back puts back at once
 /// (`flush_pending`). The text is never logged, only its length.
@@ -253,6 +253,7 @@ pub fn paste_text(
             Ok(copied) => copied,
             Err(error) => {
                 log::error!("paste: cannot copy a text of {chars} chars: {error:#}");
+                failed(&error);
                 return;
             }
         };
@@ -600,6 +601,7 @@ mod tests {
         use std::rc::Rc;
 
         use gpui::TestAppContext;
+        use toolcrab_core::testing::{capture_logs, logged};
         use toolcrab_platform::keeper::{Board, RESTORE_DELAY};
         use toolcrab_platform::{PasteboardContent, PasteboardRead, RichText};
 
@@ -753,6 +755,70 @@ mod tests {
             assert_eq!(sent_keys().len(), 1);
             assert_eq!(*errors.borrow(), ["no keys"]);
             assert_eq!(board.0.held(), Some((text("T"), false)));
+        }
+
+        #[gpui::test]
+        fn a_board_that_cannot_be_opened_is_told_and_leaves_nothing_pending(
+            cx: &mut TestAppContext,
+        ) {
+            let (board, mut os) = setup();
+            os.board = Arc::new(|| anyhow::bail!("no pasteboard"));
+            let (errors, failed) = errors();
+            let check = front_check(&Rc::new(Cell::new(true)));
+            assert!(cx.update(|cx| paste_text(os, "T".into(), check, failed, cx)));
+            after(RESTORE_DELAY * 2, cx);
+            assert_eq!(*errors.borrow(), ["no pasteboard"]);
+            assert!(sent_keys().is_empty());
+            assert!(cx.update(|cx| cx.global::<Pending>().copies.is_empty()));
+            cx.update(flush_pending);
+            assert!(board.0.writes().is_empty());
+        }
+
+        #[gpui::test]
+        fn a_copy_refused_after_the_clear_gives_back_the_users_content_and_tells(
+            cx: &mut TestAppContext,
+        ) {
+            let (board, os) = setup();
+            *board.0.refusing.lock().unwrap() = vec!["refused"];
+            let (errors, failed) = errors();
+            let check = front_check(&Rc::new(Cell::new(true)));
+            assert!(cx.update(|cx| paste_text(os, "T".into(), check, failed, cx)));
+            after(RESTORE_DELAY * 2, cx);
+            assert_eq!(*errors.borrow(), ["refused"]);
+            assert!(sent_keys().is_empty());
+            assert_eq!(board.0.held(), Some((text("X"), true)));
+        }
+
+        #[gpui::test]
+        fn the_log_tells_what_became_of_the_paste_never_the_text(cx: &mut TestAppContext) {
+            capture_logs();
+            const MARKER: &str = "ui-paste-marker-5c19e7";
+            let (_, os) = setup();
+            let front = Rc::new(Cell::new(true));
+            assert!(paste(&os, MARKER, &front, cx));
+            after(RESTORE_DELAY * 2, cx);
+            assert_eq!(sent_keys().len(), 1, "pasted");
+
+            let (board, os) = setup();
+            assert!(paste(&os, MARKER, &front, cx));
+            front.set(false);
+            after(RESTORE_DELAY * 2, cx);
+            assert_eq!(board.0.held(), Some((text(MARKER), false)), "not pasted");
+
+            let (board, os) = setup();
+            *board.0.refusing.lock().unwrap() = vec!["refused"];
+            front.set(true);
+            assert!(paste(&os, MARKER, &front, cx));
+            after(RESTORE_DELAY * 2, cx);
+            let lines = logged();
+            let chars = MARKER.chars().count();
+            for line in [
+                format!("paste: not pasted, a text of {chars} chars is left as a plain copy"),
+                format!("paste: cannot copy a text of {chars} chars: refused"),
+            ] {
+                assert!(lines.iter().any(|logged| logged.contains(&line)), "{line}");
+            }
+            assert!(lines.iter().all(|line| !line.contains(MARKER)));
         }
 
         #[gpui::test]
