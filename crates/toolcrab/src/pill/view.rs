@@ -574,14 +574,6 @@ impl PillView {
                 h_flex()
                     .w_full()
                     .gap(px(metrics.icon_gap as f32))
-                    .child(div().size(px(metrics.icon as f32)).flex_none().when(
-                        checked,
-                        |holder| {
-                            holder
-                                .debug_selector(|| "pill-check".into())
-                                .child(icon(Lucide::Check))
-                        },
-                    ))
                     .child(icon(action.icon()))
                     .child(
                         div()
@@ -590,6 +582,17 @@ impl PillView {
                             .whitespace_nowrap()
                             .text_size(px(metrics.text as f32))
                             .child(row.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .size(px(metrics.icon as f32))
+                            .flex_none()
+                            .ml_auto()
+                            .when(checked, |holder| {
+                                holder
+                                    .debug_selector(|| "pill-check".into())
+                                    .child(icon(Lucide::Check))
+                            }),
                     ),
             )
             .on_click(move |_, _, cx| clicks.toggle(action, cx));
@@ -2602,14 +2605,43 @@ mod tests {
                 let bounds = window.debug_bounds(title).expect("drawn");
                 assert!(bounds.right() <= right, "{locale}: {title} cut");
             }
-            // Copy's check place, the row's first element, starts under the header's text, and
-            // the names start in one column.
+            // The row's first element, its icon, starts under the header's text, so the names
+            // start in one column; Copy's check stands at the row's end, right of its name.
             let header = window.debug_bounds("pill-menu-header").expect("drawn");
-            let check = window.debug_bounds("pill-check").expect("Copy checked");
-            assert_eq!(check.left(), header.left(), "{locale}: the check place");
+            let first = header.left() + px((metrics.icon + metrics.icon_gap) as f32);
             let lefts = ["pill-menu-title-copy", "pill-menu-title-read_aloud"]
                 .map(|title| window.debug_bounds(title).expect("drawn").left());
+            for left in lefts {
+                assert!(
+                    (left - first).abs() < px(0.01),
+                    "{locale}: a name starts at {left:?}, not {first:?}"
+                );
+            }
             assert_eq!(lefts[0], lefts[1], "{locale}: the names' column");
+            let check = window.debug_bounds("pill-check").expect("Copy checked");
+            assert!(
+                (check.right() - right).abs() < px(0.01),
+                "{locale}: the check ends at {:?}, not {right:?}",
+                check.right()
+            );
+            let copy = window.debug_bounds("pill-menu-title-copy").expect("drawn");
+            assert!(
+                copy.right() + px(metrics.icon_gap as f32) <= check.left(),
+                "{locale}: the check right of the name"
+            );
+            let none = cx.update(|cx| {
+                layout(
+                    three_buttons(&ready, &runs),
+                    vec![QuickAction::Copy, QuickAction::ReadAloud],
+                    QuickAction::Nothing,
+                    &[],
+                    locale,
+                    metrics,
+                    cx,
+                )
+            });
+            let unchecked = none.menu(MenuKind::Quick).expect("a menu").size;
+            assert_eq!(unchecked.0, menu.0, "{locale}: as wide with none checked");
         }
     }
 
