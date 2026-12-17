@@ -364,6 +364,13 @@ class BuiltSite(unittest.TestCase):
         narrow = re.search(r"@container \(max-width:\d+px\)\{(.*?)\}\}", css)
         self.assertIsNotNone(narrow, "a container query for the narrow scene")
         self.assertRegex(narrow.group(1), r"\.sx-p \.kb\{[^}]*font-size:0")
+        # Every button is icon-only at 360 px; from 470 px down only Read aloud (the second group) is.
+        rules = dict(re.findall(r"@container \(max-width:(\d+)px\)\{(.*?)\}\}", css))
+        self.assertRegex(rules.get("360", ""), r"^\.sx-p \.kb\{gap:0;font-size:0$")
+        self.assertRegex(rules.get("470", ""), r"^\.sx-p \.sx-g:nth-child\(2\) \.kb\{gap:0;font-size:0$")
+        middle = re.search(r'<div class="sx-p">(<span class="sx-g">.*?</span></span>)(<span class="sx-g">.*?</span></span>)', self.pages["en"]).group(2)
+        self.assertEqual(middle.count('class="kb'), 1)
+        self.assertIn("#i-sp", middle)
         for selector in (".sx-w", ".sx-r", ".sx-r span"):
             self.assertNotIn(selector, narrow.group(1))
             for group, body in still_rules:
