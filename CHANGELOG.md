@@ -92,19 +92,33 @@ pre-release.
   password or a token is never read aloud. While a quick action is chosen or the buttons at a
   selection are on, the page has one Permission row for the Accessibility permission.
 - Buttons at a selection (macOS): when you select text in another app, a small row of buttons
-  shows next to it: Read aloud (while Read aloud can read), Copy and Paste, then a toggle for
-  each quick action that can run now (Copy every selection, Read aloud every selection), which
-  chooses or clears the quick action of Settings → Selection, and Close. Read aloud and Copy act
-  once on the text selected; Copy puts it on the clipboard. Where an app gives its selected text
-  only through its own Copy, a click on Read aloud or Copy presses that Copy, and for Read aloud
-  puts the clipboard back as it was; when no text comes, the island says so. Paste pastes what
-  the clipboard holds over the selection, so a text copied once can replace selection after
-  selection; it shows only where the selection is not read-only text and Toolcrab may send the
-  paste keys, and pastes nothing once another app is in front. The buttons never take the
-  keyboard focus, and each has a tooltip. After a drag that selected text they can read, they
-  show at once. They close by themselves after 6 seconds: a thin ring around Close shows the
-  time left, stands while the pointer is over the buttons and runs on when it leaves, with at
-  least 2 seconds left. They also close at a click elsewhere, a key press, a new selection or a
+  shows next to it, grouped by service with a divider between the groups:
+  `[Copy][Paste] | [Read aloud] | [Translate][…] | [⚡] | [×]`. Copy and Paste come first as
+  icons, and the row sits with Copy right above the pointer, kept within the selection's width.
+  Read aloud shows while Read aloud can read, Translate and Summarize while the text model is
+  downloaded (Settings → Text model). Copy, Read aloud, Translate and Summarize act once on the
+  text selected; Copy puts it on the clipboard. Where an app gives its selected text only
+  through its own Copy, a click presses that Copy and, for every button but Copy, puts the
+  clipboard back as it was; when no text comes, the island says so. Paste pastes what the
+  clipboard holds over the selection, so a text copied once can replace selection after
+  selection, and pastes nothing once another app is in front. It is always in the row: where
+  the selection is read-only text or Toolcrab may not send the paste keys it is greyed out and
+  its tooltip says "Paste works only in text you can edit". Of a service with more than one
+  action (Translate and Summarize) the row shows the ones ticked in Settings → Selection → Text
+  actions shown as buttons (`[selection] pinned`; Translate alone at first) and a "…" button
+  (More actions) whose menu lists them all: a click on a name runs it, and "Show at the
+  selection" / "Hide from the selection" adds its button to the row or takes it away while the
+  menu stays open. The ⚡ button, there while a quick action can run, opens the menu "At every
+  selection": a click on a quick action chooses it, or clears it when it is the one checked, as
+  Settings → Selection does. While none is chosen ⚡ is a muted square; while one is, ⚡ shows
+  that action's icon beside it. The buttons never take the keyboard focus, and each has a
+  tooltip. After a drag that selected text they can read, they show at once. A click that
+  selects the whole text of a field, such as a browser's address bar, gets them too, a moment
+  later (it never starts the quick action Read aloud), and so does a selection dragged or
+  double-clicked in a text field at a window's top. In an app that shows a panel of its own
+  above a selection (Claude's desktop app) they show below the selection. They close by
+  themselves after 6 seconds: a thin ring around Close shows the time left, stands while the
+  pointer is over the buttons and runs on when it leaves, with at least 2 seconds left. They also close at a click elsewhere, a key press, a new selection or a
   switch of apps. They do not show for a selection of fewer than 2 characters, in Toolcrab's own
   windows or after dragging a window, and password fields are never read. They show for every
   app and kind of text: the per-app list and the kinds of text of the Selection page apply to
@@ -112,6 +126,30 @@ pre-release.
   button_size` is `compact` (at first) or `large`; both are on Settings → Selection. Like copy
   on select they need the Accessibility permission: after a read failed for want of it, the
   attention items and the Permissions page show it.
+- Translate and Summarize at a selection (macOS): a click on Translate or Summarize by a
+  selection opens a small window beside it (below the selection where it fits, else above) with
+  the selected text and runs the action on the text model; the answer replaces the text and
+  grows as it is written. The window's row has Summarize, Translate with a menu of languages,
+  Undo and, while a run is at work, Cancel, and at its right Read aloud, Paste and Copy for the
+  text it shows. One run at a time. Each action works on the text the window shows now, so
+  Summarize after Translate summarizes the translation, and Undo steps back one result at a
+  time, down to the selected text. Translate goes into the first of the language you picked
+  last and the system's languages that is not the text's own; a language picked in its menu
+  runs at once and is remembered (`[text] translate_to`, `"auto"` at first, on no Settings
+  page). With no language to translate into, a line under the text asks you to choose one. The
+  text's language is told from the text as a whole, and a Cyrillic text in a language other
+  than Russian or Ukrainian is never taken for either. Summarize gives a long text (more than
+  10 sentences or 1,500 characters) 3 to 5 main points and a shorter one one or two sentences;
+  an edited Summarize instruction is used as it is, with no long form. A failure shows the
+  selected text again with a line saying why. Read aloud reads the text shown and is there when
+  Read aloud can read as the window opens. Copy copies the text and closes the window. Paste,
+  there when the selection's app is known and a paste can work at its place, puts the text in
+  place of the selection while that app is still in front and closes the window; about a second
+  later the clipboard gets back what it held. The window never takes the keyboard focus, its
+  buttons' tooltips show beside it, and it closes on its close button, on Escape and when
+  another app comes to the front, which also cancels a run; a new click by a selection moves
+  it, replaces what it shows and cancels the run in flight. Translate and Summarize run on the
+  same text model as Dictation's text actions, held in memory once for both.
 - The Text module has the text model's commands, for the CLI and agents, also while Dictation
   is off: `text.status` lists each model's file, the chosen and the advised model and, after a
   failed deletion, `delete_error`; `text.model_download` downloads the chosen model or the one
@@ -151,6 +189,11 @@ pre-release.
   yourself. The panel's tooltips show in full beside their buttons.
 - The dictation panel and the player bar now follow Hide from screen capture
   (`[general] hide_from_capture`), like the other windows.
+- Dictation: the shipped Translate and Summarize instructions are reworded for any text, not
+  only dictated speech, so their answers may read differently. Summarize gives a long text
+  (more than 10 sentences or 1,500 characters) 3 to 5 main points and a shorter one one or two
+  sentences with no bullet points, and a text that is not in English gets a summary that is not
+  in English. An instruction you edited keeps your text, and Summarize then has no long form.
 
 ### Removed
 
@@ -167,6 +210,8 @@ pre-release.
 - Clipboard: copy on select also repairs a web selection when the mouse button is released over
   its heading or the text under the pointer (line break kept, drawn hyphens dropped, last word
   whole).
+- Dictation: when the copy for a paste fails after the clipboard was already cleared, the
+  clipboard gets back what it held instead of losing it. The text window's Paste does the same.
 
 ## [0.2.2] - 2026-12-06
 
