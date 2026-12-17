@@ -2011,9 +2011,10 @@ pub fn selection_needs_accessibility() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Whether `SelectionRead::editability` can be other than `Unknown` (macOS); X11 never tells.
+/// Whether `SelectionRead::editability` can be other than `Unknown` (macOS, Windows); X11
+/// never tells.
 pub fn selection_tells_editability() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
 /// A `SelectionSource` a test drives: `end` and `click` reach the live watch, `read` answers what

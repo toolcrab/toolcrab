@@ -84,7 +84,8 @@ pub struct Capabilities {
     /// Playing a named system sound (`play_system_sound`).
     pub system_sound: Support,
     /// Noticing a finished text selection in another app and reading its text
-    /// (`system_selection`): copy on select. Offered on macOS only for now.
+    /// (`system_selection`): copy on select and the buttons at a selection. Offered on macOS and
+    /// on Windows where UI Automation starts.
     pub selection_copy: Support,
     /// A GPU the app's local models run on (Metal on Apple silicon): a fact of the build, never
     /// probed.
@@ -401,6 +402,7 @@ fn probe() -> Capabilities {
         caret_position: Support::Available,
         app_activation: crate::windows::clipboard_support(),
         system_sound: crate::windows::sound_support(),
+        selection_copy: crate::windows::selection::support(),
         ..Capabilities::NONE
     };
 
@@ -844,10 +846,11 @@ mod tests {
         }
         // A test build never watches the clipboard, names its app, keeps the computer awake,
         // hooks the input for a colour pick, opens the GPU's PDH query, writes the login items,
-        // talks to the media sessions, presses a media key nor reaches the sound system, so
-        // `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`, `GpuSample`, `LaunchAtLogin`,
-        // `MediaKeys`, `PerAppPlayback`, `PerAppVolume` and both device choices stay absent here; the
-        // processes are only read, and the only test that stops one stops a child it started.
+        // talks to the media sessions, presses a media key, reads other apps' selections nor
+        // reaches the sound system, so `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`,
+        // `GpuSample`, `LaunchAtLogin`, `MediaKeys`, `PerAppPlayback`, `PerAppVolume`,
+        // `SelectionCopy` and both device choices stay absent here; the processes are only read,
+        // and the only test that stops one stops a child it started.
         // `CaptureHiding` follows the Windows build (checked below).
         let offered = [
             Capability::Tray,

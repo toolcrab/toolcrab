@@ -324,11 +324,8 @@ pub fn start_features(cx: &mut App) {
     }
     cx.set_global(Features(registry));
     island::sync(cx);
-    // Copy on select need not run: the hub and the engine need nothing it starts. macOS only:
-    // elsewhere no end tells where the pointer was, so it would watch and read for nothing.
-    if cfg!(target_os = "macos")
-        && toolcrab_platform::capabilities().offers(Some(Capability::SelectionCopy))
-    {
+    // Copy on select need not run: the hub and the engine need nothing it starts.
+    if starts_the_pill(&toolcrab_platform::capabilities()) {
         pill::start(
             hub,
             engine,
@@ -480,9 +477,31 @@ pub fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {
     }
 }
 
+/// Whether the pill runs with `capabilities`: selections are read and the pointer is seen on
+/// the whole screen; without it no end tells where the pointer was (X11), so it would watch and
+/// read for nothing.
+fn starts_the_pill(capabilities: &toolcrab_platform::Capabilities) -> bool {
+    capabilities.offers(Some(Capability::SelectionCopy))
+        && capabilities.offers(Some(Capability::GlobalPointer))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pill_starts_where_selections_are_read_and_the_pointer_is_seen() {
+        use toolcrab_platform::{Capabilities, Support};
+        let all = Capabilities::ALL;
+        assert!(starts_the_pill(&all));
+        for lacking in [Capability::SelectionCopy, Capability::GlobalPointer] {
+            assert!(
+                !starts_the_pill(&all.with(lacking, Support::Absent)),
+                "{lacking:?}"
+            );
+        }
+        assert!(!starts_the_pill(&Capabilities::NONE));
+    }
 
     #[test]
     fn the_models_get_half_the_memory_and_no_limit_when_it_is_unknown() {

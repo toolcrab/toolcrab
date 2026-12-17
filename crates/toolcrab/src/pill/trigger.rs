@@ -1014,6 +1014,23 @@ mod tests {
     }
 
     #[test]
+    fn an_app_whose_read_gives_nothing_gets_no_pill_no_press_and_no_warning_however_often() {
+        let rig = rig();
+        let trigger = trigger(|_| Some(RECT));
+        for drag in 0..3 {
+            let (end, gestures) = rig.gesture(end());
+            let considered = trigger.consider(&rig.inbox, end, gestures, Instant::now());
+            assert_eq!(considered, Considered::Skip(NoPill::Nothing), "{drag}");
+            assert!(!trigger.denied.get(), "{drag}: no warning");
+        }
+        assert_eq!(
+            rig.selection.presses(),
+            0,
+            "the app's Copy is never pressed"
+        );
+    }
+
+    #[test]
     fn a_failed_read_warns_once_and_a_good_read_clears_it() {
         let trigger = trigger(|_| None);
         let failed: Result<Option<Selected>> = Err(anyhow::anyhow!("no permission"));

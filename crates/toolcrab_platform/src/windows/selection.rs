@@ -71,12 +71,18 @@ fn warming() -> std::sync::MutexGuard<'static, Warming> {
 
 /// Whether UI Automation can be created here, for `selection_copy`: never in a test build, so
 /// no test reads another app or hooks the mouse.
-#[allow(dead_code)]
 pub(crate) fn support() -> crate::Support {
     if cfg!(any(test, feature = "test-support")) {
         return crate::Support::Absent;
     }
-    if Uia::new().is_ok() {
+    let started = Instant::now();
+    let made = Uia::new();
+    log::debug!(
+        "selection: UI Automation {} in {} ms",
+        if made.is_ok() { "starts" } else { "is missing" },
+        started.elapsed().as_millis()
+    );
+    if made.is_ok() {
         crate::Support::Available
     } else {
         crate::Support::Absent

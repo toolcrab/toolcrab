@@ -248,6 +248,9 @@ pub struct Platform {
     pub board: OpenBoard,
     /// Follows a change of `needs_accessibility`: the attention items and the windows.
     pub need_changed: fn(&mut App),
+    /// Whether a failed read is for want of the Accessibility permission
+    /// (`selection_needs_accessibility`); elsewhere it is never asked for.
+    pub needs_permission: bool,
 }
 
 impl Platform {
@@ -263,6 +266,7 @@ impl Platform {
                 crate::attention::refresh(cx);
                 cx.refresh_windows();
             },
+            needs_permission: toolcrab_platform::selection_needs_accessibility(),
         }
     }
 }
@@ -467,11 +471,12 @@ pub fn retry(cx: &mut App) {
     }
 }
 
-/// Whether the pill needs the Accessibility permission: it is on and its last read failed for
-/// want of it, or its listener could not start.
+/// Whether the pill needs the Accessibility permission: reading selections needs it here, the
+/// pill is on and its last read failed for want of it, or its listener could not start.
 pub fn needs_accessibility(cx: &App) -> bool {
-    cx.try_global::<Pill>()
-        .is_some_and(|pill| (pill.window || pill.reads) && pill.denied.get())
+    cx.try_global::<Pill>().is_some_and(|pill| {
+        pill.platform.needs_permission && (pill.window || pill.reads) && pill.denied.get()
+    })
 }
 
 impl Pill {
@@ -1107,6 +1112,7 @@ mod tests {
             worker: |_, _, _, _| Ok(()),
             board,
             need_changed: |cx| cx.default_global::<NeedTold>().0 += 1,
+            needs_permission: true,
         }
     }
 
@@ -1296,6 +1302,19 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(need_told(cx), 4);
         assert_eq!(need(cx), (false, 0), "off: nothing is needed");
+    }
+
+    #[gpui::test]
+    fn where_reading_needs_no_permission_a_denied_read_asks_for_none(cx: &mut TestAppContext) {
+        let _rig = on(cx);
+        cx.update(|cx| {
+            register(Vec::new(), cx);
+            cx.global_mut::<Pill>().platform.needs_permission = false;
+        });
+        let trigger = cx.update(|cx| cx.global::<Pill>().trigger());
+        trigger.note_read(1, &Err(anyhow::anyhow!("UI Automation failed")), 1);
+        cx.run_until_parked();
+        assert_eq!(need(cx), (false, 0), "no Accessibility item (Windows)");
     }
 
     #[gpui::test]
