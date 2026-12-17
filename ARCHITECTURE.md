@@ -71,6 +71,8 @@ flowchart TD
     app --> kit
     app --> text
     app --> llm
+    app --> fetch
+    app --> update
     ipc --> core
     ui --> core
     ui --> platform
@@ -80,7 +82,7 @@ flowchart TD
     platform -- Linux --> pulse
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> core
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> ui
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud --> platform
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> platform
     clipboard --> secret
     dictation & read_aloud --> speech
     dictation & text_module --> llm
@@ -90,7 +92,7 @@ flowchart TD
     dictation & speech & llm & text & tts_engine & read_aloud --> kit
     read_aloud --> tts_engine
     text_module --> tts_engine
-    read_aloud & tts_engine --> fetch
+    read_aloud & tts_engine & text_module --> fetch
     speech --> fetch
     speech --> platform
     update --> fetch
@@ -124,10 +126,10 @@ Rules the diagram encodes:
 | --- | --- |
 | `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`) |
-| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing |
+| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
-| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it (`escape::EscapeHold`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
+| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it (`escape::EscapeHold`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
@@ -140,7 +142,7 @@ Rules the diagram encodes:
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
 | `toolcrab_read_aloud` | Read aloud: its voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection, the clipboard or a text handed over in the app (a selection action) with its cues, its controls (pause, resume, previous, repeat, seek to a unit, a pause that ends after `PAUSE_LIMIT`), the holder that lowers other apps while it sounds (`toolcrab_core::duck`), a voice per language and its sample, the `[read_aloud]` settings, `read_aloud.status`, the quick-strip buttons, the player bar in the one panel place (`ui/player`) and the Settings page; offered only where a tier exists |
-| `toolcrab_text` | The module "Text": the `Feature` that starts and stops the app's one `TextService` (its maker makes the models folder and keeps it out of backups), the `[text]` settings (`model`, `keep`) it gives the service (`configure`) and the Settings page with their two rows, and `translate_to` (the language last picked in the Translate menu by a selected text, on no Settings page); four commands (`text.status`, `text.model_download`, `text.model_cancel`, `text.model_delete`); two selection actions, Translate (`text.translate`, rank 20) and Summarize (`text.summarize`, rank 30), ready while the chosen model's file is there and overlay windows are usable, each opening the one result window (`window`: placed by `toolcrab_ui::panel::result_frame`, never key, showing the module's name over the text and `toolcrab_ui::action_row`'s row of text actions under it). A click runs the action on the selected text through the text model on a `job` (`window/run.rs`: the plan names the language `toolcrab_tts::text_language` detects, when sure and in the text's script, in the instruction; Translate's target is `prompt::target` of the remembered pick and the system's languages, and without one nothing runs): the window shows the selected text muted with a spinner, then the answer as it grows, then the result; a failure leaves the selected text with a line saying why. The row runs Summarize on the text shown, Translate by its button (into the rule's target for the text shown, `run::by_rule`, the one rule the plan also uses; without one the button only opens its menu and a line asks for a language) or into a language picked in its menu (one flat list in this narrow window; a pick other than the button's target is stored as `translate_to`, its only writer), Undo steps back through the texts the runs replaced (`Work`'s versions) down to the selected text, and Cancel cancels the run; one run at a time. What it shows follows `toolcrab_ui::action_row`'s row model (`field_shows`, `line`, `left`); each run's events reach only its own view, through a cell and a `follow` of their own. The window owns the run in flight: its close button, Escape (`watch_escape`) or another app than the selection's coming in front closes it and cancels the run, the next click replaces what it shows and cancels the run, and the app's quit ends the run and waits for it. While it is off, the service shows no model and refuses downloads and deletes, and dictation's text actions find no model |
+| `toolcrab_text` | The module "Text": the `Feature` that starts and stops the app's one `TextService` (its maker makes the models folder and keeps it out of backups), the `[text]` settings (`model`, `keep`) it gives the service (`configure`) and the Settings page with their two rows, and `translate_to` (the language last picked in the Translate menu by a selected text, on no Settings page); four commands (`text.status`, `text.model_download`, `text.model_cancel`, `text.model_delete`); two selection actions, Translate (`text.translate`, rank 20) and Summarize (`text.summarize`, rank 30), ready while the chosen model's file is there and overlay windows are usable, each opening the one result window (`window`: placed by `toolcrab_ui::panel::result_frame`, never key, showing the module's name over the text and `toolcrab_ui::action_row`'s row of text actions under it). A click runs the action on the selected text through the text model on a `job` (`window/run.rs`: the plan names the language `toolcrab_tts::text_language` detects, when sure and in the text's script, in the instruction; Translate's target is `prompt::target` of the remembered pick and the system's languages, and without one nothing runs): the window shows the selected text muted with a spinner, then the answer as it grows, then the result; a failure leaves the selected text with a line saying why. The row runs Summarize on the text shown, Translate by its button (into the rule's target for the text shown, `run::by_rule`, the one rule the plan also uses; without one the button only opens its menu and a line asks for a language) or into a language picked in its menu (one flat list in this narrow window; a pick other than the button's target is stored as `translate_to`, its only writer), Undo steps back through the texts the runs replaced (`Work`'s versions) down to the selected text, and Cancel cancels the run; one run at a time. At the row's right, each waiting while a run is at work: Read aloud (offered while the read aloud action was ready as the window showed, `toolcrab_ui::feature::ready_action`; it reads the text shown and the window stays), Paste (offered where the selection's app is known and its place takes text where a paste can work, `toolcrab_ui::paste::system_pastes`; it puts the text shown in place of the selection through `toolcrab_ui::paste::paste_text` only while that app is in front, at the click and again before the keys, and the window closes once the paste started, else stays with its text) and Copy (`toolcrab_ui::copy::copy_in_background`). Its tooltips show in windows of their own (`toolcrab_ui::popup_tip::PopupTips`), as a tooltip drawn inside this small window would be cut. What it shows follows `toolcrab_ui::action_row`'s row model (`field_shows`, `line`, `left`); each run's events reach only its own view, through a cell and a `follow` of their own. The window owns the run in flight: its close button, Copy, a started Paste, Escape (`watch_escape`) or another app than the selection's coming in front closes it and cancels the run, the next click replaces what it shows and cancels the run, and the app's quit ends the run and waits for it. While it is off, the service shows no model and refuses downloads and deletes, and dictation's text actions find no model |
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `Model`, the catalog entry of a model file (the speech and the text catalogs), and its `fetch_file`; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech; `testing` (feature `test-support`): the sparse install of a model file and the scripted `FakeFetch` for the model tests |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
@@ -242,7 +244,7 @@ that does not parse is "not asked".
 | `attention`, `attention_rank`, `needs_accessibility` | Its attention items |
 | `observe_attention`, `observe_quick`, `has_badge`, `badge` | When to rebuild; the sidebar count |
 | `hotkey` | A global hotkey that opens its section |
-| `selection_actions` | Its actions on a selected text, shown by the popup at a selection by `rank` (equal ranks in registry order) before Copy and Paste; each runs in process on the main thread on a `Given`: the text, its blocks and its `Origin` (the app in front, the app it was selected in, whether it takes text, the selection's rect, where the button went up), `None` for a text from no selection |
+| `selection_actions` | Its actions on a selected text, shown by the popup at a selection after Copy and Paste by `rank` (equal ranks in registry order); each runs in process on the main thread on a `Given`: the text, its blocks and its `Origin` (the app in front, the app it was selected in, whether it takes text, the selection's rect, where the button went up), `None` for a text from no selection |
 | `settings`, `settings_page`, `live` | Its registry settings, its declared page, what applies a change at once |
 
 Ranks are plain numbers in the declarations; a new feature picks a free one.
@@ -269,11 +271,14 @@ routes the section there) and gives the groups of the Selection page
 (`ui::contract::selection_groups`), which the binary declares (`app_pages::selection_page`), as
 no feature declares that page. `settings_window::section_needs` gives the page and its settings
 the `selection_copy` capability. `[selection]` has a second owner, the binary's buttons at a
-selection (`pill/settings.rs`: `buttons`, `button_size`, read as `PillSettings`):
+selection (`pill/settings.rs`: `buttons`, `button_size`, `pinned`, read as `PillSettings`):
 `settings_commands` adds its specs to the registry beside the clipboard's and routes their
 changes to `pill::apply`; a change of `quick_action` reaches both owners. `selection_groups`
 takes `buttons` from the app for the one Permission row, and `selection_page` adds the pill's
-group after the clipboard's.
+group after the clipboard's (the buttons' switch and size) and, while the buttons are on, a
+tick per registered selection action of a service with more than one (`pinned_group`: "Text
+actions shown as buttons"), read and written by the pill's own rule (`pill::settings::pinned`,
+`pill::settings::pin`).
 
 ## 5. Command flow
 
@@ -508,6 +513,9 @@ the hub, and to the binary's pill (`pill.rs`), which listens to it as a fetcher 
 on, voice model ready; `pill::follow` applies again when that changes). The hub makes the
 `SelectionSource` at the first `listen` and keeps one watch while any listener watches; each
 gesture goes to every watching listener (an end to its `Inbox`, a click to its callback). A
+plain click (`SelectionGesture::Click`, its end of `GestureKind::Click`) is also the newest end
+of a listener that asks for clicks (`Listener::set_clicks`, off by default): the pill asks while
+its buttons are on, copy on select never. A
 read of a finished selection (`Inbox::read`, with the retries while an app builds its tree) is
 shared with every listener asking for the same end while it is in flight and no gesture came
 since; once it ends the hub keeps nothing, and a later ask reads again. What a feature judged or
@@ -531,15 +539,57 @@ same gesture. Copy on select does not read what the hub keeps: it skips a gestur
 fetcher's press still awaits, and may press itself after a fetcher's press ended. Read aloud
 does not listen to the hub: its Read selection reads and holds a selection through a source of
 its own. The pill shows its buttons in a `PopupWindow` at `selection_frame`, with its tooltips
-in `popup_tip` windows. A button runs a ready selection action of any feature, in rank order
-(Read aloud, Translate, Summarize, then Copy and Paste; Translate and Summarize run the text
-model in the Text module's window by the selection, which shows the answer as it grows); the quick action runs Read aloud's,
-behind the quick action Copy's gates (`select_copy::decide`, `may_press`). Its Paste
-shows only where the selection's place takes text (`Editability::takes_text`, the rule copy on
-select has for a text field) and the paste keys can be sent (`toolcrab_ui::paste::wants_paste`,
-`effective_paste`); the editability goes with the gesture to `PillSink::size` and `Shown`, so
-the measured and the drawn pill have the same buttons. A click on it presses no Copy and reads
-nothing: after the pill closed, `toolcrab_ui::paste::paste_into_app` pastes the clipboard as it
+in `popup_tip` windows. Its row: Copy and Paste as icon-only squares, then the ready selection
+actions of any feature in rank order (Read aloud, Translate, Summarize; Translate and Summarize
+run the text model in the Text module's window by the selection, which shows the answer as it
+grows), each with its icon and title, then ⚡ while a quick action can run, then Close; a
+divider stands wherever the service changes (`pill::settings::service`: an action's id before
+the first `.`) and before ⚡ and Close. Of a service with more than one ready action the row
+shows only the pinned ones (`[selection] pinned`, a list of action ids; with none of the
+service's listed, its first by rank) and a "…" button; `pill::settings::pinned` and
+`pill::settings::pin` are the one rule for the row, the menu's pins and the Settings ticks. The
+"…" menu lists every ready action of its service: a click on a name runs it as its button does,
+a pin shows or hides its button and the menu stays open. ⚡ is a square while the quick action
+is off and shows ⚡ with the action's icon while one is on; it opens the quick menu of the quick
+actions that can run, where a click on the checked one turns the quick action off and on
+another switches to it. The quick action runs Read aloud's, behind the quick action Copy's
+gates (`select_copy::decide`, `may_press`), never for a click.
+
+The pill prefers the side above the selection, the side below in an app that shows a panel of
+its own above a selection (`toolcrab_core::selection::shows_a_panel_above_selection`); the centre of its first
+button (Copy, `PillShape::lead`) follows the pointer's x, kept between the selection's edges
+(`toolcrab_platform::near_selection`), then the pill is pushed into the visible area. The
+result window keeps its own rule, centred (`below_selection`). The pill draws its menus itself
+in its own window, whose frame is the union of the row and the open menu (`pill/menu.rs`:
+`MenuKind` `Quick` or `More` of a service, `Placed`): the view sends `Msg::Menu`,
+`Pill::relayout` lays the pill out again through `PillSink::reshape` and `PillSink::place`, and
+`Closer::reframe` gives the closer the new frame, keeping its time and applying the stop or run
+rule at the last pointer seen. The side all its menus open on is decided once at show
+(`menus_side`, on `toolcrab_platform::preferred_side`, which `popup_tip` shares), and the view
+anchors the row to the opposite window edge, so the row holds its place while the window's
+frame and its view change a turn apart; a row that gets wider is pushed into its display
+sideways (`pushed_in`), and a menu that stays open keeps its place (`Placed::kept`). A click
+that changes a setting from a menu stores it and asks for the re-layout in one deferred call
+(`Clicks::store_then_menu`), so the re-layout reads the stored value. No tooltip shows while a
+menu is open.
+
+A plain click gets the pill only where it left a field's whole text selected (a browser's
+address bar): after a settle wait the pill's worker asks `SelectionSource::read_click`
+(`ClickRead::Selected`, `Soon` or `Nothing`) and asks once more `AGAIN` later on `Soon`
+(`Trigger::read_click`). A gesture pressed on a window's title bar (`PressWindow::TitleBar`)
+gets no pill, but for a click and for another gesture that read a text whose press landed in
+the focused text field (`SelectionSource::pressed_in_field`, asked by the pill's `judge` only
+then), as an address bar sits in the window's top strip; a moved window, a password field and
+an offered Copy there stay refused.
+
+Paste is always in the row, enabled where the selection's place takes text
+(`Editability::takes_text`, the rule copy on select has for a text field) and the paste keys
+can be sent (`toolcrab_ui::paste::pastes`), decided once when the pill is laid out
+(`PillButton::Paste`); elsewhere it is drawn disabled with its own tooltip ("Paste works only
+in text you can edit") and a click on it does nothing, so the pill's width does not depend on
+the place. The editability goes with the gesture to `PillSink::shape` and `Shown`, so the
+measured and the drawn pill have the same buttons. A click on an enabled Paste presses no Copy
+and reads nothing: after the pill closed, `toolcrab_ui::paste::paste_into_app` pastes the clipboard as it
 is into the app the pill was shown for, only while that app is still in front; it shares the
 wait for the focus and the paste keys with `paste_after_close`. A read
 that failed for want of Accessibility counts in `permissions::needs_accessibility` beside the
