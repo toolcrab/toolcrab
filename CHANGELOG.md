@@ -137,8 +137,9 @@ pre-release.
   last and the system's languages that is not the text's own; a language picked in its menu
   runs at once and is remembered (`[text] translate_to`, `"auto"` at first, on no Settings
   page). With no language to translate into, a line under the text asks you to choose one. The
-  text's language is told from the text as a whole, and a Cyrillic text in a language other
-  than Russian or Ukrainian is never taken for either. Summarize gives a long text (more than
+  text's language is told from the text as a whole. A Cyrillic text with a letter neither
+  Russian nor Ukrainian has, or in another language the app is sure of, is never taken for
+  either; a short Bulgarian line without one can be. Summarize gives a long text (more than
   10 sentences or 1,500 characters) 3 to 5 main points and a shorter one one or two sentences;
   an edited Summarize instruction is used as it is, with no long form. A failure shows the
   selected text again with a line saying why. Read aloud reads the text shown and is there when
@@ -193,8 +194,9 @@ pre-release.
 - Dictation: the shipped Translate and Summarize instructions are reworded for any text, not
   only dictated speech, so their answers may read differently. Summarize gives a long text
   (more than 10 sentences or 1,500 characters) 3 to 5 main points and a shorter one one or two
-  sentences with no bullet points, and a text that is not in English gets a summary that is not
-  in English. An instruction you edited keeps your text, and Summarize then has no long form.
+  sentences with no bullet points, and the instruction asks for the summary in the text's own
+  language, so not in English for a text that is not in English. An instruction you edited keeps
+  your text, and Summarize then has no long form.
 
 ### Removed
 
