@@ -154,17 +154,21 @@ pub enum Considered {
 
 /// The rules of a read of `end`, with the app `front` in front just after it; what a pill
 /// shows and where its gesture ended. Not `Gesture(Again)`: every gesture is new to the pill.
-/// A click's press on a title bar is let through: its read needs the press inside the focused
-/// field's frame, and an address bar sits in the window's top strip.
+/// A press on a title bar is let through for a click, whose read needs the press inside the
+/// focused field's frame, and for another gesture that read a text when `in_field` (asked only
+/// then) tells the press landed in the focused text field: an address bar sits in the window's
+/// top strip.
 pub fn judge(
     end: SelectionEnd,
     read: Result<Option<Selected>>,
     front: Option<Pid>,
+    in_field: impl FnOnce() -> bool,
 ) -> Result<Found, NoPill> {
     let selected = read.map_err(|_| NoPill::Unreadable)?;
-    let window = match (end.kind, end.window) {
-        (GestureKind::Click, PressWindow::TitleBar) => PressWindow::Content,
-        (_, window) => window,
+    let window = match (end.kind, end.window, &selected) {
+        (GestureKind::Click, PressWindow::TitleBar, _) => PressWindow::Content,
+        (_, PressWindow::TitleBar, Some(Selected::Text(_))) if in_field() => PressWindow::Content,
+        (_, window, _) => window,
     };
     if let Some(why) = gesture_may_press(window, false) {
         return Err(NoPill::Gesture(why));
@@ -290,7 +294,7 @@ impl Trigger {
             read
         };
         let front = inbox.source().front();
-        let found = match judge(end, read, front) {
+        let found = match judge(end, read, front, || inbox.source().pressed_in_field(end)) {
             Ok(found) => found,
             Err(why) => return skip(why),
         };
@@ -455,7 +459,7 @@ mod tests {
             app,
             editability,
             pointer,
-        } = judge(end(), Ok(Some(text)), Some(APP)).unwrap();
+        } = judge(end(), Ok(Some(text)), Some(APP), || false).unwrap();
         assert_eq!(
             app,
             Some(AppId::bundle("com.google.Chrome")),
@@ -481,7 +485,7 @@ mod tests {
             pid,
             editability,
             ..
-        } = judge(end(), Ok(Some(offered)), Some(APP)).unwrap();
+        } = judge(end(), Ok(Some(offered)), Some(APP), || false).unwrap();
         assert_eq!(
             editability,
             Editability::Unknown,
@@ -495,7 +499,7 @@ mod tests {
         };
         let read = Ok(Some(Selected::Text(read_of("hi", None))));
         assert!(
-            judge(unknown, read, None).is_ok(),
+            judge(unknown, read, None, || false).is_ok(),
             "an unknown window, an unknown app"
         );
     }
@@ -534,12 +538,17 @@ mod tests {
         ];
         for (end, read, want) in cases {
             assert_eq!(
-                judge(end, read, Some(APP)).map(|_| ()),
+                judge(end, read, Some(APP), || false).map(|_| ()),
                 Err(want),
                 "{want:?}"
             );
         }
-        let offered = judge(end(), Ok(Some(Selected::CanCopy(offer(None)))), None);
+        let offered = judge(
+            end(),
+            Ok(Some(Selected::CanCopy(offer(None)))),
+            None,
+            || false,
+        );
         assert!(offered.is_ok(), "an offered Copy has no length rule");
     }
 
@@ -1216,7 +1225,8 @@ mod tests {
             judge(
                 at(PressWindow::TitleBar, GestureKind::Click),
                 text("hello"),
-                Some(APP)
+                Some(APP),
+                || panic!("asked for the field")
             )
             .is_ok(),
             "a click in the window's top strip: an address bar"
@@ -1242,7 +1252,7 @@ mod tests {
         ];
         for (end, read, want) in cases {
             assert_eq!(
-                judge(end, read, Some(APP)).map(|_| ()),
+                judge(end, read, Some(APP), || false).map(|_| ()),
                 Err(want),
                 "{want:?}"
             );
@@ -1281,5 +1291,99 @@ mod tests {
             Considered::Newer((double, gestures + 1)),
             "the second click of a double click"
         );
+    }
+
+    /// `kind`'s end pressed in `window`.
+    fn pressed(window: PressWindow, kind: GestureKind) -> SelectionEnd {
+        SelectionEnd {
+            window,
+            kind,
+            ..end()
+        }
+    }
+
+    impl Rig {
+        /// Ends `end` and considers it with `trigger` at once.
+        fn considered(&self, trigger: &Trigger, end: SelectionEnd) -> Considered {
+            let (end, gestures) = self.gesture(end);
+            trigger.consider(&self.inbox, end, gestures, Instant::now())
+        }
+    }
+
+    #[test]
+    fn a_title_bar_drag_of_read_text_gets_a_pill_only_when_pressed_in_the_focused_field() {
+        let rig = rig();
+        rig.selection.select(Some(read_of("hello", None)));
+        let trigger = trigger(|_| None);
+        let drag = pressed(PressWindow::TitleBar, GestureKind::Drag);
+        rig.selection.press_in_field(true);
+        let considered = rig.considered(&trigger, drag);
+        assert!(
+            matches!(&considered, Considered::Show(candidate) if candidate.kind == GestureKind::Drag),
+            "{considered:?}"
+        );
+        assert_eq!(rig.selection.field_asks(), [drag], "asked once");
+        rig.selection.press_in_field(false);
+        assert_eq!(
+            rig.considered(&trigger, drag),
+            Considered::Skip(NoPill::Gesture(NoPress::TitleBar))
+        );
+        assert_eq!(rig.selection.field_asks(), [drag, drag], "asked once more");
+    }
+
+    #[test]
+    fn a_title_bar_end_with_an_offered_copy_or_nothing_never_asks_for_the_field() {
+        let rig = rig();
+        rig.selection.press_in_field(true);
+        let trigger = trigger(|_| None);
+        let drag = pressed(PressWindow::TitleBar, GestureKind::Drag);
+        rig.selection.offer_copy(offer(None), || {});
+        assert_eq!(
+            rig.considered(&trigger, drag),
+            Considered::Skip(NoPill::Gesture(NoPress::TitleBar)),
+            "an offered Copy proves no new selection"
+        );
+        rig.selection.select(None);
+        assert_eq!(
+            rig.considered(&trigger, drag),
+            Considered::Skip(NoPill::Gesture(NoPress::TitleBar)),
+            "nothing read"
+        );
+        assert_eq!(rig.selection.field_asks(), [], "never asked");
+    }
+
+    #[test]
+    fn a_content_or_moved_end_never_asks_for_the_field() {
+        let rig = rig();
+        rig.selection.select(Some(read_of("hello", None)));
+        rig.selection.press_in_field(true);
+        let trigger = trigger(|_| None);
+        let content = rig.considered(&trigger, pressed(PressWindow::Content, GestureKind::Drag));
+        assert!(matches!(content, Considered::Show(_)), "{content:?}");
+        assert_eq!(
+            rig.considered(&trigger, pressed(PressWindow::Moved, GestureKind::Drag)),
+            Considered::Skip(NoPill::Gesture(NoPress::WindowMoved))
+        );
+        assert_eq!(rig.selection.field_asks(), [], "never asked");
+    }
+
+    #[test]
+    fn a_title_bar_double_click_pressed_in_the_focused_field_gets_a_pill_after_the_calm() {
+        let rig = rig();
+        rig.selection.select(Some(read_of("hello", None)));
+        rig.selection.press_in_field(true);
+        let trigger = Trigger {
+            calm: Duration::from_millis(30),
+            ..trigger(|_| None)
+        };
+        let double = pressed(PressWindow::TitleBar, GestureKind::Other);
+        let came = Instant::now();
+        let considered = rig.considered(&trigger, double);
+        assert!(
+            matches!(&considered, Considered::Show(candidate) if candidate.kind == GestureKind::Other),
+            "{considered:?}"
+        );
+        assert!(came.elapsed() >= trigger.calm, "the calm");
+        assert_eq!(rig.selection.field_asks(), [double]);
     }
 }

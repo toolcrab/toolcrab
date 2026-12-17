@@ -1544,7 +1544,11 @@ mod tests {
     ) {
         let (rig, _ready, runs) = reader(cx);
         apply_settings(selection(true, "read_aloud"), cx);
-        select_field(&rig);
+        rig.selection
+            .select_on_click(ClickRead::Selected(toolcrab_platform::SelectionRead {
+                editability: Editability::ReadOnly,
+                ..read_of("hello world", None)
+            }));
         rig.click(cx);
         let (run, considered) = rig.consider(cx);
         let trigger::Considered::Show(candidate) = considered else {

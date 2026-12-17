@@ -36,7 +36,7 @@ use crate::selection_text::{
     Kept, Reach, end_of, solid_len, split_repair, start_of, unrepaired, within_leaf,
 };
 use crate::{
-    BlockKind, ClickRead, CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid,
+    AppId, BlockKind, ClickRead, CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid,
     ScreenRect, Selected, SelectionEnd, SelectionGesture, SelectionHold, SelectionRead,
     SelectionSource, SelectionWatch, TextBlock, WindowFrame, pump_gestures,
 };
@@ -427,6 +427,17 @@ impl SelectionSource for MacSelection {
             let system = ax::system_wide().context("no system-wide Accessibility element")?;
             Ok(read_click_in(&system, from, at))
         })
+    }
+
+    fn pressed_in_field(&self, end: SelectionEnd) -> bool {
+        let Some(from) = end.from else {
+            log::debug!("field press: the gesture has no press point");
+            return false;
+        };
+        super::paste::accessibility_granted()
+            && autoreleasepool(|_| {
+                ax::system_wide().is_some_and(|system| pressed_in_field_in(&system, from))
+            })
     }
 
     fn press_copy(&self, offer: &CopyOffer) -> Result<bool> {
@@ -899,27 +910,22 @@ fn read_click_in(system: &Owned, from: (f64, f64), at: (f64, f64)) -> ClickRead 
     let deadline = Instant::now() + READ_BUDGET;
     let in_time = || Instant::now() < deadline;
     let debug = log::log_enabled!(log::Level::Debug);
-    let Some(focused) = ax::element_attribute(system, ns_string!("AXFocusedUIElement")) else {
-        if debug {
-            let app =
-                frontmost().map_or_else(|| "no app in front".to_string(), |(pid, _)| app_name(pid));
-            log::debug!("click read: no focused element, {app} in front");
-        }
+    let Some(Focus {
+        element: focused,
+        role,
+        subrole,
+    }) = focus_in(system, "click read")
+    else {
         return ClickRead::Nothing;
     };
-    let role = ax::string_attribute(&focused, ns_string!("AXRole"));
-    let subrole = ax::string_attribute(&focused, ns_string!("AXSubrole"));
     let (inside, range, total) = (Cell::new(None), Cell::new(None), Cell::new(None));
     let verdict = click_verdict(
         role.as_deref(),
         subrole.as_deref(),
         || {
-            let frame = in_time().then(|| super::caret::frame(&focused)).flatten();
-            let seen = frame.map_or((false, false), |frame| {
-                (frame.contains(from), frame.contains(at))
-            });
-            inside.set(Some(seen));
-            seen
+            let [press, release] = frame_holds(&focused, [from, at], in_time());
+            inside.set(Some((press, release)));
+            (press, release)
         },
         || {
             let seen = in_time()
@@ -941,9 +947,8 @@ fn read_click_in(system: &Owned, from: (f64, f64), at: (f64, f64)) -> ClickRead 
         .map(|(text, _, _)| text)
         .filter(|text| !text.is_empty());
     let app = (text.is_some() || debug)
-        .then(|| ax::pid(&focused).and_then(|pid| super::owning_app(Pid(pid as u32))))
-        .flatten()
-        .and_then(|app| app.app_id);
+        .then(|| element_app(&focused))
+        .flatten();
     if debug {
         let app = app
             .as_ref()
@@ -976,6 +981,77 @@ fn read_click_in(system: &Owned, from: (f64, f64), at: (f64, f64)) -> ClickRead 
         (ClickVerdict::Soon, _) => ClickRead::Soon,
         _ => ClickRead::Nothing,
     }
+}
+
+/// [`SelectionSource::pressed_in_field`] asking `system` for its focused element, for a press
+/// at `from`. Logs one line at debug.
+fn pressed_in_field_in(system: &Owned, from: (f64, f64)) -> bool {
+    let Some(Focus {
+        element,
+        role,
+        subrole,
+    }) = focus_in(system, "field press")
+    else {
+        return false;
+    };
+    let refusal = field_refusal(role.as_deref(), subrole.as_deref(), || {
+        let [press] = frame_holds(&element, [from], true);
+        press
+    });
+    if log::log_enabled!(log::Level::Debug) {
+        let role = role.as_deref().unwrap_or("no role");
+        let seen = match refusal {
+            Some(ClickVerdict::Secure) => "a password field",
+            Some(ClickVerdict::NotField) => "not a text field",
+            Some(_) => "press inside no",
+            None => "press inside yes",
+        };
+        let app =
+            element_app(&element).map_or_else(|| "an unknown app".into(), |app| app.to_string());
+        log::debug!("field press: focus {role}, {seen}, in {app}");
+    }
+    refusal.is_none()
+}
+
+/// The focused element `system` tells, with its role and subrole.
+struct Focus {
+    element: Owned,
+    role: Option<String>,
+    subrole: Option<String>,
+}
+
+/// `system`'s focused element; `None`, logged at debug under `prefix` with the app in front,
+/// when it tells none.
+fn focus_in(system: &Owned, prefix: &str) -> Option<Focus> {
+    let Some(element) = ax::element_attribute(system, ns_string!("AXFocusedUIElement")) else {
+        if log::log_enabled!(log::Level::Debug) {
+            let app =
+                frontmost().map_or_else(|| "no app in front".to_string(), |(pid, _)| app_name(pid));
+            log::debug!("{prefix}: no focused element, {app} in front");
+        }
+        return None;
+    };
+    let role = ax::string_attribute(&element, ns_string!("AXRole"));
+    let subrole = ax::string_attribute(&element, ns_string!("AXSubrole"));
+    Some(Focus {
+        element,
+        role,
+        subrole,
+    })
+}
+
+/// Whether `element`'s frame holds each of `points`, the frame asked once when `ask`; all
+/// `false` when not asked or it tells no frame.
+fn frame_holds<const N: usize>(element: &Owned, points: [(f64, f64); N], ask: bool) -> [bool; N] {
+    let frame = ask.then(|| super::caret::frame(element)).flatten();
+    points.map(|point| frame.is_some_and(|frame| frame.contains(point)))
+}
+
+/// The app that owns `element`, by its process.
+fn element_app(element: &Owned) -> Option<AppId> {
+    ax::pid(element)
+        .and_then(|pid| super::owning_app(Pid(pid as u32)))
+        .and_then(|app| app.app_id)
 }
 
 /// `element`'s length in UTF-16 units: its `AXNumberOfCharacters`, else its `AXValue`'s.
@@ -1016,6 +1092,25 @@ enum ClickVerdict {
     Whole,
 }
 
+/// The first refusals of a focused element of `role` and `subrole` (`Secure`, `NotField`,
+/// `Outside`), `None` when it is a text field holding the points: asks `inside` only for a
+/// field that is no password field.
+fn field_refusal(
+    role: Option<&str>,
+    subrole: Option<&str>,
+    inside: impl FnOnce() -> bool,
+) -> Option<ClickVerdict> {
+    if is_secure(subrole) {
+        Some(ClickVerdict::Secure)
+    } else if !FIELDS.contains(&role.unwrap_or_default()) {
+        Some(ClickVerdict::NotField)
+    } else if !inside() {
+        Some(ClickVerdict::Outside)
+    } else {
+        None
+    }
+}
+
 /// The verdict on a plain click's focused element of `role` and `subrole`. Asks, each only
 /// once the ones before passed: `inside` (whether its frame holds the press and the release),
 /// `range` (its selected range) and `total` (its length in UTF-16 units).
@@ -1026,16 +1121,10 @@ fn click_verdict(
     range: impl FnOnce() -> Option<(isize, isize)>,
     total: impl FnOnce() -> Option<i64>,
 ) -> ClickVerdict {
+    if let Some(refusal) = field_refusal(role, subrole, || inside() == (true, true)) {
+        return refusal;
+    }
     let role = role.unwrap_or_default();
-    if is_secure(subrole) {
-        return ClickVerdict::Secure;
-    }
-    if !FIELDS.contains(&role) {
-        return ClickVerdict::NotField;
-    }
-    if inside() != (true, true) {
-        return ClickVerdict::Outside;
-    }
     let Some((location, length)) =
         range().filter(|&(location, length)| location >= 0 && length >= 0)
     else {
@@ -2172,6 +2261,32 @@ mod tests {
                 Some(CopyFocus::Other),
                 "{other:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_press_counts_as_in_the_field_only_inside_a_text_field_that_is_no_password_field() {
+        let cases = [
+            (Some("AXTextField"), None, Some(true), None),
+            (Some("AXComboBox"), None, Some(true), None),
+            (
+                Some("AXTextField"),
+                None,
+                Some(false),
+                Some(ClickVerdict::Outside),
+            ),
+            (
+                Some("AXTextField"),
+                Some("AXSecureTextField"),
+                None,
+                Some(ClickVerdict::Secure),
+            ),
+            (Some("AXWebArea"), None, None, Some(ClickVerdict::NotField)),
+            (None, None, None, Some(ClickVerdict::NotField)),
+        ];
+        for (role, subrole, inside, want) in cases {
+            let got = field_refusal(role, subrole, || inside.expect("asked the frame"));
+            assert_eq!(got, want, "{role:?} {subrole:?} {inside:?}");
         }
     }
 

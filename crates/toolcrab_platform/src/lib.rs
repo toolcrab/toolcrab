@@ -1905,6 +1905,15 @@ pub trait SelectionSource: Send + Sync {
         Ok(ClickRead::Nothing)
     }
 
+    /// Whether the gesture `end` was pressed in the text field that has the focus now (macOS:
+    /// the focused element is no password field, has a text field role and its frame holds
+    /// `end.from`); `false` where unknown, without the permission or on any failed call. Asks
+    /// the app, which may hang: never on the main thread. Elsewhere always `false` (the default).
+    fn pressed_in_field(&self, end: SelectionEnd) -> bool {
+        let _ = end;
+        false
+    }
+
     /// Presses the Copy of `offer`'s app, so the app itself copies its selection to the
     /// clipboard (macOS: `AXPress` on its menu item; no key event is sent); whether it was
     /// pressed: never when that app left the front meanwhile. The copy may land a moment later.
@@ -1968,8 +1977,8 @@ pub fn selection_tells_editability() -> bool {
 }
 
 /// A `SelectionSource` a test drives: `end` and `click` reach the live watch, `read` answers what
-/// `select` set and `read_click` what `select_on_click` set, each logging the end it was asked
-/// with. Clones share one state.
+/// `select` set, `read_click` what `select_on_click` set and `pressed_in_field` what
+/// `press_in_field` set, each logging the end it was asked with. Clones share one state.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Default)]
 pub struct FakeSelection(std::sync::Arc<std::sync::Mutex<FakeSelectionState>>);
@@ -1985,6 +1994,8 @@ struct FakeSelectionState {
     reads: Vec<SelectionEnd>,
     clicked: Option<ClickRead>,
     click_reads: Vec<SelectionEnd>,
+    in_field: bool,
+    field_asks: Vec<SelectionEnd>,
     on_press: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     presses: usize,
     copy_key: bool,
@@ -2062,6 +2073,16 @@ impl FakeSelection {
     pub fn click_reads(&self) -> Vec<SelectionEnd> {
         self.0.lock().unwrap().click_reads.clone()
     }
+
+    /// What `pressed_in_field` answers from now on (`false` until set).
+    pub fn press_in_field(&self, inside: bool) {
+        self.0.lock().unwrap().in_field = inside;
+    }
+
+    /// The ends `pressed_in_field` was asked with, oldest first.
+    pub fn field_asks(&self) -> Vec<SelectionEnd> {
+        self.0.lock().unwrap().field_asks.clone()
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2106,6 +2127,12 @@ impl SelectionSource for FakeSelection {
         let mut state = self.0.lock().unwrap();
         state.click_reads.push(end);
         Ok(state.clicked.clone().unwrap_or(ClickRead::Nothing))
+    }
+
+    fn pressed_in_field(&self, end: SelectionEnd) -> bool {
+        let mut state = self.0.lock().unwrap();
+        state.field_asks.push(end);
+        state.in_field
     }
 
     fn press_copy(&self, _offer: &CopyOffer) -> Result<bool> {
@@ -3476,6 +3503,27 @@ mod tests {
         assert_eq!(fake.read_click(second).unwrap(), ClickRead::Soon);
         assert_eq!(fake.click_reads(), vec![first, second, second]);
         assert!(fake.reads().is_empty(), "a click read is not a read");
+    }
+
+    #[test]
+    fn the_fake_selection_answers_a_field_press_with_what_was_set_and_logs_its_ends() {
+        let fake = FakeSelection::default();
+        let first = SelectionEnd {
+            from: Some((3.0, 4.0)),
+            window: PressWindow::TitleBar,
+            kind: GestureKind::Drag,
+            ..SelectionEnd::default()
+        };
+        assert!(!fake.pressed_in_field(first), "the default");
+        fake.press_in_field(true);
+        let second = SelectionEnd {
+            from: Some((5.0, 6.0)),
+            ..first
+        };
+        assert!(fake.pressed_in_field(second));
+        assert_eq!(fake.field_asks(), vec![first, second]);
+        assert!(fake.reads().is_empty(), "no read");
+        assert!(fake.click_reads().is_empty(), "no click read");
     }
 
     #[test]
