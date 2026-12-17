@@ -361,6 +361,19 @@ class BuiltSite(unittest.TestCase):
                     self.assertNotIn("opacity:0", body, f"{selector} shows in the still picture")
                     self.assertNotIn("display:none", body, f"{selector} shows in the still picture")
 
+    def test_selection_row_is_icons_only_in_a_narrow_scene(self):
+        css, _, still_rules = self.motion_and_still()
+        self.assertRegex(css, r"\.sx[\w-]*\{[^}]*container-type:inline-size")
+        narrow = re.search(r"@container \(max-width:\d+px\)\{(.*?)\}\}", css)
+        self.assertIsNotNone(narrow, "a container query for the narrow scene")
+        self.assertRegex(narrow.group(1), r"\.sx-p \.kb\{[^}]*font-size:0")
+        for selector in (".sx-w", ".sx-r", ".sx-r span"):
+            self.assertNotIn(selector, narrow.group(1))
+            for group, body in still_rules:
+                if selector in [s.strip() for s in group.split(",")]:
+                    self.assertNotIn("opacity:0", body, f"{selector} shows in the still picture")
+                    self.assertNotIn("display:none", body, f"{selector} shows in the still picture")
+
     def test_the_first_start_note_is_for_windows_only(self):
         # The macOS "Open Anyway" button as the old notes named it, in every language.
         open_anyway = ["Open Anyway", "Dennoch öffnen", "Abrir de todos modos", "Abrir igualmente", "Ouvrir quand même",

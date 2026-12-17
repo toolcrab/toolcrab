@@ -194,13 +194,12 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .sx{display:grid;gap:12px;padding:14px}
 .sx>*{position:relative;min-width:0}
 .sx-f{padding:12px 14px 16px;border-radius:14px;box-shadow:inset 0 0 0 1px var(--ui-line)}
-.sx-a{display:grid}
+.sx-a{display:grid;container-type:inline-size}
 .sx-a>*{grid-area:1/1}
-.sx-a b{display:grid;gap:8px;align-content:end;padding-bottom:2px}
-.sx-a u{height:7px;border-radius:4px;background:var(--ui-2)}
-.sx-p{justify-self:end;display:flex;flex-wrap:wrap;gap:4px 2px;max-width:100%;padding:4px;border-radius:13px;background:var(--ui);box-shadow:inset 0 0 0 1px var(--ui-line),0 14px 30px -12px rgba(20,14,10,.4);opacity:0}
+.sx-a b{padding-bottom:23px;background:linear-gradient(var(--ui-2) 0 0) 0 calc(100% - 7px)/64% 7px no-repeat border-box,linear-gradient(transparent 10px,var(--ui-2) 0) 0 100%/92% 17px no-repeat space content-box}
+.sx-p{justify-self:end;display:flex;flex-wrap:wrap;gap:4px 2px;max-width:100%;padding:4px 4px 4px 0;overflow:hidden;border-radius:13px;background:var(--ui);box-shadow:inset 0 0 0 1px var(--ui-line),0 14px 30px -12px rgba(20,14,10,.4);opacity:0}
 .sx-g{display:flex;gap:2px}
-.sx-g+.sx-g{border-left:1px solid var(--ui-line);padding-left:3px}
+.sx-p .sx-g{margin-left:-1px;border-left:1px solid var(--ui-line);padding-left:4px}
 .sx .kb{gap:6px;padding:0 9px}
 .sx-p .kb{background:none}
 .sx .i{width:16px;height:16px}
@@ -219,6 +218,7 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .sx-so{width:24px;opacity:0}
 .sx-i{position:relative;display:grid;place-items:center;width:28px;height:28px;border-radius:8px;color:var(--ui-muted);isolation:isolate}
 @media (max-width:480px){.sx,.sx-f{padding:10px}.sx .kb{padding:0 7px;font-size:.8rem}}
+@container (max-width:360px){.sx-p .kb{gap:0;font-size:0}}
 
 .flow{margin-top:clamp(40px,5vw,64px);display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;font-weight:550}
 .flow>p{color:var(--accent);font-size:.85rem;font-weight:650;margin-right:6px}
@@ -574,7 +574,7 @@ footer .support .note{margin-top:10px}
       <figure class="rv" style="margin:0">
         <div class="sx demo" aria-hidden="true">
           <div class="sx-f">
-            <div class="sx-a"><b><u style="width:92%"></u><u style="width:64%"></u></b><div class="sx-p"><span class="sx-g"><span class="kb"><svg class="i"><use href="#i-sp"/></svg>{{ui.read_aloud}}</span></span><span class="sx-g"><span class="kb sx-go"><svg class="i"><use href="#i-tr"/></svg>{{act.translate}}</span><span class="kb"><svg class="i"><use href="#i-sm"/></svg>{{act.summarize}}</span></span><span class="sx-g"><span class="kb"><svg class="i"><use href="#i-cp"/></svg>{{ui.copy}}</span><span class="kb"><svg class="i"><use href="#i-ps"/></svg>{{ui.paste}}</span></span><span class="sx-g sx-x">×</span></div></div>
+            <div class="sx-a"><b></b><div class="sx-p"><span class="sx-g"><span class="kb"><svg class="i"><use href="#i-sp"/></svg>{{ui.read_aloud}}</span></span><span class="sx-g"><span class="kb sx-go"><svg class="i"><use href="#i-tr"/></svg>{{act.translate}}</span><span class="kb"><svg class="i"><use href="#i-sm"/></svg>{{act.summarize}}</span></span><span class="sx-g"><span class="kb"><svg class="i"><use href="#i-cp"/></svg>{{ui.copy}}</span><span class="kb"><svg class="i"><use href="#i-ps"/></svg>{{ui.paste}}</span></span><span class="sx-g sx-x">×</span></div></div>
             <p class="sx-t">{{@w.text}}</p>
           </div>
           <div class="sx-w">
