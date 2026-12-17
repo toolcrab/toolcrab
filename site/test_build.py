@@ -283,10 +283,7 @@ class BuiltSite(unittest.TestCase):
             yml = (locales / f"{code}.yml").read_text(encoding="utf-8")
             for key in ("ag.tab", "ag.tab_dict", "ag.connect", "ag.connected", "ag.chatgpt", "ag.show_more",
                         "ag.five", "ag.week", "ag.try", "ag.try_ex", "ui.stop", "ui.paused", "ui.cancel",
-                        "ui.paste", "ui.copy", "act.translate"):
-                self.assertIn(f': "{texts[key]}"', yml, f"{code} {key}")
-            # The next piece translates these in the other files and drops the `en` condition.
-            for key in ("ui.read_aloud", "ui.text") if code == "en" else ():
+                        "ui.paste", "ui.copy", "act.translate", "ui.read_aloud", "ui.text"):
                 self.assertIn(f': "{texts[key]}"', yml, f"{code} {key}")
 
     def test_agents_copy_promises_usage_only_for_claude_code_with_connect(self):
