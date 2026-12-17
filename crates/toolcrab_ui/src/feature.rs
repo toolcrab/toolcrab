@@ -392,6 +392,13 @@ pub fn registered_actions(cx: &App) -> Vec<SelectionAction> {
     actions
 }
 
+/// The registered selection action `id`, while it is ready.
+pub fn ready_action(id: &str, cx: &App) -> Option<SelectionAction> {
+    registered_actions(cx)
+        .into_iter()
+        .find(|action| action.id == id && (action.ready)(cx))
+}
+
 /// Runs `action` on `given` while it is ready, else nothing but a debug line; whether it ran.
 pub fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) -> bool {
     let ready = (action.ready)(cx);
@@ -401,4 +408,41 @@ pub fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) -> boo
         log::debug!("{} is no longer ready, not run", action.id);
     }
     ready
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::testing::register;
+
+    fn action(id: &'static str, ready: bool) -> SelectionAction {
+        SelectionAction {
+            id,
+            title_key: read_given::TITLE_KEY,
+            hint_key: read_given::HINT_KEY,
+            icon: read_given::ICON,
+            rank: read_given::RANK,
+            ready: Rc::new(move |_| ready),
+            run: Rc::new(|_, _| {}),
+        }
+    }
+
+    #[gpui::test]
+    fn ready_action_finds_the_registered_action_by_id_only_while_it_is_ready(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            assert!(ready_action("a.ready", cx).is_none(), "no registry");
+            register(
+                vec![action("a.ready", true), action("b.waiting", false)],
+                cx,
+            );
+            let found = ready_action("a.ready", cx).map(|action| action.id);
+            assert_eq!(found, Some("a.ready"));
+            assert!(ready_action("b.waiting", cx).is_none(), "not ready");
+            assert!(ready_action("c.missing", cx).is_none(), "not registered");
+        });
+    }
 }

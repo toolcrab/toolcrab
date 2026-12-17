@@ -36,7 +36,7 @@ use toolcrab_ui::action_row::{
     self, FieldShows, GroupClick, Line, Measured, Translate, action_group,
 };
 use toolcrab_ui::escape::EscapeHold;
-use toolcrab_ui::feature::{Given, Origin, read_given, registered_actions, run_if_ready};
+use toolcrab_ui::feature::{Given, Origin, read_given, ready_action, run_if_ready};
 use toolcrab_ui::panel::{self, PopupWindow};
 use toolcrab_ui::paste::{self, PasteOs};
 use toolcrab_ui::popup_tip::PopupTips;
@@ -329,14 +329,16 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
         remembered: text_settings(cx).translate_to(),
         system: (system.languages)(),
     };
-    let read_aloud = read_aloud(cx).is_some_and(|action| (action.ready)(cx));
+    let read_aloud = ready_action(read_given::ID, cx).is_some();
     let pastes = given
         .origin
         .as_ref()
         .is_some_and(|origin| origin.app.is_some() && (system.pastes)(origin.editability));
+    let tips = cx.global::<TextWindow>().tips.clone();
     let view = cx.new(|_| TextView {
         read_aloud,
         pastes,
+        tips,
         ..TextView::new(Work::new(given.text, None), model, languages)
     });
     let job = run(id, action, None, &view, cx);
@@ -571,13 +573,6 @@ fn clicked(click: GroupClick, cx: &mut App) {
     });
 }
 
-/// The read aloud feature's selection action, when it is registered.
-fn read_aloud(cx: &App) -> Option<toolcrab_ui::feature::SelectionAction> {
-    registered_actions(cx)
-        .into_iter()
-        .find(|action| action.id == read_given::ID)
-}
-
 /// The text the window shown shows, while no run is at work there.
 fn idle_text(cx: &App) -> Option<String> {
     let shown = cx.try_global::<TextWindow>()?.shown.as_ref()?;
@@ -623,8 +618,8 @@ fn read_shown(cx: &mut App) {
     let Some(text) = idle_text(cx) else {
         return;
     };
-    let Some(action) = read_aloud(cx) else {
-        log::debug!("text window: {} is not registered, not run", read_given::ID);
+    let Some(action) = ready_action(read_given::ID, cx) else {
+        log::debug!("text window: {} is not ready, not run", read_given::ID);
         return;
     };
     let given = Given {
@@ -691,6 +686,9 @@ struct TextView {
     /// When the window showed, the selection's place took text in a known app and a paste
     /// could work there (`System::pastes`): Paste is offered.
     pastes: bool,
+    /// The window's tooltips (`TextWindow::tips`); a view made without the installed window
+    /// (tests only) has its own, which never show.
+    tips: PopupTips,
     /// What the rule needs besides the text; the remembered one changes with a stored pick.
     languages: Languages,
     /// The Translate button for the text shown (`Languages::button`), made again only when that
@@ -711,6 +709,7 @@ impl TextView {
             model,
             read_aloud: false,
             pastes: false,
+            tips: PopupTips::default(),
             languages,
             translate: action_row::translate(None, &[], None),
             paragraphs: Vec::new(),
@@ -783,11 +782,7 @@ impl Render for TextView {
         let row = self.work.row(self.model);
         let line = action_row::line(&row, self.work.failure.as_ref());
         let close = t!("menus.window.close");
-        // A view drawn without the installed window (tests only) gets tooltips that never show.
-        let tips = cx
-            .try_global::<TextWindow>()
-            .map(|text| text.tips.clone())
-            .unwrap_or_default();
+        let tips = self.tips.clone();
         let header = toolcrab_ui::panel_top_row()
             .pl_3()
             .child(
@@ -2101,6 +2096,21 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn with_nothing_to_translate_into_the_first_right_button_shows_its_tooltip(
+        cx: &mut TestAppContext,
+    ) {
+        installed_over(desk, only_english, unstarted(), cx);
+        let tips = tips(cx);
+        show_text(translate::ID, ENGLISH, None, cx);
+        let selection = rect(300.0, 200.0, 200.0, 20.0);
+        let (frame, _) = place(Some(&origin(None, Some(selection))), &desk()).expect("a frame");
+        assert!(choose(&view(cx), cx), "no language to translate into");
+        hover(hosted(frame, cx), frame, "text-window-copy-tip");
+        let (text, _) = tips.shown().expect("the copy tooltip");
+        assert_eq!(text, toolcrab_ui::tooltip::text(t!("menus.edit.copy")));
+    }
+
     const ENGLISH: &str = "Yesterday evening we walked for a long time in the old park and \
         talked about our plans for the summer.";
     const RUSSIAN: &str = "Вчера вечером мы долго гуляли по старому парку и разговаривали о \
@@ -2470,9 +2480,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn while_a_run_is_at_work_both_buttons_are_disabled_and_a_click_does_nothing(
-        cx: &mut TestAppContext,
-    ) {
+    fn while_a_run_is_at_work_a_click_on_read_aloud_or_copy_does_nothing(cx: &mut TestAppContext) {
         let (rig, starts, pass) = gated("window-right-busy");
         let engine = rig.holder.engine();
         engine.reply(Reply::text("Hola"));
@@ -2636,7 +2644,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn while_a_run_is_at_work_paste_is_disabled_and_a_click_does_nothing(cx: &mut TestAppContext) {
+    fn while_a_run_is_at_work_a_click_on_paste_does_nothing(cx: &mut TestAppContext) {
         let (rig, starts, pass) = gated("window-paste-busy");
         let engine = rig.holder.engine();
         engine.reply(Reply::text("Hola"));

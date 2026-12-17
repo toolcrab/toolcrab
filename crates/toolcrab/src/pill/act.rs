@@ -19,9 +19,7 @@ use toolcrab_core::Settings;
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::selection::{Fetched, Inbox, Prepared, PressEngine};
 use toolcrab_platform::{AppId, CopyOffer, Editability, Pasteboard, Pid};
-use toolcrab_ui::feature::{
-    Given, Origin, SelectionAction, read_given, registered_actions, run_if_ready,
-};
+use toolcrab_ui::feature::{Given, Origin, SelectionAction, read_given, run_if_ready};
 use toolcrab_ui::{Lucide, copy, host, key};
 
 use super::{Events, Msg, PillSource};
@@ -103,10 +101,7 @@ fn selection_action(action: QuickAction) -> Option<&'static str> {
 
 /// The registered selection action that `action` runs, while it is ready.
 pub fn ready_action(action: QuickAction, cx: &App) -> Option<SelectionAction> {
-    let id = selection_action(action)?;
-    registered_actions(cx)
-        .into_iter()
-        .find(|registered| registered.id == id && (registered.ready)(cx))
+    toolcrab_ui::feature::ready_action(selection_action(action)?, cx)
 }
 
 /// How the quick action Read aloud stands with `settings` while its selection action is
@@ -636,6 +631,7 @@ mod tests {
     use toolcrab_core::selection::{CopiedState, NotPressed};
     use toolcrab_core::testing::{capture_logs, logged};
     use toolcrab_platform::{PasteboardContent, PasteboardRead};
+    use toolcrab_ui::feature::registered_actions;
     use toolcrab_ui::testing::register;
 
     use super::super::test_support::{
