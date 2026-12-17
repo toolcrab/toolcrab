@@ -290,7 +290,8 @@ impl Clicks {
 
     /// A click on the pin of `id` in the "…" menu of `service`, whose rows are `actions` (ids
     /// in rank order): `id` is shown as a button, or hidden while it is one (`settings::pin`),
-    /// stored after the click's turn; then the pill is laid out with that menu still open.
+    /// stored after the click's turn without the ids the registry does not know (it would
+    /// refuse the whole list); then the pill is laid out with that menu still open.
     /// Nothing runs; the pill stays and a button still acts.
     pub fn pin(&self, actions: &[&str], id: &str, service: &'static str, cx: &mut App) {
         let list = settings::read(cx).pinned;
@@ -300,7 +301,10 @@ impl Clicks {
             self.gestures,
             if on { "pins" } else { "unpins" }
         );
-        let list = settings::pin(actions, &list, id, on);
+        let list = crate::settings_window::known_words(
+            "selection.pinned",
+            settings::pin(actions, &list, id, on),
+        );
         self.store_then_menu(
             "selection.pinned",
             json!(list),

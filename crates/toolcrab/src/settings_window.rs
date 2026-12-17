@@ -396,7 +396,7 @@ fn registry_spec(name: &str) -> SettingSpec {
 
 /// `list` with only the words list setting `name` knows, each once: a word from another
 /// version would make the registry refuse the whole list, and this version never shows it.
-fn known_words(name: &str, list: Vec<String>) -> Vec<String> {
+pub(crate) fn known_words(name: &str, list: Vec<String>) -> Vec<String> {
     let Kind::List {
         members: Some(members),
     } = registry_spec(name).kind

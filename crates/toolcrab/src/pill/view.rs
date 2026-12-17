@@ -2385,6 +2385,75 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_pin_click_stores_the_list_without_an_id_the_registry_does_not_know(
+        cx: &mut TestAppContext,
+    ) {
+        let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
+        let (clicks, _receiver, _listener) = clicks(text_source("one two"), board.open());
+        quick_host(&ready, &runs, false, cx);
+        cx.update(|cx| {
+            crate::settings::update(cx, |settings| {
+                settings.set_key(
+                    toolcrab_clipboard::SELECTION,
+                    "pinned",
+                    vec!["from_a_newer.version".to_string()],
+                )
+            });
+            let actions = ["text.translate", "text.summarize"];
+            clicks.pin(&actions, "text.summarize", "text", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let list = serde_json::json!(["text.translate", "text.summarize"]);
+            let specs = crate::settings_commands::all(&[]);
+            let spec = toolcrab_core::setting::find(&specs, "selection.pinned").unwrap();
+            assert_eq!(toolcrab_core::setting::validate(spec, &list), Ok(()));
+            assert_eq!(stored(cx), [("selection.pinned".to_owned(), list)]);
+        });
+    }
+
+    #[gpui::test]
+    fn the_window_sinks_row_shows_the_stored_pinned_text_actions(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
+        let (inbox, events, engine) = (clicks.inbox, clicks.events, PressEngine::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            register(
+                vec![
+                    action("text.translate", &ready, &runs),
+                    action("text.summarize", &ready, &runs),
+                ],
+                cx,
+            );
+            for (pinned, shown_id, hidden) in [
+                (
+                    vec!["text.summarize".to_string()],
+                    "text.summarize",
+                    "text.translate",
+                ),
+                (Vec::new(), "text.translate", "text.summarize"),
+            ] {
+                let mut config = Settings::default();
+                config.set_key(toolcrab_clipboard::SELECTION, "pinned", pinned.clone());
+                crate::settings::store_for_test(cx, config);
+                let mut sink = WindowSink::new(Writes::default().open());
+                let view = sink.view(&shown(text_source("x")), &engine, &inbox, &events, cx);
+                let row: Vec<&str> = view
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        Part::Button(at) => Some(view.buttons[*at].button.id()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(row.contains(&shown_id), "{pinned:?}: {row:?}");
+                assert!(!row.contains(&hidden), "{pinned:?}: {row:?}");
+            }
+        });
+    }
+
+    #[gpui::test]
     fn the_more_menu_fits_every_language_in_both_sizes(cx: &mut TestAppContext) {
         use toolcrab_text::ui_contract::{summarize, translate};
         let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());

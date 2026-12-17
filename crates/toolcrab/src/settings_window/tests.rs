@@ -16,9 +16,11 @@ use toolcrab_clipboard::service::PasswordMode;
 use toolcrab_clipboard::ui::secret_logic::password_mode_choices;
 use toolcrab_core::ThemeMode;
 use toolcrab_core::setting::{self, AgentPermission, Place};
-use toolcrab_platform::Capabilities;
+use toolcrab_platform::{Capabilities, Capability};
 use toolcrab_ui::capture::CaptureMode;
-use toolcrab_ui::settings_page::{FIELD_MAX_W, STACKED_MAX_W, capped, setting_label};
+use toolcrab_ui::settings_page::{
+    Control, FIELD_MAX_W, Group, ReadBool, STACKED_MAX_W, Text, WriteBool, capped, setting_label,
+};
 
 #[test]
 fn every_page_id_is_distinct_and_a_feature_page_uses_the_feature_id() {
@@ -237,6 +239,157 @@ fn the_button_size_row_shows_only_while_the_buttons_are_on() {
     assert_eq!(settings_of(false), [json!("selection.buttons")]);
 }
 
+/// The Selection page's groups with `[selection] buttons` set to `buttons`.
+fn selection_groups(buttons: bool) -> Vec<Group> {
+    let mut config = Config::default();
+    config.set_key(toolcrab_clipboard::SELECTION, "buttons", buttons);
+    (super::app_pages::selection_page(true).groups)(&config, &Capabilities::ALL)
+}
+
+/// The checkboxes of the text actions shown as buttons, Translate's then Summarize's.
+fn pinned_boxes() -> Vec<(ReadBool, WriteBool)> {
+    let group = selection_groups(true).pop().unwrap();
+    group
+        .rows
+        .into_iter()
+        .map(|row| match row.control {
+            Control::Checkbox {
+                setting: "selection.pinned",
+                read,
+                write,
+            } => (read, write),
+            _ => panic!("not a checkbox of selection.pinned"),
+        })
+        .collect()
+}
+
+/// Stores `value` at `[selection] pinned` once the registry takes it, as the window's store.
+fn store_pinned(value: &Value, cx: &mut gpui::App) {
+    let spec = registry_spec("selection.pinned");
+    assert_eq!(setting::validate(&spec, value), Ok(()), "{value}");
+    let word = toml::Value::try_from(value).unwrap();
+    crate::settings::update(cx, |settings| {
+        settings.set_key(toolcrab_clipboard::SELECTION, "pinned", word)
+    });
+}
+
+#[test]
+fn the_selection_page_offers_the_text_actions_shown_as_buttons_after_the_size_row_by_rank() {
+    use toolcrab_text::ui_contract::{summarize, translate};
+    let groups = selection_groups(true);
+    let size_at = groups
+        .iter()
+        .position(|group| {
+            group
+                .rows
+                .iter()
+                .any(|row| row.label == Text::SettingLabel("selection.button_size"))
+        })
+        .unwrap();
+    assert_eq!(groups.len(), size_at + 2, "right after the size row, last");
+    let pinned = &groups[size_at + 1];
+    assert_eq!(
+        pinned.title.as_ref().map(Text::text),
+        Some(t!("settings.specs.selection.pinned.label").to_string()),
+        "titled with the setting's label"
+    );
+    let rows: Vec<(String, Option<Capability>)> = pinned
+        .rows
+        .iter()
+        .map(|row| (row.label.text(), row.needs))
+        .collect();
+    let row = |key: &str| (t!(key).to_string(), Some(Capability::SelectionCopy));
+    assert_eq!(
+        rows,
+        [row(translate::TITLE_KEY), row(summarize::TITLE_KEY)],
+        "the text actions in rank order; Read aloud's is alone in its service"
+    );
+}
+
+#[test]
+fn the_text_actions_shown_as_buttons_are_not_offered_while_the_buttons_are_off() {
+    let groups = selection_groups(false);
+    assert!(
+        groups
+            .iter()
+            .all(|group| group.title != Some(Text::SettingLabel("selection.pinned"))),
+        "no group of the text actions"
+    );
+    assert!(
+        !groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .any(|row| matches!(
+                row.control,
+                Control::Checkbox {
+                    setting: "selection.pinned",
+                    ..
+                }
+            ))
+    );
+}
+
+#[gpui::test]
+fn with_the_empty_default_the_first_text_action_reads_as_ticked_and_the_others_not(
+    cx: &mut gpui::TestAppContext,
+) {
+    let boxes = pinned_boxes();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::settings::store_for_test(cx, Config::default());
+        let ticked: Vec<bool> = boxes.iter().map(|(read, _)| read(cx)).collect();
+        assert_eq!(ticked, [true, false]);
+    });
+}
+
+#[gpui::test]
+fn ticking_and_unticking_the_text_actions_stores_the_pills_list(cx: &mut gpui::TestAppContext) {
+    use toolcrab_text::ui_contract::{summarize, translate};
+    let boxes = pinned_boxes();
+    let (translate_box, summarize_box) = (&boxes[0], &boxes[1]);
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::settings::store_for_test(cx, Config::default());
+        let value = (summarize_box.1)(true, cx);
+        assert_eq!(
+            value,
+            json!([translate::ID, summarize::ID]),
+            "from the default"
+        );
+        store_pinned(&value, cx);
+        let value = (translate_box.1)(false, cx);
+        assert_eq!(value, json!([summarize::ID]));
+        store_pinned(&value, cx);
+        assert!(!(translate_box.0)(cx) && (summarize_box.0)(cx));
+        let value = (summarize_box.1)(false, cx);
+        assert_eq!(value, json!([]), "none of the group's ids");
+        store_pinned(&value, cx);
+        assert!((translate_box.0)(cx), "the first reads as ticked again");
+        assert!(!(summarize_box.0)(cx));
+    });
+}
+
+#[gpui::test]
+fn an_id_of_another_version_in_the_stored_list_does_not_make_the_store_fail(
+    cx: &mut gpui::TestAppContext,
+) {
+    use toolcrab_text::ui_contract::{summarize, translate};
+    let boxes = pinned_boxes();
+    cx.update(|cx| {
+        let mut config = Config::default();
+        config.set_key(
+            toolcrab_clipboard::SELECTION,
+            "pinned",
+            vec!["from_a_newer.version".to_string()],
+        );
+        gpui_component::init(cx);
+        crate::settings::store_for_test(cx, config);
+        let value = (boxes[1].1)(true, cx);
+        assert_eq!(value, json!([translate::ID, summarize::ID]), "without it");
+        store_pinned(&value, cx);
+    });
+}
+
 #[test]
 fn the_selection_page_has_one_permission_row_while_the_buttons_or_a_quick_action_read() {
     let permission_rows = |buttons: bool, action: &str| {
@@ -384,7 +537,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("modules", 14),
             ("agents", 3),
             ("clipboard", 9),
-            ("selection", 4),
+            ("selection", 6),
             ("audio", 6),
             ("island", 35),
             ("color", 12),

@@ -342,7 +342,8 @@ pub fn island_page() -> PageSpec {
 /// The Selection page, right after Clipboard: what happens by itself when text is selected
 /// (`toolcrab_clipboard::ui::contract::selection_groups`, while Read aloud's selection action is
 /// `read_aloud_ready` or not, with its one permission row while a quick action is chosen or the
-/// buttons are on), then the buttons by the selection (`pill_group`). Every row needs the
+/// buttons are on), then the buttons by the selection (`pill_group`) and, while they are on,
+/// the text actions shown as buttons (`pinned_group`). Every row needs the
 /// selection-copy capability, so the page is not listed where the system cannot read
 /// selections.
 pub fn selection_page(read_aloud_ready: bool) -> PageSpec {
@@ -357,9 +358,53 @@ pub fn selection_page(read_aloud_ready: bool) -> PageSpec {
             let mut groups =
                 toolcrab_clipboard::ui::contract::selection_groups(settings, read_aloud, buttons);
             groups.push(pill_group(settings));
+            if buttons {
+                groups.extend(pinned_group());
+            }
             groups
         }),
     }
+}
+
+/// A checkbox per registered selection action of a service with more than one, by rank: it
+/// is a button in the pill (`[selection] pinned`, read and changed by the pill's own rule);
+/// none when no service has more than one.
+fn pinned_group() -> Option<Group> {
+    use crate::pill::settings::{pin, pinned, read};
+    const SETTING: &str = "selection.pinned";
+    let actions = crate::features::uis().selection_actions();
+    let service = |id: &'static str| id.split_once('.').map_or(id, |(service, _)| service);
+    let rows: Vec<Row> = actions
+        .iter()
+        .filter_map(|action| {
+            let id = action.id;
+            let group: Vec<&'static str> = actions
+                .iter()
+                .map(|other| other.id)
+                .filter(|other| service(other) == service(id))
+                .collect();
+            if group.len() < 2 {
+                return None;
+            }
+            let read_group = group.clone();
+            Some(
+                Row::new(
+                    Text::Key(action.title_key),
+                    Control::Checkbox {
+                        setting: SETTING,
+                        read: Rc::new(move |cx| {
+                            pinned(&read_group, &read(cx).pinned).contains(&id)
+                        }),
+                        write: Rc::new(move |on, cx| {
+                            json!(known_words(SETTING, pin(&group, &read(cx).pinned, id, on)))
+                        }),
+                    },
+                )
+                .needs(Some(Capability::SelectionCopy)),
+            )
+        })
+        .collect();
+    (!rows.is_empty()).then(|| Group::new().title(Text::SettingLabel(SETTING)).rows(rows))
 }
 
 /// The pill's switch and, while it is on, its size.
