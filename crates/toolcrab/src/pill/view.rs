@@ -343,6 +343,10 @@ pub struct PillView {
     menu_size: (f64, f64),
     /// The menu open, if any.
     opened: Option<Opened>,
+    /// The side the pill's menus open on (`Shown::menus`): an open menu is drawn against the
+    /// window's edge on that side and the row against the opposite edge, so the row stays put
+    /// while the window's frame and its view change a turn apart.
+    menus: CaretSide,
     clicks: Rc<Clicks>,
     tips: Vec<Tip>,
     /// Shows the tooltips beside the pill.
@@ -357,13 +361,13 @@ pub struct PillView {
     renders: usize,
 }
 
-/// A menu open on the pill: which, and where the row and the menu are drawn from the window's
-/// top left corner, in points.
+/// A menu open on the pill: which, and the row's and the menu's left edges from the window's
+/// left edge, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Opened {
     pub kind: MenuKind,
-    pub row: (f64, f64),
-    pub menu: (f64, f64),
+    pub row: f64,
+    pub menu: f64,
 }
 
 impl Opened {
@@ -373,8 +377,8 @@ impl Opened {
         let frame = placed.frame;
         Some(Self {
             kind,
-            row: (placed.row.x - frame.x, placed.row.y - frame.y),
-            menu: (menu.x - frame.x, menu.y - frame.y),
+            row: placed.row.x - frame.x,
+            menu: menu.x - frame.x,
         })
     }
 }
@@ -392,6 +396,7 @@ impl PillView {
             header: SharedString::default(),
             menu_size: (0.0, 0.0),
             opened: None,
+            menus: CaretSide::Above,
             clicks: Rc::new(clicks),
             tips: Vec::new(),
             popup_tips: PopupTips::default(),
@@ -488,7 +493,7 @@ impl PillView {
                             .child(row.name.clone()),
                     ),
             )
-            .on_click(move |_, _, cx| clicks.choose(action, cx));
+            .on_click(move |_, _, cx| clicks.toggle(action, cx));
             div().debug_selector(move || holder).child(button)
         });
         toolcrab_ui::popup_surface(
@@ -726,28 +731,35 @@ impl Render for PillView {
             px(metrics.radius as f32),
             cx,
         )
+        .debug_selector(|| "pill-row".into())
         .children(parts);
-        let at = |element: gpui::Div, (left, top): (f64, f64), (width, height): (f64, f64)| {
-            element
+        let at = |element: gpui::Div, left: f64, top: bool, (width, height): (f64, f64)| {
+            let element = element
                 .absolute()
                 .left(px(left as f32))
-                .top(px(top as f32))
                 .w(px(width as f32))
-                .h(px(height as f32))
+                .h(px(height as f32));
+            if top {
+                element.top_0()
+            } else {
+                element.bottom_0()
+            }
         };
+        let menus_on_top = self.menus == CaretSide::Above;
         let (row_at, menu) = match self.opened {
             Some(opened) => {
                 let menu = match opened.kind {
                     MenuKind::Quick => self.quick_menu(cx),
                 };
-                (opened.row, Some(at(menu, opened.menu, self.menu_size)))
+                let menu = at(menu, opened.menu, menus_on_top, self.menu_size);
+                (opened.row, Some(menu))
             }
-            None => ((0.0, 0.0), None),
+            None => (0.0, None),
         };
         div()
             .size_full()
             .relative()
-            .child(at(row, row_at, self.size))
+            .child(at(row, row_at, !menus_on_top, self.size))
             .children(menu)
     }
 }
@@ -835,6 +847,7 @@ impl WindowSink {
         PillView {
             still: (self.reduce_motion)(),
             popup_tips: self.tips.clone(),
+            menus: shown.menus,
             ..PillView::new(layout, clicks)
         }
     }
@@ -846,6 +859,7 @@ impl PillSink for WindowSink {
         let shape = PillShape {
             size: layout.size,
             lead: layout.lead,
+            menu_height: layout.menu.map_or(0.0, |(_, size)| size.1),
         };
         self.laid = Some(layout);
         shape
@@ -914,7 +928,7 @@ impl PillSink for WindowSink {
 mod tests {
     use std::cell::Cell;
 
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point};
     use toolcrab_core::Settings;
     use toolcrab_core::selection::CopiedState;
     use toolcrab_core::testing::{capture_logs, logged};
@@ -1481,8 +1495,8 @@ mod tests {
         window.update(|_, cx| act::quick_action(cx))
     }
 
-    /// The quick action now laid out for `three_buttons` and, when `open`, its quick menu open
-    /// below the row.
+    /// The quick action now laid out for `three_buttons` and, when `open`, its quick menu open,
+    /// both at the window's left edge.
     fn quick_laid(
         open: bool,
         ready: &Rc<Cell<bool>>,
@@ -1500,13 +1514,13 @@ mod tests {
         );
         let opened = open.then_some(Opened {
             kind: MenuKind::Quick,
-            row: (0.0, 0.0),
-            menu: (0.0, laid.size.1 + super::super::menu::GAP),
+            row: 0.0,
+            menu: 0.0,
         });
         (laid, opened)
     }
 
-    /// The pill of `quick_laid` in a window holding its row and its open menu.
+    /// The pill of `quick_laid` in a window holding its row and its open menu below it.
     fn quick_pill<'a>(
         clicks: Clicks,
         open: bool,
@@ -1517,13 +1531,14 @@ mod tests {
         let (laid, opened) = cx.update(|cx| quick_laid(open, ready, runs, cx));
         let size = match (opened, laid.menu) {
             (Some(opened), Some((_, menu))) => (
-                laid.size.0.max(opened.menu.0 + menu.0),
-                opened.menu.1 + menu.1,
+                laid.size.0.max(opened.menu + menu.0),
+                laid.size.1 + super::super::menu::GAP + menu.1,
             ),
             _ => laid.size,
         };
         let pill = cx.new(|_| PillView {
             opened,
+            menus: CaretSide::Below,
             ..PillView::new(laid, clicks)
         });
         let (_, window) = cx.add_window_view(|_, _| Frame {
@@ -1593,6 +1608,30 @@ mod tests {
         click_on(window, "pill-pill.copy");
         assert!(clicked(&mut receiver), "a button still acts");
         assert_eq!(board.written(), [("one two".into(), false, false)]);
+    }
+
+    #[gpui::test]
+    fn a_menu_row_click_asks_for_the_menu_closed_only_after_the_setting_is_stored(
+        cx: &mut TestAppContext,
+    ) {
+        let (ready, runs, board) = (Rc::new(Cell::new(true)), Runs::default(), Writes::default());
+        let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
+        quick_host(&ready, &runs, false, cx);
+        cx.update(|cx| {
+            clicks.toggle(QuickAction::Copy, cx);
+            assert!(receiver.try_recv().is_err(), "nothing asked in the click");
+            assert!(stored(cx).is_empty(), "nothing stored in the click");
+        });
+        cx.run_until_parked();
+        let stored = cx.update(|cx| stored(cx));
+        assert_eq!(
+            stored,
+            [(
+                "selection.quick_action".to_owned(),
+                serde_json::json!("copy")
+            )]
+        );
+        assert_eq!(menu_asked(&mut receiver), [None], "asked once, after");
     }
 
     #[gpui::test]
@@ -1831,8 +1870,8 @@ mod tests {
             let (_, menu) = laid.menu.expect("a menu");
             let opened = Opened {
                 kind: MenuKind::Quick,
-                row: (0.0, 0.0),
-                menu: (0.0, laid.size.1),
+                row: 0.0,
+                menu: 0.0,
             };
             let size = (laid.size.0.max(menu.0), laid.size.1 + menu.1);
             let (clicks, _receiver, _listener) =
@@ -1841,6 +1880,7 @@ mod tests {
                 size,
                 pill: cx.new(|_| PillView {
                     opened: Some(opened),
+                    menus: CaretSide::Below,
                     ..PillView::new(laid, clicks)
                 }),
             });
@@ -1856,6 +1896,96 @@ mod tests {
                 let bounds = window.debug_bounds(title).expect("drawn");
                 assert!(bounds.right() <= right, "{locale}: {title} cut");
             }
+        }
+    }
+
+    /// The pill of `quick_laid` with its menus on `menus`, the menu drawn when `open`, in a
+    /// window of `size`: the window's, the row's and the menu's bounds.
+    fn anchored(
+        menus: CaretSide,
+        open: bool,
+        size: (f64, f64),
+        cx: &mut TestAppContext,
+    ) -> (Bounds<Pixels>, Bounds<Pixels>, Option<Bounds<Pixels>>) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        let (laid, opened) = cx.update(|cx| quick_laid(open, &ready, &runs, cx));
+        let (clicks, _receiver, _listener) =
+            clicks(text_source("one two"), Writes::default().open());
+        let (_, window) = cx.add_window_view(|_, cx| Frame {
+            size,
+            pill: cx.new(|_| PillView {
+                opened,
+                menus,
+                ..PillView::new(laid, clicks)
+            }),
+        });
+        window.run_until_parked();
+        let frame = Bounds::new(
+            point(px(0.0), px(0.0)),
+            gpui::size(px(size.0 as f32), px(size.1 as f32)),
+        );
+        let row = window.debug_bounds("pill-row").expect("the row drawn");
+        (frame, row, window.debug_bounds("pill-menu"))
+    }
+
+    /// The row's and the grown window's sizes of the pill of `quick_laid` with its menu open.
+    fn row_and_grown(cx: &mut TestAppContext) -> ((f64, f64), (f64, f64)) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        quick_host(&ready, &runs, false, cx);
+        let laid = cx.update(|cx| quick_laid(true, &ready, &runs, cx).0);
+        let (_, menu) = laid.menu.expect("a menu");
+        let grown = (
+            laid.size.0.max(menu.0),
+            laid.size.1 + super::super::menu::GAP + menu.1,
+        );
+        (laid.size, grown)
+    }
+
+    #[gpui::test]
+    fn the_row_is_drawn_against_the_window_edge_opposite_its_menus_and_the_menu_against_theirs(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, grown) = row_and_grown(cx);
+        let (frame, row, menu) = anchored(CaretSide::Above, true, grown, cx);
+        let menu = menu.expect("the menu drawn");
+        assert_eq!(
+            row.bottom(),
+            frame.bottom(),
+            "menus above: the row at the bottom"
+        );
+        assert_eq!(menu.top(), frame.top(), "the menu at the top");
+        let (frame, row, menu) = anchored(CaretSide::Below, true, grown, cx);
+        let menu = menu.expect("the menu drawn");
+        assert_eq!(row.top(), frame.top(), "menus below: the row at the top");
+        assert_eq!(menu.bottom(), frame.bottom(), "the menu at the bottom");
+    }
+
+    #[gpui::test]
+    fn the_row_keeps_its_place_whichever_lands_first_the_new_view_or_the_new_frame(
+        cx: &mut TestAppContext,
+    ) {
+        let (size, grown) = row_and_grown(cx);
+        for menus in [CaretSide::Above, CaretSide::Below] {
+            // Against its edge: the gap to it, and the left edge and the size.
+            let against = |(frame, row, _): (Bounds<Pixels>, Bounds<Pixels>, _)| {
+                let gap = match menus {
+                    CaretSide::Above => frame.bottom() - row.bottom(),
+                    CaretSide::Below => row.top() - frame.top(),
+                };
+                (gap, row.left(), row.size)
+            };
+            let settled = against(anchored(menus, true, grown, cx));
+            assert_eq!(settled.0, px(0.0), "{menus:?}: at its edge");
+            let row_in_grown = against(anchored(menus, false, grown, cx));
+            let menu_in_row = against(anchored(menus, true, size, cx));
+            assert_eq!(
+                row_in_grown, settled,
+                "{menus:?}: the row-only view, grown window"
+            );
+            assert_eq!(
+                menu_in_row, settled,
+                "{menus:?}: the menu's view, row-sized window"
+            );
         }
     }
 
@@ -2178,6 +2308,7 @@ mod tests {
                 height: 36.0,
             },
             away: CaretSide::Above,
+            menus: CaretSide::Above,
             copied: CopiedState::Empty,
             came: Instant::now(),
         }

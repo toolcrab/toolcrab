@@ -60,6 +60,28 @@ impl Placed {
             frame: union(row, menu),
         }
     }
+
+    /// The row at `row` with the menu open at `menu` kept open, now of `size`: its x and its
+    /// side of the row stay, and so does its edge nearest the row; it is not placed under its
+    /// button or pushed in again.
+    pub fn kept(row: ScreenRect, menu: ScreenRect, size: (f64, f64)) -> Self {
+        let y = if menu.y < row.y {
+            menu.y + menu.height - size.1
+        } else {
+            menu.y
+        };
+        let menu = ScreenRect {
+            x: menu.x,
+            y,
+            width: size.0,
+            height: size.1,
+        };
+        Self {
+            row,
+            menu: Some(menu),
+            frame: union(row, menu),
+        }
+    }
 }
 
 /// The smallest rect holding `a` and `b`.
@@ -161,6 +183,30 @@ mod tests {
         let placed = placed(narrow, (60.0, 28.0), (160.0, 100.0), CaretSide::Below);
         assert_eq!(placed.menu, Some(rect(840.0, 340.0, 160.0, 100.0)));
         assert_eq!(placed.frame, rect(840.0, 300.0, 160.0, 140.0));
+    }
+
+    #[test]
+    fn a_menu_kept_open_keeps_its_x_and_side_and_takes_its_new_size_though_its_button_moved() {
+        let wider = rect(400.0, 300.0, 330.0, 36.0);
+        let moved = (230.0, 58.0);
+        for prefer in [CaretSide::Above, CaretSide::Below] {
+            let open = placed(ROW, SPAN, SIZE, prefer).menu.expect("a menu");
+            let kept = Placed::kept(wider, open, (120.0, 80.0));
+            let menu = kept.menu.expect("a menu");
+            assert_eq!(kept.row, wider, "the row is kept");
+            assert_eq!(menu.x, open.x, "{prefer:?}: its x");
+            assert_eq!((menu.width, menu.height), (120.0, 80.0), "the new size");
+            match prefer {
+                CaretSide::Above => assert_eq!(menu.y + menu.height, ROW.y - GAP),
+                CaretSide::Below => assert_eq!(menu.y, ROW.y + ROW.height + GAP),
+            }
+            assert!(holds(kept.frame, wider) && holds(kept.frame, menu));
+            let anew = placed(wider, moved, SIZE, prefer).menu.expect("a menu");
+            assert_eq!(
+                anew.x, 630.0,
+                "{prefer:?}: one that opens is under its button"
+            );
+        }
     }
 
     #[test]

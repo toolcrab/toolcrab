@@ -264,16 +264,10 @@ impl Clicks {
         self.events.send(Msg::Menu(menu));
     }
 
-    /// A click on the quick menu's row of `action`: switches the quick action (`toggle`), then
-    /// the menu closes, the pill laid out with the quick action stored by then.
-    pub fn choose(&self, action: QuickAction, cx: &mut App) {
-        self.toggle(action, cx);
-        self.menu(None);
-    }
-
-    /// The global quick action becomes `action`, or nothing when it is `action` already, stored
-    /// the way a Settings control stores it after the click's turn. The pill stays open and a
-    /// button still acts.
+    /// A click on the quick menu's row of `action`: the global quick action becomes `action`, or
+    /// nothing when it is `action` already, stored the way a Settings control stores it after
+    /// the click's turn; then the menu closes, the pill laid out with the quick action stored.
+    /// The pill stays open and a button still acts.
     pub fn toggle(&self, action: QuickAction, cx: &mut App) {
         let old = quick_action(cx);
         let new = if old == action {
@@ -287,7 +281,23 @@ impl Clicks {
             old.as_config(),
             new.as_config()
         );
-        cx.defer(move |cx| host::store("selection.quick_action", json!(new.as_config()), cx));
+        self.store_then_menu("selection.quick_action", json!(new.as_config()), None, cx);
+    }
+
+    /// Stores `value` at `key` after the click's turn, then asks for `menu` open, in that order
+    /// in one deferred call: the re-layout reads the stored value.
+    fn store_then_menu(
+        &self,
+        key: &'static str,
+        value: serde_json::Value,
+        menu: Option<MenuKind>,
+        cx: &mut App,
+    ) {
+        let events = self.events.clone();
+        cx.defer(move |cx| {
+            host::store(key, value, cx);
+            events.send(Msg::Menu(menu));
+        });
     }
 
     fn log_click(&self, button: &PillButton, len: Option<usize>) {

@@ -56,6 +56,8 @@ pub struct Shown {
     pub frame: ScreenRect,
     /// The side away from the selection, where its tooltips go so as not to cover it.
     pub away: CaretSide,
+    /// The side all its menus open on while it is shown (`menus_side`).
+    pub menus: CaretSide,
     /// What the hub keeps of a press of the app's Copy for the gesture now.
     pub copied: CopiedState,
     /// When the worker got the gesture's end (`Candidate::came`).
@@ -78,12 +80,23 @@ fn away(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> Car
     }
 }
 
-/// A pill's size in points and its lead: the distance from its left edge to the centre of its
-/// first button, the point that goes right above the pointer.
+/// The side all the menus of a pill whose row is at `row` in `visible` open on, `tallest` the
+/// height of its tallest menu: `away` where that one fits, else as `preferred_side` says. A
+/// menu no taller lands on this side too when `Placed::with_menu` gets it as `prefer`: it fits
+/// there when the tallest did, and when the tallest fitted on neither side this is the roomier
+/// one, which `preferred_side` gives again.
+fn menus_side(row: ScreenRect, visible: ScreenRect, tallest: f64, away: CaretSide) -> CaretSide {
+    toolcrab_platform::preferred_side(row, visible, tallest, menu::GAP, away)
+}
+
+/// A pill's size in points, its lead: the distance from its left edge to the centre of its
+/// first button, the point that goes right above the pointer, and the height of its tallest
+/// menu (0 without one).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PillShape {
     pub size: (f64, f64),
     pub lead: f64,
+    pub menu_height: f64,
 }
 
 /// The pill shown laid out again: its row's size and, with a menu, the span of the button it
@@ -298,6 +311,14 @@ fn system_watches(events: &Events, shown: &Arc<AtomicBool>, last_key: &LastKey) 
     }
 }
 
+/// Where a shown pill is: its parts, the menu open on it, and the side its menus open on.
+#[derive(Debug, Clone, Copy)]
+struct ShownAt {
+    placed: Placed,
+    open: Option<MenuKind>,
+    menus: CaretSide,
+}
+
 /// The pill, a global: the listener, the worker and the watches while on, and the pill shown.
 /// They run while its window is wanted (`[selection] buttons`) or the quick action Read aloud
 /// is. Main thread only.
@@ -313,8 +334,8 @@ pub struct Pill {
     run: u64,
     running: Option<Running>,
     closer: Closer,
-    /// Where the pill shown now is, and the side away from its selection.
-    placed: Option<(Placed, CaretSide)>,
+    /// Where the pill shown now is, its menu open, and the side its menus open on.
+    placed: Option<ShownAt>,
     /// Where the pointer was last seen since the pill shown now showed.
     pointer: Option<(f64, f64)>,
     /// Whether a pill is shown, for the watches' callbacks.
@@ -542,14 +563,15 @@ impl Pill {
                 self.pointer = Some(at);
                 self.close_with(Event::Pressed(at), cx);
                 // A press beside an open menu, inside the pill, closes the menu alone.
-                if let Some((
-                    Placed {
-                        row,
-                        menu: Some(menu),
-                        ..
-                    },
-                    _,
-                )) = self.placed
+                if let Some(ShownAt {
+                    placed:
+                        Placed {
+                            row,
+                            menu: Some(menu),
+                            ..
+                        },
+                    ..
+                }) = self.placed
                     && !row.contains(at)
                     && !menu.contains(at)
                 {
@@ -621,11 +643,20 @@ impl Pill {
         }
         self.shown.store(true, Ordering::SeqCst);
         let side = away(frame, origin.rect, origin.pointer);
-        self.placed = Some((Placed::row(frame), side));
+        let menus = match toolcrab_platform::display_under(frame, &displays) {
+            Some(display) => menus_side(frame, display.visible, shape.menu_height, side),
+            None => side,
+        };
+        self.placed = Some(ShownAt {
+            placed: Placed::row(frame),
+            open: None,
+            menus,
+        });
         self.pointer = None;
         let shown = Shown {
             gestures,
             away: side,
+            menus,
             source: candidate.source,
             origin: candidate.origin,
             frame,
@@ -666,30 +697,44 @@ impl Pill {
         }
     }
 
-    /// Lays the pill shown out again with `menu` open: its row stays where it is, a menu goes
-    /// beside it (`Placed::with_menu`), and the closer gets the new frame, its time kept.
+    /// Lays the pill shown out again with `menu` open: its row stays where it is but for a new
+    /// width, which is pushed into its display sideways; the same menu still open keeps its
+    /// place (`Placed::kept`), a menu that opens goes beside the row on the pill's menus' side
+    /// (`Placed::with_menu`); the closer gets the new frame, its time kept.
     fn relayout(&mut self, menu: Option<MenuKind>, cx: &mut App) {
-        let Some((placed, side)) = self.placed else {
+        let Some(at) = self.placed else {
             return;
         };
         let Some(reshaped) = self.sink.reshape(menu, cx) else {
             return;
         };
-        let row = ScreenRect {
-            width: reshaped.size.0,
-            ..placed.row
-        };
+        let was = at.placed.row;
         let displays = (self.platform.displays)();
-        let placed = match (
-            reshaped.menu,
-            toolcrab_platform::display_under(row, &displays),
-        ) {
-            (Some((span, size)), Some(display)) => {
-                Placed::with_menu(row, span, size, display.visible, side)
+        let display = toolcrab_platform::display_under(was, &displays);
+        let mut row = ScreenRect {
+            width: reshaped.size.0,
+            ..was
+        };
+        if row.width != was.width
+            && let Some(display) = display
+        {
+            let band = ScreenRect {
+                y: row.y,
+                height: row.height,
+                ..display.visible
+            };
+            row = toolcrab_platform::pushed_in(row.x, row.y, (row.width, row.height), band);
+        }
+        let open = menu.filter(|_| reshaped.menu.is_some());
+        let placed = match (reshaped.menu, at.placed.menu, display) {
+            (Some((_, size)), Some(menu), _) if open == at.open => Placed::kept(row, menu, size),
+            (Some((span, size)), _, Some(display)) => {
+                Placed::with_menu(row, span, size, display.visible, at.menus)
             }
             _ => Placed::row(row),
         };
-        self.placed = Some((placed, side));
+        let open = open.filter(|_| placed.menu.is_some());
+        self.placed = Some(ShownAt { placed, open, ..at });
         self.closer
             .reframe(placed.frame, self.pointer, Instant::now());
         self.sink.place(placed, cx);
@@ -839,6 +884,7 @@ mod tests {
             gestures: u64,
             frame: ScreenRect,
             away: CaretSide,
+            menus: CaretSide,
             rect_found: bool,
         },
         Closed(CloseReason),
@@ -849,9 +895,14 @@ mod tests {
     const MENU_SPAN: (f64, f64) = (120.0, 28.0);
     const MENU_SIZE: (f64, f64) = (100.0, 90.0);
 
-    /// What the sink was told, and apart the countdowns it was told.
+    /// What the sink was told, apart the countdowns it was told, and how much wider than
+    /// `PILL_SIZE` its `reshape` lays the row out, its ⚡ button as much wider.
     #[derive(Clone, Default)]
-    struct Recorder(Rc<RefCell<Vec<Told>>>, Rc<RefCell<Vec<Countdown>>>);
+    struct Recorder(
+        Rc<RefCell<Vec<Told>>>,
+        Rc<RefCell<Vec<Countdown>>>,
+        Rc<Cell<f64>>,
+    );
 
     /// The size every test pill is.
     const PILL_SIZE: (f64, f64) = (180.0, 36.0);
@@ -863,6 +914,7 @@ mod tests {
             PillShape {
                 size: PILL_SIZE,
                 lead: PILL_LEAD,
+                menu_height: MENU_SIZE.1,
             }
         }
 
@@ -871,14 +923,16 @@ mod tests {
                 gestures: shown.gestures,
                 frame: shown.frame,
                 away: shown.away,
+                menus: shown.menus,
                 rect_found: shown.origin.rect.is_some(),
             });
         }
 
         fn reshape(&mut self, menu: Option<MenuKind>, _: &App) -> Option<Reshaped> {
+            let wider = self.2.get();
             Some(Reshaped {
-                size: PILL_SIZE,
-                menu: menu.map(|_| (MENU_SPAN, MENU_SIZE)),
+                size: (PILL_SIZE.0 + wider, PILL_SIZE.1),
+                menu: menu.map(|_| ((MENU_SPAN.0, MENU_SPAN.1 + wider), MENU_SIZE)),
             })
         }
 
@@ -1231,11 +1285,11 @@ mod tests {
         (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
     }
 
-    /// The last pill `rig` showed, its quick menu opened now: the row's rect, the side away from
-    /// the selection, and where the menu went.
+    /// The last pill `rig` showed, its quick menu opened now: the row's rect, the side its
+    /// menus open on, and where the menu went.
     fn menu_opened(rig: &Rig, cx: &mut TestAppContext) -> (ScreenRect, CaretSide, Placed) {
-        let Some((frame, away)) = rig.told().into_iter().rev().find_map(|told| match told {
-            Told::Shown { frame, away, .. } => Some((frame, away)),
+        let Some((frame, menus)) = rig.told().into_iter().rev().find_map(|told| match told {
+            Told::Shown { frame, menus, .. } => Some((frame, menus)),
             _ => None,
         }) else {
             panic!("not shown")
@@ -1244,11 +1298,183 @@ mod tests {
         let Some(Told::Placed(placed)) = rig.told().pop() else {
             panic!("{:?}", rig.told())
         };
-        (frame, away, placed)
+        (frame, menus, placed)
+    }
+
+    /// A pill shown for a selection at `rect`, its quick menu opened: as `menu_opened`, with the
+    /// side away from the selection.
+    fn opened_by(
+        rig: &Rig,
+        rect: ScreenRect,
+        cx: &mut TestAppContext,
+    ) -> (ScreenRect, CaretSide, CaretSide, Placed) {
+        assert!(rig.selection.click());
+        let mut found = candidate(inbox(cx).gestures(), Some(APP));
+        found.origin.rect = Some(rect);
+        let run = run(cx);
+        send(
+            Msg::Found {
+                run,
+                candidate: found,
+            },
+            cx,
+        );
+        let Some(Told::Shown { away, .. }) = rig.told().pop() else {
+            panic!("not shown: {:?}", rig.told())
+        };
+        let (row, menus, placed) = menu_opened(rig, cx);
+        (row, away, menus, placed)
+    }
+
+    #[test]
+    fn the_menus_side_is_away_where_the_tallest_fits_else_the_other_and_a_smaller_menu_lands_there_too()
+     {
+        let visible = ScreenRect {
+            x: 0.0,
+            y: 25.0,
+            width: 1000.0,
+            height: 700.0,
+        };
+        let row = |y: f64| ScreenRect {
+            x: 400.0,
+            y,
+            width: 300.0,
+            height: 36.0,
+        };
+        let (tallest, smaller) = (200.0, (90.0, 60.0));
+        for (at, away, menus) in [
+            (300.0, CaretSide::Above, CaretSide::Above),
+            (300.0, CaretSide::Below, CaretSide::Below),
+            (120.0, CaretSide::Above, CaretSide::Below),
+            (600.0, CaretSide::Below, CaretSide::Above),
+        ] {
+            let decided = menus_side(row(at), visible, tallest, away);
+            assert_eq!(decided, menus, "a row at {at}, away {away:?}");
+            let menu = Placed::with_menu(row(at), (200.0, 28.0), smaller, visible, decided)
+                .menu
+                .expect("a menu");
+            let above = menu.y + menu.height <= at;
+            assert_eq!(
+                above,
+                decided == CaretSide::Above,
+                "{at}: the smaller one too"
+            );
+        }
     }
 
     #[gpui::test]
-    fn with_the_menu_open_the_row_stays_the_frame_holds_both_and_the_menu_is_away_from_the_selection(
+    fn a_pill_above_a_selection_near_the_top_opens_its_menus_below_and_tips_stay_above(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        let near_top = ScreenRect {
+            x: 200.0,
+            y: 60.0,
+            width: 400.0,
+            height: 20.0,
+        };
+        let (row, away, menus, placed) = opened_by(&rig, near_top, cx);
+        assert!(
+            row.y + row.height <= near_top.y,
+            "the pill above the selection"
+        );
+        assert_eq!(away, CaretSide::Above, "the tooltips' side");
+        assert_eq!(menus, CaretSide::Below, "no room above for the menu");
+        let menu = placed.menu.expect("open");
+        assert_eq!(
+            menu.y,
+            row.y + row.height + menu::GAP,
+            "the menu below the row"
+        );
+        let roomy = ScreenRect {
+            y: 400.0,
+            ..near_top
+        };
+        let (_, away, menus, _) = opened_by(&rig, roomy, cx);
+        assert_eq!((away, menus), (CaretSide::Above, CaretSide::Above));
+    }
+
+    /// Sets the pill shown at `row`, its menu closed.
+    fn shown_at(row: ScreenRect, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let at = cx.global_mut::<Pill>().placed.as_mut().expect("shown");
+            (at.placed, at.open) = (Placed::row(row), None);
+        });
+    }
+
+    fn placed_now(rig: &Rig) -> Placed {
+        match rig.told().pop() {
+            Some(Told::Placed(placed)) => placed,
+            other => panic!("not placed: {other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    fn a_row_that_gets_wider_is_pushed_into_its_display_sideways_and_one_that_does_not_stays(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        rig.shown(cx);
+        let edge = ScreenRect {
+            x: 1920.0 - PILL_SIZE.0 - 10.0,
+            y: 500.0,
+            width: PILL_SIZE.0,
+            height: PILL_SIZE.1,
+        };
+        shown_at(edge, cx);
+        rig.told.2.set(60.0);
+        send(Msg::Menu(None), cx);
+        let row = placed_now(&rig).row;
+        assert_eq!(row.x + row.width, 1920.0, "its right edge at the display's");
+        assert_eq!(
+            (row.y, row.width, row.height),
+            (edge.y, edge.width + 60.0, edge.height)
+        );
+        let roomy = ScreenRect { x: 600.0, ..edge };
+        shown_at(roomy, cx);
+        send(Msg::Menu(None), cx);
+        assert_eq!(
+            placed_now(&rig).row.x,
+            roomy.x,
+            "with room its left edge stays"
+        );
+        let wide = ScreenRect {
+            width: edge.width + 60.0,
+            ..edge
+        };
+        shown_at(wide, cx);
+        send(Msg::Menu(Some(MenuKind::Quick)), cx);
+        assert_eq!(
+            placed_now(&rig).row,
+            wide,
+            "a menu opens: the row as it was"
+        );
+        send(Msg::Menu(None), cx);
+        assert_eq!(placed_now(&rig).row, wide, "and closes");
+    }
+
+    #[gpui::test]
+    fn the_same_menu_asked_while_open_keeps_its_place_and_a_closed_one_opens_under_its_button(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = on(cx);
+        rig.shown(cx);
+        let (row, _, placed) = menu_opened(&rig, cx);
+        let open = placed.menu.expect("open");
+        rig.told.2.set(40.0);
+        send(Msg::Menu(Some(MenuKind::Quick)), cx);
+        let kept = placed_now(&rig);
+        assert_eq!(kept.row.width, row.width + 40.0, "the row wider");
+        assert_eq!(kept.menu, Some(open), "the menu where it was");
+        send(Msg::Menu(None), cx);
+        send(Msg::Menu(Some(MenuKind::Quick)), cx);
+        let anew = placed_now(&rig).menu.expect("open");
+        assert_eq!(anew.x, row.x + MENU_SPAN.0, "under its button");
+        assert_ne!(anew.x, open.x, "placed anew");
+    }
+
+    #[gpui::test]
+    fn with_the_menu_open_the_row_stays_the_frame_holds_both_and_the_menu_is_on_the_menus_side(
         cx: &mut TestAppContext,
     ) {
         let rig = on(cx);
@@ -1256,7 +1482,7 @@ mod tests {
             |cx: &mut TestAppContext| cx.update(|cx| cx.global::<Pill>().closer.countdown());
         rig.shown(cx);
         let before = countdown(cx);
-        let (row, away, placed) = menu_opened(&rig, cx);
+        let (row, menus, placed) = menu_opened(&rig, cx);
         assert_eq!(placed.row, row, "the row in the same place");
         let menu = placed.menu.expect("the menu open");
         let frame = placed.frame;
@@ -1269,7 +1495,7 @@ mod tests {
                 "{frame:?} holds {rect:?}"
             );
         }
-        match away {
+        match menus {
             CaretSide::Above => assert!(menu.y + menu.height < row.y, "above: {menu:?}"),
             CaretSide::Below => assert!(menu.y > row.y + row.height, "below: {menu:?}"),
         }
@@ -1343,7 +1569,7 @@ mod tests {
         rig.shown(cx);
         menu_opened(&rig, cx);
         rig.shown(cx);
-        let placed = cx.update(|cx| cx.global::<Pill>().placed.map(|(placed, _)| placed));
+        let placed = cx.update(|cx| cx.global::<Pill>().placed.map(|at| at.placed));
         assert_eq!(placed.and_then(|placed| placed.menu), None);
     }
 

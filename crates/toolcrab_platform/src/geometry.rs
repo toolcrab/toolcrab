@@ -388,7 +388,7 @@ fn fit(size: (f64, f64), visible: ScreenRect) -> (f64, f64) {
 
 /// A rect of `size` at `(x, y)`, moved the least to be inside `visible` (its left and top edges
 /// win when it is larger).
-fn pushed_in(x: f64, y: f64, (width, height): (f64, f64), visible: ScreenRect) -> ScreenRect {
+pub fn pushed_in(x: f64, y: f64, (width, height): (f64, f64), visible: ScreenRect) -> ScreenRect {
     ScreenRect {
         x: x.min(visible.x + visible.width - width).max(visible.x),
         y: y.min(visible.y + visible.height - height).max(visible.y),
