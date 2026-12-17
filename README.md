@@ -2,7 +2,8 @@
 
 Toolcrab is a small desktop utility for macOS, Windows and Linux, written in Rust with GPUI and
 gpui-component. It keeps a searchable clipboard history, sets the volume of each app that plays
-sound, turns speech into text on your computer, and bundles a few other everyday tools. Every
+sound, turns speech into text on your computer, shows buttons by the text you select on macOS
+(copy, paste, read aloud, translate, summarize), and bundles a few other everyday tools. Every
 action is also a command for the terminal (`toolcrab …`) and for AI agents (`toolcrab mcp`).
 
 Project page and downloads: <https://toolcrab.github.io/toolcrab/>
@@ -43,6 +44,8 @@ disconnects the agents itself.
 | Media controls | Play / pause, next and previous, like the keyboard's media keys. |
 | Dictation | Speak, and the speech becomes text on this computer (whisper.cpp). See below. |
 | Read aloud (Mac with Apple silicon) | Reads the selected text or the clipboard aloud in a voice on this computer. See below. |
+| Buttons at the selection (macOS) | Copy, Paste (the clipboard over the selection, in text you can edit), Read aloud, Translate and Summarize next to the text you select in any app, grouped by service; a service with several actions shows its pinned ones and a "…" menu of all of them, and ⚡ chooses what happens at every selection. Translate and Summarize open a small window where the answer grows, with Undo, Cancel, a language menu, and Copy, Paste and Read aloud for the text shown (the last two where they can work). |
+| Text | The text model on this computer (Gemma 4 E4B by default, through llama.cpp), downloaded once in Settings → Text model. Translate and Summarize at a selection and Dictation's text actions run on it. |
 | Processes and ports | What listens on a port and what uses CPU or memory, with a safe Stop (then Force stop). |
 | Homebrew (macOS, Linux) | The packages you installed and which are outdated, with Upgrade and Update Homebrew after a confirmation. It checks on open, on Refresh and every few hours, with `brew outdated` / `brew info`, after `brew update` when the package index is older than the check interval (6 hours unless you change it). It never installs or upgrades by itself. |
 
@@ -75,7 +78,9 @@ out and their tooltip says why. A short sound says that the reading starts, anot
 there is nothing to read or it failed, and a third at the end when the text was cut (after
 20,000 characters). When a reading is refused or fails, a system notification also says why, so
 VoiceOver reads the reason. Read selection reads the text selected in the app you were in; an
-app that gives its text only through Copy needs Copy first, then Read clipboard. While a reading
+app that gives its text only through Copy needs Copy first, then Read clipboard. On macOS, Read
+aloud among the buttons at a selection, and the quick action of Settings → Selection set to Read
+aloud (`[selection] quick_action = "read_aloud"`), start a reading too. While a reading
 runs, a player bar shows at the bottom centre to the end; until the first sound, after a move
 until that part sounds, and when the sound ran out before the next part is made, it shows
 "Preparing speech…" with a spinner. A heading is read
@@ -139,6 +144,7 @@ what this system offers.
 | Hide windows from screen capture | yes | yes | no |
 | Dictation panel at the text caret | yes | yes | no |
 | Read aloud | Apple silicon | no | no |
+| Buttons at the selection | yes | no | no |
 | Hotkeys, pasting | yes | yes | through the desktop portal, where it offers them |
 | Keep awake | yes | yes | through the desktop portal, else the session's screensaver interface (KDE, Xfce) |
 

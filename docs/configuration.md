@@ -115,12 +115,17 @@ quick_action = "nothing"       # "nothing"; "copy": the selection goes to the cl
 read_only = true               # with a quick action: text that cannot be edited, in every
                                # app
 fields = false                 # with a quick action: text in text fields, in every app
-buttons = true                 # Read aloud, Translate, Summarize, Copy and Paste buttons
+buttons = true                 # Copy, Paste, Read aloud, Translate and Summarize buttons
                                # next to the text you select, in every app; they close by
                                # themselves after 6 seconds. Translate and Summarize need
-                               # the text model (Settings → Text model)
+                               # the text model (Settings → Text model). The buttons are
+                               # grouped by service; they show below the selection in an
+                               # app that shows a panel of its own above it (Claude's
+                               # desktop app), and also at a click that selects a field's
+                               # whole text (a browser's address)
 button_size = "compact"        # those buttons: "compact" or "large"
-pinned = []                    # the text actions shown as buttons, e.g. ["text.translate",
+pinned = []                    # the ids of the text actions shown as buttons (the ticks
+                               # of Settings → Selection), e.g. ["text.translate",
                                # "text.summarize"]; the others are in the … menu; empty:
                                # the first one
 
@@ -321,8 +326,8 @@ one wins.
 
 | Used in | Ids |
 | --- | --- |
-| `[features]` | `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media` |
-| `[popover] quick`, `[island] quick` | `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate` |
+| `[features]` | `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media`, `read_aloud`, `text` |
+| `[popover] quick`, `[island] quick` | `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate`, `read_aloud.read_selection`, `read_aloud.read_clipboard` |
 | `[island] widgets`, `[window] home_widgets` | `cpu`, `gpu`, `memory`, `media`, `timer`, `output` |
 
 - A widget shows only while its feature runs.

@@ -43,7 +43,7 @@ toolcrab clipboard list --limit 5                  # the five newest entries
 toolcrab clipboard app-rule com.apple.Notes never  # stop saving what is copied in Notes
 toolcrab clipboard get <id> --reveal               # show a likely password (masked in list and get)
 
-# Audio, timer, keep awake, dictation, read aloud, processes, Homebrew
+# Audio, timer, keep awake, dictation, read aloud, text, processes, Homebrew
 toolcrab audio set Music 50                        # play Music at half its volume
 toolcrab audio device-balance -20                  # move the output device's balance a little left
 toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
@@ -54,6 +54,10 @@ toolcrab dictation list --query invoice            # the dictations that mention
 toolcrab read_aloud read-clipboard                 # read the clipboard's text aloud
 toolcrab read_aloud stop                           # stop the reading
 toolcrab read_aloud pause                          # pause the reading; toolcrab read_aloud resume goes on
+toolcrab text status                               # the text models' files and which one is chosen
+toolcrab text model-download                       # download the chosen text model (or name one)
+toolcrab text model-cancel                         # stop that download; the next one resumes it
+toolcrab text model-delete gemma-4-e2b             # delete a text model's downloaded file
 toolcrab processes ports 3000                      # what listens on ports matching 3000
 toolcrab homebrew outdated                         # outdated packages (checks first if needed)
 toolcrab homebrew refresh                          # read the Homebrew lists again, then list them
@@ -321,7 +325,7 @@ Which tool runs a command never changes what Toolcrab itself allows an agent.
 | destructive | delete, clear, reset, cancel, discard a recording, remove a replacement or a voice phrase, stop a process |
 
 Open-world are the two Homebrew reads (a check runs `brew update` first when the package index
-is older than the check interval, and `brew` downloads its index when it has no copy yet), the dictation's model downloads, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
+is older than the check interval, and `brew` downloads its index when it has no copy yet), the dictation's model downloads, `text.model_download`, `read_aloud.model_download`, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
 to the app.
 
 ### Reporting a bug through an agent

@@ -25,8 +25,8 @@ app, the Windows installer, the `.deb` and the AppImage) carries this file, the 
 ## Downloaded at run time, not shipped
 
 The models are not part of the repository or of a build. The app downloads one only when you
-ask for it (Settings → Dictation or Read aloud, or `dictation.model_download` /
-`dictation.text_model_download` / `read_aloud.model_download`),
+ask for it (Settings → Dictation, Read aloud or Text model, or `dictation.model_download` /
+`dictation.text_model_download` / `read_aloud.model_download` / `text.model_download`),
 from the pinned Hugging Face URL below, and checks its size and SHA-256. Each model keeps its own
 licence and terms.
 
