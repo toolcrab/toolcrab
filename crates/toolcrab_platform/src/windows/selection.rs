@@ -1,0 +1,831 @@
+//! Copy on select on Windows. A low-level mouse hook (`WH_MOUSE_LL`) on a thread of its own
+//! only sends what the left button did to `pump_gestures_except`, on a second thread, which
+//! asks the top-level windows front to back and drops presses on Toolcrab's own windows
+//! (`selection_model::own_press`). `read`, `read_click`, `pressed_in_field` and
+//! `selection_bounds` ask UI Automation on the calling thread, which gets COM for the call: the
+//! focused element of the app in front, else the element under the release point, each with
+//! its nearest parents (`selection_model::walk`), for a text pattern's selection. A password
+//! field is never read, an app with higher rights than ours is not asked, the app's Copy is
+//! never pressed. A browser builds its tree when first asked: until then `warming` tells it.
+//! The rules live in `selection_model`.
+
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use ::windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use ::windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY};
+use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use ::windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
+    SafeArrayUnaccessData,
+};
+use ::windows::Win32::System::Threading::GetCurrentThreadId;
+use ::windows::Win32::UI::Accessibility::{
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTextRange, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+};
+use ::windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, VK_CONTROL, VK_SHIFT};
+use ::windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, ES_MULTILINE, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetMessageW,
+    GetWindowLongPtrW, GetWindowRect, HC_ACTION, IsIconic, IsWindowVisible, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WS_EX_TRANSPARENT,
+};
+use ::windows::core::Interface;
+use anyhow::{Context, Result};
+
+use super::imaging::Com;
+use super::screens::{PixelRect, primary_scale, to_global};
+use super::selection_model::{
+    self, Control, Ends, OnScreen, Seen, Walked, Warming, focus_counts, point_counts, to_pixels,
+    to_points,
+};
+use super::{apps, monitors, paste};
+use crate::select_read::{self, ClickVerdict, Field, MAX_PARENTS, READ_BUDGET};
+use crate::{
+    ClickRead, GestureInput, Pid, ScreenRect, Selected, SelectionEnd, SelectionGesture,
+    SelectionRead, SelectionSource, SelectionWatch, WindowFrame, pump_gestures_except,
+};
+
+/// How long UI Automation waits for an app to connect, and for each answer: a hung app costs a
+/// read at most about this much past its deadline.
+const ASK_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// When each app was first asked, shared by every source of the process.
+static WARMING: LazyLock<Mutex<Warming>> = LazyLock::new(Mutex::default);
+
+fn warming() -> std::sync::MutexGuard<'static, Warming> {
+    WARMING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether UI Automation can be created here, for `selection_copy`: never in a test build, so
+/// no test reads another app or hooks the mouse.
+#[allow(dead_code)]
+pub(crate) fn support() -> crate::Support {
+    if cfg!(any(test, feature = "test-support")) {
+        return crate::Support::Absent;
+    }
+    if Uia::new().is_ok() {
+        crate::Support::Available
+    } else {
+        crate::Support::Absent
+    }
+}
+
+/// The selections of other apps through UI Automation.
+pub(crate) struct WindowsSelection;
+
+impl SelectionSource for WindowsSelection {
+    fn watch(
+        &self,
+        on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
+    ) -> Result<Box<dyn SelectionWatch>> {
+        let (sender, events) = mpsc::channel();
+        let scale = Arc::new(AtomicU64::new(on_screen().1.to_bits()));
+        // SAFETY: takes nothing.
+        let double_click = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+        let pump_scale = scale.clone();
+        std::thread::Builder::new()
+            .name("selection gestures".into())
+            .spawn(move || {
+                let _pixels = Pixels::start();
+                let own = std::process::id();
+                let windows = || {
+                    let (windows, scale) = on_screen();
+                    pump_scale.store(scale.to_bits(), Ordering::Relaxed);
+                    selection_model::others(&windows, own)
+                };
+                let ours = |at| selection_model::own_press(at, &on_screen().0, own);
+                pump_gestures_except(events, double_click, windows, ours, on_gesture);
+            })
+            .context("cannot start the selection gesture thread")?;
+        let (started, start) = mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name("selection mouse hook".into())
+            .spawn(move || run_hook(sender, scale, started))
+            .context("cannot start the mouse hook thread")?;
+        match start.recv() {
+            Ok(Ok(thread_id)) => Ok(Box::new(WindowsSelectionWatch {
+                hook: Some((thread_id, thread)),
+            })),
+            Ok(Err(error)) => {
+                let _ = thread.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                anyhow::bail!("the mouse hook thread ended before it started")
+            }
+        }
+    }
+
+    fn read(&self, end: SelectionEnd) -> Result<Option<Selected>> {
+        let started = Instant::now();
+        let Some(front) = Front::now("selection read") else {
+            return Ok(None);
+        };
+        let since = warming().asked(front.pid, started);
+        let uia = Uia::new()?;
+        let walked = uia.search(&front, end.at, started + READ_BUDGET, |element| {
+            if let Some(seen) = selection_model::unreadable(password(element)) {
+                return seen;
+            }
+            let Some(pattern) = text_pattern(element) else {
+                return Seen::NoPattern;
+            };
+            let text = selected_text(&pattern);
+            if text.is_empty() {
+                Seen::Empty
+            } else {
+                Seen::Found((text, element.clone()))
+            }
+        });
+        let ms = started.elapsed().as_millis();
+        let found = match walked {
+            Walked::Found((text, element), route) => {
+                warming().read(front.pid, true, since);
+                let pid = element_pid(&element);
+                let read = SelectionRead {
+                    text,
+                    app: pid.and_then(|pid| apps::owning_app(Pid(pid))?.app_id),
+                    editability: selection_model::editability(
+                        read_only(&element),
+                        control(&element),
+                        browser(&element),
+                    ),
+                    blocks: Vec::new(),
+                };
+                log::debug!(
+                    "selection read: {} chars by {route} in {}, {ms} ms",
+                    read.text.chars().count(),
+                    app_name(pid),
+                );
+                Some(Selected::Text(read))
+            }
+            Walked::Password => {
+                warming().read(front.pid, true, since);
+                log::debug!(
+                    "selection read: a password field in {}",
+                    app_name(Some(front.pid))
+                );
+                None
+            }
+            Walked::Nothing { pattern } => {
+                warming().read(front.pid, pattern, since);
+                log::debug!(
+                    "selection read: nothing in {}, {} text pattern, {ms} ms",
+                    app_name(Some(front.pid)),
+                    if pattern { "a" } else { "no" },
+                );
+                None
+            }
+        };
+        Ok(found)
+    }
+
+    fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
+        let (Some(from), Some(at)) = (end.from, end.at) else {
+            log::debug!("click read: the click has no press or release point");
+            return Ok(ClickRead::Nothing);
+        };
+        let deadline = Instant::now() + READ_BUDGET;
+        let in_time = || Instant::now() < deadline;
+        let Some(front) = Front::now("click read") else {
+            return Ok(ClickRead::Nothing);
+        };
+        warming().asked(front.pid, Instant::now());
+        let uia = Uia::new()?;
+        let Some(focused) = uia.focused(&front) else {
+            log::debug!(
+                "click read: no focused element in {}",
+                app_name(Some(front.pid))
+            );
+            return Ok(ClickRead::Nothing);
+        };
+        let field = field_of(&focused);
+        let pattern = || in_time().then(|| text_pattern(&focused)).flatten();
+        let ends = Cell::new(None);
+        let verdict = select_read::click_verdict(
+            field,
+            || {
+                let [press, release] = uia.frame_holds(&focused, [from, at]);
+                (press, release)
+            },
+            || {
+                ends.set(pattern().and_then(|pattern| field_ends(&pattern)));
+                ends.get()
+                    .map(|ends| selection_model::click_numbers(ends).0)
+            },
+            || {
+                ends.get()
+                    .map(|ends| selection_model::click_numbers(ends).1)
+            },
+        );
+        let text = (verdict == ClickVerdict::Whole)
+            .then(pattern)
+            .flatten()
+            .map(|pattern| selected_text(&pattern))
+            .filter(|text| !text.is_empty());
+        let pid = element_pid(&focused);
+        log::debug!(
+            "click read: focus {:?}, {verdict:?}, {} in {}",
+            field,
+            if text.is_some() {
+                "text read"
+            } else {
+                "no text"
+            },
+            app_name(pid),
+        );
+        Ok(match (verdict, text) {
+            (ClickVerdict::Whole, Some(text)) => ClickRead::Selected(SelectionRead {
+                text,
+                app: pid.and_then(|pid| apps::owning_app(Pid(pid))?.app_id),
+                editability: selection_model::editability(
+                    read_only(&focused),
+                    control(&focused),
+                    browser(&focused),
+                ),
+                blocks: Vec::new(),
+            }),
+            (ClickVerdict::Soon, _) => ClickRead::Soon,
+            _ => ClickRead::Nothing,
+        })
+    }
+
+    fn pressed_in_field(&self, end: SelectionEnd) -> bool {
+        let Some(from) = end.from else {
+            return false;
+        };
+        let Some(front) = Front::now("field press") else {
+            return false;
+        };
+        warming().asked(front.pid, Instant::now());
+        let Ok(uia) = Uia::new() else {
+            return false;
+        };
+        let Some(focused) = uia.focused(&front) else {
+            return false;
+        };
+        let field = field_of(&focused);
+        let inside =
+            select_read::field_refusal(field, || uia.frame_holds(&focused, [from])[0]).is_none();
+        log::debug!(
+            "field press: focus {field:?}, press inside {} in {}",
+            if inside { "yes" } else { "no" },
+            app_name(element_pid(&focused)),
+        );
+        inside
+    }
+
+    fn copy_key_held(&self) -> bool {
+        paste::is_down(VK_CONTROL.0)
+    }
+
+    fn front(&self) -> Option<Pid> {
+        front_window().map(|(_, pid)| Pid(pid))
+    }
+
+    fn warming(&self) -> Option<(Pid, Duration)> {
+        let (_, pid) = front_window()?;
+        let since = warming().warming(pid, Instant::now())?;
+        Some((Pid(pid), since))
+    }
+}
+
+/// The rect of the selection on screen in global points: the union of the selected ranges'
+/// rectangles, found as `read` finds the text; `None` when no app gives one.
+pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
+    if !crate::capabilities().selection_copy.usable() {
+        return None;
+    }
+    let started = Instant::now();
+    let front = Front::now("selection bounds")?;
+    warming().asked(front.pid, started);
+    let uia = Uia::new().ok()?;
+    let walked = uia.search(&front, at, started + READ_BUDGET, |element| {
+        if let Some(seen) = selection_model::unreadable(password(element)) {
+            return seen;
+        }
+        let Some(pattern) = text_pattern(element) else {
+            return Seen::NoPattern;
+        };
+        let rects = selected_ranges(&pattern)
+            .iter()
+            .filter(|range| !collapsed(range))
+            .flat_map(rectangles)
+            .collect::<Vec<f64>>();
+        match selection_model::union(&rects) {
+            Some(rect) => Seen::Found((rect, rects.len() / 4)),
+            None => Seen::Empty,
+        }
+    });
+    let Walked::Found((rect, count), route) = walked else {
+        log::debug!(
+            "selection bounds: none, {} ms",
+            started.elapsed().as_millis()
+        );
+        return None;
+    };
+    log::debug!(
+        "selection bounds: {count} rects by {route} in {}, {} ms",
+        app_name(Some(front.pid)),
+        started.elapsed().as_millis()
+    );
+    Some(to_global(rect, uia.scale))
+}
+
+/// The foreground window and its process; `None` without one.
+fn front_window() -> Option<(HWND, u32)> {
+    // SAFETY: takes nothing; the handle may be null.
+    let window = unsafe { GetForegroundWindow() };
+    let pid = (!window.is_invalid()).then(|| apps::window_pid(window))?;
+    (pid != 0).then_some((window, pid))
+}
+
+/// The app in front, as a read may ask it.
+struct Front {
+    pid: u32,
+    /// Its window's process and those of its child windows (a packaged app's frame).
+    pids: Vec<u32>,
+}
+
+impl Front {
+    /// The app in front, `None` (logged under `what`) when there is none, it is Toolcrab or it
+    /// runs with higher rights than ours, which Windows keeps us from asking.
+    fn now(what: &str) -> Option<Self> {
+        let Some((window, pid)) = front_window() else {
+            log::debug!("{what}: no window in front");
+            return None;
+        };
+        if pid == std::process::id() {
+            return None;
+        }
+        if paste::out_of_reach(pid) {
+            log::debug!("{what}: the app in front runs with higher rights, not asked");
+            return None;
+        }
+        let mut pids = vec![pid];
+        pids.extend(apps::child_pids(window));
+        Some(Self { pid, pids })
+    }
+}
+
+/// This thread's coordinates in device pixels while it lives, as `monitors` reads them.
+struct Pixels(DPI_AWARENESS_CONTEXT);
+
+impl Pixels {
+    fn start() -> Self {
+        // SAFETY: plain value; the context this thread had is put back on drop.
+        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+    }
+}
+
+impl Drop for Pixels {
+    fn drop(&mut self) {
+        // SAFETY: plain value; the context this thread had (a failed first call gave null,
+        // which this call refuses).
+        let _ = unsafe { SetThreadDpiAwarenessContext(self.0) };
+    }
+}
+
+/// UI Automation on this thread for one call: dropped before COM is let go.
+struct Uia {
+    automation: IUIAutomation,
+    walker: IUIAutomationTreeWalker,
+    /// Device pixels per global point.
+    scale: f64,
+    _pixels: Pixels,
+    _com: Com,
+}
+
+impl Uia {
+    fn new() -> Result<Self> {
+        let com = Com::init()?;
+        let pixels = Pixels::start();
+        // SAFETY: a registered class id; the object is released when dropped, before COM.
+        let automation: IUIAutomation =
+            unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
+                .context("creating UI Automation")?;
+        if let Ok(timed) = automation.cast::<IUIAutomation2>() {
+            let ms = ASK_TIMEOUT.as_millis() as u32;
+            // SAFETY: plain values on a live object.
+            unsafe {
+                let _ = timed.SetConnectionTimeout(ms);
+                let _ = timed.SetTransactionTimeout(ms);
+            }
+        }
+        // SAFETY: a live object.
+        let walker = unsafe { automation.ControlViewWalker() }.context("no tree walker")?;
+        Ok(Self {
+            automation,
+            walker,
+            scale: primary_scale(&monitors::monitors()),
+            _pixels: pixels,
+            _com: com,
+        })
+    }
+
+    /// The focused element when it belongs to `front`.
+    fn focused(&self, front: &Front) -> Option<IUIAutomationElement> {
+        // SAFETY: a live object.
+        let focused = unsafe { self.automation.GetFocusedElement() }.ok()?;
+        focus_counts(element_pid(&focused), &front.pids, std::process::id()).then_some(focused)
+    }
+
+    /// The element at `at` (global points) unless it is Toolcrab's.
+    fn element_at(&self, at: (f64, f64)) -> Option<IUIAutomationElement> {
+        let (x, y) = to_pixels(at, self.scale);
+        // SAFETY: a live object; a plain point.
+        let element = unsafe { self.automation.ElementFromPoint(POINT { x, y }) }.ok()?;
+        point_counts(element_pid(&element), std::process::id()).then_some(element)
+    }
+
+    /// `selection_model::walk` from the focused element of `front`, else from the element at
+    /// `at`, until `deadline`.
+    fn search<T>(
+        &self,
+        front: &Front,
+        at: Option<(f64, f64)>,
+        deadline: Instant,
+        seen: impl FnMut(&IUIAutomationElement) -> Seen<T>,
+    ) -> Walked<T> {
+        selection_model::walk(
+            self.focused(front),
+            || at.and_then(|at| self.element_at(at)),
+            MAX_PARENTS,
+            // SAFETY: live objects.
+            |element| unsafe { self.walker.GetParentElement(element) }.ok(),
+            seen,
+            || Instant::now() < deadline,
+        )
+    }
+
+    /// Whether `element`'s frame holds each of `points` (global points); all `false` when it
+    /// tells none.
+    fn frame_holds<const N: usize>(
+        &self,
+        element: &IUIAutomationElement,
+        points: [(f64, f64); N],
+    ) -> [bool; N] {
+        // SAFETY: a live object.
+        let Ok(frame) = (unsafe { element.CurrentBoundingRectangle() }) else {
+            return [false; N];
+        };
+        let frame = monitors::pixel_rect(frame);
+        points.map(|point| selection_model::holds(frame, to_pixels(point, self.scale)))
+    }
+}
+
+/// The process of `element`.
+fn element_pid(element: &IUIAutomationElement) -> Option<u32> {
+    // SAFETY: a live object.
+    let pid = unsafe { element.CurrentProcessId() }.ok()?;
+    u32::try_from(pid).ok().filter(|pid| *pid != 0)
+}
+
+/// Whether `element` is a password field; `None` when it does not answer.
+fn password(element: &IUIAutomationElement) -> Option<bool> {
+    // SAFETY: a live object.
+    unsafe { element.CurrentIsPassword() }
+        .ok()
+        .map(|password| password.as_bool())
+}
+
+fn control(element: &IUIAutomationElement) -> Control {
+    // SAFETY: a live object.
+    match unsafe { element.CurrentControlType() } {
+        Ok(kind) if kind == UIA_EditControlTypeId => Control::Edit,
+        Ok(kind) if kind == UIA_DocumentControlTypeId => Control::Document,
+        _ => Control::Other,
+    }
+}
+
+/// Its value pattern's `IsReadOnly`; `None` without one.
+fn read_only(element: &IUIAutomationElement) -> Option<bool> {
+    // SAFETY: a live object; the pattern is released when dropped.
+    unsafe {
+        let value: IUIAutomationValuePattern =
+            element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+        value
+            .CurrentIsReadOnly()
+            .ok()
+            .map(|read_only| read_only.as_bool())
+    }
+}
+
+/// Whether `element` belongs to a browser engine's page.
+fn browser(element: &IUIAutomationElement) -> bool {
+    // SAFETY: a live object.
+    unsafe { element.CurrentFrameworkId() }
+        .is_ok_and(|framework| selection_model::browser_framework(&framework.to_string()))
+}
+
+/// What `element` is to a click's read; an edit's lines are told by its window's style.
+fn field_of(element: &IUIAutomationElement) -> Field {
+    let control = control(element);
+    let multi_line = control == Control::Edit
+        // SAFETY: a live object; a gone or foreign window gives 0.
+        && unsafe { element.CurrentNativeWindowHandle() }.is_ok_and(|window| {
+            !window.is_invalid()
+                && unsafe { GetWindowLongPtrW(window, GWL_STYLE) } & ES_MULTILINE as isize != 0
+        });
+    selection_model::field(password(element), control, multi_line, read_only(element))
+}
+
+fn text_pattern(element: &IUIAutomationElement) -> Option<IUIAutomationTextPattern> {
+    // SAFETY: a live object; the pattern is released when dropped.
+    unsafe { element.GetCurrentPatternAs(UIA_TextPatternId) }.ok()
+}
+
+/// The ranges `pattern` has selected, in order.
+fn selected_ranges(pattern: &IUIAutomationTextPattern) -> Vec<IUIAutomationTextRange> {
+    // SAFETY: live objects; each range is released when dropped.
+    unsafe {
+        let Ok(ranges) = pattern.GetSelection() else {
+            return Vec::new();
+        };
+        let count = ranges.Length().unwrap_or(0);
+        (0..count)
+            .filter_map(|index| ranges.GetElement(index).ok())
+            .collect()
+    }
+}
+
+/// The text `pattern` has selected, up to `MAX_TEXT_UNITS` (`selection_model::joined`).
+fn selected_text(pattern: &IUIAutomationTextPattern) -> String {
+    let mut taken = 0;
+    let mut texts = Vec::new();
+    for range in selected_ranges(pattern) {
+        let Some(left) = selection_model::units_left(taken) else {
+            break;
+        };
+        // SAFETY: a live object.
+        let Ok(text) = (unsafe { range.GetText(left) }) else {
+            continue;
+        };
+        taken += text.len();
+        texts.push(text.to_string());
+    }
+    selection_model::joined(texts)
+}
+
+/// Where the one selected range of `pattern` lies in its text; `None` without exactly one.
+fn field_ends(pattern: &IUIAutomationTextPattern) -> Option<Ends> {
+    let [selected] = <[IUIAutomationTextRange; 1]>::try_from(selected_ranges(pattern)).ok()?;
+    // SAFETY: live objects.
+    unsafe {
+        let whole = pattern.DocumentRange().ok()?;
+        let compare = |own, other: &IUIAutomationTextRange, theirs| {
+            selected.CompareEndpoints(own, other, theirs).ok()
+        };
+        Some(Ends {
+            at_start: compare(
+                TextPatternRangeEndpoint_Start,
+                &whole,
+                TextPatternRangeEndpoint_Start,
+            )? == 0,
+            at_end: compare(
+                TextPatternRangeEndpoint_End,
+                &whole,
+                TextPatternRangeEndpoint_End,
+            )? == 0,
+            empty: collapsed(&selected),
+            field_empty: whole.GetText(1).ok()?.is_empty(),
+        })
+    }
+}
+
+/// Whether `range` selects nothing: a caret, whose rectangle a browser still gives.
+fn collapsed(range: &IUIAutomationTextRange) -> bool {
+    // SAFETY: live objects.
+    unsafe {
+        range.CompareEndpoints(
+            TextPatternRangeEndpoint_Start,
+            range,
+            TextPatternRangeEndpoint_End,
+        )
+    }
+    .is_ok_and(|order| order == 0)
+}
+
+/// `range`'s bounding rectangles as UI Automation gives them: four values each.
+fn rectangles(range: &IUIAutomationTextRange) -> Vec<f64> {
+    // SAFETY: a live object; the array is ours and destroyed once below.
+    let Ok(array) = (unsafe { range.GetBoundingRectangles() }) else {
+        return Vec::new();
+    };
+    if array.is_null() {
+        return Vec::new();
+    }
+    let values = doubles(array);
+    // SAFETY: the array came from the call above and is not used again.
+    let _ = unsafe { SafeArrayDestroy(array) };
+    values
+}
+
+/// The doubles of a one-dimensional `SAFEARRAY` of `VT_R8`.
+fn doubles(array: *const SAFEARRAY) -> Vec<f64> {
+    // SAFETY: `array` is a live one-dimensional array of doubles; its data is read only between
+    // the access and the unaccess, and copied out.
+    unsafe {
+        let (Ok(lower), Ok(upper)) = (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1))
+        else {
+            return Vec::new();
+        };
+        let count = usize::try_from(upper - lower + 1).unwrap_or(0);
+        let mut data = std::ptr::null_mut();
+        if count == 0 || SafeArrayAccessData(array, &raw mut data).is_err() {
+            return Vec::new();
+        }
+        let values = std::slice::from_raw_parts(data as *const f64, count).to_vec();
+        let _ = SafeArrayUnaccessData(array);
+        values
+    }
+}
+
+/// The app of process `pid` for the log.
+fn app_name(pid: Option<u32>) -> String {
+    let Some(pid) = pid else {
+        return "an unknown app".into();
+    };
+    apps::owning_app(Pid(pid))
+        .and_then(|app| app.app_id)
+        .map_or_else(|| format!("process {pid}"), |app| app.to_string())
+}
+
+/// The top-level windows on screen now, front to back, in global points, and the device pixels
+/// per point. Asks the window manager only: no app can hang it.
+fn on_screen() -> (Vec<OnScreen>, f64) {
+    let scale = primary_scale(&monitors::monitors());
+    let windows = apps::top_level_windows()
+        .into_iter()
+        .filter(|window| {
+            // SAFETY: a window that is gone answers no.
+            let shown =
+                unsafe { IsWindowVisible(*window).as_bool() && !IsIconic(*window).as_bool() };
+            shown && !apps::cloaked(*window)
+        })
+        .filter_map(|window| {
+            let frame = frame(window)?;
+            // SAFETY: a window that is gone answers 0.
+            let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+            Some(OnScreen {
+                frame: WindowFrame {
+                    id: window.0 as usize as u32,
+                    frame: to_global(frame, scale),
+                },
+                pid: apps::window_pid(window),
+                click_through: style & WS_EX_TRANSPARENT.0 as isize != 0,
+            })
+        })
+        .collect();
+    (windows, scale)
+}
+
+/// `window`'s frame as drawn, without the invisible resize borders, else as `GetWindowRect`
+/// tells it.
+fn frame(window: HWND) -> Option<PixelRect> {
+    let mut rect = RECT::default();
+    // SAFETY: the attribute is a RECT written into the live local.
+    let drawn = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut rect).cast(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    // SAFETY: `rect` is a live RECT; a gone window makes the call fail, not write.
+    if drawn.is_err() && unsafe { GetWindowRect(window, &raw mut rect) }.is_err() {
+        return None;
+    }
+    Some(monitors::pixel_rect(rect))
+}
+
+/// What the mouse hook keeps on its thread.
+struct Hook {
+    events: Sender<(GestureInput, Instant)>,
+    /// Device pixels per global point, as the gesture thread last saw them.
+    scale: Arc<AtomicU64>,
+    /// The left button is down: a move is a drag.
+    held: Cell<bool>,
+}
+
+thread_local! {
+    static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+}
+
+/// The mouse hook: sends what the left button did (injected input too: a remote desktop, a
+/// pen) and passes every event on unchanged.
+unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for `HC_ACTION` a low-level mouse hook's `lparam` points to the event.
+        let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        HOOK.with_borrow(|hook| {
+            if let Some(hook) = hook {
+                hook.take(wparam.0 as u32, event.pt);
+            }
+        });
+    }
+    // SAFETY: the event this hook was given, passed on as it came.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+impl Hook {
+    fn take(&self, message: u32, pixel: POINT) {
+        let at = || {
+            let scale = f64::from_bits(self.scale.load(Ordering::Relaxed));
+            to_points((pixel.x, pixel.y), scale)
+        };
+        let input = match message {
+            WM_LBUTTONDOWN => {
+                self.held.set(true);
+                GestureInput::Down {
+                    at: at(),
+                    shift: paste::is_down(VK_SHIFT.0),
+                }
+            }
+            WM_MOUSEMOVE if self.held.get() => GestureInput::Drag { at: at() },
+            WM_LBUTTONUP => {
+                self.held.set(false);
+                GestureInput::Up { at: at() }
+            }
+            _ => return,
+        };
+        let _ = self.events.send((input, Instant::now()));
+    }
+}
+
+/// The hook thread: installs the hook, reports its id or why it could not through `started`,
+/// pumps messages (the hook runs within them) until `WM_QUIT`, and removes it, which ends the
+/// gesture thread.
+fn run_hook(
+    events: Sender<(GestureInput, Instant)>,
+    scale: Arc<AtomicU64>,
+    started: mpsc::SyncSender<Result<u32>>,
+) {
+    let _pixels = Pixels::start();
+    let mut message = MSG::default();
+    // SAFETY: `message` is a live MSG; this only makes the thread's message queue exist, so a
+    // `WM_QUIT` posted from now on is kept.
+    let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
+    // SAFETY: takes nothing, returns this thread's id.
+    let thread_id = unsafe { GetCurrentThreadId() };
+    HOOK.set(Some(Hook {
+        events,
+        scale,
+        held: Cell::new(false),
+    }));
+    // SAFETY: `on_mouse` stays valid for the process; the hook runs on this thread, which pumps
+    // messages, and is removed below before the thread ends.
+    let hook = unsafe {
+        SetWindowsHookExW(
+            WH_MOUSE_LL,
+            Some(on_mouse),
+            GetModuleHandleW(None).ok().map(Into::into),
+            0,
+        )
+    };
+    let hook = match hook {
+        Ok(hook) => hook,
+        Err(error) => {
+            HOOK.set(None);
+            let _ = started.send(Err(anyhow::anyhow!("cannot watch the mouse: {error}")));
+            return;
+        }
+    };
+    let _ = started.send(Ok(thread_id));
+    // SAFETY: `message` is a live MSG; the loop ends on WM_QUIT (0) or an error (-1).
+    while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {}
+    // SAFETY: the hook was installed on this thread and is removed once.
+    let _ = unsafe { UnhookWindowsHookEx(hook) };
+    HOOK.set(None);
+}
+
+/// A running watch: dropping it removes the hook and so ends both threads.
+struct WindowsSelectionWatch {
+    hook: Option<(u32, JoinHandle<()>)>,
+}
+
+impl SelectionWatch for WindowsSelectionWatch {}
+
+impl Drop for WindowsSelectionWatch {
+    fn drop(&mut self) {
+        if let Some((thread_id, thread)) = self.hook.take() {
+            // SAFETY: plain values; posting to a thread that already ended only fails.
+            let _ = unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            let _ = thread.join();
+        }
+    }
+}

@@ -37,7 +37,7 @@ pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
 mod select_gesture;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod select_read;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod selection_text;
@@ -1281,13 +1281,17 @@ pub fn caret() -> Option<Caret> {
 /// `displays` that `caret` and `set_panel_frame` use, as the app reports it (all the selected
 /// lines): of the focused element, else of the element at `at` (where the selecting button went
 /// up, `SelectionEnd::at`) or one of its parents. `None` when none gives a finite rect with an
-/// area, without the Accessibility permission, and always off macOS. Asks the apps, which may
-/// answer slowly: not for the main thread.
+/// area, without the Accessibility permission (macOS), where `selection_copy` is not usable
+/// (Windows), and always elsewhere. Asks the apps, which may answer slowly: not for the main
+/// thread.
 pub fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     #[cfg(target_os = "macos")]
     let rect = macos::selection_bounds(at);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    let rect = windows::selection::selection_bounds(at);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let rect = {
         let _ = at;
         None
@@ -1898,21 +1902,23 @@ pub trait SelectionSource: Send + Sync {
 
     /// The text selected now, looked up from `end` (the focused element, else the one at
     /// `end.at` and its parents; macOS: its selected text, else the string of its selected
-    /// range or text markers); else `CanCopy` when the app in front, where `end` lies, is not
-    /// Toolcrab and has its own Copy enabled, unless the gesture worked a control there (a
-    /// scrollbar, a button, a row; macOS only). `Ok(None)` when nothing is selected
-    /// or the text is in a password field, which is never read nor copied; an error without
-    /// the permission it needs (macOS: `accessibility`). Asks the app, which may hang: blocks
-    /// up to about half a second, never on the main thread.
+    /// range or text markers; Windows: its text pattern's selection); else, on macOS only,
+    /// `CanCopy` when the app in front, where `end` lies, is not Toolcrab and has its own Copy
+    /// enabled, unless the gesture worked a control there (a scrollbar, a button, a row).
+    /// `Ok(None)` when nothing is selected or the text is in a password field (Windows: also
+    /// where an element does not tell whether it is one), which is never read nor copied; an
+    /// error without the permission it needs (macOS: `accessibility`). Asks the app, which may
+    /// hang: blocks up to about half a second, never on the main thread.
     fn read(&self, end: SelectionEnd) -> Result<Option<Selected>>;
 
     /// Whether the plain click `end` (both points known) left the whole value of the text field
     /// it landed in selected: asks only the focused element, a text field whose frame holds the
     /// press and the release, for its selected range, its length and then its selected text.
     /// Never offers the app's Copy, never switches an app's Accessibility tree on, never retries
-    /// nor waits; a password field is never read. An error without the permission it needs
-    /// (macOS: `accessibility`). Asks the app, which may hang: blocks up to about half a second,
-    /// never on the main thread. Elsewhere always `Nothing` (the default).
+    /// nor waits; a password field is never read (Windows compares the selection's ends with the
+    /// field's instead of counting). An error without the permission it needs (macOS:
+    /// `accessibility`). Asks the app, which may hang: blocks up to about half a second, never on
+    /// the main thread. Off macOS and Windows always `Nothing` (the default).
     fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
         let _ = end;
         Ok(ClickRead::Nothing)
@@ -1920,8 +1926,9 @@ pub trait SelectionSource: Send + Sync {
 
     /// Whether the gesture `end` was pressed in the text field that has the focus now (macOS:
     /// the focused element is no password field, has a text field role and its frame holds
-    /// `end.from`); `false` where unknown, without the permission or on any failed call. Asks
-    /// the app, which may hang: never on the main thread. Elsewhere always `false` (the default).
+    /// `end.from`; Windows: an edit control or an editable document); `false` where unknown,
+    /// without the permission or on any failed call. Asks the app, which may hang: never on the
+    /// main thread. Off macOS and Windows always `false` (the default).
     fn pressed_in_field(&self, end: SelectionEnd) -> bool {
         let _ = end;
         false
@@ -1936,9 +1943,9 @@ pub trait SelectionSource: Send + Sync {
         Ok(false)
     }
 
-    /// Whether the key that copies (macOS: Command) is held right now, so a clipboard change
-    /// seen now is more likely the user's own copy than a pressed Copy's. False where unknown
-    /// (the default).
+    /// Whether the key that copies (macOS: Command; Windows: Ctrl) is held right now, so a
+    /// clipboard change seen now is more likely the user's own copy than a pressed Copy's.
+    /// False where unknown (the default).
     fn copy_key_held(&self) -> bool {
         false
     }
@@ -1949,7 +1956,8 @@ pub trait SelectionSource: Send + Sync {
     }
 
     /// The app in front and how long ago this source set about switching its tree on (see
-    /// above), while it may still be being built; `None` otherwise (the default).
+    /// above; Windows: first asked it, while its last read found no text pattern), while it
+    /// may still be being built; `None` otherwise (the default).
     fn warming(&self) -> Option<(Pid, Duration)> {
         None
     }
@@ -1972,6 +1980,11 @@ pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
     #[cfg(target_os = "linux")]
     if capabilities().selection_copy.usable() {
         return Ok(Box::new(linux::primary::X11Selection));
+    }
+
+    #[cfg(target_os = "windows")]
+    if capabilities().selection_copy.usable() {
+        return Ok(Box::new(windows::selection::WindowsSelection));
     }
 
     #[cfg(not(target_os = "macos"))]

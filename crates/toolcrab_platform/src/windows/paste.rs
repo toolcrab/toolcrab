@@ -45,17 +45,27 @@ pub(crate) fn press_enter() -> anyhow::Result<()> {
 
 /// `PasteIntoElevated` when Windows would drop our keys for the foreground app.
 fn refuse_elevated_target() -> anyhow::Result<()> {
-    let target = foreground_pid().and_then(|pid| {
-        // SAFETY: plain values.
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-        // SAFETY: the handle is this call's and is closed once.
-        let process = unsafe { Owned::new(process) };
-        token(*process)
-    });
+    anyhow::ensure!(
+        !foreground_pid().is_some_and(out_of_reach),
+        PasteIntoElevated
+    );
+    Ok(())
+}
+
+/// Whether Windows keeps Toolcrab from reaching process `pid` (keys, UI Automation): it runs
+/// with higher rights than ours.
+pub(super) fn out_of_reach(pid: u32) -> bool {
+    // SAFETY: plain values.
+    let target = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .ok()
+        .and_then(|process| {
+            // SAFETY: the handle is this call's and is closed once.
+            let process = unsafe { Owned::new(process) };
+            token(*process)
+        });
     // SAFETY: a pseudo handle that needs no closing.
     let ours = token(unsafe { GetCurrentProcess() });
-    anyhow::ensure!(!keys::keys_dropped(ours, target), PasteIntoElevated);
-    Ok(())
+    keys::keys_dropped(ours, target)
 }
 
 /// The elevation `process`'s token tells; `None` when it cannot be read for another reason.
