@@ -858,13 +858,16 @@ pub fn grab_escape(on_press: Box<dyn Fn() + Send>) -> Result<Box<dyn HotkeyRegis
 
 /// Calls `on_press` on the main thread at each Escape pressed, key repeats aside, in the app in
 /// front and in Toolcrab's own windows, without taking the key from them, until the result is
-/// dropped. Other apps' presses need the Accessibility permission; without it they go unseen.
-/// macOS only. Main thread only.
+/// dropped. On macOS other apps' presses need the Accessibility permission; without it they go
+/// unseen. macOS and Windows. Main thread only.
 pub fn watch_escape(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistration>> {
     #[cfg(target_os = "macos")]
     return macos::watch_escape(on_press);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return windows::watches::watch_escape(on_press);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = on_press;
         Err(Unsupported("watching Escape").into())
@@ -873,13 +876,17 @@ pub fn watch_escape(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistratio
 
 /// Calls `on_press` on the main thread at each key that goes down, key repeats included, in the
 /// app in front and in Toolcrab's own windows, without taking the key from them, until the
-/// result is dropped; which key it was is not told. Other apps' keys need the Accessibility
-/// permission; without it they go unseen. macOS only. Main thread only.
+/// result is dropped; which key it was is not told. A modifier alone is no key-down, nor, on
+/// Windows, a key Toolcrab itself sent. On macOS other apps' keys need the Accessibility
+/// permission; without it they go unseen. macOS and Windows. Main thread only.
 pub fn watch_key_downs(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistration>> {
     #[cfg(target_os = "macos")]
     return macos::watch_key_downs(on_press);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return windows::watches::watch_key_downs(on_press);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = on_press;
         Err(Unsupported("watching key presses").into())
@@ -1670,12 +1677,17 @@ pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<d
 pub trait ActivationWatch {}
 
 /// Calls `on_activate` on the main thread each time an app other than Toolcrab becomes the
-/// active app, as the system announces it (macOS); `Unsupported` elsewhere.
+/// active app, as the system announces it (macOS; Windows: a window of it comes to the front,
+/// the shell's passing Alt+Tab and Win+Tab windows aside); `Unsupported` elsewhere. Main thread
+/// only.
 pub fn watch_activations(on_activate: Box<dyn Fn() + Send>) -> Result<Box<dyn ActivationWatch>> {
     #[cfg(target_os = "macos")]
     return Ok(macos::watch_activations(on_activate));
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return windows::watches::watch_activations(on_activate);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = on_activate;
         Err(Unsupported("app activation watching").into())
@@ -1965,6 +1977,8 @@ pub trait SelectionSource: Send + Sync {
 
 /// At quit, after every selection watch and hold stopped: waits up to `within` for what they still undo
 /// in other apps (macOS: the Accessibility tree flags), so it is done before the process ends.
+/// Elsewhere nothing is left: UI Automation (Windows) changes nothing in the apps it reads, and
+/// a stopped watch has already ended its threads.
 pub fn finish_selection_work(within: Duration) {
     #[cfg(target_os = "macos")]
     macos::finish_tree_work(within);

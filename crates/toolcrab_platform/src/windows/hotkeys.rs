@@ -15,9 +15,9 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WM_APP, WM_HOTKEY, WM_QUIT,
+    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLKHF_UP, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_HOTKEY, WM_QUIT,
 };
 use anyhow::Context;
 
@@ -45,7 +45,7 @@ pub(crate) fn register_hotkeys(
                 state: HotkeysState::Failed(message),
                 bindings: Vec::new(),
             },
-            thread: None,
+            _thread: None,
         })
     };
     let thread = match spawned {
@@ -55,7 +55,10 @@ pub(crate) fn register_hotkeys(
     match start.recv() {
         Ok((thread_id, status)) => Box::new(WindowsHotkeys {
             status,
-            thread: Some((thread_id, thread)),
+            _thread: Some(LoopThread {
+                id: thread_id,
+                thread: Some(thread),
+            }),
         }),
         Err(_) => {
             let _ = thread.join();
@@ -66,7 +69,7 @@ pub(crate) fn register_hotkeys(
 
 struct WindowsHotkeys {
     status: HotkeysStatus,
-    thread: Option<(u32, JoinHandle<()>)>,
+    _thread: Option<LoopThread>,
 }
 
 impl Hotkeys for WindowsHotkeys {
@@ -77,13 +80,44 @@ impl Hotkeys for WindowsHotkeys {
     fn ask_again(&self) {}
 }
 
-impl Drop for WindowsHotkeys {
+/// A thread running a message loop until `WM_QUIT`, which dropping this posts and then waits
+/// for the thread to end.
+pub(super) struct LoopThread {
+    pub(super) id: u32,
+    pub(super) thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for LoopThread {
     fn drop(&mut self) {
-        if let Some((thread_id, thread)) = self.thread.take() {
+        if let Some(thread) = self.thread.take() {
             // SAFETY: plain values; posting to a thread that already ended only fails.
-            let _ = unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            let _ = unsafe { PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0)) };
             let _ = thread.join();
         }
+    }
+}
+
+/// Makes this thread's message queue exist, so a `WM_QUIT` posted from now on is kept, and
+/// returns the thread's id.
+pub(super) fn start_queue() -> u32 {
+    let mut message = MSG::default();
+    // SAFETY: `message` is a live MSG; this removes nothing.
+    let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
+    // SAFETY: takes nothing, returns this thread's id.
+    unsafe { GetCurrentThreadId() }
+}
+
+/// Installs `on_key` as a low-level keyboard hook run on this thread, which must pump messages
+/// and remove the hook (`UnhookWindowsHookEx`) before it ends.
+pub(super) fn keyboard_hook(on_key: HOOKPROC) -> ::windows::core::Result<HHOOK> {
+    // SAFETY: `on_key` stays valid for the process; the caller keeps the rest of the contract.
+    unsafe {
+        SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            on_key,
+            GetModuleHandleW(None).ok().map(Into::into),
+            0,
+        )
     }
 }
 
@@ -122,28 +156,16 @@ fn run(
     on_event: Box<dyn Fn(HotkeyEvent) + Send>,
     started: mpsc::SyncSender<(u32, HotkeysStatus)>,
 ) {
+    let thread_id = start_queue();
     let mut message = MSG::default();
-    // SAFETY: `message` is a live MSG; this only makes the thread's message queue exist, so a
-    // `WM_QUIT` posted from now on is kept.
-    let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
-    // SAFETY: takes nothing, returns this thread's id.
-    let thread_id = unsafe { GetCurrentThreadId() };
     let mut next_id = 0;
     let mut taps: Vec<(DoubleTap, &'static str)> = Vec::new();
     let mut hook: Option<HHOOK> = None;
     let (registered, status) = bind_each(requests, |name, hotkey| {
         if let Key::Twice(key, side) = hotkey.key {
             if hook.is_none() {
-                // SAFETY: `on_key` stays valid for the process; the hook runs on this thread,
-                // which pumps messages, and is removed below before the thread ends.
-                let installed = unsafe {
-                    SetWindowsHookExW(
-                        WH_KEYBOARD_LL,
-                        Some(on_key),
-                        GetModuleHandleW(None).ok().map(Into::into),
-                        0,
-                    )
-                };
+                // This thread pumps messages and removes the hook below before it ends.
+                let installed = keyboard_hook(Some(on_key));
                 hook = Some(installed.context("cannot watch the keyboard for a double tap")?);
             }
             taps.push((DoubleTap::new(key, side), name));

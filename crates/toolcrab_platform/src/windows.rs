@@ -5,11 +5,11 @@
 //! screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers, the clipboard's
 //! formats, the naming of apps, the machine load's arithmetic, the process table's rules, the
 //! colour loupe's rules, the settings pages, the media sessions' names, the sound model, the
-//! per-app volume's rules, the overlay's rules and the selection reader's rules are plain Rust, so
-//! they build and are tested on every OS; `shell`, `monitors`, `hotkeys`, `paste`, `caret`,
-//! `clipboard`, `apps`, `imaging`, `awake`, `sampler`, `processes`, `autostart`, `color`,
-//! `audio`, `audio_boost`, `overlay`, `selection` (with UI Automation) and `console` (its Win32
-//! half) talk to Win32, `media` to WinRT.
+//! per-app volume's rules, the overlay's rules, the selection reader's rules and the key and app
+//! watches' rules are plain Rust, so they build and are tested on every OS; `shell`,
+//! `monitors`, `hotkeys`, `paste`, `caret`, `clipboard`, `apps`, `imaging`, `awake`, `sampler`,
+//! `processes`, `autostart`, `color`, `audio`, `audio_boost`, `overlay`, `selection` (with UI
+//! Automation), `watches` and `console` (its Win32 half) talk to Win32, `media` to WinRT.
 
 pub mod app_names;
 #[cfg(target_os = "windows")]
@@ -66,6 +66,9 @@ pub mod session_model;
 pub mod settings;
 #[cfg(target_os = "windows")]
 pub(crate) mod shell;
+pub mod watch_model;
+#[cfg(target_os = "windows")]
+pub(crate) mod watches;
 
 /// How long the popover may be without focus before it counts as lost: pressing the tray icon
 /// activates the taskbar, and the click that follows on release must find the popover still

@@ -93,7 +93,8 @@ fn token(process: HANDLE) -> Option<Token> {
     Some(Token::Elevated(elevation.TokenIsElevated != 0))
 }
 
-/// Sends `strokes` as one `SendInput`; `what` names them in the error.
+/// Sends `strokes` as one `SendInput`, marked as Toolcrab's own (`watch_model::OWN_INPUT`);
+/// `what` names them in the error.
 pub(crate) fn send_strokes(strokes: &[KeyStroke], what: &str) -> anyhow::Result<()> {
     let inputs: Vec<INPUT> = strokes.iter().copied().map(input).collect();
     // SAFETY: `inputs` is a live slice of keyboard INPUTs, each of the size passed.
@@ -136,6 +137,7 @@ fn input(stroke: KeyStroke) -> INPUT {
                 wVk: VIRTUAL_KEY(stroke.key),
                 wScan: scan_code(stroke.key),
                 dwFlags: flags,
+                dwExtraInfo: super::watch_model::OWN_INPUT,
                 ..Default::default()
             },
         },
