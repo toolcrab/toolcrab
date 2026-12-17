@@ -6,12 +6,15 @@
 //! text shown, translates it (into the rule's target, or a language picked in its menu, which is
 //! remembered), takes a result back (Undo, down to the selected text) and cancels a run; one run
 //! at a time. At the row's right, Read aloud speaks the text shown (offered only when the read
-//! aloud action is ready as the window shows) and Copy copies it and closes the window; both
-//! wait while a run is at work. Translate with no language to translate into shows a line asking
-//! for one. There is one window at most: the next click moves it, replaces what it shows and
-//! cancels the run in flight. It never takes the focus. It closes on its close button, on Copy,
-//! on Escape and when an app other than the selection's comes in front, which cancels the run;
-//! Escape and app switches are watched only while it shows.
+//! aloud action is ready as the window shows), Paste puts it in place of the selection (offered
+//! only when the selection's app is known and a paste can work at its place) and Copy copies it
+//! and closes the window; all three wait while a run is at work. Paste needs the selection's app
+//! in front: with another app in front the window stays, its text kept. Translate with no
+//! language to translate into shows a line asking for one. There is one window at most: the next
+//! click moves it, replaces what it shows and cancels the run in flight. It never takes the
+//! focus. It closes on its close button, on Copy, once a Paste started, on Escape and when an
+//! app other than the selection's comes in front, which cancels the run; Escape and app switches
+//! are watched only while it shows.
 
 mod run;
 

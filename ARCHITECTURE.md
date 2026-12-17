@@ -559,7 +559,9 @@ The pill prefers the side above the selection, the side below in an app that sho
 its own above a selection (`toolcrab_core::selection::shows_a_panel_above_selection`); the centre of its first
 button (Copy, `PillShape::lead`) follows the pointer's x, kept between the selection's edges
 (`toolcrab_platform::near_selection`), then the pill is pushed into the visible area. The
-result window keeps its own rule, centred (`below_selection`). The pill draws its menus itself
+result window's centre follows the pointer's x, kept between the selection's edges (centred on
+a selection narrower than it), then the window is pushed into the visible area
+(`below_selection`). The pill draws its menus itself
 in its own window, whose frame is the union of the row and the open menu (`pill/menu.rs`:
 `MenuKind` `Quick` or `More` of a service, `Placed`): the view sends `Msg::Menu`,
 `Pill::relayout` lays the pill out again through `PillSink::reshape` and `PillSink::place`, and
