@@ -3,7 +3,8 @@
 //! each time what it wants (`Wanted`: up or not, the shape it is sized for, the caret anchor);
 //! `place` opens, resizes or closes the window to match (`window_step`). Helpers read the app in
 //! front (`watch_front`) and the caret (`read_caret`) off the main thread. The panels share one
-//! place: each says how firmly it claims it (`claim`) and shows only while it `holds` it. A
+//! place: each says how firmly it claims it (`claim`) and shows only while it `holds` it; the
+//! frame of the one shown there is kept (`shown_panel_frame`). A
 //! popup at a text selection (`PopupWindow`, its frame by `selection_frame`) has a window of
 //! its own outside that place.
 
@@ -12,8 +13,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, Entity, Global, IntoElement, Render, Styled, Task,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    point, px, size,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowId, WindowKind,
+    WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 use toolcrab_platform::{AppId, Caret, CaretSide, Display, Held, ScreenRect};
@@ -228,9 +229,34 @@ struct Seat {
     claims: Claims,
     replace: Vec<(Occupant, Replace)>,
     give_up: Vec<(Occupant, Replace)>,
+    /// The panel window shown at the place and the frame `place` last put it at.
+    shown: Option<(WindowId, ScreenRect)>,
 }
 
 impl Global for Seat {}
+
+/// The frame (global points) of the panel window shown at the one panel place; `None` while
+/// none is open.
+pub fn shown_panel_frame(cx: &App) -> Option<ScreenRect> {
+    cx.try_global::<Seat>()?.shown.map(|(_, frame)| frame)
+}
+
+/// Records `window`, just put at `frame`, as the panel window shown at the place.
+fn record_shown(window: WindowHandle<Root>, frame: ScreenRect, cx: &mut App) {
+    cx.default_global::<Seat>().shown = Some((window.window_id(), frame));
+}
+
+/// Closes the panel window `window`, forgetting it as the one shown if it is.
+fn close_panel(window: WindowHandle<Root>, cx: &mut App) {
+    let seat = cx.default_global::<Seat>();
+    if seat
+        .shown
+        .is_some_and(|(shown, _)| shown == window.window_id())
+    {
+        seat.shown = None;
+    }
+    remove(window, cx);
+}
 
 /// Sets how `who`'s panel is placed again when it gets or loses the place. Call once per
 /// occupant.
@@ -355,7 +381,7 @@ impl<S> PanelWindow<S> {
     /// Closes the window if it is open; whether a failure was logged is kept.
     pub fn close(&mut self, cx: &mut App) {
         if let Some((window, _, _)) = self.open.take() {
-            remove(window, cx);
+            close_panel(window, cx);
         }
     }
 }
@@ -396,7 +422,7 @@ pub fn place<S: Copy + PartialEq>(
         WindowStep::Keep => {}
         WindowStep::Close => {
             if let Some((window, _, _)) = slot(cx).open.take() {
-                remove(window, cx);
+                close_panel(window, cx);
             }
         }
         WindowStep::Open => {
@@ -405,7 +431,10 @@ pub fn place<S: Copy + PartialEq>(
             };
             let frame = frame(anchor, wanted.size);
             match open_window(frame, view, false, Held::default(), cx) {
-                Ok((window, _)) => slot(cx).open = Some((window, wanted.shape, frame)),
+                Ok((window, _)) => {
+                    slot(cx).open = Some((window, wanted.shape, frame));
+                    record_shown(window, frame, cx);
+                }
                 Err(error) => log_once(&mut slot(cx).logged, &error, name),
             }
         }
@@ -415,7 +444,10 @@ pub fn place<S: Copy + PartialEq>(
             };
             let frame = frame(anchor, wanted.size);
             match put(window, frame, false, Held::default(), cx) {
-                Ok(()) => slot(cx).open = Some((window, wanted.shape, frame)),
+                Ok(()) => {
+                    slot(cx).open = Some((window, wanted.shape, frame));
+                    record_shown(window, frame, cx);
+                }
                 Err(error) => log_once(&mut slot(cx).logged, &error, name),
             }
         }
@@ -1101,6 +1133,39 @@ mod tests {
             assert_eq!(slot(cx).frame(), Some(at));
             place(slot, wanted(false), None, "test panel", cx);
             assert_eq!(slot(cx).frame(), None, "closed");
+        });
+    }
+
+    #[gpui::test]
+    fn the_shown_panel_frame_is_kept_until_its_own_window_closes(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let wanted = Wanted {
+            visible: false,
+            shape: 1u8,
+            size: (200.0, 100.0),
+            caret: None,
+            caret_pending: false,
+        };
+        let at = rect(540.0, 676.0, 200.0, 100.0);
+        cx.update(|cx| {
+            assert_eq!(shown_panel_frame(cx), None, "nothing placed");
+            cx.set_global(Slot(PanelWindow::default()));
+            let mut open = || {
+                let view: AnyView = cx.new(|_| Blank).into();
+                cx.open_window(WindowOptions::default(), |window, cx| {
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("opened")
+            };
+            let (first, other) = (open(), open());
+            // The test platform cannot place a window: put as `place` puts one.
+            slot(cx).open = Some((first, 1, at));
+            record_shown(first, at, cx);
+            assert_eq!(shown_panel_frame(cx), Some(at));
+            close_panel(other, cx);
+            assert_eq!(shown_panel_frame(cx), Some(at), "another window closed");
+            place(slot, wanted, None, "test panel", cx);
+            assert_eq!(shown_panel_frame(cx), None, "its window closed");
         });
     }
 

@@ -12,9 +12,10 @@
 //! in front: with another app in front the window stays, its text kept. Translate with no
 //! language to translate into shows a line asking for one. There is one window at most: the next
 //! click moves it, replaces what it shows and cancels the run in flight. It never takes the
-//! focus. It closes on its close button, on Copy, once a Paste started, on Escape and when an
-//! app other than the selection's comes in front, which cancels the run; Escape and app switches
-//! are watched only while it shows.
+//! focus. It closes on its close button, on Copy, once a Paste started, on Escape, on a mouse
+//! press outside it and outside the panel shown at the one panel place (such as the read aloud
+//! player), and when an app other than the selection's comes in front, which cancels the run;
+//! Escape, presses and app switches are watched only while it shows.
 
 mod run;
 
@@ -28,7 +29,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_platform::{
-    ActivationWatch, AppId, CaretSide, Display, Editability, HotkeyRegistration, Pasteboard,
+    AppId, CaretSide, Display, Editability, HotkeyRegistration, Pasteboard, PointerEvent,
     ScreenRect,
 };
 use toolcrab_text_service::actions;
@@ -62,6 +63,13 @@ const ROW_BOX: f64 = action_row::ICON_BUTTON + 12.0 + 1.0;
 /// Opens a watch that calls its callback at each event until the result is dropped.
 type Open = fn(Box<dyn Fn() + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>>;
 
+/// A point in global points, top-left origin.
+type At = (f64, f64);
+
+/// Opens a watch that calls its callback with the point of each mouse press, anywhere, until the
+/// result is dropped.
+type OpenPresses = fn(Box<dyn Fn(At) + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>>;
+
 /// What the window asks of the system; fakes in tests.
 #[derive(Clone, Copy)]
 struct System {
@@ -72,6 +80,10 @@ struct System {
     escape: Open,
     /// Watches activations of apps other than Toolcrab (`toolcrab_platform::watch_activations`).
     activations: Open,
+    /// Watches mouse presses (`toolcrab_platform::watch_pointer`).
+    presses: OpenPresses,
+    /// The frame of the panel shown at the one panel place (`panel::shown_panel_frame`).
+    panel: fn(&App) -> Option<ScreenRect>,
     /// The OS's preferred languages, most preferred first
     /// (`toolcrab_platform::preferred_languages`).
     languages: fn() -> Vec<String>,
@@ -85,21 +97,31 @@ struct System {
     paste: fn() -> PasteOs,
 }
 
-/// An activation watch, held as a hold of `EscapeHold`.
-struct Activations {
-    _watch: Box<dyn ActivationWatch>,
+/// A platform watch (activations, the pointer), held as a hold of `EscapeHold`.
+struct Watch<W: ?Sized> {
+    _watch: Box<W>,
 }
 
-impl HotkeyRegistration for Activations {}
+impl<W: ?Sized> HotkeyRegistration for Watch<W> {}
 
 fn watch_escape(press: Box<dyn Fn() + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
     toolcrab_platform::watch_escape(press)
 }
 
 fn watch_activations(press: Box<dyn Fn() + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
-    Ok(Box::new(Activations {
+    Ok(Box::new(Watch {
         _watch: toolcrab_platform::watch_activations(press)?,
     }))
+}
+
+/// Reports the press point of each `PointerEvent::Down`, its moves and releases left out.
+fn watch_presses(press: Box<dyn Fn(At) + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
+    let watch = toolcrab_platform::watch_pointer(Box::new(move |event| {
+        if let PointerEvent::Down { at, .. } = event {
+            press(at);
+        }
+    }))?;
+    Ok(Box::new(Watch { _watch: watch }))
 }
 
 /// The window, a global set where overlay windows are usable. Main thread only.
@@ -116,6 +138,8 @@ struct TextWindow {
     escape: EscapeHold,
     /// App activations, held while it shows.
     activations: EscapeHold,
+    /// Mouse presses, held while it shows.
+    presses: EscapeHold<At>,
 }
 
 impl Global for TextWindow {}
@@ -126,6 +150,8 @@ struct Shown {
     id: &'static str,
     /// The app the text was selected in; `None`: unknown, or no selection.
     app: Option<AppId>,
+    /// The frame the window was put at.
+    frame: ScreenRect,
     view: Entity<TextView>,
     /// The last run started on the shown text; `None` when none started. Ended only by `cancel`
     /// and `quit`.
@@ -202,6 +228,8 @@ enum Event {
     Escape,
     /// An app other than Toolcrab became active; the app in front now, when known.
     Activated(Option<AppId>),
+    /// A mouse button went down at this point, in any app or window.
+    Pressed(At),
 }
 
 /// Why the window closed.
@@ -212,6 +240,7 @@ enum Why {
     Paste,
     Escape,
     OtherApp,
+    PressOutside,
 }
 
 impl Why {
@@ -222,13 +251,21 @@ impl Why {
             Why::Paste => "paste",
             Why::Escape => "Escape",
             Why::OtherApp => "another app in front",
+            Why::PressOutside => "a press outside it",
         }
     }
 }
 
-/// Whether `event` closes the window shown for a text selected in `app` (`None`: unknown, or no
-/// selection), and why. An activation closes it unless the app in front is known to be `app`.
-fn closes(event: &Event, app: Option<&AppId>) -> Option<Why> {
+/// Whether `event` closes the window shown at `frame` for a text selected in `app` (`None`:
+/// unknown, or no selection), with `panel` the frame of the panel shown at the one panel place,
+/// and why. An activation closes it unless the app in front is known to be `app`; a press, unless
+/// it is inside the window or the panel.
+fn closes(
+    event: &Event,
+    app: Option<&AppId>,
+    frame: ScreenRect,
+    panel: Option<ScreenRect>,
+) -> Option<Why> {
     match event {
         Event::Button => Some(Why::Button),
         Event::Copy => Some(Why::Copy),
@@ -236,6 +273,10 @@ fn closes(event: &Event, app: Option<&AppId>) -> Option<Why> {
         Event::Escape => Some(Why::Escape),
         Event::Activated(front) => {
             (app.is_none() || front.as_ref() != app).then_some(Why::OtherApp)
+        }
+        Event::Pressed(at) => {
+            let inside = frame.contains(*at) || panel.is_some_and(|panel| panel.contains(*at));
+            (!inside).then_some(Why::PressOutside)
         }
     }
 }
@@ -249,6 +290,8 @@ pub(crate) fn install(service: TextService, cx: &mut App) {
             front: toolcrab_platform::frontmost_app,
             escape: watch_escape,
             activations: watch_activations,
+            presses: watch_presses,
+            panel: panel::shown_panel_frame,
             languages: toolcrab_platform::preferred_languages,
             model: crate::ui_contract::model_ready,
             board: toolcrab_platform::system_pasteboard,
@@ -281,6 +324,12 @@ fn install_with(system: System, service: TextService, cx: &mut App) {
         },
         cx,
     );
+    let presses = EscapeHold::with_payload(
+        system.presses,
+        "a press outside cannot close the text window",
+        |at, cx| on(Event::Pressed(at), cx),
+        cx,
+    );
     cx.set_global(TextWindow {
         system,
         service,
@@ -289,6 +338,7 @@ fn install_with(system: System, service: TextService, cx: &mut App) {
         shown: None,
         escape,
         activations,
+        presses,
     });
     cx.on_app_quit(|cx| {
         quit(cx);
@@ -352,9 +402,16 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
         // The frame may be the same as before, which keeps the body, while the view is new.
         text.tips.hide(cx);
         text.tips.set_body(Some((frame, CaretSide::Above)), cx);
-        text.shown = Some(Shown { id, app, view, job });
+        text.shown = Some(Shown {
+            id,
+            app,
+            frame,
+            view,
+            job,
+        });
         text.escape.set(true);
         text.activations.set(true);
+        text.presses.set(true);
     });
 }
 
@@ -661,7 +718,8 @@ fn on(event: Event, cx: &mut App) {
     let Some(shown) = &text.shown else {
         return;
     };
-    let Some(why) = closes(&event, shown.app.as_ref()) else {
+    let panel = (text.system.panel)(cx);
+    let Some(why) = closes(&event, shown.app.as_ref(), shown.frame, panel) else {
         return;
     };
     let shown = cx.update_global::<TextWindow, _>(|text, cx| {
@@ -669,6 +727,7 @@ fn on(event: Event, cx: &mut App) {
         text.window.close(cx);
         text.escape.set(false);
         text.activations.set(false);
+        text.presses.set(false);
         text.shown.take()
     });
     let Some(shown) = shown else {
@@ -966,12 +1025,17 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     type Press = Box<dyn Fn() + Send>;
+    type PressAt = Box<dyn Fn(At) + Send>;
 
     thread_local! {
         static ESCAPES: RefCell<Vec<Press>> = RefCell::default();
         static ACTIVATIONS: RefCell<Vec<Press>> = RefCell::default();
+        static PRESSES: RefCell<Vec<PressAt>> = RefCell::default();
         static ESCAPE_LIVE: Cell<usize> = const { Cell::new(0) };
         static ACTIVATION_LIVE: Cell<usize> = const { Cell::new(0) };
+        static PRESS_LIVE: Cell<usize> = const { Cell::new(0) };
+        /// The frame of the panel shown at the one panel place.
+        static PANEL: Cell<Option<ScreenRect>> = const { Cell::new(None) };
         static FRONT: RefCell<Option<AppId>> = const { RefCell::new(None) };
         static BOARD: RefCell<SharedBoard> = RefCell::new(SharedBoard::new(Board::default()));
         /// Whether the session sends the paste keys with Accessibility granted.
@@ -991,10 +1055,10 @@ mod tests {
         }
     }
 
-    fn hold(
+    fn hold<P>(
         live: &'static LocalKey<Cell<usize>>,
-        presses: &'static LocalKey<RefCell<Vec<Press>>>,
-        press: Press,
+        presses: &'static LocalKey<RefCell<Vec<P>>>,
+        press: P,
     ) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
         live.with(|live| live.set(live.get() + 1));
         presses.with(|presses| presses.borrow_mut().push(press));
@@ -1007,6 +1071,14 @@ mod tests {
 
     fn fake_activations(press: Press) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
         hold(&ACTIVATION_LIVE, &ACTIVATIONS, press)
+    }
+
+    fn fake_presses(press: PressAt) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
+        hold(&PRESS_LIVE, &PRESSES, press)
+    }
+
+    fn fake_panel(_: &App) -> Option<ScreenRect> {
+        PANEL.with(Cell::get)
     }
 
     /// Opens this thread's `BOARD`, as the background executor of a gpui test runs here too.
@@ -1046,9 +1118,13 @@ mod tests {
         KEYS.with(|keys| keys.borrow().clone())
     }
 
-    /// The watches held now: Escape's, the activations'.
-    fn live() -> (usize, usize) {
-        (ESCAPE_LIVE.with(Cell::get), ACTIVATION_LIVE.with(Cell::get))
+    /// The watches held now: Escape's, the activations', the presses'.
+    fn live() -> (usize, usize, usize) {
+        (
+            ESCAPE_LIVE.with(Cell::get),
+            ACTIVATION_LIVE.with(Cell::get),
+            PRESS_LIVE.with(Cell::get),
+        )
     }
 
     /// The last watch of `presses` reports an event, with `front` in front.
@@ -1060,6 +1136,28 @@ mod tests {
         FRONT.with(|app| *app.borrow_mut() = front.map(AppId::bundle));
         presses.with(|presses| presses.borrow().last().expect("watched")());
         cx.run_until_parked();
+    }
+
+    /// The last press watch reports a mouse press at `at`.
+    fn press_at(at: At, cx: &mut TestAppContext) {
+        PRESSES.with(|presses| presses.borrow().last().expect("watched")(at));
+        cx.run_until_parked();
+    }
+
+    /// The frame the shown window was put at.
+    fn shown_frame(cx: &mut TestAppContext) -> ScreenRect {
+        cx.update(|cx| {
+            cx.global::<TextWindow>()
+                .shown
+                .as_ref()
+                .expect("shown")
+                .frame
+        })
+    }
+
+    /// A point just outside `frame`, past its right edge.
+    fn right_of(frame: ScreenRect) -> At {
+        (frame.x + frame.width + 1.0, frame.y + 1.0)
     }
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
@@ -1137,6 +1235,7 @@ mod tests {
         // A run's events wake its follower from the job's thread, outside the test scheduler.
         cx.executor().allow_parking();
         PASTE_ALLOWED.with(|allowed| allowed.set(true));
+        PANEL.with(|panel| panel.set(None));
         KEYS.with(|keys| keys.borrow_mut().clear());
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -1148,6 +1247,8 @@ mod tests {
                     front: fake_front,
                     escape: fake_escape,
                     activations: fake_activations,
+                    presses: fake_presses,
+                    panel: fake_panel,
                     languages,
                     model: |_| true,
                     board: fake_board,
@@ -1250,6 +1351,8 @@ mod tests {
      {
         let a = AppId::bundle("com.example.a");
         let b = AppId::bundle("com.example.b");
+        let frame = rect(100.0, 100.0, 420.0, 260.0);
+        let closes = |event: &Event, app| closes(event, app, frame, None);
         assert_eq!(closes(&Event::Button, Some(&a)), Some(Why::Button));
         assert_eq!(closes(&Event::Escape, None), Some(Why::Escape));
         assert_eq!(closes(&Event::Activated(Some(a.clone())), Some(&a)), None);
@@ -1269,29 +1372,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_press_closes_it_unless_inside_the_window_or_the_panel_shown_at_the_panel_place() {
+        let a = AppId::bundle("com.example.a");
+        let frame = rect(100.0, 100.0, 420.0, 260.0);
+        let panel = rect(540.0, 676.0, 200.0, 100.0);
+        let pressed = |at, panel| closes(&Event::Pressed(at), Some(&a), frame, panel);
+        assert_eq!(
+            pressed((50.0, 50.0), Some(panel)),
+            Some(Why::PressOutside),
+            "outside both"
+        );
+        assert_eq!(pressed((100.0, 100.0), Some(panel)), None, "in the window");
+        assert_eq!(pressed((519.0, 359.0), None), None, "in the window");
+        assert_eq!(pressed((600.0, 700.0), Some(panel)), None, "in the panel");
+        assert_eq!(
+            pressed((600.0, 700.0), None),
+            Some(Why::PressOutside),
+            "no panel shown: only the window counts"
+        );
+        assert_eq!(
+            pressed((520.0, 200.0), None),
+            Some(Why::PressOutside),
+            "the window's right edge is outside it"
+        );
+    }
+
     #[gpui::test]
-    fn a_run_shows_the_window_and_holds_escape_and_app_switches_until_it_closes(
+    fn a_run_shows_the_window_and_holds_escape_presses_and_app_switches_until_it_closes(
         cx: &mut TestAppContext,
     ) {
         installed_on(desk, cx);
-        assert_eq!(live(), (0, 0), "nothing watched while closed");
+        assert_eq!(live(), (0, 0, 0), "nothing watched while closed");
         run(translate::ID, Some("com.example.a"), cx);
         assert_eq!(
             shown(cx),
             Some((translate::ID, Some(AppId::bundle("com.example.a"))))
         );
-        assert_eq!(live(), (1, 1));
+        assert_eq!(live(), (1, 1, 1));
 
         report(&ACTIVATIONS, Some("com.example.a"), cx);
         assert!(shown(cx).is_some(), "the selection's app back in front");
         report(&ACTIVATIONS, Some("com.example.b"), cx);
         assert_eq!(shown(cx), None, "another app in front");
-        assert_eq!(live(), (0, 0));
+        assert_eq!(live(), (0, 0, 0));
 
         run(translate::ID, Some("com.example.a"), cx);
         report(&ESCAPES, None, cx);
         assert_eq!(shown(cx), None, "Escape");
-        assert_eq!(live(), (0, 0));
+        assert_eq!(live(), (0, 0, 0));
 
         run(translate::ID, None, cx);
         report(&ACTIVATIONS, Some("com.example.a"), cx);
@@ -1302,12 +1431,28 @@ mod tests {
         );
 
         run(translate::ID, Some("com.example.a"), cx);
+        let frame = shown_frame(cx);
+        press_at((frame.x, frame.y), cx);
+        assert!(shown(cx).is_some(), "a press inside the window");
+        let panel = rect(frame.x + frame.width + 20.0, frame.y, 200.0, 100.0);
+        PANEL.with(|shown| shown.set(Some(panel)));
+        press_at((panel.x + 1.0, panel.y + 1.0), cx);
+        assert!(
+            shown(cx).is_some(),
+            "a press inside the panel shown at the panel place"
+        );
+        press_at(right_of(panel), cx);
+        assert_eq!(shown(cx), None, "a press outside both");
+        assert_eq!(live(), (0, 0, 0));
+
+        run(translate::ID, Some("com.example.a"), cx);
         cx.update(|cx| on(Event::Button, cx));
         assert_eq!(shown(cx), None, "its close button");
         report(&ESCAPES, None, cx);
         report(&ACTIVATIONS, Some("com.example.b"), cx);
+        press_at(right_of(frame), cx);
         assert_eq!(shown(cx), None, "a press after it hid does nothing");
-        assert_eq!(live(), (0, 0));
+        assert_eq!(live(), (0, 0, 0));
     }
 
     #[gpui::test]
@@ -1321,7 +1466,7 @@ mod tests {
             shown(cx),
             Some((summarize::ID, Some(AppId::bundle("com.example.b"))))
         );
-        assert_eq!(live(), (1, 1));
+        assert_eq!(live(), (1, 1, 1));
         assert!(
             cx.update(|cx| cx.windows().len()) <= 1,
             "one window at most"
@@ -1340,7 +1485,7 @@ mod tests {
             show(translate::ID, translate::ACTION, given("One", None), cx);
         });
         assert_eq!(shown(cx), None);
-        assert_eq!(live(), (0, 0));
+        assert_eq!(live(), (0, 0, 0));
     }
 
     #[gpui::test]
@@ -1602,13 +1747,17 @@ mod tests {
             rig.feature.service().clone(),
             cx,
         );
-        let closes: [Close; 3] = [
+        let closes: [Close; 4] = [
             ("its close button", |cx| {
                 cx.update(|cx| on(Event::Button, cx))
             }),
             ("Escape", |cx| report(&ESCAPES, None, cx)),
             ("another app", |cx| {
                 report(&ACTIVATIONS, Some("com.example.b"), cx);
+            }),
+            ("a press outside", |cx| {
+                let frame = shown_frame(cx);
+                press_at(right_of(frame), cx);
             }),
         ];
         for (way, close) in closes {
@@ -2411,7 +2560,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(copies(&board), [("Hola amigo".into(), false)]);
         assert_eq!(shown(cx), None, "closed");
-        assert_eq!(live(), (0, 0), "nothing watched");
+        assert_eq!(live(), (0, 0, 0), "nothing watched");
         let closed = format!("text window: closed for {} by copy", translate::ID);
         assert!(logged().iter().any(|line| line.contains(&closed)));
         assert!(
@@ -2624,7 +2773,7 @@ mod tests {
         after(RESTORE_DELAY, cx);
         assert_eq!(board.0.held(), held("X", true), "put back");
         assert_eq!(sent_keys().len(), 1);
-        assert_eq!(live(), (0, 0), "nothing watched");
+        assert_eq!(live(), (0, 0, 0), "nothing watched");
     }
 
     #[gpui::test]

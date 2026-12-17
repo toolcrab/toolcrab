@@ -1,24 +1,25 @@
 //! Escape held from the platform while a floating panel wants it (`EscapeHold`), each press
-//! handled on the main thread.
+//! handled on the main thread; any other platform watch held the same way, with what each of
+//! its events carries (`EscapeHold::with_payload`).
 
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedSender};
 use gpui::App;
 use toolcrab_platform::HotkeyRegistration;
 
-/// Opens a hold on Escape that calls its callback at each press until the result is dropped:
-/// `toolcrab_platform::grab_escape` or `watch_escape`; a fake in tests.
-type Open = Box<dyn Fn(Box<dyn Fn() + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>>>;
+/// Opens a watch that calls its callback at each event, with what the event carries, until the
+/// result is dropped: `toolcrab_platform::grab_escape` or `watch_escape`; a fake in tests.
+type Open<T> = Box<dyn Fn(Box<dyn Fn(T) + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>>>;
 
-/// Escape, held while wanted (`set`).
-pub struct EscapeHold {
-    open: Open,
-    /// The hold while there is one; dropping it lets Escape go.
+/// Escape, or another watch whose events carry a `T`, held while wanted (`set`).
+pub struct EscapeHold<T = ()> {
+    open: Open<T>,
+    /// The hold while there is one; dropping it lets the watch go.
     pub held: Option<Box<dyn HotkeyRegistration>>,
-    presses: UnboundedSender<()>,
-    /// Logged before the error when Escape cannot be held.
+    presses: UnboundedSender<T>,
+    /// Logged before the error when the watch cannot be held.
     failure: &'static str,
-    /// A failure to hold Escape was logged; later ones are not.
+    /// A failure to hold the watch was logged; later ones are not.
     pub warned: bool,
 }
 
@@ -31,10 +32,27 @@ impl EscapeHold {
         on_press: impl Fn(&mut App) + 'static,
         cx: &mut App,
     ) -> Self {
+        Self::with_payload(
+            move |press: Box<dyn Fn(()) + Send>| open(Box::new(move || press(()))),
+            failure,
+            move |(), cx| on_press(cx),
+            cx,
+        )
+    }
+}
+
+impl<T: Send + 'static> EscapeHold<T> {
+    /// As `new`, for a watch whose events each carry a `T`, handed to `on_press`.
+    pub fn with_payload(
+        open: impl Fn(Box<dyn Fn(T) + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>> + 'static,
+        failure: &'static str,
+        on_press: impl Fn(T, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
         let (presses, mut pressed) = mpsc::unbounded();
         cx.spawn(async move |cx| {
-            while pressed.next().await.is_some() {
-                cx.update(|cx| on_press(cx));
+            while let Some(payload) = pressed.next().await {
+                cx.update(|cx| on_press(payload, cx));
             }
         })
         .detach();
@@ -47,7 +65,7 @@ impl EscapeHold {
         }
     }
 
-    /// Holds Escape while `wanted`, trying again at each call after a failure; lets it go the
+    /// Holds the watch while `wanted`, trying again at each call after a failure; lets it go the
     /// moment it is not.
     pub fn set(&mut self, wanted: bool) {
         if wanted == self.held.is_some() {
@@ -58,8 +76,8 @@ impl EscapeHold {
             return;
         }
         let presses = self.presses.clone();
-        match (self.open)(Box::new(move || {
-            let _ = presses.unbounded_send(());
+        match (self.open)(Box::new(move |payload| {
+            let _ = presses.unbounded_send(payload);
         })) {
             Ok(held) => self.held = Some(held),
             Err(error) if !self.warned => {

@@ -146,7 +146,8 @@ pre-release.
   there when the selection's app is known and a paste can work at its place, puts the text in
   place of the selection while that app is still in front and closes the window; about a second
   later the clipboard gets back what it held. The window never takes the keyboard focus, its
-  buttons' tooltips show beside it, and it closes on its close button, on Escape and when
+  buttons' tooltips show beside it, and it closes on its close button, on Escape, on a click
+  outside it (a click on the read aloud player or the dictation panel keeps it) and when
   another app comes to the front, which also cancels a run; a new click by a selection moves
   it, replaces what it shows and cancels the run in flight. Translate and Summarize run on the
   same text model as Dictation's text actions, held in memory once for both.
