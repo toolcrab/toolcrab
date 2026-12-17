@@ -567,11 +567,12 @@ impl PillView {
             .w_full()
             .h(px(metrics.button as f32))
             .px(px(metrics.pad as f32))
-            .justify_start()
             .accessibility_label(row.name.clone())
             .selected(checked)
             .child(
+                // The button centres its content; filling it, the row starts at its left.
                 h_flex()
+                    .w_full()
                     .gap(px(metrics.icon_gap as f32))
                     .child(div().size(px(metrics.icon as f32)).flex_none().when(
                         checked,
@@ -616,10 +617,10 @@ impl PillView {
                 .flex_1()
                 .h(px(metrics.button as f32))
                 .px(px(metrics.pad as f32))
-                .justify_start()
                 .accessibility_label(laid.title.clone())
                 .child(
                     h_flex()
+                        .w_full()
                         .gap(px(metrics.icon_gap as f32))
                         .child(icon(button.icon()))
                         .child(
@@ -2519,6 +2520,17 @@ mod tests {
             let header = window.debug_bounds("pill-menu-header").expect("drawn");
             let padded = inner - px(metrics.pad as f32);
             assert!(header.right() <= padded, "{locale}: the header cut");
+            // The row's first element, its icon, starts under the header's text.
+            let first = header.left() + px((metrics.icon + metrics.icon_gap) as f32);
+            for id in [translate::ID, summarize::ID] {
+                let title: &'static str = format!("pill-menu-title-{id}").leak();
+                let title = window.debug_bounds(title).expect("drawn");
+                assert!(
+                    (title.left() - first).abs() < px(0.01),
+                    "{locale}: {id} starts at {:?}, not {first:?}",
+                    title.left()
+                );
+            }
             for id in [translate::ID, summarize::ID] {
                 let title: &'static str = format!("pill-menu-title-{id}").leak();
                 let pin: &'static str = format!("pill-pin-{id}").leak();
@@ -2590,6 +2602,14 @@ mod tests {
                 let bounds = window.debug_bounds(title).expect("drawn");
                 assert!(bounds.right() <= right, "{locale}: {title} cut");
             }
+            // Copy's check place, the row's first element, starts under the header's text, and
+            // the names start in one column.
+            let header = window.debug_bounds("pill-menu-header").expect("drawn");
+            let check = window.debug_bounds("pill-check").expect("Copy checked");
+            assert_eq!(check.left(), header.left(), "{locale}: the check place");
+            let lefts = ["pill-menu-title-copy", "pill-menu-title-read_aloud"]
+                .map(|title| window.debug_bounds(title).expect("drawn").left());
+            assert_eq!(lefts[0], lefts[1], "{locale}: the names' column");
         }
     }
 
