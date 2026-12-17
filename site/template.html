@@ -162,8 +162,8 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .chips span{font-size:.85rem;padding:4px 11px;border-radius:999px;background:var(--bg);box-shadow:inset 0 0 0 1px var(--line)}
 .chips span:last-child{background:none;box-shadow:inset 0 0 0 1.5px var(--line);border-radius:8px}
 
-.dd{position:relative;padding:18px;border-radius:var(--r1);background:var(--ui);color:var(--ui-text);box-shadow:inset 0 0 0 1px var(--ui-line),0 1px 2px rgba(20,14,10,.06),0 50px 90px -50px rgba(60,24,10,.45);overflow:hidden}
-.dd::before{content:"";position:absolute;inset:auto -20% -60% 30%;height:120%;background:radial-gradient(closest-side,color-mix(in srgb,var(--sh-line) 16%,transparent),transparent);pointer-events:none}
+.dd,.sx{position:relative;padding:18px;border-radius:var(--r1);background:var(--ui);color:var(--ui-text);box-shadow:inset 0 0 0 1px var(--ui-line),0 1px 2px rgba(20,14,10,.06),0 50px 90px -50px rgba(60,24,10,.45);overflow:hidden}
+.dd::before,.sx::before{content:"";position:absolute;inset:auto -20% -60% 30%;height:120%;background:radial-gradient(closest-side,color-mix(in srgb,var(--sh-line) 16%,transparent),transparent);pointer-events:none}
 .dd-bar{position:relative;display:flex;align-items:center;gap:10px;padding:4px 4px 16px;border-bottom:1px solid var(--ui-line)}
 .rec,.dd .pb,.mb{display:grid;place-items:center}
 .rec>*,.pb>*,.mb>*{grid-area:1/1}
@@ -176,7 +176,7 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .kb.cn{background:none}
 .kb{position:relative;display:inline-flex;align-items:center;height:32px;padding:0 13px;border-radius:9px;background:var(--ui-2);font-size:.86rem;font-weight:550;white-space:nowrap;isolation:isolate}
 .kb.stop{background:var(--btn);color:var(--btn-text);opacity:.45}
-.kb.cu::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--mark);box-shadow:inset 0 0 0 1.5px var(--accent);opacity:1}
+.kb.cu::before,.sx-go::before,.sx-ra::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--mark);box-shadow:inset 0 0 0 1.5px var(--accent);opacity:1}
 .dd-cap{display:grid;margin:16px 4px 6px;font-size:.78rem;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--ui-muted)}
 .dd-cap span,.dd-txt p{grid-area:1/1}
 .dd-cap .c1{opacity:0}
@@ -190,6 +190,35 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .dd-act .pa{background:var(--btn);color:var(--btn-text)}
 @media (max-width:480px){.dd-bar{gap:8px}.dd .mt{gap:1px}.kb.stop{padding:0 10px}.kb.cn{padding:0 4px}}
 @media (max-width:420px){.kb.cn{display:none}}
+
+.sx{display:grid;gap:12px;padding:14px}
+.sx>*{position:relative;min-width:0}
+.sx-f{padding:12px 14px 16px;border-radius:14px;box-shadow:inset 0 0 0 1px var(--ui-line)}
+.sx-a{display:grid}
+.sx-a>*{grid-area:1/1}
+.sx-a b{display:grid;gap:8px;align-content:end;padding-bottom:2px}
+.sx-a u{height:7px;border-radius:4px;background:var(--ui-2)}
+.sx-p{justify-self:end;display:flex;flex-wrap:wrap;gap:4px 2px;max-width:100%;padding:4px;border-radius:13px;background:var(--ui);box-shadow:inset 0 0 0 1px var(--ui-line),0 14px 30px -12px rgba(20,14,10,.4);opacity:0}
+.sx-g{display:flex;gap:2px}
+.sx-g+.sx-g{border-left:1px solid var(--ui-line);padding-left:3px}
+.sx .kb{gap:6px;padding:0 9px}
+.sx-p .kb{background:none}
+.sx .i{width:16px;height:16px}
+.sx-x{align-items:center;padding:0 8px;color:var(--ui-muted)}
+.sx-t{margin-top:12px;font-size:clamp(1.05rem,1rem + .4vw,1.3rem);line-height:1.5}
+.sx-t span{background-color:var(--mark);box-shadow:.3em 0 var(--mark)}
+.sx-go::before,.sx-ra::before{opacity:0}
+.sx-w{border-radius:14px;box-shadow:inset 0 0 0 1px var(--ui-line),0 24px 50px -26px rgba(20,14,10,.5);transform-origin:50% 0}
+.sx-h{display:flex;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--ui-line);font-size:.8rem;color:var(--ui-muted)}
+.sx-h b{color:var(--ui-text)}
+.sx-r{padding:12px;overflow-wrap:anywhere}
+.sx-r span{display:inline-block;max-width:100%}
+.sx-b{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 10px 10px}
+.sx-b .kb{height:28px}
+.sx-e{display:flex;align-items:center;gap:6px;margin-left:auto}
+.sx-so{width:24px;opacity:0}
+.sx-i{position:relative;display:grid;place-items:center;width:28px;height:28px;border-radius:8px;color:var(--ui-muted);isolation:isolate}
+@media (max-width:480px){.sx,.sx-f{padding:10px}.sx .kb{padding:0 7px;font-size:.8rem}}
 
 .flow{margin-top:clamp(40px,5vw,64px);display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;font-weight:550}
 .flow>p{color:var(--accent);font-size:.85rem;font-weight:650;margin-right:6px}
@@ -386,6 +415,15 @@ footer .support .note{margin-top:10px}
 .ag-y{animation:agb 12s 2s infinite}
 .ag-m>i i{animation:agf 12s infinite var(--spring)}
 .ag-m+.ag-m>i i{animation-delay:.25s}
+.sx-t [style]{animation:sxw 12s var(--d) infinite backwards}
+.sx-p{animation:sxp 12s infinite}
+.sx-go{animation:sxk 12s infinite}
+.sx-go::before{animation:sxr 12s infinite}
+.sx-ra{animation:sxk 12s 3.96s infinite}
+.sx-ra::before{animation:sxr 12s 3.96s infinite}
+.sx-w{animation:sxv 12s infinite}
+.sx-r [style]{animation:wd 12s var(--d) infinite backwards}
+.sx-so{animation:sxs 12s infinite}
 }
 @keyframes isl{
  0%,5%,29%,33%,56%{clip-path:inset(0 124px 202px 124px round 0 0 14px 14px);animation-timing-function:var(--pop)}
@@ -425,17 +463,24 @@ footer .support .note{margin-top:10px}
 @keyframes agp{0%,15%,19%,100%{transform:none}17%{transform:scale(.9)}}
 @keyframes agr{0%,14%,23%,100%{opacity:0}16%,21%{opacity:1}}
 @keyframes agb{0%,28%{opacity:0}31%,100%{opacity:1}}
+@keyframes sxw{0%,83%,100%{background-color:transparent;box-shadow:.3em 0 transparent}2%,82%{background-color:var(--mark);box-shadow:.3em 0 var(--mark)}}
+@keyframes sxp{0%,18%{opacity:0;transform:translateY(6px) scale(.96)}20%,30%{opacity:1;transform:none}31.5%,100%{opacity:0;transform:translateY(-4px)}}
+@keyframes sxk{0%,27.5%,29.5%,100%{transform:none}28.5%{transform:scale(.9)}}
+@keyframes sxr{0%,27%,30.5%,100%{opacity:0}28%,29.5%{opacity:1}}
+@keyframes sxv{0%,32%{opacity:0;transform:translateY(-8px) scale(.97)}36%,93%{opacity:1;transform:none}97%,100%{opacity:0}}
+@keyframes sxs{0%,63%,85%,100%{opacity:0}65%,83%{opacity:1}}
 @keyframes agf{0%,29%{transform:scaleX(0)}41%,100%{transform:scaleX(var(--v))}}
 </style>
 </head>
 <body>
-<svg hidden><symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></symbol><symbol id="i-sp" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4zM16 9a4 4 0 0 1 0 6"/></symbol><symbol id="i-pa" viewBox="0 0 24 24"><path d="M9 6v12m6-12v12"/></symbol><symbol id="i-pl" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0m-7 7v3"/></symbol></svg>
+<svg hidden><symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></symbol><symbol id="i-sp" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4zM16 9a4 4 0 0 1 0 6"/></symbol><symbol id="i-pa" viewBox="0 0 24 24"><path d="M9 6v12m6-12v12"/></symbol><symbol id="i-pl" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0m-7 7v3"/></symbol><symbol id="i-tr" viewBox="0 0 24 24"><path d="m5 8 6 6m-7 0 6-6 2-3M2 5h12M7 2h1m14 20-5-10-5 10m2-4h6"/></symbol><symbol id="i-sm" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></symbol><symbol id="i-cp" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol><symbol id="i-ps" viewBox="0 0 24 24"><rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 3h6v4H9z"/></symbol><symbol id="i-un" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol></svg>
 <a class="skip" href="#main">{{skip}}</a>
 <header class="top">
   <div class="wrap">
     <a class="brand" href="{{@home}}"><img src="{{@prefix}}assets/icon-128.png" width="34" height="34" alt="">Toolcrab</a>
     <nav aria-label="{{nav.label}}">
       <a class="jump" href="#dictation">{{nav.dictation}}</a>
+      <a class="jump" href="#selection">{{nav.selection}}</a>
       <a class="jump" href="#mcp">{{nav.agents}}</a>
       <a class="jump" href="#download">{{nav.download}}</a>
       <details class="langs">
@@ -520,9 +565,39 @@ footer .support .note{margin-top:10px}
   </div>
 </section>
 
+<section class="hl" id="selection" aria-labelledby="sel-h">
+  <div class="wrap">
+    <p class="kick"><span class="n">02</span>{{sel.kicker}}</p>
+    <h2 id="sel-h">{{sel.title}}</h2>
+    <p class="lede">{{sel.lede}}</p>
+    <div class="d-g">
+      <figure class="rv" style="margin:0">
+        <div class="sx demo" aria-hidden="true">
+          <div class="sx-f">
+            <div class="sx-a"><b><u style="width:92%"></u><u style="width:64%"></u></b><div class="sx-p"><span class="sx-g"><span class="kb"><svg class="i"><use href="#i-sp"/></svg>{{ui.read_aloud}}</span></span><span class="sx-g"><span class="kb sx-go"><svg class="i"><use href="#i-tr"/></svg>{{act.translate}}</span><span class="kb"><svg class="i"><use href="#i-sm"/></svg>{{act.summarize}}</span></span><span class="sx-g"><span class="kb"><svg class="i"><use href="#i-cp"/></svg>{{ui.copy}}</span><span class="kb"><svg class="i"><use href="#i-ps"/></svg>{{ui.paste}}</span></span><span class="sx-g sx-x">×</span></div></div>
+            <p class="sx-t">{{@w.text}}</p>
+          </div>
+          <div class="sx-w">
+            <p class="sx-h"><b>{{ui.text}}</b><span>×</span></p>
+            <p class="sx-r">{{@w.result}}</p>
+            <div class="sx-b"><span class="kb">{{act.summarize}}</span><span class="kb">{{act.translate}} ▾</span><span class="sx-i"><svg class="i"><use href="#i-un"/></svg></span><span class="sx-e"><span class="sp sx-so"><i></i><i></i><i></i><i></i><i></i></span><span class="sx-i sx-ra"><svg class="i"><use href="#i-sp"/></svg></span><span class="sx-i"><svg class="i"><use href="#i-ps"/></svg></span><span class="sx-i"><svg class="i"><use href="#i-cp"/></svg></span></span></div>
+          </div>
+        </div>
+        <figcaption class="demo-alt">{{sel.demo_alt}} {{sel.example_note}}</figcaption>
+      </figure>
+      <div class="points">
+        <div class="rv"><h3>{{sel.p1_title}}</h3><p>{{sel.p1}}</p></div>
+        <div class="rv"><h3>{{sel.p2_title}}</h3><p>{{sel.p2}}</p></div>
+        <div class="rv"><h3>{{sel.p3_title}}</h3><p>{{sel.p3}}</p></div>
+        <div class="rv"><h3>{{sel.p4_title}}</h3><p>{{sel.p4}}</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section class="hl ink" id="mcp" aria-labelledby="mcp-h">
   <div class="wrap">
-    <p class="kick"><span class="n">02</span>{{mcp.kicker}}</p>
+    <p class="kick"><span class="n">03</span>{{mcp.kicker}}</p>
     <h2 id="mcp-h">{{mcp.title}}</h2>
     <p class="lede">{{mcp.lede_html}}</p>
     <div class="split">

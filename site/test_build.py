@@ -17,7 +17,7 @@ import build  # noqa: E402
 
 VERSION = "0.1.2"
 BASE = "https://toolcrab.github.io/toolcrab/"
-PAGE_BUDGET = 68 * 1024
+PAGE_BUDGET = 80 * 1024
 DOWNLOAD = f"https://github.com/toolcrab/toolcrab/releases/download/v{VERSION}/"
 PACKAGE_FILES = {
     f"Toolcrab-{VERSION}-macos-arm64.dmg",
@@ -188,14 +188,17 @@ class BuiltSite(unittest.TestCase):
             size = sum((self.out / path / src).resolve().stat().st_size for src in images)
             self.assertLessEqual(size, 60 * 1024, code)
 
-    def test_dictation_comes_before_mcp(self):
+    def test_dictation_comes_before_selection_before_mcp(self):
         for code, text in self.pages.items():
-            dictation, mcp = text.index('id="dictation"'), text.index('id="mcp"')
-            self.assertLess(dictation, mcp, code)
-            self.assertIn('<span class="n">01</span>', text[dictation:mcp], code)
-            self.assertIn('<span class="n">02</span>', text[mcp:], code)
+            dictation, selection, mcp = (text.index(f'id="{block}"') for block in ("dictation", "selection", "mcp"))
+            self.assertLess(dictation, selection, code)
+            self.assertLess(selection, mcp, code)
+            self.assertIn('<span class="n">01</span>', text[dictation:selection], code)
+            self.assertIn('<span class="n">02</span>', text[selection:mcp], code)
+            self.assertIn('<span class="n">03</span>', text[mcp:], code)
             nav = re.search(r"<nav.*?</nav>", text, re.S).group(0)
-            self.assertLess(nav.index('href="#dictation"'), nav.index('href="#mcp"'), code)
+            links = [nav.index(f'href="#{block}"') for block in ("dictation", "selection", "mcp")]
+            self.assertEqual(links, sorted(links), code)
 
     def test_voice_command_examples_are_real_built_in_phrases(self):
         first = {}
@@ -216,14 +219,23 @@ class BuiltSite(unittest.TestCase):
                 self.assertNotIn(wrong, texts["dict.p1"], code)
 
     def test_demo_words_are_the_spoken_text(self):
+        span = r'<span style="--d:([\d.]+)s">([^<]*)</span>'
         for code, text in self.pages.items():
             texts = json.loads((SITE / "i18n" / f"{code}.json").read_text(encoding="utf-8"))
-            words = re.findall(r'<span style="--d:([\d.]+)s">([^<]*)</span>', text)
+            words = re.findall(span, text[text.index('id="dictation"'):text.index('id="selection"')])
             spoken = texts["dict.raw1"].split() + texts["dict.raw2"].split()
             self.assertEqual([w for _, w in words], [build.html.escape(w) for w in spoken], code)
             delays = [float(d) for d, _ in words]
             self.assertEqual(delays, sorted(delays), f"{code}: words appear in order")
             self.assertLessEqual(delays[-1], 5.6, f"{code}: the last word comes before the stop")
+            selected = re.findall(span, text[text.index('id="selection"'):text.index('id="mcp"')])
+            sentence, result = texts["sel.text"].split(), texts["sel.result"].split()
+            self.assertEqual([w for _, w in selected], [build.html.escape(w) for w in sentence + result], code)
+            delays = [float(d) for d, _ in selected]
+            self.assertEqual(delays, sorted(delays), f"{code}: the selection, then the translation")
+            self.assertLessEqual(delays[len(sentence) - 1], 2.0, f"{code}: selected before the buttons show")
+            self.assertGreaterEqual(delays[len(sentence)], 4.3, f"{code}: translated once the window is open")
+            self.assertEqual(len(re.findall(span, text)), len(words) + len(selected), f"{code}: no word span elsewhere")
 
     def test_language_files_share_one_key_set_without_the_retired_keys(self):
         keys = {code: set(build.load_language(code)) for code, _ in build.LANGUAGES}
@@ -273,6 +285,9 @@ class BuiltSite(unittest.TestCase):
                         "ag.five", "ag.week", "ag.try", "ag.try_ex", "ui.stop", "ui.paused", "ui.cancel",
                         "ui.paste", "ui.copy", "act.translate"):
                 self.assertIn(f': "{texts[key]}"', yml, f"{code} {key}")
+            # The next piece translates these in the other files and drops the `en` condition.
+            for key in ("ui.read_aloud", "ui.text") if code == "en" else ():
+                self.assertIn(f': "{texts[key]}"', yml, f"{code} {key}")
 
     def test_agents_copy_promises_usage_only_for_claude_code_with_connect(self):
         for code, _ in build.LANGUAGES:
@@ -294,7 +309,8 @@ class BuiltSite(unittest.TestCase):
             guard = build.load_language(code)["mcp.g5_html"]
             self.assertEqual(re.findall(r"<code>(\w+)</code>", guard), ["run_change", "run_action"], code)
 
-    def test_agents_demo_moves_only_without_reduced_motion(self):
+    def motion_and_still(self):
+        """The English page's CSS, its reduced-motion query, and the rules outside it without the keyframes."""
         css = re.search(r"<style>(.*?)</style>", self.pages["en"], re.S).group(1)
         start = css.index("@media (prefers-reduced-motion:no-preference){")
         depth, end = 0, start
@@ -303,7 +319,10 @@ class BuiltSite(unittest.TestCase):
             if depth == 0:
                 break
         motion, still = css[start:end], css[:start] + css[end:]
-        still_rules = re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"@keyframes [\w-]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}", "", still))
+        return css, motion, re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"@keyframes [\w-]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}", "", still))
+
+    def test_agents_demo_moves_only_without_reduced_motion(self):
+        css, motion, still_rules = self.motion_and_still()
         for selector, body in still_rules:
             if ".ag" in selector:
                 self.assertNotIn("animation", body, selector)
@@ -320,6 +339,27 @@ class BuiltSite(unittest.TestCase):
                 if selector in [s.strip() for s in group.split(",")]:
                     self.assertNotIn("opacity:0", body, f"{selector} shows in the still picture")
         self.assertIn("transform:scaleX(var(--v))", rules[".ag-m>i i"])
+
+    def test_selection_demo_moves_only_without_reduced_motion(self):
+        css, motion, still_rules = self.motion_and_still()
+        for selector, body in still_rules:
+            if ".sx" in selector:
+                self.assertNotIn("animation", body, selector)
+        animated = re.findall(r"([^{}]*\.sx[^{}]*)\{animation:([\w-]+)", motion)
+        self.assertGreaterEqual(len(animated), 8)
+        for _, name in animated:
+            self.assertIn(f"@keyframes {name}{{", css, name)
+        # Without motion the still picture is the selected sentence and the window with the whole
+        # translation: the row of buttons is gone by then, and nothing is being read.
+        rules = {selector.strip(): body for selector, body in still_rules}
+        for selector in (".sx-p", ".sx-so"):
+            self.assertIn("opacity:0", rules[selector], selector)
+        self.assertIn("background-color:var(--mark)", rules[".sx-t span"])
+        for selector in (".sx-f", ".sx-t", ".sx-t span", ".sx-w", ".sx-r", ".sx-r span"):
+            for group, body in still_rules:
+                if selector in [s.strip() for s in group.split(",")]:
+                    self.assertNotIn("opacity:0", body, f"{selector} shows in the still picture")
+                    self.assertNotIn("display:none", body, f"{selector} shows in the still picture")
 
     def test_the_first_start_note_is_for_windows_only(self):
         # The macOS "Open Anyway" button as the old notes named it, in every language.

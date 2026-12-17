@@ -12,6 +12,7 @@
   "nav.language": "Idioma",
   "nav.github": "GitHub",
   "nav.dictation": "Ditado",
+  "nav.selection": "Selection",
   "nav.agents": "Agentes de IA",
   "nav.download": "Baixar",
 
@@ -99,6 +100,22 @@
   "act.translate": "Traduzir",
   "act.own": "+ as suas",
 
+  "sel.kicker": "Actions on the text you select",
+  "sel.title": "Select text, and the buttons come to it.",
+  "sel.lede": "Drag over text in a browser, a mail or a document, and a small row of buttons shows next to it: read it aloud, translate it, sum it up, copy it or paste over it. The voice and the language model run on your computer. macOS only for now.",
+  "sel.text": "The supplier moved the delivery to Friday and asks to confirm the address before noon.",
+  "sel.result": "The supplier moved the delivery to Friday and asks to confirm the address before noon.",
+  "sel.demo_alt": "In the animation you select a sentence, the buttons show above it, Translate opens a small window with the translation, and Read aloud there reads it.",
+  "sel.example_note": "An illustration: the result depends on the model and on the text.",
+  "sel.p1_title": "Read aloud",
+  "sel.p1": "A voice on your computer reads the selection aloud, on a Mac with Apple silicon. Its voice model is downloaded once, when you ask for it. While it reads, a player bar shows the text, with Pause, Repeat and the speed.",
+  "sel.p2_title": "Translate and Summarize",
+  "sel.p2": "A local language model translates the selection into the language you pick, or sums it up: a sentence or two for a short text, the main points for a long one. The answer opens in a small window by the text. Undo brings the earlier text back, and Paste puts the answer over the selection.",
+  "sel.p3_title": "Copy and paste without the keyboard",
+  "sel.p3": "Copy copies the selection, and Paste puts the clipboard over it. Or let a quick action copy or read aloud every selection at once.",
+  "sel.p4_title": "Yours to switch off",
+  "sel.p4": "Text in a password field is never read. The buttons and the quick action are switches in Settings → Selection, and the configuration file can turn the quick action on for every selection in an app, or off there.",
+
   "shot.mcp_alt": "A aba Agentes do Toolcrab",
   "shot.dictation_alt": "O painel de ditado do Toolcrab",
 
@@ -172,6 +189,7 @@
   "ui.cancel": "Cancelar",
   "ui.paste": "Colar",
   "ui.copy": "Copiar",
+  "ui.read_aloud": "Read aloud",
   "ui.search": "Buscar no histórico",
   "ui.mixer": "Mixer de volume",
   "ui.gpu": "GPU",
