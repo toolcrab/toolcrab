@@ -16,7 +16,7 @@ use gpui::{
     point, px, size,
 };
 use gpui_component::Root;
-use toolcrab_platform::{AppId, Caret, CaretSide, Display, ScreenRect};
+use toolcrab_platform::{AppId, Caret, CaretSide, Display, Held, ScreenRect};
 
 /// Space between the panel and the bottom of the visible screen (above the Dock or taskbar).
 pub const MARGIN: f64 = 24.0;
@@ -404,7 +404,7 @@ pub fn place<S: Copy + PartialEq>(
                 return;
             };
             let frame = frame(anchor, wanted.size);
-            match open_window(frame, view, false, cx) {
+            match open_window(frame, view, false, Held::default(), cx) {
                 Ok((window, _)) => slot(cx).open = Some((window, wanted.shape, frame)),
                 Err(error) => log_once(&mut slot(cx).logged, &error, name),
             }
@@ -414,7 +414,7 @@ pub fn place<S: Copy + PartialEq>(
                 return;
             };
             let frame = frame(anchor, wanted.size);
-            match put(window, frame, false, cx) {
+            match put(window, frame, false, Held::default(), cx) {
                 Ok(()) => slot(cx).open = Some((window, wanted.shape, frame)),
                 Err(error) => log_once(&mut slot(cx).logged, &error, name),
             }
@@ -441,6 +441,8 @@ pub struct PopupWindow {
     /// The pointer passes through the window to what is under it, and it is in front of the
     /// other popups and panels (`passing_pointer`).
     passes_pointer: bool,
+    /// Where the window's last picture stays while its frame changes (`hold`).
+    held: Held,
 }
 
 struct Popup {
@@ -460,6 +462,12 @@ impl PopupWindow {
         }
     }
 
+    /// Keeps the window's last picture at `held` while a later `show` changes its frame, until
+    /// the view is drawn at the new size: the place the view lays its content out from.
+    pub fn hold(&mut self, held: Held) {
+        self.held = held;
+    }
+
     /// Shows `view` at `frame` (global points, as `selection_frame` gives); while it is up, the
     /// same window moves there and shows `view` instead, and a window that cannot be placed
     /// (closed from outside) gives way to a new one. Where no window can be opened or placed it
@@ -472,15 +480,15 @@ impl PopupWindow {
                     shell.view = view.clone();
                     cx.notify();
                 });
-                match put(open.window, frame, self.passes_pointer, cx) {
+                match put(open.window, frame, self.passes_pointer, self.held, cx) {
                     Ok(()) => Ok((open.window, open.shell)),
                     Err(_) => {
                         cx.defer(move |cx| remove(open.window, cx));
-                        open_window(frame, view, self.passes_pointer, cx)
+                        open_window(frame, view, self.passes_pointer, self.held, cx)
                     }
                 }
             }
-            None => open_window(frame, view, self.passes_pointer, cx),
+            None => open_window(frame, view, self.passes_pointer, self.held, cx),
         };
         let shown = shown.and_then(|(window, shell)| {
             if !self.passes_pointer {
@@ -534,6 +542,7 @@ fn open_window(
     frame: ScreenRect,
     view: AnyView,
     raised: bool,
+    held: Held,
     cx: &mut App,
 ) -> anyhow::Result<(WindowHandle<Root>, Entity<Shell>)> {
     let options = WindowOptions {
@@ -563,7 +572,7 @@ fn open_window(
             Root::new(shell.clone(), window, cx).bg(gpui::transparent_black())
         })
     })?;
-    if let Err(error) = put(window, frame, raised, cx) {
+    if let Err(error) = put(window, frame, raised, held, cx) {
         remove(window, cx);
         return Err(error);
     }
@@ -597,19 +606,21 @@ fn remove(window: WindowHandle<Root>, cx: &mut App) {
 }
 
 /// Places `window` at `frame`, in front of the other panels when `raised`
-/// (`toolcrab_platform::set_tip_frame`), and lays it out for its new size.
+/// (`toolcrab_platform::set_tip_frame`), its last picture `held` until it is drawn again, and
+/// lays it out for its new size.
 fn put(
     window: WindowHandle<Root>,
     frame: ScreenRect,
     raised: bool,
+    held: Held,
     cx: &mut App,
 ) -> anyhow::Result<()> {
     window
         .update(cx, |_, window, cx| {
             if raised {
-                toolcrab_platform::set_tip_frame(window, frame)?;
+                toolcrab_platform::set_tip_frame(window, frame, held)?;
             } else {
-                toolcrab_platform::set_panel_frame(window, frame)?;
+                toolcrab_platform::set_panel_frame(window, frame, held)?;
             }
             // Windows reports the new size synchronously, while this update holds the app, so
             // GPUI's resize handler cannot run and would keep laying out the old size. macOS
@@ -1000,6 +1011,16 @@ mod tests {
             result_frame(lines, (10.0, 10.0), &[], (420.0, 260.0), 120.0),
             None
         );
+    }
+
+    #[test]
+    fn a_popup_holds_its_last_picture_at_the_bottom_centre_until_its_owner_says_otherwise() {
+        for popup in [PopupWindow::default(), PopupWindow::passing_pointer()] {
+            assert_eq!(popup.held, Held::BottomCentre);
+        }
+        let mut popup = PopupWindow::default();
+        popup.hold(Held::TopLeft);
+        assert_eq!(popup.held, Held::TopLeft);
     }
 
     #[test]

@@ -26,7 +26,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{Observer, main_queue, primary_height, to_top_left};
 use crate::{
-    ActivationWatch, Display, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect,
+    ActivationWatch, Display, Held, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect,
     ScreenWatch, TopOfScreen,
 };
 
@@ -186,7 +186,8 @@ pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) 
 /// synchronously, and GPUI drops them while the caller holds the `App`. A window GPUI has
 /// closed in between (no delegate any more) is left alone. A window opened hidden
 /// (`show: false`) appears once it is placed. Until GPUI draws the new size, the layer shows its
-/// last frame unscaled, held to `held_to`. `raised` as `configure_overlay`.
+/// last frame unscaled, held to `held_to` (AppKit's `Bottom` is the bottom edge's middle).
+/// `raised` as `configure_overlay`.
 fn place_overlay(
     view: &NSView,
     frame: ScreenRect,
@@ -224,14 +225,15 @@ fn place_overlay(
 pub(crate) fn set_panel_frame(
     window: &dyn HasWindowHandle,
     frame: ScreenRect,
+    held: Held,
     raised: bool,
 ) -> Result<()> {
-    let ns_window = place_overlay(
-        &*gpui_view(window)?,
-        frame,
-        NSViewLayerContentsPlacement::Bottom,
-        raised,
-    )?;
+    let held_to = match held {
+        Held::BottomCentre => NSViewLayerContentsPlacement::Bottom,
+        Held::BottomLeft => NSViewLayerContentsPlacement::BottomLeft,
+        Held::TopLeft => NSViewLayerContentsPlacement::TopLeft,
+    };
+    let ns_window = place_overlay(&*gpui_view(window)?, frame, held_to, raised)?;
     let set_only_if_needed = sel!(setBecomesKeyOnlyIfNeeded:);
     if ns_window.respondsToSelector(set_only_if_needed) {
         // SAFETY: the window answers `setBecomesKeyOnlyIfNeeded:`, `NSPanel`'s setter that takes

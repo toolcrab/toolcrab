@@ -2200,19 +2200,34 @@ pub fn set_overlay_frame(
     }
 }
 
+/// Where a panel window's last picture stays while its frame changes and GPUI has not drawn the
+/// new size yet (`set_panel_frame`): the corner or edge its content is laid out from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Held {
+    /// The middle of the bottom edge.
+    #[default]
+    BottomCentre,
+    BottomLeft,
+    TopLeft,
+}
+
 /// Places a small always-on-top window at `frame` (top-left coordinates) at the overlay's level
 /// and on every Space, which never activates the app and never becomes the key window by a
 /// click, so the keyboard stays with the app that had it. Unlike `set_overlay_frame` it does
 /// not make the window the island overlay. Available where `overlay_windows` is usable. On macOS
 /// the frame is applied on the next run-loop turn, and a window opened hidden is shown then;
-/// until GPUI draws the new size, the last frame stays unscaled at the window's bottom edge, so
-/// content laid out from the bottom keeps its place. Main thread only.
+/// until GPUI draws the new size, the last frame stays unscaled at the place `held` names, so
+/// content laid out from that place keeps it. Elsewhere `held` is ignored. Main thread only.
 pub fn set_panel_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
+    held: Held,
 ) -> Result<()> {
     #[cfg(target_os = "macos")]
-    return macos::set_panel_frame(window, frame, false);
+    return macos::set_panel_frame(window, frame, held, false);
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = held;
 
     #[cfg(target_os = "linux")]
     return linux::set_overlay_frame(window, frame);
@@ -2233,9 +2248,13 @@ pub fn set_panel_frame(
 pub fn set_tip_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
+    held: Held,
 ) -> Result<()> {
     #[cfg(target_os = "macos")]
-    return macos::set_panel_frame(window, frame, true);
+    return macos::set_panel_frame(window, frame, held, true);
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = held;
 
     #[cfg(target_os = "linux")]
     return linux::set_overlay_frame(window, frame);

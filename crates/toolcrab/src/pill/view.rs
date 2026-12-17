@@ -29,7 +29,7 @@ use toolcrab_ui::panel::PopupWindow;
 use toolcrab_ui::popup_tip::{PopupTips, Tip};
 use toolcrab_ui::{Lucide, i18n, key, tooltip};
 
-use toolcrab_platform::{CaretSide, Editability};
+use toolcrab_platform::{CaretSide, Editability, Held};
 
 use super::act::{self, Clicks, OpenBoard, PasteInto, PillButton};
 use super::close::TIMEOUT;
@@ -452,8 +452,9 @@ pub struct PillView {
     /// The menu open, if any.
     opened: Option<Opened>,
     /// The side the pill's menus open on (`Shown::menus`): an open menu is drawn against the
-    /// window's edge on that side and the row against the opposite edge, so the row stays put
-    /// while the window's frame and its view change a turn apart.
+    /// window's edge on that side and the row against the opposite edge, both from its left
+    /// edge, so the row stays put while the window's frame and its view change a turn apart; the
+    /// window holds its last picture to the same corner (`held`).
     menus: CaretSide,
     clicks: Rc<Clicks>,
     tips: Vec<Tip>,
@@ -963,6 +964,15 @@ impl Render for PillView {
     }
 }
 
+/// The corner of the pill's window its row is drawn against while its menus open on `menus`
+/// (`PillView::render`), where the window keeps its last picture while its frame changes.
+fn held(menus: CaretSide) -> Held {
+    match menus {
+        CaretSide::Above => Held::BottomLeft,
+        CaretSide::Below => Held::TopLeft,
+    }
+}
+
 /// The pill in its window.
 pub struct WindowSink {
     popup: PopupWindow,
@@ -1078,6 +1088,7 @@ impl PillSink for WindowSink {
         self.view = Some(view.clone());
         (self.editability, self.away) = (shown.origin.editability, shown.away);
         self.tips.set_body(Some((shown.frame, shown.away)), cx);
+        self.popup.hold(held(shown.menus));
         self.popup.show(shown.frame, view.into(), "pill", cx);
         log_shown(&shown);
     }
@@ -2641,6 +2652,29 @@ mod tests {
         let menu = menu.expect("the menu drawn");
         assert_eq!(row.top(), frame.top(), "menus below: the row at the top");
         assert_eq!(menu.bottom(), frame.bottom(), "the menu at the bottom");
+    }
+
+    #[gpui::test]
+    fn the_window_holds_its_last_picture_to_the_corner_the_row_is_drawn_against(
+        cx: &mut TestAppContext,
+    ) {
+        let (size, grown) = row_and_grown(cx);
+        let corner = |bounds: Bounds<Pixels>, held: Held| match held {
+            Held::BottomCentre => point(bounds.center().x, bounds.bottom()),
+            Held::BottomLeft => bounds.bottom_left(),
+            Held::TopLeft => bounds.origin,
+        };
+        for menus in [CaretSide::Above, CaretSide::Below] {
+            let held = held(menus);
+            for (open, window) in [(true, grown), (false, grown), (true, size)] {
+                let (frame, row, _) = anchored(menus, open, window, cx);
+                assert_eq!(
+                    corner(row, held),
+                    corner(frame, held),
+                    "{menus:?}, menu drawn {open}, window {window:?}: {held:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]

@@ -568,8 +568,10 @@ in its own window, whose frame is the union of the row and the open menu (`pill/
 `Closer::reframe` gives the closer the new frame, keeping its time and applying the stop or run
 rule at the last pointer seen. The side all its menus open on is decided once at show
 (`menus_side`, on `toolcrab_platform::preferred_side`, which `popup_tip` shares), and the view
-anchors the row to the opposite window edge, so the row holds its place while the window's
-frame and its view change a turn apart; a row that gets wider is pushed into its display
+anchors the row to the left corner of the opposite window edge, to which the window also holds
+its last picture until the new size is drawn (`toolcrab_platform::Held`, set by
+`PopupWindow::hold`), so the row holds its place while the window's frame and its view change
+a turn apart, its width too; a row that gets wider is pushed into its display
 sideways (`pushed_in`), and a menu that stays open keeps its place (`Placed::kept`). A click
 that changes a setting from a menu stores it and asks for the re-layout in one deferred call
 (`Clicks::store_then_menu`), so the re-layout reads the stored value. No tooltip shows while a
