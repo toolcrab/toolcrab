@@ -145,6 +145,14 @@ pub enum Walked<T> {
     },
 }
 
+impl<T> Walked<T> {
+    /// Whether it found a selection or a password field: a text pattern without a selection
+    /// is nothing, as a browser whose tree is still being built shows it.
+    pub fn found(&self) -> bool {
+        !matches!(self, Walked::Nothing { .. })
+    }
+}
+
 /// The first answer `seen` gives for the focused element `focus`, else for one of its
 /// `parents` nearest parents, else the same from the element under the pointer (`under`,
 /// asked only then): a password field met on the way stops it. `in_time` is checked before
@@ -244,6 +252,12 @@ pub fn browser_framework(framework: &str) -> bool {
     matches!(framework, "Chrome" | "Gecko")
 }
 
+/// Whether a UI framework (`FrameworkId`) gives its text with no line end between paragraphs,
+/// so a selection is read paragraph by paragraph: Firefox's.
+pub fn paragraphs_unbroken(framework: &str) -> bool {
+    framework == "Gecko"
+}
+
 /// What a focused element is to a click's read: a password field; an edit control, of more
 /// than one line when its window says so (`multi_line`); an editable document (a text editor's
 /// page); else, and when it does not answer whether it is a password field (`password`
@@ -331,11 +345,12 @@ impl Warming {
         now.saturating_duration_since(*self.first.entry(pid).or_insert(now))
     }
 
-    /// A read of app `pid`, first asked `since` before it, found a text pattern (`pattern`) or
-    /// not. An app that found none later than `WARM` keeps what it had, so the caller's tries
-    /// go on until it gives up by its own clock.
-    pub fn read(&mut self, pid: u32, pattern: bool, since: Duration) {
-        if pattern {
+    /// A read of app `pid`, first asked `since` before it, found a selection or a password
+    /// field (`found`) or nothing. Nothing within `WARM` makes the app cold, a text pattern
+    /// without a range too (a fresh Firefox has one); nothing later keeps what it had, so the
+    /// caller's tries go on until it gives up by its own clock.
+    pub fn read(&mut self, pid: u32, found: bool, since: Duration) {
+        if found {
             if self.cold == Some(pid) {
                 self.cold = None;
             }
@@ -819,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn an_app_is_warming_while_it_shows_no_pattern_within_two_seconds_of_its_first_ask() {
+    fn an_app_is_warming_while_its_reads_find_nothing_within_two_seconds_of_its_first_ask() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         let mut warming = Warming::default();
@@ -852,13 +867,45 @@ mod tests {
             None,
             "at two seconds no more"
         );
-        // A pattern found in another app leaves the cold one alone.
+        // A read that found something in another app leaves the cold one alone.
         warming.asked(60, at(0));
         warming.read(60, false, Duration::ZERO);
         warming.read(61, true, Duration::ZERO);
         assert_eq!(
             warming.warming(60, at(100)),
             Some(Duration::from_millis(100))
+        );
+    }
+
+    #[test]
+    fn a_walk_found_something_with_a_selection_or_a_password_field_only() {
+        let route = Route {
+            start: Start::Focus,
+            depth: 0,
+        };
+        assert!(Walked::Found((), route).found());
+        assert!(Walked::<()>::Password.found());
+        assert!(!Walked::<()>::Nothing { pattern: false }.found());
+        assert!(
+            !Walked::<()>::Nothing { pattern: true }.found(),
+            "a pattern with no range"
+        );
+    }
+
+    #[test]
+    fn only_firefoxs_text_is_read_paragraph_by_paragraph() {
+        assert!(paragraphs_unbroken("Gecko"));
+        for framework in ["Chrome", "Win32", "WPF", "XAML", "DirectUI", ""] {
+            assert!(!paragraphs_unbroken(framework), "{framework}");
+        }
+    }
+
+    #[test]
+    fn paragraphs_read_apart_join_with_one_line_end_each() {
+        let parts = ["Bravo two.", "Charlie three.\r\n", "", "Delta four."];
+        assert_eq!(
+            joined(parts.map(String::from)),
+            "Bravo two.\nCharlie three.\nDelta four."
         );
     }
 }

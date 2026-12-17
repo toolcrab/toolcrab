@@ -4,7 +4,8 @@
 //! (`selection_model::own_press`). `read`, `read_click`, `pressed_in_field` and
 //! `selection_bounds` ask UI Automation on the calling thread, which gets COM for the call: the
 //! focused element of the app in front, else the element under the release point, each with
-//! its nearest parents (`selection_model::walk`), for a text pattern's selection. A password
+//! its nearest parents (`selection_model::walk`), for a text pattern's selection, which Firefox
+//! gives paragraph by paragraph as its text has no line ends between them. A password
 //! field is never read, an app with higher rights than ours is not asked, the app's Copy is
 //! never pressed. A browser builds its tree when first asked: until then `warming` tells it.
 //! The rules live in `selection_model`.
@@ -28,8 +29,8 @@ use ::windows::Win32::System::Threading::GetCurrentThreadId;
 use ::windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationTextRange, IUIAutomationTreeWalker, IUIAutomationValuePattern,
-    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Paragraph,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use ::windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
@@ -41,7 +42,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
     WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WS_EX_TRANSPARENT,
 };
-use ::windows::core::Interface;
+use ::windows::core::{BSTR, Interface};
 use anyhow::{Context, Result};
 
 use super::imaging::Com;
@@ -143,7 +144,7 @@ impl SelectionSource for WindowsSelection {
             let Some(pattern) = text_pattern(element) else {
                 return Seen::NoPattern;
             };
-            let text = selected_text(&pattern);
+            let text = selected_text(element, &pattern, started + READ_BUDGET);
             if text.is_empty() {
                 Seen::Empty
             } else {
@@ -151,9 +152,9 @@ impl SelectionSource for WindowsSelection {
             }
         });
         let ms = started.elapsed().as_millis();
+        warming().read(front.pid, walked.found(), since);
         let found = match walked {
             Walked::Found((text, element), route) => {
-                warming().read(front.pid, true, since);
                 let pid = element_pid(&element);
                 let read = SelectionRead {
                     text,
@@ -173,7 +174,6 @@ impl SelectionSource for WindowsSelection {
                 Some(Selected::Text(read))
             }
             Walked::Password => {
-                warming().read(front.pid, true, since);
                 log::debug!(
                     "selection read: a password field in {}",
                     app_name(Some(front.pid))
@@ -181,7 +181,6 @@ impl SelectionSource for WindowsSelection {
                 None
             }
             Walked::Nothing { pattern } => {
-                warming().read(front.pid, pattern, since);
                 log::debug!(
                     "selection read: nothing in {}, {} text pattern, {ms} ms",
                     app_name(Some(front.pid)),
@@ -234,7 +233,7 @@ impl SelectionSource for WindowsSelection {
         let text = (verdict == ClickVerdict::Whole)
             .then(pattern)
             .flatten()
-            .map(|pattern| selected_text(&pattern))
+            .map(|pattern| selected_text(&focused, &pattern, deadline))
             .filter(|text| !text.is_empty());
         let pid = element_pid(&focused);
         log::debug!(
@@ -562,22 +561,63 @@ fn selected_ranges(pattern: &IUIAutomationTextPattern) -> Vec<IUIAutomationTextR
     }
 }
 
-/// The text `pattern` has selected, up to `MAX_TEXT_UNITS` (`selection_model::joined`).
-fn selected_text(pattern: &IUIAutomationTextPattern) -> String {
+/// The text `pattern` of `element` has selected, up to `MAX_TEXT_UNITS`
+/// (`selection_model::joined`); in Firefox paragraph by paragraph while `deadline` allows.
+fn selected_text(
+    element: &IUIAutomationElement,
+    pattern: &IUIAutomationTextPattern,
+    deadline: Instant,
+) -> String {
+    // SAFETY: a live object.
+    let apart = unsafe { element.CurrentFrameworkId() }
+        .is_ok_and(|framework| selection_model::paragraphs_unbroken(&framework.to_string()));
     let mut taken = 0;
     let mut texts = Vec::new();
     for range in selected_ranges(pattern) {
         let Some(left) = selection_model::units_left(taken) else {
             break;
         };
-        // SAFETY: a live object.
-        let Ok(text) = (unsafe { range.GetText(left) }) else {
-            continue;
-        };
-        taken += text.len();
-        texts.push(text.to_string());
+        let parts = apart
+            .then(|| paragraphs(&range, left, deadline))
+            .flatten()
+            // SAFETY: a live object.
+            .or_else(|| unsafe { range.GetText(left) }.ok().map(|text| vec![text]));
+        for text in parts.into_iter().flatten() {
+            taken += text.len();
+            texts.push(text.to_string());
+        }
     }
     selection_model::joined(texts)
+}
+
+/// The paragraphs of `range`, each cut to the range's ends, up to `left` UTF-16 units in all;
+/// `None` when UI Automation fails or `deadline` passes first.
+fn paragraphs(range: &IUIAutomationTextRange, left: i32, deadline: Instant) -> Option<Vec<BSTR>> {
+    let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
+    let mut parts = Vec::new();
+    let mut taken = 0;
+    // SAFETY: live objects; the clone is released when dropped.
+    unsafe {
+        let part = range.Clone().ok()?;
+        part.MoveEndpointByRange(end, range, start).ok()?;
+        loop {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let moved = part.MoveEndpointByUnit(end, TextUnit_Paragraph, 1).ok()?;
+            let last = moved == 0 || part.CompareEndpoints(end, range, end).ok()? >= 0;
+            if last {
+                part.MoveEndpointByRange(end, range, end).ok()?;
+            }
+            let text = part.GetText(left - taken).ok()?;
+            taken += i32::try_from(text.len()).unwrap_or(i32::MAX);
+            parts.push(text);
+            if last || taken >= left {
+                return Some(parts);
+            }
+            part.MoveEndpointByRange(start, &part, end).ok()?;
+        }
+    }
 }
 
 /// Where the one selected range of `pattern` lies in its text; `None` without exactly one.

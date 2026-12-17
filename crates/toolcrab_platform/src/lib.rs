@@ -1956,7 +1956,7 @@ pub trait SelectionSource: Send + Sync {
     }
 
     /// The app in front and how long ago this source set about switching its tree on (see
-    /// above; Windows: first asked it, while its last read found no text pattern), while it
+    /// above; Windows: first asked it, while its reads found nothing), while it
     /// may still be being built; `None` otherwise (the default).
     fn warming(&self) -> Option<(Pid, Duration)> {
         None
