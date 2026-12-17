@@ -90,8 +90,8 @@ fn menus_side(row: ScreenRect, visible: ScreenRect, tallest: f64, away: CaretSid
 }
 
 /// A pill's size in points, its lead: the distance from its left edge to the centre of its
-/// first button, the point that goes right above the pointer, and the height of its tallest
-/// menu (0 without one).
+/// first button, the point whose x follows the pointer's x above or below the selection, and
+/// the height of its tallest menu (0 without one).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PillShape {
     pub size: (f64, f64),
