@@ -105,28 +105,28 @@ pre-release.
   selection after selection, and pastes nothing once another app is in front. It is always in
   the row: where the selection is read-only text or Toolcrab may not send the paste keys it is
   greyed out and its tooltip says "Paste works only in text you can edit". Of a service with
-  more than one action (Translate and Summarize) the row shows the ones ticked in Settings → Selection → Text
-  actions shown as buttons (`[selection] pinned`; Translate alone at first) and a "…" button
-  (More actions) whose menu lists them all: a click on a name runs it, and the pin beside a name
-  adds its button to the row or takes it away while the menu stays open. The ⚡ button, there
-  while a quick action can run, opens the menu "At every selection": a click on a quick action
-  chooses it, or clears it when it is the one checked, as Settings → Selection does. While none
-  is chosen ⚡ is a muted square; while one is, ⚡ shows that action's icon beside it. The buttons
-  never take the keyboard focus, and each has a tooltip. After a drag that selected text they
-  can read, they show at once. A click that selects the whole text of a field, such as a
-  browser's address bar, gets them too, a moment later (it never starts the quick action Read
-  aloud), and so does a selection dragged or double-clicked in a text field at a window's top.
-  In an app that shows a panel of its own above a selection (Claude's desktop app) they show
-  below the selection. They close by themselves after 6 seconds: a thin ring around Close shows
-  the time left, stands while the pointer is over the buttons and runs on when it leaves, with
-  at least 2 seconds left. They also close at a click elsewhere, a key press, a new selection or
-  a switch of apps. They do not show for a selection of fewer than 2 characters, in Toolcrab's
-  own windows or after dragging a window, and password fields are never read. They show for
-  every app and kind of text: the per-app list and the kinds of text of the Selection page apply
-  to the quick action only. `[selection] buttons` (on by default) turns them off and
-  `[selection] button_size` is `compact` (at first) or `large`; both are on Settings →
-  Selection. Like copy on select they need the Accessibility permission: after a read failed for
-  want of it, the attention items and the Permissions page show it.
+  more than one action (Translate and Summarize) the row shows the ones ticked in Settings →
+  Selection → Text actions shown as buttons (`[selection] pinned`; Translate alone at first) and
+  a "…" button (More actions) whose menu lists them all: a click on a name runs it, and the pin
+  beside a name adds its button to the row or takes it away while the menu stays open. The ⚡
+  button, there while a quick action can run, opens the menu "At every selection": a click on a
+  quick action chooses it, or clears it when it is the one checked, as Settings → Selection
+  does. While none is chosen ⚡ is a muted square; while one is, ⚡ shows that action's icon
+  beside it. The buttons never take the keyboard focus, and each has a tooltip. After a drag
+  that selected text they can read, they show at once. A click that selects the whole text of a
+  field, such as a browser's address bar, gets them too, a moment later (it never starts the
+  quick action Read aloud), and so does a selection dragged or double-clicked in a text field at
+  a window's top. In an app that shows a panel of its own above a selection (Claude's desktop
+  app) they show below the selection. They close by themselves after 6 seconds: a thin ring
+  around Close shows the time left, stands while the pointer is over the buttons and runs on
+  when it leaves, with at least 2 seconds left. They also close at a click elsewhere, a key
+  press, a new selection or a switch of apps. They do not show for a selection of fewer than 2
+  characters, in Toolcrab's own windows or after dragging a window, and password fields are
+  never read. They show for every app and kind of text: the per-app list and the kinds of text
+  of the Selection page apply to the quick action only. `[selection] buttons` (on by default)
+  turns them off and `[selection] button_size` is `compact` (at first) or `large`; both are on
+  Settings → Selection. Like copy on select they need the Accessibility permission: after a read
+  failed for want of it, the attention items and the Permissions page show it.
 - Translate and Summarize at a selection (macOS): a click on Translate or Summarize by a
   selection opens a small window beside it (below the selection where it fits, else above) with
   the selected text and runs the action on the text model; the answer replaces the text and

@@ -4,11 +4,11 @@
 //! string of its selected range or text markers; else whether the app's own Copy menu item is
 //! enabled, which `press_copy` presses, unless the gesture's press worked a control
 //! (`on_control`). A drag's too-short text read while the focus lies away from both its ends
-//! (`held_back`) counts as nothing until no Copy is offered. The window server's window list (`on_screen_windows`) tells the gesture
-//! whether a window moved under it. Apps that show no tree to a reader get the switch that
-//! builds it (`TreeFlag`) while a watch or a hold is alive, as soon as they come to the front.
-//! `selection_bounds` reads the selection's rect on screen by the same walk up from the element
-//! under the release point (`walk_up`).
+//! (`held_back`) counts as nothing until no Copy is offered. The window server's window list
+//! (`on_screen_windows`) tells the gesture whether a window moved under it. Apps that show no
+//! tree to a reader get the switch that builds it (`TreeFlag`) while a watch or a hold is alive,
+//! as soon as they come to the front. `selection_bounds` reads the selection's rect on screen by
+//! the same walk up from the element under the release point (`walk_up`).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -520,7 +520,8 @@ impl MacSelection {
                         .and_then(|focused| focus_holds(focused, end, deadline))
                 })
             });
-            if held && log::log_enabled!(log::Level::Debug) {
+            let short_drag = end.kind == GestureKind::Drag && too_short(&read.text);
+            if short_drag && log::log_enabled!(log::Level::Debug) {
                 let focused = focused.as_ref();
                 let ask = |name| focused.and_then(|focused| ax::string_attribute(focused, name));
                 let role = ask(ns_string!("AXRole")).unwrap_or_else(|| "no role".into());
@@ -528,11 +529,20 @@ impl MacSelection {
                     || "no subrole".into(),
                     |subrole| format!("subrole {subrole}"),
                 );
-                log::debug!(
-                    "selection read: {step} gave {} chars by {route}, held back: the drag's press \
-                     and release lie outside the focus {role} with {subrole}; going on to {next}",
-                    read.text.chars().count(),
-                );
+                let count = read.text.chars().count();
+                if held {
+                    log::debug!(
+                        "selection read: {step} gave {count} chars by {route}, held back: the \
+                         drag's press and release lie outside the focus {role} with {subrole}; \
+                         going on to {next}",
+                    );
+                } else {
+                    let why = kept_why(focused.is_some(), inside.get().copied().flatten());
+                    log::debug!(
+                        "selection read: {step} gave {count} chars by {route}, kept: {why}; the \
+                         focus {role} with {subrole}",
+                    );
+                }
             }
             held
         };
@@ -1115,6 +1125,19 @@ fn focus_holds(focused: &Owned, end: SelectionEnd, deadline: Instant) -> Option<
 /// release. A page that draws its own text keeps the focus on a hidden target of one character.
 fn held_back(kind: GestureKind, text: &str, inside: impl FnOnce() -> Option<(bool, bool)>) -> bool {
     kind == GestureKind::Drag && too_short(text) && inside() == Some((false, false))
+}
+
+/// Why a drag's too-short text was not `held_back`, for the log: whether there is a focused
+/// element (`focused`) and what its frame holds of the press and the release (`inside`).
+fn kept_why(focused: bool, inside: Option<(bool, bool)>) -> &'static str {
+    match (focused, inside) {
+        (false, _) => "no focused element",
+        (true, None) => "the focus's frame is not known",
+        (true, Some((true, true))) => "the press and the release are inside the focus",
+        (true, Some((true, false))) => "the press is inside the focus",
+        (true, Some((false, true))) => "the release is inside the focus",
+        (true, Some((false, false))) => "the press and the release are outside the focus",
+    }
 }
 
 /// The app that owns `element`, by its process.
@@ -2162,6 +2185,24 @@ mod tests {
 
     fn now() -> Instant {
         Instant::now()
+    }
+
+    #[test]
+    fn a_kept_short_text_tells_why() {
+        for (focused, inside, want) in [
+            (false, None, "no focused element"),
+            (false, Some((true, true)), "no focused element"),
+            (true, None, "the focus's frame is not known"),
+            (true, Some((true, false)), "the press is inside the focus"),
+            (true, Some((false, true)), "the release is inside the focus"),
+            (
+                true,
+                Some((true, true)),
+                "the press and the release are inside the focus",
+            ),
+        ] {
+            assert_eq!(kept_why(focused, inside), want, "{focused} {inside:?}");
+        }
     }
 
     #[test]
