@@ -89,7 +89,7 @@ features:
     description: "Legge il testo ad alta voce su questo computer."
   text:
     name: "Testo"
-    description: "Tiene su questo computer il modello di testo usato dalle azioni sul testo della Dettatura."
+    description: "Tiene su questo computer il modello di testo usato da Traduci e Riassumi su una selezione e dalle azioni sul testo della Dettatura."
   timer:
     name: Timer
     description: Timer con conto alla rovescia sull'isola, con un avviso e un suono alla fine.

@@ -83,7 +83,7 @@ features:
     description: "Liest Text mit einer Stimme auf diesem Computer vor."
   text:
     name: "Text"
-    description: "Hält auf diesem Computer das Textmodell bereit, das die Textaktionen des Diktats nutzen."
+    description: "Hält auf diesem Computer das Textmodell bereit, das „Übersetzen“ und „Zusammenfassen“ bei einer Markierung und die Textaktionen des Diktats nutzen."
   timer:
     name: "Timer"
     description: "Countdown-Timer auf der Island, mit Hinweis und Ton am Ende."

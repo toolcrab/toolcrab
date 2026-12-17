@@ -89,7 +89,7 @@ features:
     description: "Reads text aloud in a voice on this computer."
   text:
     name: "Text"
-    description: "Keeps the text model on this computer; Dictation's text actions run on it."
+    description: "Keeps the text model on this computer; Translate and Summarize at a selection and Dictation's text actions run on it."
   timer:
     name: Timer
     description: Countdown timers on the island, with a notice and a sound at the end.

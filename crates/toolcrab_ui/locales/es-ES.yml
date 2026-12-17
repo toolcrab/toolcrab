@@ -89,7 +89,7 @@ features:
     description: "Lee texto en voz alta en este ordenador."
   text:
     name: "Texto"
-    description: "Mantiene en este ordenador el modelo de texto que usan las acciones de texto del Dictado."
+    description: "Mantiene en este ordenador el modelo de texto que usan Traducir y Resumir en una selección y las acciones de texto del Dictado."
   timer:
     name: "Temporizador"
     description: "Temporizadores de cuenta atrás en la isla, con un aviso y un sonido al terminar."

@@ -83,7 +83,7 @@ features:
     description: "Metni bu bilgisayarda bir sesle okur."
   text:
     name: "Metin"
-    description: "Dikte'nin metin eylemlerinin kullandığı metin modelini bu bilgisayarda tutar."
+    description: "Seçimdeki Çevir ve Özetle eylemlerinin ve Dikte'nin metin eylemlerinin kullandığı metin modelini bu bilgisayarda tutar."
   timer:
     name: "Zamanlayıcı"
     description: "Adada geri sayım zamanlayıcıları; sonunda bir bildirim ve bir ses ile."

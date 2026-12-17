@@ -77,7 +77,8 @@ impl Feature for TextFeature {
     }
 
     fn description(&self) -> &'static str {
-        "Keeps the text model on this computer; Dictation's text actions run on it."
+        "Keeps the text model on this computer; Translate and Summarize at a selection and \
+         Dictation's text actions run on it."
     }
 
     fn start(&mut self) -> Result<()> {
