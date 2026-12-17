@@ -68,6 +68,11 @@ impl Default for PillSettings {
     }
 }
 
+/// The service of selection action `id`: its id before the first `.`, else the whole id.
+pub fn service(id: &str) -> &str {
+    id.split_once('.').map_or(id, |(service, _)| service)
+}
+
 /// The pinned ids among `actions` (ids in rank order) for the stored `list`: those in `list`,
 /// in rank order, or the first of `actions` when none is.
 pub fn pinned<'a>(actions: &[&'a str], list: &[String]) -> Vec<&'a str> {
@@ -215,6 +220,13 @@ mod tests {
 
     fn list(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn an_actions_service_is_its_id_before_the_first_dot() {
+        assert_eq!(service("text.translate"), "text");
+        assert_eq!(service("text"), "text");
+        assert_eq!(service("read_aloud.read.given"), "read_aloud");
     }
 
     #[test]

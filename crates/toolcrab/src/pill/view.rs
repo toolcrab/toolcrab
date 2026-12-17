@@ -424,10 +424,9 @@ fn is_action(button: &PillButton) -> bool {
     matches!(button, PillButton::Action(_))
 }
 
-/// The service `button` belongs to: its id before the first `.`.
+/// The service `button` belongs to (`settings::service`).
 fn group(button: &PillButton) -> &'static str {
-    let id = button.id();
-    id.split_once('.').map_or(id, |(group, _)| group)
+    settings::service(button.id())
 }
 
 /// The width of `title` in the theme's font at the titles' size, rounded up: the sum of each

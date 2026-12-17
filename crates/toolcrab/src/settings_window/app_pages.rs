@@ -370,10 +370,9 @@ pub fn selection_page(read_aloud_ready: bool) -> PageSpec {
 /// is a button in the pill (`[selection] pinned`, read and changed by the pill's own rule);
 /// none when no service has more than one.
 fn pinned_group() -> Option<Group> {
-    use crate::pill::settings::{pin, pinned, read};
+    use crate::pill::settings::{pin, pinned, read, service};
     const SETTING: &str = "selection.pinned";
     let actions = crate::features::uis().selection_actions();
-    let service = |id: &'static str| id.split_once('.').map_or(id, |(service, _)| service);
     let rows: Vec<Row> = actions
         .iter()
         .filter_map(|action| {
