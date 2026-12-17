@@ -559,7 +559,9 @@ gates (`select_copy::decide`, `may_press`), never for a click.
 The pill prefers the side above the selection, the side below in an app that shows a panel of
 its own above a selection (`toolcrab_core::selection::shows_a_panel_above_selection`); the centre of its first
 button (Copy, `PillShape::lead`) follows the pointer's x, kept between the selection's edges
-(`toolcrab_platform::near_selection`), then the pill is pushed into the visible area. The
+(`toolcrab_platform::near_selection`), then the pill is pushed into the visible area. Without
+the selection's rect it stands by the pointer; with the app's Copy (`PillSource::CanCopy`) the
+rect is never asked (`Trigger::consider`), as such an app tells none to trust. The
 result window's centre follows the pointer's x, kept between the selection's edges (centred on
 a selection narrower than it), then the window is pushed into the visible area
 (`below_selection`). The pill draws its menus itself

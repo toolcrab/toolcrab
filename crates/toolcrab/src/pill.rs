@@ -2201,7 +2201,8 @@ mod tests {
         assert!(matches!(offered.source, PillSource::CanCopy(_)));
         assert_eq!(
             (offered.origin.pid, offered.origin.rect),
-            (Some(APP), Some(RECT))
+            (Some(APP), None),
+            "an offered Copy stands by the pointer"
         );
         let handed: Vec<_> = runs.borrow().iter().map(|(.., at)| at.clone()).collect();
         assert_eq!(handed, [Some(want), Some(offered.origin)]);

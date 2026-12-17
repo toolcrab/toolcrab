@@ -100,7 +100,8 @@ pre-release.
   text selected; Copy puts it on the clipboard. Where an app gives its selected text only
   through its own Copy, a click presses that Copy and, for every button but Copy, puts the
   clipboard back as it was; when no text comes, the island says so. A selection dragged in a
-  page that draws its own text (Google Docs) gets the buttons through the app's Copy too.
+  page that draws its own text (Google Docs) gets the buttons through the app's Copy too, at
+  the pointer.
   Paste pastes what the clipboard holds over the selection, so a text copied once can replace
   selection after selection, and pastes nothing once another app is in front. It is always in
   the row: where the selection is read-only text or Toolcrab may not send the paste keys it is

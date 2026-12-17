@@ -253,7 +253,8 @@ pub fn decline(inbox: &Inbox, gestures: u64, why: NoPill) {
 
 /// How the worker reads and waits; the system's in the app, fakes in tests.
 pub struct Trigger {
-    /// `selection_bounds` in the app.
+    /// `selection_bounds` in the app; asked for a read text only, as an app that offers its own
+    /// Copy tells no rect to trust (Google Docs tells its hidden text target's).
     pub bounds: Bounds,
     pub calm: Duration,
     /// How long after a click's end its read waits for the app to select (`SETTLE` in the app).
@@ -267,8 +268,9 @@ pub struct Trigger {
 impl Trigger {
     /// One gesture's way from its end, which came at `came` with the hub counting `gestures`:
     /// the read at once (joining another listener's read of it), or a click's read after the
-    /// settle (`read_click`); its rules, the rect and the rest of the calm, then what the hub
-    /// keeps of a pressed Copy.
+    /// settle (`read_click`); its rules, the rect (a read text's only: with the app's Copy the
+    /// pill stands by the pointer) and the rest of the calm, then what the hub keeps of a
+    /// pressed Copy.
     pub fn consider(
         &self,
         inbox: &Inbox,
@@ -298,7 +300,10 @@ impl Trigger {
             Ok(found) => found,
             Err(why) => return skip(why),
         };
-        let rect = (self.bounds)(Some(found.pointer));
+        let rect = match found.source {
+            PillSource::Text { .. } => (self.bounds)(Some(found.pointer)),
+            PillSource::CanCopy(_) => None,
+        };
         let calm = calm_for(end.kind, &found.source, self.calm);
         match inbox.next(Some(came + calm)) {
             Ok(Some(newer)) => {
@@ -721,6 +726,33 @@ mod tests {
     }
 
     #[test]
+    fn an_offered_copy_asks_no_rect_and_stands_by_the_pointer() {
+        let rig = rig();
+        rig.selection.offer_copy(offer(None), || {});
+        let asked = Arc::new(AtomicBool::new(false));
+        let trigger = trigger({
+            let asked = asked.clone();
+            move |_| {
+                asked.store(true, Ordering::SeqCst);
+                Some(RECT)
+            }
+        });
+        let (end, gestures) = rig.gesture(end());
+        let Considered::Show(candidate) =
+            trigger.consider(&rig.inbox, end, gestures, Instant::now())
+        else {
+            panic!("an offered Copy gets a pill");
+        };
+        assert_eq!(candidate.source, PillSource::CanCopy(offer(None)));
+        assert_eq!(
+            (candidate.origin.rect, candidate.origin.pointer),
+            (None, AT),
+            "by the pointer, whatever rect the app tells"
+        );
+        assert!(!asked.load(Ordering::SeqCst), "the rect is never asked");
+    }
+
+    #[test]
     fn a_gesture_without_a_pill_asks_no_rect_and_forgets_the_copied_text() {
         let rig = rig();
         let asked = Arc::new(AtomicBool::new(false));
@@ -814,6 +846,9 @@ mod tests {
         rig.selection.select(Some(read_of("hello", None)));
         let (end, gestures) = rig.gesture(end());
         let press = rig.press();
+        // The press offers the app's Copy, whose read asks no rect: read a text again, so the
+        // click comes while the rect is asked.
+        rig.selection.select(Some(read_of("hello", None)));
         let trigger = trigger({
             let selection = rig.selection.clone();
             move |_| {
