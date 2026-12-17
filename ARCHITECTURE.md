@@ -715,16 +715,20 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Capture hiding | `NSWindow.sharingType` | absent | `WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004+ |
 | Launch at login | LaunchAgent plist, never `launchctl` (`login_item.rs`) | XDG autostart entry (`login_item.rs`) | `HKCU\…\Run`, reads `StartupApproved` (`autostart.rs`, `run_key.rs`) |
 | Backup exclusion | `NSURLIsExcludedFromBackupKey` (`backup.rs`) | absent | absent |
+| Selection read (`selection_copy`) | a global mouse monitor feeds `select_gesture::pump_gestures`; Accessibility reads the text, else the app's Copy is pressed (`selection.rs`, `ax.rs`) | absent; the X11 reader (`primary.rs`) waits for its return | a `WH_MOUSE_LL` hook thread feeds `pump_gestures_except`; UI Automation's text pattern reads the text; no permission, never the app's Copy, no password field, no app with higher rights (`selection.rs`, rules in `selection_model.rs`) |
+| Key, Escape and app watches | key-down monitors, need Accessibility (`modifier_taps.rs`); the workspace's activation notice (`overlay.rs`) | absent | one `WH_KEYBOARD_LL` hook on the `toolcrab-keys` thread; a WinEvent foreground hook (`watches.rs`, rules in `watch_model.rs`) |
 | GPU for the local models (`model_gpu`) | Metal on Apple silicon, absent on Intel (`capabilities.rs`) | absent | absent |
 
 macOS offers every function except per-app playback, the output level and `delayed_boost`
 (and `model_gpu` on an Intel Mac).
 Linux has no capture hiding, caret position or `delayed_boost`. Windows has no Homebrew and no
 terminal opening. Reading selections in other apps (`selection_copy`: the quick actions and
-the buttons at a selection, the Selection page, Read selection) is offered on macOS only for
-now: Linux answers it absent until the selection features work well on macOS, and keeps its
-X11 reader (`linux/primary.rs`) and rule (`linux::selection_copy_for`) for its return; Windows
-never had it.
+the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
+Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also
+needs `global_pointer`. Linux answers it absent until the selection features work well on
+macOS and Windows, and keeps its X11 reader (`linux/primary.rs`) and rule
+(`linux::selection_copy_for`) for its return. Read selection needs read aloud, so it stays on
+macOS.
 
 ### Portable types
 

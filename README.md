@@ -3,8 +3,9 @@
 Toolcrab is a small desktop utility for macOS, Windows and Linux, written in Rust with GPUI and
 gpui-component. It keeps a searchable clipboard history, sets the volume of each app that plays
 sound, turns speech into text on your computer, shows buttons by the text you select on macOS
-(copy, paste, read aloud, translate, summarize), and bundles a few other everyday tools. Every
-action is also a command for the terminal (`toolcrab …`) and for AI agents (`toolcrab mcp`).
+and Windows (copy, paste, read aloud, translate, summarize), and bundles a few other everyday
+tools. Every action is also a command for the terminal (`toolcrab …`) and for AI agents
+(`toolcrab mcp`).
 
 Project page and downloads: <https://toolcrab.github.io/toolcrab/>
 
@@ -44,7 +45,7 @@ disconnects the agents itself.
 | Media controls | Play / pause, next and previous, like the keyboard's media keys. |
 | Dictation | Speak, and the speech becomes text on this computer (whisper.cpp). See below. |
 | Read aloud (Mac with Apple silicon) | Reads the selected text or the clipboard aloud in a voice on this computer. See below. |
-| Buttons at the selection (macOS) | Copy, Paste (the clipboard over the selection, in text you can edit), Read aloud, Translate and Summarize next to the text you select in any app, grouped by service; a service with several actions shows its pinned ones and a "…" menu of all of them, and ⚡ chooses what happens at every selection. Translate and Summarize open a small window where the answer grows, with Undo, Cancel, a language menu, and Copy, Paste and Read aloud for the text shown (the last two where they can work). |
+| Buttons at the selection (macOS, Windows) | Copy, Paste (the clipboard over the selection, in text you can edit), Read aloud, Translate and Summarize next to the text you select in any app, grouped by service; a service with several actions shows its pinned ones and a "…" menu of all of them, and ⚡ chooses what happens at every selection. Translate and Summarize open a small window where the answer grows, with Undo, Cancel, a language menu, and Copy, Paste and Read aloud for the text shown (the last two where they can work). Read aloud is on a Mac with Apple silicon only; on Windows Translate and Summarize are slower than on a Mac. |
 | Text | The text model on this computer (Gemma 4 E4B by default, through llama.cpp), downloaded once in Settings → Text model. Translate and Summarize at a selection and Dictation's text actions run on it. |
 | Processes and ports | What listens on a port and what uses CPU or memory, with a safe Stop (then Force stop). |
 | Homebrew (macOS, Linux) | The packages you installed and which are outdated, with Upgrade and Update Homebrew after a confirmation. It checks on open, on Refresh and every few hours, with `brew outdated` / `brew info`, after `brew update` when the package index is older than the check interval (6 hours unless you change it). It never installs or upgrades by itself. |
@@ -144,7 +145,7 @@ what this system offers.
 | Hide windows from screen capture | yes | yes | no |
 | Dictation panel at the text caret | yes | yes | no |
 | Read aloud | Apple silicon | no | no |
-| Buttons at the selection | yes | no | no |
+| Buttons at the selection | yes | where the app tells Windows its selected text (not the VS Code editor); not in apps run as administrator | no |
 | Hotkeys, pasting | yes | yes | through the desktop portal, where it offers them |
 | Keep awake | yes | yes | through the desktop portal, else the session's screensaver interface (KDE, Xfce) |
 
@@ -226,6 +227,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 | Linux | the desktop's startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
 | Windows | Microphone access, and Let desktop apps access your microphone | dictation and the microphone level | a recording that does not open says the microphone is blocked; the dictation and the mixer point to this page |
 | Windows | Startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
+| Windows | none | the buttons at a selection and the quick action of Settings → Selection | — |
 
 On macOS the panes are in System Settings → Privacy & Security. Toolcrab shows the
 Accessibility prompt only when you click a button for it. A button that asks for a

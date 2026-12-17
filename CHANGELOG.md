@@ -77,10 +77,11 @@ pre-release.
   of a paragraph end after it, and the bullet or number the browser draws for a list item is
   not read aloud; words of the item itself always are. The player shows a heading larger and bold,
   and a list item with its bullet or number before it, its wrapped lines lined up after it.
-- Settings → Selection (macOS), right after Clipboard: what happens by itself when you select
-  text. Its Quick action is Nothing (at first), Copy or Read aloud (`[selection] quick_action`
-  `"nothing"`, `"copy"` or `"read_aloud"`). Copy is copy on select as before: the selection
-  goes to the clipboard at once, as if you had copied it. Read aloud reads each new selection
+- Settings → Selection (macOS and Windows), right after Clipboard: what happens by itself when
+  you select text. Its Quick action is Nothing (at first), Copy or, on a Mac with Apple silicon,
+  Read aloud (`[selection] quick_action` `"nothing"`, `"copy"` or `"read_aloud"`). Copy is copy
+  on select as before, now on Windows too: the selection goes to the clipboard at once, as if you
+  had copied it. Read aloud reads each new selection
   aloud at once, once. Where an app gives its selected text only through its own Copy, Read
   aloud presses that Copy and puts the clipboard back, but only while the clipboard is empty,
   holds what Toolcrab put there or holds something the clipboard history keeps (with the
@@ -89,19 +90,20 @@ pre-release.
   run, the page says what it waits for. "Text that cannot be edited", "Text in text fields"
   and the per-app list (now "Quick action per app") moved here from Settings → Clipboard and
   apply to both actions, as do the per-app rules of `[clipboard.apps]`; text that looks like a
-  password or a token is never read aloud. While a quick action is chosen or the buttons at a
-  selection are on, the page has one Permission row for the Accessibility permission.
-- Buttons at a selection (macOS): when you select text in another app, a small row of buttons
-  shows next to it, grouped by service with a divider between the groups:
+  password or a token is never read aloud. On macOS, while a quick action is chosen or the
+  buttons at a selection are on, the page has one Permission row for the Accessibility
+  permission; Windows needs no permission.
+- Buttons at a selection (macOS and Windows): when you select text in another app, a small row
+  of buttons shows next to it, grouped by service with a divider between the groups:
   `[Copy][Paste] | [Read aloud] | [Translate][…] | [⚡] | [×]`. Copy and Paste come first as
   icons, and the row sits with Copy in line with the pointer, kept within the selection's width.
-  Read aloud shows while Read aloud can read, Translate and Summarize while the text model is
-  downloaded (Settings → Text model). Copy, Read aloud, Translate and Summarize act once on the
-  text selected; Copy puts it on the clipboard. Where an app gives its selected text only
-  through its own Copy, a click presses that Copy and, for every button but Copy, puts the
-  clipboard back as it was; when no text comes, the island says so. A selection dragged in a
-  page that draws its own text (Google Docs) gets the buttons through the app's Copy too, at
-  the pointer.
+  Read aloud shows while Read aloud can read (Mac with Apple silicon), Translate and Summarize
+  while the text model is downloaded (Settings → Text model). Copy, Read aloud, Translate and
+  Summarize act once on the text selected; Copy puts it on the clipboard. On macOS, where an app
+  gives its selected text only through its own Copy, a click presses that Copy and, for every
+  button but Copy, puts the clipboard back as it was; when no text comes, the island says so. A
+  selection dragged in a page that draws its own text (Google Docs) gets the buttons through the
+  app's Copy too, at the pointer.
   Paste pastes what the clipboard holds over the selection, so a text copied once can replace
   selection after selection, and pastes nothing once another app is in front. It is always in
   the row: where the selection is read-only text or Toolcrab may not send the paste keys it is
@@ -126,11 +128,11 @@ pre-release.
   never read. They show for every app and kind of text: the per-app list and the kinds of text
   of the Selection page apply to the quick action only. `[selection] buttons` (on by default)
   turns them off and `[selection] button_size` is `compact` (at first) or `large`; both are on
-  Settings → Selection. Like copy on select they need the Accessibility permission: after a read
-  failed for want of it, the attention items and the Permissions page show it.
-- Translate and Summarize at a selection (macOS): a click on Translate or Summarize by a
-  selection opens a small window beside it (below the selection where it fits, else above) with
-  the selected text and runs the action on the text model; the answer replaces the text and
+  Settings → Selection. On macOS, like copy on select, they need the Accessibility permission:
+  after a read failed for want of it, the attention items and the Permissions page show it.
+- Translate and Summarize at a selection (macOS and Windows): a click on Translate or Summarize
+  by a selection opens a small window beside it (below the selection where it fits, else above)
+  with the selected text and runs the action on the text model; the answer replaces the text and
   grows as it is written. The window's row has Summarize, Translate with a menu of languages,
   Undo and, while a run is at work, Cancel, and at its right Read aloud, Paste and Copy for the
   text it shows. One run at a time. Each action works on the text the window shows now, so
@@ -154,6 +156,11 @@ pre-release.
   another app comes to the front, which also cancels a run; a new click by a selection moves
   it, replaces what it shows and cancels the run in flight. Translate and Summarize run on the
   same text model as Dictation's text actions, held in memory once for both.
+- Windows: the buttons at a selection and copy on select need no permission. They work in Edge,
+  Firefox, Notepad and Windows Terminal, among others. An app that does not tell Windows its
+  selected text gets neither, as the VS Code editor (its Markdown preview works): Toolcrab never
+  presses Ctrl+C there. Apps run as administrator and password fields get nothing. Translate and
+  Summarize run on the processor, so they are slower than on a Mac. Read aloud is not on Windows.
 - The Text module has the text model's commands, for the CLI and agents, also while Dictation
   is off: `text.status` lists each model's file, the chosen and the advised model and, after a
   failed deletion, `delete_error`; `text.model_download` downloads the chosen model or the one
