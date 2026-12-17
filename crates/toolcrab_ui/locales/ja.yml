@@ -1767,6 +1767,7 @@ pill:
   copy_selection: "選択範囲をコピー"
   paste: "貼り付け"
   paste_clipboard: "選択範囲にクリップボードを貼り付ける"
+  paste_unavailable: "貼り付けは編集できるテキストでのみ使えます"
 
 read_aloud:
   voices:

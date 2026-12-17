@@ -1837,6 +1837,7 @@ pill:
   copy_selection: "Copy selection"
   paste: "Paste"
   paste_clipboard: "Paste the clipboard over the selection"
+  paste_unavailable: "Paste works only in text you can edit"
 
 read_aloud:
   voices:

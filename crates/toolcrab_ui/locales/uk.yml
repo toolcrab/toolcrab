@@ -1899,6 +1899,7 @@ pill:
   copy_selection: "Скопіювати виділене"
   paste: "Вставити"
   paste_clipboard: "Вставити буфер обміну замість виділеного"
+  paste_unavailable: "Вставлення працює лише в тексті, який можна редагувати"
 
 read_aloud:
   voices:

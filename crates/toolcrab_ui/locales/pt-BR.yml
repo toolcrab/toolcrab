@@ -1855,6 +1855,7 @@ pill:
   copy_selection: "Copiar seleção"
   paste: "Colar"
   paste_clipboard: "Colar a área de transferência no lugar da seleção"
+  paste_unavailable: "Só é possível colar em texto editável"
 
 read_aloud:
   voices:

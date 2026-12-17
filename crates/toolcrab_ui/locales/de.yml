@@ -1811,6 +1811,7 @@ pill:
   copy_selection: "Auswahl kopieren"
   paste: "Einfügen"
   paste_clipboard: "Zwischenablage anstelle der Auswahl einfügen"
+  paste_unavailable: "Einfügen geht nur in bearbeitbarem Text"
 
 read_aloud:
   voices:

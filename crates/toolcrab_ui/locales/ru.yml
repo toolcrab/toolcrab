@@ -1899,6 +1899,7 @@ pill:
   copy_selection: "Скопировать выделенное"
   paste: "Вставить"
   paste_clipboard: "Вставить буфер обмена вместо выделенного"
+  paste_unavailable: "Вставка работает только в редактируемом тексте"
 
 read_aloud:
   voices:

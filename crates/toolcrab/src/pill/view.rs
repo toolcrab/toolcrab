@@ -1,6 +1,6 @@
 //! The pill's window: one row in a `PopupWindow` that never takes the focus, in the theme's
-//! popover colours: the buttons (`act::buttons`), a divider wherever their service changes; after
-//! a divider a mark and an icon-only toggle
+//! popover colours: the buttons (`act::buttons`), Copy and Paste as icon-only squares first, a
+//! divider wherever their service changes; after a divider a mark and an icon-only toggle
 //! per quick action that can run (`act::toggles`); after another divider an icon-only Close.
 //! Its size is laid out from the titles' widths in the current language before the frame is
 //! placed (`WindowSink::size`). A ring around Close shows the time the pill still has. Every
@@ -19,7 +19,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::plot::shape::{Arc, ArcData};
-use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex};
 use toolcrab_clipboard::QuickAction;
 use toolcrab_core::selection::{Inbox, PressEngine};
 use toolcrab_ui::feature::registered_actions;
@@ -91,7 +91,8 @@ const CLOSE: &str = "pill.close";
 /// How often a running ring is drawn anew, per second.
 const RING_FPS: f32 = 20.0;
 
-/// A button as laid out: its title in the language shown and its width.
+/// A button as laid out: its title in the language shown (drawn beside the icon of an action,
+/// the accessibility label of an icon-only square) and its width.
 #[derive(Clone)]
 pub struct Laid {
     pub button: PillButton,
@@ -136,10 +137,10 @@ pub struct Layout {
     pub size: (f64, f64),
 }
 
-/// Lays `buttons` out with their titles in `locale`, each as wide as its icon and its title
-/// measured in the theme's font, so no title is cut, with a divider between two neighbours of
-/// different services; then, with any `toggles`, a divider, the mark and a square per toggle;
-/// then a divider and a square Close.
+/// Lays `buttons` out with their titles in `locale`: Copy and Paste as squares of the button
+/// height, each action as wide as its icon and its title measured in the theme's font, so no
+/// title is cut, with a divider between two neighbours of different services; then, with any
+/// `toggles`, a divider, the mark and a square per toggle; then a divider and a square Close.
 pub fn layout(
     buttons: Vec<PillButton>,
     toggles: Vec<QuickAction>,
@@ -151,12 +152,16 @@ pub fn layout(
         .into_iter()
         .map(|button| {
             let title = i18n::text_in(locale, button.title_key(), &[]);
-            // A point more than measured: a fraction short would cut the title.
-            let width = 2.0 * metrics.pad
-                + metrics.icon
-                + metrics.icon_gap
-                + title_width(&title, metrics, cx)
-                + 1.0;
+            let width = if squared(&button) {
+                metrics.button
+            } else {
+                // A point more than measured: a fraction short would cut the title.
+                2.0 * metrics.pad
+                    + metrics.icon
+                    + metrics.icon_gap
+                    + title_width(&title, metrics, cx)
+                    + 1.0
+            };
             Laid {
                 button,
                 title: title.into(),
@@ -246,6 +251,11 @@ pub fn layout(
         metrics,
         size: (width.ceil(), height),
     }
+}
+
+/// Whether `button` is drawn as an icon-only square: Copy and Paste.
+fn squared(button: &PillButton) -> bool {
+    !matches!(button, PillButton::Action(_))
 }
 
 /// The service `button` belongs to: its id before the first `.`.
@@ -407,9 +417,21 @@ impl Render for PillView {
         let tip = |at: usize| tipped(&self.tips[at], &self.popup_tips);
         let active = (!self.toggles.is_empty()).then(|| act::quick_action(cx));
         let parts = self.parts.iter().map(|part| match *part {
+            Part::Button(at) if squared(&self.buttons[at].button) => {
+                let laid = &self.buttons[at];
+                let (clicks, button) = (self.clicks.clone(), laid.button.clone());
+                tip(at)
+                    .child(
+                        square(button.id().into(), button.icon(), &laid.title, metrics)
+                            .disabled(!button.enabled())
+                            .on_click(move |_, _, cx| clicks.click(&button, cx)),
+                    )
+                    .into_any_element()
+            }
             Part::Button(at) => {
                 let laid = &self.buttons[at];
                 let (clicks, button) = (self.clicks.clone(), laid.button.clone());
+                let selector = format!("pill-title-{}", button.id());
                 let content = h_flex()
                     .gap(px(metrics.icon_gap as f32))
                     .child(
@@ -420,6 +442,7 @@ impl Render for PillView {
                     .child(
                         div()
                             .flex_none()
+                            .debug_selector(move || selector)
                             .whitespace_nowrap()
                             .text_size(px(metrics.text as f32))
                             .child(laid.title.clone()),
@@ -519,7 +542,7 @@ pub struct WindowSink {
     view: Option<Entity<PillView>>,
     /// Whether the system asks for reduced motion now.
     reduce_motion: fn() -> bool,
-    /// Whether Paste is offered now at a place of this editability (`paste::pastes`, toolcrab_ui).
+    /// Whether Paste is enabled now at a place of this editability (`paste::pastes`, toolcrab_ui).
     pastes: fn(Editability) -> bool,
     paste: PasteInto,
 }
@@ -655,10 +678,176 @@ mod tests {
 
     fn three_buttons(ready: &Rc<Cell<bool>>, runs: &Runs) -> Vec<PillButton> {
         vec![
-            PillButton::Action(action("a.read", ready, runs)),
             PillButton::Copy,
-            PillButton::Paste,
+            PillButton::Paste { enabled: true },
+            PillButton::Action(action("a.read", ready, runs)),
         ]
+    }
+
+    /// Copy, Paste `enabled` or not, and the action `a.read`, as `act::buttons` lists them.
+    fn row(paste: bool, ready: &Rc<Cell<bool>>, runs: &Runs, cx: &App) -> Vec<PillButton> {
+        act::buttons(vec![action("a.read", ready, runs)], paste, cx)
+    }
+
+    #[gpui::test]
+    fn the_row_starts_with_copy_then_paste_then_the_actions_with_one_divider_after_paste(
+        cx: &mut TestAppContext,
+    ) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let buttons = act::buttons(
+                vec![
+                    action("a.read", &ready, &runs),
+                    action("a.more", &ready, &runs),
+                ],
+                false,
+                cx,
+            );
+            let laid = layout(buttons, Vec::new(), "en", &COMPACT, cx);
+            let ids: Vec<&str> = laid.buttons.iter().map(|laid| laid.button.id()).collect();
+            assert_eq!(ids, [act::COPY, act::PASTE, "a.read", "a.more"]);
+            assert_eq!(
+                laid.parts,
+                [
+                    Part::Button(0),
+                    Part::Button(1),
+                    Part::Divider("a.read"),
+                    Part::Button(2),
+                    Part::Button(3),
+                    Part::Divider(CLOSE),
+                    Part::Close,
+                ]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn copy_and_paste_are_icon_only_squares_of_the_button_height_in_both_sizes(
+        cx: &mut TestAppContext,
+    ) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        cx.update(gpui_component::init);
+        for metrics in [&COMPACT, &LARGE] {
+            for paste in [true, false] {
+                let laid = cx.update(|cx| {
+                    layout(row(paste, &ready, &runs, cx), Vec::new(), "en", metrics, cx)
+                });
+                let size = laid.size;
+                let (clicks, _receiver, _listener) =
+                    clicks(text_source("one two"), Writes::default().open());
+                let (_, window) = cx.add_window_view(|_, cx| Frame {
+                    size,
+                    pill: cx.new(|_| PillView::new(laid, clicks)),
+                });
+                window.run_until_parked();
+                for id in [act::COPY, act::PASTE] {
+                    let bounds = window
+                        .debug_bounds(format!("pill-{id}").leak())
+                        .expect("drawn");
+                    let side = (
+                        f64::from(f32::from(bounds.size.width)),
+                        f64::from(f32::from(bounds.size.height)),
+                    );
+                    assert_eq!(side, (metrics.button, metrics.button), "{id} {paste}");
+                    let title = window.debug_bounds(format!("pill-title-{id}").leak());
+                    assert!(title.is_none(), "{id}: no title drawn");
+                }
+                assert!(
+                    window.debug_bounds("pill-title-a.read").is_some(),
+                    "an action keeps its title"
+                );
+            }
+        }
+    }
+
+    /// A pill of Copy, Paste `enabled` or not and an action, in a window, with its tooltips
+    /// shown beside it and Paste faked; the pasted pids and the pill's messages.
+    fn paste_pill(
+        paste: bool,
+        cx: &mut TestAppContext,
+    ) -> (
+        &mut VisualTestContext,
+        PopupTips,
+        super::super::test_support::Pasted,
+        futures::channel::mpsc::UnboundedReceiver<super::super::Msg>,
+        toolcrab_core::selection::Listener,
+    ) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        let (clicks, receiver, listener) = clicks(text_source("x"), Writes::default().open());
+        let (fake, pasted) = super::super::test_support::pastes();
+        let clicks = Clicks {
+            paste: fake,
+            ..clicks
+        };
+        let laid = cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Settings::default());
+            layout(
+                row(paste, &ready, &runs, cx),
+                Vec::new(),
+                "en",
+                &COMPACT,
+                cx,
+            )
+        });
+        let size = laid.size;
+        let tips = PopupTips::with_displays(desk);
+        let body = rect(500.0, 300.0, size.0, size.1);
+        cx.update(|cx| tips.set_body(Some((body, CaretSide::Below)), cx));
+        let pill = cx.new(|_| PillView {
+            popup_tips: tips.clone(),
+            ..PillView::new(laid, clicks)
+        });
+        let (_, window) = cx.add_window_view(|_, _| Frame { size, pill });
+        window.run_until_parked();
+        (window, tips, pasted, receiver, listener)
+    }
+
+    /// The tooltip shown after the pointer rests on the element drawn as `selector`.
+    fn tip_over(
+        window: &mut VisualTestContext,
+        tips: &PopupTips,
+        selector: &'static str,
+    ) -> String {
+        let at = window.debug_bounds(selector).expect("drawn").center();
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.executor().advance_clock(Duration::from_millis(500));
+        window.run_until_parked();
+        tips.shown()
+            .map(|(text, _)| text.to_string())
+            .expect("shown")
+    }
+
+    #[gpui::test]
+    fn where_a_paste_cannot_work_paste_is_disabled_a_click_does_nothing_and_its_tooltip_says_why(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, tips, pasted, mut receiver, _listener) = paste_pill(false, cx);
+        assert_eq!(
+            tip_over(window, &tips, "pill-pill.paste"),
+            "Paste works only in text you can edit"
+        );
+        click_on(window, "pill-pill.paste");
+        assert!(receiver.try_recv().is_err(), "the pill stays shown");
+        assert!(pasted.lock().unwrap().is_empty(), "nothing pasted");
+        click_on(window, "pill-pill.copy");
+        assert!(clicked(&mut receiver), "Copy still acts");
+    }
+
+    #[gpui::test]
+    fn where_a_paste_can_work_paste_is_enabled_and_a_click_pastes(cx: &mut TestAppContext) {
+        let (window, tips, pasted, mut receiver, _listener) = paste_pill(true, cx);
+        assert_eq!(
+            tip_over(window, &tips, "pill-pill.paste"),
+            "Paste the clipboard over the selection"
+        );
+        click_on(window, "pill-pill.paste");
+        assert!(clicked(&mut receiver), "the pill closes");
+        assert_eq!(
+            *pasted.lock().unwrap(),
+            [Some(super::super::test_support::APP)]
+        );
     }
 
     #[gpui::test]
@@ -712,7 +901,7 @@ mod tests {
             });
             window.run_until_parked();
             let right = size.0 - metrics.gap - BORDER;
-            let selectors = ["pill-a.read", "pill-pill.copy", "pill-pill.paste"];
+            let selectors = ["pill-pill.copy", "pill-pill.paste", "pill-a.read"];
             assert_eq!(selectors.len(), widths.len());
             for (selector, width) in selectors.into_iter().zip(widths) {
                 let bounds = window.debug_bounds(selector).expect("drawn");
@@ -796,11 +985,11 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "pill.copy",
+                "pill.paste",
                 read_given::ID,
                 translate::ID,
                 summarize::ID,
-                "pill.copy",
-                "pill.paste"
             ]
         );
         assert_eq!(toggles, [QuickAction::Copy, QuickAction::ReadAloud]);
@@ -850,13 +1039,13 @@ mod tests {
                 let left = f64::from(f32::from(bounds.origin.x));
                 (left, left + f64::from(f32::from(bounds.size.width)))
             };
-            for id in [read_given::ID, summarize::ID, "pill.paste"] {
+            for id in ["pill.copy", "pill.paste", summarize::ID] {
                 let selector: &'static str = format!("pill-divider-{id}").leak();
                 assert!(window.debug_bounds(selector).is_none(), "{locale}: {id}");
             }
             for (before, after) in [
+                ("pill.paste", read_given::ID),
                 (read_given::ID, translate::ID),
-                (summarize::ID, "pill.copy"),
             ] {
                 let mut bounds =
                     |selector: String| x(window.debug_bounds(selector.leak()).expect("drawn"));
@@ -889,7 +1078,7 @@ mod tests {
             ids.iter()
                 .map(|id| match *id {
                     act::COPY => PillButton::Copy,
-                    act::PASTE => PillButton::Paste,
+                    act::PASTE => PillButton::Paste { enabled: true },
                     id => PillButton::Action(action(id, &ready, &runs)),
                 })
                 .collect()
@@ -1265,7 +1454,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_size_and_the_view_have_the_same_buttons_for_the_place_selected_in(
+    fn the_pill_has_the_same_size_and_buttons_for_a_read_only_and_an_editable_selection(
         cx: &mut TestAppContext,
     ) {
         let (clicks, _receiver, _listener) = clicks(text_source("x"), Writes::default().open());
@@ -1273,14 +1462,17 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::settings::store_for_test(cx, Settings::default());
-            let ids = |view: &PillView| -> Vec<&'static str> {
-                view.buttons.iter().map(|laid| laid.button.id()).collect()
+            // The ids of the view's buttons, and whether its Paste is enabled.
+            let ids = |view: &PillView| -> (Vec<&'static str>, bool) {
+                let ids = view.buttons.iter().map(|laid| laid.button.id()).collect();
+                (ids, view.buttons[1].button.enabled())
             };
             let mut widths = Vec::new();
+            let row = || vec![act::COPY, act::PASTE];
             for (editability, want) in [
-                (Editability::Editable, vec![act::COPY, act::PASTE]),
-                (Editability::Unknown, vec![act::COPY, act::PASTE]),
-                (Editability::ReadOnly, vec![act::COPY]),
+                (Editability::Editable, (row(), true)),
+                (Editability::Unknown, (row(), true)),
+                (Editability::ReadOnly, (row(), false)),
             ] {
                 let mut shown = shown(text_source("x"));
                 shown.origin.editability = editability;
@@ -1295,13 +1487,7 @@ mod tests {
                 assert_eq!(ids(&fresh), want, "{editability:?}: laid out anew");
             }
             assert_eq!(widths[0], widths[1]);
-            let paste = widths[0].1 - widths[2].1;
-            assert!(paste > 0.0);
-            assert_eq!(
-                widths[0].0 - widths[2].0,
-                paste + COMPACT.gap,
-                "the size counted Paste"
-            );
+            assert_eq!(widths[0], widths[2], "the editability changes no width");
         });
     }
 
@@ -1372,7 +1558,7 @@ mod tests {
                 let mut sink = WindowSink::new(Writes::default().open());
                 let size = sink.size(&source, Editability::ReadOnly, cx);
                 let view = sink.view(&shown(source.clone()), &engine, &inbox, &events, cx);
-                assert_eq!(view.buttons.len(), 1, "Copy");
+                assert_eq!(view.buttons.len(), 2, "Copy and Paste");
                 assert_eq!(view.clicks.source, source);
                 assert!(sink.laid.is_none(), "the view took the layout `size` made");
                 assert_eq!(size.1, 36.0);
@@ -1503,13 +1689,19 @@ mod tests {
             crate::settings::store_for_test(cx, Settings::default());
         });
         let visible = desk()[0].visible;
-        for (locale, metrics) in i18n::available()
+        let sizes = [
+            (&COMPACT, true),
+            (&LARGE, true),
+            (&COMPACT, false),
+            (&LARGE, false),
+        ];
+        for (locale, (metrics, paste)) in i18n::available()
             .iter()
-            .flat_map(|locale| [(locale, &COMPACT), (locale, &LARGE)])
+            .flat_map(|locale| sizes.map(|size| (locale, size)))
         {
             let toggles = vec![QuickAction::Copy, QuickAction::ReadAloud];
             let laid =
-                cx.update(|cx| layout(three_buttons(&ready, &runs), toggles, locale, metrics, cx));
+                cx.update(|cx| layout(row(paste, &ready, &runs, cx), toggles, locale, metrics, cx));
             assert_eq!(
                 laid.tips.len(),
                 3 + 2 + 1,

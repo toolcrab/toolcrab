@@ -1855,6 +1855,7 @@ pill:
   copy_selection: "Copiar selección"
   paste: "Pegar"
   paste_clipboard: "Pegar el portapapeles en lugar de la selección"
+  paste_unavailable: "Solo se puede pegar en texto editable"
 
 read_aloud:
   voices:

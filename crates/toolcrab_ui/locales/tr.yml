@@ -1811,6 +1811,7 @@ pill:
   copy_selection: "Seçimi kopyala"
   paste: "Yapıştır"
   paste_clipboard: "Panoyu seçimin yerine yapıştır"
+  paste_unavailable: "Yapıştırma yalnızca düzenlenebilir metinde çalışır"
 
 read_aloud:
   voices:

@@ -1858,6 +1858,7 @@ pill:
   copy_selection: "Copia selezione"
   paste: "Incolla"
   paste_clipboard: "Incolla gli appunti al posto della selezione"
+  paste_unavailable: "Si può incollare solo in un testo modificabile"
 
 read_aloud:
   voices:

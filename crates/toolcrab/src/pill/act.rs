@@ -1,7 +1,8 @@
-//! What the pill's buttons are and what a click on one does: the selection actions ready when
-//! the pill shows (`FeatureUi::selection_actions`), then Copy, then Paste where a paste can
-//! work (`pastes`). A click closes the pill first (`Msg::Clicked`), then acts on the pill's
-//! source; Paste pastes the clipboard as it is and reads neither it nor the selection. Beside
+//! What the pill's buttons are and what a click on one does: Copy, then Paste, enabled only
+//! where a paste can work (`pastes`), then the selection actions ready when the pill shows
+//! (`FeatureUi::selection_actions`). A click closes the pill first (`Msg::Clicked`), then acts
+//! on the pill's source; Paste pastes the clipboard as it is and reads neither it nor the
+//! selection, and a disabled Paste does nothing. Beside
 //! them, a toggle per quick action that can run switches `[selection] quick_action` and leaves
 //! the pill open, and Close closes it.
 //! The selected text is never logged.
@@ -33,13 +34,17 @@ const COPY_HINT: &str = key!("pill.copy_selection");
 pub const PASTE: &str = "pill.paste";
 const PASTE_TITLE: &str = key!("pill.paste");
 const PASTE_HINT: &str = key!("pill.paste_clipboard");
+const PASTE_UNAVAILABLE: &str = key!("pill.paste_unavailable");
 
 /// A button of the pill.
 #[derive(Clone)]
 pub enum PillButton {
     Action(SelectionAction),
     Copy,
-    Paste,
+    /// Always in the row; `enabled` where a paste can work (`toolcrab_ui::paste::pastes`).
+    Paste {
+        enabled: bool,
+    },
 }
 
 impl PillButton {
@@ -47,7 +52,7 @@ impl PillButton {
         match self {
             Self::Action(action) => action.id,
             Self::Copy => COPY,
-            Self::Paste => PASTE,
+            Self::Paste { .. } => PASTE,
         }
     }
 
@@ -56,37 +61,45 @@ impl PillButton {
         match self {
             Self::Action(action) => action.title_key,
             Self::Copy => COPY_TITLE,
-            Self::Paste => PASTE_TITLE,
+            Self::Paste { .. } => PASTE_TITLE,
         }
     }
 
-    /// The key of its tooltip: what a click does.
+    /// The key of its tooltip: what a click does, or why a disabled one does nothing.
     pub fn hint_key(&self) -> &'static str {
         match self {
             Self::Action(action) => action.hint_key,
             Self::Copy => COPY_HINT,
-            Self::Paste => PASTE_HINT,
+            Self::Paste { enabled: true } => PASTE_HINT,
+            Self::Paste { enabled: false } => PASTE_UNAVAILABLE,
         }
+    }
+
+    /// Whether a click on it acts.
+    pub fn enabled(&self) -> bool {
+        !matches!(self, Self::Paste { enabled: false })
     }
 
     pub fn icon(&self) -> Lucide {
         match self {
             Self::Action(action) => action.icon,
             Self::Copy => copy::COPY_ICON,
-            Self::Paste => copy::PASTE_ICON,
+            Self::Paste { .. } => copy::PASTE_ICON,
         }
     }
 }
 
-/// The pill's buttons now: each of `actions` that is ready, in order, then Copy, then Paste
-/// when `paste` (`toolcrab_ui::paste::pastes`).
+/// The pill's buttons now: Copy, then Paste, enabled when `paste`
+/// (`toolcrab_ui::paste::pastes`), then each of `actions` that is ready, in order.
 pub fn buttons(actions: Vec<SelectionAction>, paste: bool, cx: &App) -> Vec<PillButton> {
-    actions
+    [PillButton::Copy, PillButton::Paste { enabled: paste }]
         .into_iter()
-        .filter(|action| (action.ready)(cx))
-        .map(PillButton::Action)
-        .chain([PillButton::Copy])
-        .chain(paste.then_some(PillButton::Paste))
+        .chain(
+            actions
+                .into_iter()
+                .filter(|action| (action.ready)(cx))
+                .map(PillButton::Action),
+        )
         .collect()
 }
 
@@ -189,8 +202,12 @@ impl Clicks {
     /// a later click does nothing. An action runs after the caller's turn, so it may open or
     /// close windows. For `CanCopy` the text is fetched through the app's Copy on the background
     /// executor, then acted on (`outcome`) on the main thread. Paste fetches nothing: it pastes
-    /// the clipboard as it is into the app the pill was shown for (`paste`).
+    /// the clipboard as it is into the app the pill was shown for (`paste`). A click on a
+    /// disabled button does nothing at all: the pill stays and a later click still acts.
     pub fn click(&self, button: &PillButton, cx: &mut App) {
+        if !button.enabled() {
+            return;
+        }
         if self.acted.replace(true) {
             log::debug!(
                 "pill: gesture {} clicked {} after a click, not acted on",
@@ -200,7 +217,7 @@ impl Clicks {
             return;
         }
         self.events.send(Msg::Clicked);
-        if matches!(button, PillButton::Paste) {
+        if matches!(button, PillButton::Paste { .. }) {
             self.log_click(button, None);
             self.inbox.forget_copied(self.gestures);
             (self.paste)(self.origin.pid, &self.inbox, cx);
@@ -225,7 +242,7 @@ impl Clicks {
                         });
                     }
                     PillButton::Copy => self.copy(text.clone(), cx),
-                    PillButton::Paste => unreachable!("pasted above"),
+                    PillButton::Paste { .. } => unreachable!("pasted above"),
                 }
             }
             PillSource::CanCopy(offer) => {
@@ -839,7 +856,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_ready_actions_come_in_order_then_copy(cx: &mut TestAppContext) {
+    fn copy_and_paste_come_first_then_the_ready_actions_in_order(cx: &mut TestAppContext) {
         let (yes, no, runs) = (
             Rc::new(Cell::new(true)),
             Rc::new(Cell::new(false)),
@@ -853,20 +870,20 @@ mod tests {
             ];
             assert_eq!(
                 ids(&buttons(all, false, cx)),
-                ["a.first", "c.second", COPY],
+                [COPY, PASTE, "a.first", "c.second"],
                 "a not ready action is not listed"
             );
             assert_eq!(
                 ids(&buttons(vec![action("b.idle", &no, &runs)], false, cx)),
-                [COPY]
+                [COPY, PASTE]
             );
-            assert_eq!(ids(&buttons(Vec::new(), false, cx)), [COPY]);
+            assert_eq!(ids(&buttons(Vec::new(), false, cx)), [COPY, PASTE]);
             assert!(registered_actions(cx).is_empty(), "no registry");
         });
     }
 
     #[gpui::test]
-    fn the_registered_actions_go_by_rank_then_registry_order_then_copy_and_paste(
+    fn the_registered_actions_go_by_rank_then_registry_order_after_copy_and_paste(
         cx: &mut TestAppContext,
     ) {
         let (yes, runs) = (Rc::new(Cell::new(true)), Runs::default());
@@ -886,40 +903,51 @@ mod tests {
             );
             assert_eq!(
                 ids(&buttons(registered_actions(cx), true, cx)),
-                ["c.early", "b.tied", "d.tied", "a.late", COPY, PASTE]
+                [COPY, PASTE, "c.early", "b.tied", "d.tied", "a.late"]
             );
         });
     }
 
     #[gpui::test]
-    fn paste_comes_right_after_copy_where_a_paste_can_work(cx: &mut TestAppContext) {
+    fn paste_is_always_right_after_copy_and_enabled_only_where_a_paste_can_work(
+        cx: &mut TestAppContext,
+    ) {
         use toolcrab_platform::{Capabilities, Capability, Support};
         use toolcrab_ui::paste::{pastes, system_pastes};
         let (yes, runs) = (Rc::new(Cell::new(true)), Runs::default());
         let all = Capabilities::ALL;
         let without = all.with(Capability::SyntheticPaste, Support::Absent);
         cx.update(|cx| {
-            let listed = |paste| ids(&buttons(vec![action("a.first", &yes, &runs)], paste, cx));
+            // The row's ids, and whether its Paste is enabled.
+            let listed = |paste| {
+                let row = buttons(vec![action("a.first", &yes, &runs)], paste, cx);
+                let enabled = row
+                    .iter()
+                    .find(|b| b.id() == PASTE)
+                    .map(PillButton::enabled);
+                (ids(&row), enabled)
+            };
+            let row = vec![COPY, PASTE, "a.first"];
             for editability in [Editability::Editable, Editability::Unknown] {
                 assert_eq!(
                     listed(pastes(editability, &all, true)),
-                    ["a.first", COPY, PASTE],
+                    (row.clone(), Some(true)),
                     "{editability:?}"
                 );
                 assert_eq!(
                     listed(pastes(editability, &without, true)),
-                    ["a.first", COPY],
+                    (row.clone(), Some(false)),
                     "{editability:?}: the session sends no paste keys"
                 );
                 assert_eq!(
                     listed(pastes(editability, &all, false)),
-                    ["a.first", COPY],
+                    (row.clone(), Some(false)),
                     "{editability:?}: no Accessibility"
                 );
             }
             assert_eq!(
                 listed(pastes(Editability::ReadOnly, &all, true)),
-                ["a.first", COPY],
+                (row, Some(false)),
                 "the place takes no text"
             );
             assert!(!system_pastes(Editability::ReadOnly));
@@ -937,8 +965,8 @@ mod tests {
         let (paste, pasted) = super::super::test_support::pastes();
         let clicks = Clicks { paste, ..clicks };
         cx.update(|cx| {
-            clicks.click(&PillButton::Paste, cx);
-            clicks.click(&PillButton::Paste, cx);
+            clicks.click(&PillButton::Paste { enabled: true }, cx);
+            clicks.click(&PillButton::Paste { enabled: true }, cx);
             clicks.click(&PillButton::Copy, cx);
         });
         cx.run_until_parked();
@@ -965,6 +993,39 @@ mod tests {
         let (clicks, receiver, _listener, selection) = copy_clicks(&board, Some("app words"));
         paste_click(clicks, receiver, &board, cx);
         assert_eq!(selection.presses(), 0, "the app's Copy is not pressed");
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_disabled_paste_does_nothing_and_the_pill_still_acts(cx: &mut TestAppContext) {
+        capture_logs();
+        let board = Writes::holding("earlier");
+        let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
+        let (paste, pasted) = super::super::test_support::pastes();
+        let clicks = Clicks {
+            paste,
+            gestures: 7171,
+            ..clicks
+        };
+        let mine = || {
+            logged()
+                .into_iter()
+                .filter(|line| line.starts_with("pill: gesture 7171 clicked"))
+                .count()
+        };
+        cx.update(|cx| clicks.click(&PillButton::Paste { enabled: false }, cx));
+        cx.run_until_parked();
+        assert!(
+            receiver.try_recv().is_err(),
+            "the pill is not told: it stays"
+        );
+        assert!(pasted.lock().unwrap().is_empty(), "nothing pasted");
+        assert_eq!(mine(), 0, "no click logged");
+        assert!(!clicks.acted.get());
+        cx.update(|cx| clicks.click(&PillButton::Copy, cx));
+        cx.run_until_parked();
+        assert!(clicked(&mut receiver), "a later click still acts");
+        assert_eq!(board.written(), [("one two".into(), false, false)]);
+        assert_eq!(mine(), 1);
     }
 
     #[gpui::test]
