@@ -5663,10 +5663,14 @@ mod tests {
             hint: false,
             draft: false,
         };
-        let (width, height) = shape_size(shape(phase, review.as_ref(), false, above, None));
         let (_, window) = cx.add_window_view(|_, cx| PanelView::new(model, shared, cx));
-        window.simulate_resize(gpui::size(gpui::px(width as f32), gpui::px(height as f32)));
-        window.run_until_parked();
+        // Sized as `place_window` sizes it: by the review's width its first draw measured.
+        for _ in 0..2 {
+            let measured = window.update(|_, cx| cx.global::<Panel>().review_width);
+            let (width, height) = shape_size(shape(phase, review.as_ref(), false, above, measured));
+            window.simulate_resize(gpui::size(gpui::px(width as f32), gpui::px(height as f32)));
+            window.run_until_parked();
+        }
         let size = window.update(|window, _| window.viewport_size());
         let (width, height) = (
             f64::from(f32::from(size.width)),
@@ -5811,6 +5815,104 @@ mod tests {
         window.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
         window.run_until_parked();
         assert_eq!(tips.shown(), None, "gone on a press");
+    }
+
+    /// A review of "the words" in Ukrainian with a ready rewriter, Summarize, Translate and an
+    /// undo of an edit.
+    fn with_actions() -> Reviewed {
+        let mut review = reviewed(ReviewState::Open, true, Some("the words"));
+        review.actions = ReviewActions {
+            actions: vec![toolcrab_ui::action_row::Named {
+                id: "summarize".into(),
+                name: "Summarize".into(),
+                builtin: true,
+            }],
+            translate: true,
+            source: Some("uk".into()),
+            tagged: Some("uk".into()),
+            undo: Some(panel_actions::UndoStep {
+                action: None,
+                depth: 1,
+                at: 0,
+            }),
+            ..review.actions
+        };
+        review
+    }
+
+    /// The text of the Translate and Undo tooltips of `with_actions`.
+    fn action_tips(window: &mut gpui::VisualTestContext) -> (SharedString, SharedString) {
+        let target = window.update(|_, cx| {
+            panel_actions::translate(Some("uk"), Some("uk"), &dictation_settings(cx)).target
+        });
+        let target = target.expect("a translate target");
+        let translate = t!(
+            toolcrab_ui::action_row::TRANSLATE_TOOLTIP,
+            language = toolcrab_ui::i18n::speech_language_name(&target)
+        );
+        (
+            toolcrab_ui::tooltip::text(translate),
+            toolcrab_ui::tooltip::text(t!("dictation.panel.undo_edit")),
+        )
+    }
+
+    /// Hovers Translate, then Undo, of `with_actions`' row in `window`: each tip shows right
+    /// above its button, in front of the panel.
+    fn hover_action_tips(window: &mut gpui::VisualTestContext, tips: &PopupTips, body: ScreenRect) {
+        let (translate, undo) = action_tips(window);
+        for (selector, expected) in [
+            ("dictation-action-translate-tip", translate),
+            ("dictation-action-undo-tip", undo),
+        ] {
+            let (text, tip, element) = hover_tip(window, tips, selector, body);
+            assert_eq!(text, expected, "{selector}");
+            right_above(tip, element);
+            assert!(
+                element.y > body.y + body.height - 60.0 && tip.y > body.y,
+                "{selector} in the bottom row, the tip over the panel: {tip:?} {element:?}"
+            );
+            window.simulate_mouse_move(
+                gpui::point(gpui::px(200.0), gpui::px(60.0)),
+                None,
+                gpui::Modifiers::none(),
+            );
+            window.run_until_parked();
+            assert_eq!(
+                tips.shown(),
+                None,
+                "{selector}: gone as the pointer left it"
+            );
+            wait(window, 1000);
+        }
+    }
+
+    #[gpui::test]
+    fn in_a_review_the_translate_and_undo_buttons_get_their_tips(cx: &mut gpui::TestAppContext) {
+        let (window, tips, body) =
+            drawn_panel(Phase::Review { decoding: false }, Some(with_actions()), cx);
+        hover_action_tips(window, &tips, body);
+    }
+
+    #[gpui::test]
+    fn the_review_row_keeps_its_tips_over_a_redraw_that_changes_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, tips, body) =
+            drawn_panel(Phase::Review { decoding: false }, Some(with_actions()), cx);
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
+        hover_action_tips(window, &tips, body);
+
+        let (at, _) = holder(window, "dictation-action-translate-tip", body);
+        window.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        wait(window, 250);
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
+        wait(window, 250);
+        assert!(
+            tips.shown().is_some(),
+            "a redraw in the delay keeps the wait"
+        );
     }
 
     #[gpui::test]

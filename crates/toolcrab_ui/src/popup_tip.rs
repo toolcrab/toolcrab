@@ -101,9 +101,18 @@ impl PopupTips {
     /// (`None`). A tooltip up or waiting stays when the body is the same as before, else goes,
     /// so an owner may tell it at every placement.
     pub fn set_body(&self, body: Option<(ScreenRect, CaretSide)>, cx: &mut App) {
-        if self.0.borrow().body == body {
+        let state = self.0.borrow();
+        if state.body == body {
             return;
         }
+        if state.wait.is_some() || state.shown.is_some() {
+            log::debug!(
+                "popup tip: {:?} goes, the body changed from {:?} to {body:?}",
+                state.over,
+                state.body
+            );
+        }
+        drop(state);
         self.hide(cx);
         self.0.borrow_mut().body = body;
     }
@@ -137,6 +146,7 @@ impl PopupTips {
             .on_prepaint(move |bounds, _, _| measured.set(Some(bounds)))
             .on_hover(move |over, _, cx| {
                 let Some(bounds) = drawn.get() else {
+                    log::debug!("popup tip: {id} hovered before it was drawn");
                     return;
                 };
                 let points = |pixels: Pixels| f64::from(f32::from(pixels));
@@ -172,6 +182,7 @@ impl PopupTips {
             self.show(&tip, cx);
             return;
         }
+        log::debug!("popup tip: {} waits", tip.id);
         let tips = self.clone();
         state.wait = Some(cx.spawn(async move |cx| {
             cx.background_executor().timer(defaults.show_delay()).await;
@@ -182,6 +193,9 @@ impl PopupTips {
     /// The tooltip up or waiting goes.
     pub fn hide(&self, cx: &mut App) {
         let mut state = self.0.borrow_mut();
+        if state.wait.is_some() || state.shown.is_some() {
+            log::debug!("popup tip: {:?} hidden", state.over);
+        }
         state.over = None;
         state.wait = None;
         if state.shown.take().is_some() {
@@ -200,17 +214,27 @@ impl PopupTips {
     /// display.
     fn show(&self, tip: &Tip, cx: &mut App) {
         let mut state = self.0.borrow_mut();
-        let Some((body, prefer)) = state.body.filter(|_| state.over.as_ref() == Some(&tip.id))
-        else {
+        let Some((body, prefer)) = state.body else {
+            log::debug!("popup tip: {} not shown, no body", tip.id);
             return;
         };
+        if state.over.as_ref() != Some(&tip.id) {
+            log::debug!(
+                "popup tip: {} not shown, the pointer is over {:?}",
+                tip.id,
+                state.over
+            );
+            return;
+        }
         let displays = (state.displays)();
         let Some(display) = toolcrab_platform::display_under(body, &displays) else {
+            log::debug!("popup tip: {} not shown, no display under {body:?}", tip.id);
             return;
         };
         let size = crate::tooltip::window_size(&tip.text, cx);
         let frame = frame(body, tip.span, tip.extent, size, display.visible, prefer);
         let view = cx.new(|_| Tooltip::new(tip.text.clone()));
+        log::debug!("popup tip: {} shown at {frame:?}", tip.id);
         state.window.show(frame, view.into(), "tooltip", cx);
         state.shown = Some((tip.text.clone(), frame));
     }
