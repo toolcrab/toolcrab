@@ -19,6 +19,8 @@ pub const MAX_TEXT_UNITS: usize = 1_000_000;
 /// How long after an app was first asked its tree may still be being built: a browser builds
 /// it when the first reader asks.
 pub const WARM: Duration = Duration::from_secs(2);
+/// How long an app may go unasked before it counts as never asked: Windows reuses process ids.
+pub const FORGET: Duration = Duration::from_secs(10 * 60);
 /// The embedded-object character UI Automation puts where an image or a control sits in text.
 const OBJECT: char = '\u{FFFC}';
 
@@ -339,19 +341,32 @@ pub fn union(values: &[f64]) -> Option<PixelRect> {
     })
 }
 
-/// When each app was first asked, and the app whose last read found no text pattern while it
-/// was asked first less than `WARM` before: its tree may still be being built, so the caller
-/// may try again (`SelectionSource::warming`).
+/// When each app was first and last asked, and the app whose last read found no text pattern
+/// while it was asked first less than `WARM` before: its tree may still be being built, so the
+/// caller may try again (`SelectionSource::warming`).
 #[derive(Debug, Default)]
 pub struct Warming {
-    first: HashMap<u32, Instant>,
+    asked: HashMap<u32, (Instant, Instant)>,
     cold: Option<u32>,
 }
 
 impl Warming {
-    /// App `pid` is asked at `now`; how long ago it was first asked.
-    pub fn asked(&mut self, pid: u32, now: Instant) -> Duration {
-        now.saturating_duration_since(*self.first.entry(pid).or_insert(now))
+    /// App `pid` is asked at `now`; how long ago it was first asked. First forgets each app
+    /// last asked `FORGET` or longer before and each other one whose process is gone (`runs`
+    /// tells it), so a new process with a reused id starts afresh.
+    pub fn asked(&mut self, pid: u32, now: Instant, runs: impl Fn(u32) -> bool) -> Duration {
+        self.asked.retain(|&other, (_, last)| {
+            now.saturating_duration_since(*last) < FORGET && (other == pid || runs(other))
+        });
+        if self
+            .cold
+            .is_some_and(|cold| !self.asked.contains_key(&cold))
+        {
+            self.cold = None;
+        }
+        let (first, last) = self.asked.entry(pid).or_insert((now, now));
+        *last = now;
+        now.saturating_duration_since(*first)
     }
 
     /// A read of app `pid`, first asked `since` before it, found a selection or a password
@@ -372,9 +387,9 @@ impl Warming {
     /// be being built; `None` otherwise.
     pub fn warming(&self, front: u32, now: Instant) -> Option<Duration> {
         (self.cold == Some(front))
-            .then(|| self.first.get(&front))
+            .then(|| self.asked.get(&front))
             .flatten()
-            .map(|first| now.saturating_duration_since(*first))
+            .map(|(first, _)| now.saturating_duration_since(*first))
     }
 }
 
@@ -958,8 +973,9 @@ mod tests {
     fn an_app_is_warming_while_its_reads_find_nothing_within_two_seconds_of_its_first_ask() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
+        let every = |_| true;
         let mut warming = Warming::default();
-        assert_eq!(warming.asked(40, at(0)), Duration::ZERO);
+        assert_eq!(warming.asked(40, at(0), every), Duration::ZERO);
         warming.read(40, false, Duration::ZERO);
         assert_eq!(
             warming.warming(40, at(300)),
@@ -967,7 +983,10 @@ mod tests {
         );
         assert_eq!(warming.warming(41, at(300)), None, "another app in front");
         // A later read past `WARM` that still finds none keeps it, for the caller's last tries.
-        assert_eq!(warming.asked(40, at(2_500)), Duration::from_millis(2_500));
+        assert_eq!(
+            warming.asked(40, at(2_500), every),
+            Duration::from_millis(2_500)
+        );
         warming.read(40, false, Duration::from_millis(2_500));
         assert_eq!(
             warming.warming(40, at(2_600)),
@@ -976,9 +995,12 @@ mod tests {
         warming.read(40, true, Duration::from_millis(2_700));
         assert_eq!(warming.warming(40, at(2_800)), None, "built");
         // Found nothing for the first time only after `WARM`: not warming.
-        assert_eq!(warming.asked(50, at(0)), Duration::ZERO);
+        assert_eq!(warming.asked(50, at(0), every), Duration::ZERO);
         warming.read(50, true, Duration::ZERO);
-        assert_eq!(warming.asked(50, at(1_999)), Duration::from_millis(1_999));
+        assert_eq!(
+            warming.asked(50, at(1_999), every),
+            Duration::from_millis(1_999)
+        );
         warming.read(50, false, Duration::from_millis(1_999));
         assert!(warming.warming(50, at(2_000)).is_some(), "just within");
         warming.read(50, true, Duration::from_millis(2_000));
@@ -989,12 +1011,69 @@ mod tests {
             "at two seconds no more"
         );
         // A read that found something in another app leaves the cold one alone.
-        warming.asked(60, at(0));
+        warming.asked(60, at(0), every);
         warming.read(60, false, Duration::ZERO);
         warming.read(61, true, Duration::ZERO);
         assert_eq!(
             warming.warming(60, at(100)),
             Some(Duration::from_millis(100))
+        );
+    }
+
+    #[test]
+    fn an_app_unasked_for_long_or_whose_process_is_gone_counts_as_never_asked() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let forget = FORGET.as_millis() as u64;
+        let every = |_| true;
+        let mut warming = Warming::default();
+        warming.asked(40, at(0), every);
+        assert_eq!(
+            warming.asked(40, at(forget - 1), every),
+            Duration::from_millis(forget - 1),
+            "just within"
+        );
+        assert_eq!(
+            warming.asked(40, at(2 * forget - 2), every),
+            Duration::from_millis(2 * forget - 2),
+            "the gap runs from the last ask"
+        );
+        assert_eq!(
+            warming.asked(40, at(3 * forget - 2), every),
+            Duration::ZERO,
+            "a gap of FORGET: a new process with the same id"
+        );
+        // Another app's ask forgets one that went unasked for long too, and its cold mark.
+        let base = 4 * forget;
+        warming.asked(50, at(base), every);
+        warming.read(50, false, Duration::ZERO);
+        assert!(warming.warming(50, at(base + 100)).is_some());
+        warming.asked(51, at(base + forget), every);
+        assert_eq!(warming.warming(50, at(base + forget + 1)), None);
+        assert_eq!(
+            warming.asked(50, at(base + forget + 2), every),
+            Duration::ZERO
+        );
+        // A gone process is forgotten at the next ask of another app; the asked one never is.
+        let gone = |pid| pid != 60;
+        warming.asked(60, at(0), every);
+        warming.read(60, false, Duration::ZERO);
+        warming.asked(61, at(500), gone);
+        assert_eq!(warming.warming(60, at(600)), None, "its cold mark too");
+        assert_eq!(warming.asked(60, at(700), every), Duration::ZERO);
+        assert_eq!(
+            warming.asked(61, at(800), |pid| pid == 60),
+            Duration::from_millis(300)
+        );
+        assert_eq!(
+            warming.asked(60, at(900), |_| false),
+            Duration::from_millis(200),
+            "the app asked now is not asked about"
+        );
+        assert_eq!(
+            warming.asked(61, at(1_000), every),
+            Duration::ZERO,
+            "gone meanwhile"
         );
     }
 

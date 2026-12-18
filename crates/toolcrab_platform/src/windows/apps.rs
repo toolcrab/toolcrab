@@ -246,6 +246,13 @@ unsafe extern "system" fn child_pid(child: HWND, pids: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+/// Whether process `pid` still runs; false too when it cannot be opened.
+pub(super) fn process_runs(pid: u32) -> bool {
+    // SAFETY: plain values; the handle is closed by `Owned` when dropped.
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .is_ok_and(|process| super::processes::running(*unsafe { Owned::new(process) }))
+}
+
 /// The full path of the exe process `pid` runs; `None` for a process this user cannot open.
 pub(super) fn exe_path(pid: u32) -> Option<String> {
     if pid == 0 {

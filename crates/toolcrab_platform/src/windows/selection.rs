@@ -137,7 +137,7 @@ impl SelectionSource for WindowsSelection {
         let Some(front) = Front::now("selection read") else {
             return Ok(None);
         };
-        let since = warming().asked(front.pid, started);
+        let since = warming().asked(front.pid, started, apps::process_runs);
         let uia = Uia::new()?;
         let walked = uia.search(&front, end.at, deadline, |element| {
             if let Some(seen) = selection_model::unreadable(password(element)) {
@@ -218,7 +218,7 @@ impl SelectionSource for WindowsSelection {
         let Some(front) = Front::now("click read") else {
             return Ok(ClickRead::Nothing);
         };
-        warming().asked(front.pid, Instant::now());
+        warming().asked(front.pid, Instant::now(), apps::process_runs);
         let uia = Uia::new()?;
         if late("the focus") {
             return Ok(ClickRead::Nothing);
@@ -295,7 +295,7 @@ impl SelectionSource for WindowsSelection {
         let Some(front) = Front::now("field press") else {
             return false;
         };
-        warming().asked(front.pid, Instant::now());
+        warming().asked(front.pid, Instant::now(), apps::process_runs);
         let Ok(uia) = Uia::new() else {
             return false;
         };
@@ -338,7 +338,7 @@ pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     let deadline = started + READ_BUDGET;
     let in_time = || Instant::now() < deadline;
     let front = Front::now("selection bounds")?;
-    warming().asked(front.pid, started);
+    warming().asked(front.pid, started, apps::process_runs);
     let uia = Uia::new().ok()?;
     let walked = uia.search(&front, at, deadline, |element| {
         if let Some(seen) = selection_model::unreadable(password(element)) {
