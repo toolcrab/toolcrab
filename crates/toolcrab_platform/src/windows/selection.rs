@@ -11,9 +11,8 @@
 //! The rules live in `selection_model`.
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -50,7 +49,6 @@ use super::imaging::Com;
 use super::screens::{PixelRect, displays_from, primary_scale, to_global};
 use super::selection_model::{
     self, Control, Ends, OnScreen, Seen, Walked, Warming, focus_counts, point_counts, to_pixels,
-    to_points,
 };
 use super::{apps, monitors, paste};
 use crate::select_read::{self, ClickVerdict, Field, MAX_PARENTS, READ_BUDGET};
@@ -99,28 +97,23 @@ impl SelectionSource for WindowsSelection {
         on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
     ) -> Result<Box<dyn SelectionWatch>> {
         let (sender, events) = mpsc::channel();
-        let scale = Arc::new(AtomicU64::new(on_screen().1.to_bits()));
         // SAFETY: takes nothing.
         let double_click = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
-        let pump_scale = scale.clone();
         std::thread::Builder::new()
             .name("selection gestures".into())
             .spawn(move || {
                 let _pixels = Pixels::start();
                 let own = std::process::id();
-                let windows = || {
-                    let (windows, scale) = on_screen();
-                    pump_scale.store(scale.to_bits(), Ordering::Relaxed);
-                    selection_model::others(&windows, own)
-                };
-                let ours = |at| selection_model::own_press(at, &on_screen().0, own);
-                pump_gestures_except(events, double_click, windows, ours, on_gesture);
+                let scale = || primary_scale(&monitors::monitors());
+                let windows = || selection_model::others(&on_screen(), own);
+                let ours = |at| selection_model::own_press(at, &on_screen(), own);
+                pump_gestures_except(events, double_click, scale, windows, ours, on_gesture);
             })
             .context("cannot start the selection gesture thread")?;
         let (started, start) = mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("selection mouse hook".into())
-            .spawn(move || run_hook(sender, scale, started))
+            .spawn(move || run_hook(sender, started))
             .context("cannot start the mouse hook thread")?;
         match start.recv() {
             Ok(Ok(thread_id)) => Ok(Box::new(WindowsSelectionWatch {
@@ -760,16 +753,16 @@ fn app_name(pid: Option<u32>) -> String {
         .map_or_else(|| format!("process {pid}"), |app| app.to_string())
 }
 
-/// The top-level windows on screen now, front to back, in global points, and the device pixels
-/// per point. Asks the window manager only: no app can hang it.
-fn on_screen() -> (Vec<OnScreen>, f64) {
+/// The top-level windows on screen now, front to back, in global points. Asks the window
+/// manager only: no app can hang it.
+fn on_screen() -> Vec<OnScreen> {
     let monitors = monitors::monitors();
     let scale = primary_scale(&monitors);
     let displays: Vec<ScreenRect> = displays_from(&monitors)
         .into_iter()
         .map(|display| display.frame)
         .collect();
-    let windows = apps::top_level_windows()
+    apps::top_level_windows()
         .into_iter()
         .filter(|window| {
             // SAFETY: a window that is gone answers no.
@@ -796,8 +789,7 @@ fn on_screen() -> (Vec<OnScreen>, f64) {
                 click_through: style & WS_EX_TRANSPARENT.0 as isize != 0,
             })
         })
-        .collect();
-    (windows, scale)
+        .collect()
 }
 
 /// `window`'s frame as drawn, without the invisible resize borders, else as `GetWindowRect`
@@ -822,9 +814,8 @@ fn frame(window: HWND) -> Option<PixelRect> {
 
 /// What the mouse hook keeps on its thread.
 struct Hook {
+    /// What the left button did, in device pixels.
     events: Sender<(GestureInput, Instant)>,
-    /// Device pixels per global point, as the gesture thread last saw them.
-    scale: Arc<AtomicU64>,
     /// The left button is down: a move is a drag.
     held: Cell<bool>,
 }
@@ -851,10 +842,7 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 impl Hook {
     fn take(&self, message: u32, pixel: POINT) {
-        let at = || {
-            let scale = f64::from_bits(self.scale.load(Ordering::Relaxed));
-            to_points((pixel.x, pixel.y), scale)
-        };
+        let at = || (f64::from(pixel.x), f64::from(pixel.y));
         let input = match message {
             WM_LBUTTONDOWN => {
                 self.held.set(true);
@@ -877,11 +865,7 @@ impl Hook {
 /// The hook thread: installs the hook, reports its id or why it could not through `started`,
 /// pumps messages (the hook runs within them) until `WM_QUIT`, and removes it, which ends the
 /// gesture thread.
-fn run_hook(
-    events: Sender<(GestureInput, Instant)>,
-    scale: Arc<AtomicU64>,
-    started: mpsc::SyncSender<Result<u32>>,
-) {
+fn run_hook(events: Sender<(GestureInput, Instant)>, started: mpsc::SyncSender<Result<u32>>) {
     let _pixels = Pixels::start();
     super::hotkeys::hurry_hook_thread();
     let mut message = MSG::default();
@@ -892,7 +876,6 @@ fn run_hook(
     let thread_id = unsafe { GetCurrentThreadId() };
     HOOK.set(Some(Hook {
         events,
-        scale,
         held: Cell::new(false),
     }));
     // SAFETY: `on_mouse` stays valid for the process; the hook runs on this thread, which pumps

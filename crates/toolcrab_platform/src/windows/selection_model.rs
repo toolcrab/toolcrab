@@ -1,5 +1,5 @@
-//! The plain rules of reading a selection on Windows (`selection`): device pixels to global
-//! points and back, whether a press landed on a window of Toolcrab's own, which element a read
+//! The plain rules of reading a selection on Windows (`selection`): global points to device
+//! pixels, whether a press landed on a window of Toolcrab's own, which element a read
 //! may start from and how it walks up to the first with a selection (`walk`), how the selected
 //! ranges become one text, what the element tells of its editability and of being a text field,
 //! the union of the selection's rectangles, and when an app's tree may still be being built
@@ -21,11 +21,6 @@ pub const MAX_TEXT_UNITS: usize = 1_000_000;
 pub const WARM: Duration = Duration::from_secs(2);
 /// The embedded-object character UI Automation puts where an image or a control sits in text.
 const OBJECT: char = '\u{FFFC}';
-
-/// A point in device pixels as global points, with `scale` device pixels per point.
-pub fn to_points((x, y): (i32, i32), scale: f64) -> (f64, f64) {
-    (f64::from(x) / scale, f64::from(y) / scale)
-}
 
 /// A point in global points as the device pixel it lies in, with `scale` device pixels per
 /// point.
@@ -407,22 +402,19 @@ mod tests {
 
     #[test]
     fn points_and_pixels_agree_at_one_and_at_one_and_a_half_scale() {
-        assert_eq!(to_points((300, 150), 1.0), (300.0, 150.0));
         assert_eq!(to_pixels((300.0, 150.0), 1.0), (300, 150));
-        assert_eq!(to_points((300, 150), 1.5), (200.0, 100.0));
         assert_eq!(to_pixels((200.0, 100.0), 1.5), (300, 150));
         assert_eq!(
-            to_points((-1920, 0), 1.5),
-            (-1280.0, 0.0),
+            to_pixels((-1280.0, 0.0), 1.5),
+            (-1920, 0),
             "a monitor left of the primary"
         );
-        assert_eq!(to_pixels((-1280.0, 0.0), 1.5), (-1920, 0));
         // A point that falls inside a pixel lands in it, also left of the origin.
         assert_eq!(to_pixels((10.5, 10.9), 1.0), (10, 10));
         assert_eq!(to_pixels((-0.5, 0.0), 1.0), (-1, 0));
         for x in [-2000, -1, 0, 1, 333, 2879] {
             assert_eq!(
-                to_pixels(to_points((x, x), 1.25), 1.25),
+                to_pixels((f64::from(x) / 1.25, f64::from(x) / 1.25), 1.25),
                 (x, x),
                 "{x} goes back"
             );

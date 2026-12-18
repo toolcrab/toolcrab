@@ -43,6 +43,22 @@ pub enum GestureInput {
     },
 }
 
+impl GestureInput {
+    /// This input with its point divided by `scale`: from device pixels to points, with
+    /// `scale` device pixels per point.
+    fn in_points(self, scale: f64) -> Self {
+        let points = |(x, y): (f64, f64)| (x / scale, y / scale);
+        match self {
+            GestureInput::Down { at, shift } => GestureInput::Down {
+                at: points(at),
+                shift,
+            },
+            GestureInput::Drag { at } => GestureInput::Drag { at: points(at) },
+            GestureInput::Up { at } => GestureInput::Up { at: points(at) },
+        }
+    }
+}
+
 /// The press in progress.
 #[derive(Debug, Clone, Copy)]
 struct Press {
@@ -244,15 +260,18 @@ pub fn pump_gestures(
     windows: impl Fn() -> Vec<WindowFrame>,
     on_gesture: impl Fn(SelectionGesture),
 ) {
-    pump_gestures_except(events, double_click, windows, |_| false, on_gesture);
+    pump_gestures_except(events, double_click, || 1.0, windows, |_| false, on_gesture);
 }
 
-/// `pump_gestures` where a press at a point `ours` holds (a window of Toolcrab's own, which a
-/// system-wide hook sees too) is dropped with its drags and its release, as if it never came:
-/// it neither starts nor cancels a gesture.
+/// `pump_gestures` where `events` come in device pixels: each press asks `scale` (device pixels
+/// per point; 1 until the first press) and turns its own point, its drags' and its release's
+/// into points with it, so one gesture keeps one scale. A press at a point `ours` holds (a
+/// window of Toolcrab's own, which a system-wide hook sees too) is dropped with its drags and
+/// its release, as if it never came: it neither starts nor cancels a gesture.
 pub fn pump_gestures_except(
     events: Receiver<(GestureInput, Instant)>,
     double_click: Duration,
+    scale: impl Fn() -> f64,
     windows: impl Fn() -> Vec<WindowFrame>,
     ours: impl Fn((f64, f64)) -> bool,
     on_gesture: impl Fn(SelectionGesture),
@@ -261,11 +280,18 @@ pub fn pump_gestures_except(
     let since = |instant: Instant| instant.saturating_duration_since(origin);
     let mut gesture = SelectGesture::new(double_click);
     let mut skipping = false;
+    let mut held = 1.0;
     loop {
         let event = match gesture.next_due() {
             Some(due) => events.recv_timeout(due.saturating_sub(since(Instant::now()))),
             None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
+        let event = event.map(|(input, at)| {
+            if matches!(input, GestureInput::Down { .. }) {
+                held = scale();
+            }
+            (input.in_points(held), at)
+        });
         match event {
             Ok((GestureInput::Down { at: point, .. }, _)) if ours(point) => skipping = true,
             Ok((GestureInput::Up { .. }, _)) if skipping => skipping = false,
@@ -990,9 +1016,14 @@ mod tests {
         let (ends, reported) = std::sync::mpsc::channel();
         let pumping = std::thread::spawn(move || {
             let ours = |at: (f64, f64)| at.0 >= 1000.0;
-            pump_gestures_except(inputs, DOUBLE, Vec::new, ours, move |end| {
-                ends.send(end).unwrap()
-            });
+            pump_gestures_except(
+                inputs,
+                DOUBLE,
+                || 1.0,
+                Vec::new,
+                ours,
+                move |end| ends.send(end).unwrap(),
+            );
         });
         let start = Instant::now();
         // A drag on our window, then a drag in the app whose end the next own click must not
@@ -1018,6 +1049,58 @@ mod tests {
         drop(events);
         pumping.join().unwrap();
         assert!(reported.try_recv().is_err(), "nothing from our own window");
+    }
+
+    #[test]
+    fn the_pump_turns_pixels_into_points_with_the_scale_each_press_read() {
+        let (events, inputs) = std::sync::mpsc::channel();
+        let (ends, reported) = std::sync::mpsc::channel();
+        let (seen, ours_saw) = std::sync::mpsc::channel();
+        let scales = std::sync::Mutex::new(vec![1.0, 1.5, 2.0].into_iter());
+        let pumping = std::thread::spawn(move || {
+            // Each press reads the next scale; a read between press and release would show.
+            let scale = || scales.lock().unwrap().next().unwrap_or(1.0);
+            let ours = move |at: (f64, f64)| {
+                seen.send(at).unwrap();
+                false
+            };
+            pump_gestures_except(inputs, DOUBLE, scale, Vec::new, ours, move |end| {
+                ends.send(end).unwrap()
+            });
+        });
+        let start = Instant::now();
+        let ended = |from: (f64, f64), at: (f64, f64)| {
+            events.send((down(from.0, from.1), start)).unwrap();
+            events.send((Drag { at }, start)).unwrap();
+            events.send((Up { at }, start)).unwrap();
+            let Ok(SelectionGesture::Selected(end)) = reported.recv_timeout(Duration::from_secs(5))
+            else {
+                panic!("no end");
+            };
+            (end.from, end.at)
+        };
+        assert_eq!(
+            ended((300.0, 150.0), (330.0, 150.0)),
+            (Some((300.0, 150.0)), Some((330.0, 150.0))),
+            "at one scale the pixels are the points"
+        );
+        assert_eq!(
+            ended((300.0, 150.0), (330.0, 150.0)),
+            (Some((200.0, 100.0)), Some((220.0, 100.0))),
+            "press, drag and release at the scale of their press"
+        );
+        assert_eq!(
+            ended((-3840.0, 0.0), (-3800.0, 0.0)),
+            (Some((-1920.0, 0.0)), Some((-1900.0, 0.0))),
+            "left of the primary display, at the next press's scale"
+        );
+        assert_eq!(
+            ours_saw.try_iter().collect::<Vec<_>>(),
+            [(300.0, 150.0), (200.0, 100.0), (-1920.0, 0.0)],
+            "a press is told ours or not in points"
+        );
+        drop(events);
+        pumping.join().unwrap();
     }
 
     #[test]
