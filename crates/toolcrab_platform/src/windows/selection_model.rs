@@ -55,10 +55,19 @@ pub fn own_press(at: (f64, f64), windows: &[OnScreen], own: u32) -> bool {
         .is_some_and(|window| window.pid == own)
 }
 
-/// Whether a window with `frame` (global points) is full screen: it covers one of `displays`
-/// and is not `maximised`, as a maximised window covers a display without a taskbar too.
-pub fn full_screen(frame: ScreenRect, maximised: bool, displays: &[ScreenRect]) -> bool {
-    !maximised && covers_display(frame, displays)
+/// `WS_CAPTION`: `WS_BORDER | WS_DLGFRAME`.
+const CAPTION: isize = 0x00C0_0000;
+
+/// Whether a window of `style` (its `GWL_STYLE`) has a title bar: both bits of `WS_CAPTION`, as
+/// a border alone is none.
+pub fn captioned(style: isize) -> bool {
+    style & CAPTION == CAPTION
+}
+
+/// Whether a window with `frame` (global points) is full screen: it covers one of `displays` and
+/// is not `captioned`, as a maximised window keeps its title bar and may cover a display too.
+pub fn full_screen(frame: ScreenRect, captioned: bool, displays: &[ScreenRect]) -> bool {
+    !captioned && covers_display(frame, displays)
 }
 
 /// The windows of other processes than `own` that take presses, in the same order, for
@@ -488,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_is_full_screen_where_it_covers_a_display_and_is_not_maximised() {
+    fn a_window_is_full_screen_where_it_covers_a_display_and_has_no_title_bar() {
         let displays = [
             ScreenRect {
                 x: 0.0,
@@ -520,11 +529,11 @@ mod tests {
         );
         assert!(
             !full_screen(rect(0.0, 1024.0, 768.0), true, &displays),
-            "maximised with no taskbar taking room"
+            "with a title bar, maximised with no taskbar taking room"
         );
         assert!(
             !full_screen(rect(1024.0, 1920.0, 1080.0), true, &displays),
-            "maximised on a display without a taskbar"
+            "with a title bar, maximised on a display without a taskbar"
         );
         assert!(
             !full_screen(rect(0.0, 1024.0, 728.0), false, &displays),
@@ -538,6 +547,42 @@ mod tests {
             !full_screen(rect(0.0, 1024.0, 768.0), false, &[]),
             "no display"
         );
+    }
+
+    #[test]
+    fn a_maximised_window_gone_full_screen_drops_its_title_bar_and_is_full_screen() {
+        let display = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1024.0,
+            height: 768.0,
+        };
+        let maximised = 0x17CF_0000;
+        let gone_full_screen = maximised & !CAPTION;
+        assert!(captioned(maximised));
+        assert!(!full_screen(display, captioned(maximised), &[display]));
+        assert!(!captioned(gone_full_screen));
+        assert!(full_screen(
+            display,
+            captioned(gone_full_screen),
+            &[display]
+        ));
+    }
+
+    #[test]
+    fn only_both_bits_of_ws_caption_are_a_title_bar() {
+        let border = 0x0080_0000;
+        let dialog_frame = 0x0040_0000;
+        assert!(captioned(border | dialog_frame));
+        assert!(captioned(0x10CF_0000), "an overlapped window");
+        assert!(!captioned(border), "a border alone");
+        assert!(
+            !captioned(0x1000_0000 | border),
+            "a visible window with a border alone"
+        );
+        assert!(!captioned(dialog_frame));
+        assert!(!captioned(0));
+        assert!(!captioned(isize::MIN), "a style with the sign bit only");
     }
 
     #[test]

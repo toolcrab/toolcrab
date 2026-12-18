@@ -31,8 +31,8 @@ use ::windows::Win32::UI::Accessibility::{
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, VK_CONTROL, VK_SHIFT};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, ES_MULTILINE, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, HC_ACTION, HHOOK, IsIconic, IsWindowVisible, IsZoomed, MSLLHOOKSTRUCT,
-    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_TRANSPARENT,
+    GetWindowRect, HC_ACTION, HHOOK, IsIconic, IsWindowVisible, MSLLHOOKSTRUCT, WH_MOUSE_LL,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_TRANSPARENT,
 };
 use ::windows::core::{BSTR, Interface};
 use anyhow::{Context, Result};
@@ -739,17 +739,17 @@ fn on_screen() -> Vec<OnScreen> {
         .filter_map(|window| {
             let frame = to_global(frame(window)?, scale);
             // SAFETY: a window that is gone answers 0 and no.
-            let (style, maximised) = unsafe {
+            let (style, captioned) = unsafe {
                 (
                     GetWindowLongPtrW(window, GWL_EXSTYLE),
-                    IsZoomed(window).as_bool(),
+                    selection_model::captioned(GetWindowLongPtrW(window, GWL_STYLE)),
                 )
             };
             Some(OnScreen {
                 frame: WindowFrame {
                     id: window.0 as usize as u32,
                     frame,
-                    full_screen: selection_model::full_screen(frame, maximised, &displays),
+                    full_screen: selection_model::full_screen(frame, captioned, &displays),
                 },
                 pid: apps::window_pid(window),
                 click_through: style & WS_EX_TRANSPARENT.0 as isize != 0,

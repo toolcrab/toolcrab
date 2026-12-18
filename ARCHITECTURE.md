@@ -594,8 +594,9 @@ then), as an address bar sits in the window's top strip; a moved window, a passw
 an offered Copy there stay refused. A window the OS layer tells full screen at the press or the
 release (`WindowFrame::full_screen`) has no title bar, and a shift of its edges within
 `select_gesture::FULL_SCREEN_SLACK` is no move: activating a full-screen window may redraw its
-frame by a point. Windows tells a window that covers a whole display and is not maximised (a
-maximised window covers a display whose taskbar hides itself too); macOS tells none.
+frame by a point. Windows tells a window that covers a whole display and has no title bar (both
+bits of `WS_CAPTION`): a maximised window keeps its title bar and covers a display whose taskbar
+hides itself too, and `IsZoomed` stays true for one that went full screen; macOS tells none.
 
 Paste is always in the row, enabled where the selection's place takes text
 (`Editability::takes_text`, the rule copy on select has for a text field) and the paste keys

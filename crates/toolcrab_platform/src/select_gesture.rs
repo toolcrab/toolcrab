@@ -895,35 +895,35 @@ mod tests {
     }
 
     #[test]
-    fn a_maximised_window_the_size_of_its_display_is_not_told_full_screen_and_keeps_both_rules() {
-        // No taskbar takes room (it hides itself, or a second display has none).
-        let maximised = window(1, 0.0, 0.0, 1024.0, 768.0);
+    fn a_window_with_a_title_bar_the_size_of_its_display_is_not_full_screen_and_keeps_both_rules() {
+        // Maximised where no taskbar takes room (it hides itself, or a second display has none).
+        let titled = window(1, 0.0, 0.0, 1024.0, 768.0);
         let redrawn = window(1, 0.0, 0.0, 1024.0, 767.0);
         assert_eq!(
-            press_window((100.0, 5.0), &[maximised], &[maximised]),
+            press_window((100.0, 5.0), &[titled], &[titled]),
             PressWindow::TitleBar,
             "a tab dragged on its title bar"
         );
         assert_eq!(
-            press_window((100.0, 300.0), &[maximised], &[maximised]),
+            press_window((100.0, 300.0), &[titled], &[titled]),
             PressWindow::Content
         );
         assert_eq!(
-            press_window((100.0, 300.0), &[maximised], &[redrawn]),
+            press_window((100.0, 300.0), &[titled], &[redrawn]),
             PressWindow::Moved,
             "one point is a move"
         );
         let full = WindowFrame {
             full_screen: true,
-            ..maximised
+            ..titled
         };
         assert_eq!(
-            press_window((100.0, 5.0), &[maximised], &[full]),
+            press_window((100.0, 5.0), &[titled], &[full]),
             PressWindow::Content,
             "told full screen at the release only"
         );
         assert_eq!(
-            press_window((100.0, 5.0), &[full], &[maximised]),
+            press_window((100.0, 5.0), &[full], &[titled]),
             PressWindow::Content,
             "told full screen at the press only"
         );
