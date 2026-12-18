@@ -309,6 +309,64 @@ pub fn selection_editability<E>(
     }
 }
 
+/// What a read's walk met on its focus route, told when the text was not found at the focused
+/// element itself. Kinds and numbers only, never text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FocusMet {
+    /// No focused element.
+    NoFocus,
+    /// The focused element belongs to no process of the app in front, or to Toolcrab.
+    NotFront,
+    /// Each element asked, from the focus up.
+    Asked(Vec<Met>),
+}
+
+/// One element a read asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Met {
+    pub control: Control,
+    /// Its answer to "a password field?"; `None`: no answer.
+    pub password: Option<bool>,
+    pub pattern: bool,
+    /// Selected ranges.
+    pub ranges: usize,
+    /// UTF-16 units of the text read.
+    pub units: usize,
+}
+
+impl std::fmt::Display for FocusMet {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let asked = match self {
+            FocusMet::NoFocus => return write!(out, "no focused element"),
+            FocusMet::NotFront => return write!(out, "the focus is not in the app in front"),
+            FocusMet::Asked(asked) => asked,
+        };
+        if asked.is_empty() {
+            return write!(out, "the focus not asked");
+        }
+        write!(out, "asked")?;
+        for (depth, met) in asked.iter().enumerate() {
+            let password = match met.password {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "no answer",
+            };
+            write!(
+                out,
+                "{} {depth}: {:?}, password {password}, ",
+                if depth == 0 { "" } else { ";" },
+                met.control,
+            )?;
+            if met.pattern {
+                write!(out, "{} ranges, {} units", met.ranges, met.units)?;
+            } else {
+                write!(out, "no text pattern")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Whether a UI framework (`FrameworkId`) is a browser engine's, whose documents are pages.
 pub fn browser_framework(framework: &str) -> bool {
     matches!(framework, "Chrome" | "Gecko")
@@ -974,6 +1032,36 @@ mod tests {
             },
         );
         assert_eq!(got, ReadOnly, "time up before the answer: the page's rule");
+    }
+
+    #[test]
+    fn what_the_focus_route_met_reads_as_kinds_and_numbers() {
+        assert_eq!(FocusMet::NoFocus.to_string(), "no focused element");
+        assert_eq!(
+            FocusMet::NotFront.to_string(),
+            "the focus is not in the app in front"
+        );
+        assert_eq!(
+            FocusMet::Asked(Vec::new()).to_string(),
+            "the focus not asked"
+        );
+        let met = |control, password, pattern, ranges, units| Met {
+            control,
+            password,
+            pattern,
+            ranges,
+            units,
+        };
+        let asked = FocusMet::Asked(vec![
+            met(Control::Edit, Some(false), true, 1, 0),
+            met(Control::Other, None, false, 0, 0),
+            met(Control::Document, Some(true), true, 2, 17),
+        ]);
+        assert_eq!(
+            asked.to_string(),
+            "asked 0: Edit, password no, 1 ranges, 0 units; 1: Other, password no answer, \
+             no text pattern; 2: Document, password yes, 2 ranges, 17 units"
+        );
     }
 
     #[test]

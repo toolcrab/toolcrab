@@ -42,7 +42,8 @@ use super::imaging::Com;
 use super::monitors::{self, Pixels};
 use super::screens::{PixelRect, displays_from, primary_scale, to_global};
 use super::selection_model::{
-    self, Control, Ends, OnScreen, Seen, Walked, Warming, focus_counts, point_counts, to_pixels,
+    self, Control, Ends, FocusMet, Met, OnScreen, Route, Seen, Start, Walked, Warming,
+    focus_counts, point_counts, to_pixels,
 };
 use super::{apps, paste};
 use crate::select_read::{self, ClickVerdict, Field, MAX_PARENTS, READ_BUDGET};
@@ -118,20 +119,54 @@ impl SelectionSource for WindowsSelection {
         };
         let since = warming().asked(front.pid, started, apps::process_runs);
         let uia = Uia::new()?;
-        let walked = uia.search(&front, end.at, deadline, |element| {
-            if let Some(seen) = selection_model::unreadable(password(element)) {
-                return seen;
-            }
-            let Some(pattern) = in_time().then(|| text_pattern(element)).flatten() else {
-                return Seen::NoPattern;
+        let debug = log::log_enabled!(log::Level::Debug);
+        let focus = uia.focus(&front);
+        let pointed = Cell::new(false);
+        let asked = RefCell::new(Vec::new());
+        let under = || {
+            pointed.set(true);
+            end.at.and_then(|at| uia.element_at(&front, at))
+        };
+        let walked = uia.search(focus.as_ref().ok().cloned(), under, deadline, |element| {
+            let password = password(element);
+            let mut met = None;
+            let seen = match selection_model::unreadable(password) {
+                Some(seen) => seen,
+                None => match in_time().then(|| text_pattern(element)).flatten() {
+                    None => Seen::NoPattern,
+                    Some(pattern) => {
+                        let taken = selected_text(element, &pattern, deadline);
+                        met = Some((taken.ranges, taken.text.encode_utf16().count()));
+                        if taken.text.is_empty() {
+                            Seen::Empty
+                        } else {
+                            Seen::Found((taken, element.clone()))
+                        }
+                    }
+                },
             };
-            let taken = selected_text(element, &pattern, deadline);
-            if taken.text.is_empty() {
-                Seen::Empty
-            } else {
-                Seen::Found((taken, element.clone()))
+            if debug && !pointed.get() {
+                let (ranges, units) = met.unwrap_or_default();
+                asked.borrow_mut().push(Met {
+                    control: control(element),
+                    password,
+                    pattern: met.is_some(),
+                    ranges,
+                    units,
+                });
             }
+            seen
         });
+        let by_focus = Route {
+            start: Start::Focus,
+            depth: 0,
+        };
+        if debug && !matches!(walked, Walked::Found(_, route) if route == by_focus) {
+            let met = focus
+                .err()
+                .unwrap_or_else(|| FocusMet::Asked(asked.into_inner()));
+            log::debug!("selection read: the focus route met {met}");
+        }
         let ms = started.elapsed().as_millis();
         warming().read(front.pid, walked.found(), since);
         let found = match walked {
@@ -311,7 +346,8 @@ pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     let front = Front::now("selection bounds")?;
     warming().asked(front.pid, started, apps::process_runs);
     let uia = Uia::new().ok()?;
-    let walked = uia.search(&front, at, deadline, |element| {
+    let under = || at.and_then(|at| uia.element_at(&front, at));
+    let walked = uia.search(uia.focused(&front), under, deadline, |element| {
         if let Some(seen) = selection_model::unreadable(password(element)) {
             return seen;
         }
@@ -435,9 +471,19 @@ impl Uia {
 
     /// The focused element when it belongs to `front`.
     fn focused(&self, front: &Front) -> Option<IUIAutomationElement> {
+        self.focus(front).ok()
+    }
+
+    /// The focused element when it belongs to `front`, else what there was instead.
+    fn focus(&self, front: &Front) -> Result<IUIAutomationElement, FocusMet> {
         // SAFETY: a live object.
-        let focused = unsafe { self.automation.GetFocusedElement() }.ok()?;
-        focus_counts(element_pid(&focused), &front.pids, std::process::id()).then_some(focused)
+        let focused =
+            unsafe { self.automation.GetFocusedElement() }.map_err(|_| FocusMet::NoFocus)?;
+        if focus_counts(element_pid(&focused), &front.pids, std::process::id()) {
+            Ok(focused)
+        } else {
+            Err(FocusMet::NotFront)
+        }
     }
 
     /// The element at `at` (global points) when it belongs to `front`.
@@ -448,18 +494,18 @@ impl Uia {
         point_counts(element_pid(&element), &front.pids, std::process::id()).then_some(element)
     }
 
-    /// `selection_model::walk` from the focused element of `front`, else from its element at
-    /// `at`, until `deadline`.
+    /// `selection_model::walk` from `focus`, else from the element `under` gives (the one at
+    /// the release point), until `deadline`.
     fn search<T>(
         &self,
-        front: &Front,
-        at: Option<(f64, f64)>,
+        focus: Option<IUIAutomationElement>,
+        under: impl FnOnce() -> Option<IUIAutomationElement>,
         deadline: Instant,
         seen: impl FnMut(&IUIAutomationElement) -> Seen<T>,
     ) -> Walked<T> {
         selection_model::walk(
-            self.focused(front),
-            || at.and_then(|at| self.element_at(front, at)),
+            focus,
+            under,
             MAX_PARENTS,
             // SAFETY: live objects.
             |element| unsafe { self.walker.GetParentElement(element) }.ok(),
@@ -595,6 +641,8 @@ fn selected_ranges(pattern: &IUIAutomationTextPattern) -> Vec<IUIAutomationTextR
 #[derive(Default)]
 struct Taken {
     text: String,
+    /// How many ranges were selected.
+    ranges: usize,
     /// The first range that gave text.
     first: Option<IUIAutomationTextRange>,
 }
@@ -617,17 +665,22 @@ fn selected_text(
     if !in_time() {
         return Taken::default();
     }
+    let ranges = selected_ranges(pattern);
+    let count = ranges.len();
     let mut first = None;
     let mut taken = 0;
     let mut texts = Vec::new();
-    for range in selected_ranges(pattern) {
+    for range in ranges {
         let Some(left) = selection_model::units_left(taken) else {
             break;
         };
         let mut parts = apart.then(|| paragraphs(&range, left, deadline)).flatten();
         if parts.is_none() {
             if !in_time() {
-                return Taken::default();
+                return Taken {
+                    ranges: count,
+                    ..Taken::default()
+                };
             }
             // SAFETY: a live object.
             parts = unsafe { range.GetText(left) }.ok().map(|text| vec![text]);
@@ -642,6 +695,7 @@ fn selected_text(
     }
     Taken {
         text: selection_model::joined(texts),
+        ranges: count,
         first,
     }
 }
