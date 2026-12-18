@@ -47,8 +47,9 @@ use super::selection_model::{
 use super::{apps, paste};
 use crate::select_read::{self, ClickVerdict, Field, MAX_PARENTS, READ_BUDGET};
 use crate::{
-    ClickRead, GestureInput, Pid, ScreenRect, Selected, SelectionEnd, SelectionGesture,
-    SelectionRead, SelectionSource, SelectionWatch, WindowFrame, pump_gestures_except,
+    ClickRead, Editability, GestureInput, Pid, ScreenRect, Selected, SelectionEnd,
+    SelectionGesture, SelectionRead, SelectionSource, SelectionWatch, WindowFrame,
+    pump_gestures_except,
 };
 
 /// How long UI Automation waits for an app to connect, and for each answer: a hung app costs a
@@ -124,11 +125,11 @@ impl SelectionSource for WindowsSelection {
             let Some(pattern) = in_time().then(|| text_pattern(element)).flatten() else {
                 return Seen::NoPattern;
             };
-            let text = selected_text(element, &pattern, deadline);
-            if text.is_empty() {
+            let taken = selected_text(element, &pattern, deadline);
+            if taken.text.is_empty() {
                 Seen::Empty
             } else {
-                Seen::Found((text, element.clone()))
+                Seen::Found((taken, element.clone()))
             }
         });
         let ms = started.elapsed().as_millis();
@@ -141,11 +142,12 @@ impl SelectionSource for WindowsSelection {
                 );
                 None
             }
-            Walked::Found((text, element), route) => {
+            Walked::Found((taken, element), route) => {
+                let editability = uia.editability(taken.first.as_ref(), &element, deadline);
                 let pid = element_pid(&element);
-                let read = selection_read(text, &element, pid);
+                let read = selection_read(taken.text, editability, pid);
                 log::debug!(
-                    "selection read: {} chars by {route} in {}, {ms} ms",
+                    "selection read: {} chars by {route} in {}, {editability:?}, {ms} ms",
                     read.text.chars().count(),
                     app_name(pid),
                 );
@@ -227,7 +229,7 @@ impl SelectionSource for WindowsSelection {
         let text = (verdict == ClickVerdict::Whole)
             .then(pattern)
             .flatten()
-            .map(|pattern| selected_text(&focused, &pattern, deadline))
+            .map(|pattern| selected_text(&focused, &pattern, deadline).text)
             .filter(|text| !text.is_empty());
         let pid = in_time().then(|| element_pid(&focused)).flatten();
         log::debug!(
@@ -243,7 +245,7 @@ impl SelectionSource for WindowsSelection {
         Ok(match (verdict, text) {
             (ClickVerdict::Whole, Some(_)) if late("its editability") => ClickRead::Nothing,
             (ClickVerdict::Whole, Some(text)) => {
-                ClickRead::Selected(selection_read(text, &focused, pid))
+                ClickRead::Selected(selection_read(text, editability(&focused), pid))
             }
             (ClickVerdict::Soon, _) => ClickRead::Soon,
             _ => ClickRead::Nothing,
@@ -348,16 +350,12 @@ pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     Some(to_global(rect, uia.scale))
 }
 
-/// `text` read from `element` of process `pid`, with its app and editability.
-fn selection_read(text: String, element: &IUIAutomationElement, pid: Option<u32>) -> SelectionRead {
+/// `text` read from an element of process `pid`, with its app and `editability`.
+fn selection_read(text: String, editability: Editability, pid: Option<u32>) -> SelectionRead {
     SelectionRead {
         text,
         app: pid.and_then(|pid| apps::owning_app(Pid(pid))?.app_id),
-        editability: selection_model::editability(
-            read_only(element),
-            control(element),
-            browser(element),
-        ),
+        editability,
         blocks: Vec::new(),
     }
 }
@@ -470,6 +468,32 @@ impl Uia {
         )
     }
 
+    /// The editability of a selection read from `element` whose first range with text is
+    /// `range`: told by the range's enclosing element and its nearest parents
+    /// (`selection_model::selection_editability`), else by `element`. Once `deadline` passes no
+    /// more is asked, and the enclosing element's kind tells it.
+    fn editability(
+        &self,
+        range: Option<&IUIAutomationTextRange>,
+        element: &IUIAutomationElement,
+        deadline: Instant,
+    ) -> Editability {
+        let in_time = || Instant::now() < deadline;
+        selection_model::selection_editability(
+            // SAFETY: a live object.
+            range
+                .filter(|_| in_time())
+                .and_then(|range| unsafe { range.GetEnclosingElement() }.ok()),
+            MAX_PARENTS,
+            // SAFETY: live objects.
+            |element| unsafe { self.walker.GetParentElement(element) }.ok(),
+            read_only,
+            |enclosing| (control(enclosing), browser(enclosing)),
+            || editability(element),
+            in_time,
+        )
+    }
+
     /// Whether `element`'s frame holds each of `points` (global points); all `false` when it
     /// tells none.
     fn frame_holds<const N: usize>(
@@ -499,6 +523,11 @@ fn password(element: &IUIAutomationElement) -> Option<bool> {
     unsafe { element.CurrentIsPassword() }
         .ok()
         .map(|password| password.as_bool())
+}
+
+/// `element`'s own editability (`selection_model::editability`).
+fn editability(element: &IUIAutomationElement) -> Editability {
+    selection_model::editability(read_only(element), control(element), browser(element))
 }
 
 fn control(element: &IUIAutomationElement) -> Control {
@@ -562,24 +591,33 @@ fn selected_ranges(pattern: &IUIAutomationTextPattern) -> Vec<IUIAutomationTextR
     }
 }
 
+/// What `selected_text` took.
+#[derive(Default)]
+struct Taken {
+    text: String,
+    /// The first range that gave text.
+    first: Option<IUIAutomationTextRange>,
+}
+
 /// The text `pattern` of `element` has selected, up to `MAX_TEXT_UNITS`
-/// (`selection_model::joined`); in Firefox paragraph by paragraph. Empty when `deadline`
+/// (`selection_model::joined`); in Firefox paragraph by paragraph. No text when `deadline`
 /// passes before the whole selection is read.
 fn selected_text(
     element: &IUIAutomationElement,
     pattern: &IUIAutomationTextPattern,
     deadline: Instant,
-) -> String {
+) -> Taken {
     let in_time = || Instant::now() < deadline;
     if !in_time() {
-        return String::new();
+        return Taken::default();
     }
     // SAFETY: a live object.
     let apart = unsafe { element.CurrentFrameworkId() }
         .is_ok_and(|framework| selection_model::paragraphs_unbroken(&framework.to_string()));
     if !in_time() {
-        return String::new();
+        return Taken::default();
     }
+    let mut first = None;
     let mut taken = 0;
     let mut texts = Vec::new();
     for range in selected_ranges(pattern) {
@@ -589,17 +627,23 @@ fn selected_text(
         let mut parts = apart.then(|| paragraphs(&range, left, deadline)).flatten();
         if parts.is_none() {
             if !in_time() {
-                return String::new();
+                return Taken::default();
             }
             // SAFETY: a live object.
             parts = unsafe { range.GetText(left) }.ok().map(|text| vec![text]);
         }
         for text in parts.into_iter().flatten() {
+            if first.is_none() && !text.is_empty() {
+                first = Some(range.clone());
+            }
             taken += text.len();
             texts.push(text.to_string());
         }
     }
-    selection_model::joined(texts)
+    Taken {
+        text: selection_model::joined(texts),
+        first,
+    }
 }
 
 /// The paragraphs of `range`, each cut to the range's ends, up to `left` UTF-16 units in all;

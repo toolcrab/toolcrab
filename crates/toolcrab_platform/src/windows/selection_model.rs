@@ -267,6 +267,48 @@ pub fn editability(read_only: Option<bool>, control: Control, browser: bool) -> 
     }
 }
 
+/// Whether a selection can be edited, told by the element that encloses it (`enclosing`), not
+/// by the one whose text pattern gave it: a page's document also holds a field's selection.
+/// The `IsReadOnly` (`read_only`) of the nearest of `enclosing` and its `parents` nearest
+/// parents that answers decides. When none answers, or `in_time` fails before one does,
+/// `editability` of `enclosing` without one, by its `kind` (control, browser); without an
+/// enclosing element, `found`.
+pub fn selection_editability<E>(
+    enclosing: Option<E>,
+    parents: usize,
+    mut parent: impl FnMut(&E) -> Option<E>,
+    mut read_only: impl FnMut(&E) -> Option<bool>,
+    kind: impl FnOnce(&E) -> (Control, bool),
+    found: impl FnOnce() -> Editability,
+    in_time: impl Fn() -> bool,
+) -> Editability {
+    let Some(enclosing) = enclosing else {
+        return found();
+    };
+    let mut answer = in_time().then(|| read_only(&enclosing)).flatten();
+    let mut current: Option<E> = None;
+    for _ in 0..parents {
+        if answer.is_some() || !in_time() {
+            break;
+        }
+        let Some(up) = parent(current.as_ref().unwrap_or(&enclosing)) else {
+            break;
+        };
+        if !in_time() {
+            break;
+        }
+        answer = read_only(&up);
+        current = Some(up);
+    }
+    match answer {
+        Some(read_only) => editability(Some(read_only), Control::Other, false),
+        None => {
+            let (control, browser) = kind(&enclosing);
+            editability(None, control, browser)
+        }
+    }
+}
+
 /// Whether a UI framework (`FrameworkId`) is a browser engine's, whose documents are pages.
 pub fn browser_framework(framework: &str) -> bool {
     matches!(framework, "Chrome" | "Gecko")
@@ -406,6 +448,7 @@ impl Warming {
 mod tests {
     use super::*;
     use crate::ScreenRect;
+    use crate::select_read::MAX_PARENTS;
 
     fn on_screen(id: u32, pid: u32, x: f64, y: f64, w: f64, h: f64) -> OnScreen {
         OnScreen {
@@ -815,6 +858,122 @@ mod tests {
             !browser_framework("chrome"),
             "told as the framework names itself"
         );
+    }
+
+    /// `selection_editability` over elements that are numbers, each one's parent one more,
+    /// up to `top`: `answers` gives each one's `IsReadOnly`, `kind` the enclosing element's.
+    fn enclosed(
+        enclosing: Option<u32>,
+        top: u32,
+        answers: impl Fn(u32) -> Option<bool>,
+        kind: (Control, bool),
+    ) -> (Editability, Vec<u32>) {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let got = selection_editability(
+            enclosing,
+            MAX_PARENTS,
+            |element| (*element < top).then_some(element + 1),
+            |element| {
+                asked.borrow_mut().push(*element);
+                answers(*element)
+            },
+            |_| kind,
+            || panic!("the found element asked though an enclosing one is known"),
+            || true,
+        );
+        (got, asked.into_inner())
+    }
+
+    #[test]
+    fn a_selection_is_as_editable_as_the_nearest_element_around_it_that_answers() {
+        use Editability::*;
+        let page = (Control::Document, true);
+        let (got, asked) = enclosed(Some(10), 99, |_| Some(false), (Control::Edit, true));
+        assert_eq!(
+            got, Editable,
+            "a page's input or textarea, read from any element"
+        );
+        assert_eq!(asked, [10], "its own answer decides, no parent asked");
+        let (got, asked) = enclosed(
+            Some(10),
+            99,
+            |element| (element == 11).then_some(true),
+            (Control::Other, true),
+        );
+        assert_eq!(
+            got, ReadOnly,
+            "a page's paragraph: a text inside the document"
+        );
+        assert_eq!(asked, [10, 11]);
+        let (got, _) = enclosed(Some(10), 99, |_| Some(false), (Control::Document, false));
+        assert_eq!(got, Editable, "Notepad");
+        let (got, asked) = enclosed(Some(10), 99, |_| None, (Control::Other, false));
+        assert_eq!(got, Unknown, "a terminal's text");
+        assert_eq!(asked, [10, 11, 12, 13, 14, 15]);
+        let (got, _) = enclosed(Some(10), 99, |_| None, (Control::Edit, false));
+        assert_eq!(got, Editable, "an edit without a value pattern");
+        let (got, _) = enclosed(Some(10), 99, |_| None, page);
+        assert_eq!(got, ReadOnly, "a page's document without a value pattern");
+    }
+
+    #[test]
+    fn the_nearest_answer_wins_and_none_beyond_the_parents_is_asked() {
+        use Editability::*;
+        let none = (Control::Other, false);
+        let top = 10 + MAX_PARENTS as u32;
+        let (got, asked) = enclosed(Some(10), 99, |e| (e == top).then_some(false), none);
+        assert_eq!(got, Editable, "the last parent asked still decides");
+        assert_eq!(asked.last(), Some(&top));
+        let (got, asked) = enclosed(Some(10), 99, |e| (e == top + 1).then_some(false), none);
+        assert_eq!(got, Unknown, "an answer one parent too far");
+        assert_eq!(asked.len(), MAX_PARENTS + 1);
+        assert!(!asked.contains(&(top + 1)));
+        let (got, _) = enclosed(Some(10), 99, |e| (e >= 12).then_some(e == 13), none);
+        assert_eq!(got, Editable, "false before true");
+        let (got, _) = enclosed(Some(10), 99, |e| (e >= 12).then_some(e == 12), none);
+        assert_eq!(got, ReadOnly, "true before false");
+        let (got, asked) = enclosed(Some(10), 10, |_| None, (Control::Edit, false));
+        assert_eq!(got, Editable, "no parent: the enclosing element's kind");
+        assert_eq!(asked, [10]);
+    }
+
+    #[test]
+    fn without_an_enclosing_element_or_time_the_rule_falls_back() {
+        use Editability::*;
+        let got = selection_editability(
+            None::<u32>,
+            MAX_PARENTS,
+            |_| panic!("no parent asked"),
+            |_| panic!("no answer asked"),
+            |_| panic!("no kind asked"),
+            || ReadOnly,
+            || true,
+        );
+        assert_eq!(got, ReadOnly, "the found element's editability");
+        let got = selection_editability(
+            Some(10u32),
+            MAX_PARENTS,
+            |_| panic!("no parent asked after the time"),
+            |_| panic!("no answer asked after the time"),
+            |_| (Control::Edit, false),
+            || panic!("the found element asked"),
+            || false,
+        );
+        assert_eq!(got, Editable, "out of time: the enclosing element's kind");
+        let calls = std::cell::Cell::new(0);
+        let got = selection_editability(
+            Some(10u32),
+            MAX_PARENTS,
+            |element| Some(element + 1),
+            |element| (*element == 12).then_some(false),
+            |_| (Control::Document, true),
+            || panic!("the found element asked"),
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() <= 3
+            },
+        );
+        assert_eq!(got, ReadOnly, "time up before the answer: the page's rule");
     }
 
     #[test]
