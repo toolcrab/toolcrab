@@ -1978,10 +1978,11 @@ pub trait SelectionSource: Send + Sync {
     }
 }
 
-/// At quit, after every selection watch and hold stopped: waits up to `within` for what they still undo
-/// in other apps (macOS: the Accessibility tree flags), so it is done before the process ends.
-/// Elsewhere nothing is left: UI Automation (Windows) changes nothing in the apps it reads, and
-/// a stopped watch has already ended its threads.
+/// At quit, after every selection watch and hold stopped: waits up to `within` for what they
+/// still undo in other apps (macOS: the Accessibility tree flags), so it is done before the
+/// process ends. Elsewhere nothing is left: UI Automation (Windows) changes nothing in the apps
+/// it reads. A stopped watch's gesture thread is not waited for: it ends by itself once its
+/// event channel closes, and it changes nothing in other apps.
 pub fn finish_selection_work(within: Duration) {
     #[cfg(target_os = "macos")]
     macos::finish_tree_work(within);
