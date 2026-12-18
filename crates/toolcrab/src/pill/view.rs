@@ -1148,7 +1148,7 @@ mod tests {
     use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point};
     use toolcrab_core::Settings;
     use toolcrab_core::selection::CopiedState;
-    use toolcrab_core::testing::{capture_logs, logged};
+    use toolcrab_core::testing::{capture_logs, logged, logged_here};
     use toolcrab_platform::{CaretSide, ScreenRect};
     use toolcrab_ui::testing::register;
 
@@ -3086,9 +3086,10 @@ mod tests {
         }
     }
 
-    /// The failures to show a pill window logged so far; the test platform cannot place one.
+    /// The failures to show a pill window this test's thread logged so far; the test platform
+    /// cannot place one.
     fn failed_shows() -> usize {
-        logged()
+        logged_here()
             .iter()
             .filter(|line| line.starts_with("cannot show the pill"))
             .count()
