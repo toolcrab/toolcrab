@@ -3,7 +3,7 @@
 //! asks the top-level windows front to back and drops presses on Toolcrab's own windows
 //! (`selection_model::own_press`). `read`, `read_click`, `pressed_in_field` and
 //! `selection_bounds` ask UI Automation on the calling thread, which gets COM for the call: the
-//! focused element of the app in front, else the element under the release point, each with
+//! focused element of the app in front, else its element under the release point, each with
 //! its nearest parents (`selection_model::walk`), for a text pattern's selection, which Firefox
 //! gives paragraph by paragraph as its text has no line ends between them. A password
 //! field is never read, an app with higher rights than ours is not asked, the app's Copy is
@@ -449,15 +449,15 @@ impl Uia {
         focus_counts(element_pid(&focused), &front.pids, std::process::id()).then_some(focused)
     }
 
-    /// The element at `at` (global points) unless it is Toolcrab's.
-    fn element_at(&self, at: (f64, f64)) -> Option<IUIAutomationElement> {
+    /// The element at `at` (global points) when it belongs to `front`.
+    fn element_at(&self, front: &Front, at: (f64, f64)) -> Option<IUIAutomationElement> {
         let (x, y) = to_pixels(at, self.scale);
         // SAFETY: a live object; a plain point.
         let element = unsafe { self.automation.ElementFromPoint(POINT { x, y }) }.ok()?;
-        point_counts(element_pid(&element), std::process::id()).then_some(element)
+        point_counts(element_pid(&element), &front.pids, std::process::id()).then_some(element)
     }
 
-    /// `selection_model::walk` from the focused element of `front`, else from the element at
+    /// `selection_model::walk` from the focused element of `front`, else from its element at
     /// `at`, until `deadline`.
     fn search<T>(
         &self,
@@ -468,7 +468,7 @@ impl Uia {
     ) -> Walked<T> {
         selection_model::walk(
             self.focused(front),
-            || at.and_then(|at| self.element_at(at)),
+            || at.and_then(|at| self.element_at(front, at)),
             MAX_PARENTS,
             // SAFETY: live objects.
             |element| unsafe { self.walker.GetParentElement(element) }.ok(),

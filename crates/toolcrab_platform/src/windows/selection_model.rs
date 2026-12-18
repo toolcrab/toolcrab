@@ -80,9 +80,10 @@ pub fn focus_counts(pid: Option<u32>, front: &[u32], own: u32) -> bool {
     pid.is_some_and(|pid| pid != own && front.contains(&pid))
 }
 
-/// Whether the element under the pointer, of process `pid`, may be read: not Toolcrab's.
-pub fn point_counts(pid: Option<u32>, own: u32) -> bool {
-    pid.is_some_and(|pid| pid != own)
+/// Whether the element under the pointer, of process `pid`, may be read: as the focused one
+/// (`focus_counts`), it belongs to the app in front and is not Toolcrab's.
+pub fn point_counts(pid: Option<u32>, front: &[u32], own: u32) -> bool {
+    focus_counts(pid, front, own)
 }
 
 /// Where a walk began.
@@ -563,9 +564,21 @@ mod tests {
         assert!(!focus_counts(Some(50), &front, 7), "another app's focus");
         assert!(!focus_counts(None, &front, 7));
         assert!(!focus_counts(Some(7), &[7], 7), "ours even in front");
-        assert!(point_counts(Some(50), 7));
-        assert!(!point_counts(Some(7), 7));
-        assert!(!point_counts(None, 7));
+    }
+
+    #[test]
+    fn the_element_under_the_pointer_counts_only_in_the_app_in_front_and_never_in_ours() {
+        let front = [40, 41];
+        assert!(point_counts(Some(40), &front, 7));
+        assert!(point_counts(Some(41), &front, 7), "the frame's hosted app");
+        assert!(
+            !point_counts(Some(50), &front, 7),
+            "an app behind or a window above that is not in front"
+        );
+        assert!(!point_counts(Some(7), &front, 7), "ours over the app");
+        assert!(!point_counts(Some(7), &[7], 7), "ours even in front");
+        assert!(!point_counts(None, &front, 7));
+        assert!(!point_counts(Some(40), &[], 7), "no app in front");
     }
 
     /// A walk over elements that are numbers: each one's parent is one more, up to `top`.
