@@ -534,9 +534,10 @@ fn browser(element: &IUIAutomationElement) -> bool {
 fn field_of(element: &IUIAutomationElement) -> Field {
     let control = control(element);
     let multi_line = control == Control::Edit
-        // SAFETY: a live object; a gone or foreign window gives 0.
+        // SAFETY: a live object.
         && unsafe { element.CurrentNativeWindowHandle() }.is_ok_and(|window| {
             !window.is_invalid()
+                // SAFETY: plain values; a gone or foreign window gives 0.
                 && unsafe { GetWindowLongPtrW(window, GWL_STYLE) } & ES_MULTILINE as isize != 0
         });
     selection_model::field(password(element), control, multi_line, read_only(element))
