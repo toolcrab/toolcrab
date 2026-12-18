@@ -350,7 +350,7 @@ fn probe() -> Capabilities {
         let found = Capabilities {
             pasteboard_watch: pasteboard,
             source_app: crate::linux::source_app_support(pasteboard),
-            // Held to macOS until the selection features work well there.
+            // Held to macOS and Windows until the selection features work well on Linux.
             selection_copy: Support::Absent,
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
