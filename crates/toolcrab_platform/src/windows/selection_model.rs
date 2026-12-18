@@ -127,13 +127,14 @@ pub enum Seen<T> {
     Empty,
     /// No text pattern.
     NoPattern,
-    /// No answer whether it is a password field: it is not read, the walk goes on.
+    /// No answer whether it is a password field: it is not read. The focused element ends the
+    /// walk with nothing (a parent may show the same selection); another is skipped.
     Unanswered,
 }
 
 /// What an element's answer to "a password field?" (`None`: no answer) makes of it in a
 /// walk: `None` when it may be read; a password field stops the walk; one that does not
-/// answer is skipped.
+/// answer is not read (`Seen::Unanswered`).
 pub fn unreadable<T>(password: Option<bool>) -> Option<Seen<T>> {
     match password {
         Some(false) => None,
@@ -164,8 +165,9 @@ impl<T> Walked<T> {
 
 /// The first answer `seen` gives for the focused element `focus`, else for one of its
 /// `parents` nearest parents, else the same from the element under the pointer (`under`,
-/// asked only then): a password field met on the way stops it. `in_time` is checked before
-/// each element.
+/// asked only then): a password field met on the way stops it, and so does a focused element
+/// that does not tell whether it is one, with nothing. `in_time` is checked before each
+/// element.
 pub fn walk<E, T>(
     focus: Option<E>,
     under: impl FnOnce() -> Option<E>,
@@ -185,6 +187,9 @@ pub fn walk<E, T>(
             match seen(&current) {
                 Seen::Password => return Some(Walked::Password),
                 Seen::Found(found) => return Some(Walked::Found(found, Route { start, depth })),
+                Seen::Unanswered if start == Start::Focus && depth == 0 => {
+                    return Some(Walked::Nothing { pattern });
+                }
                 Seen::Empty => pattern = true,
                 Seen::NoPattern | Seen::Unanswered => {}
             }
@@ -803,25 +808,57 @@ mod tests {
     }
 
     #[test]
-    fn an_element_that_does_not_tell_whether_it_is_a_password_field_is_skipped_unread() {
+    fn a_focus_that_does_not_tell_whether_it_is_a_password_field_ends_the_walk_unread() {
         assert_eq!(unreadable::<()>(Some(false)), None);
         assert_eq!(unreadable::<()>(Some(true)), Some(Seen::Password));
         assert_eq!(unreadable::<()>(None), Some(Seen::Unanswered));
         let (got, asked) = walked(Some(10), Some(20), |element| match element {
             10 => Seen::Unanswered,
-            _ => Seen::Found("its parent"),
+            _ => Seen::Found("its parent's or the pointer's"),
+        });
+        assert_eq!(got, Walked::Nothing { pattern: false });
+        assert_eq!(
+            asked,
+            [10],
+            "neither its parents nor the pointer's element asked"
+        );
+    }
+
+    #[test]
+    fn a_parent_or_a_pointed_element_that_does_not_tell_is_skipped_unread() {
+        let (got, asked) = walked(Some(10), Some(20), |element| match element {
+            11 => Seen::Unanswered,
+            10 => Seen::Empty,
+            _ => Seen::Found("the focus's parent 2 up"),
+        });
+        assert_eq!(
+            got,
+            Walked::Found(
+                "the focus's parent 2 up",
+                Route {
+                    start: Start::Focus,
+                    depth: 2
+                }
+            )
+        );
+        assert_eq!(asked, [10, 11, 12]);
+        let (got, asked) = walked(Some(10), Some(20), |element| match element {
+            20 => Seen::Unanswered,
+            21 => Seen::Found("its parent"),
+            _ => Seen::NoPattern,
         });
         assert_eq!(
             got,
             Walked::Found(
                 "its parent",
                 Route {
-                    start: Start::Focus,
+                    start: Start::Point,
                     depth: 1
                 }
-            )
+            ),
+            "under the pointer the first element does not end the walk"
         );
-        assert_eq!(asked, [10, 11]);
+        assert_eq!(asked, [10, 11, 12, 20, 21]);
         let (got, asked) = walked(None, Some(20), |_| Seen::Unanswered);
         assert_eq!(got, Walked::Nothing { pattern: false });
         assert_eq!(asked, [20, 21, 22]);
