@@ -1,7 +1,7 @@
-//! A finished text selection told from the left mouse button's presses, drags and releases
-//! alone (`SelectGesture`), and the loop that feeds it from an OS event channel
-//! (`pump_gestures`): the OS layers only report what the mouse did and where the windows and
-//! which of them are full screen, this decides when a read is worth doing and whether a window moved under the press
+//! A finished text selection told from the left mouse button's presses, drags and releases alone
+//! (`SelectGesture`), and the loop that feeds it from an OS event channel (`pump_gestures`): the OS
+//! layers only report what the mouse did and where the windows and which of them are full screen,
+//! this decides when a read is worth doing and whether a window moved under the press
 //! (`press_window`).
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -249,11 +249,10 @@ pub fn press_window(
     }
 }
 
-/// Feeds `events` (what the left button did and when) to a `SelectGesture` with
-/// `double_click`, with `windows` (those on screen now, front to back) asked right after each
-/// press and before each release, and calls
-/// `on_gesture` with each gesture once it is due. Returns when every sender is gone, dropping
-/// an end still waiting. Blocks: for its own thread.
+/// Feeds `events` (what the left button did and when) to a `SelectGesture` with `double_click`,
+/// with `windows` (those on screen now, front to back) asked right after each press and before each
+/// release, and calls `on_gesture` with each gesture once it is due. Returns when every sender is
+/// gone, dropping an end still waiting. Blocks: for its own thread.
 pub fn pump_gestures(
     events: Receiver<(GestureInput, Instant)>,
     double_click: Duration,
