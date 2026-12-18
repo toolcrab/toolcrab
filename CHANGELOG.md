@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
 ### Added
 
 - Read aloud (Mac with Apple silicon): reads the selected text or the clipboard aloud in a voice
