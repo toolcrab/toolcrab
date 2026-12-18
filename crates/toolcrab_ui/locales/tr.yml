@@ -1203,6 +1203,7 @@ audio:
     reset: "%100'e sıfırla (R)"
     slider: "Ses düzeyi (← → 5'er, %{shift_key} ile 1'er; ↑ ↓ seç)"
     balance: "Denge: %{balance}"
+    equalizer: "Ekolayzer: %{preset}"
   balance:
     tooltip: "Denge"
     centre: "Orta"
@@ -1212,6 +1213,18 @@ audio:
     right_side: "Sağ"
     reset: "Sıfırla"
     reset_tooltip: "Dengeyi ortala"
+  equalizer:
+    flat: "Düz"
+    rock: "Rock"
+    pop: "Pop"
+    jazz: "Caz"
+    classical: "Klasik"
+    bass_boost: "Bas artırma"
+    treble_boost: "Tiz artırma"
+    vocal: "Vokal"
+    custom: "Özel"
+    reset: "Sıfırla"
+    reset_tooltip: "Tüm bantları 0 dB yap"
   device:
     system_default: "Sistem varsayılanı"
     not_connected: "%{name} (bağlı değil)"

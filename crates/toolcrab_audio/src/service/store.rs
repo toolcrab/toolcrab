@@ -1,5 +1,7 @@
-//! Remembered app volumes and balances: `<dir>/volumes.json`, keyed by the text form of each
-//! app's `AppId` (the bundle id on macOS). Apps at 100 %, not muted and at the centre are not stored.
+//! Remembered app volumes, balances and equalizers (a preset or a custom curve):
+//! `<dir>/volumes.json`, keyed by the text form of each app's `AppId` (the bundle id on macOS).
+//! Apps at 100 %, not muted, at the centre, on the flat preset and without a custom curve are
+//! not stored.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -111,6 +113,7 @@ mod tests {
     use toolcrab_core::testing::assert_mode;
     #[cfg(unix)]
     use toolcrab_core::testing::set_mode;
+    use toolcrab_platform::equalizer::EqPreset;
 
     fn settings(pairs: &[(&str, u16, bool)]) -> BTreeMap<String, Setting> {
         pairs
@@ -285,6 +288,175 @@ mod tests {
         assert_eq!(balance("low"), -100);
         assert_eq!(balance("frac"), -21);
         assert_eq!(loaded["text"].volume, 50, "the rest of the entry stays");
+    }
+
+    #[test]
+    fn equalizer_presets_round_trip_by_id_and_flat_is_not_written() {
+        let dir = TempDir::new("vol-eq");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let all: BTreeMap<String, Setting> = EqPreset::ALL
+            .into_iter()
+            .map(|preset| {
+                let setting = Setting::new(100, false).with_equalizer(preset);
+                (preset.id().to_string(), setting)
+            })
+            .collect();
+        store.save(&all).unwrap();
+        let loaded = store.load().unwrap();
+        assert!(!loaded.contains_key("flat"), "flat alone is the default");
+        assert_eq!(loaded.len(), EqPreset::ALL.len() - 1);
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        for preset in &EqPreset::ALL[1..] {
+            assert_eq!(loaded[preset.id()].equalizer, (*preset).into());
+            assert_eq!(json["apps"][preset.id()]["equalizer"], preset.id());
+        }
+        let both = Setting::new(40, true)
+            .with_balance(-50)
+            .with_equalizer(EqPreset::BassBoost);
+        store.save(&[("x".to_string(), both)].into()).unwrap();
+        assert_eq!(store.load().unwrap()["x"], both, "volume and balance stay");
+        let mut flat = BTreeMap::new();
+        flat.insert("y".to_string(), Setting::new(50, false).with_balance(30));
+        store.save(&flat).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(!text.contains("equalizer"), "no key when flat: {text}");
+    }
+
+    #[test]
+    fn missing_or_bad_stored_presets_are_flat() {
+        let dir = TempDir::new("vol-eq-bad");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        fs::write(
+            store.path(),
+            r#"{"version":1,"apps":{
+                "none":{"volume":50,"muted":false},
+                "unknown":{"volume":50,"muted":false,"equalizer":"disco"},
+                "case":{"volume":50,"muted":false,"equalizer":"Rock"},
+                "number":{"volume":50,"muted":false,"equalizer":3},
+                "null":{"volume":50,"muted":false,"equalizer":null},
+                "object":{"volume":50,"muted":false,"equalizer":{"id":"rock"}},
+                "good":{"volume":50,"muted":false,"balance":-30,"equalizer":"treble_boost"}
+            }}"#,
+        )
+        .unwrap();
+        let loaded = store.load().unwrap();
+        for app in ["none", "unknown", "case", "number", "null", "object"] {
+            assert_eq!(loaded[app], Setting::new(50, false), "{app}");
+        }
+        assert_eq!(
+            loaded["good"],
+            Setting::new(50, false)
+                .with_balance(-30)
+                .with_equalizer(EqPreset::TrebleBoost)
+        );
+    }
+
+    #[test]
+    fn custom_curves_round_trip_with_or_without_a_preset_playing() {
+        use crate::service::EqChoice;
+        let dir = TempDir::new("vol-eq-custom");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let curve = [-12, -11, -1, 0, 1, 5, 11, 12, 0, -3];
+        let custom = Setting::default().with_equalizer_curve(curve);
+        let cases = [
+            ("preset", Setting::default().with_equalizer(EqPreset::Pop)),
+            ("custom", custom),
+            ("kept", custom.with_equalizer(EqPreset::Rock)),
+            ("kept_under_flat", custom.with_equalizer(EqPreset::Flat)),
+            (
+                "custom_zeros",
+                Setting::default().with_equalizer_curve([0; 10]),
+            ),
+        ];
+        store
+            .save(&cases.map(|(app, s)| (app.to_string(), s)).into())
+            .unwrap();
+        let loaded = store.load().unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        for (app, setting) in cases {
+            assert_eq!(loaded[app], setting, "{app}");
+        }
+        let entry = |app: &str| json["apps"][app].clone();
+        assert_eq!(entry("preset")["equalizer"], "pop");
+        assert!(entry("preset").get("equalizer_custom").is_none());
+        assert_eq!(entry("custom")["equalizer"], "custom");
+        assert_eq!(
+            entry("custom")["equalizer_custom"],
+            serde_json::json!(curve)
+        );
+        assert_eq!(entry("kept")["equalizer"], "rock");
+        assert_eq!(entry("kept")["equalizer_custom"], serde_json::json!(curve));
+        assert!(entry("kept_under_flat").get("equalizer").is_none());
+        assert_eq!(
+            entry("kept_under_flat")["equalizer_custom"],
+            serde_json::json!(curve),
+            "a kept curve is remembered even while it does not play"
+        );
+        assert_eq!(entry("custom_zeros")["equalizer"], "custom");
+        assert!(entry("custom_zeros").get("equalizer_custom").is_none());
+        assert_eq!(loaded["custom_zeros"].equalizer, EqChoice::Custom);
+        assert_eq!(loaded["custom_zeros"].equalizer_custom, [0; 10]);
+    }
+
+    #[test]
+    fn stored_custom_curves_are_read_leniently() {
+        use crate::service::EqChoice;
+        let dir = TempDir::new("vol-eq-curve-bad");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let entry = |curve: &str| {
+            format!(
+                r#"{{"volume":50,"muted":false,"equalizer":"custom","equalizer_custom":{curve}}}"#
+            )
+        };
+        let cases = [
+            (
+                "edges",
+                "[-12,12,0,0,0,0,0,0,0,-12]",
+                [-12, 12, 0, 0, 0, 0, 0, 0, 0, -12],
+            ),
+            (
+                "beyond",
+                "[-13,13,-1000,1e30,0,0,0,0,0,99]",
+                [-12, 12, -12, 12, 0, 0, 0, 0, 0, 12],
+            ),
+            (
+                "floats",
+                "[1.4,1.5,-1.5,-0.4,2.6,0,0,0,0,11.9]",
+                [1, 2, -2, 0, 3, 0, 0, 0, 0, 12],
+            ),
+            ("nine", "[1,1,1,1,1,1,1,1,1]", [0; 10]),
+            ("eleven", "[1,1,1,1,1,1,1,1,1,1,1]", [0; 10]),
+            ("string_in", r#"[1,1,1,"1",1,1,1,1,1,1]"#, [0; 10]),
+            ("null_in", "[1,1,1,null,1,1,1,1,1,1]", [0; 10]),
+            ("null", "null", [0; 10]),
+            ("string", r#""1,2,3""#, [0; 10]),
+            ("object", r#"{"0":1}"#, [0; 10]),
+            ("empty", "[]", [0; 10]),
+        ];
+        let apps: Vec<String> = cases
+            .iter()
+            .map(|(app, curve, _)| format!(r#""{app}":{}"#, entry(curve)))
+            .chain([r#""old":{"volume":50,"muted":false,"balance":20}"#.to_string()])
+            .collect();
+        fs::write(
+            store.path(),
+            format!(r#"{{"version":1,"apps":{{{}}}}}"#, apps.join(",")),
+        )
+        .unwrap();
+        let loaded = store.load().unwrap();
+        for (app, _, curve) in cases {
+            assert_eq!(loaded[app].equalizer, EqChoice::Custom, "{app}");
+            assert_eq!(loaded[app].equalizer_custom, curve, "{app}");
+        }
+        assert_eq!(
+            loaded["old"],
+            Setting::new(50, false).with_balance(20),
+            "an older file without the keys"
+        );
+        assert_eq!(loaded["old"].equalizer, EqChoice::default());
+        assert_eq!(loaded["old"].equalizer_custom, [0; 10]);
     }
 
     fn assert_broken(name: &str, content: &[u8], message: &str) {

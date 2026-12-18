@@ -52,6 +52,7 @@ mod tests {
         "audio.app_output",
         "audio.balance",
         "audio.device_balance",
+        "audio.equalizer",
         "audio.list",
         "audio.mic_mute",
         "audio.mute",

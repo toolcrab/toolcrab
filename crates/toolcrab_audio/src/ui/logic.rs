@@ -4,6 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
+use toolcrab_platform::equalizer::{BANDS, EqPreset, MAX_BAND_DB};
+
+use crate::service::EqChoice;
 use toolcrab_platform::{BoostProblem, TapError};
 use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{Lucide, i18n, t, tokens};
@@ -25,6 +28,18 @@ pub fn drag_after_change<R: PartialEq, S>(
         Some((dragged, start)) if dragged == row => Some((dragged, start)),
         _ => Some((row, start())),
     }
+}
+
+/// The app (row key) whose extra row slider is held after a change of it in the row `open`:
+/// held only while a pointer or finger is down (`drags`); an assistive step holds nothing.
+pub fn hold_after_change<K>(open: Option<K>, drags: bool) -> Option<K> {
+    open.filter(|_| drags)
+}
+
+/// An extra row's slider held for the app with row key `held` stays held: a pointer or finger
+/// is still down (`drags`) and that app's extra row is still the open one (`open`).
+pub fn still_held<K: PartialEq>(held: Option<&K>, drags: bool, open: Option<&K>) -> bool {
+    drags && held.is_some() && held == open
 }
 
 /// A dragged value this close to 100 % lands on 100 %.
@@ -248,10 +263,10 @@ pub fn is_listed(app: &AudioApp) -> bool {
     app.has_owner
 }
 
-/// True when the app's setting differs from the default (volume changed, muted or off
-/// centre).
+/// True when the app's setting differs from the default (volume changed, muted, off centre
+/// or not flat).
 fn is_changed(app: &AudioApp) -> bool {
-    app.volume != 100 || app.muted || app.balance != 0
+    app.volume != 100 || app.muted || app.balance != 0 || equalizer_on(app)
 }
 
 /// The row keys in display order. `previous` is the order already shown: its rows keep their
@@ -485,11 +500,11 @@ pub fn move_selection(order: &[String], selected: Option<&str>, delta: isize) ->
     Some(order[index].clone())
 }
 
-/// The position of row `key` among the list's children, where the balance row of the row
-/// `balance_open` follows it (`None`: not in `order`).
-pub fn list_index(order: &[String], key: &str, balance_open: Option<&str>) -> Option<usize> {
+/// The position of row `key` among the list's children, where the extra row (balance or
+/// equalizer) of the row `extra_open` follows it (`None`: not in `order`).
+pub fn list_index(order: &[String], key: &str, extra_open: Option<&str>) -> Option<usize> {
     let index = order.iter().position(|k| k == key)?;
-    let above = balance_open
+    let above = extra_open
         .and_then(|open| order.iter().position(|k| k == open))
         .is_some_and(|open| open < index);
     Some(index + usize::from(above))
@@ -551,11 +566,11 @@ pub const METER_WIDTH: f32 =
 pub const METER_HEIGHT: f32 = 12.0;
 /// The least space between the meter and the buttons on the narrow button line.
 pub const METER_BUTTONS_GAP: f32 = 8.0;
-/// The four button slots (the widest case) and the three gaps between them: 4 × 22 + 3 × 4 = 100.
+/// The five button slots (the widest case) and the four gaps between them: 5 × 22 + 4 × 4 = 126.
 pub const BUTTONS_WIDTH: f32 =
     ROW_BUTTONS as f32 * tokens::ICON_BUTTON + (ROW_BUTTONS - 1) as f32 * ROW_PART_GAP;
 /// The narrowest mixer whose button line holds the whole meter and the buttons:
-/// 8 + 87 + 8 + 100 = 203. Narrower, the meter is cut from the left (its lowest bands).
+/// 8 + 87 + 8 + 126 = 229. Narrower, the meter is cut from the left (its lowest bands).
 pub const MIN_NARROW_WIDTH: f32 =
     2.0 * ROW_PADDING + METER_WIDTH + METER_BUTTONS_GAP + BUTTONS_WIDTH;
 /// How fast a shown band falls towards a lower reading, per second (0–1 scale): from full to
@@ -636,21 +651,22 @@ pub const PERCENT_WIDTH: f32 = 32.0;
 /// The space at each side of a row (`px_1`) and between its parts (`gap_1`).
 pub const ROW_PADDING: f32 = 4.0;
 pub const ROW_PART_GAP: f32 = 4.0;
-/// A row's buttons: reset, balance, output device, mute (each takes its place when hidden,
-/// except the output device where the system has none). The widest case, with the device slot:
-/// the layout thresholds below use it.
-pub const ROW_BUTTONS: usize = 4;
+/// A row's buttons: reset, balance, equalizer, output device, mute (each takes its place when
+/// hidden, except the equalizer and the output device where the system has none). The widest
+/// case, with both slots: the layout thresholds below use it.
+pub const ROW_BUTTONS: usize = 5;
 
-/// The number of button slots in a row: `ROW_BUTTONS`, or one fewer where the system cannot
-/// route an app to an output device (`routable` false) and the device slot is absent.
-pub const fn row_buttons(routable: bool) -> usize {
-    ROW_BUTTONS - !routable as usize
+/// The number of button slots in a row: `ROW_BUTTONS`, one fewer each where the system cannot
+/// route an app to an output device (`routable` false) or has no app equalizer (`equalizer`
+/// false), whose slot is then absent.
+pub const fn row_buttons(routable: bool, equalizer: bool) -> usize {
+    ROW_BUTTONS - !routable as usize - !equalizer as usize
 }
 /// The slider is never narrower than this in the wide layout.
 pub const MIN_WIDE_SLIDER: f32 = 120.0;
-/// The narrowest mixer whose rows are one line: the padding, the grip, icon and name, the
-/// slider at `MIN_WIDE_SLIDER`, the percent, the buttons and the six gaps between the seven
-/// parts (8 + 150 + 120 + 32 + 88 + 24 = 422).
+/// The narrowest mixer whose rows are one line: the padding, the grip, icon and name with their
+/// two gaps, the slider at `MIN_WIDE_SLIDER`, the percent, the buttons with their gaps and the
+/// three gaps between the row's parts (8 + 150 + 120 + 32 + 126 + 12 = 448).
 pub const WIDE_ROW_MIN_WIDTH: f32 = 2.0 * ROW_PADDING
     + toolcrab_ui::sortable::GRIP_SIZE
     + tokens::APP_ICON
@@ -658,8 +674,8 @@ pub const WIDE_ROW_MIN_WIDTH: f32 = 2.0 * ROW_PADDING
     + 2.0 * ROW_PART_GAP
     + MIN_WIDE_SLIDER
     + PERCENT_WIDTH
-    + ROW_BUTTONS as f32 * tokens::ICON_BUTTON
-    + 6.0 * ROW_PART_GAP;
+    + BUTTONS_WIDTH
+    + 3.0 * ROW_PART_GAP;
 /// The narrow layout's first line (the slider is 24 high) and its button line.
 pub const NARROW_LINE_HEIGHT: f32 = 28.0;
 pub const BUTTON_LINE_HEIGHT: f32 = tokens::ICON_BUTTON;
@@ -740,6 +756,165 @@ pub fn app_balance_row_space(shown: bool, layout: RowLayout) -> f32 {
 /// open).
 pub fn row_balance_button(app: &AudioApp, open: bool) -> Option<bool> {
     app.controllable.then_some(app.balance != 0 || open)
+}
+
+/// The extra row that opens under an app's row; the mixer shows at most one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppExtra {
+    Balance,
+    Equalizer,
+}
+
+/// The extra row open after a click on the `extra` button of row `key`, with `open` open
+/// before: the same one again closes it, any other takes the place of the one open.
+pub fn toggle_extra(
+    open: Option<(String, AppExtra)>,
+    key: &str,
+    extra: AppExtra,
+) -> Option<(String, AppExtra)> {
+    match open {
+        Some((open_key, open_extra)) if open_key == key && open_extra == extra => None,
+        _ => Some((key.to_string(), extra)),
+    }
+}
+
+/// The equalizer button of `app`'s row on a system that offers an app equalizer, `open` when
+/// its equalizer row is shown: `None` when the app cannot be controlled, `Some(true)`
+/// highlighted (not flat, or open).
+pub fn row_equalizer_button(app: &AudioApp, open: bool) -> Option<bool> {
+    app.controllable.then_some(equalizer_on(app) || open)
+}
+
+/// True when the app's playing curve is not flat.
+fn equalizer_on(app: &AudioApp) -> bool {
+    app.equalizer_bands.iter().any(|&db| db != 0)
+}
+
+/// The choice's name on screen: "Flat", "Bass boost", "Custom".
+pub fn preset_label(choice: EqChoice) -> String {
+    match choice {
+        EqChoice::Preset(EqPreset::Flat) => t!("audio.equalizer.flat"),
+        EqChoice::Preset(EqPreset::Rock) => t!("audio.equalizer.rock"),
+        EqChoice::Preset(EqPreset::Pop) => t!("audio.equalizer.pop"),
+        EqChoice::Preset(EqPreset::Jazz) => t!("audio.equalizer.jazz"),
+        EqChoice::Preset(EqPreset::Classical) => t!("audio.equalizer.classical"),
+        EqChoice::Preset(EqPreset::BassBoost) => t!("audio.equalizer.bass_boost"),
+        EqChoice::Preset(EqPreset::TrebleBoost) => t!("audio.equalizer.treble_boost"),
+        EqChoice::Preset(EqPreset::Vocal) => t!("audio.equalizer.vocal"),
+        EqChoice::Custom => t!("audio.equalizer.custom"),
+    }
+}
+
+/// The equalizer row's chips: the presets and "Custom".
+pub const EQ_CHIPS: usize = EqPreset::ALL.len() + 1;
+/// The equalizer row's cells: the chips, then "Reset".
+pub const EQ_CELLS: usize = EQ_CHIPS + 1;
+
+/// The equalizer row's chips in order (the presets, then "Custom"), each with whether it is
+/// the `current` choice.
+pub fn preset_chips(current: EqChoice) -> [(EqChoice, bool); EQ_CHIPS] {
+    std::array::from_fn(|index| {
+        let choice = EqPreset::ALL
+            .get(index)
+            .map_or(EqChoice::Custom, |&preset| EqChoice::Preset(preset));
+        (choice, choice == current)
+    })
+}
+
+/// True when the equalizer row's "Reset" has work: `app` plays its custom curve and a band
+/// is off 0 dB. Under a preset it never has, even with a kept curve.
+pub fn equalizer_reset_enabled(app: &AudioApp) -> bool {
+    app.equalizer == EqChoice::Custom && equalizer_on(app)
+}
+
+/// The tooltip of a row's equalizer button: "Equalizer: Rock".
+pub fn row_equalizer_tooltip(choice: EqChoice) -> String {
+    t!("audio.row.equalizer", preset = preset_label(choice))
+}
+
+/// An equalizer cell (a chip or "Reset") is never narrower than this, so the longest names
+/// still fit.
+pub const EQ_CHIP_MIN_WIDTH: f32 = 96.0;
+
+/// The equalizer row's lines for a mixer `width` points wide, and the cells on each line
+/// (the last may hold fewer): as few lines as the cells' least width allows, the cells spread
+/// evenly over them. Zero or not a number: one cell per line.
+pub fn equalizer_lines(width: f32) -> (usize, usize) {
+    let cells = EQ_CELLS;
+    let room = width - 2.0 * ROW_PADDING + ROW_PART_GAP;
+    // `as` maps NaN to 0 and saturates.
+    let fit = ((room / (EQ_CHIP_MIN_WIDTH + ROW_PART_GAP)) as usize).clamp(1, cells);
+    let lines = cells.div_ceil(fit);
+    (lines, cells.div_ceil(lines))
+}
+
+/// The height an app's equalizer row adds to the list of rows in `layout` for a mixer
+/// `width` points wide (its cell lines, the band sliders and the gap above it) while it is
+/// shown.
+pub fn app_equalizer_row_space(shown: bool, layout: RowLayout, width: f32) -> f32 {
+    if !shown {
+        return 0.0;
+    }
+    let (lines, _) = equalizer_lines(width);
+    lines as f32 * BALANCE_ROW_HEIGHT
+        + lines as f32 * ROW_PART_GAP
+        + EQ_SLIDERS_HEIGHT
+        + row_gap(layout)
+}
+
+/// Height of a band's value text above its slider and of its frequency under it.
+pub const EQ_LABEL_HEIGHT: f32 = 16.0;
+/// Height of a band slider's track.
+pub const EQ_TRACK_HEIGHT: f32 = 96.0;
+// Low vision: a shorter track is hard to drag.
+const _: () = assert!(EQ_TRACK_HEIGHT >= 96.0);
+/// Room above and below a band's track: the thumb and its hover ring overhang the track's ends.
+pub const EQ_THUMB_ROOM: f32 = 12.0;
+/// Width of a band's value text box, enough for "-12".
+pub const EQ_VALUE_WIDTH: f32 = 28.0;
+/// Height of the equalizer row's band sliders: values, tracks with their thumbs' room, frequencies.
+pub const EQ_SLIDERS_HEIGHT: f32 = 2.0 * EQ_LABEL_HEIGHT + EQ_TRACK_HEIGHT + 2.0 * EQ_THUMB_ROOM;
+
+/// A band's frequency under its slider: "31", "500", "1k", "16k".
+pub fn band_label(hz: f32) -> String {
+    band_text(hz, "k", "")
+}
+
+/// A band slider's accessibility label: "31 Hz", "1 kHz", "16 kHz".
+pub fn band_accessibility_label(hz: f32) -> String {
+    band_text(hz, " kHz", " Hz")
+}
+
+/// `hz` in whole hertz with `unit`, or from 1000 Hz on in whole kilohertz with `kilo`.
+fn band_text(hz: f32, kilo: &str, unit: &str) -> String {
+    // `as` truncates, so 31.25 and 62.5 Hz read as the usual "31" and "62".
+    if hz >= 1000.0 {
+        format!("{}{kilo}", (hz / 1000.0) as u32)
+    } else {
+        format!("{}{unit}", hz as u32)
+    }
+}
+
+/// A band's gain as text above its slider: "+3", "0", "-2".
+pub fn band_value_text(db: i8) -> String {
+    if db > 0 {
+        format!("+{db}")
+    } else {
+        db.to_string()
+    }
+}
+
+/// The gain for a dragged band slider value, whole dB within ±`MAX_BAND_DB`.
+pub fn band_from_slider(value: f32) -> i8 {
+    let max = MAX_BAND_DB as i8;
+    // `as` maps NaN to 0 and saturates.
+    (value.round() as i8).clamp(-max, max)
+}
+
+/// The value each band slider takes from the model's `bands`: `None` for the band the user
+/// drags (`dragged`), which keeps the pointer's value until it lets go.
+pub fn band_slider_values(bands: [i8; BANDS], dragged: Option<usize>) -> [Option<i8>; BANDS] {
+    std::array::from_fn(|band| (dragged != Some(band)).then_some(bands[band]))
 }
 
 /// The balance as text: "Centre", "L 30", "R 100".
@@ -874,6 +1049,7 @@ pub fn input_name(name: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_platform::equalizer::BAND_HZ;
     use toolcrab_platform::sizes::{LINUX_PANEL_WIDTH, MACOS_PANEL_WIDTH, PANEL_WIDTHS};
 
     /// The popover's content width when the popover is `panel` wide.
@@ -970,6 +1146,8 @@ mod tests {
             volume: 100,
             muted: false,
             balance: 0,
+            equalizer: EqChoice::default(),
+            equalizer_bands: [0; toolcrab_platform::equalizer::BANDS],
             controllable: true,
             denial: None,
             reason: None,
@@ -1619,12 +1797,13 @@ mod tests {
 
     #[test]
     fn the_wide_threshold_is_the_sum_of_the_row_parts_with_a_usable_slider() {
-        // Padding, grip, icon, name and their two gaps, slider, percent, four buttons, six gaps.
-        assert_eq!(
-            WIDE_ROW_MIN_WIDTH,
-            8.0 + (12.0 + 20.0 + 110.0 + 8.0) + 120.0 + 32.0 + 4.0 * 22.0 + 6.0 * 4.0
-        );
-        assert_eq!(WIDE_ROW_MIN_WIDTH, 422.0);
+        // Padding; grip, icon, name and their two gaps; slider; percent; three gaps between
+        // these four parts; five buttons, seven gaps.
+        let handle = 12.0 + 20.0 + 110.0 + 2.0 * 4.0;
+        let buttons = 5.0 * 22.0 + 4.0 * 4.0;
+        let parts = 2.0 * 4.0 + handle + 120.0 + 32.0 + buttons + 3.0 * 4.0;
+        assert_eq!(WIDE_ROW_MIN_WIDTH, parts);
+        assert_eq!(parts, 448.0);
     }
 
     #[test]
@@ -1638,7 +1817,7 @@ mod tests {
         }
         assert_eq!(
             slider(MIN_NARROW_WIDTH),
-            35.0,
+            61.0,
             "the narrowest supported width"
         );
         const { assert!(NARROW_NAME_WIDTH < NAME_WIDTH) };
@@ -1666,19 +1845,21 @@ mod tests {
     }
 
     #[test]
-    fn the_device_slot_is_a_button_only_where_apps_are_routable() {
-        assert_eq!(row_buttons(true), ROW_BUTTONS);
-        assert_eq!(row_buttons(false), ROW_BUTTONS - 1);
+    fn the_device_and_equalizer_slots_are_buttons_only_where_offered() {
+        assert_eq!(row_buttons(true, true), ROW_BUTTONS);
+        assert_eq!(row_buttons(false, true), ROW_BUTTONS - 1);
+        assert_eq!(row_buttons(true, false), ROW_BUTTONS - 1);
+        assert_eq!(row_buttons(false, false), ROW_BUTTONS - 2);
     }
 
     #[test]
     fn the_meter_and_the_buttons_fit_the_narrow_button_line() {
         assert_eq!(METER_BARS, 22);
         assert_eq!(METER_WIDTH, 22.0 * 3.0 + 21.0 * 1.0);
-        assert_eq!(BUTTONS_WIDTH, 4.0 * 22.0 + 3.0 * 4.0);
-        assert_eq!(MIN_NARROW_WIDTH, 8.0 + 87.0 + 8.0 + 100.0);
+        assert_eq!(BUTTONS_WIDTH, 5.0 * 22.0 + 4.0 * 4.0);
+        assert_eq!(MIN_NARROW_WIDTH, 8.0 + 87.0 + 8.0 + 126.0);
         let line = |width: f32| width - 2.0 * ROW_PADDING;
-        for (panel, space) in [(MACOS_PANEL_WIDTH, 113.0), (LINUX_PANEL_WIDTH, 161.0)] {
+        for (panel, space) in [(MACOS_PANEL_WIDTH, 87.0), (LINUX_PANEL_WIDTH, 135.0)] {
             assert_eq!(
                 line(popover(panel)) - METER_WIDTH - BUTTONS_WIDTH,
                 space,
@@ -1900,6 +2081,365 @@ mod tests {
         denied.balance = 30;
         assert_eq!(row_balance_button(&denied, false), None);
         assert_eq!(row_balance_button(&denied, true), None);
+    }
+
+    /// `app` with the equalizer of `setting` as the service shows it.
+    fn tuned(mut app: AudioApp, setting: crate::service::Setting) -> AudioApp {
+        app.equalizer = setting.equalizer;
+        app.equalizer_bands = setting.equalizer_bands();
+        app
+    }
+
+    #[test]
+    fn the_equalizer_button_needs_a_controllable_app() {
+        use crate::service::Setting;
+        let plain = app("A", Some("a"));
+        assert_eq!(row_equalizer_button(&plain, false), Some(false), "flat");
+        assert_eq!(row_equalizer_button(&plain, true), Some(true), "open");
+        for preset in &EqPreset::ALL[1..] {
+            let tuned = tuned(plain.clone(), Setting::default().with_equalizer(*preset));
+            assert_eq!(row_equalizer_button(&tuned, false), Some(true));
+        }
+        let custom = |curve| {
+            tuned(
+                plain.clone(),
+                Setting::default().with_equalizer_curve(curve),
+            )
+        };
+        let mut one_band = [0; toolcrab_platform::equalizer::BANDS];
+        one_band[9] = -1;
+        assert_eq!(row_equalizer_button(&custom(one_band), false), Some(true));
+        assert_eq!(
+            row_equalizer_button(&custom([0; 10]), false),
+            Some(false),
+            "a flat custom curve plays flat"
+        );
+        let mut denied = tuned(plain, Setting::default().with_equalizer(EqPreset::Rock));
+        denied.controllable = false;
+        assert_eq!(row_equalizer_button(&denied, false), None);
+        assert_eq!(row_equalizer_button(&denied, true), None);
+    }
+
+    #[test]
+    fn opening_one_extra_row_closes_the_other_and_a_second_click_closes_it() {
+        let open = |key: &str, extra| Some((key.to_string(), extra));
+        use AppExtra::{Balance, Equalizer};
+        assert_eq!(toggle_extra(None, "a", Equalizer), open("a", Equalizer));
+        assert_eq!(toggle_extra(open("a", Equalizer), "a", Equalizer), None);
+        assert_eq!(
+            toggle_extra(open("a", Balance), "a", Equalizer),
+            open("a", Equalizer),
+            "the same app's balance row gives way"
+        );
+        assert_eq!(
+            toggle_extra(open("a", Equalizer), "a", Balance),
+            open("a", Balance)
+        );
+        assert_eq!(
+            toggle_extra(open("b", Balance), "a", Equalizer),
+            open("a", Equalizer),
+            "another app's row closes"
+        );
+        assert_eq!(
+            toggle_extra(open("b", Equalizer), "a", Equalizer),
+            open("a", Equalizer)
+        );
+        assert_eq!(toggle_extra(open("a", Balance), "a", Balance), None);
+    }
+
+    #[test]
+    fn exactly_the_current_choice_chip_is_selected() {
+        let order: Vec<EqChoice> = EqPreset::ALL
+            .into_iter()
+            .map(EqChoice::Preset)
+            .chain([EqChoice::Custom])
+            .collect();
+        assert_eq!(order.len(), 9);
+        for current in order.iter().copied() {
+            let chips = preset_chips(current);
+            assert_eq!(chips.map(|(choice, _)| choice).to_vec(), order, "in order");
+            let selected: Vec<EqChoice> = chips
+                .into_iter()
+                .filter(|(_, on)| *on)
+                .map(|(choice, _)| choice)
+                .collect();
+            assert_eq!(selected, [current]);
+        }
+    }
+
+    #[test]
+    fn choice_names_and_the_equalizer_tooltip() {
+        let names: Vec<String> = preset_chips(EqChoice::default())
+            .into_iter()
+            .map(|(choice, _)| preset_label(choice))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Flat",
+                "Rock",
+                "Pop",
+                "Jazz",
+                "Classical",
+                "Bass boost",
+                "Treble boost",
+                "Vocal",
+                "Custom"
+            ]
+        );
+        assert_eq!(
+            row_equalizer_tooltip(EqChoice::default()),
+            "Equalizer: Flat"
+        );
+        assert_eq!(
+            row_equalizer_tooltip(EqPreset::TrebleBoost.into()),
+            "Equalizer: Treble boost"
+        );
+        assert_eq!(row_equalizer_tooltip(EqChoice::Custom), "Equalizer: Custom");
+    }
+
+    /// The least mixer width for `cells` equalizer cells on one line.
+    fn cells_width(cells: f32) -> f32 {
+        2.0 * ROW_PADDING + cells * EQ_CHIP_MIN_WIDTH + (cells - 1.0) * ROW_PART_GAP
+    }
+
+    #[test]
+    fn the_cells_take_as_few_even_lines_as_their_width_allows() {
+        assert_eq!((EQ_CHIPS, EQ_CELLS), (9, 10), "the chips and Reset");
+        // (cells that fit on a line, the lines and cells per line from there).
+        for (fit, expected) in [
+            (10, (1, 10)),
+            (9, (2, 5)),
+            (5, (2, 5)),
+            (4, (3, 4)),
+            (3, (4, 3)),
+            (2, (5, 2)),
+            (1, (10, 1)),
+        ] {
+            let width = cells_width(fit as f32);
+            assert_eq!(equalizer_lines(width), expected, "{fit} fit");
+            assert_eq!(
+                equalizer_lines(width + 0.5),
+                expected,
+                "{fit} fit, a bit more"
+            );
+        }
+        for (fit, below) in [
+            (10, (2, 5)),
+            (5, (3, 4)),
+            (4, (4, 3)),
+            (3, (5, 2)),
+            (2, (10, 1)),
+        ] {
+            assert_eq!(
+                equalizer_lines(cells_width(fit as f32) - 0.5),
+                below,
+                "just under {fit}"
+            );
+        }
+        assert_eq!(equalizer_lines(cells_width(10.0) + 5000.0), (1, 10));
+        assert_eq!(equalizer_lines(f32::MAX), (1, 10));
+        assert_eq!(equalizer_lines(f32::INFINITY), (1, 10));
+        let window = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
+        assert_eq!(window, 548.0);
+        assert_eq!(equalizer_lines(window), (2, 5), "main window: 5 and 5");
+        for panel in PANEL_WIDTHS {
+            let (lines, per_line) = equalizer_lines(popover(panel));
+            assert_eq!((lines, per_line), (4, 3), "{panel}: 3, 3, 3 and 1");
+            assert!(
+                cells_width(per_line as f32) <= popover(panel),
+                "{panel}: the cells fit"
+            );
+        }
+        for width in [0.0, -10.0, f32::NAN, f32::NEG_INFINITY, 50.0] {
+            assert_eq!(equalizer_lines(width), (10, 1), "{width}");
+        }
+    }
+
+    #[test]
+    fn an_app_equalizer_row_adds_its_lines_and_a_row_gap_only_while_shown() {
+        for layout in [RowLayout::Narrow, RowLayout::Wide] {
+            assert_eq!(app_equalizer_row_space(false, layout, 600.0), 0.0);
+            assert_eq!(app_equalizer_row_space(false, layout, 332.0), 0.0);
+            let sliders = ROW_PART_GAP + EQ_SLIDERS_HEIGHT;
+            assert_eq!(
+                app_equalizer_row_space(true, layout, cells_width(10.0)),
+                app_balance_row_space(true, layout) + sliders,
+                "one cell line is as tall as a balance row"
+            );
+            assert_eq!(
+                app_equalizer_row_space(true, layout, cells_width(10.0) - 0.5),
+                2.0 * tokens::ICON_BUTTON + ROW_PART_GAP + sliders + row_gap(layout),
+                "just under one line"
+            );
+            assert_eq!(
+                app_equalizer_row_space(true, layout, 548.0),
+                2.0 * tokens::ICON_BUTTON + ROW_PART_GAP + sliders + row_gap(layout)
+            );
+            for width in [
+                popover(MACOS_PANEL_WIDTH),
+                popover(LINUX_PANEL_WIDTH),
+                332.0,
+            ] {
+                assert_eq!(
+                    app_equalizer_row_space(true, layout, width),
+                    4.0 * tokens::ICON_BUTTON + 3.0 * ROW_PART_GAP + sliders + row_gap(layout),
+                    "{width}"
+                );
+            }
+            assert_eq!(
+                app_equalizer_row_space(true, layout, 0.0),
+                10.0 * tokens::ICON_BUTTON + 9.0 * ROW_PART_GAP + sliders + row_gap(layout),
+                "one cell per line"
+            );
+        }
+        assert_eq!(EQ_SLIDERS_HEIGHT, 152.0);
+        let wide = row_layout(548.0);
+        assert_eq!(wide, RowLayout::Wide);
+        assert_eq!(
+            app_equalizer_row_space(true, wide, 548.0),
+            2.0 * 22.0 + 8.0 + 152.0 + 2.0
+        );
+        let narrow = row_layout(332.0);
+        assert_eq!(narrow, RowLayout::Narrow);
+        assert_eq!(
+            app_equalizer_row_space(true, narrow, 332.0),
+            4.0 * 22.0 + 16.0 + 152.0 + NARROW_ROW_GAP
+        );
+        // At the layout threshold only the gap above the row changes.
+        for width in [WIDE_ROW_MIN_WIDTH - 0.5, WIDE_ROW_MIN_WIDTH] {
+            let layout = row_layout(width);
+            let (lines, _) = equalizer_lines(width);
+            assert_eq!(
+                app_equalizer_row_space(true, layout, width),
+                lines as f32 * (tokens::ICON_BUTTON + ROW_PART_GAP)
+                    + EQ_SLIDERS_HEIGHT
+                    + row_gap(layout),
+                "{width}"
+            );
+        }
+    }
+
+    #[test]
+    fn reset_has_work_only_for_a_custom_curve_off_zero() {
+        let mut music = app("Music", Some("com.apple.Music"));
+        music.equalizer = EqChoice::Custom;
+        assert!(!equalizer_reset_enabled(&music), "custom, all zeros");
+        for band in [0, 4, 9] {
+            for db in [-12, -1, 1, 12] {
+                let mut bands = [0; toolcrab_platform::equalizer::BANDS];
+                bands[band] = db;
+                music.equalizer_bands = bands;
+                assert!(equalizer_reset_enabled(&music), "band {band} at {db}");
+            }
+        }
+        music.equalizer_bands = [12; toolcrab_platform::equalizer::BANDS];
+        assert!(equalizer_reset_enabled(&music), "every band at +12");
+        music.equalizer_bands = [-12; toolcrab_platform::equalizer::BANDS];
+        assert!(equalizer_reset_enabled(&music), "every band at -12");
+        for preset in EqPreset::ALL {
+            music.equalizer = EqChoice::Preset(preset);
+            for bands in [[0; 10], [3; 10], [-12; 10]] {
+                music.equalizer_bands = bands;
+                assert!(!equalizer_reset_enabled(&music), "{preset:?} {bands:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn band_labels_read_in_whole_hertz_then_kilohertz() {
+        assert_eq!(
+            BAND_HZ.map(band_label),
+            [
+                "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"
+            ]
+        );
+        assert_eq!(band_label(999.0), "999");
+        assert_eq!(band_label(1000.0), "1k");
+        assert_eq!(band_accessibility_label(31.25), "31 Hz");
+        assert_eq!(band_accessibility_label(500.0), "500 Hz");
+        assert_eq!(band_accessibility_label(1000.0), "1 kHz");
+        assert_eq!(band_accessibility_label(16000.0), "16 kHz");
+    }
+
+    #[test]
+    fn band_values_show_a_sign_only_off_zero() {
+        assert_eq!(band_value_text(-12), "-12");
+        assert_eq!(band_value_text(-1), "-1");
+        assert_eq!(band_value_text(0), "0");
+        assert_eq!(band_value_text(1), "+1");
+        assert_eq!(band_value_text(12), "+12");
+    }
+
+    #[test]
+    fn a_dragged_band_value_is_whole_and_within_range() {
+        assert_eq!(band_from_slider(0.0), 0);
+        assert_eq!(band_from_slider(2.4), 2);
+        assert_eq!(band_from_slider(-2.6), -3);
+        assert_eq!(band_from_slider(12.0), 12);
+        assert_eq!(band_from_slider(-12.0), -12);
+        assert_eq!(band_from_slider(13.0), 12);
+        assert_eq!(band_from_slider(-500.0), -12);
+        assert_eq!(band_from_slider(f32::NAN), 0);
+    }
+
+    #[test]
+    fn an_extra_row_slider_is_held_only_while_a_press_on_its_open_row_lasts() {
+        let bands = [-12, -1, 0, 1, 12, 3, 0, 0, -5, 7];
+        let (a, b) = ("a".to_string(), "b".to_string());
+        // A pointer drag holds its band until the press ends.
+        let held = hold_after_change(Some(a.clone()), true);
+        assert_eq!(held.as_ref(), Some(&a));
+        assert!(still_held(held.as_ref(), true, Some(&a)));
+        assert_eq!(band_slider_values(bands, Some(3))[3], None, "mid-drag");
+        assert!(!still_held(held.as_ref(), false, Some(&a)), "released");
+        // An assistive step (no press) holds nothing, so a model change moves its slider.
+        let stepped = hold_after_change(Some(a.clone()), false);
+        assert_eq!(stepped, None);
+        assert!(!still_held(stepped.as_ref(), true, Some(&a)));
+        assert_eq!(
+            band_slider_values(bands, stepped.map(|_| 3)),
+            bands.map(Some)
+        );
+        assert_eq!(hold_after_change(None::<String>, true), None, "no open row");
+        // The row closing or switching app mid-drag drops the hold.
+        assert!(!still_held(held.as_ref(), true, None), "closed");
+        assert!(!still_held(held.as_ref(), true, Some(&b)), "another app");
+        assert!(!still_held(None, true, Some(&a)), "nothing held");
+        assert!(!still_held::<String>(None, true, None));
+    }
+
+    #[test]
+    fn only_the_dragged_band_slider_keeps_the_users_value() {
+        let bands = [-12, -1, 0, 1, 12, 3, 0, 0, -5, 7];
+        assert_eq!(band_slider_values(bands, None), bands.map(Some));
+        for dragged in [0, 4, BANDS - 1] {
+            let values = band_slider_values(bands, Some(dragged));
+            for band in 0..BANDS {
+                let wanted = (band != dragged).then_some(bands[band]);
+                assert_eq!(values[band], wanted, "dragging {dragged}, band {band}");
+            }
+        }
+        assert_eq!(
+            band_slider_values(bands, Some(BANDS)),
+            bands.map(Some),
+            "a band out of range holds none"
+        );
+    }
+
+    #[test]
+    fn a_playing_curve_counts_as_changed_for_the_active_order() {
+        use crate::service::Setting;
+        let plain = app("A", Some("a"));
+        let group = |setting: Setting| active_group(false, &tuned(plain.clone(), setting));
+        assert_eq!(group(Setting::default().with_equalizer(EqPreset::Jazz)), 1);
+        assert_eq!(group(Setting::default()), 2);
+        assert_eq!(group(Setting::default().with_equalizer_band(4, 3)), 1);
+        assert_eq!(
+            group(Setting::default().with_equalizer_curve([0; 10])),
+            2,
+            "custom but flat"
+        );
     }
 
     #[test]

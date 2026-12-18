@@ -33,6 +33,7 @@ use crate::audio::{
     AudioProcess, AudioSnapshot, AudioSource, AudioWatch, MAX_MERGE, MERGE_WINDOW, OnAudioUpdate,
     TapError, VolumeTap,
 };
+use crate::equalizer::EqGains;
 
 pub(crate) const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
 
@@ -47,13 +48,20 @@ impl AudioSource for MacAudioSource {
         &self,
         pids: &[crate::Pid],
         gain: f32,
+        equalizer: EqGains,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
-        super::tap::start(pids, gain, super::tap::Kind::Volume, Some(output))
+        super::tap::start(
+            pids,
+            gain,
+            equalizer,
+            super::tap::Kind::Volume,
+            Some(output),
+        )
     }
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
-        super::tap::start(pids, 1.0, super::tap::Kind::Meter, None)
+        super::tap::start(pids, 1.0, EqGains::flat(), super::tap::Kind::Meter, None)
     }
 
     /// A "muted when tapped" process tap cuts the app's direct sound at once, and its copy

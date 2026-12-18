@@ -46,6 +46,8 @@ toolcrab clipboard get <id> --reveal               # show a likely password (mas
 # Audio, timer, keep awake, dictation, read aloud, text, processes, Homebrew
 toolcrab audio set Music 50                        # play Music at half its volume
 toolcrab audio device-balance -20                  # move the output device's balance a little left
+toolcrab audio equalizer Music bass_boost          # more bass for Music (macOS; `flat` turns it off)
+toolcrab audio equalizer Music --bands 4,3,2,0,0,0,0,1,2,3  # Music's own curve, dB from 31 Hz up (macOS)
 toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
 toolcrab timer pin 1                               # keep timer 1 in the list once it is done
 toolcrab awake on                                  # keep the computer awake

@@ -32,16 +32,17 @@ use toolcrab_ui::{
     Lucide, QuickItem, QuickShape, Section, ShowSection, balance_icon, icon_button, t, tokens,
 };
 
-use crate::service::{AudioApp, Level, MAX_BALANCE};
+use crate::service::{AudioApp, EqChoice, Level, MAX_BALANCE};
 use crate::{AudioHandle, SortMode};
 use logic::{
-    ANIMATION_FRAME, BALANCE_ROW_HEIGHT, BUTTON_LINE_HEIGHT, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN,
-    METER_BAR_GAP, METER_BAR_WIDTH, METER_BARS, METER_BUTTONS_GAP, METER_HEIGHT, METER_WIDTH,
-    MixerOrder, NAME_WIDTH, NARROW_LINE_HEIGHT, NARROW_NAME_WIDTH, PERCENT_WIDTH, RowLayout,
-    SHOWN_WITHIN, STEP, balance_label, bar_heights, bar_time, is_listed, meter_bars, mixer_height,
-    move_selection, mute_tooltip, on_screen, percent_text, permission_refused, row_gap, row_height,
-    row_key, row_layout, shows_boost, shows_reset, snap, sort_tooltip, step,
+    ANIMATION_FRAME, AppExtra, BALANCE_ROW_HEIGHT, BUTTON_LINE_HEIGHT, FINE_STEP, LEVEL_REFRESH,
+    LEVEL_SHOWN, METER_BAR_GAP, METER_BAR_WIDTH, METER_BARS, METER_BUTTONS_GAP, METER_HEIGHT,
+    METER_WIDTH, MixerOrder, NAME_WIDTH, NARROW_LINE_HEIGHT, NARROW_NAME_WIDTH, PERCENT_WIDTH,
+    RowLayout, SHOWN_WITHIN, STEP, balance_label, bar_heights, bar_time, is_listed, meter_bars,
+    mixer_height, move_selection, mute_tooltip, on_screen, percent_text, permission_refused,
+    row_gap, row_height, row_key, row_layout, shows_boost, shows_reset, snap, sort_tooltip, step,
 };
+use toolcrab_platform::equalizer::{BAND_HZ, BANDS, MAX_BAND_DB};
 
 const CONTEXT: &str = "MixerSection";
 /// Icons are fetched at twice their size for Retina screens.
@@ -114,8 +115,9 @@ pub struct AudioModel {
     output_balance: Option<i32>,
     /// The balance row under the header is open (in every view of the mixer).
     balance_open: bool,
-    /// The row key of the app whose balance row is open (at most one).
-    app_balance_open: Option<String>,
+    /// The row key of the app whose extra row (balance or equalizer) is open, and which one:
+    /// at most one in the mixer.
+    app_extra_open: Option<(String, AppExtra)>,
     /// Saves a sort mode chosen with the mixer's button (set by the app).
     on_sort_change: Option<OnSortChange>,
     /// `[audio] order`: the rows as the user put them (empty: automatic).
@@ -160,7 +162,7 @@ impl AudioModel {
                 input_muted: handle.input_muted(),
                 output_balance: handle.output_balance(),
                 balance_open: false,
-                app_balance_open: None,
+                app_extra_open: None,
                 handle,
                 icons: HashMap::new(),
                 sort: SortMode::default(),
@@ -240,7 +242,7 @@ impl AudioModel {
     }
 
     /// How tall the mixer wants to be now when it is `width` points wide (its rows, the
-    /// permission notice and the balance rows).
+    /// permission notice, the balance rows and the equalizer row).
     pub fn wanted_height(&self, width: f32) -> f32 {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
         let layout = row_layout(width);
@@ -250,14 +252,34 @@ impl AudioModel {
             + logic::mic_notice_space(self.mic_notice(master))
             + logic::balance_row_space(self.balance_shown())
             + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
+            + logic::app_equalizer_row_space(self.app_equalizer_shown().is_some(), layout, width)
     }
 
-    /// The app whose balance row is on screen: opened, listed and controllable.
-    fn app_balance_shown(&self) -> Option<&AudioApp> {
-        let key = self.app_balance_open.as_deref()?;
+    /// The app whose extra row is on screen, and which one: opened, listed and controllable,
+    /// and for the equalizer offered here.
+    fn app_extra_shown(&self) -> Option<(&AudioApp, AppExtra)> {
+        let (key, extra) = self.app_extra_open.as_ref()?;
+        if *extra == AppExtra::Equalizer && !self.handle.equalizer_offered() {
+            return None;
+        }
         self.apps
             .iter()
-            .find(|app| is_listed(app) && app.controllable && row_key(app) == key)
+            .find(|app| is_listed(app) && app.controllable && row_key(app) == *key)
+            .map(|app| (app, *extra))
+    }
+
+    /// The app whose balance row is on screen.
+    fn app_balance_shown(&self) -> Option<&AudioApp> {
+        self.app_extra_shown()
+            .filter(|(_, extra)| *extra == AppExtra::Balance)
+            .map(|(app, _)| app)
+    }
+
+    /// The app whose equalizer row is on screen.
+    fn app_equalizer_shown(&self) -> Option<&AudioApp> {
+        self.app_extra_shown()
+            .filter(|(_, extra)| *extra == AppExtra::Equalizer)
+            .map(|(app, _)| app)
     }
 
     /// The balance row is on screen: opened, and the device has a balance.
@@ -382,8 +404,14 @@ pub struct MixerSection {
     _balance_events: Subscription,
     /// The slider of the open app balance row (one row is open at a time).
     app_balance_slider: Entity<SliderState>,
-    app_balance_dragging: bool,
+    /// The row key of the app whose balance slider is held down.
+    app_balance_dragging: Option<String>,
     _app_balance_events: Subscription,
+    /// The band sliders of the open equalizer row, low to high.
+    eq_sliders: [Entity<SliderState>; BANDS],
+    /// The row key of the open equalizer row's app and the band whose slider is held down.
+    eq_dragging: Option<(String, usize)>,
+    _eq_events: Vec<Subscription>,
     selected: Option<String>,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -432,15 +460,36 @@ impl MixerSection {
         let app_balance_slider = new_slider(0, cx);
         let app_balance_events =
             cx.subscribe_in(&app_balance_slider, window, Self::on_app_balance_slider);
+        let eq_sliders: [Entity<SliderState>; BANDS] = std::array::from_fn(|_| {
+            cx.new(|_| {
+                SliderState::new()
+                    .min(-MAX_BAND_DB)
+                    .max(MAX_BAND_DB)
+                    .step(1.0)
+                    .default_value(0.0)
+            })
+        });
+        let eq_events = eq_sliders
+            .iter()
+            .enumerate()
+            .map(|(band, slider)| {
+                cx.subscribe_in(slider, window, move |this, state, event, window, cx| {
+                    this.on_eq_slider(band, state, event, window, cx)
+                })
+            })
+            .collect();
         let master = master::MasterSliders::new(window, cx);
         Self {
+            eq_sliders,
+            eq_dragging: None,
+            _eq_events: eq_events,
             master,
             device_levels: BTreeMap::new(),
             balance_slider,
             balance_dragging: false,
             _balance_events: balance_events,
             app_balance_slider,
-            app_balance_dragging: false,
+            app_balance_dragging: None,
             _app_balance_events: app_balance_events,
             sliders: HashMap::new(),
             order: Vec::new(),
@@ -677,6 +726,14 @@ impl MixerSection {
     /// pointer holds them.
     fn sync_balance_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
+        let open = model.app_balance_shown().map(row_key);
+        if !logic::still_held(
+            self.app_balance_dragging.as_ref(),
+            drags(self.pressed, window),
+            open.as_ref(),
+        ) {
+            self.app_balance_dragging = None;
+        }
         let wanted = [
             (
                 &self.balance_slider,
@@ -685,7 +742,7 @@ impl MixerSection {
             ),
             (
                 &self.app_balance_slider,
-                self.app_balance_dragging,
+                self.app_balance_dragging.is_some(),
                 model.app_balance_shown().map(|app| app.balance),
             ),
         ]
@@ -710,14 +767,17 @@ impl MixerSection {
         match event {
             SliderEvent::Change(value) => {
                 let balance = logic::balance_from_slider(value.end());
-                self.app_balance_dragging = true;
+                self.app_balance_dragging = logic::hold_after_change(
+                    self.model.read(cx).app_balance_shown().map(row_key),
+                    drags(self.pressed, window),
+                );
                 if value.end() != balance as f32 {
                     state.update(cx, |state, cx| state.set_value(balance as f32, window, cx));
                 }
                 self.set_app_balance(balance, cx);
             }
             SliderEvent::Release(_) => {
-                self.app_balance_dragging = false;
+                self.app_balance_dragging = None;
                 cx.notify();
             }
         }
@@ -735,14 +795,99 @@ impl MixerSection {
         );
     }
 
+    fn on_eq_slider(
+        &mut self,
+        band: usize,
+        state: &Entity<SliderState>,
+        event: &SliderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SliderEvent::Change(value) => {
+                let db = logic::band_from_slider(value.end());
+                self.eq_dragging = logic::hold_after_change(
+                    self.model.read(cx).app_equalizer_shown().map(row_key),
+                    drags(self.pressed, window),
+                )
+                .map(|key| (key, band));
+                if value.end() != f32::from(db) {
+                    state.update(cx, |state, cx| state.set_value(f32::from(db), window, cx));
+                }
+                self.set_app_equalizer_band(band, db, cx);
+            }
+            SliderEvent::Release(_) => {
+                self.eq_dragging = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Sets one band of the open equalizer row's app; the model turns its choice to "Custom".
+    fn set_app_equalizer_band(&mut self, band: usize, db: i8, cx: &mut Context<Self>) {
+        let Some(app) = self.model.read(cx).app_equalizer_shown().cloned() else {
+            return;
+        };
+        self.change(
+            &app,
+            |handle, id| handle.set_equalizer_band(id, band, i64::from(db)),
+            cx,
+        );
+    }
+
+    /// Moves the band sliders to the open equalizer row's curve, except the one held down.
+    fn sync_eq_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.model.read(cx).app_equalizer_shown();
+        let (key, bands) = (open.map(row_key), open.map(|app| app.equalizer_bands));
+        if !logic::still_held(
+            self.eq_dragging.as_ref().map(|(key, _)| key),
+            drags(self.pressed, window),
+            key.as_ref(),
+        ) {
+            self.eq_dragging = None;
+        }
+        let Some(bands) = bands else {
+            return;
+        };
+        let held = self.eq_dragging.as_ref().map(|(_, band)| *band);
+        let values = logic::band_slider_values(bands, held);
+        for (slider, value) in self.eq_sliders.clone().iter().zip(values) {
+            if let Some(db) = value
+                && slider.read(cx).value().end() != f32::from(db)
+            {
+                slider.update(cx, |state, cx| state.set_value(f32::from(db), window, cx));
+            }
+        }
+    }
+
+    /// Sets the equalizer (a preset or the custom curve) of the app whose equalizer row is open.
+    fn set_app_equalizer(&mut self, choice: EqChoice, cx: &mut Context<Self>) {
+        let Some(app) = self.model.read(cx).app_equalizer_shown().cloned() else {
+            return;
+        };
+        self.change(&app, |handle, id| handle.set_equalizer(id, choice), cx);
+    }
+
+    /// Sets every band of the open equalizer row's app's custom curve to 0 dB.
+    fn reset_app_equalizer(&mut self, cx: &mut Context<Self>) {
+        let Some(app) = self.model.read(cx).app_equalizer_shown().cloned() else {
+            return;
+        };
+        self.change(
+            &app,
+            |handle, id| handle.set_equalizer_bands(id, &[0; BANDS]),
+            cx,
+        );
+    }
+
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         self.selected = move_selection(&self.order, self.selected.as_deref(), delta);
         let model = self.model.read(cx);
-        let balance_open = model.app_balance_shown().map(row_key);
+        let extra_open = model.app_extra_shown().map(|(app, _)| row_key(app));
         if let Some(index) = self
             .selected
             .as_deref()
-            .and_then(|key| logic::list_index(&self.order, key, balance_open.as_deref()))
+            .and_then(|key| logic::list_index(&self.order, key, extra_open.as_deref()))
         {
             self.scroll.scroll_to_item(index);
         }
@@ -891,6 +1036,7 @@ impl Render for MixerSection {
         self.order = logic::with_manual_order(&self.model.read(cx).manual_order, &automatic);
         self.sync_sliders(&apps, window, cx);
         self.sync_balance_sliders(window, cx);
+        self.sync_eq_sliders(window, cx);
         self.sync_master_sliders(window, cx);
         let device_balance = self.model.read(cx).balance_shown().then(|| {
             let balance = self.model.read(cx).output_balance.unwrap_or(0);
@@ -903,7 +1049,11 @@ impl Render for MixerSection {
                 cx,
             )
         });
-        let app_balance_key = self.model.read(cx).app_balance_shown().map(row_key);
+        let app_extra = self
+            .model
+            .read(cx)
+            .app_extra_shown()
+            .map(|(app, extra)| (row_key(app), extra));
         // The real width, measured at paint; a change draws the layout again next frame.
         let width = self.width.clone();
         let measure = canvas(
@@ -963,22 +1113,50 @@ impl Render for MixerSection {
                 .iter()
                 .filter_map(|key| apps.iter().find(|app| row_key(app) == *key))
                 .flat_map(|app| {
-                    let open = app_balance_key.as_deref() == Some(row_key(app).as_str());
+                    let open = app_extra
+                        .as_ref()
+                        .filter(|(key, _)| *key == row_key(app))
+                        .map(|(_, extra)| *extra);
                     let row = self
                         .render_row(app, open, layout, &rows_order, cx)
                         .into_any_element();
-                    let balance = open.then(|| {
-                        let entity = cx.entity();
-                        balance_row(
-                            "app-balance",
-                            &self.app_balance_slider,
-                            app.balance,
-                            move |cx| entity.update(cx, |this, cx| this.set_app_balance(0, cx)),
+                    let entity = cx.entity();
+                    let extra = open.map(|extra| match extra {
+                        AppExtra::Balance => tracking_press(
+                            balance_row(
+                                "app-balance",
+                                &self.app_balance_slider,
+                                app.balance,
+                                move |cx| entity.update(cx, |this, cx| this.set_app_balance(0, cx)),
+                                cx,
+                            ),
                             cx,
                         )
-                        .into_any_element()
+                        .into_any_element(),
+                        AppExtra::Equalizer => {
+                            let reset = entity.clone();
+                            tracking_press(
+                                equalizer_row(
+                                    app.equalizer,
+                                    logic::equalizer_reset_enabled(app),
+                                    &self.eq_sliders,
+                                    self.width.get(),
+                                    move |choice, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.set_app_equalizer(choice, cx)
+                                        })
+                                    },
+                                    move |cx| {
+                                        reset.update(cx, |this, cx| this.reset_app_equalizer(cx))
+                                    },
+                                    cx,
+                                ),
+                                cx,
+                            )
+                        }
+                        .into_any_element(),
                     });
-                    std::iter::once(row).chain(balance)
+                    std::iter::once(row).chain(extra)
                 })
                 .collect();
             div()
@@ -1149,6 +1327,135 @@ fn balance_row(
                 )))
                 .on_click(move |_, _, cx| on_reset(cx)),
         )
+}
+
+/// An app's equalizer row: the chips (the presets and "Custom", `current` selected, a click
+/// calls `on_pick`) and "Reset" (enabled by `reset_enabled`, calls `on_reset`) on as many
+/// lines as a mixer `width` points wide needs (`logic::equalizer_lines`); under them a column
+/// per band with its value, its slider from `sliders` and its frequency.
+fn equalizer_row(
+    current: EqChoice,
+    reset_enabled: bool,
+    sliders: &[Entity<SliderState>; BANDS],
+    width: f32,
+    on_pick: impl Fn(EqChoice, &mut App) + 'static,
+    on_reset: impl Fn(&mut App) + 'static,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let on_pick = Rc::new(on_pick);
+    let (_, per_line) = logic::equalizer_lines(width);
+    let chips = logic::preset_chips(current).map(|(choice, on)| {
+        let on_pick = on_pick.clone();
+        let chip = Button::new(SharedString::from(format!("eq-{}", choice.id())))
+            .label(logic::preset_label(choice))
+            .xsmall()
+            .w_full()
+            // Only outline buttons draw a border; the same one keeps the label still.
+            .border_1()
+            .selected(on)
+            .on_click(move |_, _, cx| on_pick(choice, cx));
+        // The cell owns the width: a button's flex basis grows by its border.
+        chip_cell().child(if on { chip.primary() } else { chip.outline() })
+    });
+    let reset = chip_cell().child(
+        Button::new("eq-reset")
+            .label(t!("audio.equalizer.reset"))
+            .ghost()
+            .xsmall()
+            .w_full()
+            .border_1()
+            .disabled(!reset_enabled)
+            .tooltip(toolcrab_ui::tooltip::text(t!(
+                "audio.equalizer.reset_tooltip"
+            )))
+            .on_click(move |_, _, cx| on_reset(cx)),
+    );
+    let mut cells = chips.into_iter().chain([reset]).peekable();
+    let lines = std::iter::from_fn(move || {
+        cells.peek()?;
+        let line: Vec<_> = cells.by_ref().take(per_line).collect();
+        let filled = line.len();
+        Some(
+            h_flex()
+                .h(px(BALANCE_ROW_HEIGHT))
+                .gap_1()
+                .children(line)
+                // Empty places keep the last line's cells as wide as the others.
+                .children((filled..per_line).map(|_| chip_cell())),
+        )
+    });
+    v_flex()
+        .id("app-equalizer-row")
+        .flex_none()
+        .gap_1()
+        .px_1()
+        .children(lines)
+        .child(band_sliders(sliders, cx))
+}
+
+/// The equalizer row's band columns, sharing the row's width: the value, the vertical slider
+/// (up boosts) and the frequency, over a mark at 0 dB.
+fn band_sliders(sliders: &[Entity<SliderState>; BANDS], cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let label = || {
+        div()
+            .h(px(logic::EQ_LABEL_HEIGHT))
+            .line_height(px(logic::EQ_LABEL_HEIGHT))
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_center()
+    };
+    let zero = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(logic::EQ_LABEL_HEIGHT
+            + logic::EQ_THUMB_ROOM
+            + logic::EQ_TRACK_HEIGHT / 2.0))
+        .h(px(1.0))
+        .bg(theme.muted_foreground.opacity(0.4));
+    h_flex()
+        .relative()
+        .h(px(logic::EQ_SLIDERS_HEIGHT))
+        .child(zero)
+        .children(sliders.iter().zip(BAND_HZ).map(|(slider, hz)| {
+            let db = logic::band_from_slider(slider.read(cx).value().end());
+            chip_cell().child(
+                v_flex()
+                    .items_center()
+                    .child(
+                        label()
+                            .w(px(logic::EQ_VALUE_WIDTH))
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(logic::band_value_text(db)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(logic::EQ_TRACK_HEIGHT + 2.0 * logic::EQ_THUMB_ROOM))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Slider::new(slider)
+                                    .vertical()
+                                    .h(px(logic::EQ_TRACK_HEIGHT))
+                                    .accessibility_label(logic::band_accessibility_label(hz)),
+                            ),
+                    )
+                    .child(
+                        label()
+                            .w_full()
+                            .text_color(theme.muted_foreground)
+                            .child(logic::band_label(hz)),
+                    ),
+            )
+        }))
+}
+
+/// One equal share of a chip line, whatever its chip shows.
+fn chip_cell() -> gpui::Div {
+    div().flex_1().flex_basis(px(0.)).min_w_0()
 }
 
 /// Called with the device picked in a device menu (`None`: "System default").
@@ -1513,7 +1820,7 @@ impl MixerSection {
     fn render_row(
         &self,
         app: &AudioApp,
-        balance_open: bool,
+        extra_open: Option<AppExtra>,
         layout: RowLayout,
         order: &Sortable,
         cx: &Context<Self>,
@@ -1631,9 +1938,25 @@ impl MixerSection {
                 .into_any_element()
         };
 
-        let balance = logic::row_balance_button(app, balance_open).map(|highlighted| {
+        let toggle = |extra: AppExtra| {
             let model = self.model.clone();
             let open_key = key.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                model.update(cx, |model, cx| {
+                    model.app_extra_open =
+                        logic::toggle_extra(model.app_extra_open.take(), &open_key, extra);
+                    cx.notify();
+                });
+            }
+        };
+        let empty_slot = || {
+            div()
+                .size(px(tokens::ICON_BUTTON))
+                .flex_none()
+                .into_any_element()
+        };
+        let balance_open = extra_open == Some(AppExtra::Balance);
+        let balance = logic::row_balance_button(app, balance_open).map(|highlighted| {
             icon_button(
                 SharedString::from(format!("balance-{key}")),
                 balance_icon(),
@@ -1641,22 +1964,28 @@ impl MixerSection {
             )
             .flex_none()
             .selected(highlighted)
-            .on_click(move |_, _, cx| {
-                model.update(cx, |model, cx| {
-                    model.app_balance_open = match model.app_balance_open.take() {
-                        Some(open) if open == open_key => None,
-                        _ => Some(open_key.clone()),
-                    };
-                    cx.notify();
-                });
-            })
+            .on_click(toggle(AppExtra::Balance))
             .into_any_element()
         });
-        let balance = balance.unwrap_or_else(|| {
-            div()
-                .size(px(tokens::ICON_BUTTON))
-                .flex_none()
-                .into_any_element()
+        let balance = balance.unwrap_or_else(empty_slot);
+        // Offered here: every row keeps the slot, so the other buttons stay in their columns.
+        let equalizer_offered = self.model.read(cx).handle.equalizer_offered();
+        let equalizer_open = extra_open == Some(AppExtra::Equalizer);
+        let equalizer = equalizer_offered.then(|| {
+            logic::row_equalizer_button(app, equalizer_open).map_or_else(
+                empty_slot,
+                |highlighted| {
+                    icon_button(
+                        SharedString::from(format!("equalizer-{key}")),
+                        Lucide::SlidersVertical,
+                        logic::row_equalizer_tooltip(app.equalizer),
+                    )
+                    .flex_none()
+                    .selected(highlighted)
+                    .on_click(toggle(AppExtra::Equalizer))
+                    .into_any_element()
+                },
+            )
         });
 
         let mute_app = app.clone();
@@ -1786,6 +2115,7 @@ impl MixerSection {
             .gap_1()
             .child(reset)
             .child(balance)
+            .children(equalizer)
             .children(device)
             .children(playback)
             .child(mute);

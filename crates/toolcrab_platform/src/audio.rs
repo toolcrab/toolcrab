@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::equalizer::{BANDS, EqGains};
+
 /// A process that holds an audio connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioProcess {
@@ -184,13 +186,15 @@ pub trait AudioSource: Send {
 
     /// Starts a volume tap on the processes `pids` (an app and its helpers) towards the output
     /// device `output` (a device UID; `TapError::NoOutputDevice` when it is not there), at
-    /// `gain`. While the tap exists the processes are heard only through it. Dropping the tap
+    /// `gain` and, where the tap plays an equalizer (`Capability::AppEqualizer`), with the band
+    /// gains `equalizer` from its first buffer on. While the tap exists the processes are heard only through it. Dropping the tap
     /// ends it and their sound returns to normal. Never call it on the main thread: it talks
     /// to the audio server.
     fn start_tap(
         &self,
         pids: &[crate::Pid],
         gain: f32,
+        equalizer: EqGains,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError>;
 
@@ -201,9 +205,10 @@ pub trait AudioSource: Send {
         &self,
         pids: &[crate::Pid],
         gain: f32,
+        equalizer: EqGains,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
-        self.start_tap(pids, gain, output)
+        self.start_tap(pids, gain, equalizer, output)
     }
 
     /// True where starting or removing a volume tap while its app plays is heard (the app's
@@ -398,7 +403,69 @@ pub struct TapMeter {
     boost_problem: AtomicU8,
     /// See `kept_device`.
     kept_device: Mutex<Option<String>>,
+    /// The wanted equalizer band gains in dB (f32 bits); see `equalizer`.
+    eq_gains: [AtomicU32; BANDS],
+    /// Bumped after `eq_gains` change.
+    eq_generation: AtomicU32,
+    /// See `TapCounters`.
+    hot: AtomicU64,
+    limited: AtomicU64,
+    gaps: AtomicU64,
+    short: AtomicU64,
+    starved: AtomicU64,
+    /// Frames of the current run of starved buffers (see `note_input`).
+    starved_run: AtomicU64,
+    /// Raised when a run reached `STARVED_RUN`; see `take_starved_run`.
+    starved_flag: AtomicBool,
 }
+
+/// What a tap's audio thread counted since it started, to tell crackle causes apart. A meter
+/// tap counts only `hot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TapCounters {
+    /// Buffers whose input, as the app sent it, holds a sample above full scale.
+    pub hot: u64,
+    /// Buffers the limiter lowered (`Mixdown::limited`).
+    pub limited: u64,
+    /// IO cycles that did not start where the previous one ended (a skipped or late cycle).
+    pub gaps: u64,
+    /// IO cycles whose input holds another number of frames than the output.
+    pub short: u64,
+    /// Buffers whose input ends in exact zeros after sound (`BufferEnd::Starved`).
+    pub starved: u64,
+}
+
+/// How an input buffer ends (`buffer_end`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferEnd {
+    /// Its last frame holds a sample that is not exactly 0.
+    Sound,
+    /// Its last frame is exactly 0 on every channel and an earlier sample is not: the stream
+    /// may have been read before it was written.
+    Starved,
+    /// Every sample is exactly 0 (or there is none).
+    Silent,
+}
+
+/// How `interleaved` (`channels` per frame, 0 counts as 1) ends.
+pub fn buffer_end(interleaved: &[f32], channels: usize) -> BufferEnd {
+    let channels = channels.max(1);
+    let whole = interleaved.len() / channels * channels;
+    let Some(last) = whole.checked_sub(channels) else {
+        return BufferEnd::Silent;
+    };
+    if interleaved[last..whole].iter().any(|&sample| sample != 0.0) {
+        BufferEnd::Sound
+    } else if interleaved[..last].iter().any(|&sample| sample != 0.0) {
+        BufferEnd::Starved
+    } else {
+        BufferEnd::Silent
+    }
+}
+
+/// How long starved buffers must follow each other (silent ones in between do not break the
+/// run, a buffer with sound at its end does) before the tap asks to be rebuilt.
+pub const STARVED_RUN: Duration = Duration::from_secs(1);
 
 /// Peak levels (0.0–1.0 and up) since the previous read.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -425,7 +492,105 @@ impl TapMeter {
             written: AtomicU64::new(0),
             boost_problem: AtomicU8::new(0),
             kept_device: Mutex::new(None),
+            eq_gains: std::array::from_fn(|_| AtomicU32::new(0)),
+            eq_generation: AtomicU32::new(0),
+            hot: AtomicU64::new(0),
+            limited: AtomicU64::new(0),
+            gaps: AtomicU64::new(0),
+            short: AtomicU64::new(0),
+            starved: AtomicU64::new(0),
+            starved_run: AtomicU64::new(0),
+            starved_flag: AtomicBool::new(false),
         }
+    }
+
+    /// Counts one buffer whose input holds a sample above full scale (called on the audio
+    /// thread).
+    pub fn count_hot(&self) {
+        self.hot.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one buffer the limiter lowered (called on the audio thread).
+    pub fn count_limited(&self) {
+        self.limited.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one IO cycle that did not follow the previous one (called on the audio thread).
+    pub fn count_gap(&self) {
+        self.gaps.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one IO cycle whose input and output frame counts differ (called on the audio
+    /// thread).
+    pub fn count_short(&self) {
+        self.short.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one buffer whose input ends starved (called on the audio thread).
+    pub fn count_starved(&self) {
+        self.starved.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// What the audio thread counted so far.
+    pub fn counters(&self) -> TapCounters {
+        TapCounters {
+            hot: self.hot.load(Ordering::Relaxed),
+            limited: self.limited.load(Ordering::Relaxed),
+            gaps: self.gaps.load(Ordering::Relaxed),
+            short: self.short.load(Ordering::Relaxed),
+            starved: self.starved.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Notes how the tap's input buffer `interleaved` ends (`buffer_end`; called on the audio
+    /// thread): a starved one is counted and lengthens the run, one with sound ends it, a
+    /// silent one changes nothing. A run of `STARVED_RUN` at the sample rate (48 kHz when
+    /// unknown) raises the flag `take_starved_run` reads and starts a new run.
+    pub fn note_input(&self, interleaved: &[f32], channels: usize) {
+        match buffer_end(interleaved, channels) {
+            BufferEnd::Sound => self.starved_run.store(0, Ordering::Relaxed),
+            BufferEnd::Silent => {}
+            BufferEnd::Starved => {
+                self.count_starved();
+                let frames = (interleaved.len() / channels.max(1)) as u64;
+                let run = self.starved_run.load(Ordering::Relaxed) + frames;
+                let rate = self.sample_rate().unwrap_or(48_000.0);
+                if run as f32 >= rate * STARVED_RUN.as_secs_f32() {
+                    self.starved_flag.store(true, Ordering::Release);
+                    self.starved_run.store(0, Ordering::Relaxed);
+                } else {
+                    self.starved_run.store(run, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// True once a run of starved input buffers reached `STARVED_RUN` since the last call: the
+    /// tap's stream is read ahead of where it is written, and a new tap heals it.
+    pub fn take_starved_run(&self) -> bool {
+        self.starved_flag.swap(false, Ordering::Acquire)
+    }
+
+    /// The equalizer gains the audio thread should play and their generation, which moves
+    /// whenever they change. A read racing `set_equalizer` may mix old and new bands; the
+    /// generation then differs on the next read.
+    pub fn equalizer(&self) -> (u32, EqGains) {
+        let generation = self.eq_generation.load(Ordering::Acquire);
+        let gains =
+            std::array::from_fn(|band| f32::from_bits(self.eq_gains[band].load(Ordering::Relaxed)));
+        (generation, EqGains(gains))
+    }
+
+    /// Sets the equalizer gains (clamped); the generation moves only when they changed.
+    pub fn set_equalizer(&self, gains: EqGains) {
+        let gains = gains.clamped();
+        if self.equalizer().1 == gains {
+            return;
+        }
+        for (slot, db) in self.eq_gains.iter().zip(gains.0) {
+            slot.store(db.to_bits(), Ordering::Relaxed);
+        }
+        self.eq_generation.fetch_add(1, Ordering::Release);
     }
 
     /// The output device (`OutputDevice::uid`) the tapped apps play on because they kept it
@@ -722,9 +887,10 @@ pub fn rebased_before(before: f64, written: f64, observed: f64, factor: f64, nor
 /// its layout (interleaved, one buffer per channel, or a mix). The device's channel 0 gets
 /// the input's left, channel 1 its right (a mono input feeds both), each × its
 /// `ChannelGains`; a mono device gets the mean of left and right; channels from 2 on (centre,
-/// surround) get silence, as macOS plays stereo on a surround device. If the result would go
-/// above 1.0, every buffer is scaled by the same factor to peak at 1.0 (a simple limiter, so
-/// boosting never clips and the balance between the sides stays).
+/// surround) get silence, as macOS plays stereo on a surround device. `new` scales a buffer
+/// whose result would go above 1.0 by one factor to peak at 1.0, so boosting never clips and
+/// the balance between the sides stays; `limiter` replaces that with a factor carried from
+/// buffer to buffer and a ceiling.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mixdown {
     /// The gains at the first frame (see `gliding`) and from frame `span` on.
@@ -735,7 +901,14 @@ pub struct Mixdown {
     mono_device: bool,
     /// Frames played: those both the input and the longest output buffer hold.
     frames: usize,
+    /// The limiter's factor at the first frame (see `limiter`) and from frame `scale_span` on.
+    scale_from: f32,
     scale: f32,
+    scale_span: usize,
+    /// The largest absolute sample after the gains, before the limiter.
+    loudest: f32,
+    /// What the limiter keeps the output within (see `limiter`; 1.0 before it).
+    ceiling: f32,
     /// The input's peak over the frames played.
     pub peak_in: f32,
 }
@@ -783,7 +956,11 @@ impl Mixdown {
             in_channels,
             mono_device: device_channels < 2,
             frames: (input.len() / in_channels).min(out_frames),
+            scale_from: 1.0,
             scale: 1.0,
+            scale_span: usize::MAX,
+            loudest: 0.0,
+            ceiling: 1.0,
             peak_in: 0.0,
         };
         let mut loudest = 0.0f32;
@@ -792,10 +969,77 @@ impl Mixdown {
             let (left, right) = mix.sides(frame, index);
             loudest = loudest.max(left.abs()).max(right.abs());
         }
+        mix.loudest = loudest;
         if loudest > 1.0 {
             mix.scale = 1.0 / loudest;
+            mix.scale_from = mix.scale;
         }
         mix
+    }
+
+    /// The limiter continuing from `previous`, its factor at the end of the previous buffer
+    /// (1.0 at the start; not a number in (0, 1]: 1.0), at `sample_rate` Hz (not a positive
+    /// number: 48 kHz). `filtered_peak`: the input's peak before an equalizer that filtered
+    /// it (`None`: the input is the app's own sound). It removes only what the gains and the
+    /// equalizer add: with the app's own sound at gains of at most 1 the samples pass as they
+    /// are, else the output stays within the larger of 1.0 and the app's own peak. It falls
+    /// to this buffer's need over the first `fade_frames` frames (a sample still above the
+    /// ceiling meanwhile is clipped to it) and rises back towards 1.0 by `LIMITER_RELEASE_DB`
+    /// per second over the whole buffer, so a steady loud sound gets a steady factor and the
+    /// factor never steps between buffers.
+    pub fn limiter(mut self, previous: f32, sample_rate: f32, filtered_peak: Option<f32>) -> Self {
+        let previous = if previous > 0.0 && previous <= 1.0 {
+            previous
+        } else {
+            1.0
+        };
+        let rate = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        let boosts = [self.from, self.gains]
+            .iter()
+            .any(|gains| gains.left > 1.0 || gains.right > 1.0);
+        self.ceiling = match filtered_peak {
+            None if !boosts => f32::INFINITY,
+            filtered => filtered.unwrap_or(self.peak_in).max(1.0),
+        };
+        let need = if self.loudest > self.ceiling {
+            self.ceiling / self.loudest
+        } else {
+            1.0
+        };
+        let release = 10f32.powf(LIMITER_RELEASE_DB / 20.0 * self.frames as f32 / rate);
+        let target = need.min(previous * release).min(1.0);
+        self.scale_span = if target < previous {
+            fade_frames(rate, self.frames)
+        } else {
+            self.frames
+        };
+        self.scale_from = previous;
+        self.scale = target;
+        self
+    }
+
+    /// The limiter's factor at the last frame, for the next buffer's `limiter`.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// True when the limiter lowers any frame of this buffer.
+    pub fn limited(&self) -> bool {
+        self.frames > 0 && self.scale_from.min(self.scale) < 1.0
+    }
+
+    /// The limiter's factor at frame `index` of the frames played.
+    fn scale_at(&self, index: usize) -> f32 {
+        if self.scale_from == self.scale {
+            return self.scale;
+        }
+        let span = self.scale_span.min(self.frames).max(1);
+        let done = ((index + 1) as f32 / span as f32).min(1.0);
+        self.scale_from + (self.scale - self.scale_from) * done
     }
 
     /// The gains at frame `index` of the frames played.
@@ -836,10 +1080,11 @@ impl Mixdown {
         let frames_out = output.chunks_exact_mut(channels).zip(source).take(frames);
         for (index, (target, frame)) in frames_out.enumerate() {
             let (left, right) = self.sides(frame, index);
+            let scale = self.scale_at(index);
             for (offset, sample) in target.iter_mut().enumerate() {
                 *sample = match first + offset {
-                    0 => left * self.scale,
-                    1 => right * self.scale,
+                    0 => (left * scale).clamp(-self.ceiling, self.ceiling),
+                    1 => (right * scale).clamp(-self.ceiling, self.ceiling),
                     _ => 0.0,
                 };
                 peak = peak.max(sample.abs());
@@ -849,6 +1094,10 @@ impl Mixdown {
         peak
     }
 }
+
+/// How fast the limiter's factor rises back towards 1.0 once the sound is quieter, in dB per
+/// second (`Mixdown::limiter`).
+pub const LIMITER_RELEASE_DB: f32 = 3.0;
 
 /// How long a volume tap fades its sound in when it starts and out when it closes.
 pub const TAP_FADE: Duration = Duration::from_millis(3);
@@ -1820,6 +2069,253 @@ mod tests {
         );
     }
 
+    /// Plays interleaved stereo `input` on a stereo device through the limiter continuing from
+    /// `previous`, as after an equalizer that filtered a buffer within full scale; the output
+    /// and the mix.
+    fn limit(input: &[f32], gain: f32, previous: f32, rate: f32) -> (Vec<f32>, Mixdown) {
+        limit_as(input, gain, previous, rate, Some(0.0))
+    }
+
+    fn limit_as(
+        input: &[f32],
+        gain: f32,
+        previous: f32,
+        rate: f32,
+        filtered_peak: Option<f32>,
+    ) -> (Vec<f32>, Mixdown) {
+        let gains = ChannelGains::new(gain, 0.0, 2);
+        let mix = Mixdown::new(input, 2, gains, 2, input.len() / 2).limiter(
+            previous,
+            rate,
+            filtered_peak,
+        );
+        let mut out = vec![9.0f32; input.len()];
+        mix.render(input, &mut out, 0, 2);
+        (out, mix)
+    }
+
+    fn stereo_of(mono: impl IntoIterator<Item = f32>) -> Vec<f32> {
+        mono.into_iter().flat_map(|s| [s, s]).collect()
+    }
+
+    #[test]
+    fn a_steady_loud_sine_gets_a_steady_limiter_without_steps_between_buffers() {
+        let (rate, frames) = (48_000.0f32, 512);
+        let sine: Vec<f32> = (0..20 * frames)
+            .map(|n| 1.5 * (std::f32::consts::TAU * 997.0 * n as f32 / rate).sin())
+            .collect();
+        let (mut played, mut scales, mut previous) = (Vec::<f32>::new(), Vec::new(), 1.0);
+        for chunk in sine.chunks(frames) {
+            let (out, mix) = limit(&stereo_of(chunk.iter().copied()), 1.0, previous, rate);
+            assert!(out.iter().all(|s| s.abs() <= 1.0));
+            played.extend(out.iter().step_by(2));
+            previous = mix.scale();
+            scales.push(previous);
+        }
+        for buffer in 2..20 {
+            let at = buffer * frames;
+            let factor = scales[buffer - 1];
+            let jump = played[at] - played[at - 1];
+            let expected = factor * (sine[at] - sine[at - 1]);
+            assert!(
+                (jump - expected).abs() < 1e-3,
+                "buffer {buffer}: {jump} where the sine moves {expected}"
+            );
+        }
+        let spread = scales[1..]
+            .iter()
+            .fold(0.0f32, |high, s| high.max(s / scales[1]));
+        assert!(
+            spread < 1.005,
+            "the factor stays within 0.05 dB: {scales:?}"
+        );
+    }
+
+    #[test]
+    fn a_loud_buffer_after_quiet_ones_reaches_its_factor_within_the_attack() {
+        let rate = 48_000.0;
+        let mut previous = 1.0;
+        for _ in 0..3 {
+            let (_, mix) = limit(&[0.5; 1024], 1.0, previous, rate);
+            assert!(!mix.limited());
+            previous = mix.scale();
+        }
+        assert_eq!(previous, 1.0);
+        let (out, mix) = limit(&[2.0; 1024], 1.0, previous, rate);
+        assert!(mix.limited());
+        assert_eq!(mix.scale(), 0.5);
+        let attack = fade_frames(rate, 512);
+        assert_eq!(attack, 144);
+        assert!(
+            out.iter().all(|s| s.abs() <= 1.0),
+            "clipped during the attack"
+        );
+        assert!(out[(attack - 1) * 2..].iter().all(|&s| s == 1.0));
+    }
+
+    #[test]
+    fn quiet_buffers_after_a_loud_one_rise_by_3_db_a_second_and_stop_at_one() {
+        let (rate, frames) = (48_000.0, 480);
+        let quiet = [0.1f32; 960];
+        let mut previous = 0.5;
+        for buffer in 1..=300 {
+            let (out, mix) = limit(&quiet, 1.0, previous, rate);
+            assert!(mix.scale() >= previous && mix.scale() <= 1.0);
+            assert!((out[(frames - 1) * 2] - 0.1 * mix.scale()).abs() < 1e-6);
+            previous = mix.scale();
+            if buffer == 100 {
+                let expected = 0.5 * 10f32.powf(LIMITER_RELEASE_DB / 20.0);
+                assert!((previous - expected).abs() < 1e-3, "after 1 s: {previous}");
+            }
+        }
+        assert_eq!(previous, 1.0);
+        let (_, unknown) = limit(&quiet, 1.0, 0.5, f32::NAN);
+        let (_, known) = limit(&quiet, 1.0, 0.5, 48_000.0);
+        assert_eq!(
+            unknown.scale(),
+            known.scale(),
+            "an unknown rate counts as 48 kHz"
+        );
+    }
+
+    #[test]
+    fn sound_within_full_scale_plays_as_without_the_limiter() {
+        let input: Vec<f32> = (0..64).map(|n| (n as f32 / 32.0 - 1.0) * 0.99).collect();
+        let gains = ChannelGains::new(1.0, 0.3, 2);
+        let plain = Mixdown::new(&input, 2, gains, 2, 32);
+        for (previous, filtered) in [1.0, f32::NAN, 0.0, -1.0, 2.0]
+            .into_iter()
+            .flat_map(|previous| [(previous, None), (previous, Some(0.5))])
+        {
+            let limited = plain.limiter(previous, 48_000.0, filtered);
+            assert!(!limited.limited());
+            assert_eq!(limited.scale(), 1.0);
+            let (mut a, mut b) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+            plain.render(&input, &mut a, 0, 2);
+            limited.render(&input, &mut b, 0, 2);
+            let bits = |s: &[f32]| s.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&a), bits(&b), "previous {previous}, {filtered:?}");
+        }
+    }
+
+    #[test]
+    fn the_limiter_on_short_empty_mono_and_gliding_buffers() {
+        let rate = 48_000.0;
+        let (out, mix) = limit(&[2.0; 64], 1.0, 1.0, rate);
+        assert!(out.iter().all(|s| s.abs() <= 1.0));
+        assert_eq!(
+            out[62..],
+            [1.0, 1.0],
+            "a buffer shorter than the attack reaches it"
+        );
+        assert_eq!(mix.scale(), 0.5);
+
+        let (out, mix) = limit(&[], 1.0, 0.6, rate);
+        assert!(out.is_empty() && !mix.limited());
+        assert_eq!(mix.scale(), 0.6, "no frames: no release");
+        let mut silent = [9.0f32; 4];
+        assert_eq!(mix.render(&[], &mut silent, 0, 2), 0.0);
+        assert_eq!(silent, [0.0; 4]);
+
+        let input = [1.5f32, 1.5, 1.5, 1.5];
+        let mono = Mixdown::new(&input, 2, ChannelGains::new(1.0, 0.0, 1), 1, 2).limiter(
+            1.0,
+            rate,
+            Some(0.0),
+        );
+        let mut out = [9.0f32; 2];
+        assert_eq!(mono.render(&input, &mut out, 0, 1), 1.0);
+        assert!((mono.scale() - 1.0 / 1.5).abs() < 1e-6);
+
+        let input = [0.8f32; 8];
+        let unity = ChannelGains::new(1.0, 0.0, 2);
+        let boost = ChannelGains::new(2.0, 0.0, 2);
+        let mix =
+            Mixdown::gliding(&input, 2, unity, boost, usize::MAX, 2, 4).limiter(1.0, rate, None);
+        let mut out = [9.0f32; 8];
+        mix.render(&input, &mut out, 0, 2);
+        assert!(out.iter().all(|s| s.abs() <= 1.0), "{out:?}");
+        assert!((out[6] - 1.0).abs() < 1e-6 && (mix.scale() - 0.625).abs() < 1e-6);
+    }
+
+    /// A 1.3 × full-scale sine in 20 stereo buffers of 512 frames at `gain` through the limiter
+    /// (`filtered_peak` for each buffer); the left output and the factor after each buffer.
+    fn hot_sine(gain: f32, filtered_peak: Option<f32>) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let (rate, frames) = (48_000.0f32, 512);
+        let sine: Vec<f32> = (0..20 * frames)
+            .map(|n| 1.3 * (std::f32::consts::TAU * 997.0 * n as f32 / rate).sin())
+            .collect();
+        let (mut played, mut scales, mut previous) = (Vec::<f32>::new(), Vec::new(), 1.0);
+        for chunk in sine.chunks(frames) {
+            let (out, mix) = limit_as(
+                &stereo_of(chunk.iter().copied()),
+                gain,
+                previous,
+                rate,
+                filtered_peak,
+            );
+            played.extend(out.iter().step_by(2));
+            previous = mix.scale();
+            scales.push(previous);
+        }
+        (sine, played, scales)
+    }
+
+    #[test]
+    fn the_apps_own_overs_pass_untouched_at_unity() {
+        let (sine, played, scales) = hot_sine(1.0, None);
+        let bits = |s: &[f32]| s.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&played), bits(&sine));
+        assert!(scales.iter().all(|&s| s == 1.0));
+
+        let (sine, played, scales) = hot_sine(0.5, None);
+        assert!(played.iter().zip(&sine).all(|(out, s)| *out == s * 0.5));
+        assert!(
+            scales.iter().all(|&s| s == 1.0),
+            "nothing to limit at half volume"
+        );
+    }
+
+    #[test]
+    fn a_boost_is_limited_to_the_apps_own_peak_without_steps() {
+        let (sine, played, scales) = hot_sine(1.5, None);
+        let peak = peak_of(&played);
+        assert!(peak <= 1.3 && peak > 1.0, "{peak}");
+        for buffer in 2..20 {
+            let at = buffer * 512;
+            let jump = played[at] - played[at - 1];
+            let expected = 1.5 * scales[buffer - 1] * (sine[at] - sine[at - 1]);
+            assert!((jump - expected).abs() < 1e-3, "buffer {buffer}");
+        }
+    }
+
+    #[test]
+    fn a_filtered_buffer_within_full_scale_is_limited_to_full_scale() {
+        let (_, played, scales) = hot_sine(1.0, Some(0.9));
+        assert!(peak_of(&played) <= 1.0);
+        assert!(scales.iter().all(|&s| s < 1.0));
+        let (_, mix) = limit_as(&[1.2; 8], 1.0, 1.0, 48_000.0, Some(0.9));
+        assert!(mix.limited() && (mix.scale() - 1.0 / 1.2).abs() < 1e-6);
+        let (_, mix) = limit_as(&[1.2; 8], 1.0, 1.0, 48_000.0, Some(1.5));
+        assert!(!mix.limited(), "never below the app's own peak");
+    }
+
+    #[test]
+    fn a_glide_down_from_a_boost_counts_as_a_boost() {
+        let input = [1.1f32; 8];
+        let from = ChannelGains::new(1.2, 0.0, 2);
+        let unity = ChannelGains::new(1.0, 0.0, 2);
+        let mix =
+            Mixdown::gliding(&input, 2, from, unity, usize::MAX, 2, 4).limiter(1.0, 48_000.0, None);
+        assert!(mix.limited());
+        let mut out = [9.0f32; 8];
+        mix.render(&input, &mut out, 0, 2);
+        assert!(out.iter().all(|s| s.abs() <= 1.1 + 1e-6), "{out:?}");
+        let steady = Mixdown::gliding(&input, 2, unity, unity, usize::MAX, 2, 4)
+            .limiter(1.0, 48_000.0, None);
+        assert!(!steady.limited());
+    }
+
     #[test]
     fn a_partial_frame_is_not_played() {
         // Input: one frame and a stray left sample; output: two frames and a stray sample.
@@ -2013,6 +2509,33 @@ mod tests {
     }
 
     #[test]
+    fn the_equalizer_generation_moves_only_on_a_change() {
+        let meter = TapMeter::new(1.0);
+        assert_eq!(meter.equalizer(), (0, EqGains::flat()));
+        meter.set_equalizer(EqGains::flat());
+        assert_eq!(meter.equalizer().0, 0, "flat over flat");
+        let rock = crate::equalizer::EqPreset::Rock.gains();
+        meter.set_equalizer(rock);
+        assert_eq!(meter.equalizer(), (1, rock));
+        meter.set_equalizer(rock);
+        assert_eq!(meter.equalizer().0, 1, "the same again");
+        let mut wild = EqGains([f32::NAN; BANDS]);
+        wild.0[0] = 40.0;
+        wild.0[9] = -40.0;
+        meter.set_equalizer(wild);
+        let (generation, gains) = meter.equalizer();
+        assert_eq!(generation, 2);
+        assert_eq!(gains, wild.clamped());
+        assert_eq!(gains.0[0], 12.0);
+        assert_eq!(gains.0[9], -12.0);
+        assert_eq!(gains.0[1], 0.0, "NaN is 0");
+        meter.set_equalizer(wild);
+        assert_eq!(meter.equalizer().0, 2, "clamped to what it already holds");
+        meter.set_equalizer(EqGains::flat());
+        assert_eq!(meter.equalizer(), (3, EqGains::flat()));
+    }
+
+    #[test]
     fn balances_are_clamped_and_nan_is_refused() {
         assert_eq!(checked_balance(0.0), Some(0.0));
         assert_eq!(checked_balance(0.5), Some(0.5));
@@ -2069,5 +2592,165 @@ mod tests {
             );
             assert!((left.max(right) - 0.7).abs() < 1e-12);
         }
+    }
+
+    /// A stereo buffer of `frames` frames of a loud sine, its last `zeros` frames exact zeros.
+    fn music(frames: usize, zeros: usize, phase: usize) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|frame| {
+                let sample = if frame + zeros >= frames {
+                    0.0
+                } else {
+                    0.5 * ((phase + frame) as f32 * 0.05).sin() + 0.25
+                };
+                [sample, -sample]
+            })
+            .collect()
+    }
+
+    /// Feeds `buffers` buffers made by `buffer(index)` to a meter at 48 kHz; the index of the
+    /// first after which the flag was raised.
+    fn first_flag(
+        meter: &TapMeter,
+        buffers: usize,
+        buffer: impl Fn(usize) -> Vec<f32>,
+    ) -> Option<usize> {
+        meter.set_sample_rate(48_000.0);
+        (0..buffers).find(|&index| {
+            meter.note_input(&buffer(index), 2);
+            meter.take_starved_run()
+        })
+    }
+
+    #[test]
+    fn a_buffer_ends_with_sound_starved_or_silent() {
+        assert_eq!(buffer_end(&[], 2), BufferEnd::Silent);
+        assert_eq!(buffer_end(&[0.5], 2), BufferEnd::Silent, "no whole frame");
+        assert_eq!(buffer_end(&[0.0, -0.0, 0.0, 0.0], 2), BufferEnd::Silent);
+        assert_eq!(buffer_end(&[0.3, 0.0, 0.0, 0.0], 2), BufferEnd::Starved);
+        assert_eq!(
+            buffer_end(&[0.3, 0.0, -0.0, 0.0], 2),
+            BufferEnd::Starved,
+            "-0 is 0"
+        );
+        assert_eq!(
+            buffer_end(&[0.0, 0.0, 0.0, 0.1], 2),
+            BufferEnd::Sound,
+            "the right side"
+        );
+        assert_eq!(buffer_end(&[0.0, 0.0, f32::NAN, 0.0], 2), BufferEnd::Sound);
+        assert_eq!(
+            buffer_end(&[0.3, 0.0, 0.0, 0.0, 0.7], 2),
+            BufferEnd::Starved,
+            "a partial frame at the end is not a frame"
+        );
+        assert_eq!(
+            buffer_end(&[0.3, 0.0], 0),
+            BufferEnd::Starved,
+            "0 channels count as 1"
+        );
+        assert_eq!(buffer_end(&[0.3], 1), BufferEnd::Sound);
+    }
+
+    #[test]
+    fn music_that_ends_a_buffer_in_zero_once_or_ends_in_silence_raises_nothing() {
+        let meter = TapMeter::new(1.0);
+        let once = first_flag(&meter, 500, |index| {
+            music(512, usize::from(index == 100), index * 512)
+        });
+        assert_eq!(once, None, "one natural zero");
+        assert_eq!(meter.counters().starved, 1);
+
+        let meter = TapMeter::new(1.0);
+        let ended = first_flag(&meter, 500, |index| match index {
+            0..100 => music(512, 0, index * 512),
+            100 => music(512, 300, index * 512),
+            _ => vec![0.0; 1024],
+        });
+        assert_eq!(ended, None, "a track that ends in digital silence");
+        assert_eq!(meter.counters().starved, 1);
+    }
+
+    #[test]
+    fn zero_tails_on_every_buffer_raise_the_flag_after_one_second() {
+        // 48 000 frames: the 94th buffer of 512 frames reaches one second.
+        for zeros in [1, 40, 511] {
+            let meter = TapMeter::new(1.0);
+            let raised = first_flag(&meter, 500, |index| music(512, zeros, index * 512));
+            assert_eq!(raised, Some(93), "{zeros} zero frames");
+            assert_eq!(meter.counters().starved, 94);
+        }
+        let meter = TapMeter::new(1.0);
+        let raised = first_flag(&meter, 500, |index| music(4096, 3, index * 4096));
+        assert_eq!(raised, Some(11), "larger buffers: fewer of them");
+    }
+
+    #[test]
+    fn silent_buffers_between_starved_ones_keep_the_run_and_sound_ends_it() {
+        let meter = TapMeter::new(1.0);
+        let raised = first_flag(&meter, 500, |index| {
+            if index % 2 == 0 {
+                music(512, 4, index * 512)
+            } else {
+                vec![0.0; 1024]
+            }
+        });
+        assert_eq!(raised, Some(186), "94 starved buffers, silent ones between");
+
+        let meter = TapMeter::new(1.0);
+        let reset = first_flag(&meter, 500, |index| {
+            music(512, usize::from(index != 90) * 4, 0)
+        });
+        assert_eq!(
+            reset,
+            Some(90 + 94),
+            "one buffer with sound starts the run again"
+        );
+    }
+
+    #[test]
+    fn the_flag_latches_until_taken_and_rises_again_on_a_new_run() {
+        let meter = TapMeter::new(1.0);
+        meter.set_sample_rate(48_000.0);
+        let starved = music(512, 4, 0);
+        for _ in 0..94 {
+            meter.note_input(&starved, 2);
+        }
+        meter.note_input(&music(512, 0, 0), 2);
+        meter.note_input(&vec![0.0; 1024], 2);
+        assert!(meter.take_starved_run(), "latched past sound and silence");
+        assert!(!meter.take_starved_run(), "cleared by the take");
+        for _ in 0..93 {
+            meter.note_input(&starved, 2);
+        }
+        assert!(!meter.take_starved_run());
+        meter.note_input(&starved, 2);
+        assert!(
+            meter.take_starved_run(),
+            "a run that goes on raises it again"
+        );
+        assert_eq!(meter.counters().starved, 188);
+    }
+
+    #[test]
+    fn an_unknown_rate_counts_one_second_at_48_khz() {
+        let meter = TapMeter::new(1.0);
+        let starved = music(512, 4, 0);
+        let raised = (0..500).find(|_| {
+            meter.note_input(&starved, 2);
+            meter.take_starved_run()
+        });
+        assert_eq!(raised, Some(93));
+        let meter = TapMeter::new(1.0);
+        meter.set_sample_rate(96_000.0);
+        let raised = (0..500).find(|_| {
+            meter.note_input(&starved, 2);
+            meter.take_starved_run()
+        });
+        assert_eq!(
+            raised,
+            Some(187),
+            "one second at 96 kHz is twice the buffers"
+        );
     }
 }

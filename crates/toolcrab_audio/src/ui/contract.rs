@@ -366,10 +366,7 @@ fn audio_group(settings: &Settings) -> Group {
                 "settings.audio.reset_volumes_tooltip"
             )))
             .on_click(|_, window, cx| {
-                let handle = cx.global::<AudioUi>().0.read(cx).handle().clone();
-                if let Err(error) = handle.reset(None) {
-                    log::error!("{error}");
-                }
+                cx.global::<AudioUi>().0.read(cx).handle().reset_volumes();
                 window.refresh();
             })
             .into_any_element()

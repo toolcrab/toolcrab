@@ -1271,6 +1271,7 @@ audio:
     reset: "Скинути до 100 % (R)"
     slider: "Гучність (← → на 5, %{shift_key} на 1; ↑ ↓ вибір)"
     balance: "Баланс: %{balance}"
+    equalizer: "Еквалайзер: %{preset}"
   balance:
     tooltip: "Баланс"
     centre: "Центр"
@@ -1280,6 +1281,18 @@ audio:
     right_side: "П"
     reset: "Скинути"
     reset_tooltip: "Вирівняти баланс по центру"
+  equalizer:
+    flat: "Рівний"
+    rock: "Рок"
+    pop: "Поп"
+    jazz: "Джаз"
+    classical: "Класика"
+    bass_boost: "Більше басів"
+    treble_boost: "Більше високих"
+    vocal: "Вокал"
+    custom: "Власний"
+    reset: "Скинути"
+    reset_tooltip: "Встановити всі смуги на 0 дБ"
   device:
     system_default: "Типовий системний"
     not_connected: "%{name} (не під’єднано)"

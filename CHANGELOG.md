@@ -7,6 +7,26 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Per-app audio (macOS): an equalizer for one app. The Equalizer button in an app's mixer row,
+  next to Balance, opens a row of presets under it: Flat, Rock, Pop, Jazz, Classical, Bass
+  boost, Treble boost, Vocal and Custom (the app's own curve), and under them ten band sliders
+  (31 Hz to 16 kHz, -12 to +12 dB) that show the curve playing; dragging one changes the sound
+  live and turns the choice to Custom; Reset after the presets sets the Custom curve back to
+  0 dB. A click changes the sound at once, gliding over a few milliseconds so it never clicks;
+  the button is highlighted while the sound is not flat, and the choice is remembered with the
+  app's volume. Agents and the command line can use `audio.equalizer` (`toolcrab audio
+  equalizer Music bass_boost`, or `--bands` with ten values in dB for an own curve);
+  `audio.list` shows each app's choice and the curve it plays. Linux and Windows do not have it
+  yet; an equalizer saved on a Mac is kept there but not played.
+
+### Fixed
+
+- Per-app audio (macOS): an app whose volume Toolcrab changes could start to crackle after a
+  couple of hours of play. Its sound now always keeps in step with the output device, and if it
+  still starts to break up, Toolcrab sets up that app's volume control again by itself.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

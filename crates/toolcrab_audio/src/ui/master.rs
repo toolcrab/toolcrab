@@ -347,11 +347,11 @@ fn lead_width(layout: RowLayout) -> f32 {
 
 /// The width of a wide app row's buttons (the play button only where it is offered).
 fn buttons_width() -> f32 {
-    let play = toolcrab_platform::capabilities()
-        .offers(Some(toolcrab_platform::Capability::PerAppPlayback));
-    let routable =
-        toolcrab_platform::capabilities().offers(Some(toolcrab_platform::Capability::AppOutput));
-    let buttons = logic::row_buttons(routable) + usize::from(play);
+    let offers = |capability| toolcrab_platform::capabilities().offers(Some(capability));
+    let play = offers(toolcrab_platform::Capability::PerAppPlayback);
+    let routable = offers(toolcrab_platform::Capability::AppOutput);
+    let equalizer = offers(toolcrab_platform::Capability::AppEqualizer);
+    let buttons = logic::row_buttons(routable, equalizer) + usize::from(play);
     buttons as f32 * tokens::ICON_BUTTON + (buttons - 1) as f32 * ROW_PART_GAP
 }
 

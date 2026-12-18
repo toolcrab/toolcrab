@@ -1169,6 +1169,7 @@ audio:
     reset: "100 %に戻す（R）"
     slider: "音量（← →で5ずつ、%{shift_key}で1ずつ。↑ ↓で選択）"
     balance: "バランス：%{balance}"
+    equalizer: "イコライザー：%{preset}"
   balance:
     tooltip: "バランス"
     centre: "中央"
@@ -1178,6 +1179,18 @@ audio:
     right_side: "右"
     reset: "リセット"
     reset_tooltip: "バランスを中央に戻す"
+  equalizer:
+    flat: "フラット"
+    rock: "ロック"
+    pop: "ポップ"
+    jazz: "ジャズ"
+    classical: "クラシック"
+    bass_boost: "低音強調"
+    treble_boost: "高音強調"
+    vocal: "ボーカル"
+    custom: "カスタム"
+    reset: "リセット"
+    reset_tooltip: "すべての帯域を 0 dB にする"
   device:
     system_default: "システムのデフォルト"
     not_connected: "%{name}（未接続）"

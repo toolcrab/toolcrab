@@ -1271,6 +1271,7 @@ audio:
     reset: "Сбросить до 100 % (R)"
     slider: "Громкость (← → на 5, %{shift_key} на 1; ↑ ↓ выбор)"
     balance: "Баланс: %{balance}"
+    equalizer: "Эквалайзер: %{preset}"
   balance:
     tooltip: "Баланс"
     centre: "Центр"
@@ -1280,6 +1281,18 @@ audio:
     right_side: "П"
     reset: "Сбросить"
     reset_tooltip: "Выровнять баланс по центру"
+  equalizer:
+    flat: "Ровный"
+    rock: "Рок"
+    pop: "Поп"
+    jazz: "Джаз"
+    classical: "Классика"
+    bass_boost: "Больше басов"
+    treble_boost: "Больше высоких"
+    vocal: "Вокал"
+    custom: "Свой"
+    reset: "Сбросить"
+    reset_tooltip: "Поставить все полосы на 0 дБ"
   device:
     system_default: "Системное по умолчанию"
     not_connected: "%{name} (не подключено)"

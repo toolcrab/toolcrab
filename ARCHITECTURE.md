@@ -710,6 +710,7 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Media keys / per-app play | HID system event, needs Accessibility (`media.rs`); no per-app | MPRIS (`media.rs`) | media sessions, else `SendInput` (`media.rs`, `media_names.rs`) |
 | Devices, volume, mute | Core Audio HAL (`devices.rs`, `volume.rs`, `mute.rs`, `balance.rs`) | `pulse-native` (`audio.rs`, `audio/`) | COM worker thread (`audio.rs`) |
 | Per-app volume / meter taps | process taps, macOS 14.4+ (`tap.rs`) | `pulse-native`; changes given back at the end (`audio/restore.rs`) | session volume ≤ 100 %, boost above via process loopback (`audio_boost.rs`) |
+| Per-app equalizer (`app_equalizer`) | the volume tap plays through `equalizer.rs` (`tap.rs`) | absent | absent |
 | Colour pick | `NSColorSampler` (`color.rs`) | portal `PickColor` (`color.rs`) | own loupe with hooks (`color.rs`, rules in `loupe.rs`) |
 | Keep awake | `caffeinate -di -w <pid>` child (`awake.rs`) | portal Inhibit, else ScreenSaver (`awake.rs`) | power request (`awake.rs`) |
 | Machine load | mach, sysctl, IOKit (`monitor.rs`) | `/proc`, sysfs, `nvidia-smi` (`monitor.rs`, `gpu.rs`) | `GetSystemTimes`, PDH GPU counter (`load.rs`, `sampler.rs`) |
@@ -724,8 +725,8 @@ Modules are under `crates/toolcrab_platform/src/`.
 
 macOS offers every function except per-app playback, the output level and `delayed_boost`
 (and `model_gpu` on an Intel Mac).
-Linux has no capture hiding, caret position or `delayed_boost`. Windows has no Homebrew and no
-terminal opening. Reading selections in other apps (`selection_copy`: the quick actions and
+Linux has no capture hiding, caret position, `delayed_boost` or `app_equalizer`. Windows has no
+Homebrew, no terminal opening and no `app_equalizer`. Reading selections in other apps (`selection_copy`: the quick actions and
 the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
 Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also
 needs `global_pointer`. Linux answers it absent until the selection features work well on
@@ -1294,8 +1295,14 @@ activity. Agents never record and never run text actions (section 5, step 3).
   minimised, hidden, covered or on another Space). Otherwise Tools mode draws "Paused", so every
   lease runs out; a visibility change redraws at once.
 - **Real-time audio.** A tap's IO block runs on the audio server's real-time thread. It reads
-  gain and balance and writes levels through atomics only, and never allocates or locks. The
-  channel mapping (`Mixdown`) is pure and tested without hardware. The mixer's spectrum FFT runs on
+  gain and balance and writes levels through atomics only, and never allocates or waits for a
+  lock. A macOS volume tap also plays through its 10-band equalizer (`equalizer.rs`, `biquad` filters): the IO
+  block owns the filter state and its scratch buffer (a lock it only tries), and the wanted band
+  gains come through `TapMeter`'s atomics with a generation; every change glides over
+  `TAP_FADE`. A volume tap notes input buffers that end in exact zeros after sound
+  (`TapMeter::note_input`); after a second of them the audio controller rebuilds the tap (at
+  most once a minute per app). The channel mapping (`Mixdown`) and the equalizer are pure and
+  tested without hardware. The mixer's spectrum FFT runs on
   the UI thread; the dictation meter's runs on the recorder's writer thread.
 
 ## 10. Configuration and data
@@ -1316,7 +1323,7 @@ History and logs are data or state, never config.
 | --- | --- |
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `clipboard/history.json`, `images/`, `rich/` | History, images as PNG, RTF / HTML formatting |
-| `audio/volumes.json` | Remembered app volumes and balances by `AppId` (defaults left out) |
+| `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: a preset id or `custom`, absent when flat; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0) by `AppId` (defaults left out) |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 | `dictation/` | One folder per dictation, plus language, tags, replacements, voice phrases, text actions |

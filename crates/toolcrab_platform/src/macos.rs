@@ -54,6 +54,7 @@ mod processes;
 mod selection;
 mod sound;
 mod tap;
+mod tap_dump;
 mod thumbnail;
 mod volume;
 

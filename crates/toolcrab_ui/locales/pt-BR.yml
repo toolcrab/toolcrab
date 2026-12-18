@@ -1237,6 +1237,7 @@ audio:
     reset: "Redefinir para 100% (R)"
     slider: "Volume (← → de 5 em 5, %{shift_key} de 1 em 1; ↑ ↓ selecionam)"
     balance: "Balanço: %{balance}"
+    equalizer: "Equalizador: %{preset}"
   balance:
     tooltip: "Balanço"
     centre: "Centro"
@@ -1246,6 +1247,18 @@ audio:
     right_side: "D"
     reset: "Redefinir"
     reset_tooltip: "Centralizar o balanço"
+  equalizer:
+    flat: "Plano"
+    rock: "Rock"
+    pop: "Pop"
+    jazz: "Jazz"
+    classical: "Clássica"
+    bass_boost: "Mais graves"
+    treble_boost: "Mais agudos"
+    vocal: "Voz"
+    custom: "Personalizado"
+    reset: "Redefinir"
+    reset_tooltip: "Colocar todas as bandas em 0 dB"
   device:
     system_default: "Padrão do sistema"
     not_connected: "%{name} (não conectado)"

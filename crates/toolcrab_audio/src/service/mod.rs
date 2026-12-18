@@ -37,9 +37,10 @@ pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
 pub use volume::{
-    Action, Change, Denial, LINGER_HOLD, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting,
-    TapTarget, Wanted, active_routes, bundle_denial, can_heal, denial, device_percent,
-    gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device, wanted_taps,
+    Action, Change, Denial, EqChoice, LINGER_HOLD, Level, MAX_VOLUME, NEVER_CONTROLLED, Route,
+    Setting, TapTarget, Wanted, active_routes, band_db, bundle_denial, can_heal, denial,
+    device_percent, gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device,
+    wanted_taps,
 };
 use volume::{linger, linger_end, plays_elsewhere, route_connected, track_quiet};
 
@@ -51,13 +52,18 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use toolcrab_core::notice::Notifier;
+use toolcrab_platform::equalizer::BANDS;
 use toolcrab_platform::{
     AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, Capabilities,
-    Capability, OutputDevice, Pid, TapError, TapLevels, TapMeter, Transport, VolumeTap,
+    Capability, OutputDevice, Pid, TapCounters, TapError, TapLevels, TapMeter, Transport,
+    VolumeTap,
 };
 
 /// Samples older than this are not shown: the app stopped or its tap went away.
 pub const SAMPLES_MAX_AGE: Duration = Duration::from_millis(200);
+
+/// The least time between two log lines of one tap's counters.
+const COUNTERS_LOG_EVERY: Duration = Duration::from_secs(5);
 
 /// Called after the app list or a volume changed, on whichever thread changed it.
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
@@ -77,6 +83,17 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// How often the gains are written while the ducking ramp moves.
 const DUCK_STEP: Duration = Duration::from_millis(20);
+
+/// How often the controller looks for a volume tap whose input starved
+/// (`TapMeter::take_starved_run`) while there are any.
+const STARVED_POLL: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(5)
+};
+
+/// The least time between two rebuilds of one app's starved tap.
+const STARVED_REBUILD_EVERY: Duration = Duration::from_secs(60);
 
 /// How a change is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +119,10 @@ pub struct AudioApp {
     pub muted: bool,
     /// -100 (full left) to 100 (full right); 0 is the centre.
     pub balance: i32,
+    pub equalizer: EqChoice,
+    /// The curve that plays now in whole dB per band (`BAND_HZ` order): the preset's gains
+    /// rounded, or the custom curve.
+    pub equalizer_bands: [i8; BANDS],
     pub controllable: bool,
     /// Why the app is never controlled (`None`: it is controllable).
     pub denial: Option<Denial>,
@@ -176,6 +197,115 @@ pub fn default_change_line(
             }),
     };
     Some(format!("default {side} device changed ({kind})"))
+}
+
+/// `setting` at 100 %, unmuted and centred, with its equalizer kept.
+fn volume_reset(setting: Setting) -> Setting {
+    Setting {
+        equalizer: setting.equalizer,
+        equalizer_custom: setting.equalizer_custom,
+        ..Setting::default()
+    }
+}
+
+/// The log line for `app`'s tap `counters` when they grew since `last` (the counters at the
+/// last line and when it was written) and `COUNTERS_LOG_EVERY` passed since; it then becomes
+/// `last`. Counters below `last` belong to a new tap and count from 0.
+fn counters_line(
+    app: &str,
+    last: &mut (TapCounters, Option<Instant>),
+    counters: TapCounters,
+    now: Instant,
+) -> Option<String> {
+    if last
+        .1
+        .is_some_and(|at| now.saturating_duration_since(at) < COUNTERS_LOG_EVERY)
+    {
+        return None;
+    }
+    let before = last.0;
+    let before = if counters.hot < before.hot
+        || counters.limited < before.limited
+        || counters.gaps < before.gaps
+        || counters.short < before.short
+        || counters.starved < before.starved
+    {
+        TapCounters::default()
+    } else {
+        before
+    };
+    if counters == before {
+        last.0 = before;
+        return None;
+    }
+    *last = (counters, Some(now));
+    Some(format!(
+        "tap: {app}: {} hot buffers, {} limited buffers, {} IO gaps, {} short cycles, {} starved \
+         buffers since the last line",
+        counters.hot - before.hot,
+        counters.limited - before.limited,
+        counters.gaps - before.gaps,
+        counters.short - before.short,
+        counters.starved - before.starved
+    ))
+}
+
+#[cfg(test)]
+mod counters_line_tests {
+    use super::*;
+
+    fn counters(hot: u64, limited: u64, gaps: u64) -> TapCounters {
+        TapCounters {
+            hot,
+            limited,
+            gaps,
+            short: gaps * 2,
+            starved: hot * 10,
+        }
+    }
+
+    #[test]
+    fn a_line_only_when_a_counter_grew_and_at_most_every_5_s() {
+        let start = Instant::now();
+        let mut last = (TapCounters::default(), None);
+        assert_eq!(
+            counters_line("app", &mut last, counters(0, 0, 0), start),
+            None
+        );
+        assert_eq!(
+            counters_line("app", &mut last, counters(3, 2, 1), start).as_deref(),
+            Some(
+                "tap: app: 3 hot buffers, 2 limited buffers, 1 IO gaps, 2 short cycles, 30 \
+                 starved buffers since the last line"
+            )
+        );
+        let soon = start + COUNTERS_LOG_EVERY - Duration::from_millis(1);
+        assert_eq!(
+            counters_line("app", &mut last, counters(9, 9, 9), soon),
+            None
+        );
+        let later = start + COUNTERS_LOG_EVERY;
+        assert_eq!(
+            counters_line("app", &mut last, counters(3, 2, 1), later),
+            None
+        );
+        assert_eq!(
+            counters_line("app", &mut last, counters(3, 2, 4), later).as_deref(),
+            Some(
+                "tap: app: 0 hot buffers, 0 limited buffers, 3 IO gaps, 6 short cycles, 0 \
+                 starved buffers since the last line"
+            )
+        );
+        let next = later + COUNTERS_LOG_EVERY;
+        assert_eq!(
+            counters_line("app", &mut last, counters(0, 1, 0), next).as_deref(),
+            Some(
+                "tap: app: 0 hot buffers, 1 limited buffers, 0 IO gaps, 0 short cycles, 0 \
+                 starved buffers since the last line"
+            ),
+            "a new tap counts from 0"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -338,6 +468,8 @@ pub struct Shared {
     output_balance: Mutex<OutputBalance>,
     /// The last shown level of each metered app and when it was computed.
     levels: Mutex<BTreeMap<String, (f32, Instant)>>,
+    /// Each metered app's tap counters at its last log line, and when that was written.
+    counters_logged: Mutex<BTreeMap<String, (TapCounters, Option<Instant>)>>,
     /// Made on the first `spectra` call.
     analyzer: Mutex<Option<spectrum::Analyzer>>,
     errors: Mutex<BTreeMap<String, TapError>>,
@@ -426,7 +558,6 @@ impl Shared {
         let players = lock(&self.players).clone();
         let playback = assign(&rows, &players);
         let now = Instant::now();
-        let max = self.max_volume();
         let routed = self.offers(Capability::AppOutput);
         rows.into_iter()
             .zip(playback)
@@ -435,7 +566,7 @@ impl Shared {
                 let denial = self.denial(&row);
                 // A denied app plays untouched, whatever is stored for it.
                 let setting = match denial {
-                    None => settings.get(&key).copied().unwrap_or_default().capped(max),
+                    None => self.as_played(settings.get(&key).copied().unwrap_or_default()),
                     Some(_) => Setting::default(),
                 };
                 let denied = denial.map(|denial| denial.to_string());
@@ -458,6 +589,8 @@ impl Shared {
                     volume: setting.volume,
                     muted: setting.muted,
                     balance: setting.balance,
+                    equalizer: setting.equalizer,
+                    equalizer_bands: setting.equalizer_bands(),
                     controllable: denied.is_none(),
                     denial,
                     reason: denied
@@ -632,9 +765,12 @@ impl Shared {
             .level()
     }
 
-    /// How many apps have a remembered (non-default) volume.
+    /// How many apps `reset_volumes` would change.
     pub fn saved_count(&self) -> usize {
-        lock(&self.settings).len()
+        lock(&self.settings)
+            .values()
+            .filter(|setting| volume_reset(**setting) != **setting)
+            .count()
     }
 
     /// True while at least one tap runs.
@@ -868,13 +1004,23 @@ impl Shared {
         max_volume(&self.capabilities(), self.boost_allowed())
     }
 
-    /// The saved settings as they apply now: each volume at most `max_volume`.
+    /// The saved settings as they apply now (`as_played`).
     fn effective_settings(&self) -> BTreeMap<String, Setting> {
-        let max = self.max_volume();
         lock(&self.settings)
             .iter()
-            .map(|(app, setting)| (app.clone(), setting.capped(max)))
+            .map(|(app, setting)| (app.clone(), self.as_played(*setting)))
             .collect()
+    }
+
+    /// `setting` as it plays here: the volume at most `max_volume`, and the flat preset where
+    /// this system has no app equalizer (one stored on another system stays in the file).
+    fn as_played(&self, setting: Setting) -> Setting {
+        let setting = setting.capped(self.max_volume());
+        if self.offers(Capability::AppEqualizer) {
+            setting
+        } else {
+            setting.with_equalizer(EqChoice::default())
+        }
     }
 
     /// Why `row` is never controlled now (see `denial`), if so.
@@ -1101,6 +1247,7 @@ impl Shared {
         let now = Instant::now();
         let mut meters = lock(&self.passive).clone();
         meters.extend(lock(&self.meters).clone());
+        self.log_counters(&meters, now);
         let mut levels = lock(&self.levels);
         levels.retain(|app, _| meters.contains_key(app));
         meters
@@ -1113,6 +1260,20 @@ impl Shared {
                 (app, level)
             })
             .collect()
+    }
+
+    /// Logs each tap's counters that grew since its last line (`counters_line`).
+    fn log_counters(&self, meters: &BTreeMap<String, Arc<TapMeter>>, now: Instant) {
+        let mut logged = lock(&self.counters_logged);
+        logged.retain(|app, _| meters.contains_key(app));
+        for (app, meter) in meters {
+            let last = logged
+                .entry(app.clone())
+                .or_insert((TapCounters::default(), None));
+            if let Some(line) = counters_line(app, last, meter.counters(), now) {
+                log::info!("{line}");
+            }
+        }
     }
 
     /// The spectrum bands (0..=1, low first) of every metered app whose tap kept samples
@@ -1173,7 +1334,7 @@ impl Shared {
                 settings.remove(&key);
             }
             let has_tap = self.sync_gain(&settings, &key);
-            let needs_new_tap = !has_tap && !setting.capped(self.max_volume()).is_default();
+            let needs_new_tap = !has_tap && !self.as_played(setting).plays_default();
             if needs_new_tap {
                 lock(&self.previous).entry(key.clone()).or_insert(before);
             }
@@ -1222,6 +1383,35 @@ impl Shared {
                 }
             }
         };
+        Ok(self.apply_reset(reset, apply))
+    }
+
+    /// Sets every app back to 100 %, unmuted and centred, as `reset(None, ..)` does, but each
+    /// keeps its equalizer (`volume_reset`); an app left at the default setting is forgotten.
+    /// Returns the bundle ids that changed.
+    pub fn reset_volumes(&self, apply: Apply) -> Vec<String> {
+        let reset: Vec<String> = {
+            let mut settings = lock(&self.settings);
+            let changed: Vec<String> = settings
+                .iter()
+                .filter(|(_, setting)| volume_reset(**setting) != **setting)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in &changed {
+                let kept = volume_reset(settings[key]);
+                if kept.is_default() {
+                    settings.remove(key);
+                } else {
+                    settings.insert(key.clone(), kept);
+                }
+            }
+            changed
+        };
+        self.apply_reset(reset, apply)
+    }
+
+    /// Saves and applies the settings of the apps `reset` changed; returns `reset`.
+    fn apply_reset(&self, reset: Vec<String>, apply: Apply) -> Vec<String> {
         self.persist(apply);
         {
             let settings = lock(&self.settings);
@@ -1234,10 +1424,10 @@ impl Shared {
         }
         let _ = self.reconcile(None, false);
         self.notify();
-        Ok(reset)
+        reset
     }
 
-    /// Sets the gain and balance of `app`'s tap, if it has one, from its current setting
+    /// Sets the gain, balance and equalizer of `app`'s tap, if it has one, from its current setting
     /// lowered by the ducking now; true when it has one. At the default setting an unrouted
     /// tap is there only to lower the app, so it is relative (`TapMeter::relative`): the app
     /// keeps its own volume in the system mixer, lowered. Every gain write goes through here
@@ -1247,20 +1437,17 @@ impl Shared {
     fn sync_gain(&self, settings: &BTreeMap<String, Setting>, app: &str) -> bool {
         let meter = lock(&self.meters).get(app).cloned();
         if let Some(meter) = &meter {
-            let setting = settings
-                .get(app)
-                .copied()
-                .unwrap_or_default()
-                .capped(self.max_volume());
+            let setting = self.as_played(settings.get(app).copied().unwrap_or_default());
             let factor = if duckable(app, self.call_apps_allowed()) {
                 self.duck_factor(app, Instant::now())
             } else {
                 1.0
             };
             let routed = lock(&self.routed_taps).contains(app);
-            meter.set_relative(setting.is_default() && !routed);
+            meter.set_relative(setting.plays_default() && !routed);
             meter.set_gain(ducked_gain(&setting, factor));
             meter.set_balance(setting.balance_factor());
+            meter.set_equalizer(setting.equalizer_gains());
         }
         meter.is_some()
     }
@@ -1445,6 +1632,8 @@ impl AudioService {
             duck_began: None,
             quiet_since: BTreeMap::new(),
             lingering: BTreeSet::new(),
+            starved_check: Instant::now() + STARVED_POLL,
+            starved_rebuilt: BTreeMap::new(),
         };
         let thread = thread::Builder::new()
             .name("toolcrab-audio-control".into())
@@ -1590,6 +1779,10 @@ struct Controller {
     quiet_since: BTreeMap<String, Instant>,
     /// The apps whose tap is no longer needed but stays for now (see `linger`).
     lingering: BTreeSet<String>,
+    /// When the volume taps are next looked at for a starved input (see `heal_starved`).
+    starved_check: Instant,
+    /// When each app's starved tap was last rebuilt.
+    starved_rebuilt: BTreeMap<String, Instant>,
 }
 
 impl Controller {
@@ -1597,6 +1790,12 @@ impl Controller {
         let mut saving = Debounce::new(SAVE_DELAY);
         loop {
             let now = Instant::now();
+            if !self.taps.is_empty() && now >= self.starved_check {
+                self.heal_starved(now);
+                self.starved_check = now + STARVED_POLL;
+            }
+            let starved =
+                (!self.taps.is_empty()).then(|| self.starved_check.saturating_duration_since(now));
             // Wake when a save is due, when the meters' lease runs out (to stop them) and when a
             // failed meter may be tried again.
             let lease = (!self.meter_taps.is_empty() && !debug_meter()).then(|| {
@@ -1620,7 +1819,7 @@ impl Controller {
                 .flatten()
                 .min();
             let duck = self.duck_moving.then_some(DUCK_STEP);
-            let wait = others.into_iter().chain(duck).min();
+            let wait = others.into_iter().chain(duck).chain(starved).min();
             let message = match wait {
                 Some(wait) => match messages.recv_timeout(wait) {
                     Ok(message) => message,
@@ -1628,7 +1827,7 @@ impl Controller {
                         if self.duck_moving {
                             self.step_duck();
                         }
-                        if duck.is_some()
+                        if (duck.is_some() || starved.is_some())
                             && others.is_none_or(|others| Instant::now() < now + others)
                         {
                             continue;
@@ -2024,12 +2223,7 @@ impl Controller {
                     target,
                     gain,
                     duck_only,
-                } => {
-                    if !self.create(app.clone(), target, gain, duck_only) {
-                        self.taps.remove(&app);
-                        lock(&self.shared.meters).remove(&app);
-                    }
-                }
+                } => self.rebuild(app, target, gain, duck_only),
                 Action::Create {
                     app,
                     target,
@@ -2065,6 +2259,41 @@ impl Controller {
         let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();
         self.reconcile_meters(&volume_apps);
         self.reconcile_levels();
+    }
+
+    /// Starts `app`'s tap again for `target`; the old one goes once the new one runs, or at
+    /// once when it fails.
+    fn rebuild(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) {
+        if !self.create(app.clone(), target, gain, duck_only) {
+            self.taps.remove(&app);
+            lock(&self.shared.meters).remove(&app);
+        }
+    }
+
+    /// Rebuilds each volume tap whose input starved (`TapMeter::take_starved_run`), at most
+    /// once per `STARVED_REBUILD_EVERY` per app, at its current gain.
+    fn heal_starved(&mut self, now: Instant) {
+        self.starved_rebuilt
+            .retain(|_, at| now.saturating_duration_since(*at) < STARVED_REBUILD_EVERY);
+        let meters = lock(&self.shared.meters).clone();
+        let starved: Vec<(String, TapTarget, Arc<TapMeter>)> = self
+            .taps
+            .iter()
+            .filter_map(|(app, tap)| {
+                let meter = meters.get(app)?;
+                meter
+                    .take_starved_run()
+                    .then(|| (app.clone(), tap.target.clone(), meter.clone()))
+            })
+            .collect();
+        for (app, target, meter) in starved {
+            if self.starved_rebuilt.contains_key(&app) {
+                continue;
+            }
+            log::info!("tap: {app}: input starved, rebuilding the tap");
+            self.starved_rebuilt.insert(app.clone(), now);
+            self.rebuild(app, target, meter.gain(), meter.relative());
+        }
     }
 
     /// When the first lingering tap is due to go (see `linger_end`).
@@ -2257,11 +2486,17 @@ impl Controller {
         } else {
             gain
         };
+        let equalizer = {
+            let settings = lock(&self.shared.settings);
+            let setting = settings.get(&app).copied().unwrap_or_default();
+            self.shared.as_played(setting).equalizer_gains()
+        };
         let started = if duck_only {
             self.source
-                .start_relative_tap(&target.pids, gain, &target.output)
+                .start_relative_tap(&target.pids, gain, equalizer, &target.output)
         } else {
-            self.source.start_tap(&target.pids, gain, &target.output)
+            self.source
+                .start_tap(&target.pids, gain, equalizer, &target.output)
         };
         match started {
             Ok(tap) => {

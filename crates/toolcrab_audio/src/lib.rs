@@ -10,10 +10,11 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
+use toolcrab_platform::equalizer::BANDS;
 
 use service::{
-    Apply, AudioApp, AudioService, Change, Level, MAX_BALANCE, MAX_VOLUME, OwnerLookup, Setting,
-    Shared, VolumeStore,
+    Apply, AudioApp, AudioService, Change, EqChoice, Level, MAX_BALANCE, MAX_VOLUME, OwnerLookup,
+    Setting, Shared, VolumeStore,
 };
 
 /// How the mixer orders its rows (`[audio] sort`).
@@ -146,8 +147,8 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Table { command: SET },
             // Not in config.toml, so there is no value to show here.
             Value::Null,
-            "Remembered app volumes and balances (in audio/volumes.json); see audio.list, \
-             change them with audio.set, audio.balance and audio.reset.",
+            "Remembered app volumes, balances and equalizers (in audio/volumes.json); see audio.list, \
+             change them with audio.set, audio.balance, audio.equalizer and audio.reset.",
         )
         .page("Audio"),
     ]
@@ -182,6 +183,7 @@ pub const SET_OUTPUT: &str = "audio.set_output";
 pub const APP_OUTPUT: &str = "audio.app_output";
 pub const BALANCE: &str = "audio.balance";
 pub const DEVICE_BALANCE: &str = "audio.device_balance";
+pub const EQUALIZER: &str = "audio.equalizer";
 
 /// The `Feature` that runs an `AudioService` while enabled. Constructing it starts nothing.
 #[derive(Default)]
@@ -306,23 +308,84 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// Resets one app (or all with `None`) without waiting; the same path `audio.reset` uses.
-    pub fn reset(&self, bundle_id: Option<&str>) -> Result<(), String> {
-        self.shared.reset(bundle_id, Apply::Async).map(|_| ())
-    }
-
-    /// Sets an app back to 100 % and unmuted without waiting; its balance stays.
-    pub fn reset_volume(&self, bundle_id: &str) -> Result<(), String> {
+    /// Sets an app's equalizer (a preset, or `Custom` for its own curve) without waiting; the
+    /// same path `audio.equalizer` uses. Refused where this system offers no app equalizer.
+    pub fn set_equalizer(&self, bundle_id: &str, choice: EqChoice) -> Result<(), String> {
+        require_equalizer(&self.shared)?;
         self.shared
             .update(
                 bundle_id,
-                |setting| *setting = Setting::default().with_balance(setting.balance.into()),
+                |setting| *setting = setting.with_equalizer(choice),
                 Apply::Async,
             )
             .map(|_| ())
     }
 
-    /// How many apps have a remembered volume.
+    /// Sets one band (0 to `BANDS - 1`, lowest first) of an app's own curve to `db` (clamped to
+    /// ±12) and plays that curve, without waiting; from a preset the curve starts as the
+    /// preset's. The running tap takes it at once and the file is saved shortly after, so a
+    /// slider may call this on every move. Refused where this system offers no app equalizer.
+    pub fn set_equalizer_band(&self, bundle_id: &str, band: usize, db: i64) -> Result<(), String> {
+        require_equalizer(&self.shared)?;
+        if band >= BANDS {
+            return Err(format!("no equalizer band {band}; use 0 to {}", BANDS - 1));
+        }
+        self.shared
+            .update(
+                bundle_id,
+                |setting| *setting = setting.with_equalizer_band(band, db),
+                Apply::Async,
+            )
+            .map(|_| ())
+    }
+
+    /// Sets an app's whole own curve (exactly `BANDS` values in dB, each clamped to ±12) and
+    /// plays it, without waiting. Refused where this system offers no app equalizer.
+    pub fn set_equalizer_bands(&self, bundle_id: &str, bands: &[i64]) -> Result<(), String> {
+        require_equalizer(&self.shared)?;
+        let curve = curve_of(bands)?;
+        self.shared
+            .update(
+                bundle_id,
+                |setting| *setting = setting.with_equalizer_curve(curve),
+                Apply::Async,
+            )
+            .map(|_| ())
+    }
+
+    /// Whether this system offers an equalizer for one app.
+    pub fn equalizer_offered(&self) -> bool {
+        require_equalizer(&self.shared).is_ok()
+    }
+
+    /// Resets one app (or all with `None`) without waiting; the same path `audio.reset` uses.
+    pub fn reset(&self, bundle_id: Option<&str>) -> Result<(), String> {
+        self.shared.reset(bundle_id, Apply::Async).map(|_| ())
+    }
+
+    /// Sets every app back to 100 %, unmuted and centred without waiting; each keeps its
+    /// equalizer. The Settings button "Reset all" (`saved_count`).
+    pub fn reset_volumes(&self) {
+        self.shared.reset_volumes(Apply::Async);
+    }
+
+    /// Sets an app back to 100 % and unmuted without waiting; its balance and equalizer stay.
+    pub fn reset_volume(&self, bundle_id: &str) -> Result<(), String> {
+        self.shared
+            .update(
+                bundle_id,
+                |setting| {
+                    *setting = Setting {
+                        equalizer: setting.equalizer,
+                        equalizer_custom: setting.equalizer_custom,
+                        ..Setting::default().with_balance(setting.balance.into())
+                    }
+                },
+                Apply::Async,
+            )
+            .map(|_| ())
+    }
+
     /// The output devices now and the default one's UID.
     pub fn outputs(&self) -> (Vec<toolcrab_platform::OutputDevice>, Option<String>) {
         (self.shared.outputs(), self.shared.default_output())
@@ -342,6 +405,7 @@ impl AudioHandle {
             .map(|_| ())
     }
 
+    /// How many apps `reset_volumes` would change.
     pub fn saved_count(&self) -> usize {
         self.shared.saved_count()
     }
@@ -656,6 +720,32 @@ impl Feature for AudioFeature {
             }
             .logs(LogArgs::All),
             CommandSpec {
+                name: EQUALIZER.into(),
+                description: "Set an app's equalizer preset or its own curve (macOS only). `flat` \
+                              turns it off; `custom` plays the app's own curve, set with `bands`."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "app": app,
+                        "preset": { "type": "string", "enum": EqChoice::ids(), "description": "A preset's id, or `custom` for the app's own curve (as last set when `bands` is left out)." },
+                        "bands": {
+                            "anyOf": [
+                                { "type": "array", "items": { "type": "integer", "minimum": -MAX_DB, "maximum": MAX_DB }, "minItems": BANDS, "maxItems": BANDS },
+                                { "type": "string" },
+                            ],
+                            "description": "The app's own curve: 10 whole dB values, -12 to 12, lowest band (31 Hz) first; \
+                                            an array, or the numbers joined with commas. Only with `preset` `custom`, or alone.",
+                        },
+                    },
+                    "required": ["app"],
+                    "x-positional": ["app", "preset"],
+                }),
+                effect: Effect::Idempotent,
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
+            CommandSpec {
                 name: MUTE.into(),
                 description: "Mute or unmute one app's sound. Muting keeps its volume; unmuting at 0 brings back the \
                               volume it had before 0, else 100. Use this to silence music."
@@ -776,8 +866,8 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: RESET.into(),
-                description: "Reset volume, mute and balance of one app, or of every app without `app`. \
-                              Each goes back to 100 %, unmuted and centred."
+                description: "Reset volume, mute, balance and equalizer of one app, or of all without `app`. \
+                              Each goes back to 100 %, unmuted, centred and flat."
                     .into(),
                 params: json!({
                     "type": "object",
@@ -832,6 +922,14 @@ impl Feature for AudioFeature {
                         |setting| *setting = setting.with_balance(balance),
                         Apply::Wait,
                     )
+                    .map_err(fail)?;
+                Ok(app_json(&changed, None))
+            }
+            EQUALIZER => {
+                let change = equalizer_change(&self.shared, &command.args).map_err(fail)?;
+                let changed = self
+                    .shared
+                    .update(app, |setting| *setting = change(*setting), Apply::Wait)
                     .map_err(fail)?;
                 Ok(app_json(&changed, None))
             }
@@ -959,6 +1057,80 @@ fn list(shared: &Shared, only_playing: bool, all: bool) -> Value {
     )
 }
 
+/// The largest boost or cut of one band in whole dB.
+const MAX_DB: i64 = toolcrab_platform::equalizer::MAX_BAND_DB as i64;
+
+/// Refused where this system offers no app equalizer.
+fn require_equalizer(shared: &Shared) -> Result<(), String> {
+    if shared.offers(toolcrab_platform::Capability::AppEqualizer) {
+        Ok(())
+    } else {
+        Err(toolcrab_platform::Unsupported("an equalizer for one app").to_string())
+    }
+}
+
+/// The choice named `id`, where this system offers an app equalizer.
+fn equalizer_choice(shared: &Shared, id: &str) -> Result<EqChoice, String> {
+    require_equalizer(shared)?;
+    EqChoice::from_id(id).ok_or_else(|| {
+        format!(
+            "unknown equalizer preset {id:?}; use one of: {}",
+            EqChoice::ids().join(", ")
+        )
+    })
+}
+
+/// Exactly `BANDS` values as a curve.
+fn curve_of(bands: &[i64]) -> Result<[i64; BANDS], String> {
+    bands.try_into().map_err(|_| {
+        format!(
+            "the equalizer takes exactly {BANDS} bands, got {}",
+            bands.len()
+        )
+    })
+}
+
+/// What `audio.equalizer` with `args` does to a setting: `preset`, `bands` or both (`bands`
+/// only with `custom`); each band must be -12 to 12.
+fn equalizer_change(shared: &Shared, args: &Value) -> Result<impl Fn(Setting) -> Setting, String> {
+    require_equalizer(shared)?;
+    let preset = args["preset"].as_str();
+    let bands = match args.get("bands") {
+        None | Some(Value::Null) => None,
+        Some(bands) => Some(band_values(bands)?),
+    };
+    let choice = equalizer_choice(shared, preset.unwrap_or(EqChoice::Custom.id()))?;
+    if preset.is_none() && bands.is_none() {
+        return Err("give `preset`, `bands` or both".to_string());
+    }
+    if bands.is_some() && choice != EqChoice::Custom {
+        return Err("`bands` goes only with `preset` `custom` (or alone)".to_string());
+    }
+    Ok(move |setting: Setting| match bands {
+        Some(curve) => setting.with_equalizer_curve(curve),
+        None => setting.with_equalizer(choice),
+    })
+}
+
+/// `bands` of `audio.equalizer`: an array of integers or the numbers joined with commas,
+/// `BANDS` of them, each -12 to 12.
+fn band_values(bands: &Value) -> Result<[i64; BANDS], String> {
+    let wrong = || format!("`bands` must be {BANDS} whole numbers from -{MAX_DB} to {MAX_DB}");
+    let values: Vec<i64> = match bands {
+        Value::Array(items) => items.iter().map(Value::as_i64).collect::<Option<_>>(),
+        Value::String(text) => text
+            .split(',')
+            .map(|word| word.trim().parse().ok())
+            .collect::<Option<_>>(),
+        _ => None,
+    }
+    .ok_or_else(wrong)?;
+    if values.iter().any(|db| !(-MAX_DB..=MAX_DB).contains(db)) {
+        return Err(wrong());
+    }
+    curve_of(&values).map_err(|_| wrong())
+}
+
 /// One app in command results. `level` (input and output peak since the last read, 0–1) is
 /// only present for apps with a tap; it shows the gain at work.
 fn app_json(app: &AudioApp, levels: Option<toolcrab_platform::TapLevels>) -> Value {
@@ -971,6 +1143,8 @@ fn app_json(app: &AudioApp, levels: Option<toolcrab_platform::TapLevels>) -> Val
         "volume": app.volume,
         "muted": app.muted,
         "balance": app.balance,
+        "equalizer": app.equalizer.id(),
+        "equalizer_bands": app.equalizer_bands,
         "controllable": app.controllable,
         "reason": app.reason,
     });
@@ -987,6 +1161,7 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
     use toolcrab_core::duck::{DuckHold, Ducking};
     use toolcrab_core::{ErrorCode, Registry};
+    use toolcrab_platform::equalizer::EqPreset;
     use toolcrab_platform::{
         AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, Pid,
         TapError, TapMeter, VolumeTap,
@@ -1014,9 +1189,10 @@ pub(crate) mod tests {
         outputs: Vec<toolcrab_platform::OutputDevice>,
         /// Each `set_default_output` call, in order.
         default_calls: Vec<String>,
-        /// Every `start_tap` call, in order, and when it came.
+        /// Every `start_tap` call, in order, when it came and the equalizer it was given.
         started: Vec<Vec<u32>>,
         started_at: Vec<std::time::Instant>,
+        started_equalizers: Vec<toolcrab_platform::equalizer::EqGains>,
         fail_with: Option<TapError>,
         /// A device every tap towards fails on.
         fail_on: Option<String>,
@@ -1298,6 +1474,29 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// The live tap meter of `pids`.
+        fn tap_meter(&self, pids: &[u32]) -> Arc<TapMeter> {
+            let state = self.0.lock().unwrap();
+            let tap = state
+                .taps
+                .iter()
+                .find(|(tapped, ..)| tapped.as_slice() == pids);
+            tap.expect("a tap on these pids").1.clone()
+        }
+
+        /// Live taps as (pids, equalizer generation, gains).
+        fn tap_equalizers(&self) -> Vec<(Vec<u32>, u32, toolcrab_platform::equalizer::EqGains)> {
+            let state = self.0.lock().unwrap();
+            state
+                .taps
+                .iter()
+                .map(|(pids, meter, _)| {
+                    let (generation, gains) = meter.equalizer();
+                    (pids.clone(), generation, gains)
+                })
+                .collect()
+        }
+
         fn fail_taps(&self, error: Option<TapError>) {
             self.0.lock().unwrap().fail_with = error;
         }
@@ -1321,11 +1520,13 @@ pub(crate) mod tests {
             &self,
             pids: &[Pid],
             gain: f32,
+            equalizer: toolcrab_platform::equalizer::EqGains,
             output: &str,
         ) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
             state.started.push(raw(pids));
             state.started_at.push(std::time::Instant::now());
+            state.started_equalizers.push(equalizer);
             if let Some(error) = &state.fail_with {
                 return Err(error.clone());
             }
@@ -1333,6 +1534,7 @@ pub(crate) mod tests {
                 return Err(TapError::NoOutputDevice);
             }
             let meter = Arc::new(TapMeter::new(gain));
+            meter.set_equalizer(equalizer);
             state
                 .taps
                 .push((raw(pids), meter.clone(), output.to_string()));
@@ -1350,9 +1552,10 @@ pub(crate) mod tests {
             &self,
             pids: &[Pid],
             gain: f32,
+            equalizer: toolcrab_platform::equalizer::EqGains,
             output: &str,
         ) -> Result<Box<dyn VolumeTap>, TapError> {
-            let tap = self.start_tap(pids, gain, output)?;
+            let tap = self.start_tap(pids, gain, equalizer, output)?;
             tap.meter().set_relative(true);
             Ok(tap)
         }
@@ -2841,7 +3044,9 @@ pub(crate) mod tests {
             apps[0],
             json!({
                 "name": "Browser", "bundle_id": "com.example.Browser", "pid": 100, "playing": true,
-                "audible": null, "volume": 100, "muted": false, "balance": 0, "controllable": true,
+                "audible": null, "volume": 100, "muted": false, "balance": 0, "equalizer": "flat",
+                "equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "controllable": true,
                 "reason": null,
             })
         );
@@ -3820,10 +4025,117 @@ pub(crate) mod tests {
         );
         wait_until("two taps", || setup.source.taps().len() == 2);
         assert!(setup.handle.has_taps());
-        setup.handle.reset(None).unwrap();
+        setup.handle.reset_volumes();
         assert_eq!(setup.handle.saved_count(), 0);
         wait_until("no taps", || setup.source.taps().is_empty());
         assert!(!setup.handle.has_taps());
+        let saved = saved_file(&setup.dir);
+        assert!(
+            saved.is_none_or(|saved| saved["apps"].as_object().is_none_or(|apps| apps.is_empty())),
+            "nothing left to remember"
+        );
+    }
+
+    #[test]
+    fn ui_reset_all_keeps_each_equalizer_and_counts_only_what_it_changes() {
+        let mut setup = setup("au-ui-reset-eq");
+        started(&mut setup);
+        setup
+            .handle
+            .set_equalizer("com.example.Browser", EqPreset::Rock.into())
+            .unwrap();
+        assert_eq!(setup.handle.saved_count(), 0, "an equalizer alone");
+        let curve = [3, 0, 0, -2, 0, 0, 0, 0, 0, 6];
+        setup.handle.set_volume("com.apple.Music", 40).unwrap();
+        setup.handle.set_balance("com.apple.Music", -30).unwrap();
+        setup
+            .handle
+            .set_equalizer_bands("com.apple.Music", &curve)
+            .unwrap();
+        assert_eq!(setup.handle.saved_count(), 1);
+        wait_until("two taps", || setup.source.taps().len() == 2);
+
+        setup.handle.reset_volumes();
+        assert_eq!(setup.handle.saved_count(), 0);
+        let music = app_named(&setup, "com.apple.Music");
+        assert_eq!((music.volume, music.muted, music.balance), (100, false, 0));
+        assert_eq!(music.equalizer, EqChoice::Custom, "the choice stays");
+        assert_eq!(
+            music.equalizer_bands,
+            curve.map(|db| db as i8),
+            "and the curve"
+        );
+        let browser = app_named(&setup, "com.example.Browser");
+        assert_eq!(browser.equalizer, EqPreset::Rock.into(), "untouched");
+        drained(&setup);
+        let played: Vec<_> = setup
+            .source
+            .tap_equalizers()
+            .into_iter()
+            .map(|(pids, _, gains)| (pids, gains))
+            .collect();
+        let own = toolcrab_platform::equalizer::EqGains(curve.map(|db| db as f32));
+        assert!(played.contains(&(vec![200], own)), "{played:?}");
+        assert_eq!(
+            played.len(),
+            2,
+            "both taps play their equalizer: {played:?}"
+        );
+        assert_eq!(
+            setup
+                .source
+                .tap_balances()
+                .iter()
+                .find(|(pids, ..)| *pids == [200])
+                .unwrap()
+                .1,
+            1.0
+        );
+    }
+
+    /// One second of input buffers at 48 kHz whose last frames are zeros after sound.
+    fn starve(meter: &TapMeter) {
+        let mut buffer = vec![0.25f32; 1024];
+        buffer[1016..].fill(0.0);
+        for _ in 0..94 {
+            meter.note_input(&buffer, 2);
+        }
+    }
+
+    #[test]
+    fn a_starved_tap_is_rebuilt_at_most_once_a_minute_and_alone() {
+        let mut setup = setup("au-starved");
+        started(&mut setup);
+        setup.handle.set_volume("com.apple.Music", 30).unwrap();
+        setup.handle.set_muted("com.example.Browser", true).unwrap();
+        wait_until("two taps", || setup.source.taps().len() == 2);
+        let mut before = setup.source.taps();
+        before.sort_by(|a, b| a.0.cmp(&b.0));
+        let browser = before
+            .iter()
+            .find(|(pids, _)| *pids != [200])
+            .unwrap()
+            .0
+            .clone();
+        let starts = |pids: &[u32]| setup.source.started_at(pids).len();
+        assert_eq!((starts(&[200]), starts(&browser)), (1, 1));
+
+        let old = setup.source.tap_meter(&[200]);
+        starve(&old);
+        wait_until("rebuilt", || starts(&[200]) == 2);
+        drained(&setup);
+        let new = setup.source.tap_meter(&[200]);
+        assert!(!Arc::ptr_eq(&old, &new), "a new tap");
+        let mut after = setup.source.taps();
+        after.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(after, before, "the same taps at the same gains");
+
+        starve(&new);
+        std::thread::sleep(Duration::from_millis(300));
+        drained(&setup);
+        assert_eq!(starts(&[200]), 2, "not again within a minute");
+        assert_eq!(starts(&browser), 1, "the other app's tap is untouched");
+        assert!(Arc::ptr_eq(&new, &setup.source.tap_meter(&[200])));
     }
 
     #[test]
@@ -4038,10 +4350,19 @@ pub(crate) mod tests {
 
     /// `setup` on a system offering `capabilities`, Music saved at 150 % as after a restart.
     fn boosted_music(name: &str, capabilities: toolcrab_platform::Capabilities) -> Setup {
+        saved_music(name, r#"{"volume":150,"muted":false}"#, capabilities)
+    }
+
+    /// A setup whose volumes file holds Music's `entry` (JSON), on a system with `capabilities`.
+    fn saved_music(
+        name: &str,
+        entry: &str,
+        capabilities: toolcrab_platform::Capabilities,
+    ) -> Setup {
         let dir = TempDir::new(name);
         std::fs::write(
             dir.path().join("volumes.json"),
-            r#"{"version":1,"apps":{"com.apple.Music":{"volume":150,"muted":false}}}"#,
+            format!(r#"{{"version":1,"apps":{{"com.apple.Music":{entry}}}}}"#),
         )
         .unwrap();
         let source = FakeSource::default();
@@ -4337,6 +4658,485 @@ pub(crate) mod tests {
         assert_eq!(centred["balance"], 0);
         wait_until("tap removed", || setup.source.taps().is_empty());
         assert_eq!(setup.handle.saved_count(), 0);
+    }
+
+    #[test]
+    fn an_equalizer_preset_alone_taps_the_app_and_a_change_reaches_the_same_tap() {
+        let mut setup = setup("au-app-eq");
+        started(&mut setup);
+        let set = |setup: &mut Setup, preset: Value| {
+            run(
+                &mut setup.registry,
+                EQUALIZER,
+                json!({ "app": "Music", "preset": preset }),
+            )
+        };
+        let rock = set(&mut setup, json!("rock")).unwrap();
+        assert_eq!(rock["equalizer"], "rock");
+        assert_eq!(
+            (rock["volume"].clone(), rock["balance"].clone()),
+            (json!(100), json!(0))
+        );
+        assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, 0.0)]);
+        let [(_, first, gains)] = setup.source.tap_equalizers()[..] else {
+            panic!("one tap");
+        };
+        assert_eq!(gains, EqPreset::Rock.gains());
+        set(&mut setup, json!("vocal")).unwrap();
+        let [(_, second, gains)] = setup.source.tap_equalizers()[..] else {
+            panic!("one tap");
+        };
+        assert_eq!(gains, EqPreset::Vocal.gains());
+        assert!(second > first, "the generation moves");
+        assert_eq!(setup.source.started().len(), 1, "not rebuilt");
+        for bad in [json!("disco"), json!("Rock"), json!(3), json!(null)] {
+            assert!(set(&mut setup, bad.clone()).is_err(), "{bad}");
+        }
+        assert_eq!(
+            music(&setup).equalizer,
+            EqPreset::Vocal.into(),
+            "refused: unchanged"
+        );
+        let unknown = set(&mut setup, json!("disco")).unwrap_err().message;
+        for preset in EqPreset::ALL {
+            assert!(unknown.contains(preset.id()), "{unknown}");
+        }
+        setup
+            .handle
+            .set_equalizer("com.apple.Music", EqPreset::BassBoost.into())
+            .unwrap();
+        assert_eq!(music(&setup).equalizer, EqPreset::BassBoost.into());
+        assert_eq!(setup.handle.saved_count(), 0, "Reset all would leave it");
+        let file = setup.dir.path().join("volumes.json");
+        wait_until("saved", || {
+            std::fs::read_to_string(&file).is_ok_and(|saved| saved.contains(r#""bass_boost""#))
+        });
+        assert_eq!(set(&mut setup, json!("flat")).unwrap()["equalizer"], "flat");
+        wait_until("tap removed", || setup.source.taps().is_empty());
+        assert_eq!(setup.handle.saved_count(), 0);
+    }
+
+    #[test]
+    fn a_saved_preset_starts_its_tap_with_those_gains_and_volume_reset_keeps_it() {
+        let dir = TempDir::new("au-app-eq-saved");
+        std::fs::write(
+            dir.path().join("volumes.json"),
+            r#"{"version":1,"apps":{"com.apple.Music":{"volume":60,"muted":false,"equalizer":"jazz"}}}"#,
+        )
+        .unwrap();
+        let source = FakeSource::default();
+        let feature = AudioFeature {
+            fake: Some((source.clone(), Arc::new(owners), dir.path().to_path_buf())),
+            ..AudioFeature::default()
+        };
+        let handle = feature.audio_handle();
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        let mut setup = Setup {
+            registry,
+            source,
+            handle,
+            dir,
+        };
+        started(&mut setup);
+        wait_until("tap", || setup.source.taps().len() == 1);
+        assert_eq!(
+            setup.source.0.lock().unwrap().started_equalizers,
+            [EqPreset::Jazz.gains()],
+            "given as the tap is made, before its first buffer"
+        );
+        assert_eq!(setup.source.tap_equalizers()[0].2, EqPreset::Jazz.gains());
+        setup.handle.reset_volume("com.apple.Music").unwrap();
+        assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, 0.0)]);
+        assert_eq!(
+            music(&setup).equalizer,
+            EqPreset::Jazz.into(),
+            "the preset stays"
+        );
+        assert_eq!(setup.source.tap_equalizers()[0].2, EqPreset::Jazz.gains());
+        run(&mut setup.registry, RESET, json!({ "app": "Music" })).unwrap();
+        wait_until("tap removed", || setup.source.taps().is_empty());
+        assert_eq!(music(&setup).equalizer, EqPreset::Flat.into());
+    }
+
+    #[test]
+    fn without_an_app_equalizer_a_preset_is_refused_and_nothing_is_stored() {
+        let mut setup = boosted_music(
+            "au-app-eq-absent",
+            native_boost().with(
+                toolcrab_platform::Capability::AppEqualizer,
+                toolcrab_platform::Support::Absent,
+            ),
+        );
+        started(&mut setup);
+        assert!(!setup.handle.equalizer_offered());
+        let refused = setup
+            .handle
+            .set_equalizer("com.apple.Music", EqPreset::Rock.into())
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            toolcrab_platform::Unsupported("an equalizer for one app").to_string()
+        );
+        let command = run(
+            &mut setup.registry,
+            EQUALIZER,
+            json!({ "app": "Music", "preset": "rock" }),
+        )
+        .unwrap_err();
+        assert_eq!(command.message, refused);
+        assert_eq!(music(&setup).equalizer, EqPreset::Flat.into());
+        let saved = std::fs::read_to_string(setup.dir.path().join("volumes.json")).unwrap();
+        assert!(!saved.contains("equalizer"), "{saved}");
+        assert!(
+            setup
+                .source
+                .tap_equalizers()
+                .iter()
+                .all(|(_, _, gains)| gains.is_flat())
+        );
+    }
+
+    #[test]
+    fn band_edits_start_from_the_preset_reach_the_same_tap_and_the_last_is_saved() {
+        let mut setup = setup("au-app-eq-band");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        handle
+            .set_equalizer("com.apple.Music", EqPreset::Rock.into())
+            .unwrap();
+        wait_until("tap", || setup.source.taps().len() == 1);
+        let generation = || setup.source.tap_equalizers()[0].1;
+        let before = generation();
+        handle.set_equalizer_band("com.apple.Music", 5, 7).unwrap();
+        let app = music(&setup);
+        assert_eq!(app.equalizer, EqChoice::Custom);
+        assert_eq!(
+            app.equalizer_bands,
+            [5, 4, 3, 1, -1, 7, 1, 3, 4, 5],
+            "rock, band 5 moved"
+        );
+        assert_eq!(generation(), before + 1);
+        // A drag: many quick edits, each value reaching the running tap.
+        let mut last = generation();
+        for db in -12..=12 {
+            handle.set_equalizer_band("com.apple.Music", 0, db).unwrap();
+            assert_eq!(generation(), last + 1, "{db}");
+            last = generation();
+        }
+        handle.set_equalizer_band("com.apple.Music", 0, 12).unwrap();
+        assert_eq!(generation(), last, "the same value again");
+        assert_eq!(setup.source.started().len(), 1, "never rebuilt");
+        for (db, played) in [
+            (-13, -12),
+            (13, 12),
+            (i64::MIN, -12),
+            (i64::MAX, 12),
+            (-12, -12),
+        ] {
+            handle.set_equalizer_band("com.apple.Music", 9, db).unwrap();
+            assert_eq!(music(&setup).equalizer_bands[9], played, "{db}");
+        }
+        assert_eq!(
+            setup.source.tap_equalizers()[0].2.0[9],
+            -12.0,
+            "the tap plays the curve"
+        );
+        let error = handle
+            .set_equalizer_band("com.apple.Music", 10, 0)
+            .unwrap_err();
+        assert!(error.contains("0 to 9"), "{error}");
+        assert_eq!(
+            music(&setup).equalizer_bands,
+            [12, 4, 3, 1, -1, 7, 1, 3, 4, -12]
+        );
+        wait_until("saved", || {
+            saved_file(&setup.dir).is_some_and(|file| {
+                file["apps"]["com.apple.Music"]["equalizer_custom"]
+                    == json!([12, 4, 3, 1, -1, 7, 1, 3, 4, -12])
+            })
+        });
+        assert_eq!(
+            saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"]["equalizer"],
+            "custom"
+        );
+        // A preset again keeps the curve for "Custom".
+        handle
+            .set_equalizer("com.apple.Music", EqPreset::Jazz.into())
+            .unwrap();
+        assert_eq!(
+            music(&setup).equalizer_bands,
+            [3, 2, 1, 2, -1, -1, 0, 1, 2, 3]
+        );
+        handle
+            .set_equalizer("com.apple.Music", EqChoice::Custom)
+            .unwrap();
+        assert_eq!(
+            music(&setup).equalizer_bands,
+            [12, 4, 3, 1, -1, 7, 1, 3, 4, -12]
+        );
+        // From Custom a band edit moves only that band.
+        handle.set_equalizer_band("com.apple.Music", 4, 2).unwrap();
+        assert_eq!(
+            music(&setup).equalizer_bands,
+            [12, 4, 3, 1, 2, 7, 1, 3, 4, -12]
+        );
+        let error = handle
+            .set_equalizer_bands("com.apple.Music", &[1; 9])
+            .unwrap_err();
+        assert!(error.contains("exactly 10"), "{error}");
+        assert!(
+            handle
+                .set_equalizer_bands("com.apple.Music", &[1; 11])
+                .is_err()
+        );
+        handle
+            .set_equalizer_bands("com.apple.Music", &[0; 10])
+            .unwrap();
+        let app = music(&setup);
+        assert_eq!(
+            (app.equalizer, app.equalizer_bands),
+            (EqChoice::Custom, [0; 10])
+        );
+        wait_until("flat custom: no tap", || setup.source.taps().is_empty());
+        handle
+            .set_equalizer_bands("com.apple.Music", &[-20, 20, 0, 0, 0, 0, 0, 0, 0, 1])
+            .unwrap();
+        assert_eq!(
+            music(&setup).equalizer_bands,
+            [-12, 12, 0, 0, 0, 0, 0, 0, 0, 1]
+        );
+        wait_until("a custom curve taps the app", || {
+            setup.source.taps().len() == 1
+        });
+    }
+
+    #[test]
+    fn an_all_zero_curve_stays_custom_and_saves_no_curve() {
+        let mut setup = setup("au-app-eq-zero");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let saved_music = |setup: &Setup| {
+            saved_file(&setup.dir).map(|file| file["apps"]["com.apple.Music"].clone())
+        };
+        let curve = [-12, 0, 0, 0, 5, 0, 0, 0, 0, 12];
+        handle
+            .set_equalizer_bands("com.apple.Music", &curve)
+            .unwrap();
+        wait_until("the curve saved", || {
+            saved_music(&setup).is_some_and(|app| app["equalizer_custom"] == json!(curve))
+        });
+        wait_until("a custom curve taps the app", || {
+            setup.source.taps().len() == 1
+        });
+        handle
+            .set_equalizer_bands("com.apple.Music", &[0; 10])
+            .unwrap();
+        let app = music(&setup);
+        assert_eq!(
+            (app.equalizer, app.equalizer_bands),
+            (EqChoice::Custom, [0; 10])
+        );
+        wait_until("zeros saved as no curve", || {
+            saved_music(&setup).is_some_and(|app| {
+                app["equalizer"] == "custom" && app.get("equalizer_custom").is_none()
+            })
+        });
+        wait_until("flat custom: no tap", || setup.source.taps().is_empty());
+        // Under a preset the same call drops the preset for a flat Custom.
+        handle
+            .set_equalizer_bands("com.apple.Music", &curve)
+            .unwrap();
+        handle
+            .set_equalizer("com.apple.Music", EqPreset::Jazz.into())
+            .unwrap();
+        handle
+            .set_equalizer_bands("com.apple.Music", &[0; 10])
+            .unwrap();
+        let app = music(&setup);
+        assert_eq!(
+            (app.equalizer, app.equalizer_bands),
+            (EqChoice::Custom, [0; 10])
+        );
+        handle
+            .set_equalizer("com.apple.Music", EqPreset::Rock.into())
+            .unwrap();
+        handle
+            .set_equalizer("com.apple.Music", EqChoice::Custom)
+            .unwrap();
+        assert_eq!(
+            music(&setup).equalizer_bands,
+            [0; 10],
+            "the kept curve is gone"
+        );
+    }
+
+    #[test]
+    fn the_equalizer_command_takes_bands_only_with_custom() {
+        let mut setup = setup("au-app-eq-bands");
+        started(&mut setup);
+        let set = |setup: &mut Setup, args: Value| {
+            let mut args = args;
+            args["app"] = json!("Music");
+            run(&mut setup.registry, EQUALIZER, args)
+        };
+        let curve = json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        let refused = set(&mut setup, json!({ "preset": "rock", "bands": curve })).unwrap_err();
+        assert!(refused.message.contains("only with"), "{}", refused.message);
+        // An explicit null counts as absent.
+        for neither in [json!({}), json!({ "bands": null })] {
+            let error = set(&mut setup, neither.clone()).unwrap_err();
+            assert!(
+                error.message.contains("give"),
+                "{neither}: {}",
+                error.message
+            );
+        }
+        for neither in [
+            json!({ "preset": null }),
+            json!({ "preset": null, "bands": null }),
+        ] {
+            let error = equalizer_change(&setup.handle.shared, &neither).err();
+            assert_eq!(
+                error.as_deref(),
+                Some("give `preset`, `bands` or both"),
+                "{neither}"
+            );
+        }
+        for bad in [
+            json!([1, 2, 3]),
+            json!([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            json!([0, 0, 0, 0, 0, 0, 0, 0, 0, 13]),
+            json!([-13, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            json!([0, 0, 0, 0, 0, 0, 0, 0, 0, 1.5]),
+            json!([0, 0, 0, 0, 0, 0, 0, 0, 0, "1"]),
+            json!("1,2,3"),
+            json!("a,b,c,d,e,f,g,h,i,j"),
+            json!(5),
+        ] {
+            let error = set(&mut setup, json!({ "preset": "custom", "bands": bad })).unwrap_err();
+            assert!(
+                error.message.contains("10 whole numbers"),
+                "{bad}: {}",
+                error.message
+            );
+        }
+        assert_eq!(music(&setup).equalizer, EqChoice::default(), "all refused");
+        let rock = set(&mut setup, json!({ "preset": "rock", "bands": null })).unwrap();
+        assert_eq!(rock["equalizer"], "rock");
+        let done = set(&mut setup, json!({ "preset": "custom", "bands": curve })).unwrap();
+        assert_eq!(done["equalizer"], "custom");
+        assert_eq!(
+            done["equalizer_bands"],
+            json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        );
+        let alone = set(&mut setup, json!({ "bands": "-12, 0,0,0,0,0,0,0,0, 12" })).unwrap();
+        assert_eq!(
+            alone["equalizer_bands"],
+            json!([-12, 0, 0, 0, 0, 0, 0, 0, 0, 12])
+        );
+        let preset = set(&mut setup, json!({ "preset": "bass_boost" })).unwrap();
+        assert_eq!(preset["equalizer"], "bass_boost");
+        assert_eq!(
+            preset["equalizer_bands"],
+            json!([6, 5, 4, 2, 0, 0, 0, 0, 0, 0])
+        );
+        let back = set(&mut setup, json!({ "preset": "custom" })).unwrap();
+        assert_eq!(
+            back["equalizer_bands"],
+            json!([-12, 0, 0, 0, 0, 0, 0, 0, 0, 12]),
+            "the kept curve"
+        );
+        let listed = run(&mut setup.registry, LIST, json!({})).unwrap();
+        let row = listed
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row["bundle_id"] == "com.apple.Music")
+            })
+            .unwrap();
+        assert_eq!(row["equalizer"], "custom");
+        assert_eq!(
+            row["equalizer_bands"],
+            json!([-12, 0, 0, 0, 0, 0, 0, 0, 0, 12])
+        );
+        // The volume reset keeps the curve; `audio.reset` clears it.
+        setup.handle.reset_volume("com.apple.Music").unwrap();
+        assert_eq!(
+            music(&setup).equalizer_bands,
+            [-12, 0, 0, 0, 0, 0, 0, 0, 0, 12]
+        );
+        setup
+            .handle
+            .set_equalizer("com.apple.Music", EqPreset::Flat.into())
+            .unwrap();
+        run(&mut setup.registry, RESET, json!({ "app": "Music" })).unwrap();
+        setup
+            .handle
+            .set_equalizer("com.apple.Music", EqChoice::Custom)
+            .unwrap();
+        assert_eq!(
+            music(&setup).equalizer_bands,
+            [0; 10],
+            "the reset cleared the kept curve"
+        );
+    }
+
+    #[test]
+    fn without_an_app_equalizer_a_stored_one_starts_no_tap_and_stays_in_the_file() {
+        let mut setup = saved_music(
+            "au-app-eq-elsewhere",
+            r#"{"volume":100,"muted":false,"equalizer":"custom","equalizer_custom":[3,0,0,0,0,0,0,0,0,0]}"#,
+            native_boost().with(
+                toolcrab_platform::Capability::AppEqualizer,
+                toolcrab_platform::Support::Absent,
+            ),
+        );
+        started(&mut setup);
+        assert!(
+            setup.source.taps().is_empty(),
+            "no tap for the equalizer alone"
+        );
+        let app = music(&setup);
+        assert_eq!(
+            (app.equalizer, app.equalizer_bands),
+            (EqChoice::default(), [0; 10])
+        );
+        for refused in [
+            setup.handle.set_equalizer_band("com.apple.Music", 0, 3),
+            setup
+                .handle
+                .set_equalizer_bands("com.apple.Music", &[0; 10]),
+            setup
+                .handle
+                .set_equalizer("com.apple.Music", EqChoice::Custom),
+        ] {
+            assert_eq!(
+                refused.unwrap_err(),
+                toolcrab_platform::Unsupported("an equalizer for one app").to_string()
+            );
+        }
+        setup.handle.set_balance("com.apple.Music", 50).unwrap();
+        wait_until("balance tap", || setup.source.taps().len() == 1);
+        assert!(
+            setup.source.tap_equalizers()[0].2.is_flat(),
+            "the tap plays flat"
+        );
+        wait_until("saved", || {
+            saved_file(&setup.dir)
+                .is_some_and(|file| file["apps"]["com.apple.Music"]["balance"] == 50)
+        });
+        let saved = &saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"];
+        assert_eq!(
+            saved["equalizer"], "custom",
+            "kept for the system it came from"
+        );
+        assert_eq!(
+            saved["equalizer_custom"],
+            json!([3, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+        setup.handle.set_balance("com.apple.Music", 0).unwrap();
+        wait_until("tap removed", || setup.source.taps().is_empty());
     }
 
     #[test]
