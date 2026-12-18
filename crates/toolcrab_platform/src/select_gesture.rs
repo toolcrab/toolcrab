@@ -1,7 +1,7 @@
 //! A finished text selection told from the left mouse button's presses, drags and releases
 //! alone (`SelectGesture`), and the loop that feeds it from an OS event channel
 //! (`pump_gestures`): the OS layers only report what the mouse did and where the windows and
-//! displays are, this decides when a read is worth doing and whether a window moved under the press
+//! which of them are full screen, this decides when a read is worth doing and whether a window moved under the press
 //! (`press_window`).
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -21,8 +21,8 @@ pub const TITLE_BAR: f64 = 28.0;
 /// How far outside a window's edge, in points, a press may still grab it to resize it.
 pub const EDGE: f64 = 6.0;
 /// How far, in points, each edge of a window may lie from a display's edge for the window to
-/// cover that display (full screen); also how far each edge of such a window may shift during
-/// a press without it counting as a move.
+/// cover that display (`covers_display`); also how far each edge of a full-screen window may
+/// shift during a press without it counting as a move.
 pub const FULL_SCREEN_SLACK: f64 = 2.0;
 
 /// What the left mouse button did, in global screen points (top-left origin, y down). Other
@@ -68,8 +68,6 @@ pub struct SelectGesture {
     scheduled: Option<(SelectionGesture, Duration)>,
     /// The windows on screen at the press in progress, front to back, and at its release.
     windows: (Option<Vec<WindowFrame>>, Option<Vec<WindowFrame>>),
-    /// The displays' frames at the press in progress.
-    displays: Vec<ScreenRect>,
 }
 
 impl SelectGesture {
@@ -82,15 +80,12 @@ impl SelectGesture {
             last_click: None,
             scheduled: None,
             windows: (None, None),
-            displays: Vec::new(),
         }
     }
 
-    /// The windows on screen right after the press fed last, front to back, and the displays'
-    /// frames.
-    pub fn pressed_over(&mut self, windows: Vec<WindowFrame>, displays: Vec<ScreenRect>) {
+    /// The windows on screen right after the press fed last, front to back.
+    pub fn pressed_over(&mut self, windows: Vec<WindowFrame>) {
         self.windows = (Some(windows), None);
-        self.displays = displays;
     }
 
     /// The windows on screen right before the release fed next.
@@ -135,7 +130,7 @@ impl SelectGesture {
                 self.last_click = (!press.dragged).then_some(press);
                 let window = match std::mem::take(&mut self.windows) {
                     (Some(pressed), Some(released)) => {
-                        press_window(press.from, &pressed, &released, &self.displays)
+                        press_window(press.from, &pressed, &released)
                     }
                     _ => PressWindow::Unknown,
                 };
@@ -181,6 +176,12 @@ fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
+/// Whether `frame` covers one of `displays` (their frames): each of its edges lies within
+/// `FULL_SCREEN_SLACK` of the same edge of that display.
+pub fn covers_display(frame: ScreenRect, displays: &[ScreenRect]) -> bool {
+    displays.iter().any(|display| near(frame, *display))
+}
+
 /// Whether every edge of `frame` lies within `FULL_SCREEN_SLACK` of the same edge of `other`.
 fn near(frame: ScreenRect, other: ScreenRect) -> bool {
     let edges = |rect: ScreenRect| [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
@@ -193,19 +194,17 @@ fn near(frame: ScreenRect, other: ScreenRect) -> bool {
 /// What the window under a press at `from` did: `Moved` when any window whose frame, grown by
 /// `EDGE`, holds `from` in `pressed` (the windows at the press, front to back) has another
 /// frame in `released` (a window that closed meanwhile did not move); else where in the
-/// frontmost window holding `from` the press landed. A window that covers one of `displays`
-/// (`FULL_SCREEN_SLACK`) at the press or at the release has no title bar, and a shift of its
-/// edges within that slack is no move (activating a full-screen window may redraw its frame).
+/// frontmost window holding `from` the press landed. A window told full screen at the press or
+/// at the release has no title bar, and a shift of its edges within `FULL_SCREEN_SLACK` is no
+/// move (activating a full-screen window may redraw its frame).
 pub fn press_window(
     from: (f64, f64),
     pressed: &[WindowFrame],
     released: &[WindowFrame],
-    displays: &[ScreenRect],
 ) -> PressWindow {
-    let full_screen = |frame: ScreenRect| displays.iter().any(|display| near(frame, *display));
     let later = |window: &WindowFrame| released.iter().find(|now| now.id == window.id);
     let covers = |window: &WindowFrame| {
-        full_screen(window.frame) || later(window).is_some_and(|now| full_screen(now.frame))
+        window.full_screen || later(window).is_some_and(|now| now.full_screen)
     };
     let holds = |window: &WindowFrame, margin: f64| {
         let frame = window.frame;
@@ -236,24 +235,16 @@ pub fn press_window(
 
 /// Feeds `events` (what the left button did and when) to a `SelectGesture` with
 /// `double_click`, with `windows` (those on screen now, front to back) asked right after each
-/// press and before each release and `displays` (their frames) after each press, and calls
+/// press and before each release, and calls
 /// `on_gesture` with each gesture once it is due. Returns when every sender is gone, dropping
 /// an end still waiting. Blocks: for its own thread.
 pub fn pump_gestures(
     events: Receiver<(GestureInput, Instant)>,
     double_click: Duration,
     windows: impl Fn() -> Vec<WindowFrame>,
-    displays: impl Fn() -> Vec<ScreenRect>,
     on_gesture: impl Fn(SelectionGesture),
 ) {
-    pump_gestures_except(
-        events,
-        double_click,
-        windows,
-        displays,
-        |_| false,
-        on_gesture,
-    );
+    pump_gestures_except(events, double_click, windows, |_| false, on_gesture);
 }
 
 /// `pump_gestures` where a press at a point `ours` holds (a window of Toolcrab's own, which a
@@ -263,7 +254,6 @@ pub fn pump_gestures_except(
     events: Receiver<(GestureInput, Instant)>,
     double_click: Duration,
     windows: impl Fn() -> Vec<WindowFrame>,
-    displays: impl Fn() -> Vec<ScreenRect>,
     ours: impl Fn((f64, f64)) -> bool,
     on_gesture: impl Fn(SelectionGesture),
 ) {
@@ -283,7 +273,7 @@ pub fn pump_gestures_except(
             Ok((input @ GestureInput::Down { .. }, at)) => {
                 skipping = false;
                 gesture.feed(input, since(at));
-                gesture.pressed_over(windows(), displays());
+                gesture.pressed_over(windows());
             }
             Ok((input @ GestureInput::Up { .. }, at)) => {
                 gesture.released_over(windows());
@@ -360,7 +350,7 @@ mod tests {
         let front = window(1, 100.0, 100.0, 400.0, 300.0);
         let mut gesture = SelectGesture::new(DOUBLE);
         gesture.feed(down(200.0, 200.0), ms(1_000));
-        gesture.pressed_over(vec![front], Vec::new());
+        gesture.pressed_over(vec![front]);
         gesture.released_over(vec![front]);
         gesture.feed(Up { at: (202.0, 201.0) }, ms(1_080));
         assert_eq!(gesture.next_due(), Some(ms(1_080)), "no settle");
@@ -695,9 +685,7 @@ mod tests {
         let (events, inputs) = std::sync::mpsc::channel();
         let (ends, reported) = std::sync::mpsc::channel();
         let pumping = std::thread::spawn(move || {
-            pump_gestures(inputs, DOUBLE, Vec::new, Vec::new, move |end| {
-                ends.send(end).unwrap()
-            });
+            pump_gestures(inputs, DOUBLE, Vec::new, move |end| ends.send(end).unwrap());
         });
         let start = Instant::now();
         events.send((down(0.0, 0.0), start)).unwrap();
@@ -729,6 +717,15 @@ mod tests {
                 width,
                 height,
             },
+            full_screen: false,
+        }
+    }
+
+    /// `window` as an OS layer that tells a window covering one of `displays` full screen.
+    fn told(window: WindowFrame, displays: &[ScreenRect]) -> WindowFrame {
+        WindowFrame {
+            full_screen: covers_display(window.frame, displays),
+            ..window
         }
     }
 
@@ -737,7 +734,7 @@ mod tests {
         let front = window(1, 100.0, 100.0, 400.0, 300.0);
         let behind = window(2, 0.0, 0.0, 1000.0, 800.0);
         let both = [front, behind];
-        let at = |y: f64| press_window((200.0, y), &both, &both, &[]);
+        let at = |y: f64| press_window((200.0, y), &both, &both);
         assert_eq!(at(100.0), PressWindow::TitleBar, "the top edge");
         assert_eq!(at(127.9), PressWindow::TitleBar, "just inside the bar");
         assert_eq!(at(128.0), PressWindow::Content, "just below the bar");
@@ -748,19 +745,16 @@ mod tests {
             "below the front window: the content of the one behind"
         );
         assert_eq!(
-            press_window((200.0, 20.0), &both, &both, &[]),
+            press_window((200.0, 20.0), &both, &both),
             PressWindow::TitleBar,
             "the title bar of the one behind"
         );
         assert_eq!(
-            press_window((2000.0, 20.0), &both, &both, &[]),
+            press_window((2000.0, 20.0), &both, &both),
             PressWindow::Unknown,
             "in no window"
         );
-        assert_eq!(
-            press_window((200.0, 200.0), &[], &[], &[]),
-            PressWindow::Unknown
-        );
+        assert_eq!(press_window((200.0, 200.0), &[], &[]), PressWindow::Unknown);
     }
 
     #[test]
@@ -771,7 +765,7 @@ mod tests {
         let other = window(2, 600.0, 600.0, 100.0, 100.0);
         let other_moved = window(2, 650.0, 600.0, 100.0, 100.0);
         let press = |from: (f64, f64), released: &[WindowFrame]| {
-            press_window(from, &[before, other], released, &[])
+            press_window(from, &[before, other], released)
         };
         assert_eq!(press((110.0, 105.0), &[moved, other]), PressWindow::Moved);
         assert_eq!(press((300.0, 300.0), &[resized, other]), PressWindow::Moved);
@@ -806,7 +800,7 @@ mod tests {
         let display = [rect(0.0, 0.0, 1024.0, 768.0)];
         let top = (100.0, 5.0);
         let press = |pressed: WindowFrame, released: WindowFrame| {
-            press_window(top, &[pressed], &[released], &display)
+            press_window(top, &[told(pressed, &display)], &[told(released, &display)])
         };
         let full = window(1, 0.0, 0.0, 1024.0, 768.0);
         let short_by = |points: f64| window(1, 0.0, 0.0, 1024.0, 768.0 - points);
@@ -848,9 +842,9 @@ mod tests {
             "shifted past the slack"
         );
         assert_eq!(
-            press_window(top, &[full], &[full], &[]),
+            press_window(top, &[full], &[full]),
             PressWindow::TitleBar,
-            "no display told: judged as before"
+            "not told full screen: judged as before"
         );
     }
 
@@ -860,7 +854,11 @@ mod tests {
         let maximised = window(1, 0.0, 0.0, 1024.0, 728.0);
         let grown = window(1, 0.0, 0.0, 1024.0, 729.0);
         let press = |from: (f64, f64), released: WindowFrame| {
-            press_window(from, &[maximised], &[released], &display)
+            press_window(
+                from,
+                &[told(maximised, &display)],
+                &[told(released, &display)],
+            )
         };
         assert_eq!(press((100.0, 5.0), maximised), PressWindow::TitleBar);
         assert_eq!(press((100.0, 300.0), maximised), PressWindow::Content);
@@ -872,12 +870,48 @@ mod tests {
     }
 
     #[test]
+    fn a_maximised_window_the_size_of_its_display_is_not_told_full_screen_and_keeps_both_rules() {
+        // No taskbar takes room (it hides itself, or a second display has none).
+        let maximised = window(1, 0.0, 0.0, 1024.0, 768.0);
+        let redrawn = window(1, 0.0, 0.0, 1024.0, 767.0);
+        assert_eq!(
+            press_window((100.0, 5.0), &[maximised], &[maximised]),
+            PressWindow::TitleBar,
+            "a tab dragged on its title bar"
+        );
+        assert_eq!(
+            press_window((100.0, 300.0), &[maximised], &[maximised]),
+            PressWindow::Content
+        );
+        assert_eq!(
+            press_window((100.0, 300.0), &[maximised], &[redrawn]),
+            PressWindow::Moved,
+            "one point is a move"
+        );
+        let full = WindowFrame {
+            full_screen: true,
+            ..maximised
+        };
+        assert_eq!(
+            press_window((100.0, 5.0), &[maximised], &[full]),
+            PressWindow::Content,
+            "told full screen at the release only"
+        );
+        assert_eq!(
+            press_window((100.0, 5.0), &[full], &[maximised]),
+            PressWindow::Content,
+            "told full screen at the press only"
+        );
+    }
+
+    #[test]
     fn on_two_displays_a_window_covers_one_of_them_or_none() {
         let left = rect(-1920.0, -312.0, 1920.0, 1080.0);
         let primary = rect(0.0, 0.0, 1024.0, 768.0);
         let displays = [primary, left];
         let at = |frame: WindowFrame, from: (f64, f64)| {
-            press_window(from, &[frame], &[frame], &displays)
+            let frame = told(frame, &displays);
+            press_window(from, &[frame], &[frame])
         };
         let on_left = window(1, -1920.0, -312.0, 1920.0, 1080.0);
         assert_eq!(at(on_left, (-1000.0, -300.0)), PressWindow::Content);
@@ -895,7 +929,11 @@ mod tests {
         );
         let redrawn = window(1, -1920.0, -312.0, 1920.0, 1079.0);
         assert_eq!(
-            press_window((-1000.0, -300.0), &[on_left], &[redrawn], &displays),
+            press_window(
+                (-1000.0, -300.0),
+                &[told(on_left, &displays)],
+                &[told(redrawn, &displays)]
+            ),
             PressWindow::Content
         );
     }
@@ -905,40 +943,30 @@ mod tests {
         let displays = [rect(0.0, 0.0, 1024.0, 768.0)];
         let dialog = window(2, 200.0, 200.0, 400.0, 300.0);
         let dialog_moved = window(2, 201.0, 200.0, 400.0, 300.0);
-        let full = window(1, 0.0, 0.0, 1024.0, 768.0);
-        let full_redrawn = window(1, 0.0, 0.0, 1024.0, 767.0);
+        let full = told(window(1, 0.0, 0.0, 1024.0, 768.0), &displays);
+        let full_redrawn = told(window(1, 0.0, 0.0, 1024.0, 767.0), &displays);
         assert_eq!(
-            press_window(
-                (300.0, 210.0),
-                &[dialog, full],
-                &[dialog, full_redrawn],
-                &displays
-            ),
+            press_window((300.0, 210.0), &[dialog, full], &[dialog, full_redrawn]),
             PressWindow::TitleBar,
             "the dialog's title bar; the full-screen window behind did not move"
         );
         assert_eq!(
-            press_window(
-                (300.0, 300.0),
-                &[dialog, full],
-                &[dialog_moved, full],
-                &displays
-            ),
+            press_window((300.0, 300.0), &[dialog, full], &[dialog_moved, full]),
             PressWindow::Moved,
             "the dialog moved"
         );
     }
 
     #[test]
-    fn the_pump_asks_the_displays_at_each_press() {
+    fn the_pump_takes_the_full_screen_window_as_the_windows_tell_it() {
         let (events, inputs) = std::sync::mpsc::channel();
         let (ends, reported) = std::sync::mpsc::channel();
         let pumping = std::thread::spawn(move || {
-            let windows = || vec![window(7, 0.0, 0.0, 1024.0, 768.0)];
-            let displays = || vec![rect(0.0, 0.0, 1024.0, 768.0)];
-            pump_gestures(inputs, DOUBLE, windows, displays, move |end| {
-                ends.send(end).unwrap()
-            });
+            let windows = || {
+                let full = window(7, 0.0, 0.0, 1024.0, 768.0);
+                vec![told(full, &[rect(0.0, 0.0, 1024.0, 768.0)])]
+            };
+            pump_gestures(inputs, DOUBLE, windows, move |end| ends.send(end).unwrap());
         });
         let start = Instant::now();
         events.send((down(100.0, 10.0), start)).unwrap();
@@ -962,7 +990,7 @@ mod tests {
         let (ends, reported) = std::sync::mpsc::channel();
         let pumping = std::thread::spawn(move || {
             let ours = |at: (f64, f64)| at.0 >= 1000.0;
-            pump_gestures_except(inputs, DOUBLE, Vec::new, Vec::new, ours, move |end| {
+            pump_gestures_except(inputs, DOUBLE, Vec::new, ours, move |end| {
                 ends.send(end).unwrap()
             });
         });
@@ -1004,9 +1032,7 @@ mod tests {
                 let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 vec![window(7, (n % 2) as f64 * 30.0, 0.0, 300.0, 200.0)]
             };
-            pump_gestures(inputs, DOUBLE, windows, Vec::new, move |end| {
-                ends.send(end).unwrap()
-            });
+            pump_gestures(inputs, DOUBLE, windows, move |end| ends.send(end).unwrap());
         });
         let start = Instant::now();
         events.send((down(100.0, 10.0), start)).unwrap();

@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::screens::PixelRect;
+use crate::select_gesture::covers_display;
 use crate::select_read::Field;
-use crate::{Editability, WindowFrame};
+use crate::{Editability, ScreenRect, WindowFrame};
 
 /// The most UTF-16 units a read takes of a selection: as many characters as the clipboard
 /// history keeps of a text.
@@ -55,6 +56,12 @@ pub fn own_press(at: (f64, f64), windows: &[OnScreen], own: u32) -> bool {
         .iter()
         .find(|window| !window.click_through && window.frame.frame.contains(at))
         .is_some_and(|window| window.pid == own)
+}
+
+/// Whether a window with `frame` (global points) is full screen: it covers one of `displays`
+/// and is not `maximised`, as a maximised window covers a display without a taskbar too.
+pub fn full_screen(frame: ScreenRect, maximised: bool, displays: &[ScreenRect]) -> bool {
+    !maximised && covers_display(frame, displays)
 }
 
 /// The windows of other processes than `own`, in the same order, for `press_window`.
@@ -384,6 +391,7 @@ mod tests {
                     width: w,
                     height: h,
                 },
+                full_screen: false,
             },
             pid,
             click_through: false,
@@ -463,6 +471,59 @@ mod tests {
             "the app covers it"
         );
         assert!(!own_press((120.0, 110.0), &[], own));
+    }
+
+    #[test]
+    fn a_window_is_full_screen_where_it_covers_a_display_and_is_not_maximised() {
+        let displays = [
+            ScreenRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1024.0,
+                height: 768.0,
+            },
+            ScreenRect {
+                x: 1024.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+        ];
+        let rect = |x, width, height| ScreenRect {
+            x,
+            y: 0.0,
+            width,
+            height,
+        };
+        assert!(full_screen(rect(0.0, 1024.0, 768.0), false, &displays));
+        assert!(
+            full_screen(rect(1024.0, 1920.0, 1080.0), false, &displays),
+            "the second display"
+        );
+        assert!(
+            full_screen(rect(0.0, 1024.0, 767.0), false, &displays),
+            "within the slack"
+        );
+        assert!(
+            !full_screen(rect(0.0, 1024.0, 768.0), true, &displays),
+            "maximised with no taskbar taking room"
+        );
+        assert!(
+            !full_screen(rect(1024.0, 1920.0, 1080.0), true, &displays),
+            "maximised on a display without a taskbar"
+        );
+        assert!(
+            !full_screen(rect(0.0, 1024.0, 728.0), false, &displays),
+            "above a taskbar"
+        );
+        assert!(
+            !full_screen(rect(0.0, 2944.0, 1080.0), false, &displays),
+            "across both"
+        );
+        assert!(
+            !full_screen(rect(0.0, 1024.0, 768.0), false, &[]),
+            "no display"
+        );
     }
 
     #[test]

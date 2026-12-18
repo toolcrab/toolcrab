@@ -1773,6 +1773,9 @@ pub struct WindowFrame {
     /// The system's window number, stable while the window lives.
     pub id: u32,
     pub frame: ScreenRect,
+    /// It covers a whole display as a full-screen app or video does (a maximised window does
+    /// not): it has no title bar. The OS layer tells it; where it does not (macOS), false.
+    pub full_screen: bool,
 }
 
 /// What a selection watch reports (`SelectionSource::watch`).

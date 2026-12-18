@@ -38,9 +38,10 @@ use ::windows::Win32::UI::HiDpi::{
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, VK_CONTROL, VK_SHIFT};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, ES_MULTILINE, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, HC_ACTION, IsIconic, IsWindowVisible, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WS_EX_TRANSPARENT,
+    GetWindowLongPtrW, GetWindowRect, HC_ACTION, IsIconic, IsWindowVisible, IsZoomed, MSG,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
+    WS_EX_TRANSPARENT,
 };
 use ::windows::core::{BSTR, Interface};
 use anyhow::{Context, Result};
@@ -112,12 +113,8 @@ impl SelectionSource for WindowsSelection {
                     pump_scale.store(scale.to_bits(), Ordering::Relaxed);
                     selection_model::others(&windows, own)
                 };
-                let displays = || {
-                    let displays = displays_from(&monitors::monitors());
-                    displays.into_iter().map(|display| display.frame).collect()
-                };
                 let ours = |at| selection_model::own_press(at, &on_screen().0, own);
-                pump_gestures_except(events, double_click, windows, displays, ours, on_gesture);
+                pump_gestures_except(events, double_click, windows, ours, on_gesture);
             })
             .context("cannot start the selection gesture thread")?;
         let (started, start) = mpsc::sync_channel(1);
@@ -717,7 +714,12 @@ fn app_name(pid: Option<u32>) -> String {
 /// The top-level windows on screen now, front to back, in global points, and the device pixels
 /// per point. Asks the window manager only: no app can hang it.
 fn on_screen() -> (Vec<OnScreen>, f64) {
-    let scale = primary_scale(&monitors::monitors());
+    let monitors = monitors::monitors();
+    let scale = primary_scale(&monitors);
+    let displays: Vec<ScreenRect> = displays_from(&monitors)
+        .into_iter()
+        .map(|display| display.frame)
+        .collect();
     let windows = apps::top_level_windows()
         .into_iter()
         .filter(|window| {
@@ -727,13 +729,19 @@ fn on_screen() -> (Vec<OnScreen>, f64) {
             shown && !apps::cloaked(*window)
         })
         .filter_map(|window| {
-            let frame = frame(window)?;
-            // SAFETY: a window that is gone answers 0.
-            let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+            let frame = to_global(frame(window)?, scale);
+            // SAFETY: a window that is gone answers 0 and no.
+            let (style, maximised) = unsafe {
+                (
+                    GetWindowLongPtrW(window, GWL_EXSTYLE),
+                    IsZoomed(window).as_bool(),
+                )
+            };
             Some(OnScreen {
                 frame: WindowFrame {
                     id: window.0 as usize as u32,
-                    frame: to_global(frame, scale),
+                    frame,
+                    full_screen: selection_model::full_screen(frame, maximised, &displays),
                 },
                 pid: apps::window_pid(window),
                 click_through: style & WS_EX_TRANSPARENT.0 as isize != 0,
