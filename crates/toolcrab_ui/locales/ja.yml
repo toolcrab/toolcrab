@@ -72,6 +72,12 @@ features:
   processes:
     name: "プロセス"
     description: "ポートで待ち受けているもの、CPUやメモリを使っているものを表示し、安全に停止できます。"
+  read_aloud:
+    name: "読み上げ"
+    description: "このコンピュータ上の音声でテキストを読み上げます。"
+  text:
+    name: "テキスト"
+    description: "選択したテキストの「翻訳」と「要約」、音声入力のテキスト操作が使うテキストモデルをこのコンピュータに保持します。"
   timer:
     name: "タイマー"
     description: "アイランド上のカウントダウンタイマー。終了時に通知とサウンドでお知らせします。"
@@ -172,14 +178,24 @@ settings:
         label: "プライバシーモード"
       apps:
         label: "アプリのルール"
-      copy_on_select:
-        label: "選択時にコピー"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "クイックアクション"
+      read_only:
         label: "編集できないテキスト"
-      select_fields:
+      fields:
         label: "テキストフィールドのテキスト"
-      select_apps:
-        label: "アプリごとの選択時コピー"
+      apps:
+        label: "アプリごとのクイックアクション"
+      buttons:
+        label: "選択範囲のボタン"
+        description:
+          macos: "どのアプリでも、選択したテキストの横に「読み上げ」、「翻訳」、「要約」、「コピー」、「貼り付け」のボタンを表示します。「翻訳」と「要約」にはテキストモデルが必要です（設定 → テキストモデル）。Chromium 系ブラウザ（Chrome、Edge、Brave など）では、選択範囲を読み取る間、Toolcrab がブラウザのアクセシビリティモードをオンにします。ウインドウ整列ツールでは、そのウインドウの動きが滑らかでなくなることがあります。"
+          others: "どのアプリでも、選択したテキストの横に「翻訳」、「要約」、「コピー」、「貼り付け」のボタンを表示します。「翻訳」と「要約」にはテキストモデルが必要です（設定 → テキストモデル）。"
+      button_size:
+        label: "ボタンのサイズ"
+      pinned:
+        label: "ボタンで表示するテキスト操作"
     audio:
       sort:
         label: "再生中のアプリを先頭に"
@@ -238,10 +254,6 @@ settings:
         label: "グローバルホットキー"
       builtin_replacements:
         label: "製品名を正しく書く"
-      text_model:
-        label: "テキストモデル"
-      text_model_keep:
-        label: "テキストモデルをメモリに保持"
       auto_actions:
         label: "停止後のテキスト操作"
       translate_to:
@@ -256,6 +268,38 @@ settings:
         label: "一時停止中に話すと音を鳴らす"
       duck_others:
         label: "音声入力中はほかのアプリの音量を下げる"
+      duck_percent:
+        label: "ほかのアプリの音量"
+    text:
+      model:
+        label: "テキストモデル"
+      keep:
+        label: "テキストモデルをメモリに保持"
+    read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
+      keep:
+        label: "音声モデルをメモリに保持"
+      speed_percent:
+        label: "読み上げの速さ"
+      default_language:
+        label: "既定の言語"
+      duck_others:
+        label: "読み上げ中はほかのアプリの音量を下げる"
       duck_percent:
         label: "ほかのアプリの音量"
     timer:
@@ -293,6 +337,7 @@ settings:
       reveal_passwords:
         label: "エージェントによるパスワードの読み取りを許可"
         description: "MCPエージェントに、クリップボード履歴内のパスワードと思われる項目を全文読み取ることを許可します。「残す」で残したコピーは通常の項目となり、エージェントはいつでも読み取れます。"
+  duck_silent: "無音"
   hotkey_taken: "別のアプリがこの組み合わせを使っています。"
   hotkey_duplicate: "Toolcrab の別のショートカットがこの組み合わせを使っています。"
   hotkeys:
@@ -327,11 +372,14 @@ settings:
     modules: "モジュール"
     agents: "エージェント"
     clipboard: "クリップボード"
+    selection: "選択"
     audio: "オーディオ"
     island: "アイランド"
     color: "カラー"
     monitor: "モニタ"
     dictation: "音声入力"
+    read_aloud: "読み上げ"
+    text: "テキストモデル"
     timer: "タイマー"
     processes: "プロセス"
     homebrew: "Homebrew"
@@ -402,15 +450,14 @@ settings:
       others: "ペーストするため、Toolcrabが作業中のアプリで代わりに%{cmd}Vを押します。システムが一度だけ確認するので、リモート操作をオンにして共有してください。ペーストのたびに、画面上部に共有中の表示が数秒間出ます。"
     accessibility_why_caret: "パネルをカーソルの位置に表示するにはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリでカーソルの位置を読み取れるようになります。"
     accessibility_why_both: "ペーストとカーソルの位置へのパネル表示にはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリで代わりにペーストし、カーソルの位置を読み取れるようになります。"
-    accessibility_why_select: "選択時にコピーにはアクセシビリティが必要です。これにより、Toolcrabが選択したテキストを読み取れるようになります。"
+    accessibility_why_select: "選択したテキストへの操作にはアクセシビリティが必要です。これにより、Toolcrabが選択したテキストを読み取れるようになります。"
     copy_on_select_description:
-      macos: "選択したテキストを、コピーしたときと同じようにすぐクリップボードに入れます。パスワード欄は読み取りません。Chromium 系ブラウザ（Chrome、Edge、Brave など）では、これがオンの間、Toolcrab がブラウザのアクセシビリティモードをオンにします。ウインドウ整列ツールでは、そのウインドウの動きが滑らかでなくなることがあります。"
+      macos: "選択したテキストを、コピーしたときと同じようにすぐクリップボードに入れます。パスワード欄は読み取りません。Chromium 系ブラウザ（Chrome、Edge、Brave など）では、選択範囲を読み取る間、Toolcrab がブラウザのアクセシビリティモードをオンにします。ウインドウ整列ツールでは、そのウインドウの動きが滑らかでなくなることがあります。"
       others: "選択したテキストを、コピーしたときと同じようにすぐクリップボードに入れます。パスワード欄は読み取りません。"
     select_read_only_description: "Webページ、書類、チャット — すべてのアプリで。"
-    select_fields_description:
-      macos: "テキストフィールドとエディタ、すべてのアプリで。オフ：下の一覧で「どこでも」にしたアプリだけ。"
-      others: "すべての選択、すべてのアプリで。オフ：下の一覧で「どこでも」にしたアプリだけ（最初はターミナル）。このシステムはテキストフィールドとほかのテキストを区別できないためです。"
-    select_apps_description: "どこでも：アプリ内のすべての選択をコピーします（テキストフィールドも）。オフ：コピーしません。何もコピーされないターミナルでは、そのターミナル自身の選択時コピーをオンにしてください。tmuxでは set -g set-clipboard on を追加してください。"
+    select_fields_description: "すべての選択、すべてのアプリで。オフ：下の一覧で「どこでも」にしたアプリだけ（最初はターミナル）。このシステムはテキストフィールドとほかのテキストを区別できないためです。"
+    select_fields_told_description: "テキストフィールドとエディタ、すべてのアプリで。オフ：下の一覧で「どこでも」にしたアプリだけ。"
+    select_apps_description: "どこでも：アプリ内のすべての選択でクイックアクションを行います（テキストフィールドも）。オフ：行いません。選択が読み取られないターミナルでは、そのターミナル自身の選択時コピーをオンにしてください。tmuxでは set -g set-clipboard on を追加してください。"
     select_remove: "%{app}では上のスイッチに従う"
     allow_accessibility:
       macos: "システム設定で許可…"
@@ -426,6 +473,17 @@ settings:
     reveal_config:
       macos: "Finderに表示"
       others: "%{file_manager}に表示"
+  selection:
+    quick_action_description: "テキストを選択したときに自動で行うこと。コピー：選択したテキストを、コピーしたときと同じようにクリップボードに入れます。読み上げ：選択したテキストを読み上げます。"
+    quick_action_copy_description: "テキストを選択したときに自動で行うこと。コピー：選択したテキストを、コピーしたときと同じようにクリップボードに入れます。"
+    nothing: "なし"
+    copy: "コピー"
+    clipboard_off: "コピーは「クリップボード履歴」がオンの間だけ働きます。「モジュール」でオンにしてください。"
+    read_aloud_description: "選択したテキストをすぐに読み上げます。パスワード欄は読み取りません。"
+    read_aloud_off: "読み上げはそのモジュールがオンの間だけ働きます。「モジュール」でオンにしてください。"
+    read_aloud_not_ready: "読み上げは音声モデルの準備ができると働きます。「読み上げ」ページでダウンロードしてください。"
+    compact: "コンパクト"
+    large: "大きい"
   audio:
     sort_description: "オフ：ミキサーを開いている間は順序を保ちます。オン：再生中のアプリが先頭に移動し、その次に音量を変更したアプリが並びます。"
     order_description: "アプリのアイコンまたは名前をドラッグして（または%{alt}%{shift}↑ / %{alt}%{shift}↓を押して）独自の順序を設定します。配置していないアプリは、その後に自動の順序で並びます。"
@@ -492,6 +550,52 @@ settings:
     models_description:
       macos: "モニタが画面に表示されている間だけ、このMac（127.0.0.1）上のランナーにどのモデルが読み込まれているかを問い合わせます。モデルの読み込みや解放は行いません。"
       others: "モニタが画面に表示されている間だけ、この%{computer}（127.0.0.1）上のランナーにどのモデルが読み込まれているかを問い合わせます。モデルの読み込みや解放は行いません。"
+  model:
+    missing: "未ダウンロード · %{size}"
+    progress: "%{done} / %{total}"
+    ready: "ダウンロード済み"
+    failed: "ダウンロードに失敗しました: %{reason}"
+    failure:
+      network: "インターネットに接続されていないか、接続が切れました"
+      server: "サーバーがエラー %{status} を返しました"
+      disk_full: "ディスクがいっぱいです"
+      disk: "モデルのフォルダを読み書きできません"
+      corrupt: "ダウンロードしたファイルが壊れていたため、削除しました"
+      unexpected: "予期しないエラーが発生しました"
+    download: "ダウンロード"
+    cancel: "キャンセル"
+    retry: "再試行"
+    keep_at_once: "すぐに解放"
+    keep_five_minutes: "5 分"
+    keep_while_running: "アプリの実行中"
+  read_aloud:
+    model_group: "音声モデル"
+    model_state: "モデルファイル"
+    model_missing: "未ダウンロード"
+    model_checking: "確認中…"
+    licence: "非営利目的の利用のみ (CC BY-NC 4.0)"
+    model_delete: "ファイルを削除してディスク容量を空けます。もう一度ダウンロードできます"
+    delete_failed: "ファイルを削除できませんでした"
+    helper: "音声ヘルパー"
+    helper_missing: "見つかりません。アプリを再インストールしてください"
+    helper_failed: "起動できません。アプリを開き直してください"
+    keep_description: "読み上げた後、音声モデルをメモリに置いておく時間です。読み込み直すには約 1 秒かかります。別のモデルがメモリを必要とするときは、使われていないモデルが早めに解放されます。"
+    reading_group: "読み上げ"
+    language_auto: "アプリと同じ"
+    default_language_description: "言語を判別できないテキストに使います。"
+    voices_group: "音声"
+    voice_auto: "自動（%{voice}）"
+    voice_female: "女性 %{number}"
+    voice_male: "男性 %{number}"
+    voice_child: "子ども"
+    voice_teen: "10代"
+    voice_elderly_male: "高齢の男性"
+    voice_elderly_female: "高齢の女性"
+    voice_very_low_male: "とても低い男性"
+    voice_very_high_female: "とても高い女性"
+    play_sample: "サンプルを再生"
+    stop_sample: "サンプルを停止"
+    duck_others_description: "読み上げ中はほかのアプリの音が小さくなり、終わるか一時停止すると元に戻ります。音楽制作アプリは変わりません。通話アプリは、「設定」→「オーディオ」で音量調整を許可しているときだけ小さくなります。"
   dictation:
     weaker_languages: "認識が弱い言語"
     weaker_warning: "印の付いた言語は音声モデルがあまり得意としません。ほかの言語より結果が明らかに悪くなります。"
@@ -537,20 +641,6 @@ settings:
     model_turbo: "Turbo、フルサイズ"
     model_small: "Small、高速なGPUのない機器向け"
     model_state: "モデルファイル"
-    model_missing: "未ダウンロード · %{size}"
-    model_progress: "%{done} / %{total}"
-    model_ready: "ダウンロード済み"
-    model_failed: "ダウンロードに失敗しました: %{reason}"
-    download_failure:
-      network: "インターネットに接続されていないか、接続が切れました"
-      server: "サーバーがエラー %{status} を返しました"
-      disk_full: "ディスクがいっぱいです"
-      disk: "モデルのフォルダを読み書きできません"
-      corrupt: "ダウンロードしたファイルが壊れていたため、削除しました"
-      unexpected: "予期しないエラーが発生しました"
-    model_download: "ダウンロード"
-    model_cancel: "キャンセル"
-    model_retry: "再試行"
     model_advice_fits: "このコンピュータにおすすめ"
     model_advice_fits_light: "このコンピュータにおすすめ：大きいモデルより精度は下がりますが、快適に動作します"
     model_advice_switch: "このコンピュータにおすすめ：%{model}"
@@ -590,7 +680,7 @@ settings:
     replacement_add: "追加"
     replacement_remove: "この置き換えを削除"
     replacement_builtin_description: "Claude Code、GitHub、ChatGPT などの名前は、音声モデルが違って聞き取っても通常の表記で書かれます。自分で追加した置き換えが優先されます。"
-    text_model_group: "テキストモデル"
+    text_model_group: "モデルファイル"
     text_model_description: "口述したテキストをこのコンピュータ上で書き直します。インターネットは不要です。ダウンロードは一度だけです。"
     text_model_advice: "このコンピュータには"
     text_model_in_memory: "ダウンロード済み · メモリ上"
@@ -598,18 +688,16 @@ settings:
     text_model_advice_large: "最も上手に書けますが、メモリを最も多く使います"
     text_model_advice_better: "このコンピュータにおすすめ。大型モデルはより上手に書けますが、メモリを多く使い、遅くなります"
     text_model_missing: "未ダウンロード"
+    text_model_off: "「テキスト」モジュールはオフです。「モジュール」でオンにしてください。"
     text_model_small: "小型"
     text_model_standard: "標準"
     text_model_large: "大型"
     text_model_small_row: "小型 — 高速、基本的な整え"
     text_model_standard_row: "標準 — ほとんどのコンピュータにおすすめ"
     text_model_large_row: "大型 — 最高の品質、より多くのメモリが必要"
-    text_model_keep_description: "テキストを書き直した後、モデルをメモリに置いておく時間です。読み込み直すには 1〜2 秒かかります。"
-    text_model_keep_at_once: "すぐに解放"
-    text_model_keep_five_minutes: "5 分"
-    text_model_keep_while_running: "アプリの実行中"
+    text_model_keep_description: "テキストを書き直した後、モデルをメモリに置いておく時間です。読み込み直すには 1〜2 秒かかります。別のモデルがメモリを必要とするときは、使われていないモデルが早めに解放されます。"
     text_actions_group: "テキスト操作"
-    text_actions_absent: "テキストモデルはまだダウンロードされていません。上の「テキストモデル」でダウンロードしてください。操作はここで先に準備できます。"
+    text_actions_absent: "テキスト操作にはテキストモデルが必要です。設定 → テキストモデル で用意してください。操作はここで先に準備できます。"
     auto_actions_description: "オンにした操作は、停止後にこの順番で自動的に実行され、そのあとテキストがペーストまたは表示されます。"
     translate_to_description: "「翻訳」操作が書き出す言語です。自動：口述に使う言語のうち、テキストの言語と異なる最初の言語、なければ英語。"
     translate_auto: "自動"
@@ -630,7 +718,6 @@ settings:
     pause_sound_description: "録音の一時停止中に話すと短い音が鳴ります（30 秒に 1 回まで）。"
     duck_others_description: "音声入力中はほかのアプリの音が小さくなり、終わると元に戻ります。音楽制作アプリは変わりません。通話アプリは、「設定」→「オーディオ」で音量調整を許可しているときだけ小さくなります。"
     duck_others_headset_description: "音声入力中はほかのアプリの音が小さくなり、終わると元に戻ります。音楽制作アプリは変わりません。通話アプリは、「設定」→「オーディオ」で音量調整を許可しているときだけ小さくなります。Bluetooth ヘッドフォンが再生しながら自身のマイクで録音しているときは別です。そのときはシステムがすでに音を小さくしています。"
-    duck_silent: "無音"
   timer:
     sound_description:
       macos: "システムサウンド「Glass」を、システムの音量で1回再生します。"
@@ -1421,6 +1508,7 @@ dictation:
     too_long: "テキストがテキストモデルには長すぎます。"
     empty_result: "テキストモデルがテキストを返しませんでした。"
     failed: "テキストアクションに失敗しました: %{reason}"
+    no_room: "メモリが足りません: テキストモデルには %{needs} MB が必要ですが、使用中の他のモデルが %{busy} MB を使っています。終わってからもう一度お試しください。"
   notice:
     copied: "音声入力をコピーしました"
     saved: "音声入力を保存しました"
@@ -1482,7 +1570,7 @@ dictation:
     undo: "%{action}を元に戻す"
     undo_edit: "編集を元に戻す"
     action_cancel: "%{action}をキャンセル"
-    get_model: "テキストを整えるにはテキストモデルをダウンロードしてください"
+    get_model: "テキストを整えるにはテキストモデルを用意してください"
     get_model_settings: "設定を開く"
     auto_none: "自動アクション"
     auto_more: "%{action} +%{count}"
@@ -1673,6 +1761,63 @@ processes:
     failed: "プロセスを停止できませんでした：%{error}"
     force_needed: "終了を依頼できません。強制停止でのみ停止できます。"
     survived_force: "強制停止後もまだ実行中です。"
+
+pill:
+  notice:
+    no_text: "選択したテキストを取得できませんでした"
+  quick_action: "選択するたびに%{action}"
+  quick_choose: "選択するたびに行う操作を選ぶ"
+  quick_header: "選択するたびに"
+  more: "その他の操作"
+  pin: "選択したときに表示"
+  unpin: "選択したときに表示しない"
+  copy_selection: "選択範囲をコピー"
+  paste: "貼り付け"
+  paste_clipboard: "選択範囲にクリップボードを貼り付ける"
+  paste_unavailable: "貼り付けは編集できるテキストでのみ使えます"
+
+read_aloud:
+  voices:
+    sample_unavailable: "音声モデルの準備ができると、サンプルを再生できます。"
+  player:
+    pause: "一時停止"
+    resume: "再開"
+    previous: "前へ"
+    repeat: "繰り返す"
+    stop: "停止"
+    speed: "速さ %{speed}"
+    preparing: "音声を準備中…"
+    paused: "一時停止中"
+  quick:
+    pause: "読み上げを一時停止"
+    resume: "読み上げを再開"
+    read_selection: "選択範囲を読み上げ"
+    read_clipboard: "クリップボードを読み上げ"
+    stop: "読み上げを停止"
+    unready: "%{action}：%{reason}"
+    not_reading: "いまは何も読み上げていません。"
+    setup: "読み上げを設定"
+  read:
+    starting: "読み上げを起動しています。少し待ってからもう一度お試しください。"
+    helper_missing: "音声ヘルパーが見つかりません。Toolcrab をインストールし直してください。"
+    engine_failed: "音声エンジンが起動しませんでした: %{reason}"
+    no_model: "音声モデルがダウンロードされていません。設定 → 読み上げ でダウンロードしてください。"
+    downloading: "音声モデルはまだダウンロード中です。終わってからもう一度お試しください。"
+    download_failed: "音声モデルのダウンロードに失敗しました。設定 → 読み上げ でもう一度ダウンロードしてください。"
+    no_room: "メモリが足りません: 音声モデルには %{needs} MB が必要ですが、使用中の他のモデルが %{busy} MB を使っています。終わってからもう一度お試しください。"
+    empty_clipboard: "クリップボードに読み上げるテキストがありません。"
+    nothing_selected: "何も選択されていません。"
+    copy_first: "このアプリはコピーでしかテキストを渡しません。先にコピーしてから「クリップボードを読み上げ」を使ってください。"
+    recording: "音声入力の録音中は何も読み上げません。"
+    focus_stayed: "Toolcrab がフォーカスを保ったままだったため、選択範囲は読み上げられませんでした。テキストのあるアプリをクリックしてから「選択範囲を読み上げ」を使ってください。"
+    failed: "読み上げに失敗しました: %{reason}"
+
+text:
+  selection:
+    summarize: "選択したテキストを要約"
+    translate: "選択したテキストを翻訳"
+  window:
+    paste: "選択範囲にこのテキストを貼り付ける"
 
 timer:
   action:

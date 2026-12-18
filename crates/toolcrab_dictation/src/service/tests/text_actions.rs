@@ -541,6 +541,29 @@ fn started_in(name: &str, lang: &str, text: &str) -> (Rig, DictationHandle) {
     (rig, handle)
 }
 
+#[test]
+fn summarize_runs_a_long_text_with_its_long_form_and_a_short_one_with_the_shipped_one() {
+    use crate::service::actions::{for_text, shipped};
+    let shipped = shipped(SUMMARIZE).unwrap();
+    let long = "The team met today. ".repeat(12);
+    let cases = [
+        ("summarize-long", long.trim(), true),
+        ("summarize-short", "The team met today.", false),
+    ];
+    for (name, text, is_long) in cases {
+        let (rig, handle) = started_in(name, "en", text);
+        answer(&rig, Answer::text("Met."));
+        handle
+            .action_run(ID, &ids(&[SUMMARIZE]), None, None)
+            .unwrap();
+        finished(&handle);
+        let want = for_text(SUMMARIZE, shipped, text);
+        assert_eq!(want != shipped, is_long, "{name}");
+        let (system, _) = calls(&rig).remove(0);
+        assert_eq!(system, want.replace("{LANG}", "English"), "{name}");
+    }
+}
+
 const RUSSIAN: &str = "Привет, как дела?";
 const GERMAN: &str = "Hallo, wie geht es dir?";
 
@@ -559,7 +582,7 @@ fn a_translation_names_both_languages_sets_the_language_of_the_text_and_undo_giv
     assert_eq!(d.versions[0].action.as_deref(), Some(TRANSLATE));
     let (system, user) = calls(&rig).remove(0);
     assert!(
-        system.contains("The text is in Russian. Translate it into German."),
+        system.contains("Translate the text from Russian into German."),
         "{system}"
     );
     assert!(!system.contains("{TARGET}") && !system.contains("{LANG}"));
@@ -597,8 +620,7 @@ fn a_text_that_is_not_surely_in_its_tagged_language_still_leaves_that_language_b
     finished(&handle);
     let (system, _) = calls(&rig).remove(0);
     assert!(
-        system
-            .contains("The text is in the language of the transcript. Translate it into English."),
+        system.contains("Translate the text from the language of the text into English."),
         "{system}"
     );
     handle.shutdown();

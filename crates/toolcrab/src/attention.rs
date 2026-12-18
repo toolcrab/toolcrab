@@ -290,7 +290,7 @@ pub fn current(cx: &App) -> Attention {
     let permissions = crate::permissions::entries(cx);
     let mut permission_warnings = accessibility_items(
         toolcrab_platform::accessibility_granted(),
-        uis.iter().any(|ui| ui.needs_accessibility(cx)),
+        crate::permissions::needs_accessibility(cx),
     );
     permission_warnings.extend(permission_items(&permissions));
     sources.push((PERMISSIONS_RANK, PERMISSIONS, permission_warnings));
@@ -397,21 +397,36 @@ pub fn told_tone(cx: &App) -> Option<Tone> {
 }
 
 /// Follows the items: at once, on every feature's change, and every `RECHECK` for the sources
-/// that tell of none.
+/// that tell of none, such as a permission granted in the system's settings. At the same times
+/// the pill follows Read aloud's readiness, every window redrawn when it changed
+/// (`pill::follow`), and at each `RECHECK` a pill that could not start tries again
+/// (`pill::retry`).
 pub fn watch(cx: &mut App) {
     let uis = cx.global::<UiRegistry>().clone();
     let follow: Vec<Subscription> = uis
         .iter()
-        .filter_map(|ui| ui.observe_attention(Rc::new(refresh), cx))
+        .filter_map(|ui| ui.observe_attention(Rc::new(changed), cx))
         .collect();
     cx.spawn(async move |cx| {
         let _follow = follow;
         loop {
             cx.background_executor().timer(RECHECK).await;
-            cx.update(refresh);
+            cx.update(|cx| {
+                crate::pill::retry(cx);
+                changed(cx);
+            });
         }
     })
     .detach();
+    refresh(cx);
+}
+
+/// A feature's change: the pill's wants and the windows when Read aloud's readiness changed,
+/// then the items.
+fn changed(cx: &mut App) {
+    if crate::pill::follow(cx) {
+        cx.refresh_windows();
+    }
     refresh(cx);
 }
 

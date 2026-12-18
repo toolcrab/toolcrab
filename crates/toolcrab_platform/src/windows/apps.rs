@@ -177,6 +177,11 @@ fn is_app_window(window: HWND) -> bool {
             && GetWindow(window, GW_OWNER).is_err()
             && GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize == 0
     };
+    shown && !cloaked(window)
+}
+
+/// Whether `window` is cloaked: on another desktop, or a suspended app's frame.
+pub(super) fn cloaked(window: HWND) -> bool {
     let mut cloaked = 0u32;
     // SAFETY: the attribute is a `u32` written into the live local.
     let asked = unsafe {
@@ -187,7 +192,7 @@ fn is_app_window(window: HWND) -> bool {
             size_of::<u32>() as u32,
         )
     };
-    shown && !(asked.is_ok() && cloaked != 0)
+    asked.is_ok() && cloaked != 0
 }
 
 /// The pid and exe of the app behind `window`; `None` when it is Toolcrab, a broker or gone.
@@ -222,7 +227,7 @@ pub(super) fn window_pid(window: HWND) -> u32 {
 }
 
 /// The processes of the child windows of `frame`, each once, in window order.
-fn child_pids(frame: HWND) -> Vec<u32> {
+pub(super) fn child_pids(frame: HWND) -> Vec<u32> {
     let mut pids: Vec<u32> = Vec::new();
     // SAFETY: `child_pid` only pushes onto `pids`, which outlives the call.
     let _ =
@@ -239,6 +244,13 @@ unsafe extern "system" fn child_pid(child: HWND, pids: LPARAM) -> BOOL {
         pids.push(pid);
     }
     BOOL(1)
+}
+
+/// Whether process `pid` still runs; false too when it cannot be opened.
+pub(super) fn process_runs(pid: u32) -> bool {
+    // SAFETY: plain values; the handle is closed by `Owned` when dropped.
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .is_ok_and(|process| super::processes::running(*unsafe { Owned::new(process) }))
 }
 
 /// The full path of the exe process `pid` runs; `None` for a process this user cannot open.

@@ -43,7 +43,7 @@ toolcrab clipboard list --limit 5                  # the five newest entries
 toolcrab clipboard app-rule com.apple.Notes never  # stop saving what is copied in Notes
 toolcrab clipboard get <id> --reveal               # show a likely password (masked in list and get)
 
-# Audio, timer, keep awake, dictation, processes, Homebrew
+# Audio, timer, keep awake, dictation, read aloud, text, processes, Homebrew
 toolcrab audio set Music 50                        # play Music at half its volume
 toolcrab audio device-balance -20                  # move the output device's balance a little left
 toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
@@ -51,6 +51,13 @@ toolcrab timer pin 1                               # keep timer 1 in the list on
 toolcrab awake on                                  # keep the computer awake
 toolcrab dictation toggle                          # start or stop a dictation
 toolcrab dictation list --query invoice            # the dictations that mention "invoice"
+toolcrab read_aloud read-clipboard                 # read the clipboard's text aloud
+toolcrab read_aloud stop                           # stop the reading
+toolcrab read_aloud pause                          # pause the reading; toolcrab read_aloud resume goes on
+toolcrab text status                               # the text models' files and which one is chosen
+toolcrab text model-download                       # download the chosen text model (or name one)
+toolcrab text model-cancel                         # stop that download; the next one resumes it
+toolcrab text model-delete gemma-4-e2b             # delete a text model's downloaded file
 toolcrab processes ports 3000                      # what listens on ports matching 3000
 toolcrab homebrew outdated                         # outdated packages (checks first if needed)
 toolcrab homebrew refresh                          # read the Homebrew lists again, then list them
@@ -248,15 +255,17 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 | Stop a process (`processes.stop`); the app checks the switch again on each call | `[processes] agent_stop` |
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
-action; those commands are the user's only. An agent may stop a recording, but not with
-`ending` `paste_and_send`, which would press Enter in the app in front. An agent's stop never
-presses Enter in any other way either: a stop with no `ending` that `dictation.after_stop`
-(`paste_and_send`) would send, and an agent's `dictation.retry` of a dictation stopped to be
-sent, only paste. The ending is fixed when the agent calls, so a later change of
-`after_stop` does not move it. Homebrew is read only for the CLI and agents
-(`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's buttons. Agents may
-read `update.status` and run `update.check`; installing, skipping, putting off, cancelling
-and restarting an update are the user's only, and so are the `[update]` settings.
+action; those commands are the user's only. The same goes for starting, pausing, resuming or
+moving a reading aloud and for its voice samples. Of a reading, an agent may only stop it. An
+agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
+the app in front. An agent's stop never presses Enter in any other way either: a stop with no
+`ending` that `dictation.after_stop` (`paste_and_send`) would send, and an agent's
+`dictation.retry` of a dictation stopped to be sent, only paste. The ending is fixed when the
+agent calls, so a later change of `after_stop` does not move it. Homebrew is read only for the
+CLI and agents (`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's
+buttons. Agents may read `update.status` and run `update.check`; installing, skipping, putting
+off, cancelling and restarting an update are the user's only, and so are the `[update]`
+settings.
 
 **Deleting is undoable.** An allowed agent may delete clipboard entries (`clipboard.delete`,
 `clipboard.clear`). For 5 minutes the history shows a bar such as "Codex deleted 3 entries"
@@ -316,7 +325,7 @@ Which tool runs a command never changes what Toolcrab itself allows an agent.
 | destructive | delete, clear, reset, cancel, discard a recording, remove a replacement or a voice phrase, stop a process |
 
 Open-world are the two Homebrew reads (a check runs `brew update` first when the package index
-is older than the check interval, and `brew` downloads its index when it has no copy yet), the dictation's model downloads, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
+is older than the check interval, and `brew` downloads its index when it has no copy yet), the dictation's model downloads, `text.model_download`, `read_aloud.model_download`, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
 to the app.
 
 ### Reporting a bug through an agent

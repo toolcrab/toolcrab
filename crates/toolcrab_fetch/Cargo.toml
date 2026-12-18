@@ -6,5 +6,18 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+log.workspace = true
 sha2.workspace = true
 ureq.workspace = true
+
+[features]
+# Test helpers (`toolcrab_fetch::testing`) for the tests of other crates.
+test-support = ["dep:windows"]
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Sparse model files in `testing::install`; only with `test-support`.
+windows = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }

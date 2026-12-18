@@ -3,17 +3,20 @@
 //! focused element, else of the element under the release point: its `AXSelectedText`, else the
 //! string of its selected range or text markers; else whether the app's own Copy menu item is
 //! enabled, which `press_copy` presses, unless the gesture's press worked a control
-//! (`on_control`). The window server's window list (`on_screen_windows`) tells the gesture
-//! whether a window moved under it. Apps that show no tree to a reader get the switch that
-//! builds it (`TreeFlag`) while a watch is alive, as soon as they come to the front.
+//! (`on_control`). A drag's too-short text read while the focus lies away from both its ends
+//! (`held_back`) counts as nothing until no Copy is offered. The window server's window list
+//! (`on_screen_windows`) tells the gesture whether a window moved under it. Apps that show no
+//! tree to a reader get the switch that builds it (`TreeFlag`) while a watch or a hold is alive,
+//! as soon as they come to the front. `selection_bounds` reads the selection's rect on screen by
+//! the same walk up from the element under the release point (`walk_up`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -21,25 +24,28 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
-use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
-    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWorkspace,
+    NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWorkspace,
     NSWorkspaceDidActivateApplicationNotification,
 };
-use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_string};
+use objc2_foundation::{NSNotification, NSPoint, NSString, ns_string};
 
 use super::ax::{self, Owned};
-use super::primary_height;
+use super::{Observer, primary_height};
+use crate::geometry::solid;
+use crate::select_read::{self, ClickVerdict, Field, MAX_PARENTS, READ_BUDGET};
+use crate::selection_text::{
+    Kept, Reach, end_of, solid_len, split_repair, start_of, unrepaired, within_leaf,
+};
 use crate::{
-    CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect, Selected,
-    SelectionEnd, SelectionGesture, SelectionRead, SelectionSource, SelectionWatch, WindowFrame,
-    pump_gestures,
+    AppId, BlockKind, ClickRead, CopyFocus, CopyOffer, Editability, GestureInput, GestureKind,
+    ModifierKey, Pid, ScreenRect, Selected, SelectionEnd, SelectionGesture, SelectionHold,
+    SelectionRead, SelectionSource, SelectionWatch, TextBlock, WindowFrame, pump_gestures,
+    too_short,
 };
 
-/// How many parents of the element under the pointer are asked for a selection.
-const MAX_PARENTS: usize = 5;
-/// The longest a read keeps asking a slow app, over all its questions.
-const READ_BUDGET: Duration = Duration::from_millis(500);
+/// How many empty paragraphs in a row a block walk goes on through.
+const MAX_EMPTY_BLOCKS: usize = 32;
 /// How long an Electron app gets to build its tree after `AXManualAccessibility` is set.
 const TREE_WAIT: Duration = Duration::from_millis(150);
 
@@ -93,18 +99,18 @@ impl TreeFlag {
     }
 }
 
-/// The tree flags while a watch is alive: each app asked once, and those we switched it on
-/// in (it was off), switched off again when the last watch stops.
+/// The tree flags while a holder (a watch or a hold) is alive: each app asked once, and those
+/// we switched it on in (it was off), switched off again when the last holder stops.
 #[derive(Default)]
 struct Trees {
-    watches: usize,
+    holders: usize,
     asked: HashSet<i32>,
     /// When we set about switching the flag on, per app, while it may be ours.
     since: HashMap<i32, Instant>,
     switched: Vec<(i32, TreeFlag)>,
     /// Handed out by `stop` and not yet switched off (`switched_off`).
     stopping: Vec<(i32, TreeFlag)>,
-    /// Each app's Copy menu item found while a watch is alive.
+    /// Each app's Copy menu item found while a holder is alive.
     copy_items: HashMap<i32, MenuItem>,
 }
 
@@ -116,13 +122,13 @@ unsafe impl Send for MenuItem {}
 
 impl Trees {
     fn start(&mut self) {
-        self.watches += 1;
+        self.holders += 1;
     }
 
-    /// Whether `pid` may be asked now: a watch is alive, it was not asked before and its flag
+    /// Whether `pid` may be asked now: a holder is alive, it was not asked before and its flag
     /// is not still being switched off (it would read as on, not ours).
     fn can_ask(&self, pid: i32) -> bool {
-        self.watches > 0
+        self.holders > 0
             && !self.asked.contains(&pid)
             && !self.stopping.iter().any(|(stopping, _)| *stopping == pid)
     }
@@ -153,21 +159,21 @@ impl Trees {
         self.stopping.retain(|&stopping| stopping != (pid, flag));
     }
 
-    /// Records that we switched `flag` on in `pid`; `false` when the last watch stopped
+    /// Records that we switched `flag` on in `pid`; `false` when the last holder stopped
     /// meanwhile, so the caller switches it off at once.
     fn switched_on(&mut self, pid: i32, flag: TreeFlag) -> bool {
-        if self.watches == 0 {
+        if self.holders == 0 {
             return false;
         }
         self.switched.push((pid, flag));
         true
     }
 
-    /// Ends a watch: the flags to switch off again, all of them when it was the last; each is
+    /// Ends a holder: the flags to switch off again, all of them when it was the last; each is
     /// reported back with `switched_off`.
     fn stop(&mut self) -> Vec<(i32, TreeFlag)> {
-        self.watches = self.watches.saturating_sub(1);
-        if self.watches > 0 {
+        self.holders = self.holders.saturating_sub(1);
+        if self.holders > 0 {
             return Vec::new();
         }
         self.asked.clear();
@@ -180,6 +186,9 @@ impl Trees {
 }
 
 type SharedTrees = Arc<Mutex<Trees>>;
+
+/// The process's one `Trees`, so every source's watches and holds count together.
+static TREES: LazyLock<SharedTrees> = LazyLock::new(SharedTrees::default);
 
 /// Tree flags being switched in other apps, which `finish_tree_work` waits out.
 static TREE_WORK: Pending = Pending::new();
@@ -240,21 +249,26 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The system's selections through Accessibility; reading needs the Accessibility permission.
-/// While a watch is alive, switches `TreeFlag`s on in other apps as `SelectionSource` tells:
-/// when an app comes to the front (and in the app in front when the watch starts), or at a
-/// read that finds no focused element; off again when the last watch is dropped.
-#[derive(Default)]
+/// While a watch or a hold of any source is alive, switches `TreeFlag`s on in other apps as
+/// `SelectionSource` tells: when an app comes to the front (and in the app in front when the
+/// holder starts), or at a read that finds no focused element; off again when the last holder
+/// is dropped.
 pub(crate) struct MacSelection(SharedTrees);
+
+impl Default for MacSelection {
+    fn default() -> Self {
+        Self(TREES.clone())
+    }
+}
 
 /// The way into `pump_gestures`; emptied when the watch stops.
 type Events = Rc<RefCell<Option<Sender<(GestureInput, Instant)>>>>;
 
 struct MacSelectionWatch {
     monitor: Option<Retained<AnyObject>>,
-    /// Of the workspace's notification center: apps coming to the front.
-    activations: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     events: Events,
-    trees: SharedTrees,
+    /// Dropped after the monitor is removed.
+    _hold: MacSelectionHold,
 }
 
 impl SelectionWatch for MacSelectionWatch {}
@@ -265,14 +279,46 @@ impl Drop for MacSelectionWatch {
             // SAFETY: the object was returned by `addGlobalMonitor…` and is removed once.
             unsafe { NSEvent::removeMonitor(&monitor) };
         }
-        // SAFETY: the observer was returned by `addObserverForName…` and is removed once.
-        unsafe {
-            NSWorkspace::sharedWorkspace()
-                .notificationCenter()
-                .removeObserver(AsRef::<AnyObject>::as_ref(&*self.activations))
-        };
         // Ends `pump_gestures` even while AppKit still holds the handler.
         self.events.borrow_mut().take();
+    }
+}
+
+/// One holder of the trees: follows apps coming to the front until dropped.
+struct MacSelectionHold {
+    /// Of the workspace's notification centre: apps coming to the front. Removed first on drop.
+    activations: Option<Observer>,
+    trees: SharedTrees,
+}
+
+impl SelectionHold for MacSelectionHold {}
+
+impl MacSelectionHold {
+    /// Counts a holder of `trees`, warms the app in front and each app that comes to the front.
+    fn start(trees: &SharedTrees) -> Self {
+        lock(trees).start();
+        let activated_trees = trees.clone();
+        let on_activate = RcBlock::new(move |_: NonNull<NSNotification>| warm_up(&activated_trees));
+        // SAFETY: an AppKit constant; the workspace posts its notifications on the main thread,
+        // where the block may run.
+        let activations = unsafe {
+            Observer::new(
+                NSWorkspace::sharedWorkspace().notificationCenter(),
+                NSWorkspaceDidActivateApplicationNotification,
+                &on_activate,
+            )
+        };
+        warm_up(trees);
+        Self {
+            activations: Some(activations),
+            trees: trees.clone(),
+        }
+    }
+}
+
+impl Drop for MacSelectionHold {
+    fn drop(&mut self) {
+        drop(self.activations.take());
         let switched = lock(&self.trees).stop();
         if switched.is_empty() {
             return;
@@ -311,12 +357,30 @@ impl SelectionSource for MacSelection {
             let event = unsafe { event.as_ref() };
             let at = top_left(NSEvent::mouseLocation(), primary_height(mtm));
             let input = match event.r#type() {
-                NSEventType::LeftMouseDown => GestureInput::Down {
-                    at,
-                    shift: event.modifierFlags().contains(NSEventModifierFlags::Shift),
-                },
+                NSEventType::LeftMouseDown => {
+                    if log::log_enabled!(log::Level::Debug) {
+                        let press = read_cursor();
+                        *lock(&GESTURE_CURSOR) = Some(GestureCursor {
+                            from: at,
+                            press,
+                            release: None,
+                        });
+                    }
+                    GestureInput::Down {
+                        at,
+                        shift: event.modifierFlags().contains(NSEventModifierFlags::Shift),
+                    }
+                }
                 NSEventType::LeftMouseDragged => GestureInput::Drag { at },
-                NSEventType::LeftMouseUp => GestureInput::Up { at },
+                NSEventType::LeftMouseUp => {
+                    if log::log_enabled!(log::Level::Debug) {
+                        let release = read_cursor();
+                        if let Some(cell) = &mut *lock(&GESTURE_CURSOR) {
+                            cell.release = Some(release);
+                        }
+                    }
+                    GestureInput::Up { at }
+                }
                 _ => return,
             };
             if let Some(sender) = &*handler_events.borrow() {
@@ -329,63 +393,50 @@ impl SelectionSource for MacSelection {
         if monitor.is_none() {
             bail!("macOS did not let Toolcrab watch the mouse");
         }
-        lock(&self.0).start();
-        let activated_trees = self.0.clone();
-        let on_activate = RcBlock::new(move |_: NonNull<NSNotification>| warm_up(&activated_trees));
-        // SAFETY: the name is an AppKit constant; no object filter; a null queue runs the block
-        // on the posting thread, the main thread for the workspace's notifications.
-        let activations = unsafe {
-            NSWorkspace::sharedWorkspace()
-                .notificationCenter()
-                .addObserverForName_object_queue_usingBlock(
-                    Some(NSWorkspaceDidActivateApplicationNotification),
-                    None,
-                    None,
-                    &on_activate,
-                )
-        };
-        warm_up(&self.0);
         Ok(Box::new(MacSelectionWatch {
             monitor,
-            activations,
             events,
-            trees: self.0.clone(),
+            _hold: MacSelectionHold::start(&self.0),
         }))
+    }
+
+    fn hold(&self) -> Box<dyn SelectionHold> {
+        Box::new(MacSelectionHold::start(&self.0))
     }
 
     fn read(&self, end: SelectionEnd) -> Result<Option<Selected>> {
         if !super::paste::accessibility_granted() {
             bail!("reading the selection needs the Accessibility permission");
         }
-        let deadline = Instant::now() + READ_BUDGET;
         autoreleasepool(|_| {
             let system = ax::system_wide().context("no system-wide Accessibility element")?;
-            let mut focused = ax::element_attribute(&system, ns_string!("AXFocusedUIElement"));
-            if focused.is_none() && self.build_frontmost_tree() {
-                std::thread::sleep(TREE_WAIT);
-                focused = ax::element_attribute(&system, ns_string!("AXFocusedUIElement"));
-            }
-            if let Some(focused) = &focused {
-                match selection_in(focused, 0, deadline) {
-                    Found::Secure => return Ok(None),
-                    Found::Text(read) => return Ok(Some(Selected::Text(read))),
-                    Found::Nothing => {}
-                }
-            }
-            let under = end.at.and_then(|at| ax::element_at(&system, at));
-            let pressed = end.from.and_then(|from| ax::element_at(&system, from));
-            match under
-                .as_ref()
-                .map(|under| selection_in(under, MAX_PARENTS, deadline))
-            {
-                Some(Found::Text(read)) => return Ok(Some(Selected::Text(read))),
-                Some(Found::Secure) => return Ok(None),
-                _ => {}
-            }
-            Ok(self
-                .copy_offer(focused.as_ref(), under.as_ref(), pressed.as_ref(), deadline)
-                .map(Selected::CanCopy))
+            self.read_in(&system, end)
         })
+    }
+
+    fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
+        if !super::paste::accessibility_granted() {
+            bail!("reading the selection needs the Accessibility permission");
+        }
+        let (Some(from), Some(at)) = (end.from, end.at) else {
+            log::debug!("click read: the click has no press or release point");
+            return Ok(ClickRead::Nothing);
+        };
+        autoreleasepool(|_| {
+            let system = ax::system_wide().context("no system-wide Accessibility element")?;
+            Ok(read_click_in(&system, from, at))
+        })
+    }
+
+    fn pressed_in_field(&self, end: SelectionEnd) -> bool {
+        let Some(from) = end.from else {
+            log::debug!("field press: the gesture has no press point");
+            return false;
+        };
+        super::paste::accessibility_granted()
+            && autoreleasepool(|_| {
+                ax::system_wide().is_some_and(|system| pressed_in_field_in(&system, from))
+            })
     }
 
     fn press_copy(&self, offer: &CopyOffer) -> Result<bool> {
@@ -426,9 +477,115 @@ impl SelectionSource for MacSelection {
 }
 
 impl MacSelection {
+    /// [`SelectionSource::read`] asking `asked`: the system-wide element, or one app's element.
+    /// Logs the gesture's cursor and what the read gave at debug.
+    fn read_in(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
+        let read = self.read_unlogged(asked, end);
+        if log::log_enabled!(log::Level::Debug) {
+            let (press, release) = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from);
+            let gave = match &read {
+                Ok(Some(Selected::Text(read))) => {
+                    format!("a text of {} chars", read.text.chars().count())
+                }
+                Ok(Some(Selected::CanCopy(_))) => "the app's Copy".to_string(),
+                Ok(None) | Err(_) => "nothing".to_string(),
+            };
+            let app =
+                frontmost().map_or_else(|| "no app in front".to_string(), |(pid, _)| app_name(pid));
+            log::debug!("{}", cursor_line(press, release, &gave, &app));
+        }
+        read
+    }
+
+    /// The selection the focused element gives, else the element under the release point, else
+    /// the app's Copy (`copy_offer`). A text `held_back` (a drag's too-short text while the
+    /// focus lies away from the pointer: a page that draws its own text, Google Docs) counts as
+    /// nothing; the first one held comes back only when no Copy is offered.
+    fn read_unlogged(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
+        let deadline = Instant::now() + READ_BUDGET;
+        let mut focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
+        if focused.is_none() && self.build_frontmost_tree() {
+            std::thread::sleep(TREE_WAIT);
+            focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
+        }
+        let inside = OnceCell::new();
+        let hold = |read: &SelectionRead, route: &str, step: &str, next: &str| {
+            let held = held_back(end.kind, &read.text, || {
+                *inside.get_or_init(|| {
+                    focused
+                        .as_ref()
+                        .and_then(|focused| focus_holds(focused, end, deadline))
+                })
+            });
+            let short_drag = end.kind == GestureKind::Drag && too_short(&read.text);
+            if short_drag && log::log_enabled!(log::Level::Debug) {
+                let focused = focused.as_ref();
+                let ask = |name| focused.and_then(|focused| ax::string_attribute(focused, name));
+                let role = ask(ns_string!("AXRole")).unwrap_or_else(|| "no role".into());
+                let subrole = ask(ns_string!("AXSubrole")).map_or_else(
+                    || "no subrole".into(),
+                    |subrole| format!("subrole {subrole}"),
+                );
+                let count = read.text.chars().count();
+                if held {
+                    log::debug!(
+                        "selection read: {step} gave {count} chars by {route}, held back: the \
+                         drag's press and release lie outside the focus {role} with {subrole}; \
+                         going on to {next}",
+                    );
+                } else {
+                    let why = kept_why(focused.is_some(), inside.get().copied().flatten());
+                    log::debug!(
+                        "selection read: {step} gave {count} chars by {route}, kept: {why}; the \
+                         focus {role} with {subrole}",
+                    );
+                }
+            }
+            held
+        };
+        let mut held = None;
+        if let Some(focused) = &focused {
+            match selection_in(focused, 0, deadline) {
+                Found::Secure => return Ok(None),
+                Found::Text(read, route)
+                    if hold(&read, route, "the focus", "the element under the release") =>
+                {
+                    held = Some(read);
+                }
+                Found::Text(read, _) => return Ok(Some(Selected::Text(read))),
+                Found::Nothing => {}
+            }
+        }
+        let under = end.at.and_then(|at| ax::element_at(asked, at));
+        let pressed = end.from.and_then(|from| ax::element_at(asked, from));
+        match under
+            .as_ref()
+            .map(|under| selection_in(under, MAX_PARENTS, deadline))
+        {
+            Some(Found::Text(read, route))
+                if hold(
+                    &read,
+                    route,
+                    "the element under the release",
+                    "the app's Copy",
+                ) =>
+            {
+                held.get_or_insert(read);
+            }
+            Some(Found::Text(read, _)) => return Ok(Some(Selected::Text(read))),
+            Some(Found::Secure) => return Ok(None),
+            _ => {}
+        }
+        Ok(self
+            .copy_offer(focused.as_ref(), under.as_ref(), pressed.as_ref(), deadline)
+            .map(Selected::CanCopy)
+            .or_else(|| held.map(Selected::Text)))
+    }
+
     /// The app in front's own Copy, when it is enabled and `under` (the element at the end of
     /// the gesture) is that app's: never Toolcrab's, nor when the gesture worked a control
-    /// (`pressed`: the element at its press). Logs why not at debug.
+    /// (`pressed`: the element at its press). Asked when no text was read or the text read was
+    /// held back (`held_back`). Logs why not at debug.
     fn copy_offer(
         &self,
         focused: Option<&Owned>,
@@ -445,9 +602,24 @@ impl MacSelection {
             log::debug!("copy on select: menu not asked, the gesture ended outside {app}");
             return None;
         }
+        let debug = log::log_enabled!(log::Level::Debug);
+        let pressed_up = pressed.map(|pressed| roles_up(pressed, deadline, debug));
+        if debug {
+            let up =
+                |element: Option<&Owned>| element.map(|element| roles_up(element, deadline, true));
+            let focused = focused.filter(|focused| ax::pid(focused) == Some(pid));
+            log::debug!(
+                "copy on select: pressed {}, released {}, focused {} in {app}",
+                chain_text(pressed_up.as_deref()),
+                chain_text(up(under).as_deref()),
+                chain_text(up(focused).as_deref()),
+            );
+        }
         let released = under.and_then(|under| ax::string_attribute(under, ns_string!("AXRole")));
         if released.as_deref() == Some("AXSplitter")
-            || pressed.is_some_and(|pressed| on_control(&roles_up(pressed, deadline)))
+            || pressed_up.is_some_and(|up| {
+                on_control(&up.into_iter().map(|(role, _)| role).collect::<Vec<_>>())
+            })
         {
             log::debug!("copy on select: menu not asked, the gesture worked a control in {app}");
             return None;
@@ -478,7 +650,7 @@ impl MacSelection {
     }
 
     /// Whether the Copy menu item of `pid` is enabled; `None` without one. The item is looked
-    /// up once per watch and again when it no longer answers.
+    /// up once while a holder is alive and again when it no longer answers.
     fn copy_enabled(&self, pid: i32, deadline: Instant) -> Option<bool> {
         let cached = lock(&self.0)
             .copy_items
@@ -493,13 +665,13 @@ impl MacSelection {
         let item = find_copy_item(pid, deadline)?;
         let enabled = ax::attribute(&item, ns_string!("AXEnabled"))?;
         let mut trees = lock(&self.0);
-        if trees.watches > 0 {
+        if trees.holders > 0 {
             trees.copy_items.insert(pid, MenuItem(item));
         }
         Some(ax::is_true(&enabled))
     }
 
-    /// Switches the tree flag on in the frontmost app, once per process while a watch is
+    /// Switches the tree flag on in the frontmost app, once per process while a holder is
     /// alive; whether an Electron app just took it, so its tree is worth waiting for (a
     /// browser's takes about 2 s).
     fn build_frontmost_tree(&self) -> bool {
@@ -513,8 +685,9 @@ impl MacSelection {
     }
 }
 
-/// The roles of `element` and of its parents up to its window, until `deadline`.
-fn roles_up(element: &Owned, deadline: Instant) -> Vec<String> {
+/// The roles of `element` and of its parents up to its window, until `deadline`, each with
+/// its subrole when `subroles` asks for it and the element has one.
+fn roles_up(element: &Owned, deadline: Instant, subroles: bool) -> Vec<(String, Option<String>)> {
     let mut roles = Vec::new();
     let mut next = Some(element.clone());
     while let Some(element) = next.take() {
@@ -522,13 +695,32 @@ fn roles_up(element: &Owned, deadline: Instant) -> Vec<String> {
             break;
         };
         let top = matches!(role.as_str(), "AXWindow" | "AXApplication");
-        roles.push(role);
+        let subrole = subroles
+            .then(|| ax::string_attribute(&element, ns_string!("AXSubrole")))
+            .flatten();
+        roles.push((role, subrole));
         if top || roles.len() > MAX_PARENTS * 2 || Instant::now() >= deadline {
             break;
         }
         next = ax::parent(&element);
     }
     roles
+}
+
+/// A chain from `roles_up` for the log, as `[AXRole/AXSubrole > AXRole > …]`; `[none]` when
+/// there is no element.
+fn chain_text(chain: Option<&[(String, Option<String>)]>) -> String {
+    let Some(chain) = chain else {
+        return "[none]".to_string();
+    };
+    let entries: Vec<String> = chain
+        .iter()
+        .map(|(role, subrole)| match subrole {
+            Some(subrole) => format!("{role}/{subrole}"),
+            None => role.clone(),
+        })
+        .collect();
+    format!("[{}]", entries.join(" > "))
 }
 
 /// Whether a press on an element with `roles` (its own first, then its parents') worked a
@@ -643,6 +835,7 @@ fn on_screen_windows() -> Vec<WindowFrame> {
                     width: rect.width,
                     height: rect.height,
                 },
+                full_screen: false,
             })
         })
         .collect()
@@ -682,7 +875,7 @@ fn warm_up(trees: &SharedTrees) {
         });
 }
 
-/// Whether app `pid`, come to the front at `now`, gets `flag` switched on: once per watch, and
+/// Whether app `pid`, come to the front at `now`, gets `flag` switched on: once per holder, and
 /// an app other than a Chromium browser only while it tells no focused element (`focus`).
 fn to_warm(
     trees: &Mutex<Trees>,
@@ -768,6 +961,305 @@ fn copy_focus(traits: Traits, empty: impl FnOnce() -> bool) -> Option<CopyFocus>
     }
 }
 
+/// [`SelectionSource::read_click`] asking `system` for its focused element, for a plain click
+/// pressed at `from` and released at `at`, within `READ_BUDGET`. Logs one line at debug.
+fn read_click_in(system: &Owned, from: (f64, f64), at: (f64, f64)) -> ClickRead {
+    let deadline = Instant::now() + READ_BUDGET;
+    let in_time = || Instant::now() < deadline;
+    let debug = log::log_enabled!(log::Level::Debug);
+    let Some(Focus {
+        element: focused,
+        role,
+        subrole,
+    }) = focus_in(system, "click read")
+    else {
+        return ClickRead::Nothing;
+    };
+    let (inside, range, total) = (Cell::new(None), Cell::new(None), Cell::new(None));
+    let verdict = click_verdict(
+        role.as_deref(),
+        subrole.as_deref(),
+        || {
+            let [press, release] =
+                frame_holds(&focused, [from, at], in_time()).unwrap_or([false; 2]);
+            inside.set(Some((press, release)));
+            (press, release)
+        },
+        || {
+            let seen = in_time()
+                .then(|| ax::attribute(&focused, ns_string!("AXSelectedTextRange")))
+                .flatten()
+                .and_then(|range| ax::range(&range));
+            range.set(seen);
+            seen
+        },
+        || {
+            let seen = in_time().then(|| field_length(&focused)).flatten();
+            total.set(seen);
+            seen
+        },
+    );
+    let text = (verdict == ClickVerdict::Whole && in_time())
+        .then(|| selected_text(&focused, deadline))
+        .flatten()
+        .map(|(text, _, _)| text)
+        .filter(|text| !text.is_empty());
+    let app = (text.is_some() || debug)
+        .then(|| element_app(&focused))
+        .flatten();
+    if debug {
+        let app = app
+            .as_ref()
+            .map_or_else(|| "an unknown app".into(), ToString::to_string);
+        log::debug!(
+            "{}",
+            click_line(&ClickSeen {
+                role: role.as_deref(),
+                subrole: subrole.as_deref(),
+                inside: inside.get(),
+                range: range.get(),
+                total: total.get(),
+                verdict,
+                text_read: text.is_some(),
+                app: &app,
+            })
+        );
+    }
+    match (verdict, text) {
+        (ClickVerdict::Whole, Some(text)) => ClickRead::Selected(SelectionRead {
+            text,
+            app,
+            editability: editability(Traits {
+                role: role.as_deref(),
+                subrole: subrole.as_deref(),
+                ..Traits::default()
+            }),
+            blocks: Vec::new(),
+        }),
+        (ClickVerdict::Soon, _) => ClickRead::Soon,
+        _ => ClickRead::Nothing,
+    }
+}
+
+/// [`SelectionSource::pressed_in_field`] asking `system` for its focused element, for a press
+/// at `from`. Logs one line at debug.
+fn pressed_in_field_in(system: &Owned, from: (f64, f64)) -> bool {
+    let Some(Focus {
+        element,
+        role,
+        subrole,
+    }) = focus_in(system, "field press")
+    else {
+        return false;
+    };
+    let refusal = field_refusal(role.as_deref(), subrole.as_deref(), || {
+        frame_holds(&element, [from], true).is_some_and(|[press]| press)
+    });
+    if log::log_enabled!(log::Level::Debug) {
+        let role = role.as_deref().unwrap_or("no role");
+        let seen = match refusal {
+            Some(ClickVerdict::Secure) => "a password field",
+            Some(ClickVerdict::NotField) => "not a text field",
+            Some(_) => "press inside no",
+            None => "press inside yes",
+        };
+        let app =
+            element_app(&element).map_or_else(|| "an unknown app".into(), |app| app.to_string());
+        log::debug!("field press: focus {role}, {seen}, in {app}");
+    }
+    refusal.is_none()
+}
+
+/// The focused element `system` tells, with its role and subrole.
+struct Focus {
+    element: Owned,
+    role: Option<String>,
+    subrole: Option<String>,
+}
+
+/// `system`'s focused element; `None`, logged at debug under `prefix` with the app in front,
+/// when it tells none.
+fn focus_in(system: &Owned, prefix: &str) -> Option<Focus> {
+    let Some(element) = ax::element_attribute(system, ns_string!("AXFocusedUIElement")) else {
+        if log::log_enabled!(log::Level::Debug) {
+            let app =
+                frontmost().map_or_else(|| "no app in front".to_string(), |(pid, _)| app_name(pid));
+            log::debug!("{prefix}: no focused element, {app} in front");
+        }
+        return None;
+    };
+    let role = ax::string_attribute(&element, ns_string!("AXRole"));
+    let subrole = ax::string_attribute(&element, ns_string!("AXSubrole"));
+    Some(Focus {
+        element,
+        role,
+        subrole,
+    })
+}
+
+/// Whether `element`'s frame holds each of `points`, the frame asked once when `ask`; `None`
+/// when not asked or it tells no frame.
+fn frame_holds<const N: usize>(
+    element: &Owned,
+    points: [(f64, f64); N],
+    ask: bool,
+) -> Option<[bool; N]> {
+    let frame = ask.then(|| super::caret::frame(element)).flatten()?;
+    Some(points.map(|point| frame.contains(point)))
+}
+
+/// Whether the frame of `focused` holds `end`'s press and its release, asked while `deadline`
+/// lasts; `None` when either point or the frame is not known.
+fn focus_holds(focused: &Owned, end: SelectionEnd, deadline: Instant) -> Option<(bool, bool)> {
+    let (Some(from), Some(at)) = (end.from, end.at) else {
+        return None;
+    };
+    let [press, release] = frame_holds(focused, [from, at], Instant::now() < deadline)?;
+    Some((press, release))
+}
+
+/// Whether a read's `text` counts as nothing: a drag's text that is `too_short` while the
+/// focused element's known frame (`inside`, asked only then) holds neither the press nor the
+/// release. A page that draws its own text keeps the focus on a hidden target of one character.
+fn held_back(kind: GestureKind, text: &str, inside: impl FnOnce() -> Option<(bool, bool)>) -> bool {
+    kind == GestureKind::Drag && too_short(text) && inside() == Some((false, false))
+}
+
+/// Why a drag's too-short text was not `held_back`, for the log: whether there is a focused
+/// element (`focused`) and what its frame holds of the press and the release (`inside`).
+fn kept_why(focused: bool, inside: Option<(bool, bool)>) -> &'static str {
+    match (focused, inside) {
+        (false, _) => "no focused element",
+        (true, None) => "the focus's frame is not known",
+        (true, Some((true, true))) => "the press and the release are inside the focus",
+        (true, Some((true, false))) => "the press is inside the focus",
+        (true, Some((false, true))) => "the release is inside the focus",
+        (true, Some((false, false))) => "the press and the release are outside the focus",
+    }
+}
+
+/// The app that owns `element`, by its process.
+fn element_app(element: &Owned) -> Option<AppId> {
+    ax::pid(element)
+        .and_then(|pid| super::owning_app(Pid(pid as u32)))
+        .and_then(|app| app.app_id)
+}
+
+/// `element`'s length in UTF-16 units: its `AXNumberOfCharacters`, else its `AXValue`'s.
+fn field_length(element: &Owned) -> Option<i64> {
+    ax::attribute(element, ns_string!("AXNumberOfCharacters"))
+        .and_then(|total| ax::number(&total))
+        .or_else(|| {
+            ax::string_attribute(element, ns_string!("AXValue")).map(|value| utf16_len(&value))
+        })
+}
+
+/// `text`'s length as Accessibility counts it: in UTF-16 units.
+fn utf16_len(text: &str) -> i64 {
+    i64::try_from(text.encode_utf16().count()).unwrap_or(i64::MAX)
+}
+
+/// What a focused element of `role` and `subrole` is to a click's read.
+fn field_of(role: Option<&str>, subrole: Option<&str>) -> Field {
+    let role = role.unwrap_or_default();
+    if is_secure(subrole) {
+        Field::Secure
+    } else if !FIELDS.contains(&role) {
+        Field::Other
+    } else if role == TEXT_AREA {
+        Field::MultiLine
+    } else {
+        Field::SingleLine
+    }
+}
+
+/// [`select_read::field_refusal`] of a focused element of `role` and `subrole`.
+fn field_refusal(
+    role: Option<&str>,
+    subrole: Option<&str>,
+    inside: impl FnOnce() -> bool,
+) -> Option<ClickVerdict> {
+    select_read::field_refusal(field_of(role, subrole), inside)
+}
+
+/// [`select_read::click_verdict`] of a focused element of `role` and `subrole`.
+fn click_verdict(
+    role: Option<&str>,
+    subrole: Option<&str>,
+    inside: impl FnOnce() -> (bool, bool),
+    range: impl FnOnce() -> Option<(isize, isize)>,
+    total: impl FnOnce() -> Option<i64>,
+) -> ClickVerdict {
+    select_read::click_verdict(field_of(role, subrole), inside, range, total)
+}
+
+/// What a click read saw, for its debug line: roles, numbers and the app, never a text.
+struct ClickSeen<'a> {
+    role: Option<&'a str>,
+    subrole: Option<&'a str>,
+    /// Whether the press and the release lay in the field's frame; `None` when not asked.
+    inside: Option<(bool, bool)>,
+    /// The selected range; `None` when not asked or unreadable.
+    range: Option<(isize, isize)>,
+    /// The field's length; `None` when not asked or untold.
+    total: Option<i64>,
+    verdict: ClickVerdict,
+    /// Whether the text of a `Whole` field was read.
+    text_read: bool,
+    app: &'a str,
+}
+
+/// The debug line of a click read, in plain words.
+fn click_line(seen: &ClickSeen) -> String {
+    let role = seen.role.unwrap_or("no role");
+    let words = match seen.verdict {
+        ClickVerdict::Secure => return format!("click read: focus {role}, a password field"),
+        ClickVerdict::NotField => {
+            return format!(
+                "click read: focus {role}, not a text field, in {}",
+                seen.app
+            );
+        }
+        ClickVerdict::Outside => "gives nothing, the click was outside the field",
+        ClickVerdict::NoRange => "gives nothing, no selected range",
+        ClickVerdict::NoTotal => "gives nothing, no length",
+        ClickVerdict::Empty => "gives nothing, nothing selected",
+        ClickVerdict::Part => "gives nothing, only a part selected",
+        ClickVerdict::Soon => "gives nothing yet, the field may select all soon",
+        ClickVerdict::Whole if seen.text_read => "gives the whole field",
+        ClickVerdict::Whole => "gives nothing, its text could not be read",
+    };
+    let subrole = seen.subrole.map_or_else(
+        || "no subrole".to_string(),
+        |subrole| format!("subrole {subrole}"),
+    );
+    let range = match (seen.range, seen.total) {
+        (Some((location, length)), Some(total)) => {
+            format!(
+                "range {location} to {} of {total}",
+                location.saturating_add(length)
+            )
+        }
+        (Some((location, length)), None) => {
+            format!(
+                "range {location} to {} of an unknown length",
+                location.saturating_add(length)
+            )
+        }
+        (None, _) if seen.verdict == ClickVerdict::Outside => "range not asked".to_string(),
+        (None, _) => "range unreadable".to_string(),
+    };
+    let yes = |inside: bool| if inside { "yes" } else { "no" };
+    let (press, release) = seen.inside.unwrap_or_default();
+    format!(
+        "click read: focus {role} with {subrole}, {range}, press inside {}, release inside {}, \
+         {words} in {}",
+        yes(press),
+        yes(release),
+        seen.app
+    )
+}
+
 /// Switches `flag` on in `pid` unless it is on already (set by VoiceOver or another tool,
 /// then never switched off by us); whether we switched it on.
 fn switch_on(trees: &Mutex<Trees>, pid: i32, flag: TreeFlag) -> bool {
@@ -823,7 +1315,8 @@ fn app_name(pid: i32) -> String {
 }
 
 enum Found {
-    Text(SelectionRead),
+    /// The text read, with the route that read it (`selected_text`).
+    Text(SelectionRead, &'static str),
     /// A password field: nothing was read.
     Secure,
     Nothing,
@@ -831,6 +1324,52 @@ enum Found {
 
 /// The selection of `element`, else of the nearest of its next `parents` parents with one.
 fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
+    walk_up(element, parents, deadline, |element| {
+        let subrole = ax::string_attribute(element, ns_string!("AXSubrole"));
+        if is_secure(subrole.as_deref()) {
+            return Some(Found::Secure);
+        }
+        let (text, blocks, route) = selected_text(element, deadline)?;
+        if text.is_empty() {
+            return Some(Found::Nothing);
+        }
+        let role = ax::string_attribute(element, ns_string!("AXRole"));
+        let traits = Traits {
+            role: role.as_deref(),
+            subrole: subrole.as_deref(),
+            value_settable: ax::settable(element, ns_string!("AXValue")),
+            editable_ancestor: ax::attribute(element, ns_string!("AXEditableAncestor")).is_some(),
+        };
+        let app = ax::pid(element)
+            .and_then(|pid| super::owning_app(Pid(pid as u32)))
+            .and_then(|app| app.app_id);
+        log::debug!(
+            "copy on select: read by {route} in {}",
+            app.as_ref()
+                .map_or_else(|| "an unknown app".into(), ToString::to_string),
+        );
+        Some(Found::Text(
+            SelectionRead {
+                text,
+                app,
+                editability: editability(traits),
+                blocks,
+            },
+            route,
+        ))
+    })
+    .unwrap_or(Found::Nothing)
+}
+
+/// What `ask` first gives for `element`, else for the nearest of its next `parents` parents;
+/// `None` when none gives anything before `deadline`, which is checked before each ask of
+/// `ask` or of a parent.
+fn walk_up<T>(
+    element: &Owned,
+    parents: usize,
+    deadline: Instant,
+    mut ask: impl FnMut(&Owned) -> Option<T>,
+) -> Option<T> {
     let mut parent: Option<Owned> = None;
     for step in 0..=parents {
         let element = match &parent {
@@ -841,46 +1380,97 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
         if Instant::now() >= deadline {
             break;
         }
-        let subrole = ax::string_attribute(element, ns_string!("AXSubrole"));
-        if is_secure(subrole.as_deref()) {
-            return Found::Secure;
+        if let Some(found) = ask(element) {
+            return Some(found);
         }
-        if let Some((text, route)) = selected_text(element) {
-            let role = ax::string_attribute(element, ns_string!("AXRole"));
-            let traits = Traits {
-                role: role.as_deref(),
-                subrole: subrole.as_deref(),
-                value_settable: ax::settable(element, ns_string!("AXValue")),
-                editable_ancestor: ax::attribute(element, ns_string!("AXEditableAncestor"))
-                    .is_some(),
-            };
-            let app = ax::pid(element)
-                .and_then(|pid| super::owning_app(Pid(pid as u32)))
-                .and_then(|app| app.app_id);
-            log::debug!(
-                "copy on select: read by {route} in {} ({} chars)",
-                app.as_ref()
-                    .map_or_else(|| "an unknown app".into(), ToString::to_string),
-                text.chars().count()
-            );
-            return Found::Text(SelectionRead {
-                text,
-                app,
-                editability: editability(traits),
-            });
+        if Instant::now() >= deadline {
+            break;
         }
-        let next = ax::parent(element);
-        parent = next;
+        parent = ax::parent(element);
     }
-    Found::Nothing
+    None
 }
 
-/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText`, else
-/// the string of its `AXSelectedTextRange`, else of its WebKit `AXSelectedTextMarkerRange`.
-fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
+/// The rect of the selected text on screen in global top-left points, as the app reports it:
+/// of the focused element, else of the element at `at` (where the selecting button went up) or
+/// one of its `MAX_PARENTS` parents, the first that gives a `solid` one within `READ_BUDGET`;
+/// `None` without the permission or when none does.
+pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
+    if !super::paste::accessibility_granted() {
+        return None;
+    }
+    let deadline = Instant::now() + READ_BUDGET;
+    let in_time = || Instant::now() < deadline;
+    let system = ax::system_wide()?;
+    let focused = in_time()
+        .then(|| ax::element_attribute(&system, ns_string!("AXFocusedUIElement")))
+        .flatten();
+    if let Some(rect) = focused.and_then(|focused| selected_bounds(&focused, deadline)) {
+        return Some(rect);
+    }
+    let under = at
+        .filter(|_| in_time())
+        .and_then(|at| ax::element_at(&system, at))?;
+    walk_up(&under, MAX_PARENTS, deadline, |element| {
+        selected_bounds(element, deadline)
+    })
+}
+
+/// The `solid` rect of `element`'s selected text, asked while `deadline` lasts: by its text
+/// marker range (web content, Electron), else by its selected character range (native text
+/// views).
+fn selected_bounds(element: &Owned, deadline: Instant) -> Option<ScreenRect> {
+    let in_time = || Instant::now() < deadline;
+    let by_markers = || {
+        let markers = in_time()
+            .then(|| ax::attribute(element, ns_string!("AXSelectedTextMarkerRange")))??;
+        let rect = in_time().then(|| {
+            ax::parameterized(element, ns_string!("AXBoundsForTextMarkerRange"), &markers)
+        })??;
+        super::caret::rect_value(&rect)
+    };
+    let by_range = || {
+        let selected =
+            in_time().then(|| ax::attribute(element, ns_string!("AXSelectedTextRange")))??;
+        let (location, length) =
+            ax::range(&selected).filter(|(location, length)| *location >= 0 && *length > 0)?;
+        let range = ax::range_value(location, length)?;
+        let rect = in_time()
+            .then(|| ax::parameterized(element, ns_string!("AXBoundsForRange"), &range))??;
+        super::caret::rect_value(&rect)
+    };
+    by_markers()
+        .filter(|rect| solid(*rect))
+        .or_else(|| by_range().filter(|rect| solid(*rect)))
+}
+
+/// The selected text of `element`, its blocks (`SelectionRead::blocks`) and how it was read: its
+/// `AXSelectedText`, else the string of its `AXSelectedTextRange`, else of its text markers; the
+/// `AXSelectedText` and text-marker strings are [`web_repaired`] with [`blocks`] when it has text
+/// markers. Empty only when all the browser gave lay outside the selection.
+fn selected_text(
+    element: &Owned,
+    deadline: Instant,
+) -> Option<(String, Vec<TextBlock>, &'static str)> {
     let found = |text: Option<String>| text.filter(|text| !text.is_empty());
+    let by_markers = || {
+        let markers = ax::attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
+        ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), &markers)?.string()
+    };
+    // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
+    // Outside web content this costs one attribute call that answers nothing.
+    let repaired = |text: String, route| {
+        let (read, blocks, left) = web_repaired(element, &text, deadline);
+        if let Some(left) = left {
+            log::debug!("selection: web text left as read: {left:?}");
+        }
+        match read {
+            Some(read) => (read, blocks, "text markers"),
+            None => (text, blocks, route),
+        }
+    };
     if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
-        return Some((text, "text"));
+        return Some(repaired(text, "text"));
     }
     let by_range = || {
         let range = ax::range(&ax::attribute(element, ns_string!("AXSelectedTextRange"))?)?;
@@ -891,13 +1481,441 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
         ax::parameterized(element, ns_string!("AXStringForRange"), &range)?.string()
     };
     if let Some(text) = found(by_range()) {
-        return Some((text, "range"));
+        return Some((text, Vec::new(), "range"));
     }
-    let by_markers = || {
-        let markers = ax::attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
-        ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), &markers)?.string()
+    found(by_markers()).map(|text| repaired(text, "text markers"))
+}
+
+/// Why a selection's text, or its part past the walked blocks, stays as the app gave it; logged
+/// with nothing of the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// No text markers: not web content.
+    NoMarkerRange,
+    /// The read's deadline passed mid-walk.
+    Deadline,
+    /// The walk stopped before the deadline: no next paragraph end came, a marker stopped moving
+    /// or too many empty blocks came in a row.
+    Stalled,
+    /// The blocks walked are of another text.
+    Mismatch,
+}
+
+/// `plain` repaired with the blocks of `element`'s selection ([`blocks`], [`split_repair`]),
+/// `None` when it stays as it is; the blocks of the text read ([`SelectionRead::blocks`]), empty
+/// unless the walk reached all of it and its text agrees; and why all or part of it stays. What the
+/// browser put in front of it goes on every path, all of it when nothing else was selected. Kinds
+/// and list markers are asked only once the text is read, while `deadline` lasts;
+/// [`BlockKind::Text`] and no marker past it. A selection within one text leaf has no marker: the
+/// browser's marker is a leaf of its own.
+fn web_repaired(
+    element: &Owned,
+    plain: &str,
+    deadline: Instant,
+) -> (Option<String>, Vec<TextBlock>, Option<Left>) {
+    let (early, blocks, ends, reach, start) = match blocks(element, plain, deadline) {
+        None => return (None, Vec::new(), Some(Left::NoMarkerRange)),
+        Some(Walk::InLeaf(read, at)) => {
+            let blocks = (!read.is_empty())
+                .then(|| TextBlock {
+                    end: read.len(),
+                    kind: kind_at(element, &at, deadline).0,
+                    marker: 0,
+                })
+                .into_iter()
+                .collect();
+            return (Some(read), blocks, None);
+        }
+        Some(Walk::Blocks {
+            early,
+            blocks,
+            ends,
+            reach,
+            start,
+        }) => (early, blocks, ends, reach, start),
     };
-    found(by_markers()).map(|text| (text, "text markers"))
+    let late = Instant::now() >= deadline;
+    let (split, left) = told(split_repair(plain, &early, &blocks, &reach), &reach, late);
+    let Some(split) = split else {
+        let read = (!early.is_empty()).then(|| unrepaired(plain, &early).to_owned());
+        return (read, Vec::new(), left);
+    };
+    let mut from = 0;
+    let told_blocks = (split.ends.iter().enumerate())
+        .map(|(index, &(end, block))| {
+            let text = split.text.get(from..end).unwrap_or_default();
+            from = end;
+            let (kind, item) = (ends.get(block))
+                .filter(|_| !shapes_off())
+                .map_or((BlockKind::Text, None), |at| kind_at(element, at, deadline));
+            // Only the first block can start past its marker: the others start where a block does.
+            let start = start.as_ref().filter(|_| index == 0);
+            let marker = item.map_or(0, |item| list_marker(element, &item, text, start, deadline));
+            TextBlock { end, kind, marker }
+        })
+        .collect();
+    (split.changed.then_some(split.text), told_blocks, left)
+}
+
+/// Test-only: when set, reads leave kinds and markers unasked, so the live check can weigh them.
+#[cfg(test)]
+static SHAPES_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the test-only `SHAPES_OFF` is set; never outside tests.
+fn shapes_off() -> bool {
+    #[cfg(test)]
+    return SHAPES_OFF.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
+}
+
+/// What [`blocks`] read of a selection.
+enum Walk {
+    /// Both ends lie in one text leaf: the selection's text ([`within_leaf`]) and its start.
+    InLeaf(String, Owned),
+    Blocks {
+        /// What the browser put in front of the plain text ([`start_of`]).
+        early: String,
+        blocks: Vec<String>,
+        /// The text marker each block ends at.
+        ends: Vec<Owned>,
+        reach: Reach,
+        /// Where the selection starts; `None` when the deadline passed before it was asked.
+        start: Option<Owned>,
+    },
+}
+
+/// What [`web_repaired`] tells of a `repair` of blocks reaching `reach`, walked until the deadline
+/// when `late`.
+fn told<T>(repair: Result<T, Kept>, reach: &Reach, late: bool) -> (Option<T>, Option<Left>) {
+    let cut_short =
+        (*reach == Reach::Part).then_some(if late { Left::Deadline } else { Left::Stalled });
+    match repair {
+        Ok(read) => (Some(read), cut_short),
+        Err(Kept::Unchanged) => (None, cut_short),
+        Err(Kept::Mismatch) => (None, Some(Left::Mismatch)),
+    }
+}
+
+/// The text of `element`'s selection when both its ends lie in one text leaf ([`within_leaf`]);
+/// else what the browser put in front of `plain` ([`start_of`]), the paragraphs the selection
+/// spans, from where it starts, as many as hold all of `plain`, each as the browser draws it, and
+/// how far they reach ([`Reach`]). `None` without text markers. When `deadline` passes or the
+/// browser stops answering mid-walk, the paragraphs read so far, with [`Reach::Part`].
+fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
+    let range = asked_again_if_timed_out(
+        || ax::attribute(element, ns_string!("AXSelectedTextMarkerRange")),
+        Instant::now,
+        deadline,
+    )?;
+    let (anchor, focus) = ax::marker_ends(&range)?;
+    let in_time = || Instant::now() < deadline;
+    // Each question may wait `ax::TIMEOUT`; past the deadline none is asked.
+    let ask = |name, marker: &Owned| {
+        in_time()
+            .then(|| ax::parameterized(element, name, marker))
+            .flatten()
+    };
+    if !in_time() {
+        return Some(Walk::Blocks {
+            early: String::new(),
+            blocks: Vec::new(),
+            ends: Vec::new(),
+            reach: Reach::Part,
+            start: None,
+        });
+    }
+    // Chrome's range runs from where the selection was begun: from its end when made upwards.
+    let (start, end) = ax::in_order(element, &anchor, &focus).unwrap_or((anchor, focus));
+    let string = |from: &Owned, to: &Owned| {
+        ask(
+            ns_string!("AXStringForTextMarkerRange"),
+            &ax::marker_range(from, to)?,
+        )?
+        .string()
+    };
+    let paragraph_end = |from: &Owned| {
+        let next = ask(
+            ns_string!("AXNextParagraphEndTextMarkerForTextMarker"),
+            from,
+        )?;
+        Some((string(from, &next)?, next))
+    };
+    // Chrome finds no paragraph end from inside a paragraph's text, only from the one before it.
+    let own_paragraph_end = |from: &Owned| {
+        let start = ask(
+            ns_string!("AXPreviousParagraphStartTextMarkerForTextMarker"),
+            from,
+        )?;
+        let before = ask(ns_string!("AXPreviousTextMarkerForTextMarker"), &start)?;
+        let next = ask(
+            ns_string!("AXNextParagraphEndTextMarkerForTextMarker"),
+            &before,
+        )?;
+        Some((string(from, &next)?, next))
+    };
+    let first = leaf_at(element, &start, deadline);
+    let last = leaf_at(element, &end, deadline);
+    if let (Some(first), Some(last)) = (&first, &last)
+        && ax::same(&first.element, &last.element)
+        && let Some(read) = within_leaf(
+            plain,
+            &first.rendered,
+            &first.page,
+            first.offset,
+            last.offset,
+        )
+    {
+        return Some(Walk::InLeaf(read, start));
+    }
+    // A last leaf of the first's text may be the first even when `ax::same` does not tell it.
+    let in_front = match (&first, &last) {
+        (Some(first), Some(last)) if first.page == last.page => first.offset,
+        _ => 0,
+    };
+    let early = first
+        .map(|leaf| start_of(plain, &leaf.rendered, &leaf.page, leaf.offset))
+        .unwrap_or_default();
+    let wanted = solid_len(plain);
+    let (mut blocks, mut ends, mut held, mut empty) = (Vec::new(), Vec::new(), 0, 0);
+    let walked = |early, blocks, ends, reach| Walk::Blocks {
+        early,
+        blocks,
+        ends,
+        reach,
+        start: Some(start.clone()),
+    };
+    let mut at = start.clone();
+    while held < wanted {
+        let step =
+            paragraph_end(&at).or_else(|| blocks.is_empty().then(|| own_paragraph_end(&at))?);
+        let Some((block, next)) = step else {
+            return Some(walked(early, blocks, ends, Reach::Part));
+        };
+        empty = if block.is_empty() { empty + 1 } else { 0 };
+        // A marker that stops moving would hold the walk until the deadline.
+        if empty > MAX_EMPTY_BLOCKS || (block.is_empty() && ax::same(&next, &at)) {
+            return Some(walked(early, blocks, ends, Reach::Part));
+        }
+        held += solid_len(&block);
+        blocks.push(block);
+        ends.push(next.clone());
+        at = next;
+    }
+    let end =
+        last.and_then(|leaf| end_of(plain, &leaf.rendered, &leaf.page, leaf.offset, in_front));
+    Some(walked(early, blocks, ends, Reach::All(end)))
+}
+
+/// How many parents of the element at a block's text marker [`kind_at`] asks: enough for a
+/// heading or list item around a link or paragraph, not for the page's layout around them. On the
+/// live check's fixtures in Chrome 158 the deepest seen is 2 (a nested item's text, its item, its
+/// list), `div`s around the blocks adding none.
+const KIND_PARENTS: usize = 4;
+
+/// The kind of the block `marker` lies in: of the element there and its first [`KIND_PARENTS`]
+/// parents, the nearest that [`block_kind`] tells; [`BlockKind::Text`] when none does or
+/// `deadline` passes first. With [`BlockKind::ListItem`], the item: the list's child the walk came
+/// up through, `None` when `marker` lies in the list itself.
+fn kind_at(element: &Owned, marker: &Owned, deadline: Instant) -> (BlockKind, Option<Owned>) {
+    let in_time = || Instant::now() < deadline;
+    let Some(mut at) = in_time()
+        .then(|| ax::parameterized(element, ns_string!("AXUIElementForTextMarker"), marker))
+        .flatten()
+        .and_then(|found| found.element())
+    else {
+        return (BlockKind::Text, None);
+    };
+    let mut below = None;
+    for step in 0..=KIND_PARENTS {
+        if step > 0 {
+            match in_time().then(|| ax::parent(&at)).flatten() {
+                Some(parent) => below = Some(std::mem::replace(&mut at, parent)),
+                None => break,
+            }
+        }
+        if !in_time() {
+            break;
+        }
+        let role = ax::string_attribute(&at, ns_string!("AXRole"));
+        let subrole = || {
+            in_time()
+                .then(|| ax::string_attribute(&at, ns_string!("AXSubrole")))
+                .flatten()
+        };
+        match block_kind(role.as_deref(), subrole) {
+            Told::Kind(BlockKind::ListItem) => return (BlockKind::ListItem, below),
+            Told::Kind(kind) => return (kind, None),
+            Told::Stop => break,
+            Told::Nothing => {}
+        }
+    }
+    (BlockKind::Text, None)
+}
+
+/// How many bytes at the start of `text`, a list item's block, are the marker `item` reports
+/// ([`TextBlock::marker`]): Chrome gives it as the item's first child, an `AXListMarker` whose
+/// `AXValue` ("• ", "1. ") is also in the selected text. 0 when there is none, `text` does not
+/// start with it or `deadline` passes first; with `start`, where the selection starts, also when
+/// that lies past the marker's start or cannot be told.
+fn list_marker(
+    element: &Owned,
+    item: &Owned,
+    text: &str,
+    start: Option<&Owned>,
+    deadline: Instant,
+) -> usize {
+    let in_time = || Instant::now() < deadline;
+    let ask = |name, parameter: &Owned| {
+        in_time()
+            .then(|| ax::parameterized(element, name, parameter))
+            .flatten()
+    };
+    let Some(marker) = in_time()
+        .then(|| ax::children(item).into_iter().next())
+        .flatten()
+        .filter(|first| {
+            in_time()
+                && ax::string_attribute(first, ns_string!("AXRole")).as_deref()
+                    == Some("AXListMarker")
+        })
+    else {
+        return 0;
+    };
+    let Some(value) = in_time()
+        .then(|| ax::string_attribute(&marker, ns_string!("AXValue")))
+        .flatten()
+        .filter(|value| !value.is_empty() && text.starts_with(value.as_str()))
+    else {
+        return 0;
+    };
+    // Two markers at one place may come in either order; no text between them tells it.
+    let past_marker = |start: &Owned| {
+        let range = ask(ns_string!("AXTextMarkerRangeForUIElement"), &marker)?;
+        let (marker_start, _) = ax::marker_ends(&range)?;
+        let (first, _) = in_time()
+            .then(|| ax::in_order(element, start, &marker_start))
+            .flatten()?;
+        if ax::same(&first, start) {
+            return Some(false);
+        }
+        let between = ax::marker_range(&marker_start, start)?;
+        let between = ask(ns_string!("AXStringForTextMarkerRange"), &between)?.string()?;
+        Some(!between.is_empty())
+    };
+    match start.map(past_marker) {
+        None | Some(Some(false)) => value.len(),
+        Some(_) => 0,
+    }
+}
+
+/// What one element's role tells [`kind_at`].
+#[derive(Debug, PartialEq, Eq)]
+enum Told {
+    /// The block is of this kind.
+    Kind(BlockKind),
+    /// The page itself: nothing above it is of the block.
+    Stop,
+    /// Ask its parent.
+    Nothing,
+}
+
+/// What an element of `role` tells of the block a text marker lies in; `subrole` is asked only
+/// for a list. Chrome reports a heading as `AXHeading`, and a list item as an `AXGroup` whose
+/// parent is an `AXList` with subrole `AXContentList`; a paragraph, quote or table cell as an
+/// `AXGroup`, told by nothing.
+fn block_kind(role: Option<&str>, subrole: impl FnOnce() -> Option<String>) -> Told {
+    match role {
+        Some("AXHeading") => Told::Kind(BlockKind::Heading),
+        Some("AXList") if subrole().as_deref() == Some("AXContentList") => {
+            Told::Kind(BlockKind::ListItem)
+        }
+        Some("AXWebArea") => Told::Stop,
+        _ => Told::Nothing,
+    }
+}
+
+/// The text leaf a text marker lies in, and how far into it.
+struct Leaf {
+    /// The leaf itself.
+    element: Owned,
+    /// The page's text (`AXValue`), without the hyphens the browser draws.
+    page: String,
+    /// The text as the browser draws it, as far as it reports it.
+    rendered: String,
+    /// UTF-16 units of `page` before the marker.
+    offset: usize,
+}
+
+/// The text leaf `marker` lies in; `None` when it is neither in a text leaf nor in a paragraph of
+/// one leaf, when the browser's index of the leaf's own end is not the length of its
+/// page text, so that the marker's offset is not proven counted in page text, or when `deadline`
+/// passes first.
+fn leaf_at(element: &Owned, marker: &Owned, deadline: Instant) -> Option<Leaf> {
+    let in_time = || Instant::now() < deadline;
+    let ask = |name, parameter: &Owned| {
+        in_time()
+            .then(|| ax::parameterized(element, name, parameter))
+            .flatten()
+    };
+    let is_text = |element: &Owned| {
+        in_time()
+            && ax::string_attribute(element, ns_string!("AXRole")).as_deref()
+                == Some("AXStaticText")
+    };
+    let mut leaf = ask(ns_string!("AXUIElementForTextMarker"), marker)?.element()?;
+    if !is_text(&leaf) {
+        // A marker at a paragraph's edge lies in the paragraph, counted in its leaves' text.
+        let [only] = <[Owned; 1]>::try_from(in_time().then(|| ax::children(&leaf))?).ok()?;
+        leaf = only;
+        if !is_text(&leaf) {
+            return None;
+        }
+    }
+    in_time().then_some(())?;
+    let page = ax::string_attribute(&leaf, ns_string!("AXValue"))?;
+    let index = |marker: &Owned| {
+        let index = ax::number(&ask(ns_string!("AXIndexForTextMarker"), marker)?)?;
+        usize::try_from(index).ok()
+    };
+    let offset = index(marker)?;
+    let drawn = ask(ns_string!("AXTextMarkerRangeForUIElement"), &leaf)?;
+    let (_, leaf_end) = ax::marker_ends(&drawn)?;
+    if index(&leaf_end)? != page.encode_utf16().count() {
+        return None;
+    }
+    let rendered = ask(ns_string!("AXStringForTextMarkerRange"), &drawn)?.string()?;
+    Some(Leaf {
+        element: leaf,
+        page,
+        rendered,
+        offset,
+    })
+}
+
+/// Whether questions that `took` this long ended in a timeout rather than a quick refusal: a
+/// browser building its page tree can miss the first, and the block walk needs the answer.
+fn timed_out(took: Duration) -> bool {
+    took >= Duration::from_secs_f32(ax::TIMEOUT)
+}
+
+/// The answer of `ask`, asked a second time only when the first ask [`timed_out`] by the clock
+/// `now` and a second full timeout still ends by `deadline`.
+fn asked_again_if_timed_out<T>(
+    mut ask: impl FnMut() -> Option<T>,
+    now: impl Fn() -> Instant,
+    deadline: Instant,
+) -> Option<T> {
+    let asked = now();
+    let first = ask();
+    let answered = now();
+    if first.is_some()
+        || !timed_out(answered.saturating_duration_since(asked))
+        || answered + Duration::from_secs_f32(ax::TIMEOUT) > deadline
+    {
+        return first;
+    }
+    ask()
 }
 
 /// The part of selected range `(location, length)` worth asking the string of, within the
@@ -929,10 +1947,15 @@ fn is_secure(subrole: Option<&str>) -> bool {
     subrole == Some("AXSecureTextField")
 }
 
+/// The one text field role that holds more than one line.
+const TEXT_AREA: &str = "AXTextArea";
+
+/// The text field roles.
+const FIELDS: [&str; 3] = ["AXTextField", TEXT_AREA, "AXComboBox"];
+
 /// Text roles count as fields whatever they say of their value: a terminal's text area takes
 /// typing but no `AXValue`.
 fn editability(traits: Traits) -> Editability {
-    const FIELDS: [&str; 3] = ["AXTextField", "AXTextArea", "AXComboBox"];
     const READ_ONLY: [&str; 3] = ["AXStaticText", "AXWebArea", "AXGroup"];
     let role = traits.role.unwrap_or_default();
     if FIELDS.contains(&role)
@@ -948,11 +1971,166 @@ fn editability(traits: Traits) -> Editability {
     }
 }
 
+/// What the system cursor looked like, as the debug log tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CursorKind {
+    IBeam,
+    VerticalIBeam,
+    Arrow,
+    PointingHand,
+    /// The open or the closed hand: their hot spot and size are the same.
+    Hand,
+    Other,
+    /// The system gave no cursor.
+    NoneReturned,
+    /// Not read for this gesture: debug logging was off at its press, or a newer press came.
+    NotRead,
+}
+
+impl CursorKind {
+    fn words(self) -> &'static str {
+        match self {
+            Self::IBeam => "i-beam",
+            Self::VerticalIBeam => "vertical i-beam",
+            Self::Arrow => "arrow",
+            Self::PointingHand => "pointing hand",
+            Self::Hand => "hand",
+            Self::Other => "other",
+            Self::NoneReturned => "none returned",
+            Self::NotRead => "not read",
+        }
+    }
+}
+
+/// A cursor's hot spot and image size, in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CursorShape {
+    hot: (f64, f64),
+    size: (f64, f64),
+}
+
+/// One reading of the system cursor; `shape` is `None` for `NoneReturned` and `NotRead`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CursorReading {
+    kind: CursorKind,
+    shape: Option<CursorShape>,
+}
+
+impl CursorReading {
+    const NOT_READ: Self = Self {
+        kind: CursorKind::NotRead,
+        shape: None,
+    };
+}
+
+/// The cursor at the last gesture's press (`from`, the same point as its `SelectionEnd::from`)
+/// and at its release; for the debug log only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GestureCursor {
+    from: (f64, f64),
+    press: CursorReading,
+    release: Option<CursorReading>,
+}
+
+/// Filled by the mouse monitor only while debug logging is on.
+static GESTURE_CURSOR: Mutex<Option<GestureCursor>> = Mutex::new(None);
+
+/// How far a hot spot or size may be from a standard cursor's and still be it, in points.
+const CURSOR_TOLERANCE: f64 = 0.5;
+
+/// The kind of `shape` among `standards`: the first whose hot spot and size are both within
+/// `CURSOR_TOLERANCE`, else `Other`.
+fn cursor_kind(shape: CursorShape, standards: &[(CursorKind, CursorShape)]) -> CursorKind {
+    let near = |a: (f64, f64), b: (f64, f64)| {
+        (a.0 - b.0).abs() <= CURSOR_TOLERANCE && (a.1 - b.1).abs() <= CURSOR_TOLERANCE
+    };
+    standards
+        .iter()
+        .find(|(_, standard)| near(shape.hot, standard.hot) && near(shape.size, standard.size))
+        .map_or(CursorKind::Other, |&(kind, _)| kind)
+}
+
+fn cursor_shape(cursor: &NSCursor) -> CursorShape {
+    let hot = cursor.hotSpot();
+    let size = cursor.image().size();
+    CursorShape {
+        hot: (hot.x, hot.y),
+        size: (size.width, size.height),
+    }
+}
+
+/// The system cursor now, told against the standard cursors as this system draws them.
+fn read_cursor() -> CursorReading {
+    #[allow(deprecated)]
+    let current = NSCursor::currentSystemCursor();
+    let Some(current) = current else {
+        return CursorReading {
+            kind: CursorKind::NoneReturned,
+            shape: None,
+        };
+    };
+    let standards = [
+        (CursorKind::IBeam, NSCursor::IBeamCursor()),
+        (
+            CursorKind::VerticalIBeam,
+            NSCursor::IBeamCursorForVerticalLayout(),
+        ),
+        (CursorKind::Arrow, NSCursor::arrowCursor()),
+        (CursorKind::PointingHand, NSCursor::pointingHandCursor()),
+        (CursorKind::Hand, NSCursor::openHandCursor()),
+        (CursorKind::Hand, NSCursor::closedHandCursor()),
+    ]
+    .map(|(kind, cursor)| (kind, cursor_shape(&cursor)));
+    let shape = cursor_shape(&current);
+    CursorReading {
+        kind: cursor_kind(shape, &standards),
+        shape: Some(shape),
+    }
+}
+
+/// The readings at the press and the release of the gesture pressed at `from`: `NotRead` both
+/// when `cell` holds another gesture's (or none), the release `NotRead` when not yet read.
+fn cursor_of(
+    cell: Option<&GestureCursor>,
+    from: Option<(f64, f64)>,
+) -> (CursorReading, CursorReading) {
+    match cell {
+        Some(cell) if Some(cell.from) == from => {
+            (cell.press, cell.release.unwrap_or(CursorReading::NOT_READ))
+        }
+        _ => (CursorReading::NOT_READ, CursorReading::NOT_READ),
+    }
+}
+
+/// The debug line of one selection read: plain words and numbers only, which the log's
+/// scrubbing keeps.
+fn cursor_line(press: CursorReading, release: CursorReading, gave: &str, app: &str) -> String {
+    let reading = |reading: CursorReading| match reading.shape {
+        Some(CursorShape { hot, size }) => format!(
+            "{}, hot {} {}, size {} {}",
+            reading.kind.words(),
+            hot.0,
+            hot.1,
+            size.0,
+            size.1
+        ),
+        None => reading.kind.words().to_string(),
+    };
+    format!(
+        "selection read: cursor at press {}; at release {}; gave {gave} in {app}",
+        reading(press),
+        reading(release)
+    )
+}
+
 /// AppKit's global point (origin bottom-left of the primary screen, y up) as global top-left
 /// points (`SelectionEnd::at`); `primary_height` is the primary screen's height in points.
 fn top_left(point: NSPoint, primary_height: f64) -> (f64, f64) {
     (point.x, primary_height - point.y)
 }
+
+#[cfg(test)]
+mod live;
 
 #[cfg(test)]
 mod tests {
@@ -963,12 +2141,97 @@ mod tests {
         Instant::now()
     }
 
+    #[test]
+    fn a_kept_short_text_tells_why() {
+        for (focused, inside, want) in [
+            (false, None, "no focused element"),
+            (false, Some((true, true)), "no focused element"),
+            (true, None, "the focus's frame is not known"),
+            (true, Some((true, false)), "the press is inside the focus"),
+            (true, Some((false, true)), "the release is inside the focus"),
+            (
+                true,
+                Some((true, true)),
+                "the press and the release are inside the focus",
+            ),
+        ] {
+            assert_eq!(kept_why(focused, inside), want, "{focused} {inside:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_drag_s_short_text_with_the_focus_away_from_both_ends_is_held_back() {
+        use GestureKind::{Click, Drag, Other, Unknown};
+        let (short, long) = (
+            "a".repeat(crate::MIN_CHARS - 1),
+            "a".repeat(crate::MIN_CHARS),
+        );
+        let pairs = [
+            None,
+            Some((false, false)),
+            Some((true, false)),
+            Some((false, true)),
+            Some((true, true)),
+        ];
+        for kind in [Unknown, Drag, Other, Click] {
+            for (text, is_short) in [(&short, true), (&long, false), (&" a \n".into(), true)] {
+                for inside in pairs {
+                    let asked = Cell::new(false);
+                    let held = held_back(kind, text, || {
+                        asked.set(true);
+                        inside
+                    });
+                    let case = format!("{kind:?}, {text:?}, inside {inside:?}");
+                    let want = kind == Drag && is_short && inside == Some((false, false));
+                    assert_eq!(held, want, "{case}");
+                    assert_eq!(asked.get(), kind == Drag && is_short, "frame asked: {case}");
+                }
+            }
+        }
+    }
+
     fn traits<'a>(role: &'a str, subrole: Option<&'a str>, settable: Option<bool>) -> Traits<'a> {
         Traits {
             role: Some(role),
             subrole,
             value_settable: settable,
             editable_ancestor: false,
+        }
+    }
+
+    #[test]
+    fn a_block_kind_is_told_only_by_a_heading_a_content_list_or_the_page() {
+        let told = |role: Option<&str>, subrole: Option<&str>| {
+            let asked = std::cell::Cell::new(false);
+            let told = block_kind(role, || {
+                asked.set(true);
+                subrole.map(String::from)
+            });
+            (told, asked.get())
+        };
+        assert_eq!(
+            told(Some("AXHeading"), None),
+            (Told::Kind(BlockKind::Heading), false)
+        );
+        assert_eq!(
+            told(Some("AXList"), Some("AXContentList")),
+            (Told::Kind(BlockKind::ListItem), true)
+        );
+        assert_eq!(told(Some("AXWebArea"), None), (Told::Stop, false));
+        for (role, subrole, case) in [
+            (
+                Some("AXList"),
+                Some("AXDescriptionList"),
+                "a description list",
+            ),
+            (Some("AXList"), None, "a list that tells no subrole"),
+            (Some("AXGroup"), None, "a paragraph, quote or cell"),
+            (Some("AXStaticText"), None, "the text itself"),
+            (Some("AXListMarker"), None, "the list marker"),
+            (Some("AXHeadingX"), None, "an unknown role"),
+            (None, None, "no role"),
+        ] {
+            assert_eq!(told(role, subrole).0, Told::Nothing, "{case}");
         }
     }
 
@@ -1102,6 +2365,87 @@ mod tests {
     }
 
     #[test]
+    fn a_focused_element_s_role_and_subrole_tell_its_field() {
+        let secure = Some("AXSecureTextField");
+        let cases = [
+            (Some("AXTextField"), None, Field::SingleLine),
+            (
+                Some("AXTextField"),
+                Some("AXSearchField"),
+                Field::SingleLine,
+            ),
+            (Some("AXComboBox"), None, Field::SingleLine),
+            (Some("AXTextArea"), None, Field::MultiLine),
+            (Some("AXTextField"), secure, Field::Secure),
+            (Some("AXGroup"), secure, Field::Secure),
+            (None, secure, Field::Secure),
+            (Some("AXWebArea"), None, Field::Other),
+            (Some("AXStaticText"), Some("AXSearchField"), Field::Other),
+            (Some("AXButton"), None, Field::Other),
+            (None, None, Field::Other),
+        ];
+        for (role, subrole, want) in cases {
+            assert_eq!(field_of(role, subrole), want, "{role:?} {subrole:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_length_from_its_value_counts_utf16_units() {
+        assert_eq!(utf16_len("a😀"), 3);
+        assert_eq!(utf16_len(""), 0);
+    }
+
+    #[test]
+    fn a_click_read_line_tells_roles_numbers_and_the_app_only() {
+        let seen = ClickSeen {
+            role: Some("AXTextField"),
+            subrole: None,
+            inside: Some((true, true)),
+            range: Some((0, 23)),
+            total: Some(23),
+            verdict: ClickVerdict::Whole,
+            text_read: true,
+            app: "com.google.Chrome",
+        };
+        assert_eq!(
+            click_line(&seen),
+            "click read: focus AXTextField with no subrole, range 0 to 23 of 23, press inside \
+             yes, release inside yes, gives the whole field in com.google.Chrome"
+        );
+        let outside = ClickSeen {
+            subrole: Some("AXSearchField"),
+            inside: Some((true, false)),
+            range: None,
+            total: None,
+            verdict: ClickVerdict::Outside,
+            ..seen
+        };
+        assert_eq!(
+            click_line(&outside),
+            "click read: focus AXTextField with subrole AXSearchField, range not asked, press \
+             inside yes, release inside no, gives nothing, the click was outside the field in \
+             com.google.Chrome"
+        );
+        let not_field = ClickSeen {
+            role: Some("AXWebArea"),
+            verdict: ClickVerdict::NotField,
+            ..seen
+        };
+        assert_eq!(
+            click_line(&not_field),
+            "click read: focus AXWebArea, not a text field, in com.google.Chrome"
+        );
+        let secure = ClickSeen {
+            verdict: ClickVerdict::Secure,
+            ..seen
+        };
+        assert_eq!(
+            click_line(&secure),
+            "click read: focus AXTextField, a password field"
+        );
+    }
+
+    #[test]
     fn a_focused_window_is_told_apart() {
         for window in [
             traits("AXWindow", Some("AXStandardWindow"), None),
@@ -1222,7 +2566,7 @@ mod tests {
             vec![(1, TreeFlag::Manual), (2, TreeFlag::Enhanced)]
         );
         assert!(trees.stop().is_empty(), "restored once");
-        assert_eq!(trees.watches, 0, "an extra stop does not underflow");
+        assert_eq!(trees.holders, 0, "an extra stop does not underflow");
     }
 
     #[test]
@@ -1265,6 +2609,67 @@ mod tests {
         );
         trees.switched_off(1, TreeFlag::Manual);
         assert!(trees.stopping.is_empty());
+    }
+
+    // A watch owns a hold, so a hold and a watch are one holder each here.
+    #[test]
+    fn two_holders_count_together_and_the_last_switches_off_what_either_switched_on() {
+        let mut trees = Trees::default();
+        trees.start();
+        assert!(trees.ask(1, now()) && trees.switched_on(1, TreeFlag::Enhanced));
+        trees.start();
+        assert!(!trees.ask(1, now()), "asked once over both");
+        assert!(trees.ask(2, now()) && trees.switched_on(2, TreeFlag::Manual));
+        assert!(trees.stop().is_empty(), "one holder is still alive");
+        assert!(!trees.ask(1, now()), "still asked");
+        assert!(trees.ask(3, now()), "the one left still asks");
+        assert_eq!(
+            trees.stop(),
+            vec![(1, TreeFlag::Enhanced), (2, TreeFlag::Manual)],
+            "the last switches off what either switched on"
+        );
+        assert!(trees.stop().is_empty(), "once");
+        assert!(!trees.ask(4, now()), "no holder");
+    }
+
+    #[test]
+    fn a_flag_found_on_under_a_hold_stays_on_after_a_watch_joins_and_both_stop() {
+        let mut trees = Trees::default();
+        trees.start();
+        // Pid 10 had it on already: asked, not switched, never recorded.
+        assert!(trees.ask(10, now()));
+        trees.not_switched(10);
+        trees.start();
+        assert!(!trees.ask(10, now()), "the watch does not ask it again");
+        assert!(trees.ask(11, now()) && trees.switched_on(11, TreeFlag::Enhanced));
+        assert!(trees.stop().is_empty());
+        assert_eq!(trees.stop(), vec![(11, TreeFlag::Enhanced)]);
+    }
+
+    #[test]
+    fn a_hold_started_before_a_watchs_flags_are_off_asks_those_apps_only_once_they_are() {
+        let mut trees = Trees::default();
+        trees.start();
+        assert!(trees.ask(1, now()) && trees.switched_on(1, TreeFlag::Enhanced));
+        assert_eq!(trees.stop(), vec![(1, TreeFlag::Enhanced)]);
+        trees.start();
+        assert!(!trees.ask(1, now()), "still being switched off");
+        trees.switched_off(1, TreeFlag::Enhanced);
+        assert!(trees.ask(1, now()) && trees.switched_on(1, TreeFlag::Enhanced));
+        trees.start();
+        assert!(
+            trees.stop().is_empty(),
+            "a watch joined and left; the hold remains"
+        );
+        assert_eq!(trees.stop(), vec![(1, TreeFlag::Enhanced)]);
+    }
+
+    #[test]
+    fn every_source_shares_the_process_trees() {
+        assert!(Arc::ptr_eq(
+            &MacSelection::default().0,
+            &MacSelection::default().0
+        ));
     }
 
     fn watched() -> Mutex<Trees> {
@@ -1387,6 +2792,207 @@ mod tests {
     }
 
     #[test]
+    fn only_an_ask_that_ran_out_its_timeout_is_asked_again() {
+        let timeout = Duration::from_secs_f32(ax::TIMEOUT);
+        assert!(
+            !timed_out(Duration::ZERO),
+            "refused at once: not web content"
+        );
+        assert!(!timed_out(timeout / 2));
+        assert!(!timed_out(timeout - Duration::from_millis(1)));
+        assert!(timed_out(timeout), "exactly the timeout");
+        assert!(timed_out(timeout * 2), "both questions of the pair");
+    }
+
+    #[test]
+    fn a_web_read_left_as_read_tells_why_and_only_then() {
+        let fixed = || Ok::<_, Kept>("fixed".to_owned());
+        let all = Reach::All(None);
+        for (case, repair, reach, late, expected) in [
+            (
+                "repaired whole",
+                fixed(),
+                &all,
+                false,
+                (Some("fixed"), None),
+            ),
+            (
+                "repaired whole, late at the end",
+                fixed(),
+                &all,
+                true,
+                (Some("fixed"), None),
+            ),
+            (
+                "repaired in part, out of time",
+                fixed(),
+                &Reach::Part,
+                true,
+                (Some("fixed"), Some(Left::Deadline)),
+            ),
+            (
+                "repaired in part, browser silent",
+                fixed(),
+                &Reach::Part,
+                false,
+                (Some("fixed"), Some(Left::Stalled)),
+            ),
+            (
+                "nothing to repair",
+                Err(Kept::Unchanged),
+                &all,
+                false,
+                (None, None),
+            ),
+            (
+                "no block walked in time",
+                Err(Kept::Unchanged),
+                &Reach::Part,
+                true,
+                (None, Some(Left::Deadline)),
+            ),
+            (
+                "no block from a silent browser",
+                Err(Kept::Unchanged),
+                &Reach::Part,
+                false,
+                (None, Some(Left::Stalled)),
+            ),
+            (
+                "blocks of another text",
+                Err(Kept::Mismatch),
+                &all,
+                false,
+                (None, Some(Left::Mismatch)),
+            ),
+            (
+                "another text, out of time",
+                Err(Kept::Mismatch),
+                &Reach::Part,
+                true,
+                (None, Some(Left::Mismatch)),
+            ),
+        ] {
+            let (read, left) = told(repair, reach, late);
+            assert_eq!((read.as_deref(), left), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn the_marker_ask_is_repeated_once_and_only_inside_the_deadline() {
+        let timeout = Duration::from_secs_f32(ax::TIMEOUT);
+        let start = now();
+        // Each answer: how long the ask takes and what it says.
+        let run = |answers: &[(Duration, Option<&str>)], deadline: Duration| {
+            let clock = std::cell::Cell::new(start);
+            let asks = std::cell::Cell::new(0);
+            let got = asked_again_if_timed_out(
+                || {
+                    let (took, answer) = answers[asks.get()];
+                    asks.set(asks.get() + 1);
+                    clock.set(clock.get() + took);
+                    answer.filter(|answer| !answer.is_empty()).map(String::from)
+                },
+                || clock.get(),
+                start + deadline,
+            );
+            (got, asks.get())
+        };
+        let budget = Duration::from_millis(500);
+        let fast = Duration::from_millis(1);
+        type Answers<'a> = &'a [(Duration, Option<&'a str>)];
+        type Outcome<'a> = (Option<&'a str>, usize);
+        let cases: [(Answers, Duration, Outcome, &str); 9] = [
+            (&[(fast, None)], budget, (None, 1), "a quick refusal"),
+            (
+                &[(fast, Some(""))],
+                budget,
+                (None, 1),
+                "a quick empty answer",
+            ),
+            (
+                &[(timeout, None), (fast, Some("b"))],
+                budget,
+                (Some("b"), 2),
+                "a full timeout, then an answer",
+            ),
+            (
+                &[(timeout, None), (timeout, None)],
+                budget,
+                (None, 2),
+                "two timeouts: no third ask",
+            ),
+            (
+                &[(timeout, Some("a"))],
+                budget,
+                (Some("a"), 1),
+                "a slow answer is kept",
+            ),
+            (
+                &[(fast, Some("a"))],
+                budget,
+                (Some("a"), 1),
+                "a quick answer",
+            ),
+            (
+                &[(timeout, None), (fast, Some("b"))],
+                timeout * 2,
+                (Some("b"), 2),
+                "the second timeout ends exactly at the deadline",
+            ),
+            (
+                &[(timeout, None)],
+                timeout * 2 - fast,
+                (None, 1),
+                "the second timeout would end just past the deadline",
+            ),
+            (
+                &[(timeout * 3, None)],
+                budget,
+                (None, 1),
+                "the deadline already used up",
+            ),
+        ];
+        for (answers, deadline, (text, asks), case) in cases {
+            let (got, asked) = run(answers, deadline);
+            assert_eq!((got.as_deref(), asked), (text, asks), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_role_chain_is_written_for_the_log_with_its_subroles() {
+        let chain = |list: &[(&str, Option<&str>)]| {
+            list.iter()
+                .map(|(role, subrole)| (role.to_string(), subrole.map(ToString::to_string)))
+                .collect::<Vec<_>>()
+        };
+        let cases: [(Option<Vec<_>>, &str); 4] = [
+            (
+                Some(chain(&[
+                    ("AXStaticText", None),
+                    ("AXButton", None),
+                    ("AXGroup", None),
+                    ("AXWebArea", None),
+                    ("AXWindow", Some("AXStandardWindow")),
+                ])),
+                "[AXStaticText > AXButton > AXGroup > AXWebArea > AXWindow/AXStandardWindow]",
+            ),
+            (
+                Some(chain(&[
+                    ("AXButton", Some("AXCloseButton")),
+                    ("AXWindow", None),
+                ])),
+                "[AXButton/AXCloseButton > AXWindow]",
+            ),
+            (Some(Vec::new()), "[]"),
+            (None, "[none]"),
+        ];
+        for (given, text) in cases {
+            assert_eq!(chain_text(given.as_deref()), text);
+        }
+    }
+
+    #[test]
     fn a_press_on_a_control_or_inside_one_is_told_from_one_on_text() {
         let roles = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
         for control in [
@@ -1467,5 +3073,99 @@ mod tests {
             selection_in(&system, MAX_PARENTS, Instant::now()),
             Found::Nothing
         ));
+    }
+
+    fn shape(hot: (f64, f64), size: (f64, f64)) -> CursorShape {
+        CursorShape { hot, size }
+    }
+
+    /// The standard cursors as a macOS 27 probe measured them.
+    fn probed_standards() -> [(CursorKind, CursorShape); 6] {
+        [
+            (CursorKind::IBeam, shape((12.0, 11.0), (23.0, 22.0))),
+            (CursorKind::VerticalIBeam, shape((11.0, 10.0), (22.0, 21.0))),
+            (CursorKind::Arrow, shape((5.0, 5.0), (28.0, 40.0))),
+            (CursorKind::PointingHand, shape((12.0, 8.0), (32.0, 32.0))),
+            (CursorKind::Hand, shape((15.0, 16.0), (32.0, 32.0))),
+            (CursorKind::Hand, shape((15.0, 16.0), (32.0, 32.0))),
+        ]
+    }
+
+    #[test]
+    fn a_cursor_is_told_by_its_hot_spot_and_size_within_half_a_point() {
+        let standards = probed_standards();
+        for (kind, standard) in standards {
+            assert_eq!(cursor_kind(standard, &standards), kind);
+        }
+        assert_eq!(
+            cursor_kind(shape((12.5, 10.5), (22.5, 22.5)), &standards),
+            CursorKind::IBeam
+        );
+        assert_eq!(
+            cursor_kind(shape((12.6, 11.0), (23.0, 22.0)), &standards),
+            CursorKind::Other,
+            "a hot spot off by more than half a point"
+        );
+        assert_eq!(
+            cursor_kind(shape((12.0, 11.0), (46.0, 44.0)), &standards),
+            CursorKind::Other,
+            "the same hot spot at another size"
+        );
+        assert_eq!(
+            cursor_kind(shape((3.0, 3.0), (16.0, 16.0)), &standards),
+            CursorKind::Other
+        );
+        assert_eq!(
+            cursor_kind(shape((12.0, 11.0), (23.0, 22.0)), &[]),
+            CursorKind::Other
+        );
+    }
+
+    #[test]
+    fn a_gesture_gets_only_the_cursor_read_at_its_own_press() {
+        let ibeam = CursorReading {
+            kind: CursorKind::IBeam,
+            shape: Some(shape((12.0, 11.0), (23.0, 22.0))),
+        };
+        let arrow = CursorReading {
+            kind: CursorKind::Arrow,
+            shape: Some(shape((5.0, 5.0), (28.0, 40.0))),
+        };
+        let cell = GestureCursor {
+            from: (100.0, 200.5),
+            press: ibeam,
+            release: Some(arrow),
+        };
+        let not_read = (CursorReading::NOT_READ, CursorReading::NOT_READ);
+        assert_eq!(cursor_of(Some(&cell), Some((100.0, 200.5))), (ibeam, arrow));
+        assert_eq!(cursor_of(Some(&cell), Some((100.0, 201.0))), not_read);
+        assert_eq!(cursor_of(Some(&cell), None), not_read);
+        assert_eq!(cursor_of(None, Some((100.0, 200.5))), not_read);
+        let unreleased = GestureCursor {
+            release: None,
+            ..cell
+        };
+        assert_eq!(
+            cursor_of(Some(&unreleased), Some((100.0, 200.5))),
+            (ibeam, CursorReading::NOT_READ)
+        );
+    }
+
+    #[test]
+    fn the_cursor_line_holds_kinds_numbers_and_the_app_only() {
+        let ibeam = CursorReading {
+            kind: CursorKind::IBeam,
+            shape: Some(shape((12.0, 11.0), (23.0, 22.0))),
+        };
+        assert_eq!(
+            cursor_line(
+                ibeam,
+                CursorReading::NOT_READ,
+                "a text of 14 chars",
+                "com.google.Chrome"
+            ),
+            "selection read: cursor at press i-beam, hot 12 11, size 23 22; at release not read; \
+             gave a text of 14 chars in com.google.Chrome"
+        );
     }
 }

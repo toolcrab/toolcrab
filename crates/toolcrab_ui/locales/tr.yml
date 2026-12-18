@@ -78,6 +78,12 @@ features:
   processes:
     name: "İşlemler"
     description: "Bir portu neyin dinlediği, CPU'yu veya belleği neyin kullandığı; güvenli bir Durdur ile."
+  read_aloud:
+    name: "Sesli okuma"
+    description: "Metni bu bilgisayarda bir sesle okur."
+  text:
+    name: "Metin"
+    description: "Seçimdeki Çevir ve Özetle eylemlerinin ve Dikte'nin metin eylemlerinin kullandığı metin modelini bu bilgisayarda tutar."
   timer:
     name: "Zamanlayıcı"
     description: "Adada geri sayım zamanlayıcıları; sonunda bir bildirim ve bir ses ile."
@@ -178,14 +184,24 @@ settings:
         label: "Gizlilik modu"
       apps:
         label: "Uygulama kuralları"
-      copy_on_select:
-        label: "Seçince kopyala"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Hızlı eylem"
+      read_only:
         label: "Düzenlenemeyen metin"
-      select_fields:
+      fields:
         label: "Metin alanlarındaki metin"
-      select_apps:
-        label: "Uygulamaya göre seçince kopyala"
+      apps:
+        label: "Uygulamaya göre hızlı eylem"
+      buttons:
+        label: "Seçimin yanında düğmeler"
+        description:
+          macos: "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Çevir, Özetle, Kopyala ve Yapıştır düğmelerini gösterir. Çevir ve Özetle metin modeline ihtiyaç duyar (Ayarlar → Metin modeli). Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) Toolcrab, seçimleri okurken tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
+          others: "Herhangi bir uygulamada seçtiğiniz metnin yanında Çevir, Özetle, Kopyala ve Yapıştır düğmelerini gösterir. Çevir ve Özetle metin modeline ihtiyaç duyar (Ayarlar → Metin modeli)."
+      button_size:
+        label: "Düğme boyutu"
+      pinned:
+        label: "Düğme olarak gösterilen metin eylemleri"
     audio:
       sort:
         label: "Önce çalan uygulamalar"
@@ -244,10 +260,6 @@ settings:
         label: "Genel kısayol"
       builtin_replacements:
         label: "Ürün adlarını doğru yaz"
-      text_model:
-        label: "Metin modeli"
-      text_model_keep:
-        label: "Metin modelini bellekte tut"
       auto_actions:
         label: "Durdurduktan sonra metin eylemleri"
       translate_to:
@@ -262,6 +274,38 @@ settings:
         label: "Duraklatılmışken konuşunca ses çal"
       duck_others:
         label: "Dikte ederken diğer uygulamaların sesini kıs"
+      duck_percent:
+        label: "Diğer uygulamaların ses seviyesi"
+    text:
+      model:
+        label: "Metin modeli"
+      keep:
+        label: "Metin modelini bellekte tut"
+    read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
+      keep:
+        label: "Ses modelini bellekte tut"
+      speed_percent:
+        label: "Okuma hızı"
+      default_language:
+        label: "Varsayılan dil"
+      duck_others:
+        label: "Sesli okurken diğer uygulamaların sesini kıs"
       duck_percent:
         label: "Diğer uygulamaların ses seviyesi"
     timer:
@@ -299,6 +343,7 @@ settings:
       reveal_passwords:
         label: "Ajanlar parolaları okuyabilir"
         description: "MCP ajanları pano geçmişindeki olası parolaları tam olarak okuyabilir. “Tut” ile tutulan bir kopya normal bir kayıttır ve ajanlar onu her zaman okuyabilir."
+  duck_silent: "Sessiz"
   hotkey_taken: "bu kombinasyonu başka bir uygulama kullanıyor."
   hotkey_duplicate: "bu kombinasyonu başka bir Toolcrab kısayolu kullanıyor."
   hotkeys:
@@ -333,11 +378,14 @@ settings:
     modules: "Modüller"
     agents: "Ajanlar"
     clipboard: "Pano"
+    selection: "Seçim"
     audio: "Ses"
     island: "Ada"
     color: "Renk"
     monitor: "Monitör"
     dictation: "Dikte"
+    read_aloud: "Sesli okuma"
+    text: "Metin modeli"
     timer: "Zamanlayıcı"
     processes: "İşlemler"
     homebrew: "Homebrew"
@@ -408,15 +456,14 @@ settings:
       others: "Yapıştırmak için Toolcrab etkin uygulamada sizin için %{cmd}V tuşlarına basar. Sistem bir kez sorar: uzaktan etkileşimi açın ve paylaşın. Her yapıştırmadan sonra ekranın üstünde birkaç saniye bir paylaşım göstergesi görünür."
     accessibility_why_caret: "Paneli imlecin yanında göstermek için Erişilebilirlik gerekir; böylece Toolcrab etkin uygulamada imlecin nerede olduğunu okuyabilir."
     accessibility_why_both: "Yapıştırma ve paneli imlecin yanında gösterme için Erişilebilirlik gerekir; böylece Toolcrab sizin için yapıştırabilir ve etkin uygulamada imlecin nerede olduğunu okuyabilir."
-    accessibility_why_select: "Seçince kopyalama için Erişilebilirlik gerekir; böylece Toolcrab seçilen metni okuyabilir."
+    accessibility_why_select: "Seçilen metinle işlem yapmak için Erişilebilirlik gerekir; böylece Toolcrab seçilen metni okuyabilir."
     copy_on_select_description:
-      macos: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) bu açıkken Toolcrab tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
+      macos: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) Toolcrab, seçimleri okurken tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
       others: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz."
     select_read_only_description: "Web sayfaları, belgeler, sohbetler — her uygulamada."
-    select_fields_description:
-      macos: "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
-      others: "Her seçim, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda (başlangıçta terminaller), çünkü bu sistem metin alanlarını diğer metinlerden ayırt edemiyor."
-    select_apps_description: "Her yerde: uygulamadaki her seçim kopyalanır, metin alanlarında da. Kapalı: hiçbiri. Hiçbir şey kopyalamayan bir terminalde onun kendi seçince kopyalama ayarı açılmalı; tmux’ta set -g set-clipboard on eklenmeli."
+    select_fields_description: "Her seçim, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda (başlangıçta terminaller), çünkü bu sistem metin alanlarını diğer metinlerden ayırt edemiyor."
+    select_fields_told_description: "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
+    select_apps_description: "Her yerde: hızlı eylem uygulamadaki her seçimde çalışır, metin alanlarında da. Kapalı: hiçbirinde. Seçimleri okunmayan bir terminalde onun kendi seçince kopyalama ayarı açılmalı; tmux’ta set -g set-clipboard on eklenmeli."
     select_remove: "%{app} içinde yukarıdaki anahtarları kullan"
     allow_accessibility:
       macos: "Sistem Ayarları'nda izin ver…"
@@ -432,6 +479,17 @@ settings:
     reveal_config:
       macos: "Finder'da Göster"
       others: "%{file_manager} Uygulamasında Göster"
+  selection:
+    quick_action_description: "Metin seçtiğinizde kendiliğinden olan. Kopyala: seçim, kopyalanmış gibi panoya gider. Sesli okuma: seçim sesli okunur."
+    quick_action_copy_description: "Metin seçtiğinizde kendiliğinden olan. Kopyala: seçim, kopyalanmış gibi panoya gider."
+    nothing: "Hiçbir şey"
+    copy: "Kopyala"
+    clipboard_off: "Kopyala yalnızca “Pano geçmişi” açıkken çalışır: Modüller'de açın."
+    read_aloud_description: "Seçilen metin hemen sesli okunur. Parola alanları asla okunmaz."
+    read_aloud_off: "Sesli okuma yalnızca modülü açıkken çalışır: Modüller'de açın."
+    read_aloud_not_ready: "Sesli okuma, ses modeli hazır olduğunda çalışır: Sesli okuma sayfasından indirin."
+    compact: "Kompakt"
+    large: "Büyük"
   audio:
     sort_description: "Kapalı: mikser açıkken sırasını korur. Açık: ses çalan uygulamalar en üste çıkar, ardından ses düzeyi değiştirilmiş uygulamalar gelir."
     order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da %{alt}%{shift}↑ / %{alt}%{shift}↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."
@@ -499,6 +557,52 @@ settings:
     models_description:
       macos: "Yalnızca monitör ekrandayken bu Mac'teki (127.0.0.1) çalıştırıcılara hangi modellerin yüklü olduğunu sorar. Hiçbir şey yüklenmez veya kaldırılmaz."
       others: "Yalnızca monitör ekrandayken bu %{computer} üzerindeki (127.0.0.1) çalıştırıcılara hangi modellerin yüklü olduğunu sorar. Hiçbir şey yüklenmez veya kaldırılmaz."
+  model:
+    missing: "İndirilmedi · %{size}"
+    progress: "%{done} / %{total}"
+    ready: "İndirildi"
+    failed: "İndirilemedi: %{reason}"
+    failure:
+      network: "internet bağlantısı yok veya kesildi"
+      server: "sunucu %{status} hatasıyla yanıt verdi"
+      disk_full: "disk dolu"
+      disk: "modeller klasörü okunamıyor veya yazılamıyor"
+      corrupt: "indirilen dosya bozuktu ve silindi"
+      unexpected: "beklenmeyen bir hata oluştu"
+    download: "İndir"
+    cancel: "İptal"
+    retry: "Yeniden dene"
+    keep_at_once: "Hemen boşalt"
+    keep_five_minutes: "5 dakika"
+    keep_while_running: "Uygulama çalıştığı sürece"
+  read_aloud:
+    model_group: "Ses modeli"
+    model_state: "Model dosyaları"
+    model_missing: "İndirilmedi"
+    model_checking: "Kontrol ediliyor…"
+    licence: "Yalnızca ticari olmayan kullanım için (CC BY-NC 4.0)"
+    model_delete: "Disk alanı açmak için dosyaları silin. Yeniden indirilebilirler"
+    delete_failed: "Dosyalar silinemedi"
+    helper: "Konuşma yardımcısı"
+    helper_missing: "Bulunamadı: uygulamayı yeniden yükleyin"
+    helper_failed: "Başlatılamadı: uygulamayı yeniden açın"
+    keep_description: "Ses modeli okuduktan sonra bellekte ne kadar kalır. Yeniden yüklemek yaklaşık bir saniye sürer. Başka bir modelin belleğe ihtiyacı olursa boştaki model daha erken boşaltılır."
+    reading_group: "Okuma"
+    language_auto: "Uygulamayla aynı"
+    default_language_description: "Dili anlaşılamayan metinler için."
+    voices_group: "Sesler"
+    voice_auto: "Otomatik (%{voice})"
+    voice_female: "Kadın %{number}"
+    voice_male: "Erkek %{number}"
+    voice_child: "Çocuk"
+    voice_teen: "Genç"
+    voice_elderly_male: "Yaşlı erkek"
+    voice_elderly_female: "Yaşlı kadın"
+    voice_very_low_male: "Çok kalın erkek"
+    voice_very_high_female: "Çok ince kadın"
+    play_sample: "Örneği çal"
+    stop_sample: "Örneği durdur"
+    duck_others_description: "Sesli okuma sürerken diğer uygulamaların sesi kısılır, okuma bitince veya duraklatılınca eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır."
   dictation:
     weaker_languages: "Daha zayıf diller"
     weaker_warning: "Konuşma modeli işaretli dilleri daha az iyi bilir: metin diğer dillere göre belirgin biçimde daha kötü çıkar."
@@ -544,20 +648,6 @@ settings:
     model_turbo: "Turbo, tam boyut"
     model_small: "Small, hızlı GPU'su olmayan cihazlar için"
     model_state: "Model dosyası"
-    model_missing: "İndirilmedi · %{size}"
-    model_progress: "%{done} / %{total}"
-    model_ready: "İndirildi"
-    model_failed: "İndirilemedi: %{reason}"
-    download_failure:
-      network: "internet bağlantısı yok veya kesildi"
-      server: "sunucu %{status} hatasıyla yanıt verdi"
-      disk_full: "disk dolu"
-      disk: "modeller klasörü okunamıyor veya yazılamıyor"
-      corrupt: "indirilen dosya bozuktu ve silindi"
-      unexpected: "beklenmeyen bir hata oluştu"
-    model_download: "İndir"
-    model_cancel: "İptal"
-    model_retry: "Yeniden dene"
     model_advice_fits: "Bu bilgisayar için önerilir"
     model_advice_fits_light: "Bu bilgisayar için önerilir: büyük modellerden daha az doğrudur ama burada iyi çalışır"
     model_advice_switch: "Bu bilgisayar için önerilir: %{model}"
@@ -597,7 +687,7 @@ settings:
     replacement_add: "Ekle"
     replacement_remove: "Bu değiştirmeyi kaldır"
     replacement_builtin_description: "Claude Code, GitHub veya ChatGPT gibi adlar, konuşma modeli onları farklı duysa bile alışılmış biçimde yazılır. Kendi değiştirmeleriniz önceliklidir."
-    text_model_group: "Metin modeli"
+    text_model_group: "Model dosyaları"
     text_model_description: "Dikte edilen metni bu bilgisayarda, internet olmadan yeniden yazar. Bir kez indirilir."
     text_model_advice: "Bu bilgisayar için"
     text_model_in_memory: "İndirildi · bellekte"
@@ -605,18 +695,16 @@ settings:
     text_model_advice_large: "En iyi yazar ve en çok belleği kullanır"
     text_model_advice_better: "Bu bilgisayar için önerilir. Büyük model daha iyi yazar ama daha çok bellek kullanır ve daha yavaştır"
     text_model_missing: "İndirilmedi"
+    text_model_off: "Metin modülü kapalı: Modüller'de açın."
     text_model_small: "Küçük"
     text_model_standard: "Standart"
     text_model_large: "Büyük"
     text_model_small_row: "Küçük — hızlı, temel düzeltme"
     text_model_standard_row: "Standart — çoğu bilgisayar için önerilir"
     text_model_large_row: "Büyük — en iyi kalite, daha çok bellek ister"
-    text_model_keep_description: "Model bir metni yeniden yazdıktan sonra bellekte ne kadar kalır. Yeniden yüklemek bir iki saniye sürer."
-    text_model_keep_at_once: "Hemen boşalt"
-    text_model_keep_five_minutes: "5 dakika"
-    text_model_keep_while_running: "Uygulama çalıştığı sürece"
+    text_model_keep_description: "Model bir metni yeniden yazdıktan sonra bellekte ne kadar kalır. Yeniden yüklemek bir iki saniye sürer. Başka bir modelin belleğe ihtiyacı olursa boştaki model daha erken boşaltılır."
     text_actions_group: "Metin eylemleri"
-    text_actions_absent: "Metin modeli henüz indirilmedi: yukarıda, “Metin modeli” altında indirin. Eylemleri burada şimdiden hazırlayabilirsiniz."
+    text_actions_absent: "Metin eylemleri metin modeline ihtiyaç duyar: Ayarlar → Metin modeli bölümünden kurun. Eylemleri burada şimdiden hazırlayabilirsiniz."
     auto_actions_description: "Açık eylemler, durdurduktan sonra bu sırayla kendiliğinden çalışır; metin ondan sonra yapıştırılır veya gösterilir."
     translate_to_description: "Çevir eyleminin yazdığı dil. Otomatik: dikte dillerinizden metnin dilinden farklı olan ilki, yoksa İngilizce."
     translate_auto: "Otomatik"
@@ -637,7 +725,6 @@ settings:
     pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir."
     duck_others_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır."
     duck_others_headset_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır. Bluetooth kulaklık hem çalıp hem kendi mikrofonuyla kayıt yaparken değil: sistem o sırada sesini zaten kısar."
-    duck_silent: "Sessiz"
   timer:
     sound_description:
       macos: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
@@ -1462,6 +1549,7 @@ dictation:
     too_long: "Metin, metin modeli için çok uzun."
     empty_result: "Metin modeli metin vermedi."
     failed: "Metin eylemi başarısız oldu: %{reason}"
+    no_room: "Yeterli bellek yok: metin modeli %{needs} MB gerektiriyor, kullanımdaki diğer modeller %{busy} MB tutuyor. Bitirdiklerinde yeniden deneyin."
   notice:
     copied: "Dikte kopyalandı"
     saved: "Dikte kaydedildi"
@@ -1523,7 +1611,7 @@ dictation:
     undo: "%{action} işlemini geri al"
     undo_edit: "Düzenlemeyi geri al"
     action_cancel: "%{action} işlemini iptal et"
-    get_model: "Metni temizlemek için metin modelini indirin"
+    get_model: "Metni temizlemek için metin modelini kurun"
     get_model_settings: "Ayarları aç"
     auto_none: "Otomatik eylem"
     auto_more: "%{action} +%{count}"
@@ -1717,6 +1805,63 @@ processes:
     failed: "İşlem durdurulmadı: %{error}"
     force_needed: "Kapanması istenemiyor; yalnızca zorla durdurma onu durdurur."
     survived_force: "Zorla durdurulduktan sonra hâlâ çalışıyor."
+
+pill:
+  notice:
+    no_text: "Seçili metin alınamadı"
+  quick_action: "Her seçimde: %{action}"
+  quick_choose: "Her seçimde ne olacağını seç"
+  quick_header: "Her seçimde"
+  more: "Diğer eylemler"
+  pin: "Seçimde göster"
+  unpin: "Seçimde gizle"
+  copy_selection: "Seçimi kopyala"
+  paste: "Yapıştır"
+  paste_clipboard: "Panoyu seçimin yerine yapıştır"
+  paste_unavailable: "Yapıştırma yalnızca düzenlenebilir metinde çalışır"
+
+read_aloud:
+  voices:
+    sample_unavailable: "Örnek, ses modeli hazır olduğunda çalınır."
+  player:
+    pause: "Duraklat"
+    resume: "Devam et"
+    previous: "Önceki"
+    repeat: "Tekrarla"
+    stop: "Durdur"
+    speed: "Hız %{speed}"
+    preparing: "Konuşma hazırlanıyor…"
+    paused: "Duraklatıldı"
+  quick:
+    pause: "Okumayı duraklat"
+    resume: "Okumaya devam et"
+    read_selection: "Seçimi oku"
+    read_clipboard: "Panoyu oku"
+    stop: "Okumayı durdur"
+    unready: "%{action}: %{reason}"
+    not_reading: "Şu anda sesli okunan bir şey yok."
+    setup: "Sesli okumayı ayarla"
+  read:
+    starting: "Sesli okuma başlatılıyor; birazdan yeniden deneyin."
+    helper_missing: "Konuşma yardımcısı bulunamadı; Toolcrab’ı yeniden yükleyin."
+    engine_failed: "Konuşma motoru başlamadı: %{reason}"
+    no_model: "Ses modeli indirilmedi; Ayarlar → Sesli okuma bölümünden indirin."
+    downloading: "Ses modeli hâlâ iniyor; bittiğinde yeniden deneyin."
+    download_failed: "Ses modelinin indirilmesi başarısız oldu; Ayarlar → Sesli okuma bölümünden yeniden indirin."
+    no_room: "Yeterli bellek yok: ses modeli %{needs} MB gerektiriyor, kullanımdaki diğer modeller %{busy} MB tutuyor. Bitirdiklerinde yeniden deneyin."
+    empty_clipboard: "Panoda okunacak metin yok."
+    nothing_selected: "Hiçbir şey seçili değil."
+    copy_first: "Bu uygulama metnini yalnızca Kopyala ile veriyor: önce kopyalayın, sonra Panoyu oku’yu kullanın."
+    recording: "Dikte kaydederken hiçbir şey sesli okunmaz."
+    focus_stayed: "Odak Toolcrab’da kaldığı için seçim okunmadı. Metnin olduğu uygulamaya tıklayın, sonra Seçimi oku’yu kullanın."
+    failed: "Sesli okuma başarısız oldu: %{reason}"
+
+text:
+  selection:
+    summarize: "Seçili metni özetle"
+    translate: "Seçili metni çevir"
+  window:
+    paste: "Bu metni seçimin yerine yapıştır"
 
 timer:
   action:

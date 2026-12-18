@@ -58,6 +58,7 @@ impl SelectionSource for X11Selection {
             text,
             app: reader.source_app(Some(&own)),
             editability: Editability::Unknown,
+            blocks: Vec::new(),
         })))
     }
 }

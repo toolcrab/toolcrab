@@ -127,6 +127,52 @@ pub fn setting_restart(name: &str) -> String {
     t!(&format!("settings.specs.{name}.restart"))
 }
 
+/// The Per-app audio module's id: the module that lowers other apps.
+pub const AUDIO_MODULE: &str = "audio";
+
+/// A feature's rows that lower other apps: its `switch` setting (`duck_others`, read with
+/// `read`) and, while it holds a `level`, its `percent` setting (`duck_percent`). None while
+/// the Per-app audio module, which lowers them, is off; each row needs
+/// `Capability::PerAppVolume`.
+pub fn duck_rows(
+    settings: &Settings,
+    switch: &'static str,
+    percent: &'static str,
+    level: Option<f32>,
+    read: impl Fn(&App) -> bool + 'static,
+    description: Text,
+) -> Vec<Row> {
+    if !settings.feature_enabled(AUDIO_MODULE) {
+        return Vec::new();
+    }
+    let mut rows = vec![
+        Row::new(Text::SettingLabel(switch), Control::switch(switch, read))
+            .description(description)
+            .needs(Some(Capability::PerAppVolume)),
+    ];
+    if let Some(level) = level {
+        let choice = Control::integers(
+            percent,
+            toolcrab_core::duck::DUCK_PERCENT_CHOICES,
+            (level * 100.0).round() as i64,
+            duck_label,
+        );
+        rows.push(
+            Row::new(Text::SettingLabel(percent), choice).needs(Some(Capability::PerAppVolume)),
+        );
+    }
+    rows
+}
+
+/// The label of a `duck_percent` choice.
+fn duck_label(percent: i64) -> String {
+    if percent == 0 {
+        t!("settings.duck_silent")
+    } else {
+        t!("format.percent", value = percent)
+    }
+}
+
 /// A text of the page, looked up when the page is built.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Text {

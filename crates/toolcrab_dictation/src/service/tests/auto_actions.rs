@@ -78,7 +78,28 @@ fn run(name: &str, settings: DictationSettings, outcome: Outcome) -> Case {
 
 /// As `run`, where the review panel can show (`panel`) or not.
 fn run_on(name: &str, settings: DictationSettings, outcome: Outcome, panel: bool) -> Case {
-    let rig = rig(name);
+    run_seen(name, settings, outcome, panel, true)
+}
+
+/// As `run_on`, the review's window on screen (`seen`) or hidden from the start.
+fn run_seen(
+    name: &str,
+    settings: DictationSettings,
+    outcome: Outcome,
+    panel: bool,
+    seen: bool,
+) -> Case {
+    run_in(rig(name), settings, outcome, panel, seen)
+}
+
+/// As `run_seen`, on `rig`.
+fn run_in(
+    rig: Rig,
+    settings: DictationSettings,
+    outcome: Outcome,
+    panel: bool,
+    seen: bool,
+) -> Case {
     rig.install();
     *lock(&rig.outlet.no_panel) = !panel;
     *lock(&rig.outlet.frontmost) = Some(term());
@@ -103,6 +124,7 @@ fn run_on(name: &str, settings: DictationSettings, outcome: Outcome, panel: bool
         },
     });
     let handle = rig.start_with(settings.clone());
+    handle.review_on_screen(seen);
     let id = rig.dictate(&handle, &one(1));
     wait_state(&handle, &id, State::Done);
     if outcome == Outcome::Cancelled {
@@ -295,6 +317,72 @@ fn paste_and_send_previews_the_result_for_two_seconds_then_sends_it() {
         }
         case.handle.shutdown();
     }
+}
+
+#[test]
+fn a_send_preview_hidden_even_once_never_sends_by_itself() {
+    let settings = previewed(AfterStop::PasteAndSend, &CHAIN);
+    let case = run_seen("auto-unseen", settings.clone(), Outcome::Done, true, false);
+    assert_eq!(
+        case.state(),
+        Some(ReviewState::Open),
+        "hidden before the chain ended: an ordinary open review"
+    );
+    assert_eq!(case.text(), "Step two.", "the chain's text is kept");
+    case.tick(SEND_PREVIEW_MS * 5);
+    case.handle.review_on_screen(true);
+    case.tick(0);
+    case.tick(SEND_PREVIEW_MS * 150);
+    assert_eq!(
+        case.state(),
+        Some(ReviewState::Open),
+        "shown later: still open"
+    );
+    assert!(
+        case.rig.outlet.calls().is_empty(),
+        "nothing sent, hidden or shown"
+    );
+    case.handle.shutdown();
+
+    // The real order: the service enters `Sending`, the panel's "hidden" comes after.
+    for (name, after) in [
+        ("auto-hidden-at-once", 0),
+        ("auto-hidden-midway", SEND_PREVIEW_MS - 1),
+    ] {
+        let case = run(name, settings.clone(), Outcome::Done);
+        assert!(matches!(case.state(), Some(ReviewState::Sending { .. })));
+        case.tick(after);
+        case.handle.review_on_screen(false);
+        case.tick(0);
+        assert_eq!(
+            case.state(),
+            Some(ReviewState::Open),
+            "{name}: held for good"
+        );
+        case.tick(SEND_PREVIEW_MS * 5);
+        case.handle.review_on_screen(true);
+        case.tick(0);
+        case.tick(SEND_PREVIEW_MS * 150);
+        case.handle.review_on_screen(false);
+        case.tick(SEND_PREVIEW_MS);
+        assert_eq!(case.state(), Some(ReviewState::Open), "{name}");
+        assert_eq!(case.text(), "Step two.", "{name}");
+        assert!(case.rig.outlet.calls().is_empty(), "{name}: nothing sent");
+        case.handle.shutdown();
+    }
+
+    let case = run("auto-said-shown", settings, Outcome::Done);
+    let until_ms = case.now() + SEND_PREVIEW_MS;
+    case.handle.review_on_screen(true);
+    case.tick(SEND_PREVIEW_MS - 1);
+    assert_eq!(
+        case.state(),
+        Some(ReviewState::Sending { until_ms }),
+        "said shown again while shown: the countdown runs on"
+    );
+    case.tick(1);
+    assert_eq!(case.state(), Some(ReviewState::Pasting { send: true }));
+    case.handle.shutdown();
 }
 
 #[test]
@@ -523,15 +611,18 @@ fn a_new_recording_cancels_the_chain_and_the_earlier_dictation_keeps_its_text() 
 
 #[test]
 fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
-    let small = |chain: &[&str]| DictationSettings {
-        text_model: ModelKind::Gemma4E2b.id().into(),
-        ..with(AfterStop::Paste, chain)
+    let small = |name: &str, chain: &[&str]| {
+        let rig = rig(name);
+        rig.choose_text(ModelKind::Gemma4E2b, Keep::default());
+        run_in(
+            rig,
+            with(AfterStop::Paste, chain),
+            Outcome::Done,
+            true,
+            true,
+        )
     };
-    let case = run(
-        "auto-small",
-        small(&[AS_PROMPT, "nope", CLEAN_UP]),
-        Outcome::Done,
-    );
+    let case = small("auto-small", &[AS_PROMPT, "nope", CLEAN_UP]);
     assert_eq!(lock(&case.rig.rewrite.calls).len(), 1, "only clean_up runs");
     let d = find(&case.handle, &case.id);
     assert_eq!(d.text, "Step one.");
@@ -566,18 +657,17 @@ fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
             .iter()
             .all(|a| a["id"] != AS_PROMPT)
     );
-    case.handle.apply_settings(settings()).unwrap();
-    assert!(
+    case.rig.choose_text(ModelKind::Gemma4E4b, Keep::default());
+    wait_for("E4B is offered it again", || {
         case.handle
             .snapshot()
             .actions
             .iter()
-            .any(|a| a.id == AS_PROMPT),
-        "E4B is offered it again"
-    );
+            .any(|a| a.id == AS_PROMPT)
+    });
     case.handle.shutdown();
 
-    let case = run("auto-small-only", small(&[AS_PROMPT]), Outcome::Done);
+    let case = small("auto-small-only", &[AS_PROMPT]);
     assert!(
         lock(&case.rig.rewrite.calls).is_empty(),
         "nothing left to run"

@@ -74,9 +74,25 @@ pub fn display_under(rect: ScreenRect, displays: &[Display]) -> Option<&Display>
 /// The display that holds the centre of `rect`, as `display_under` counts edges; `None` when
 /// it is off every display.
 pub fn display_holding(rect: ScreenRect, displays: &[Display]) -> Option<&Display> {
-    let (x, y) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
-    let on = |r: ScreenRect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
-    displays.iter().find(|display| on(display.frame))
+    let centre = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    displays
+        .iter()
+        .find(|display| display.frame.contains(centre))
+}
+
+impl ScreenRect {
+    /// Whether the point `(x, y)` (same coordinates) is in the rect: its left and top edges
+    /// count as in it, its right and bottom edges do not.
+    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+}
+
+/// Whether all four values of `rect` are finite.
+fn finite(rect: ScreenRect) -> bool {
+    [rect.x, rect.y, rect.width, rect.height]
+        .iter()
+        .all(|value| value.is_finite())
 }
 
 /// The tallest caret taken for one: a line of very large text.
@@ -86,13 +102,17 @@ pub const MAX_CARET_HEIGHT: f64 = 400.0;
 /// as a line (above 0, at most `MAX_CARET_HEIGHT`) and not at the origin, where apps that do
 /// not know put an empty rect.
 pub fn caret_known(rect: ScreenRect) -> bool {
-    [rect.x, rect.y, rect.width, rect.height]
-        .iter()
-        .all(|value| value.is_finite())
+    finite(rect)
         && rect.width >= 0.0
         && rect.height > 0.0
         && rect.height <= MAX_CARET_HEIGHT
         && !(rect.x == 0.0 && rect.y == 0.0)
+}
+
+/// Whether `rect`, as an app reports its text selection on screen, can be one: finite, wider
+/// and taller than 0 (apps that do not know give an empty rect).
+pub(crate) fn solid(rect: ScreenRect) -> bool {
+    finite(rect) && rect.width > 0.0 && rect.height > 0.0
 }
 
 /// The text caret of the focused app and, when the app tells, the frame of the text element it
@@ -137,11 +157,7 @@ pub fn caret_clearance(caret: Caret, visible: ScreenRect, height: f64, gap: f64)
 }
 
 fn field_usable(field: ScreenRect, caret: ScreenRect) -> bool {
-    [field.x, field.y, field.width, field.height]
-        .iter()
-        .all(|value| value.is_finite())
-        && field.width > 0.0
-        && field.height > 0.0
+    solid(field)
         && field.height <= MAX_FIELD_HEIGHT
         && field.x <= caret.x + caret.width
         && caret.x <= field.x + field.width
@@ -160,14 +176,44 @@ pub enum CaretSide {
 /// below when it fits there, else above when it fits there, else the side with more room.
 /// A negative gap counts as zero.
 pub fn caret_side(caret: ScreenRect, visible: ScreenRect, height: f64, gap: f64) -> CaretSide {
-    let gap = gap.max(0.0);
-    let below = visible.y + visible.height - (caret.y + caret.height + gap);
-    let above = caret.y - gap - visible.y;
+    let (below, above) = rooms(caret, visible, gap);
     if below >= height || (above < height && below >= above) {
         CaretSide::Below
     } else {
         CaretSide::Above
     }
+}
+
+/// Where a window `height` tall goes by `caret` in `visible`, `gap` away from the caret's line:
+/// on `prefer` when it fits there, else as `caret_side` (the other side when it fits there, else
+/// the side with more room).
+pub fn preferred_side(
+    caret: ScreenRect,
+    visible: ScreenRect,
+    height: f64,
+    gap: f64,
+    prefer: CaretSide,
+) -> CaretSide {
+    let (below, above) = rooms(caret, visible, gap);
+    let room = match prefer {
+        CaretSide::Below => below,
+        CaretSide::Above => above,
+    };
+    if room >= height {
+        prefer
+    } else {
+        caret_side(caret, visible, height, gap)
+    }
+}
+
+/// The heights free below and above `rect` in `visible`, `gap` from it (negative when there is
+/// none). A negative gap counts as zero.
+fn rooms(rect: ScreenRect, visible: ScreenRect, gap: f64) -> (f64, f64) {
+    let gap = gap.max(0.0);
+    (
+        visible.y + visible.height - (rect.y + rect.height + gap),
+        rect.y - gap - visible.y,
+    )
 }
 
 /// A `(width, height)` rect on `side` of `caret`, `gap` from its line, its left edge at the
@@ -181,18 +227,188 @@ pub fn near_caret(
     gap: f64,
     side: CaretSide,
 ) -> ScreenRect {
-    let width = size.0.clamp(0.0, visible.width.max(0.0));
-    let height = size.1.clamp(0.0, visible.height.max(0.0));
+    let (width, height) = fit(size, visible);
     let gap = gap.max(0.0);
     let y = match side {
         CaretSide::Below => caret.y + caret.height + gap,
         CaretSide::Above => caret.y - gap - height,
     };
+    pushed_in(caret.x, y, (width, height), visible)
+}
+
+/// How far, in points, the edge of a selection a small window stands by may be from the
+/// pointer's y (`near_selection`): an app's rect for a selection across several blocks can reach
+/// far past the selected text.
+pub const SELECTION_REACH: f64 = 160.0;
+
+/// Whether a selection's edge at `edge` is within `SELECTION_REACH` of `pointer_y`.
+pub fn within_reach(edge: f64, pointer_y: f64) -> bool {
+    (edge - pointer_y).abs() <= SELECTION_REACH
+}
+
+/// A `(width, height)` rect for a small window at a text selection (global points, y down),
+/// `gap` from what it sits by, inside `visible`, the visible area of the display holding
+/// `pointer` (where the selecting button went up), on `side` when it can (`Above` shown; `Below`
+/// swaps every "above" and "below"):
+/// - above `selection` when its top edge is inside `visible`, within reach of `pointer`'s y
+///   (`within_reach`) and the window fits above it, else below it when its bottom edge is within
+///   reach and the window fits there;
+/// - else (no `selection`, its top edge outside `visible`, no side within reach and with room)
+///   above `pointer`, or below it without room above.
+///
+/// Its point `lead` from its left edge follows `pointer`'s x, kept between `selection`'s left and
+/// right edges whatever the selection's width, then the window is pushed into `visible`; a side
+/// larger than `visible` shrinks to it. A `selection` that does not overlap `visible`
+/// horizontally counts as none. A negative gap counts as zero; a lead outside the window's width
+/// counts as its nearer edge, one that is not finite as its centre.
+pub fn near_selection(
+    selection: Option<ScreenRect>,
+    pointer: (f64, f64),
+    visible: ScreenRect,
+    size: (f64, f64),
+    lead: f64,
+    gap: f64,
+    side: CaretSide,
+) -> ScreenRect {
+    let (width, height) = fit(size, visible);
+    let gap = gap.max(0.0);
+    let (selection, in_sight) = sighted(selection, visible);
+    let (top, bottom) = (visible.y, visible.y + visible.height);
+    let other = match side {
+        CaretSide::Below => CaretSide::Above,
+        CaretSide::Above => CaretSide::Below,
+    };
+    let on = |side: CaretSide, (upper, lower): (f64, f64)| match side {
+        CaretSide::Above => Some(upper - gap - height).filter(|y| *y >= top),
+        CaretSide::Below => Some(lower + gap).filter(|y| y + height <= bottom),
+    };
+    let near = |side: CaretSide, (upper, lower): (f64, f64)| {
+        let edge = match side {
+            CaretSide::Above => upper,
+            CaretSide::Below => lower,
+        };
+        on(side, (upper, lower)).filter(|_| within_reach(edge, pointer.1))
+    };
+    let point = (pointer.1, pointer.1);
+    let y = in_sight
+        .map(|rect| (rect.y, rect.y + rect.height))
+        .and_then(|edges| near(side, edges).or_else(|| near(other, edges)))
+        .or_else(|| on(side, point))
+        .unwrap_or(match other {
+            CaretSide::Above => pointer.1 - gap - height,
+            CaretSide::Below => pointer.1 + gap,
+        });
+    pushed_in(
+        led(selection, pointer.0, width, lead),
+        y,
+        (width, height),
+        visible,
+    )
+}
+
+/// A `(width, height)` rect for a window showing a result about a text selection (global
+/// points, y down), `gap` from what it sits by, inside `visible`, the visible area of the
+/// display holding `pointer` (where the selecting button went up):
+/// - below `selection` when the whole window fits there, else above it when it fits there;
+/// - else on the side with more room (below on a tie), as tall as that room, never over
+///   `selection`;
+/// - only when that room is under `floor` (the least usable height): `floor` tall on that side,
+///   pushed into `visible`, over `selection`;
+/// - without `selection` (none, one that does not overlap `visible` horizontally, or one whose
+///   top edge is outside `visible`) the same around `pointer`.
+///
+/// Horizontally its centre follows `pointer`'s x, kept between `selection`'s left and right edges
+/// (centred on a selection narrower than it), then it is pushed into `visible`. A negative gap or
+/// floor counts as zero.
+pub fn below_selection(
+    selection: Option<ScreenRect>,
+    pointer: (f64, f64),
+    visible: ScreenRect,
+    size: (f64, f64),
+    gap: f64,
+    floor: f64,
+) -> ScreenRect {
+    let (width, height) = fit(size, visible);
+    let (selection, in_sight) = sighted(selection, visible);
+    let anchor = in_sight.unwrap_or(ScreenRect {
+        x: pointer.0,
+        y: pointer.1,
+        width: 0.0,
+        height: 0.0,
+    });
+    let side = caret_side(anchor, visible, height, gap);
+    let (below, above) = rooms(anchor, visible, gap);
+    let room = match side {
+        CaretSide::Below => below,
+        CaretSide::Above => above,
+    };
+    let height = height.min(room.max(floor.max(0.0)));
+    let x = across(selection, pointer.0, width);
+    near_caret(
+        ScreenRect { x, ..anchor },
+        visible,
+        (width, height),
+        gap,
+        side,
+    )
+}
+
+/// `selection` when it overlaps `visible` horizontally, and the same when its top edge is inside
+/// `visible` too.
+fn sighted(
+    selection: Option<ScreenRect>,
+    visible: ScreenRect,
+) -> (Option<ScreenRect>, Option<ScreenRect>) {
+    let selection = selection
+        .filter(|rect| rect.x < visible.x + visible.width && rect.x + rect.width > visible.x);
+    let in_sight =
+        selection.filter(|rect| rect.y >= visible.y && rect.y < visible.y + visible.height);
+    (selection, in_sight)
+}
+
+/// The left edge of a window `width` wide centred on `pointer_x`, kept between `selection`'s
+/// left and right edges (centred on a selection narrower than it).
+fn across(selection: Option<ScreenRect>, pointer_x: f64, width: f64) -> f64 {
+    let centred = pointer_x - width / 2.0;
+    match selection {
+        Some(rect) if rect.width >= width => centred.max(rect.x).min(rect.x + rect.width - width),
+        Some(rect) => rect.x + (rect.width - width) / 2.0,
+        None => centred,
+    }
+}
+
+/// The left edge of a window `width` wide whose point `lead` from that edge is at `pointer_x`,
+/// kept between `selection`'s left and right edges.
+fn led(selection: Option<ScreenRect>, pointer_x: f64, width: f64, lead: f64) -> f64 {
+    let lead = if lead.is_finite() {
+        lead.clamp(0.0, width)
+    } else {
+        width / 2.0
+    };
+    let x = match selection {
+        Some(rect) => pointer_x.max(rect.x).min(rect.x + rect.width),
+        None => pointer_x,
+    };
+    x - lead
+}
+
+/// `size` with each side kept between 0 and `visible`'s; a side that is not finite counts as 0.
+fn fit(size: (f64, f64), visible: ScreenRect) -> (f64, f64) {
+    let side = |length: f64, room: f64| {
+        if length.is_finite() {
+            length.clamp(0.0, room.max(0.0))
+        } else {
+            0.0
+        }
+    };
+    (side(size.0, visible.width), side(size.1, visible.height))
+}
+
+/// A rect of `size` at `(x, y)`, moved the least to be inside `visible` (its left and top edges
+/// win when it is larger).
+pub fn pushed_in(x: f64, y: f64, (width, height): (f64, f64), visible: ScreenRect) -> ScreenRect {
     ScreenRect {
-        x: caret
-            .x
-            .min(visible.x + visible.width - width)
-            .max(visible.x),
+        x: x.min(visible.x + visible.width - width).max(visible.x),
         y: y.min(visible.y + visible.height - height).max(visible.y),
         width,
         height,
@@ -208,8 +424,9 @@ pub fn click_anchor(x: f64, y: f64, displays: &[Display]) -> Option<ScreenRect> 
     if x == 0.0 && y == 0.0 {
         return None;
     }
-    let on = |r: ScreenRect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
-    let display = displays.iter().find(|display| on(display.frame))?;
+    let display = displays
+        .iter()
+        .find(|display| display.frame.contains((x, y)))?;
     if y >= display.visible.y {
         return None;
     }
@@ -227,15 +444,14 @@ pub fn click_anchor(x: f64, y: f64, displays: &[Display]) -> Option<ScreenRect> 
 /// Stays inside `visible`: the margin gives way first, then the size shrinks to `visible`'s.
 /// A negative margin counts as zero.
 pub fn bottom_centre(visible: ScreenRect, size: (f64, f64), margin: f64) -> ScreenRect {
-    let width = size.0.clamp(0.0, visible.width.max(0.0));
-    let height = size.1.clamp(0.0, visible.height.max(0.0));
+    let (width, height) = fit(size, visible);
     let bottom = visible.y + visible.height - margin.max(0.0);
-    ScreenRect {
-        x: visible.x + (visible.width - width) / 2.0,
-        y: (bottom - height).max(visible.y),
-        width,
-        height,
-    }
+    pushed_in(
+        visible.x + (visible.width - width) / 2.0,
+        bottom - height,
+        (width, height),
+        visible,
+    )
 }
 
 #[cfg(test)]
@@ -420,6 +636,31 @@ mod tests {
             place(rect(10.0, 41.0, 2.0, 18.0), 60.0).0,
             CaretSide::Below,
             "33 each: below"
+        );
+    }
+
+    #[test]
+    fn the_preferred_side_wins_where_it_fits_else_the_other_else_the_roomier() {
+        let low = rect(0.0, 0.0, 500.0, 100.0);
+        let caret = rect(10.0, 40.0, 2.0, 18.0);
+        let side = |height: f64, prefer| preferred_side(caret, low, height, 8.0, prefer);
+        assert_eq!(side(30.0, CaretSide::Above), CaretSide::Above, "32 above");
+        assert_eq!(side(30.0, CaretSide::Below), CaretSide::Below, "34 below");
+        assert_eq!(
+            side(33.0, CaretSide::Above),
+            CaretSide::Below,
+            "no room above"
+        );
+        assert_eq!(
+            side(40.0, CaretSide::Above),
+            CaretSide::Below,
+            "neither: roomier"
+        );
+        let high = rect(10.0, 50.0, 2.0, 18.0);
+        assert_eq!(
+            preferred_side(high, low, 30.0, 8.0, CaretSide::Below),
+            CaretSide::Above,
+            "24 below, 42 above"
         );
     }
 
@@ -702,6 +943,814 @@ mod tests {
         assert!(!caret_known(rect(300.0, 400.0, 2.0, -18.0)));
         assert!(!caret_known(rect(f64::NAN, 400.0, 2.0, 18.0)));
         assert!(!caret_known(rect(300.0, f64::INFINITY, 2.0, 18.0)));
+    }
+
+    /// A small window and a large one.
+    const SMALL: (f64, f64) = (180.0, 36.0);
+    const LARGE: (f64, f64) = (260.0, 52.0);
+
+    /// The lead of every test window: its first button's centre.
+    const LEAD: f64 = 18.0;
+
+    /// The frame of a window of `size` by `selection` and `pointer` on `SCREEN`, 8 points away.
+    fn window(selection: Option<ScreenRect>, pointer: (f64, f64), size: (f64, f64)) -> ScreenRect {
+        near_selection(
+            selection,
+            pointer,
+            SCREEN,
+            size,
+            LEAD,
+            8.0,
+            CaretSide::Above,
+        )
+    }
+
+    /// The x of the first button's centre of the window at `frame`.
+    fn first_button(frame: ScreenRect) -> f64 {
+        frame.x + LEAD
+    }
+
+    #[test]
+    fn the_window_sits_above_the_selection_with_its_lead_at_the_pointers_x() {
+        let lines = Some(rect(300.0, 400.0, 600.0, 40.0));
+        assert_eq!(
+            window(lines, (500.0, 420.0), SMALL),
+            rect(482.0, 356.0, 180.0, 36.0)
+        );
+        assert_eq!(
+            window(lines, (500.0, 420.0), LARGE),
+            rect(482.0, 340.0, 260.0, 52.0),
+            "a large window keeps its bottom edge the gap above the selection"
+        );
+        assert_eq!(
+            window(lines, (500.0, 300.0), SMALL).y,
+            356.0,
+            "released above the selection's top (a drag upwards): still above the top"
+        );
+    }
+
+    #[test]
+    fn the_first_buttons_centre_stays_between_the_selections_left_and_right_edges() {
+        let lines = Some(rect(300.0, 400.0, 600.0, 40.0));
+        for size in [SMALL, LARGE] {
+            for (pointer_x, centre) in [(310.0, 310.0), (100.0, 300.0), (890.0, 890.0)] {
+                let placed = window(lines, (pointer_x, 420.0), size);
+                assert_eq!(first_button(placed), centre, "{size:?} {pointer_x}");
+            }
+            assert_eq!(
+                first_button(window(lines, (1400.0, 420.0), size)),
+                900.0,
+                "right of the selection: at its right edge, {size:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_selection_rect_the_first_buttons_centre_is_at_the_pointers_x() {
+        for size in [SMALL, LARGE] {
+            for pointer_x in [300.0, 500.0, 900.0] {
+                let placed = window(None, (pointer_x, 300.0), size);
+                assert_eq!(first_button(placed), pointer_x, "{size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn in_a_selection_wider_than_the_window_the_first_buttons_centre_is_at_the_pointers_x() {
+        let lines = Some(rect(300.0, 400.0, 600.0, 40.0));
+        for size in [SMALL, LARGE] {
+            for pointer_x in [300.0, 320.0, 600.0, 880.0, 900.0] {
+                let placed = window(lines, (pointer_x, 420.0), size);
+                assert_eq!(first_button(placed), pointer_x, "{size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn on_a_selection_narrower_than_the_window_the_first_buttons_centre_is_at_the_pointers_x() {
+        let word = Some(rect(500.0, 400.0, 100.0, 18.0));
+        assert_eq!(
+            window(word, (590.0, 410.0), SMALL),
+            rect(572.0, 356.0, 180.0, 36.0),
+            "not centred on the word"
+        );
+        for size in [SMALL, LARGE] {
+            for pointer_x in [500.0, 505.0, 550.0, 600.0] {
+                let placed = window(word, (pointer_x, 410.0), size);
+                assert_eq!(first_button(placed), pointer_x, "{size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn left_or_right_of_the_selection_the_first_buttons_centre_is_at_that_edge() {
+        let word = Some(rect(500.0, 400.0, 100.0, 18.0));
+        for size in [SMALL, LARGE] {
+            assert_eq!(first_button(window(word, (420.0, 410.0), size)), 500.0);
+            assert_eq!(first_button(window(word, (700.0, 410.0), size)), 600.0);
+        }
+    }
+
+    #[test]
+    fn near_the_displays_right_edge_the_window_is_pushed_in_whole() {
+        let right = SCREEN.x + SCREEN.width;
+        for size in [SMALL, LARGE] {
+            for selection in [None, Some(rect(1300.0, 400.0, 212.0, 18.0))] {
+                let placed = window(selection, (1500.0, 410.0), size);
+                assert_eq!(placed.x, right - size.0, "{selection:?} {size:?}");
+                assert!(
+                    first_button(placed) < 1500.0,
+                    "the first button left of the pointer"
+                );
+            }
+        }
+        assert_eq!(
+            first_button(window(None, (right - SMALL.0 + LEAD, 300.0), SMALL)),
+            right - SMALL.0 + LEAD,
+            "just room: at the pointer"
+        );
+    }
+
+    #[test]
+    fn a_lead_outside_the_windows_width_counts_as_its_nearer_edge() {
+        let at = |lead: f64| {
+            near_selection(
+                None,
+                (500.0, 300.0),
+                SCREEN,
+                SMALL,
+                lead,
+                8.0,
+                CaretSide::Above,
+            )
+            .x
+        };
+        assert_eq!(at(-20.0), 500.0);
+        assert_eq!(at(400.0), 320.0);
+        assert_eq!(at(f64::NAN), 410.0, "not finite: the centre");
+    }
+
+    #[test]
+    fn without_room_above_the_selection_the_window_goes_below_it() {
+        let at = |top: f64, size: (f64, f64)| {
+            window(
+                Some(rect(300.0, top, 600.0, 40.0)),
+                (500.0, top + 20.0),
+                size,
+            )
+            .y
+        };
+        assert_eq!(at(68.0, SMALL), 24.0, "exactly room above");
+        assert_eq!(at(67.0, SMALL), 115.0, "one point short: 67 + 40 + 8");
+        assert_eq!(at(84.0, LARGE), 24.0, "exactly room above a large window");
+        assert_eq!(at(83.0, LARGE), 131.0);
+    }
+
+    #[test]
+    fn a_selection_whose_top_is_out_of_sight_puts_the_window_above_the_pointer() {
+        let tall = Some(rect(300.0, 10.0, 600.0, 700.0));
+        assert_eq!(
+            window(tall, (500.0, 300.0), SMALL),
+            rect(482.0, 256.0, 180.0, 36.0)
+        );
+        assert_eq!(window(tall, (500.0, 300.0), LARGE).y, 240.0);
+        let below_sight = Some(rect(300.0, 924.0, 600.0, 40.0));
+        assert_eq!(
+            window(below_sight, (500.0, 900.0), SMALL).y,
+            856.0,
+            "a top under the visible area is out of sight too"
+        );
+        let filling = Some(rect(300.0, 30.0, 600.0, 890.0));
+        assert_eq!(
+            window(filling, (500.0, 500.0), SMALL).y,
+            456.0,
+            "top in sight but no room on either side: above the pointer"
+        );
+    }
+
+    #[test]
+    fn without_a_selection_rect_the_window_sits_above_the_pointer_or_below_it_at_the_top() {
+        assert_eq!(
+            window(None, (500.0, 300.0), SMALL),
+            rect(482.0, 256.0, 180.0, 36.0)
+        );
+        assert_eq!(
+            window(None, (500.0, 300.0), LARGE),
+            rect(482.0, 240.0, 260.0, 52.0)
+        );
+        assert_eq!(window(None, (500.0, 68.0), SMALL).y, 24.0, "exactly room");
+        assert_eq!(window(None, (500.0, 67.0), SMALL).y, 75.0, "below: 67 + 8");
+    }
+
+    #[test]
+    fn the_window_never_leaves_the_display() {
+        for size in [SMALL, LARGE] {
+            for (selection, pointer) in [
+                (None, (1511.0, 300.0)),
+                (None, (0.0, 300.0)),
+                (None, (500.0, 923.0)),
+                (None, (500.0, 24.0)),
+                (Some(rect(1300.0, 400.0, 600.0, 40.0)), (1500.0, 410.0)),
+                (Some(rect(-200.0, 400.0, 600.0, 40.0)), (5.0, 410.0)),
+                (Some(rect(300.0, 900.0, 600.0, 60.0)), (500.0, 920.0)),
+                (Some(rect(300.0, -100.0, 600.0, 2000.0)), (500.0, 920.0)),
+            ] {
+                let placed = window(selection, pointer, size);
+                assert!(
+                    placed.x >= SCREEN.x
+                        && placed.y >= SCREEN.y
+                        && placed.x + placed.width <= SCREEN.x + SCREEN.width
+                        && placed.y + placed.height <= SCREEN.y + SCREEN.height,
+                    "{selection:?} {pointer:?} {size:?}: {placed:?}"
+                );
+                assert_eq!((placed.width, placed.height), size);
+            }
+        }
+        let left = rect(-1920.0, -200.0, 1920.0, 1040.0);
+        assert_eq!(
+            near_selection(
+                Some(rect(-300.0, -190.0, 600.0, 40.0)),
+                (-5.0, -180.0),
+                left,
+                SMALL,
+                LEAD,
+                8.0,
+                CaretSide::Above,
+            ),
+            rect(-180.0, -142.0, 180.0, 36.0),
+            "a display left of and above the primary: below the selection, against the display's right edge"
+        );
+        let small = rect(100.0, 50.0, 150.0, 30.0);
+        assert_eq!(
+            near_selection(
+                None,
+                (120.0, 60.0),
+                small,
+                SMALL,
+                LEAD,
+                8.0,
+                CaretSide::Above
+            ),
+            small,
+            "larger than the display: shrunk to it"
+        );
+        assert_eq!(
+            near_selection(
+                None,
+                (500.0, 300.0),
+                SCREEN,
+                SMALL,
+                LEAD,
+                -5.0,
+                CaretSide::Above
+            ),
+            near_selection(
+                None,
+                (500.0, 300.0),
+                SCREEN,
+                SMALL,
+                LEAD,
+                0.0,
+                CaretSide::Above
+            ),
+            "a negative gap counts as zero"
+        );
+        assert_eq!(
+            near_selection(
+                None,
+                (500.0, 300.0),
+                SCREEN,
+                (f64::NAN, 36.0),
+                LEAD,
+                8.0,
+                CaretSide::Above
+            ),
+            rect(500.0, 256.0, 0.0, 36.0),
+            "a side that is not finite counts as 0"
+        );
+    }
+
+    #[test]
+    fn a_selection_beside_the_display_counts_as_none() {
+        let visible = rect(0.0, 24.0, 1440.0, 900.0);
+        let beside = Some(rect(2000.0, 400.0, 600.0, 40.0));
+        assert_eq!(
+            near_selection(
+                beside,
+                (700.0, 420.0),
+                visible,
+                SMALL,
+                LEAD,
+                8.0,
+                CaretSide::Above
+            ),
+            near_selection(
+                None,
+                (700.0, 420.0),
+                visible,
+                SMALL,
+                LEAD,
+                8.0,
+                CaretSide::Above
+            ),
+        );
+        assert_eq!(
+            near_selection(
+                beside,
+                (700.0, 420.0),
+                visible,
+                SMALL,
+                LEAD,
+                8.0,
+                CaretSide::Above
+            ),
+            rect(682.0, 376.0, 180.0, 36.0),
+            "the lead at the pointer's x, above the pointer"
+        );
+    }
+
+    #[test]
+    fn preferring_below_mirrors_the_sides_and_keeps_the_x() {
+        let below = |selection, pointer: (f64, f64), size| {
+            near_selection(
+                selection,
+                pointer,
+                SCREEN,
+                size,
+                LEAD,
+                8.0,
+                CaretSide::Below,
+            )
+        };
+        let lines = |top: f64| Some(rect(300.0, top, 600.0, 40.0));
+        let beside = Some(rect(2000.0, 400.0, 600.0, 40.0));
+        for (selection, pointer, size, want, why) in [
+            (
+                lines(400.0),
+                (500.0, 420.0),
+                SMALL,
+                rect(482.0, 448.0, 180.0, 36.0),
+                "room on both sides: below",
+            ),
+            (
+                lines(400.0),
+                (500.0, 420.0),
+                LARGE,
+                rect(482.0, 448.0, 260.0, 52.0),
+                "a large one: below",
+            ),
+            (
+                lines(840.0),
+                (500.0, 860.0),
+                SMALL,
+                rect(482.0, 888.0, 180.0, 36.0),
+                "exactly room below",
+            ),
+            (
+                lines(841.0),
+                (500.0, 861.0),
+                SMALL,
+                rect(482.0, 797.0, 180.0, 36.0),
+                "one point short: above",
+            ),
+            (
+                lines(824.0),
+                (500.0, 844.0),
+                LARGE,
+                rect(482.0, 872.0, 260.0, 52.0),
+                "exactly room below a large one",
+            ),
+            (
+                lines(825.0),
+                (500.0, 845.0),
+                LARGE,
+                rect(482.0, 765.0, 260.0, 52.0),
+                "a large one short: above",
+            ),
+            (
+                Some(rect(300.0, 30.0, 600.0, 890.0)),
+                (500.0, 500.0),
+                SMALL,
+                rect(482.0, 508.0, 180.0, 36.0),
+                "no room on either side: below the pointer",
+            ),
+            (
+                Some(rect(300.0, 10.0, 600.0, 700.0)),
+                (500.0, 300.0),
+                SMALL,
+                rect(482.0, 308.0, 180.0, 36.0),
+                "top out of sight: below the pointer",
+            ),
+            (
+                None,
+                (500.0, 300.0),
+                SMALL,
+                rect(482.0, 308.0, 180.0, 36.0),
+                "no selection: below the pointer",
+            ),
+            (
+                None,
+                (500.0, 880.0),
+                SMALL,
+                rect(482.0, 888.0, 180.0, 36.0),
+                "exactly room below the pointer",
+            ),
+            (
+                None,
+                (500.0, 881.0),
+                SMALL,
+                rect(482.0, 837.0, 180.0, 36.0),
+                "no room below the pointer: above it",
+            ),
+            (
+                beside,
+                (700.0, 420.0),
+                SMALL,
+                rect(682.0, 428.0, 180.0, 36.0),
+                "beside the display: as none",
+            ),
+        ] {
+            assert_eq!(below(selection, pointer, size), want, "{why}");
+            assert_eq!(
+                below(selection, pointer, size).x,
+                window(selection, pointer, size).x,
+                "the same x on both sides: {why}"
+            );
+        }
+    }
+
+    /// `window` preferring below the selection.
+    fn window_below(
+        selection: Option<ScreenRect>,
+        pointer: (f64, f64),
+        size: (f64, f64),
+    ) -> ScreenRect {
+        near_selection(
+            selection,
+            pointer,
+            SCREEN,
+            size,
+            LEAD,
+            8.0,
+            CaretSide::Below,
+        )
+    }
+
+    #[test]
+    fn a_rect_whose_top_is_far_above_the_pointer_and_whose_bottom_is_near_it_puts_the_window_below()
+    {
+        let messages = Some(rect(300.0, 164.0, 600.0, 596.0));
+        assert_eq!(
+            window(messages, (500.0, 755.0), SMALL),
+            rect(482.0, 768.0, 180.0, 36.0),
+            "the top 591 points up is out of reach: below the bottom edge, 5 points from the pointer"
+        );
+        assert_eq!(window(messages, (500.0, 755.0), LARGE).y, 768.0);
+    }
+
+    #[test]
+    fn a_rect_with_both_edges_out_of_reach_puts_the_window_by_the_pointer_as_without_a_rect() {
+        let tall = Some(rect(300.0, 100.0, 600.0, 700.0));
+        for size in [SMALL, LARGE] {
+            assert_eq!(
+                window(tall, (500.0, 450.0), size).y,
+                window(None, (500.0, 450.0), size).y,
+                "{size:?}"
+            );
+            assert_eq!(
+                window_below(tall, (500.0, 450.0), size).y,
+                window_below(None, (500.0, 450.0), size).y,
+                "{size:?}"
+            );
+        }
+        assert_eq!(
+            window(tall, (500.0, 450.0), SMALL).y,
+            406.0,
+            "above the pointer"
+        );
+        assert_eq!(
+            window_below(tall, (500.0, 450.0), SMALL).y,
+            458.0,
+            "below the pointer"
+        );
+        assert_eq!(
+            first_button(window(tall, (500.0, 450.0), SMALL)),
+            500.0,
+            "the x as before"
+        );
+    }
+
+    #[test]
+    fn a_rect_whose_top_is_within_reach_keeps_the_window_above_it() {
+        let block = Some(rect(300.0, 600.0, 600.0, 300.0));
+        assert_eq!(
+            window(block, (500.0, 750.0), SMALL),
+            rect(482.0, 556.0, 180.0, 36.0)
+        );
+    }
+
+    #[test]
+    fn an_edge_exactly_at_the_reach_counts_and_one_point_over_it_does_not() {
+        let reach = SELECTION_REACH;
+        let lower = Some(rect(300.0, 400.0, 600.0, 400.0));
+        assert_eq!(
+            window(lower, (500.0, 400.0 + reach), SMALL).y,
+            356.0,
+            "the top exactly at the reach: above it"
+        );
+        assert_eq!(
+            window(lower, (500.0, 401.0 + reach), SMALL).y,
+            401.0 + reach - 44.0,
+            "one point over, the bottom 239 away: above the pointer"
+        );
+        let upper = Some(rect(300.0, 200.0, 600.0, 400.0));
+        assert_eq!(
+            window(upper, (500.0, 600.0 - reach), SMALL).y,
+            608.0,
+            "the bottom exactly at the reach: below it"
+        );
+        assert_eq!(
+            window(upper, (500.0, 599.0 - reach), SMALL).y,
+            599.0 - reach - 44.0,
+            "one point over, the top 239 away: above the pointer"
+        );
+        assert_eq!(
+            window_below(lower, (500.0, 800.0 - reach), SMALL).y,
+            808.0,
+            "preferring below, the bottom exactly at the reach: below it"
+        );
+        assert_eq!(
+            window_below(lower, (500.0, 799.0 - reach), SMALL).y,
+            799.0 - reach + 8.0,
+            "one point over, the top 239 away: below the pointer"
+        );
+    }
+
+    #[test]
+    fn preferring_below_a_far_bottom_puts_the_window_above_a_near_top_or_by_the_pointer() {
+        let messages = Some(rect(300.0, 164.0, 600.0, 596.0));
+        assert_eq!(
+            window_below(messages, (500.0, 170.0), SMALL),
+            rect(482.0, 120.0, 180.0, 36.0),
+            "the bottom 590 points down is out of reach: above the top, 6 points from the pointer"
+        );
+        assert_eq!(
+            window_below(messages, (500.0, 755.0), SMALL).y,
+            768.0,
+            "the bottom in reach: below it"
+        );
+        let upper = Some(rect(300.0, 200.0, 600.0, 400.0));
+        assert_eq!(
+            window_below(upper, (500.0, 400.0), SMALL).y,
+            408.0,
+            "both edges 200 away: below the pointer"
+        );
+    }
+
+    #[test]
+    fn near_the_displays_bottom_a_bottom_in_reach_without_room_below_puts_the_window_by_the_pointer()
+     {
+        let low = Some(rect(300.0, 300.0, 600.0, 600.0));
+        assert_eq!(
+            window(low, (500.0, 890.0), SMALL).y,
+            846.0,
+            "the top 590 up, no room under the bottom: above the pointer"
+        );
+        assert_eq!(
+            window_below(low, (500.0, 890.0), SMALL).y,
+            846.0,
+            "preferring below: no room below the pointer either, so above it"
+        );
+    }
+
+    #[test]
+    fn a_drag_upwards_over_a_tall_selection_puts_the_window_above_it() {
+        let tall = Some(rect(300.0, 200.0, 600.0, 500.0));
+        assert_eq!(window(tall, (500.0, 205.0), SMALL).y, 156.0);
+        assert_eq!(
+            window_below(tall, (500.0, 205.0), SMALL).y,
+            156.0,
+            "preferring below, the bottom 495 down: above the top"
+        );
+    }
+
+    const RESULT: (f64, f64) = (420.0, 260.0);
+    const FLOOR: f64 = 120.0;
+
+    /// The frame of a result window by `selection` and `pointer` on `visible`, 8 points away.
+    fn result(
+        selection: Option<ScreenRect>,
+        pointer: (f64, f64),
+        visible: ScreenRect,
+    ) -> ScreenRect {
+        below_selection(selection, pointer, visible, RESULT, 8.0, FLOOR)
+    }
+
+    #[test]
+    fn a_result_window_goes_right_below_the_selection_when_it_fits() {
+        let lines = Some(rect(300.0, 400.0, 600.0, 40.0));
+        assert_eq!(
+            result(lines, (500.0, 420.0), SCREEN),
+            rect(300.0, 448.0, 420.0, 260.0)
+        );
+        assert_eq!(
+            result(
+                Some(rect(300.0, 616.0, 600.0, 40.0)),
+                (500.0, 630.0),
+                SCREEN
+            )
+            .y,
+            664.0,
+            "exactly room below: 616 + 40 + 8"
+        );
+    }
+
+    #[test]
+    fn without_room_below_a_result_window_goes_right_above_the_selection() {
+        assert_eq!(
+            result(
+                Some(rect(300.0, 617.0, 600.0, 40.0)),
+                (500.0, 630.0),
+                SCREEN
+            ),
+            rect(300.0, 349.0, 420.0, 260.0),
+            "one point short below: its bottom edge 8 above the selection's top"
+        );
+    }
+
+    #[test]
+    fn without_room_on_either_side_a_result_window_shrinks_to_the_larger_one() {
+        let above = rect(300.0, 250.0, 600.0, 450.0);
+        assert_eq!(
+            result(Some(above), (500.0, 400.0), SCREEN),
+            rect(300.0, 24.0, 420.0, 218.0),
+            "218 above, 216 below: up to the top edge, its bottom 8 above the selection"
+        );
+        let below = rect(300.0, 240.0, 600.0, 460.0);
+        assert_eq!(
+            result(Some(below), (500.0, 400.0), SCREEN),
+            rect(300.0, 708.0, 420.0, 216.0),
+            "208 above, 216 below: from 8 under the selection down to the bottom edge"
+        );
+        assert_eq!(
+            below_selection(Some(above), (500.0, 400.0), SCREEN, RESULT, 8.0, 218.0).height,
+            218.0,
+            "a room exactly the floor is still that room"
+        );
+    }
+
+    #[test]
+    fn a_larger_side_under_the_floor_keeps_the_floor_and_covers_the_selection() {
+        let filling = rect(300.0, 100.0, 600.0, 780.0);
+        assert_eq!(
+            result(Some(filling), (500.0, 400.0), SCREEN),
+            rect(300.0, 24.0, 420.0, 120.0),
+            "68 above, 36 below: the floor above, pushed down to the top edge"
+        );
+        let low = rect(300.0, 60.0, 600.0, 820.0);
+        assert_eq!(
+            result(Some(low), (500.0, 400.0), SCREEN),
+            rect(300.0, 804.0, 420.0, 120.0),
+            "28 above, 36 below: the floor below, pushed up to the bottom edge"
+        );
+        assert_eq!(
+            below_selection(Some(filling), (500.0, 400.0), SCREEN, RESULT, 8.0, -5.0).height,
+            68.0,
+            "a negative floor counts as zero"
+        );
+    }
+
+    #[test]
+    fn without_a_selection_a_result_window_goes_by_the_pointer_by_the_same_rule() {
+        assert_eq!(
+            result(None, (500.0, 300.0), SCREEN),
+            rect(290.0, 308.0, 420.0, 260.0),
+            "below the pointer"
+        );
+        assert_eq!(
+            result(None, (500.0, 700.0), SCREEN),
+            rect(290.0, 432.0, 420.0, 260.0),
+            "above it"
+        );
+        let short = rect(0.0, 24.0, 1512.0, 500.0);
+        assert_eq!(
+            result(None, (500.0, 280.0), short),
+            rect(290.0, 24.0, 420.0, 248.0),
+            "248 above, 236 below: the larger side, shrunk"
+        );
+        let top_out_of_sight = Some(rect(300.0, 10.0, 600.0, 700.0));
+        let beside = Some(rect(2000.0, 400.0, 600.0, 40.0));
+        for selection in [top_out_of_sight, beside] {
+            assert_eq!(
+                result(selection, (500.0, 300.0), SCREEN).y,
+                308.0,
+                "{selection:?} counts as none"
+            );
+        }
+    }
+
+    #[test]
+    fn a_result_window_is_centred_on_the_pointers_x_between_the_selections_edges() {
+        let left = rect(-1920.0, -200.0, 1920.0, 1040.0);
+        for (selection, pointer, visible, x, why) in [
+            (
+                Some(rect(300.0, 400.0, 600.0, 40.0)),
+                (310.0, 420.0),
+                SCREEN,
+                300.0,
+                "kept to the selection's left edge",
+            ),
+            (
+                Some(rect(300.0, 400.0, 600.0, 40.0)),
+                (1400.0, 420.0),
+                SCREEN,
+                480.0,
+                "kept to its right edge",
+            ),
+            (
+                Some(rect(500.0, 400.0, 100.0, 18.0)),
+                (590.0, 410.0),
+                SCREEN,
+                340.0,
+                "centred on a narrower selection",
+            ),
+            (
+                Some(rect(-200.0, 400.0, 600.0, 40.0)),
+                (5.0, 410.0),
+                SCREEN,
+                0.0,
+                "pushed in from the left",
+            ),
+            (
+                Some(rect(1300.0, 400.0, 600.0, 40.0)),
+                (1500.0, 410.0),
+                SCREEN,
+                1092.0,
+                "pushed in from the right",
+            ),
+            (
+                Some(rect(1450.0, 400.0, 60.0, 18.0)),
+                (1480.0, 410.0),
+                SCREEN,
+                1092.0,
+                "a narrow one at the right",
+            ),
+            (None, (5.0, 300.0), SCREEN, 0.0, "no selection"),
+            (
+                Some(rect(-300.0, -190.0, 600.0, 40.0)),
+                (-5.0, -180.0),
+                left,
+                -420.0,
+                "a display left of the primary",
+            ),
+        ] {
+            let placed = result(selection, pointer, visible);
+            assert_eq!(placed.x, x, "{why}: {selection:?} {pointer:?}");
+            assert_eq!(placed.width, RESULT.0);
+        }
+        let narrow = rect(100.0, 50.0, 300.0, 400.0);
+        assert_eq!(
+            result(None, (120.0, 60.0), narrow).width,
+            300.0,
+            "wider than the visible area: shrunk to it"
+        );
+    }
+
+    #[test]
+    fn a_rect_holds_its_left_and_top_edges_but_not_its_right_and_bottom_ones() {
+        let frame = rect(-100.0, 24.0, 200.0, 50.0);
+        assert!(frame.contains((0.0, 40.0)));
+        assert!(frame.contains((-100.0, 40.0)), "left edge");
+        assert!(frame.contains((0.0, 24.0)), "top edge");
+        assert!(frame.contains((-100.0, 24.0)), "top-left corner");
+        assert!(!frame.contains((100.0, 40.0)), "right edge");
+        assert!(!frame.contains((0.0, 74.0)), "bottom edge");
+        assert!(
+            frame.contains((99.5, 73.5)),
+            "just inside the bottom-right corner"
+        );
+        assert!(!frame.contains((-100.5, 40.0)), "left of it");
+        assert!(!frame.contains((0.0, 23.5)), "above it");
+        assert!(!frame.contains((f64::NAN, 40.0)));
+    }
+
+    #[test]
+    fn only_a_finite_rect_with_an_area_is_a_selections() {
+        assert!(solid(rect(300.0, 400.0, 600.0, 40.0)));
+        assert!(
+            solid(rect(-1000.0, -150.0, 1.0, 1.0)),
+            "left of and above the primary"
+        );
+        for empty in [
+            rect(0.0, 0.0, 0.0, 0.0),
+            rect(300.0, 400.0, 0.0, 18.0),
+            rect(300.0, 400.0, 600.0, 0.0),
+            rect(300.0, 400.0, -600.0, 18.0),
+            rect(f64::NAN, 400.0, 600.0, 18.0),
+            rect(300.0, f64::INFINITY, 600.0, 18.0),
+        ] {
+            assert!(!solid(empty), "{empty:?}");
+        }
     }
 
     fn display(id: u64, x: f64, y: f64, width: f64, height: f64, scale: f64) -> Display {

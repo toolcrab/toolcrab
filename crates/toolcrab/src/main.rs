@@ -31,6 +31,7 @@ mod mcp;
 mod move_app;
 mod panel_commands;
 mod permissions;
+mod pill;
 mod poll;
 mod popover;
 mod quick;

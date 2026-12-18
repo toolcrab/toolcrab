@@ -74,6 +74,7 @@ impl FeatureUi for AwakeFeatureUi {
             default: true,
             actions: &["awake.set", "awake.status"],
             needs: None,
+            automatic_only: false,
         }]
     }
 
@@ -116,6 +117,7 @@ mod tests {
                 default: true,
                 actions: &["awake.set", "awake.status"],
                 needs: None,
+                automatic_only: false,
             }]
         );
         assert!(ui.section().is_none());

@@ -88,6 +88,8 @@ pub enum LogArgs {
     Safe,
     /// Every argument but null.
     All,
+    /// No argument: the command's name alone.
+    Nothing,
     /// The setting the `key` property names, and the `value` property only for an
     /// `Open` setting (`setting::Protection`); nothing else.
     Setting {

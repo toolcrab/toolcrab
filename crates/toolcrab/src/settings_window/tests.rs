@@ -16,9 +16,11 @@ use toolcrab_clipboard::service::PasswordMode;
 use toolcrab_clipboard::ui::secret_logic::password_mode_choices;
 use toolcrab_core::ThemeMode;
 use toolcrab_core::setting::{self, AgentPermission, Place};
-use toolcrab_platform::Capabilities;
+use toolcrab_platform::{Capabilities, Capability};
 use toolcrab_ui::capture::CaptureMode;
-use toolcrab_ui::settings_page::{FIELD_MAX_W, STACKED_MAX_W, capped, setting_label};
+use toolcrab_ui::settings_page::{
+    Control, FIELD_MAX_W, Group, ReadBool, STACKED_MAX_W, Text, WriteBool, capped, setting_label,
+};
 
 #[test]
 fn every_page_id_is_distinct_and_a_feature_page_uses_the_feature_id() {
@@ -158,12 +160,15 @@ fn every_feature_has_its_texts() {
 
 #[test]
 fn every_page_has_its_own_sidebar_position_in_order() {
-    let all = pages(&crate::features::uis());
+    let all = pages(&crate::features::uis(), false);
     let positions = SettingsPage::all()
         .into_iter()
         .map(|page| page.index(&all))
         .collect::<Vec<_>>();
-    assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert_eq!(
+        positions,
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    );
     assert_eq!(SettingsPage::GENERAL.index(&all), 0, "the first page");
     assert_eq!(SettingsPage::MODULES.index(&all), 1);
     assert_eq!(
@@ -171,12 +176,15 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         2,
         "with the app-wide pages"
     );
-    assert_eq!(SettingsPage("dictation").index(&all), 9);
-    assert_eq!(SettingsPage("processes").index(&all), 10);
-    assert_eq!(SettingsPage("homebrew").index(&all), 11);
-    assert_eq!(SettingsPage::ABOUT.index(&all), 12, "the last page");
+    assert_eq!(SettingsPage("dictation").index(&all), 10);
+    assert_eq!(SettingsPage("read_aloud").index(&all), 11);
+    assert_eq!(SettingsPage("text").index(&all), 12);
+    assert_eq!(SettingsPage("processes").index(&all), 13);
+    assert_eq!(SettingsPage("homebrew").index(&all), 14);
+    assert_eq!(SettingsPage::ABOUT.index(&all), 15, "the last page");
     let none = listed(
         &crate::features::uis(),
+        false,
         &Config::default(),
         &Capabilities::NONE,
     );
@@ -202,7 +210,267 @@ fn variants() -> [Config; 2] {
     flipped.set_key("island", "open_on_hover", !island.open_on_hover);
     flipped.set_key("island", "close_on_leave", !island.close_on_leave);
     flipped.set_key("dictation", "copy", false);
+    flipped.set_key(toolcrab_clipboard::SELECTION, "buttons", false);
     [Config::default(), flipped]
+}
+
+#[test]
+fn the_button_size_row_shows_only_while_the_buttons_are_on() {
+    let settings_of = |buttons: bool| {
+        let mut config = Config::default();
+        config.set_key(toolcrab_clipboard::SELECTION, "buttons", buttons);
+        let selection = outline(&config, &Capabilities::ALL)
+            .into_iter()
+            .find(|page| page.id == toolcrab_clipboard::SELECTION)
+            .unwrap();
+        selection
+            .items
+            .iter()
+            .filter(|(item, _)| item.contains("selection.button"))
+            .map(|(item, _)| {
+                serde_json::from_str::<Value>(item).unwrap()["control"]["setting"].clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        settings_of(true),
+        [json!("selection.buttons"), json!("selection.button_size")]
+    );
+    assert_eq!(settings_of(false), [json!("selection.buttons")]);
+}
+
+/// The Selection page's groups with `[selection] buttons` set to `buttons`.
+fn selection_groups(buttons: bool) -> Vec<Group> {
+    let mut config = Config::default();
+    config.set_key(toolcrab_clipboard::SELECTION, "buttons", buttons);
+    (super::app_pages::selection_page(true).groups)(&config, &Capabilities::ALL)
+}
+
+/// The checkboxes of the text actions shown as buttons, Translate's then Summarize's.
+fn pinned_boxes() -> Vec<(ReadBool, WriteBool)> {
+    let group = selection_groups(true).pop().unwrap();
+    group
+        .rows
+        .into_iter()
+        .map(|row| match row.control {
+            Control::Checkbox {
+                setting: "selection.pinned",
+                read,
+                write,
+            } => (read, write),
+            _ => panic!("not a checkbox of selection.pinned"),
+        })
+        .collect()
+}
+
+/// Stores `value` at `[selection] pinned` once the registry takes it, as the window's store.
+fn store_pinned(value: &Value, cx: &mut gpui::App) {
+    let spec = registry_spec("selection.pinned");
+    assert_eq!(setting::validate(&spec, value), Ok(()), "{value}");
+    let word = toml::Value::try_from(value).unwrap();
+    crate::settings::update(cx, |settings| {
+        settings.set_key(toolcrab_clipboard::SELECTION, "pinned", word)
+    });
+}
+
+#[test]
+fn the_selection_page_offers_the_text_actions_shown_as_buttons_after_the_size_row_by_rank() {
+    use toolcrab_text::ui_contract::{summarize, translate};
+    let groups = selection_groups(true);
+    let size_at = groups
+        .iter()
+        .position(|group| {
+            group
+                .rows
+                .iter()
+                .any(|row| row.label == Text::SettingLabel("selection.button_size"))
+        })
+        .unwrap();
+    assert_eq!(groups.len(), size_at + 2, "right after the size row, last");
+    let pinned = &groups[size_at + 1];
+    assert_eq!(
+        pinned.title.as_ref().map(Text::text),
+        Some(t!("settings.specs.selection.pinned.label").to_string()),
+        "titled with the setting's label"
+    );
+    let rows: Vec<(String, Option<Capability>)> = pinned
+        .rows
+        .iter()
+        .map(|row| (row.label.text(), row.needs))
+        .collect();
+    let row = |key: &str| (t!(key).to_string(), Some(Capability::SelectionCopy));
+    assert_eq!(
+        rows,
+        [row(translate::TITLE_KEY), row(summarize::TITLE_KEY)],
+        "the text actions in rank order; Read aloud's is alone in its service"
+    );
+}
+
+#[test]
+fn the_text_actions_shown_as_buttons_are_not_offered_while_the_buttons_are_off() {
+    let groups = selection_groups(false);
+    assert!(
+        groups
+            .iter()
+            .all(|group| group.title != Some(Text::SettingLabel("selection.pinned"))),
+        "no group of the text actions"
+    );
+    assert!(
+        !groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .any(|row| matches!(
+                row.control,
+                Control::Checkbox {
+                    setting: "selection.pinned",
+                    ..
+                }
+            ))
+    );
+}
+
+#[gpui::test]
+fn with_the_empty_default_the_first_text_action_reads_as_ticked_and_the_others_not(
+    cx: &mut gpui::TestAppContext,
+) {
+    let boxes = pinned_boxes();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::settings::store_for_test(cx, Config::default());
+        let ticked: Vec<bool> = boxes.iter().map(|(read, _)| read(cx)).collect();
+        assert_eq!(ticked, [true, false]);
+    });
+}
+
+#[gpui::test]
+fn ticking_and_unticking_the_text_actions_stores_the_pills_list(cx: &mut gpui::TestAppContext) {
+    use toolcrab_text::ui_contract::{summarize, translate};
+    let boxes = pinned_boxes();
+    let (translate_box, summarize_box) = (&boxes[0], &boxes[1]);
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::settings::store_for_test(cx, Config::default());
+        let value = (summarize_box.1)(true, cx);
+        assert_eq!(
+            value,
+            json!([translate::ID, summarize::ID]),
+            "from the default"
+        );
+        store_pinned(&value, cx);
+        let value = (translate_box.1)(false, cx);
+        assert_eq!(value, json!([summarize::ID]));
+        store_pinned(&value, cx);
+        assert!(!(translate_box.0)(cx) && (summarize_box.0)(cx));
+        let value = (summarize_box.1)(false, cx);
+        assert_eq!(value, json!([]), "none of the group's ids");
+        store_pinned(&value, cx);
+        assert!((translate_box.0)(cx), "the first reads as ticked again");
+        assert!(!(summarize_box.0)(cx));
+    });
+}
+
+#[gpui::test]
+fn an_id_of_another_version_in_the_stored_list_does_not_make_the_store_fail(
+    cx: &mut gpui::TestAppContext,
+) {
+    use toolcrab_text::ui_contract::{summarize, translate};
+    let boxes = pinned_boxes();
+    cx.update(|cx| {
+        let mut config = Config::default();
+        config.set_key(
+            toolcrab_clipboard::SELECTION,
+            "pinned",
+            vec!["from_a_newer.version".to_string()],
+        );
+        gpui_component::init(cx);
+        crate::settings::store_for_test(cx, config);
+        let value = (boxes[1].1)(true, cx);
+        assert_eq!(value, json!([translate::ID, summarize::ID]), "without it");
+        store_pinned(&value, cx);
+    });
+}
+
+#[test]
+fn the_selection_page_has_one_permission_row_while_the_buttons_or_a_quick_action_read() {
+    let permission_rows = |buttons: bool, action: &str| {
+        let mut config = Config::default();
+        config.set_key(toolcrab_clipboard::SELECTION, "buttons", buttons);
+        config.set_key(toolcrab_clipboard::SELECTION, "quick_action", action);
+        let groups = (super::app_pages::selection_page(true).groups)(&config, &Capabilities::ALL);
+        groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .filter(|row| row.label.text() == t!("settings.clipboard.permission"))
+            .count()
+    };
+    assert_eq!(permission_rows(false, "nothing"), 0);
+    for (buttons, action) in [
+        (true, "nothing"),
+        (false, "copy"),
+        (true, "copy"),
+        (false, "read_aloud"),
+        (true, "read_aloud"),
+    ] {
+        assert_eq!(
+            permission_rows(buttons, action),
+            1,
+            "buttons {buttons}, {action}"
+        );
+    }
+}
+
+#[test]
+fn without_read_aloud_the_selection_page_neither_offers_nor_names_it() {
+    let without = Capabilities::ALL.with(Capability::ModelGpu, toolcrab_platform::Support::Absent);
+    for action in ["nothing", "read_aloud"] {
+        let mut config = Config::default();
+        config.set_key(toolcrab_clipboard::SELECTION, "quick_action", action);
+        config.features.insert(toolcrab_read_aloud::ID.into(), true);
+        let groups = (super::app_pages::selection_page(true).groups)(&config, &without);
+        let main = &groups[0].rows[0];
+        let Control::Dropdown { options, .. } = &main.control else {
+            panic!("a dropdown");
+        };
+        let values: Vec<&str> = options.iter().map(|(value, _)| value.as_ref()).collect();
+        assert_eq!(values, ["nothing", "copy"], "{action}");
+        assert_eq!(
+            main.description.as_ref().map(Text::text),
+            Some(t!("settings.selection.quick_action_copy_description").to_string()),
+            "{action}"
+        );
+        let fields = t!("settings.specs.selection.fields.label");
+        assert!(
+            groups[0].rows.iter().all(|row| row.label.text() != fields),
+            "{action}: as Nothing, no gates"
+        );
+    }
+}
+
+#[test]
+fn the_selection_page_tells_whether_read_aloud_can_run_and_keeps_the_gates() {
+    let first_group = |action: &str, module_on: bool, ready: bool| {
+        let mut config = Config::default();
+        config.set_key(toolcrab_clipboard::SELECTION, "quick_action", action);
+        config
+            .features
+            .insert(toolcrab_read_aloud::ID.into(), module_on);
+        let groups = (super::app_pages::selection_page(ready).groups)(&config, &Capabilities::ALL);
+        let rows: Vec<String> = groups[0].rows.iter().map(|row| row.label.text()).collect();
+        let description = groups[0].rows[0].description.as_ref().unwrap().text();
+        (description, rows)
+    };
+    let copy_rows = first_group("copy", true, false).1;
+    assert!(copy_rows.len() > 1, "the gates");
+    for (module_on, ready, key) in [
+        (true, true, "settings.selection.read_aloud_description"),
+        (false, true, "settings.selection.read_aloud_off"),
+        (false, false, "settings.selection.read_aloud_off"),
+        (true, false, "settings.selection.read_aloud_not_ready"),
+    ] {
+        let (description, rows) = first_group("read_aloud", module_on, ready);
+        assert_eq!(description, t!(key), "module on {module_on}, ready {ready}");
+        assert_eq!(rows, copy_rows, "the same gates as Copy");
+    }
 }
 
 /// Every session to check: all absent, all available, each capability absent alone, each one
@@ -261,7 +529,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
         let every: Vec<&str> = SettingsPage::all().iter().map(|page| page.id()).collect();
         assert_eq!(ids, every, "every page, in order");
         for page in &all {
-            let declared: Vec<String> = match pages(&uis)
+            let declared: Vec<String> = match pages(&uis, false)
                 .into_iter()
                 .find(|which| which.id == page.id)
                 .map(|which| which.body)
@@ -292,16 +560,19 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
     assert_eq!(
         counts,
         [
-            ("general", 19),
-            ("modules", 12),
+            ("general", 21),
+            ("modules", 14),
             ("agents", 3),
-            ("clipboard", 10),
+            ("clipboard", 9),
+            ("selection", 6),
             ("audio", 6),
-            ("island", 33),
+            ("island", 35),
             ("color", 12),
             ("monitor", 1),
             ("timer", 4),
-            ("dictation", 30),
+            ("dictation", 26),
+            ("read_aloud", 14),
+            ("text", 4),
             ("processes", 1),
             ("homebrew", 2),
             ("about", 8),
@@ -328,6 +599,7 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
             "agents",
             "timer",
             "dictation",
+            "text",
             "about"
         ],
         "only what works without any capability"
@@ -338,7 +610,12 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
             .iter()
             .map(|(item, _)| item.as_str())
             .collect::<Vec<_>>(),
-        ["module dictation", "module agent_hub", "module timer"]
+        [
+            "module text",
+            "module dictation",
+            "module agent_hub",
+            "module timer"
+        ]
     );
     let agents = &none[2].items;
     assert_eq!(
@@ -362,6 +639,12 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
         "the island works on its own window's pointer"
     );
     assert!(!without(Capability::PasteboardWatch).contains(&"clipboard"));
+    let no_selection = without(Capability::SelectionCopy);
+    assert!(!no_selection.contains(&toolcrab_clipboard::SELECTION));
+    assert!(
+        no_selection.contains(&"clipboard"),
+        "only the Selection page goes"
+    );
     assert_eq!(
         without(Capability::CaptureHiding).len(),
         SettingsPage::all().len(),
@@ -397,6 +680,8 @@ fn each_feature_with_settings_reaches_its_page() {
         ("monitor", SettingsPage("monitor")),
         ("timer", SettingsPage("timer")),
         ("dictation", SettingsPage("dictation")),
+        ("read_aloud", SettingsPage("read_aloud")),
+        ("text", SettingsPage("text")),
         ("processes", SettingsPage("processes")),
         ("homebrew", SettingsPage("homebrew")),
         ("agent_hub", SettingsPage::AGENTS),
@@ -414,9 +699,11 @@ fn each_feature_with_settings_reaches_its_page() {
         [
             SettingsPage::GENERAL,
             SettingsPage::MODULES,
+            SettingsPage(toolcrab_clipboard::SELECTION),
             SettingsPage::ABOUT
         ],
-        "only the app-wide pages belong to no feature (the Agents tab opens Agents)"
+        "only the app-wide pages and Selection, whose settings come from the clipboard feature, \
+         belong to no feature (the Agents tab opens Agents)"
     );
 }
 
@@ -1584,7 +1871,7 @@ fn a_list_keeps_only_the_words_its_setting_knows_each_once_in_order() {
 
 /// The registry settings a listed row edits with `settings` and `capabilities`.
 fn listed_settings(settings: &Config, capabilities: &Capabilities) -> BTreeSet<String> {
-    listed(&crate::features::uis(), settings, capabilities)
+    listed(&crate::features::uis(), false, settings, capabilities)
         .into_iter()
         .flat_map(|page| match page.body {
             Body::Declared(spec) => spec
@@ -1707,6 +1994,8 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "dictation.duck_percent",
             "features.audio",
             "island.notify_volume",
+            "read_aloud.duck_others",
+            "read_aloud.duck_percent",
         ]
         .map(String::from)
         .into(),
@@ -1733,6 +2022,21 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             .map(String::from)
             .into(),
         "no system sound: no switch for the pause sound or the timer's end sound"
+    );
+    assert_eq!(
+        hidden(Capability::SelectionCopy),
+        [
+            "selection.apps",
+            "selection.button_size",
+            "selection.buttons",
+            "selection.fields",
+            "selection.pinned",
+            "selection.quick_action",
+            "selection.read_only",
+        ]
+        .map(String::from)
+        .into(),
+        "no selections to read: the Selection page's settings, though the clipboard runs"
     );
     let none = offered(&Capabilities::NONE);
     for kept in [
@@ -1798,13 +2102,12 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "dictation.prompt_days",
             "dictation.review_hotkey",
             "dictation.send_preview",
-            "dictation.text_model",
-            "dictation.text_model_keep",
             "dictation.translate_to",
             "dictation.voice_commands",
             "features.agent_hub",
             "features.dictation",
             "features.homebrew",
+            "features.text",
             "features.timer",
             "general.language",
             "general.tab_order",
@@ -1814,6 +2117,9 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "homebrew.check_every_hours",
             "popover.quick",
             "popover.section",
+            "text.keep",
+            "text.model",
+            "text.translate_to",
             "theme",
             "timer.default_minutes",
             "timer.keep_done",
@@ -2551,4 +2857,16 @@ fn a_path_of_max_path_or_longer_keeps_its_prefix() {
     assert_eq!(without_verbatim_prefix(&fits), format!(r"\{}", &fits[7..]));
     let long = share(&"a".repeat(232));
     assert_eq!(without_verbatim_prefix(&long), long);
+}
+
+#[test]
+fn a_stop_reading_ticked_before_it_became_automatic_only_goes_with_the_next_tick() {
+    assert_eq!(
+        known_words(
+            "popover.quick",
+            vec!["read_aloud.stop".into(), "audio.output_mute".into()]
+        ),
+        ["audio.output_mute"],
+        "the registry would refuse the whole list with it"
+    );
 }

@@ -15,7 +15,9 @@ Toolcrab is one binary built from a Cargo workspace.
   nor the windows that show them.
 - **Every action is a command.** A feature declares `CommandSpec`s and runs them in
   `Feature::handle`. The UI, the CLI and the MCP server use the same commands, so they share
-  validation and errors.
+  validation and errors. The one exception is a selection action (`SelectionAction`, section 4):
+  it is UI only and gets the selected text in process, so the text never passes through command
+  arguments or the agent log. Its id has the `<feature>.<what>` form, but it is not a command.
 - **OS calls live in one crate.** `toolcrab_platform` wraps macOS, Linux and Windows behind one
   portable API. Nearly all `unsafe` code and FFI is there (exceptions in section 7).
 - **Dictation runs on the machine.** `toolcrab_speech` (whisper.cpp) and `toolcrab_llm`
@@ -41,11 +43,16 @@ flowchart TD
         media[toolcrab_media]
         island[toolcrab_island]
         dictation[toolcrab_dictation]
+        read_aloud[toolcrab_read_aloud]
+        text_module[toolcrab_text]
     end
     secret[toolcrab_secret]
     speech[toolcrab_speech]
     fetch[toolcrab_fetch]
     llm[toolcrab_llm]
+    text[toolcrab_text_service]
+    tts_engine[toolcrab_tts]
+    kit[toolcrab_engine_kit]
     ipc[toolcrab_ipc]
     core[toolcrab_core]
     platform[toolcrab_platform]
@@ -53,23 +60,39 @@ flowchart TD
     ui[toolcrab_ui]
     cli["toolcrab_cli (toolcrab-cli)"]
     update[toolcrab_update]
+    tts["toolcrab_tts_helper (toolcrab-tts)"]
 
     app --> features
     app --> ipc
     app --> core
     app --> platform
     app --> ui
+    app --> speech
+    app --> kit
+    app --> text
+    app --> llm
+    app --> fetch
+    app --> update
     ipc --> core
     ui --> core
     ui --> platform
+    ui --> fetch
+    ui --> kit
     core --> platform
     platform -- Linux --> pulse
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation --> core
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation --> ui
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation --> platform
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> core
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> ui
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> platform
     clipboard --> secret
-    dictation --> speech
-    dictation --> llm
+    dictation & read_aloud --> speech
+    dictation & text_module --> llm
+    dictation & text_module --> text
+    text --> llm
+    text --> fetch
+    dictation & speech & llm & text & tts_engine & read_aloud --> kit
+    read_aloud --> tts_engine
+    text_module --> tts_engine
+    read_aloud & tts_engine & text_module --> fetch
     speech --> fetch
     speech --> platform
     update --> fetch
@@ -83,8 +106,16 @@ Rules the diagram encodes:
   `Feature::available`. It knows nothing about UI.
 - `toolcrab_update` uses `toolcrab_fetch` (HTTP), `toolcrab_core` (`VersionedFile`) and
   `toolcrab_platform` (`spawn_detached`, `AppDirs`); the binary starts its worker in `update.rs`.
-- `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `pulse-native` and `toolcrab_cli`
-  depend on no other Toolcrab crate.
+- `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_engine_kit`, `pulse-native` and
+  `toolcrab_cli` depend on no other Toolcrab crate; `toolcrab_llm` only on
+  `toolcrab_engine_kit`; `toolcrab_tts` only on `toolcrab_engine_kit` and, for its model
+  files, `toolcrab_fetch`; `toolcrab_text_service` only on `toolcrab_llm`, `toolcrab_engine_kit` and
+  `toolcrab_fetch`.
+- `toolcrab_text_service` is a shared service crate: no UI, no settings, no `Feature`; it owns a
+  model for the features that use it, so they may depend on it as on an engine crate. The
+  feature `toolcrab_text` (the module "Text") starts and stops it; the others only use it.
+- `toolcrab_tts_helper` depends on no Toolcrab crate and no crate depends on it: it links its
+  own ggml (omnivoice.cpp), which must never meet the app's in one binary.
 - A feature crate never depends on another feature crate or on the binary. What one feature
   needs of another goes through `toolcrab_ui` (the media controls read the mixer's apps through
   `toolcrab_ui::playback`).
@@ -93,12 +124,12 @@ Rules the diagram encodes:
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`). Outside `features.rs` it names only the clipboard, for the agent guard around its content |
-| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel |
-| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation |
+| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
+| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`) |
+| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
-| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`) |
+| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
@@ -110,11 +141,17 @@ Rules the diagram encodes:
 | `toolcrab_media` | Play / pause, next, previous; a quick item and a widget |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
-| `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog |
-| `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests |
+| `toolcrab_read_aloud` | Read aloud: its voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection, the clipboard or a text handed over in the app (a selection action) with its cues, its controls (pause, resume, previous, repeat, seek to a unit, a pause that ends after `PAUSE_LIMIT`), the holder that lowers other apps while it sounds (`toolcrab_core::duck`), a voice per language and its sample, the `[read_aloud]` settings, `read_aloud.status`, the quick-strip buttons, the player bar in the one panel place (`ui/player`) and the Settings page; offered only where a tier exists |
+| `toolcrab_text` | The module "Text": the `Feature` that starts and stops the app's one `TextService` (its maker makes the models folder and keeps it out of backups), the `[text]` settings (`model`, `keep`) it gives the service (`configure`) and the Settings page with their two rows, and `translate_to` (the language last picked in the Translate menu by a selected text, on no Settings page); four commands (`text.status`, `text.model_download`, `text.model_cancel`, `text.model_delete`); two selection actions, Translate (`text.translate`, rank 20) and Summarize (`text.summarize`, rank 30), ready while the chosen model's file is there and overlay windows are usable, each opening the one result window (`window`: placed by `toolcrab_ui::panel::result_frame`, never key, showing the module's name over the text and `toolcrab_ui::action_row`'s row of text actions under it). A click runs the action on the selected text through the text model on a `job` (`window/run.rs`: the plan names the language `toolcrab_tts::text_language` detects, when sure and in the text's script, in the instruction; Translate's target is `prompt::target` of the remembered pick and the system's languages, and without one nothing runs): the window shows the selected text muted with a spinner, then the answer as it grows, then the result; a failure leaves the selected text with a line saying why. The row runs Summarize on the text shown, Translate by its button (into the rule's target for the text shown, `run::by_rule`, the one rule the plan also uses; without one the button only opens its menu and a line asks for a language) or into a language picked in its menu (one flat list in this narrow window; a pick other than the button's target is stored as `translate_to`, its only writer), Undo steps back through the texts the runs replaced (`Work`'s versions) down to the selected text, and Cancel cancels the run; one run at a time. At the row's right, each waiting while a run is at work: Read aloud (offered while the read aloud action was ready as the window showed, `toolcrab_ui::feature::ready_action`; it reads the text shown and the window stays), Paste (offered where the selection's app is known and its place takes text where a paste can work, `toolcrab_ui::paste::system_pastes`; it puts the text shown in place of the selection through `toolcrab_ui::paste::paste_text` only while that app is in front, at the click and again before the keys, and the window closes once the paste started, else stays with its text) and Copy (`toolcrab_ui::copy::copy_in_background`). Its tooltips show in windows of their own (`toolcrab_ui::popup_tip::PopupTips`), as a tooltip drawn inside this small window would be cut. What it shows follows `toolcrab_ui::action_row`'s row model (`field_shows`, `line`, `left`); each run's events reach only its own view, through a cell and a `follow` of their own. The window owns the run in flight: its close button, Copy, a started Paste, Escape (`watch_escape`), a mouse press outside its frame and outside the frame of the panel shown at the one panel place (`watch_pointer`, `toolcrab_ui::panel::shown_panel_frame`) or another app than the selection's coming in front closes it and cancels the run, the next click replaces what it shows and cancels the run, and the app's quit ends the run and waits for it. While it is off, the service shows no model and refuses downloads and deletes, and dictation's text actions find no model |
+| `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
+| `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `Model`, the catalog entry of a model file (the speech and the text catalogs), and its `fetch_file`; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech; `testing` (feature `test-support`): the sparse install of a model file and the scripted `FakeFetch` for the model tests |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
+| `toolcrab_text_service` | The local text model as a shared service (no UI): `catalog` (the Gemma 4 files as `toolcrab_fetch::Model`, the model advised or offered per machine memory, `Keep`), `holder` (the text model in a `toolcrab_engine_kit::Holder`, the `TextHolder` trait), `service` (`TextService`: the one owner of the text model's files, their downloads and deletion, the chosen model, the model in memory through a `TextHolder`, one `TextModels` status and subscriptions to it; its parts (folder, fetch, holder) made at `start` and let go at `stop`, a stopped one shows no model; starts no thread of its own), `actions` (the built-in text actions with their shipped prompts, the user's own and their checks; pure) and `prompt` (an instruction's `{LANG}` / `{TARGET}` filled with English language names, the user message, `rewrite_error` from an engine error into `RewriteError`, re-exported from `toolcrab_engine_kit`; the target rule: a selection is translated into the first of the remembered pick and the system's languages that is not the text's own, by its detected language or else its script, `None` when none is left) and `job` (`Job`: one text-model run on a thread of its own, with its cancel flag, its pieces and end as `Event`s and the wait for the thread; dictation's text actions run in one); built once by the binary (`features.rs`) and given to the Text module (`toolcrab_text`), which starts and stops it, and to dictation, which uses it and keeps the `Rewriter` seam and the language of a dictation |
+| `toolcrab_engine_kit` | What the local engines share, std only: `cpu_threads` (half of the logical cores, 1 to 8), and `hold`: `WallClock` (the system's wall time as a `Clock`), `Holder`, one loaded model at a time, loaded by the first use, unloaded after its `Keep` of idle time on an injected `Clock` (the text model's, the speech model's and dictation's recognition engines' holders); `budget`: `Budget`, one byte limit shared by holders, where a load unloads idle models of the others least recently used first, never a busy one, a lone model over the limit still loads, and a load that cannot fit fails with `NoRoom`; `rewrite`: `RewriteError`, why a text-model run gave no text, here so that the UI's action row (`toolcrab_ui::action_row`) and the text service share it without depending on each other |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
+| `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), `helper_path` (the helper as an absolute path: `TOOLCRAB_TTS_HELPER`, else the file beside the running program), a scripted `fake` engine, `prepare` (input text to pieces with time budgets), `text_language` (which language a whole text is in, unsure as `None`), `models` (`ModelSet`: a voice model and its codec, downloaded as one set through `toolcrab_fetch::set`; the `Q8` and `Q4` sets pinned to one Hugging Face revision, `ModelSet::of(Quant)`), `voices` (the fixed set of 102 reference voices for the eight reading languages, `.rvq` + spoken text + the voice's recorded sample (`.ogg`, made by `scripts/record-voice-samples.sh`) embedded from `voices/<lang>/`; `write_to(dir)` puts a voice's file where the helper reads it), `tier` (quantisation and steps per machine, or not offered) and `hold` (the model in a `toolcrab_engine_kit::Holder`; unload ends the helper). A test-only scripted helper (`testing/fake_helper.rs`) never ships |
 | `toolcrab_cli` | `toolcrab-cli`, the Windows console entry: runs `toolcrab.exe` with the same arguments |
+| `toolcrab_tts_helper` | `toolcrab-tts`, the text-to-speech helper process over the vendored omnivoice.cpp (`vendor/omnivoice.cpp`), packed by `scripts/bundle.sh` into `Contents/MacOS` beside the app: JSON requests on stdin; binary frames on stdout: one `Ready` once the model is loaded, then `Start`, `Audio` (PCM) and `End` per request; the protocol is in its crate docs. macOS only, a stub elsewhere |
 | `toolcrab_secret` | The one "likely password" check of a copied text; pure |
 
 ## 4. The feature contract
@@ -145,7 +182,7 @@ start.
 | `params` | A small JSON Schema subset (`string`, `integer`, `boolean`, `enum`, ranges, `required`) |
 | `effect` | `ReadOnly`, `Idempotent`, `Changes`, `Destructive`; MCP derives tool annotations from it |
 | `x-positional` | Parameters the CLI takes as plain words |
-| `x-open-world` | May reach outside the machine (MCP `openWorldHint`): the two Homebrew reads, `dictation.model_download`, `dictation.text_model_download`, `update.check`, `update.install` and `report.open` |
+| `x-open-world` | May reach outside the machine (MCP `openWorldHint`): the two Homebrew reads, `text.model_download`, `dictation.model_download`, `dictation.text_model_download`, `update.check`, `update.install` and `report.open` |
 | `x-private-flag` | A read that is private when that boolean argument is true (`clipboard.get --reveal`) |
 | `Rules` (never serialized) | `logs(LogArgs)` what the agent log shows; `gated(Gate)` a switch an agent's call needs; `reads_content` / `reads_content_with(param)`; `user_only`; `clears_screen(delay)` |
 
@@ -207,6 +244,7 @@ that does not parse is "not asked".
 | `attention`, `attention_rank`, `needs_accessibility` | Its attention items |
 | `observe_attention`, `observe_quick`, `has_badge`, `badge` | When to rebuild; the sidebar count |
 | `hotkey` | A global hotkey that opens its section |
+| `selection_actions` | Its actions on a selected text, shown by the popup at a selection after Copy and Paste by `rank` (equal ranks in registry order); each runs in process on the main thread on a `Given`: the text, its blocks and its `Origin` (the app in front, the app it was selected in, whether it takes text, the selection's rect, where the button went up), `None` for a text from no selection |
 | `settings`, `settings_page`, `live` | Its registry settings, its declared page, what applies a change at once |
 
 Ranks are plain numbers in the declarations; a new feature picks a free one.
@@ -219,11 +257,28 @@ screen sample. A feature crate reaches the app only through it.
 **Declared settings pages** (`toolcrab_ui::settings_page`). A `PageSpec` builds groups and rows
 from the current settings; each `Control` is bound to its registry setting and writes through
 `host::store`. One renderer draws every declared page. Hand-written: Modules and Agents
-(`settings_window/modules_page.rs`, `agents_page.rs`); General and Island are declared by the
-app (`settings_window/app_pages.rs`), About last (`about_page.rs`: version, release notes, the
-update panel drawn from `update::view::panel`, the `[update]` settings, the log, Report a problem
-and Support Toolcrab; a development build shows only its version, the log, the report and
-support).
+(`settings_window/modules_page.rs`, `agents_page.rs`); General, Island and Selection are
+declared by the app (`settings_window/app_pages.rs`), About last (`about_page.rs`: version,
+release notes, the update panel drawn from `update::view::panel`, the `[update]` settings, the
+log, Report a problem and Support Toolcrab; a development build shows only its version, the log,
+the report and support).
+
+**A second section of one feature.** A feature crate owns one config section, its id, with one
+exception: the clipboard crate also owns `[selection]` (`toolcrab_clipboard::SELECTION`,
+`SelectionSettings`). It hands those settings over with its own (`selection_specs` in
+`FeatureUi::settings`), applies their changes in its `FeatureUi::live` (`settings_commands`
+routes the section there) and gives the groups of the Selection page
+(`ui::contract::selection_groups`), which the binary declares (`app_pages::selection_page`), as
+no feature declares that page. `settings_window::section_needs` gives the page and its settings
+the `selection_copy` capability. `[selection]` has a second owner, the binary's buttons at a
+selection (`pill/settings.rs`: `buttons`, `button_size`, `pinned`, read as `PillSettings`):
+`settings_commands` adds its specs to the registry beside the clipboard's and routes their
+changes to `pill::apply`; a change of `quick_action` reaches both owners. `selection_groups`
+takes `buttons` from the app for the one Permission row, and `selection_page` adds the pill's
+group after the clipboard's (the buttons' switch and size) and, while the buttons are on, a
+tick per registered selection action of a service with more than one (`pinned_group`: "Text
+actions shown as buttons"), read and written by the pill's own rule (`pill::settings::pinned`,
+`pill::settings::pin`).
 
 ## 5. Command flow
 
@@ -293,8 +348,12 @@ a client whose file an update replaced) counts as an unnamed agent.
    refused while the record's `clipboard_reads` is off. `clipboard.copy` and `clipboard.apps`
    return no history content.
 3. **User-only.** A `user_only` command (`dictation.toggle`, `dictation.start`, the text-action
-   and review commands, `agents.permit`) is never offered to agents and always refused, with no
-   Allow once. An agent never starts a recording.
+   and review commands, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
+   `read_aloud.read_result`, `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,
+   `read_aloud.repeat`, `read_aloud.seek`, `read_aloud.play_sample`, `update.install`,
+   `update.skip`, `update.later`, `update.restart`, `update.cancel`, `agents.permit`) is never
+   offered to agents and always refused, with no Allow once. An agent never starts a recording
+   or a reading.
 4. **Guard** (`settings_commands::check_agent_command`). It reads the spec's declared gates and
    knows no command by name. A table-editing command (`clipboard.app_rule`) passes
    `check_write`. `clipboard.get --reveal` and `clipboard.copy` of an entry still marked as a
@@ -410,7 +469,7 @@ flowchart LR
 | --- | --- | --- |
 | Popover | `popover.rs`, `popover/layout.rs` (pure placement) | Under the tray icon, on that display. Height fixed when it opens (tallest section, ≤ half the visible area) |
 | Island | `crates/toolcrab_island`, glue `island.rs` | One transparent, non-activating panel for the whole run; clicks pass through except over the shape. Knows no feature: the app hands it builders. Where the top centre belongs to other programs (X11, Windows) it is a thin strip (`TopOfScreen::over_foreign_content`) |
-| Main window | `main_window.rs`, `home.rs`, `settings_window.rs` | Sidebar with Tools mode (Home first, then running features' sections) and Settings mode (General, Modules, Agents, Island, then declared pages by rank, About last). Closing it keeps the app running |
+| Main window | `main_window.rs`, `home.rs`, `settings_window.rs` | Sidebar with Tools mode (Home first, then running features' sections) and Settings mode (General, Modules, Agents, then the declared pages by rank, Island and Selection among them, About last). Closing it keeps the app running |
 
 Invariants:
 
@@ -441,9 +500,128 @@ UI key looked up when drawn), so `toolcrab_core` needs no UI crate. A mutable no
 `[island]` switch (`Notice::island_switch`), so the island knows no feature's notice kinds. A
 notice without a switch (the agent notice, the password notices) always shows.
 
-**Ducking** (`toolcrab_core::duck`). Like the `Notifier`, one `Ducking` is made in
-`features.rs` and handed to the dictation (which holds a level while it records) and to the
-audio feature (which lowers other apps while one is held), so neither crate depends on the other.
+**Ducking** (`toolcrab_core::duck`). Like the `Notifier`, one `Ducking` is made in `features.rs`
+and handed to the dictation and to read aloud (each holds a level through its own `DuckHold`
+while it records or sounds) and to the audio feature (which lowers other apps to the lowest
+level any holder holds), so neither crate depends on the other. A feature that lowers other apps
+takes its own holder (`Ducking::holder`), so one feature's release never lifts another's duck.
+
+**Selections** (`toolcrab_core::selection`). One `SelectionHub` and one `PressEngine` are made
+in `features.rs` and handed to the clipboard (`with_selection`), whose copy on select listens to
+the hub, and to the binary's pill (`pill.rs`), which listens to it as a fetcher while
+`[selection] buttons` is on or the quick action is Read aloud and Read aloud can run now (module
+on, voice model ready; `pill::follow` applies again when that changes). The hub makes the
+`SelectionSource` at the first `listen` and keeps one watch while any listener watches; each
+gesture goes to every watching listener (an end to its `Inbox`, a click to its callback). A
+plain click (`SelectionGesture::Click`, its end of `GestureKind::Click`) is also the newest end
+of a listener that asks for clicks (`Listener::set_clicks`, off by default): the pill asks while
+its buttons are on, copy on select never. A
+read of a finished selection (`Inbox::read`, with the retries while an app builds its tree) is
+shared with every listener asking for the same end while it is in flight and no gesture came
+since; once it ends the hub keeps nothing, and a later ask reads again. What a feature judged or
+pressed before stays in the feature, but for what an app's pressed Copy gave a fetcher (below).
+Where an app gives no text (or, after a drag, only a too-short text of a focused element whose
+frame holds neither end of the drag: a page that draws its own text) but offers its own Copy, the
+`PressEngine` (`selection/press.rs`) does the mechanics once for every feature: it snapshots the
+clipboard, marks the press as awaited in the app's one `OwnWrites` (which the clipboard's
+watcher reads, so it leaves the change alone), presses Copy, waits, tells whose change it is
+(`change_by`), then keeps the copy or puts the old clipboard back exactly, one press at a time
+for the app. Only the press that set the mark clears it, however it ends (judged, timed out, or
+its `Press` dropped), and a mark past its time stops no other press; a press judged after a
+later one took the mark touches nothing (`Overtaken`). Whether to press, and whether to keep the
+copied text (the caller's verdict), stay with the feature; a copy kept as the user's
+(`KeepAsUsers`) gets no mark, so the watcher records it as an ordinary copy. While a listener
+fetches (`set_fetching`), the hub keeps what the gesture's press gave (awaited, its text, or no
+text) until the next gesture, until the fetchers forget that gesture (`forget_copied`) or until
+the last fetcher stops fetching; a press whose Copy was not pressed leaves nothing there.
+`PressEngine::fetch_text` gives that text, as often as it is asked, waits for that press, or
+presses itself when nobody did, so a fetcher presses no second time after another press of the
+same gesture. Copy on select does not read what the hub keeps: it skips a gesture whose Copy a
+fetcher's press still awaits, and may press itself after a fetcher's press ended. Read aloud
+does not listen to the hub: its Read selection reads and holds a selection through a source of
+its own. The pill shows its buttons in a `PopupWindow` at `selection_frame`, with its tooltips
+in `popup_tip` windows. Its row: Copy and Paste as icon-only squares, then the ready selection
+actions of any feature in rank order (Read aloud, Translate, Summarize; Translate and Summarize
+run the text model in the Text module's window by the selection, which shows the answer as it
+grows), each with its icon and title, then ⚡ while a quick action can run, then Close; a
+divider stands wherever the service changes (`pill::settings::service`: an action's id before
+the first `.`) and before ⚡ and Close. Of a service with more than one ready action the row
+shows only the pinned ones (`[selection] pinned`, a list of action ids; with none of the
+service's listed, its first by rank) and a "…" button; `pill::settings::pinned` and
+`pill::settings::pin` are the one rule for the row, the menu's pins and the Settings ticks. The
+"…" menu lists every ready action of its service: a click on a name runs it as its button does,
+a pin shows or hides its button and the menu stays open. ⚡ is a square while the quick action
+is off and shows ⚡ with the action's icon while one is on; it opens the quick menu of the quick
+actions that can run, where a click on the checked one turns the quick action off and on
+another switches to it. The quick action runs Read aloud's, behind the quick action Copy's
+gates (`select_copy::decide`, `may_press`), never for a click.
+
+The pill prefers the side above the selection, the side below in an app that shows a panel of
+its own above a selection (`toolcrab_core::selection::shows_a_panel_above_selection`); the centre of its first
+button (Copy, `PillShape::lead`) follows the pointer's x, kept between the selection's edges
+(`toolcrab_platform::near_selection`), then the pill is pushed into the visible area. A side
+of the selection counts only when the edge the pill would stand by is within
+`SELECTION_REACH` (160 points) of the pointer's y: an app's rect for a selection across
+several blocks (Slack's messages) can start far above the selected text. Without the
+selection's rect, or with no side in reach and with room, it stands by the pointer, and its
+tooltips turn away from the pointer (`pill::away`); with the app's Copy (`PillSource::CanCopy`) the
+rect is never asked (`Trigger::consider`), as such an app tells none to trust. The
+result window's centre follows the pointer's x, kept between the selection's edges (centred on
+a selection narrower than it), then the window is pushed into the visible area
+(`below_selection`). The pill draws its menus itself
+in its own window, whose frame is the union of the row and the open menu (`pill/menu.rs`:
+`MenuKind` `Quick` or `More` of a service, `Placed`): the view sends `Msg::Menu`,
+`Pill::relayout` lays the pill out again through `PillSink::reshape` and `PillSink::place`, and
+`Closer::reframe` gives the closer the new frame, keeping its time and applying the stop or run
+rule at the last pointer seen. The side all its menus open on is decided once at show
+(`menus_side`, on `toolcrab_platform::preferred_side`, which `popup_tip` shares), and the view
+anchors the row to the left corner of the opposite window edge, to which the window also holds
+its last picture until the new size is drawn (`toolcrab_platform::Held`, set by
+`PopupWindow::hold`), so the row holds its place while the window's frame and its view change
+a turn apart, its width too; a row that gets wider is pushed into its display
+sideways (`pushed_in`), and a menu that stays open keeps its place (`Placed::kept`). A click
+that changes a setting from a menu stores it and asks for the re-layout in one deferred call
+(`Clicks::store_then_menu`), so the re-layout reads the stored value. No tooltip shows while a
+menu is open.
+
+A plain click gets the pill only where it left a field's whole text selected (a browser's
+address bar): after a settle wait the pill's worker asks `SelectionSource::read_click`
+(`ClickRead::Selected`, `Soon` or `Nothing`) and asks once more `AGAIN` later on `Soon`
+(`Trigger::read_click`). A gesture pressed on a window's title bar (`PressWindow::TitleBar`)
+gets no pill, but for a click and for another gesture that read a text whose press landed in
+the focused text field (`SelectionSource::pressed_in_field`, asked by the pill's `judge` only
+then), as an address bar sits in the window's top strip; a moved window, a password field and
+an offered Copy there stay refused. A window the OS layer tells full screen at the press or the
+release (`WindowFrame::full_screen`) has no title bar, and a shift of its edges within
+`select_gesture::FULL_SCREEN_SLACK` is no move: activating a full-screen window may redraw its
+frame by a point. Windows tells a window that covers a whole display and has no title bar (both
+bits of `WS_CAPTION`): a maximised window keeps its title bar and covers a display whose taskbar
+hides itself too, and `IsZoomed` stays true for one that went full screen; macOS tells none.
+
+Paste is always in the row, enabled where the selection's place takes text
+(`Editability::takes_text`, the rule copy on select has for a text field) and the paste keys
+can be sent (`toolcrab_ui::paste::pastes`), decided once when the pill is laid out
+(`PillButton::Paste`); elsewhere it is drawn disabled with its own tooltip ("Paste works only
+in text you can edit") and a click on it does nothing, so the pill's width does not depend on
+the place. The editability goes with the gesture to `PillSink::shape` and `Shown`, so the
+measured and the drawn pill have the same buttons. A click on an enabled Paste presses no Copy
+and reads nothing: after the pill closed, `toolcrab_ui::paste::paste_into_app` pastes the clipboard as it
+is into the app the pill was shown for, only while that app is still in front; it shares the
+wait for the focus and the paste keys with `paste_after_close`. A read
+that failed for want of Accessibility counts in `permissions::needs_accessibility` beside the
+features' needs.
+
+**One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
+and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A
+voice takes the floor (`Arbiter::take`, `speech_player::read_aloud`): the voice that has it is
+stopped first, then the new one starts. A dictation recording (`Arbiter::record`, new or a
+continuation) stops any voice and refuses voices until it ends; the microphone probe stops any
+voice (`Arbiter::hush`) but does not refuse them. A voice asked for some time before it sounds
+notes the arbiter's `Era` (recordings begun, grants per voice) when asked; `Arbiter::take_since`
+and `overtaken` drop it when a recording began or the other voice took the floor since then,
+and `take_since` also when its `still_wanted` (asked inside the turn) says a newer request of the
+same voice replaced it, so a reading asked before a dictation never sounds after it and an older
+reading never silences a newer one.
 
 **Attention** (`attention.rs`, model in `toolcrab_ui::attention`). Items the user should act on,
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
@@ -540,10 +718,20 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Capture hiding | `NSWindow.sharingType` | absent | `WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004+ |
 | Launch at login | LaunchAgent plist, never `launchctl` (`login_item.rs`) | XDG autostart entry (`login_item.rs`) | `HKCU\…\Run`, reads `StartupApproved` (`autostart.rs`, `run_key.rs`) |
 | Backup exclusion | `NSURLIsExcludedFromBackupKey` (`backup.rs`) | absent | absent |
+| Selection read (`selection_copy`) | a global mouse monitor feeds `select_gesture::pump_gestures`; Accessibility reads the text, else the app's Copy is pressed (`selection.rs`, `ax.rs`) | absent; the X11 reader (`primary.rs`) waits for its return | a `WH_MOUSE_LL` hook thread feeds `pump_gestures_except`; UI Automation's text pattern reads the text; no permission, never the app's Copy, no password field, no app with higher rights (`selection.rs`, rules in `selection_model.rs`) |
+| Key, Escape and app watches | key-down monitors, need Accessibility (`modifier_taps.rs`); the workspace's activation notice (`overlay.rs`) | absent | one `WH_KEYBOARD_LL` hook on the `toolcrab-keys` thread; a WinEvent foreground hook (`watches.rs`, rules in `watch_model.rs`) |
+| GPU for the local models (`model_gpu`) | Metal on Apple silicon, absent on Intel (`capabilities.rs`) | absent | absent |
 
-macOS offers every function except per-app playback, the output level and `delayed_boost`.
+macOS offers every function except per-app playback, the output level and `delayed_boost`
+(and `model_gpu` on an Intel Mac).
 Linux has no capture hiding, caret position or `delayed_boost`. Windows has no Homebrew and no
-terminal opening.
+terminal opening. Reading selections in other apps (`selection_copy`: the quick actions and
+the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
+Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also
+needs `global_pointer`. Linux answers it absent until the selection features work well on
+macOS and Windows, and keeps its X11 reader (`linux/primary.rs`) and rule
+(`linux::selection_copy_for`) for its return. Read selection needs read aloud, so it stays on
+macOS.
 
 ### Portable types
 
@@ -620,7 +808,8 @@ tests) on every push to main and every pull request; Linux and Windows run with
 
 ## 8. Dictation, speech and text models
 
-`toolcrab_speech` and `toolcrab_llm` are engines with no UI, no settings and no per-OS code.
+`toolcrab_speech`, `toolcrab_llm` and `toolcrab_tts` are engines with no UI, no settings and no
+per-OS logic (only a Windows process flag).
 `toolcrab_dictation` is the feature. It needs no capability, so it runs on every OS; options
 that need `synthetic_paste`, `app_activation`, `caret_position` or `overlay_windows` are hidden
 where absent.
@@ -630,13 +819,406 @@ where absent.
 readable file) → `pipeline::transcribe_window`: Silero VAD, cut at pauses, Whisper decode,
 `filter` drops hallucinations on silence, `language` picks per chunk. Both engines are
 whisper.cpp; `engine.rs` traits allow fakes. `models` pins each model's size, SHA-256 and a URL
-at a repository commit.
+at a repository commit. `speech_player` plays synthesized speech as it arrives (plain PCM, sentence
+starts and a paragraph flag per unit, so it does not depend on `toolcrab_tts`): per unit a silence
+trim, an 8 ms fade, one loudness, a `wsola` time-stretch to the speed (copied as is at 1x) and an
+exact pause divided by the speed, on the same `Output` and `Resampler` as the dictation player.
+Known limits: it keeps every unit (16-bit, about 173 MB per hour at 24 kHz) so
+`previous_sentence` can go back to the start; a speed change is heard after about 300 ms; pause
+and jump cut the old sound with no fade-out; the place in stretched audio is accurate to about
+17 ms; at a device rate other than the speech's rate each pause / resume can shift the place by one source
+sample; the pause after the last unit is played before `End`; Read aloud is its caller.
+`arbiter` lets one voice sound at a time: the floor (`Floor<S>`) keeps the voice's sound and drops
+it (stopping it) when another voice takes the floor or a recording starts; each grant has a token,
+so the late end of an older voice frees nothing. The stop of the old voice and the start of the
+new one run in one turn on the caller's thread, outside the state lock: they may ask the arbiter
+and drop floors, but must not call `take`, `record` or `hush`; a stop that panics is caught. Known
+limit: the turn is one lock, so a slow `start` (opening a device) holds up a recording start
+behind it.
+`cue`: five embedded 24 kHz cues (accepted, nothing to read, error, download finished, text cut), decoded once by `wav::decode` and played by `play_cue` on their
+own `Output`; a cue never takes the floor and is refused or stopped by a recording; Read aloud
+plays them.
+
+**Read aloud** (`toolcrab_read_aloud`). `read_aloud.read_selection` and
+`read_aloud.read_clipboard` (user only: the quick strip, the CLI) start a reading on a thread of
+its own: the text (the selection through `SelectionSource::read`, never through a Copy; or the
+clipboard's text), cut to `MAX_READ_CHARS`, is cut into pieces by `toolcrab_tts::prepare`,
+spoken on the voice model's holder and played by `speech_player::read_aloud` on the app's
+`Arbiter`; a new reading or `read_aloud.stop` ends the one before. A cue says that there was
+text, and each end not otherwise heard (nothing to read, an error, a cut text: `Cue::Cut`). Read
+aloud's selection action reads a text handed over in the app (`Model::read_given`, with the
+selection's blocks) as a selection is read, with no command and no answer. An
+error (every one with the error cue) is also posted as a system notification with
+`read_error_text` in the app's language, once per reading, so a screen reader says why; a
+recording, a stop and a replaced reading post none. No answer, log line, notification or status
+carries the text, and an agent's `read_aloud.status` and `read_aloud.stop` never say whether a
+reading runs, nor that one found no room. A read command answers at once with the reading's
+number; `read_aloud.read_result` is its own ask-again command, where a dictation's calls are
+asked again through `dictation.status`. The quick strip's Read selection first closes the panels
+and waits until the focus left Toolcrab, so the selection asked for is the one of the app the
+user was in; when Toolcrab keeps the focus past `FOCUS_WAIT`, it is refused as a paste is
+skipped, and stops the reading that runs as a refused read command does. `read_aloud.pause`,
+`resume`, `previous`, `repeat` and `seek` (a unit, from 0) act on the reading that runs and are
+user only, as their answer tells whether one runs; a reading paused for `PAUSE_LIMIT` (5
+minutes) ends by itself. While a reading sounds it holds a `toolcrab_core::duck` lowering of
+other apps (`duck_others`, `duck_percent`), given back on a pause and at the end. Each language
+reads in its `voice_<language>` voice (`auto`: `toolcrab_tts::voices::recommended_voice`), read
+at the start of a reading; `read_aloud.play_sample` (user only) plays the sample sentence in
+one. The player bar (`ui/player`, only where overlay windows are usable) claims the one panel
+place (`toolcrab_ui::panel`) over a dictation review and under a dictation at work; the
+dictation hotkey on a hidden review asks the place back (`panel::ask_back`), which the player
+answers as its Close does. A reading that ends while the pointer is over the bar leaves it up,
+ended (`Stay`, the player's own state; the service does not change), until 2 seconds after the
+pointer left it; Repeat then reads its units again through `Shared::read_text`. While the bar
+shows it holds the platform's `watch_escape`, and Escape does what Close does. Its text stays
+in the UI.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.
 
+**Models in memory** (`toolcrab_engine_kit`). One `Holder` per model kind: the chosen model loads
+at the first use, uses run one at a time, and a thread of its own unloads it once it has been idle
+for its `Keep` (at once, 5 minutes, while running) on an injected `Clock`; a use that comes during
+the unload waits and loads again. A model the engine reports gone (`Load::alive`: a helper that
+died or was cancelled) is dropped and the next use loads again. The text model's holder
+(`toolcrab_text_service::holder`) and the speech model's (`toolcrab_tts::hold`, unload =
+the helper process ends) are this one, and so is the dictation worker's (`worker.rs`): Whisper and
+its VAD, kept 5 minutes, started with `Holder::start`, outside the `Budget`. Counted in the limit,
+the recognition and text models would unload each other in every dictation with clean-up on
+machines where the two do not fit. `cpu_threads` is the one CPU thread rule of whisper.cpp and llama.cpp;
+the `toolcrab-tts` helper's own default differs (half of the logical cores rounded down, no cap).
+Holders started with `Holder::start_sharing` share one `Budget` (a byte limit from the caller):
+before a load, idle models of the other holders unload, least recently used first, never a busy
+one; a lone model over the limit still loads, and a load that cannot fit fails with `NoRoom`.
+The app gives one `Budget` of half the installed memory (none known: no limit) to its holders;
+the text model counts as its file size, and a refusal shows `dictation.action.no_room`. Read
+aloud's voice model shares that `Budget`, counted as its model file plus its codec file.
+`Holder::hold()` gives a `Hold` guard for work of several uses (a reading's units): while one is
+on, `Keep::AtOnce` does not unload between uses and no idle time counts (it counts from its
+drop), and the holder counts as in use for the budget; it holds no turn, so stop, deletion and
+quit unload as before.
+
+**Speech quality tier** (`toolcrab_tts::tier`). `tier(gpu, memory)`: with a GPU 32 steps, Q8 from
+8 GiB and Q4 below it or with the memory unknown; without a GPU nothing is offered while
+`CPU_OFFERED` is off (the CPU tier, 8 steps, stays in the table).
+
+**Text to speech** (`toolcrab_tts`). `prepare` is pure: input text (plain or markdown) → paragraphs
+and sentences (ru / uk / en abbreviations, decimals and initials do not split; `。！？` end one unless
+a closing quote after them runs straight on into the sentence) → language per sentence → expansion →
+pieces. `text_language` answers, from the same letters and detector, which language a whole text
+is in, unsure as `None`. The splitter does not know the sentence's language; a language may give a join table
+(`split::Joins`: German, Spanish, French, Italian and Portuguese; the ru / uk / en abbreviation list stays in the splitter) of
+where its sentence goes on after a lone dot: its short forms ("z. B.", "Mio.", "Goethestr.", "Sr.",
+"EE. UU.", "pág."), German weekdays, and,
+when the table's `ordinal_dot` switch is on (German), 1–3 digits before a letter ("am 8.
+Dezember"), unless the next word is one that is never a noun
+("Der", "Im", "Dann", "Viele"), so "5 Mio. Im Vorjahr" still ends one; short forms that close a
+clause ("usw.", "etc.", "km/h.") always end one. Spanish nouns have no capital, so its `starts`
+are the capitalised sentence openers ("El", "Luego", "Mi"); a capital after its short form is a
+name ("Sr. García"). Each sentence the splitter gives (a part) first takes the language it has
+alone. Invariant J1: each table's joins are judged on their own. The tables go in turn (German,
+Spanish, French, Italian, Portuguese) over the parts no earlier table kept; a table's chain is the parts it goes on
+between, in one paragraph. A chain is not joined when one of its parts alone is in a language
+other than the table's language and "other" (a Russian, English or French sentence after "am 8."
+keeps its own piece and language; one such part keeps the whole chain apart). It is kept as one
+sentence in the table's language L when the joined text is in L and every part that carries a
+number (an ASCII digit or `€ $ £ % ° ² ³`) is L-evident (E1 below); a part with no number needs no
+evidence. A chain neither apart nor kept is one sentence as "other" (as written) unless a later
+table keeps one of its parts; the first table's such chain wins. So a German join cannot be
+broken by a Spanish one ("Unter Tel. 030 1234567 … 5 Mill. Euro") nor the other way ("12 h. Luego
+… el Sr. García"), and text in one table's language reads with the same words as with that table
+alone (tested against a single table; where its pieces are cut may differ). A kept join only removes a cut; a number word of L in a foreign part is
+the one harm. Invariant E1 (evidence): a part is L-evident when it is Latin text that passes the check for
+L: the detector guesses it as L, and L beats each of its rivals alone (`expand::rivals`, data of
+the language: German against English; Spanish, French, Italian and Portuguese each against English,
+German and the other three) by `PART_OVER_RIVAL`
+(0.2).
+Names are not evidence: for an L whose nouns are lower-case (`capital_nouns` false: Spanish, French, Italian, Portuguese) the
+part passes the check whole, passes it again without its capitalised words (a capital then a
+lower-case letter; ALL-CAPS words stay; the first word with a letter stays, whatever "¿", quote or
+list mark comes before it), and keeps at least `WORDS_LEFT` (2) words with a letter without them.
+So "Die Plaza de España ist 5 km vom Hotel Reina Victoria entfernt.", "El Niño brought 30 % more
+rain …", Title Case ("Del Mar Racetrack Draws 40.000 Fans.") and a part of nothing but names and
+numbers ("Plaza Mayor 5, Madrid.") are not Spanish-evident and go as written, as do short parts
+("Precio: 25 €"; "300 personas." after "Vinieron aprox.", since each part of a chain is judged
+alone). German keeps the check on the whole part only (its nouns are capitalised). Measured: 85 / 50
+/ 50 of 379 German lines get German number words (defaults De / Ru / En); with its own default, 31
+of the 73 rows of the Spanish set get Spanish words, 52 of 73 French, 41 of 73 Italian and 33 of 79
+Portuguese rows words of their language (the other three Romance languages as rivals cost 1, 2, 3
+and 3 of them); 3 words left would cost Spanish sentences such as "José Luis García, 45 años.". German needs to beat
+English only, so its labels and words are those it has without the Romance tables. Known ceilings: German text whose leftover words still look Spanish
+("Die Casa de los Tiros liegt 200 m …"), Catalan next to a Spanish sentence, a Spanish name or
+accented loanword as the first word of English or German text with a Spanish default ("Begoña has 3
+kids." says "tres kids"; the first word always stays), and Esperanto with a Spanish default. The
+same evidence holds
+for a sentence that is not joined: L with a number but not L-evident is "other" too, so words of a
+joining language go only into text that carries a number and is evident in it (L is German or a
+Romance language with tables; known ceilings: the detector rates "Turn left after 200 meters." German over English at
+0.43, and short Spanish sentences such as "Ayer compré 7 libros nuevos." are not Spanish-evident and
+stay as written). A line "N. " is a list item when N is 1 or
+the nearest numbered line ("N. " or "N) ") before or after it at the same level (digits that
+start or end at the same byte offset, so right-aligned " 9." / "10." count) has N − 1 or N + 1;
+fence lines and the lines in a fence neither count nor end the search, blank lines and lines whose
+text starts at a deeper column than the item's digits (a tab moves to the next multiple of 4) do
+not matter, any other line of text between them ends the search ("1. Begrüßung", prose, "2.
+Dezember, 10 Uhr" keeps the day). Any other "N. " line
+keeps its number as text, so a lone "8. Dezember 2026: …" and "8. марта" after a list keep their
+days; a lone "1. Mai: …" and neighbouring "10. Mai …" / "11. Mai …" lose them (known ceiling).
+Known ceilings too, where the next number stays as written: a line at column 0 between items, be it
+an item's wrapped text ("1. Install the app", "and open it.", "2. Click Start."), a bullet, a heading
+or `---`. "N) " is always a list item. The language comes from the script first, a wide letter (kana, Han, Hangul) weighing 3
+letters of an alphabet: when kana and Han weigh most, the sentence is Japanese if it has kana, or if
+another sentence is Japanese; else "other". Mostly other scripts are "other". Cyrillic is Russian or
+Ukrainian by marker letters, then the neighbours, then marker letters over the whole text, then the
+default when it is ru / uk, else Russian. The `whatlang` detector serves Latin only: Latin asks it
+per sentence, then on all Latin sentences joined, and takes an answer only above a confidence
+measured on a corpus in the tests; a language outside en / de / es / fr / it / pt / tr is "other".
+The joined answer, when it is not English, must also beat English on the sentence alone (`whatlang`
+with English and it alone), else the sentence is "other". A German sentence that carries a number
+also needs the evidence above, so "I have 25 cats." among German sentences stays as written, not
+"fünfundzwanzig".
+An unsure sentence takes the assumed language (the default when it is Latin, else English) when it
+is under 8 words without a digit, or when `whatlang` without the six other Latin languages ranks the
+assumed one first and, when it is not English, `whatlang` with English and it alone gives it at least
+0.1; else "other" (looser rules also took Dutch, Spanish or German sentences for English, and
+English for German). Ru, uk, en, de, es, fr, it and pt are expanded: expansion writes numbers in the sentence's
+language as words:
+cardinals with digit groups, decimals, percent, units and scale words, money with its noun in the
+right form, ranges, dates, years, time and ordinal suffixes, with the genitive after a closed list
+of ru / uk words and after "с" / "з" in time and ranges; on a day and a uk clock hour (an ordinal)
+the case a closed list of prepositions asks for ("на десятое мая", "на сьому годину"); "одну"
+before a feminine table noun in the accusative; a bare day range as "с … по …"; the hour noun once
+in a time range; plus a table of short forms per language. Numbers of an unknown shape (versions,
+IPs, phones, `1/2`, glued to letters except ordinal suffixes) stay as written. Ru and uk share one
+grammar over tables (`slavic`); en, de, es, fr, it and pt each have their own code behind `Latin` in
+`expand/mod.rs` (the words, the decimal mark, capitalised nouns, the rival languages of the evidence
+rule, the scale words said and those only known, and hooks for shapes only that language writes). German writes as words only what needs no case or gender: cardinals, decimals, money,
+percent, units, scales, short forms, dash ranges ("bis"), a minus, "100,– €", phone numbers digit by
+digit (an area code of 3–6 digits with a leading zero, 6 digits or more, no "Uhr" after; so
+"08-18 Uhr", "06-10 Jahre", "Zimmer 01-05" stay as written), and the one sure case, the dative days of "vom 5. bis 10. Mai"; ordinals with a dot, dates, times,
+years and a 1 before a word stay as written, which the model reads right itself (measured by
+Whisper). Spanish (`expand/es.rs`, its tables over the shared rules of `expand/romance.rs`) holds
+three invariants: (I1) its words go only into Spanish-evident text (its join table puts it under
+the evidence rule E1 above): a sentence without a number needs no evidence, so its short forms are
+said; a sentence with a number that is not Spanish-evident goes as written whole; (I2) a number whose
+words depend on the gender of the noun after it (a units or thousands group ending in 1 but not
+11, "un / una"; a hundreds digit 2–9 below the millions, "doscientos / -as": 1, 21, 101, 1001,
+21 000, 250, 4500, 3.400.000) stays as written before an ordinary word and alone, and is said only
+where the token fixes the gender: a currency, a unit or scale of the table (each with its gender;
+"h" feminine), "%", a written unit noun ("21 euros"), a year, a day before its month, a time
+(feminine), an ordinal mark; a gender-free number is said everywhere ("siete libros", "mil cien");
+"%" (gender N in the table) and the first end of a masculine range take the bare number, since no
+noun follows them directly ("veintiuno por ciento", "uno a dos euros", but "una a dos horas");
+(I3) every number word comes from CLDR, except the ordinals 1–10 of the table (`rbnf::spell`:
+`spellout-numbering` for a bare number, a day, a minute, a digit, the decimals and "por
+ciento"; `spellout-numbering-year` for a year, the same words in Spanish;
+`spellout-cardinal-masculine` / `-feminine` before a noun), and `None` leaves the token as
+written. CLDR's Spanish feminine words agree only below a thousand ("doscientos mil" in both
+sets), so a feminine noun takes them only when the thousands need no gender (`feminine_thousands`
+in the table; Portuguese data inflects them). Spanish says: thousands with dots or spaces, decimals
+("tres coma cinco"; 1–2 decimals with no leading zero as a number, else digit by digit), a glued
+minus ("menos"), money ("doce euros con cincuenta", "un millón de euros", "€15", "$20"), percent,
+units ("°C", also "ºC" / "º C" typed with the ordinal mark), dash ranges when the first is smaller
+("tres a cinco días"), years of 4 digits 1000–2099 after "en", "de", "del", "desde", "hasta", "año", "entre"
+with no possible noun after, nor after "a / al / hasta / o / y" and a second number ("de 1200 a 1500
+personas" stays), and 4 digits after such a link that follows a year are a year too, unless a
+possible noun follows ("de 2010 a 2021", "del 2000 al 2021", "entre 2001 y 2005"), dates "08/12/2026" (valid only; 29/02 is not
+checked against leap years, as in every language), a day before "de <month>" or before "al <day>
+de <month>" ("uno de mayo"), times only with a cue ("la" or "las" before, "de … a …", "h", "horas",
+"a. m.", "p. m.") or a two-digit hour and never with a ratio or score word among the three words
+before ("escala 1:50", "el resultado fue 12:10", "venció por 21:15" stay; "por la tarde 16:30 h" is
+a time; "a las dieciocho treinta horas", "de nueve a
+catorce"), a bare hour with "h" after "la(s)" (no hour noun after one o'clock: "a la 1 h" and "a
+la 1:00 h" say "a la una"; the hour mark, a space and two digits stay as written up to the end of
+that number and its unit, with a cue or none, as "18h30" does: "a las 18 h 30", "a las 9 h 10,5
+km", "de 18 h 30-19 h", except a duration with no cue, "5 h 20 min": "cinco horas veinte minutos";
+so does the hour noun after the mark, "a las 21 h horas"), ordinals 1–10 with "º" after a dot and "ª / er" after a dot or glued
+("1.º" / "3.º" before a word that may be a noun stay as written, since "primer premio" and "primero
+también" cannot be told apart; "1.er" says "primer"; "º" glued or after a space may be a degree
+sign, so "5º", "-3º" and "25 º" stay as written; "º" glued before a unit's short form, "C" or
+"F" stays as written with it, "5º C", "5º km", while "2ª C" and "1er C" say "segunda C", "primer C"), a Roman century 1–30 after
+"siglo(s)", phones of 9 digits in groups of 2–3 starting 6–9 digit by digit (grouped like
+thousands, "912 345 678", or with a word that may be a noun after them, only after "+34" or a cue
+word among the three words before, such as "tel.", "móvil", "llame": "llame al 600 000 000 hoy"),
+an amount when a unit, a currency or a scale word follows a phone's shape ("712 500 000 €"), else
+the phone's shape stays as written whole ("912 345 678", "600 100 100 personas"), and short forms
+(n.º, Sr., Sra., Dr., EE. UU., p. ej., Ud., pág., aprox., tel., etc.). The shared part (`romance`)
+holds no word of one language: it says a number in a gender (`romance::cardinal`) and applies each
+rule through the language's data (`Romance`: gender test, linking words, cue lists, the time wording
+as a function of the language; a date is the day, the linking word, the month and the year in
+every language); where the languages differ is data (listed in the header of `romance.rs`), and a
+shape only one language writes is a hook in its file; `minus` and the money cents are shared
+with German (`expand::minus`, `expand::with_cents`). Known ceilings: Galician text may pass as
+Spanish when the default is Spanish (the detector has no Galician); with the German table present,
+Spanish-only text may be joined after "min." / "h." into one sentence where the Spanish table
+alone cuts it ("Son 2 h. Vale 5 euros.": one sentence as written, not two; the same words);
+"1,01 €" says "un euro con uno"; "1 millón de €" keeps the sign; a unit sign after a slash stays a
+sign ("60 l/m²" says "sesenta litros/m²"; German alike: "sechzig Liter/m²"), as does the second
+end of a Roman range ("siglo IX-X" says "siglo nueve-X"). In every language a currency sign's (in
+German also a code's) amount (the sign glued; in German also after a space) before a scale word written out, in any case and also before a hyphen, stays as
+written whole: sign, number and scale word ("€21 millones", "$5 MILLONES", "$21 million",
+"€ 21 Millionen", "$5 миллионов", "$5 million-dollar deal"); a number right before the sign takes
+it as its unit instead ("5 € 2 Millionen": "fünf Euro zwei Millionen"). An amount with a unit
+sign written before it ("$", "€", "%") right after a letter stays as written ("US$5 millones",
+"Rabatt%20"). A short scale after it is said ("€21 mill.": "veintiún millones
+de euros"). Known limits: such an amount with a written scale word is not written as words; a
+short scale with the currency named again says the currency twice ("$5 mill. de dólares": "cinco
+millones de dólares de dólares"; ru / de alike), as does a sign-first round million ("€1.000.000 de
+euros": "un millón de euros de euros"); "-$5 million" keeps the "-"; outside German a sign followed by a space is not
+glued, so its amount is said ("$ 5": "$ cinco", "$ 5 millones": "$ cinco millones", "EUR 21 millones": "EUR
+veintiún millones"; en "$ five million", ru "$ пять миллионов"); an amount stays as written after
+a letter only with its sign glued: in German a sign after a letter and a space is still said ("US$ 5
+kostet es.": "USfünf Dollar kostet es."). Round millions take "de" before a
+counted unit ("1.000.000 euros": "un millón de euros"), none before "%" ("un millón por ciento"),
+and stay as written before another word that may be a noun (not one of `not_nouns`), also a
+capitalised one ("1.000.000 personas", "1.000.000 PERSONAS", "3.000.000 EUROS"; "1.000.000 y más"
+says "un millón y más"). A score written with a colon after a verb that is no ratio or score word
+reads as a time ("España se impuso a Francia por 21:18": "por veintiuna dieciocho", "terminó
+21:19": "terminó veintiuna diecinueve"; Spanish usually writes "21-18"). A part that mixes
+Cyrillic and German gets German words ("Купил 3 кг яблок и т. д. Ich kaufte 3 kg …": "Купил drei
+кг …"); a Spanish part with a number that holds a letter of a non-Latin script stays as written
+("El símbolo π vale 3,14.", "La palabra «мир» tiene 3 letras."; also a Russian sentence joined
+to a Spanish one after "г." or "млн."), but the Greek "μ" and "Ω" typed for micro and ohm are no
+such letter ("50 μg": "cincuenta μg"); styled Latin letters ("𝐦", "Ⓜ") count as one.
+
+French (`expand/fr.rs`, tables and thin hooks over `romance`) holds I1–I3 as Spanish does. Its
+gendered numbers end in 1 but not 11, 71 or 91 ("un / une", "vingt-et-un / -une", "deux cent un
+/ une"); hundreds and thousands carry no gender ("350 places", "21 000 personnes" are said); a decimal with such a whole part stays before a
+feminine noun ("1,5 h"), money with cents takes the currency's gender ("1,50 £": "une livre
+cinquante"). CLDR: `spellout-numbering` for a bare number, a day, a year (`year_set`: "mille neuf
+cent quatre-vingt-dix-neuf", not "dix-neuf-cent"), a digit, a phone's pair and "pour cent";
+`spellout-cardinal-masculine` / `-feminine` before a noun and for a time's hour and minutes; not
+from CLDR: the ordinals 1–10 and a century's ordinal, the cardinal with "ième" ("vingt-et-unième").
+French says: groups with spaces (also no-break and narrow no-break), decimals "trois virgule
+cinq", money "douze euros cinquante", a scale before a unit with the elided "d'" ("un million
+d'euros"), "trois à cinq jours", years after "en", "de", "depuis", "dès", "année", "entre",
+"jusqu'en", "l'an" or a month, dates with no linking word ("huit décembre deux mille vingt-six",
+day 1 "premier"), times with a cue as in Spanish and with the hour mark between hour and minutes or
+glued after a bare hour ("18h30", "18 h 30", "21h": "dix-huit heures trente", "vingt-et-une
+heures"; `Time::mark_minutes`), ordinals 1–10 with "er", "re", "e" or "ème" glued ("e" / "ème"
+give words only where both genders agree, so "1e" stays), a Roman century with its mark glued
+before "siècle(s)" ("XXIe siècle"), phones of 10 digits from 0 in groups of 2–3 with two-digit
+groups as numbers ("zéro six, douze, …"; with a noun after them only with a cue), and short forms
+(n°, M., Mme, p. ex., c.-à-d., env., av., etc.; "M." is "monsieur" before a capitalised word that
+does not open a sentence, not after an initial or a capitalised word that opens none: "Pierre M.
+Dupont" stays, "Selon M. Martin" is "monsieur Martin"). As written: ordinals over 10 ("21e"),
+"1ère", "+33 6 12 34 56 78", "1 000 000 d'euros", "9h-18h", "18h30min", "à 18 h 30 min", spaced
+minutes the time rule does not take, up to the end of that number and its unit ("de 18 h 30-19
+h", "à 9 h 10,5 km", as "18h30-19h"; "2 h 30 min" with no cue is a duration), a clock time or the
+hour mark before the hour noun ("à 9:00 heures", "à 21h heures"), a number said with "un" / "une"
+first right after "de" or "que", also after a sign ("de 1 %", "plus de 1 000 000 €", "de €1";
+French elides them, `Romance::elided`), "M." before a sentence opener ("la taille M. Merci"), a
+Roman numeral not right before "siècle"; only "º" / "°" glued before "C", "F" or a unit's short
+form is a degree sign ("2e C" is "deuxième C", "dès le 1er €" "dès le premier €"). Known limits: "0 h" says
+"zéro heures", "24h/24" "24h/vingt-quatre", "XVe et XVIe siècles" "XVe et seizième siècles", "18 h
+30 personnes" "dix-huit heures trente personnes", "Bonjour M. Dupont" stays (a capitalised word
+before "M." may be a first name), "M." before a name-like capitalised word is "monsieur" even when
+a sentence ends there ("la station M. Dupont"), the splitter keeps "M. Merci" in one piece (the
+dot stays in the text),
+"2er" "deuxième", "1,01 €" "un euro un", a dash range of years is said as numbers; the detector
+rates "Our sales grew by 12 percent in 2025." French, also against English alone (0.5, over the
+rival bar), so it says "douze percent in deux mille vingt-cinq" under every default; Catalan after a
+French sentence gets French words.
+
+Italian (`expand/it.rs`) holds I1–I3 too. Only a lone 1 is gendered ("un / uno / una": "1 sorella"
+stays); 21, 31 … take CLDR's "ventuno" for both genders, hundreds and "mila" none; a decimal whose
+whole part is 1 stays alone and before a feminine noun ("1,5 h"). Italian elides "una" before a
+vowel, so a lone 1 before the hour noun ("1 h", "1 ora") and a time at hour 1 ("alle 1:00", "alle
+1 h", "alle 1.00") stay as written; "21 h" says "ventuno ore". Years 1900–2099 where a year stands
+stay as written, also in a date ("otto dicembre 2026"; `written_years`: the model reads them itself,
+and it garbled "duemilaventisei"); older years take `spellout-numbering-year`. Italian says: groups
+with dots, decimals "tre virgola cinque", money "dodici euro e cinquanta", "€15", "tre a cinque
+giorni", dates with no linking word and day 1 "primo" ("1 maggio", "1º maggio"; "dal 5 al 10
+maggio"), times "diciotto e trenta", "dalle 9 alle 14", "ore 18", `H.MM` only right after "alle",
+"dalle", "ore", "le" or "delle" ("alle 21.00": `Time::dot`), ordinals 1–10 with "º" glued
+before a word that may be a noun ("3º piano"; "3º" alone stays; `Marks::glued`) and "ª"; "°" is a
+degree sign, never an ordinal mark: a number with "°" stays as written (`Marks::dotted`: "3°
+piano", "1° maggio", "3.°", "5° C"; "5°C" and "5 °C" are "gradi"), phones of 10 digits from 3 or 0 in groups of 2–4 (`Phone::longest`; grouped like thousands
+or with a noun after them only after "+39" or a cue), and short forms (sig., sig.ra, dott., prof.,
+ecc., n., pag., p. es., ca.). As written: Roman numerals ("XXI secolo"; CLDR has no Italian ordinal
+words), ordinals from 11, the hour mark and spaced minutes up to the end of that number and its
+unit, with a cue or none ("alle 18 h 30", "alle 9 h 10,5 km", "18 h 30-19 h": no minutes after
+the mark in Italian, nor in Spanish), except a duration with no cue, "2 h 30 min": "due ore trenta
+minuti"; the hour noun after the mark ("alle 21 h ore"), "º" glued before "C" or a unit ("5º C"). Known limits:
+"alle 14:30 ore" says "quattordici e trenta ore", no elision of a day ("il 08/12/2026" says "il otto dicembre
+2026"), "1.001 notti" "milleuno notti", "21 mila" "ventuno mila", ten digits with no spaces are a
+number, a dash range of years is said as numbers, "41 maggio" "quarantuno maggio"; with an Italian
+default a Latin sentence the detector rates Italian ("Roma condita est anno 753 …") and a
+Portuguese one rated Italian over Portuguese ("O museu abre às 10 h …": "dieci ore") get Italian
+words.
+
+Portuguese (`expand/pt.rs`) holds I1–I3 too. Its gendered numbers have a units or thousands group
+that ends in 1 or 2 but not 11 or 12 ("um / uma", "dois / duas", "duas mil") or a hundreds digit
+2–9 ("duzentos / duzentas"); the millions agree with "milhão"; CLDR inflects the thousands
+(`feminine_thousands` on); a decimal with a gendered whole part stays before a feminine noun ("2,5
+h"). The vendored CLDR rules are Brazilian ("dezesseis", "um bilhão") and serve European text too.
+Portuguese says: groups with dots or spaces, decimals "três vírgula cinco", money in euros, dollars
+and reais ("doze euros e cinquenta", "R$ 20", "R$ 12,50", "R$ 1.500,00": a hook for "R$"), "três
+a cinco dias", years after "em", "de", "desde", "até", "ano", "entre", dates with "de" ("oito de
+dezembro de dois mil e vinte e seis", "08/12/2026"; "1º de maio" "primeiro de maio", "1 de maio"
+"um de maio"), times "dezoito e trinta" with a cue and the hour noun with the hour mark ("18h30"
+"dezoito horas e trinta", also spaced "às 18 h 30", "21h" "vinte e uma horas", "das 9h às
+14h"; the shared `Time::mark_minutes`), ordinals 1–10 by "º" / "ª" with or without a dot, "século
+XXI" (cardinal; I–X the masculine ordinal, "século V" "século quinto":
+`Romance::ordinal_centuries`), phones of 9 digits from 2 or 9 in groups of 2–3 (grouped like thousands or with a noun after them only after
+"+351" or a cue) and Brazilian ones "(11) 98765-4321" (a hook: the area code as a number, the rest
+digit by digit), and short forms (Sr., Sra., n.º, nº, pág., p. ex., aprox., Av., etc.; "Dr." /
+"Dra." join a sentence but stay as written: the model reads them better). As written: an hour
+glued to "h" above 23 ("48h"), a time with the hour mark before a unit or a range mark ("2h30 min",
+"às 18 h 30 min", "9h-18h", "18 h 30-19 h" as "18h30-19h"), a clock time or the hour mark before
+the hour noun ("às 14:30 horas", "às 21h horas"), a sign-first amount before a scale word written
+out ("R$ 2 milhões"), "º" glued before "C", "F" or a unit ("5º C"; the shared ordinal rule; "5ª
+C" is "quinta C"), years outside a year context. Known limits: "Estão 5º lá fora." says "quinto"
+("º" may be a degree), "25 º" "vinte e cinco º", nine digits with no cue among the three words
+before stay ("Ligue-me para o 912 345 678"), "1,50 £" stays and "12,50 £" is a decimal ("doze
+vírgula cinquenta libras"), "BR$ 20" says "BR$ vinte", a bracketed number of no phone's shape is a
+number ("(11) 987-4321": "(onze) 987-4321"); with a Portuguese default Galician ("Temos 21 alumnos e
+3 profesores."), Catalan next to a Portuguese sentence and Spanish short forms ("El Sr. García":
+"El senhor García") get Portuguese words.
+
+Every other language goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
+text to the model as written, the rest of `prepare` unchanged. Markdown marks, fenced code and file
+paths are removed, runs of end marks are shortened, a URL becomes the word for "link". The first
+sentence is a piece alone, so speech starts fast; then two sentences per piece (three when one would
+be left alone at a paragraph end), never across a paragraph or a change of language, each piece
+within the helper's limits (500 characters, 30 s); a longer sentence is cut after `。！？` (with
+closing brackets) inside it, else at a clause mark (also `、`), else between words, else between
+characters. A piece of a budgeted language (ru, uk, en) carries its time budget, by syllables and pause marks at
+the model's speed, clamped to 0.5–2.0 (the listener's speed is the player's); any other piece has
+none (the engine estimates it; German too, as nobody has calibrated it by ear) and is kept to 300
+length units (a digit or East Asian character counts 3) of the expanded text, so that estimate stays
+well under 30 s. Each piece carries the input bytes it covers.
+
+**Numbers from CLDR rules** (`expand/rbnf.rs`, used by Spanish, French, Italian and Portuguese). A small interpreter
+of Unicode CLDR spellout rules (RBNF) writes whole numbers as words for es, fr, it, pt, tr and ja
+by a rule set named as in CLDR (`spellout-numbering`, `spellout-numbering-year`,
+`spellout-cardinal[-masculine|-feminine]`). Contract: for the shipped rule text the words equal
+ICU's (compared on about two million numbers, every base value × k ± 1 among them; pinned by the
+per-language tables in the tests). The loader accepts only a small closed grammar, the constructs
+the shipped data uses, and rejects a language whole on anything else, so new syntax in a data
+update fails the test `every_shipped_rule_parses_with_no_unsupported_construct` instead of
+reaching a user; rule text outside the
+shipped data is not claimed to match ICU. For any input, `spell(language, set, n)` gives the words
+for the whole number or `None`, never part of them and never a panic, with the work bounded by a
+fixed number of steps; `None` for an unknown language or set, a number below the set's first base
+value or one the rules hand to digits (10^18 and up), or rules that loop or take more steps.
+Plural words ("million" / "millions") take the category from `icu_plurals`. The rules are vendored
+as plain text in `crates/toolcrab_tts/data/rbnf/` from CLDR tag `release-49` (Unicode-3.0, notice
+beside them and, by `packaging/licenses.sh` and the Windows installer script, at the end of
+`THIRD-PARTY-LICENSES.txt`); `convert.py` there regenerates them from a newer tag (see its README), and the tests
+then pin the words of sample numbers. Ru, uk, en and de keep their own code.
+
 **Downloads** (`toolcrab_fetch`). `download` resumes a `<name>.part` and installs it only when
-size and SHA-256 match. `Http::get_text` is a capped (1 MiB) request with an ETag. Requests
+size and SHA-256 match. `set` treats a model as a set of files (a text model is one; a speech
+model with its detector, or a voice model with its codec, two): `present` when every file has its size; `download_set` fetches them in order with
+progress over the whole set and stops at the first error, keeping the files already installed
+and the `.part` a resume needs; `remove` deletes every file and its `.part`. `Downloads` runs one
+set at a time on a thread, with cancel, the next model queued behind a stopping one, the last
+failure and a `ModelState`; the owner feeds its thread's `Report`s back. Dictation keeps only
+what is its own for the speech model: the catalog lookup and the refusals (chosen, downloading);
+the text model's files and download are `toolcrab_text_service::service`'s, whose status dictation's
+controller takes on its own thread after each change it is told of.
+`Http::get_text` is a capped (1 MiB) request with an ETag. Requests
 carry no header beyond `User-Agent: Toolcrab/<version>`, `Accept` and `Range` / `If-None-Match`.
 
 **Build.** whisper.cpp and llama.cpp build from source (CMake, libclang). `vendor/whisper-rs-sys`
@@ -648,13 +1230,17 @@ OpenMP elsewhere.
 
 | Thread | Role |
 | --- | --- |
-| `toolcrab-dictation` | Controller: owns the dictations, every store write, the pasteboard outlet and playback; publishes a `Snapshot` after each change |
-| `toolcrab-dictation-worker` | Decodes one job at a time; drops the engines after 5 minutes idle |
-| `toolcrab-dictation-rewrite` | One text action at a time; each result is a new version, so Undo steps back one action |
+| `toolcrab-dictation` | Controller: owns the dictations, every store write, the pasteboard outlet and playback; publishes a `Snapshot` after each change. Holds the arbiter's recording while a dictation records; its replay takes the arbiter's floor, and a replay another voice stopped comes back as `Msg::Silenced` |
+| `toolcrab-dictation-worker` | Decodes one job at a time on the engines of its holder; unloads them at quit |
+| `toolcrab-speech-model` (`worker.rs`) | Unloads Whisper and its VAD once idle for 5 minutes (`toolcrab_engine_kit::Holder`) |
+| `toolcrab-dictation-rewrite` (`toolcrab_text_service::job`) | One text action at a time; each result is a new version, so Undo steps back one action |
 | `toolcrab-dictation-calls` (`src/calls.rs`) | Runs changing commands off the main thread; answers at once with a call number for `dictation.status --call` |
+| `toolcrab-text-model` (`toolcrab_text_service::holder`) | Unloads the text model once it has been idle for its `[text] keep` (`toolcrab_engine_kit::Holder`) |
+| `toolcrab-model-download` (`toolcrab_fetch::set`) | Downloads one model's set of files at a time, with resume, and reports progress and the end |
 
 Decisions are pure modules tested alone (`dictation.rs`, `deliver.rs`, `review.rs`,
-`replacements.rs`, `voice.rs`, `actions.rs`, `retention.rs`, `recovery.rs`, `filter.rs`, …).
+`replacements.rs`, `voice.rs`, `retention.rs`, `recovery.rs`, `filter.rs`, …; the text actions in
+`toolcrab_text_service::actions`).
 The store is one folder per dictation, `sessions/<id>/dictation.json` (atomic) beside its
 `audio.wav`, plus a few JSON files; there is no index. An interrupted dictation returns to
 Pending at the next start. While recording, the machine is kept awake and the island shows an
@@ -768,15 +1354,19 @@ Invariants:
 - **Failed config write.** A change whose write fails still applies, for this session only: the
   `settings.set` note says so instead of "Saved", and an attention item with Try again stays
   until a write succeeds.
-- **Config migrations.** `config_version` is the number of steps applied to the file; a
-  missing key is 0. The steps live in `config_migrations::STEPS` and run at start, before the
-  settings are read. The old file is copied to `config.toml.v<n>` (numbered, never replaced)
-  before the migrated one is saved; if no copy can be made, nothing is saved. A file of a newer
-  app is left as it is. The copy and the notice happen only when a step altered the content; a
-  file no step alters is stamped with the version and saved once, quietly. An invalid
-  `config_version` is dropped and read as 0. Nothing is written at start (migration, copies,
-  stamp) until this process is the single instance (`settings::finish_start`, after the IPC
-  socket is taken), so a second instance that exits at once leaves `config.toml` alone.
+- **Config migrations.** `config_version` is the number of steps applied to the file; a missing
+  key is 0. The steps live in `config_migrations::STEPS` and run at start, in memory, before the
+  settings are read. When a step altered the content, the old file is copied to
+  `config.toml.v<n>` (numbered, never replaced) and then the migrated one is saved, with the
+  notice. If no copy can be made, nothing is saved and the start counts as a failed write: the
+  attention item of a failed config write shows (changes apply for this session only), and its
+  Try again (`settings::save_again`) makes the copy first, then saves. A file no step alters is
+  not rewritten at start: its new version stays in memory and is written with the next save, so
+  a start keeps its comments and key order. A file of a newer app is left as it is. An invalid
+  `config_version` is dropped and read as 0, and the file is saved once without it. Nothing is
+  written at start (migration, copies) until this process is the single instance
+  (`settings::finish_start`, after the IPC socket is taken), so a second instance that exits at
+  once leaves `config.toml` alone.
 - **Changing a released setting.** A key is never reused with another meaning. A rename, a
   removal, or a narrower type, range or choice list of a released key needs one step. Steps are
   append-only: never deleted or reordered, so an old key is read forever. A step must be
@@ -792,8 +1382,10 @@ Invariants:
   not only the usual case.
 - **Fakes for the OS.** Services reach the OS through traits: `FakeSource`, `FakePasteboard`,
   `FakeClock`, `FakeRunner` (every Homebrew upgrade is tested only against it), `FakeBackend`
-  (MCP), `FakeHal`, `FakeSystem` (agents), fake speech engines and `toolcrab_llm::fake`.
-  `toolcrab_core::testing` (feature `test-support`) gives a temporary directory guard.
+  (MCP), `FakeHal`, `FakeSystem` (agents), fake speech engines, `toolcrab_llm::fake` and
+  `toolcrab_tts::fake`; `toolcrab_tts`'s process tests run a scripted `toolcrab-tts`.
+  `toolcrab_core::testing` (feature `test-support`) gives a temporary directory guard and a
+  logger that keeps the log lines of a test binary (`capture_logs`, `logged`).
 - **Golden outputs** in `crates/toolcrab/src/snapshots/`: `settings.list`,
   `toolcrab.capabilities`, the MCP tool list and the UI declarations, byte for byte.
   `TOOLCRAB_BLESS=1 cargo test` rewrites them after an intended change.
@@ -841,8 +1433,11 @@ Invariants:
 Say the feature is "snippets".
 
 1. Make `crates/toolcrab_snippets`, add it to the root `[workspace.dependencies]` and to
-   `crates/toolcrab/Cargo.toml`. It may depend on `toolcrab_core`, `toolcrab_ui` and
-   `toolcrab_platform`, never on another feature crate or the binary.
+   `crates/toolcrab/Cargo.toml`. It may depend on `toolcrab_core`, `toolcrab_ui`,
+   `toolcrab_platform`, the shared engine crates (`toolcrab_engine_kit`, `toolcrab_fetch`,
+   `toolcrab_tts`, `toolcrab_speech`, `toolcrab_llm`) and the shared service crate
+   `toolcrab_text_service`, never on another feature crate or the
+   binary.
 2. In `src/lib.rs`: `pub const ID`, the `Feature` (`commands` with their `effect` and `Rules`,
    `handle`), the settings struct and `pub fn settings() -> Vec<SettingSpec>`, and a service
    thread if it does slow work.
@@ -857,7 +1452,8 @@ Say the feature is "snippets".
 The tests check the rest: a feature without a `FeatureUi` (unless in `features::HEADLESS`), a
 setting without a row (unless in `NO_SETTINGS_CONTROL`), a quick item without commands, a
 logged command without `LogArgs`, or a setting without a live apply all fail. Nothing else in
-the binary names the feature.
+the binary's code names the feature; the binary's tests list it in their tables (command lists,
+MCP tools, the agent log, settings pages).
 
 ## 14. Conventions
 

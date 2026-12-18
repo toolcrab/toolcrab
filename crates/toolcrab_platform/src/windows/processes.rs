@@ -155,7 +155,7 @@ fn sample(entry: Entry, process: Option<Owned<HANDLE>>) -> Option<ProcessSample>
 }
 
 /// False once the process has exited (its object lives on while a handle is open).
-fn running(process: HANDLE) -> bool {
+pub(super) fn running(process: HANDLE) -> bool {
     let mut code = 0u32;
     // SAFETY: the code pointer is to a live local.
     let asked = unsafe { GetExitCodeProcess(process, &raw mut code) };

@@ -13,6 +13,7 @@ const LEAVE: &[&str] = &[
     "dictation.start",
     "dictation.stop",
     "dictation.toggle",
+    "read_aloud.read_selection",
     "window.open",
 ];
 
@@ -140,11 +141,28 @@ mod tests {
         "processes.list",
         "processes.ports",
         "processes.stop",
+        "read_aloud.model_cancel",
+        "read_aloud.model_delete",
+        "read_aloud.model_download",
+        "read_aloud.pause",
+        "read_aloud.play_sample",
+        "read_aloud.previous",
+        "read_aloud.read_clipboard",
+        "read_aloud.read_result",
+        "read_aloud.repeat",
+        "read_aloud.resume",
+        "read_aloud.seek",
+        "read_aloud.status",
+        "read_aloud.stop",
         "report.open",
         "settings.get",
         "settings.list",
         "settings.reset",
         "settings.set",
+        "text.model_cancel",
+        "text.model_delete",
+        "text.model_download",
+        "text.status",
         "timer.add",
         "timer.cancel",
         "timer.dismiss",
@@ -194,6 +212,14 @@ mod tests {
     fn only_the_listed_commands_leave() {
         assert!(leaves_panels("dictation.review_continue"));
         assert!(leaves_panels("color.pick"));
+        assert!(
+            leaves_panels("read_aloud.read_selection"),
+            "the selection is read without them"
+        );
+        assert!(
+            !leaves_panels("read_aloud.read_clipboard"),
+            "the panels stay open so Stop reading can show there"
+        );
         assert!(!leaves_panels("audio.volume"));
         assert!(!leaves_panels("timer.start"));
         assert!(!leaves_panels("dictation.copy"));

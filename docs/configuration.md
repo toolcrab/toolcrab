@@ -70,6 +70,7 @@ it gates. Every line also goes to stderr, so a start from a terminal shows it th
 ## Example
 
 ```toml
+config_version = 2             # written by the app, not by you (see below)
 theme = "system"               # "system", "light" or "dark"
 
 [features]                     # every feature is on unless listed as false
@@ -95,12 +96,6 @@ passwords = "skip"             # a copy that looks like a password: "skip" (not 
 password_signal = true         # island notice and attention indicator for such copies
 privacy = false                # hide every entry's content until you point at it; on
                                # while config.toml cannot be read, until you set it
-copy_on_select = false         # macOS and Linux X11 sessions: a selection goes to the
-                               # clipboard by itself, as if you had copied it
-select_read_only = true        # macOS, with copy_on_select: text that cannot be edited, in
-                               # every app
-select_fields = false          # with copy_on_select: text in text fields, in every app (Linux
-                               # cannot tell them from other text: every selection)
 
 [clipboard.apps]               # per-app rules, by bundle id; while config.toml cannot
                                # be read, no new copy is recorded until Start fresh
@@ -108,7 +103,33 @@ select_fields = false          # with copy_on_select: text in text fields, in ev
 "com.example.Browser" = "passwords"      # save it, except what looks like a password
                                          # (adds to "expire" and "mark"; nothing with "off")
 
-[clipboard.select_apps]        # copy on select per app, keyed like [clipboard.apps]:
+[selection]                    # what happens by itself when you select text (Settings →
+                               # Selection); macOS only in this version
+quick_action = "nothing"       # "nothing"; "copy": the selection goes to the clipboard at
+                               # once, as if you had copied it (needs the Clipboard module
+                               # on); or "read_aloud": the selection is read aloud at once
+                               # (needs the Read aloud module on with its voice model).
+                               # Text Toolcrab cannot read comes by pressing the app's own
+                               # Copy, only over a clipboard that is empty, Toolcrab's or
+                               # kept by the history
+read_only = true               # with a quick action: text that cannot be edited, in every
+                               # app
+fields = false                 # with a quick action: text in text fields, in every app
+buttons = true                 # Copy, Paste, Read aloud, Translate and Summarize buttons
+                               # next to the text you select, in every app; they close by
+                               # themselves after 6 seconds. Translate and Summarize need
+                               # the text model (Settings → Text model). The buttons are
+                               # grouped by service; they show below the selection in an
+                               # app that shows a panel of its own above it (Claude's
+                               # desktop app), and also at a click that selects a field's
+                               # whole text (a browser's address)
+button_size = "compact"        # those buttons: "compact" or "large"
+pinned = []                    # the ids of the text actions shown as buttons (the ticks
+                               # of Settings → Selection), e.g. ["text.translate",
+                               # "text.summarize"]; the others are in the … menu; empty:
+                               # the first one
+
+[selection.apps]               # the quick action per app, keyed like [clipboard.apps]:
 "com.apple.Terminal" = "everywhere"      # every selection there, in text fields too
 "com.example.Editor" = "off"             # none there
                                # absent: this system's terminals as "everywhere"; a table
@@ -192,10 +213,6 @@ prompt_days = "7"              # a dictation pasted into another app is tagged P
                                # for both, another word, a value that is not a string or
                                # a config file that cannot be read (until you set it)
                                # deletes nothing
-text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
-text_model_keep = "five_minutes"  # how long the text model stays in memory after it
-                                  # answers: "at_once", "five_minutes" (without an answer)
-                                  # or "while_running" (until the app quits)
 auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions);
                                # where the panel cannot show (KDE, sway Wayland) the result,
                                # or after a failure the text as it stands, is pasted
@@ -207,6 +224,40 @@ duck_others = true             # other apps play quieter while a dictation recor
                                # apps only with [audio] allow_call_apps)
 duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
                                # 0 = silent
+
+[read_aloud]                   # only where the voice model runs (a Mac with Apple silicon)
+keep = "five_minutes"          # how long the voice model stays in memory after it reads:
+                               # "at_once", "five_minutes" (without a reading) or
+                               # "while_running" (while the app runs); an idle model goes
+                               # sooner when another model needs the memory
+speed_percent = 100            # 50 (half as fast) to 200 (twice as fast); the pitch stays;
+                               # a value out of range reads at 100
+default_language = "auto"      # for text whose language cannot be told: "auto" (the app's
+                               # language when the voices speak it, else "en") or one of
+                               # "en", "de", "es", "fr", "it", "pt", "ru", "uk"
+duck_others = true             # other apps play quieter while a reading sounds; a pause
+                               # gives them back (needs per-app audio; music production apps
+                               # are not changed, call apps only with [audio] allow_call_apps)
+duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
+                               # 0 = silent
+voice_<language> = "auto"      # one per language: voice_en, voice_de, voice_es, voice_fr,
+                               # voice_it, voice_pt, voice_ru, voice_uk; the voice the
+                               # language is read in: "auto" (the recommended one, its
+                               # first female voice) or the id of one of its voices, such
+                               # as voice_ru = "ru-m2"; any other word reads as "auto";
+                               # a change applies from the next reading
+
+[text]
+model = "gemma-4-e4b"          # the text model the text actions run on: "gemma-4-e2b",
+                               # "gemma-4-e4b" or "gemma-4-12b"
+keep = "five_minutes"          # how long the text model stays in memory after it answers:
+                               # "at_once", "five_minutes" (without an answer) or
+                               # "while_running" (while the app runs); an idle model goes
+                               # sooner when another model needs the memory
+translate_to = "auto"          # the language a selected text is translated into: "auto"
+                               # (the first of the system's languages that is not the
+                               # text's own) or the language code last picked in the
+                               # text window's Translate menu; any other word reads as "auto"
 
 [color]
 history_limit = 50             # 1 to 500: colours the history keeps; older ones are dropped;
@@ -225,6 +276,17 @@ keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or 
                                # word, or a config file that cannot be read (until you set
                                # it), keeps them all
 ```
+
+## Config version
+
+The app writes the top-level `config_version`: the number of migration steps applied to the
+file (a missing key is 0). When a new version renames or removes a key, its steps change the
+file at start: the old file is kept beside it as `config.toml.v<old version>` (such as
+`config.toml.v0`; `.1`, `.2` and so on when that name is taken), then the changed one is saved.
+When that copy cannot be made, nothing is saved and an attention item says changes apply for
+this session only; its Try again makes the copy, then saves. A file the steps leave as it is,
+and a new install, get the number with the next save. A file of a newer version is left as it
+is.
 
 ## Hotkeys
 
@@ -264,8 +326,8 @@ one wins.
 
 | Used in | Ids |
 | --- | --- |
-| `[features]` | `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media` |
-| `[popover] quick`, `[island] quick` | `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate` |
+| `[features]` | `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media`, `read_aloud`, `text` |
+| `[popover] quick`, `[island] quick` | `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate`, `read_aloud.read_selection`, `read_aloud.read_clipboard` |
 | `[island] widgets`, `[window] home_widgets` | `cpu`, `gpu`, `memory`, `media`, `timer`, `output` |
 
 - A widget shows only while its feature runs.

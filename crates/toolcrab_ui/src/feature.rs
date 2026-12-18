@@ -1,8 +1,8 @@
 //! The UI side of a feature (`FeatureUi`): what it shows in the popover, the island and the
-//! main window, its quick items and widgets, its attention items and its settings page. Each
-//! feature crate implements it next to its `Feature`; the app keeps them in a `UiRegistry` and
-//! names no feature itself. Declarations (ids, keys, ranks) are plain data; the builders run
-//! with a `cx` once `install` made the feature's models.
+//! main window, its quick items and widgets, its actions on a selected text, its attention items
+//! and its settings page. Each feature crate implements it next to its `Feature`; the app keeps
+//! them in a `UiRegistry` and names no feature itself. Declarations (ids, keys, ranks) are plain
+//! data; the builders run with a `cx` once `install` made the feature's models.
 
 use std::rc::Rc;
 
@@ -11,7 +11,9 @@ use toolcrab_core::setting::SettingSpec;
 
 use crate::attention::Item;
 use crate::settings_page::PageSpec;
-use crate::{CloseSection, DebugLog, Presentation, QuickItem, QuickShape, Section, ShowSection};
+use crate::{
+    CloseSection, DebugLog, Lucide, Presentation, QuickItem, QuickShape, Section, ShowSection,
+};
 
 /// A feature's section: its tab in the popover and the island, its tool in the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +48,9 @@ pub struct QuickSpec {
     pub actions: &'static [&'static str],
     /// A capability it needs besides its feature's (`None`: only that one).
     pub needs: Option<toolcrab_platform::Capability>,
+    /// Only shows by itself (`FeatureUi::automatic_quick`): never offered for choosing, and a
+    /// saved list that names it is ignored.
+    pub automatic_only: bool,
 }
 
 /// A quick item that shows by itself now, unless the island's widget panel shows `widget`.
@@ -74,6 +79,71 @@ pub struct WidgetSpec {
 
 /// Redraws or rebuilds what depends on a feature's state.
 pub type OnChange = Rc<dyn Fn(&mut App)>;
+
+/// What a selection action is handed, owned. No `Debug`: the text must never reach a log.
+pub struct Given {
+    /// The selected text.
+    pub text: String,
+    /// The page blocks `text` spans, as `SelectionRead::blocks` tells them (ends ascending, on
+    /// char boundaries of `text`, the last one `text.len()`); empty when none are known.
+    pub blocks: Vec<toolcrab_platform::TextBlock>,
+    /// Where `text` was selected; `None` for a text that comes from no selection.
+    pub origin: Option<Origin>,
+}
+
+/// Where a selected text was selected, as the gesture that selected it tells. It holds no text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Origin {
+    /// The app in front when the selection was read or its Copy offered.
+    pub pid: Option<toolcrab_platform::Pid>,
+    /// The app it was selected in, when known.
+    pub app: Option<toolcrab_platform::AppId>,
+    /// Whether the place it was selected in takes text.
+    pub editability: toolcrab_platform::Editability,
+    /// The selection's rect, when the app tells one; global logical points, origin top left.
+    pub rect: Option<toolcrab_platform::ScreenRect>,
+    /// Where the selecting button went up; global logical points, origin top left.
+    pub pointer: (f64, f64),
+}
+
+/// An action a feature offers on a selected text (`FeatureUi::selection_actions`). Not a
+/// command: it runs only in the app.
+#[derive(Clone)]
+pub struct SelectionAction {
+    /// Stable id, `<feature>.<what>`, `<feature>` the id of the `FeatureUi` that offers it.
+    pub id: &'static str,
+    /// The key of its title (`key!(…)`).
+    pub title_key: &'static str,
+    /// The key of its tooltip (`key!(…)`): what a click does, in other words than its title.
+    pub hint_key: &'static str,
+    pub icon: Lucide,
+    /// Its place among the ready actions on a selection (lower first; equal ones in registry
+    /// order).
+    pub rank: u32,
+    /// Whether it can run now; asked each time the actions are shown, on the main thread.
+    pub ready: Rc<dyn Fn(&App) -> bool>,
+    /// Runs it on the text, on the main thread; it must not block.
+    pub run: RunOnGiven,
+}
+
+/// Runs a selection action on what it is handed (`SelectionAction::run`).
+pub type RunOnGiven = Rc<dyn Fn(Given, &mut App)>;
+
+/// Read aloud's action on a selected text, named here so the quick action of that name (declared
+/// by the clipboard, which does not depend on Read aloud) shows it the same way.
+pub mod read_given {
+    use crate::Lucide;
+
+    /// Its id (`SelectionAction::id`).
+    pub const ID: &str = "read_aloud.read_given";
+    /// The key of its title.
+    pub const TITLE_KEY: &str = crate::key!("settings.pages.read_aloud");
+    /// The key of its tooltip.
+    pub const HINT_KEY: &str = crate::key!("read_aloud.quick.read_selection");
+    pub const ICON: Lucide = Lucide::TextQuote;
+    /// Its rank (`SelectionAction::rank`): first, before the actions of later features.
+    pub const RANK: u32 = 10;
+}
 
 /// The UI of one feature. Every method has a default, so a feature declares only what it shows.
 pub trait FeatureUi {
@@ -131,6 +201,11 @@ pub trait FeatureUi {
     }
 
     fn quick_items(&self) -> Vec<QuickSpec> {
+        Vec::new()
+    }
+
+    /// The actions it offers on a selected text, ready or not.
+    fn selection_actions(&self) -> Vec<SelectionAction> {
         Vec::new()
     }
 
@@ -236,8 +311,9 @@ pub trait FeatureUi {
         None
     }
 
-    /// What applies a stored change of `[<id>] key` at once; `Some(nothing)` when nothing
-    /// needs to, `None` for a key it does not know.
+    /// What applies a stored change of `key` at once, in `[<id>]` or another section its
+    /// `settings` declare; `Some(nothing)` when nothing needs to, `None` for a key it does not
+    /// know.
     fn live(&self, _key: &str) -> Option<fn(&mut App)> {
         None
     }
@@ -272,11 +348,22 @@ impl UiRegistry {
             .collect()
     }
 
-    /// Every choosable quick item, by rank.
+    /// Every quick item, the automatic-only ones too, by rank.
     pub fn quick_items(&self) -> Vec<QuickSpec> {
         let mut items: Vec<QuickSpec> = self.0.iter().flat_map(|ui| ui.quick_items()).collect();
         items.sort_by_key(|item| item.rank);
         items
+    }
+
+    /// Every selection action, by rank, equal ranks in registry order.
+    pub fn selection_actions(&self) -> Vec<SelectionAction> {
+        let mut actions: Vec<SelectionAction> = self
+            .0
+            .iter()
+            .flat_map(|ui| ui.selection_actions())
+            .collect();
+        actions.sort_by_key(|action| action.rank);
+        actions
     }
 
     /// Every widget with the feature it needs, by rank.
@@ -302,5 +389,68 @@ impl UiRegistry {
         self.0
             .iter()
             .find(|ui| ui.quick_items().iter().any(|item| item.id == id))
+    }
+}
+
+/// Every selection action of the app's features, by rank, equal ranks in registry order; none
+/// without a registry.
+pub fn registered_actions(cx: &App) -> Vec<SelectionAction> {
+    cx.try_global::<UiRegistry>()
+        .map(UiRegistry::selection_actions)
+        .unwrap_or_default()
+}
+
+/// The registered selection action `id`, while it is ready.
+pub fn ready_action(id: &str, cx: &App) -> Option<SelectionAction> {
+    registered_actions(cx)
+        .into_iter()
+        .find(|action| action.id == id && (action.ready)(cx))
+}
+
+/// Runs `action` on `given` while it is ready, else nothing but a debug line; whether it ran.
+pub fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) -> bool {
+    let ready = (action.ready)(cx);
+    if ready {
+        (action.run)(given, cx);
+    } else {
+        log::debug!("{} is no longer ready, not run", action.id);
+    }
+    ready
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::testing::register;
+
+    fn action(id: &'static str, ready: bool) -> SelectionAction {
+        SelectionAction {
+            id,
+            title_key: read_given::TITLE_KEY,
+            hint_key: read_given::HINT_KEY,
+            icon: read_given::ICON,
+            rank: read_given::RANK,
+            ready: Rc::new(move |_| ready),
+            run: Rc::new(|_, _| {}),
+        }
+    }
+
+    #[gpui::test]
+    fn ready_action_finds_the_registered_action_by_id_only_while_it_is_ready(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            assert!(ready_action("a.ready", cx).is_none(), "no registry");
+            register(
+                vec![action("a.ready", true), action("b.waiting", false)],
+                cx,
+            );
+            let found = ready_action("a.ready", cx).map(|action| action.id);
+            assert_eq!(found, Some("a.ready"));
+            assert!(ready_action("b.waiting", cx).is_none(), "not ready");
+            assert!(ready_action("c.missing", cx).is_none(), "not registered");
+        });
     }
 }

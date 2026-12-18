@@ -8,9 +8,11 @@ publish.workspace = true
 [dependencies]
 cpal.workspace = true
 rtrb.workspace = true
+toolcrab_engine_kit.workspace = true
 toolcrab_fetch.workspace = true
 toolcrab_platform.workspace = true
 whisper-rs.workspace = true
+wsola.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { workspace = true, features = ["metal"] }

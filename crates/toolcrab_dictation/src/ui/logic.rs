@@ -11,13 +11,13 @@ use std::time::Duration;
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Permission;
+use toolcrab_ui::action_row::Line;
 use toolcrab_ui::calendar::{self, Day};
 use toolcrab_ui::{key, t, tokens};
 
-use super::language_name;
 use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
-use super::panel_actions::{self, ActionLine, FieldShows, Left, ReviewActions};
+use super::panel_actions::{self, FieldShows, Left, ReviewActions};
 use crate::commands::{
     DISMISS_LANGUAGE_HINT, replacement_refusal, voice_command_name, voice_phrase_refusal,
 };
@@ -31,6 +31,7 @@ use crate::service::{
     State,
 };
 use toolcrab_speech::models::Suggestion;
+use toolcrab_ui::i18n::speech_language_name;
 
 /// The list shows at most this many dictations, the newest.
 pub const MAX_ROWS: usize = 200;
@@ -284,12 +285,12 @@ pub fn language_hint(heard: Option<&str>, chosen: &[String]) -> Option<LanguageH
     if chosen.iter().any(|known| known == code) {
         return None;
     }
-    let language = language_name(code);
+    let language = speech_language_name(code);
     let text = match chosen {
         [only] => t!(
             "dictation.language_hint.only",
             language = language,
-            chosen = language_name(only)
+            chosen = speech_language_name(only)
         ),
         _ => t!("dictation.language_hint.several", language = language),
     };
@@ -1007,12 +1008,12 @@ pub fn save_edit(original: &str, typed: &str) -> Save {
 }
 
 /// The text actions of an open row as drawn (`row_actions`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RowActions {
     /// The line of action buttons, Cancel or nothing (`panel_actions::left`).
     pub left: Left,
     /// The line under it: the text model to download, or why the last action gave no text.
-    pub line: Option<ActionLine>,
+    pub line: Option<Line>,
     /// What shows in place of the text or the editor.
     pub shows: FieldShows,
     /// An action works on this dictation: its text is not to be edited, saved or copied now.
@@ -2073,7 +2074,7 @@ mod tests {
 
     #[test]
     fn every_offered_language_can_be_suggested() {
-        for (code, name) in super::super::LANGUAGE_NAMES {
+        for (code, name) in toolcrab_ui::i18n::SPEECH_LANGUAGE_NAMES {
             let others = if code == "en" { ["de"] } else { ["en"] };
             let hint = language_hint(Some(code), &chosen(&others)).unwrap();
             assert_eq!(hint.code, code);
@@ -3915,7 +3916,7 @@ mod tests {
             let absent = state(RewriterState::Absent);
             let row = of(&absent, &done("d", "words"), None).unwrap();
             assert_eq!(row.left, Left::Empty);
-            assert_eq!(row.line, Some(ActionLine::GetModel));
+            assert_eq!(row.line, Some(Line::GetModel));
             let mut failed = state(RewriterState::Ready);
             failed.failure = Some(ActionFailure {
                 id: "d".into(),
@@ -3923,7 +3924,7 @@ mod tests {
                 error: RewriteError::TooLong,
             });
             let row = of(&failed, &done("d", "words"), None).unwrap();
-            assert_eq!(row.line, Some(ActionLine::Failed(RewriteError::TooLong)));
+            assert_eq!(row.line, Some(Line::Failed(RewriteError::TooLong)));
             let other = of(&failed, &done("e", "words"), None).unwrap();
             assert_eq!(other.line, None, "the failure of another dictation");
         }

@@ -23,6 +23,7 @@ mod dirs;
 mod double_tap;
 mod geometry;
 mod hotkey;
+pub mod keeper;
 mod launch;
 pub mod linux;
 pub mod login_item;
@@ -36,6 +37,10 @@ pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
 mod select_gesture;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod select_read;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod selection_text;
 pub mod sizes;
 pub mod spectrum;
 pub mod tray_mark;
@@ -65,8 +70,9 @@ pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};
 pub use geometry::{
     Caret, CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, MAX_FIELD_HEIGHT,
-    bottom_centre, caret_clearance, caret_known, caret_side, click_anchor, display_holding,
-    display_under, near_caret,
+    SELECTION_REACH, below_selection, bottom_centre, caret_clearance, caret_known, caret_side,
+    click_anchor, display_holding, display_under, near_caret, near_selection, preferred_side,
+    pushed_in, within_reach,
 };
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
@@ -87,7 +93,9 @@ pub use own_program::{appimage_program, lasting_program, own_appimage};
 pub use process::{
     ForceNeeded, Pid, StopMode, app_label, listen_address, nul_separated, walk_to_app,
 };
-pub use select_gesture::{DRAG_MIN, GestureInput, SETTLE, SelectGesture, pump_gestures};
+pub use select_gesture::{
+    DRAG_MIN, GestureInput, SETTLE, SelectGesture, pump_gestures, pump_gestures_except,
+};
 
 /// Mouse button that clicked the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,6 +384,40 @@ pub fn exclude_from_backup(dir: &std::path::Path) -> Result<(), BackupExclusionE
     }
 }
 
+/// Makes `dir` (the owner's only) and asks the OS to leave it out of backups; call it at every
+/// start, as a folder made anew has lost the flag. A failure is logged and changes nothing
+/// else; an OS without such a flag is no failure.
+pub fn keep_out_of_backups(dir: &std::path::Path) {
+    keep_out_of_backups_with(dir, exclude_from_backup);
+}
+
+/// `keep_out_of_backups` with `exclude` in place of the OS call, for a caller whose tests stand
+/// in for it.
+pub fn keep_out_of_backups_with(
+    dir: &std::path::Path,
+    exclude: impl FnOnce(&std::path::Path) -> Result<(), BackupExclusionError>,
+) {
+    let result = owner_only::create_dirs(dir)
+        .map_err(|error| {
+            BackupExclusionError::Failed(format!("cannot create {}: {error}", dir.display()))
+        })
+        .and_then(|()| exclude(dir));
+    if let Some(note) = backup_note(dir, &result) {
+        log::warn!("{note}");
+    }
+}
+
+/// The log line for a backup exclusion of `dir`: none when it worked or the OS has no such flag.
+fn backup_note(dir: &std::path::Path, result: &Result<(), BackupExclusionError>) -> Option<String> {
+    match result {
+        Ok(()) | Err(BackupExclusionError::Unsupported) => None,
+        Err(BackupExclusionError::Failed(reason)) => Some(format!(
+            "{} is not excluded from backups: {reason}",
+            dir.display()
+        )),
+    }
+}
+
 /// What one copy put on the pasteboard, already reduced to the one form worth keeping.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PasteboardContent {
@@ -529,6 +571,15 @@ pub trait Pasteboard: Send {
     /// changed nothing says so (`is_pasteboard_untouched`).
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()>;
 
+    /// `write` of `text` as plain text, with no formatting.
+    fn write_text(&self, text: &str, concealed: bool) -> Result<()> {
+        self.write(
+            &PasteboardContent::Text(text.to_string()),
+            &RichText::default(),
+            concealed,
+        )
+    }
+
     /// Empties the pasteboard, so it reads as `PasteboardRead::Empty` and nothing pastes. Bumps
     /// the change count like a write. Fails where unsupported (the default).
     fn clear(&self) -> Result<()> {
@@ -573,6 +624,22 @@ pub trait Pasteboard: Send {
             .as_ref()
             .filter(|put| put.count == count)
             .map(|put| (put.content.clone(), put.rich.clone()))
+    }
+
+    /// Records that Toolcrab's concealed copy at change count `count` stands for `earlier`, what
+    /// the pasteboard held before it (`keeper::copy_keeping`); one record, the newest. Apart
+    /// from `put_back_content`, which never answers for it.
+    fn keep_earlier(&self, count: i64, earlier: &keeper::Earlier) {
+        *lock_kept() = Some((count, earlier.clone()));
+    }
+
+    /// What `keep_earlier` recorded, while the change count is still `count`; `None` for any
+    /// other concealed content.
+    fn kept_earlier(&self, count: i64) -> Option<keeper::Earlier> {
+        lock_kept()
+            .as_ref()
+            .filter(|(at, _)| *at == count)
+            .map(|(_, earlier)| earlier.clone())
     }
 
     /// Writes what `put_back` wrote back as a plain copy while it is still on the pasteboard,
@@ -670,6 +737,15 @@ struct PutBack {
 fn lock_put_back() -> std::sync::MutexGuard<'static, Option<PutBack>> {
     PUT_BACK
         .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The last `Pasteboard::keep_earlier` on the system clipboard: the change count right after
+/// the kept copy and what it stands for. Process-wide, as `PUT_BACK`.
+static KEPT: std::sync::Mutex<Option<(i64, keeper::Earlier)>> = std::sync::Mutex::new(None);
+
+fn lock_kept() -> std::sync::MutexGuard<'static, Option<(i64, keeper::Earlier)>> {
+    KEPT.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -777,6 +853,43 @@ pub fn grab_escape(on_press: Box<dyn Fn() + Send>) -> Result<Box<dyn HotkeyRegis
     {
         let _ = (escape, on_press);
         Err(Unsupported("a system-wide Escape").into())
+    }
+}
+
+/// Calls `on_press` on the main thread at each Escape pressed, key repeats aside, in the app in
+/// front and in Toolcrab's own windows, without taking the key from them, until the result is
+/// dropped. On macOS other apps' presses need the Accessibility permission; without it they go
+/// unseen. macOS and Windows. Main thread only.
+pub fn watch_escape(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistration>> {
+    #[cfg(target_os = "macos")]
+    return macos::watch_escape(on_press);
+
+    #[cfg(target_os = "windows")]
+    return windows::watches::watch_escape(on_press);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = on_press;
+        Err(Unsupported("watching Escape").into())
+    }
+}
+
+/// Calls `on_press` on the main thread at each key that goes down, key repeats included, in the
+/// app in front and in Toolcrab's own windows, without taking the key from them, until the
+/// result is dropped; which key it was is not told. A modifier alone is no key-down, nor, on
+/// Windows, a key Toolcrab itself sent. On macOS other apps' keys need the Accessibility
+/// permission; without it they go unseen. macOS and Windows. Main thread only.
+pub fn watch_key_downs(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistration>> {
+    #[cfg(target_os = "macos")]
+    return macos::watch_key_downs(on_press);
+
+    #[cfg(target_os = "windows")]
+    return windows::watches::watch_key_downs(on_press);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = on_press;
+        Err(Unsupported("watching key presses").into())
     }
 }
 
@@ -1171,6 +1284,29 @@ pub fn caret() -> Option<Caret> {
     caret.filter(|caret: &Caret| caret_known(caret.caret))
 }
 
+/// The rect of the front app's current text selection on screen, in the global points of
+/// `displays` that `caret` and `set_panel_frame` use, as the app reports it (all the selected
+/// lines): of the focused element, else of the element at `at` (where the selecting button went
+/// up, `SelectionEnd::at`) or one of its parents. `None` when none gives a finite rect with an
+/// area, without the Accessibility permission (macOS), where `selection_copy` is not usable
+/// (Windows), and always elsewhere. Asks the apps, which may answer slowly: not for the main
+/// thread.
+pub fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
+    #[cfg(target_os = "macos")]
+    let rect = macos::selection_bounds(at);
+
+    #[cfg(target_os = "windows")]
+    let rect = windows::selection::selection_bounds(at);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let rect = {
+        let _ = at;
+        None
+    };
+
+    rect.filter(|rect: &ScreenRect| geometry::solid(*rect))
+}
+
 /// Whether `caret` needs `accessibility` (macOS); elsewhere it needs no permission or is
 /// not offered (`caret_position`).
 pub fn caret_needs_accessibility() -> bool {
@@ -1537,6 +1673,27 @@ pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<d
     }
 }
 
+/// An active app-activation watch; dropping it stops it.
+pub trait ActivationWatch {}
+
+/// Calls `on_activate` on the main thread each time an app other than Toolcrab becomes the
+/// active app, as the system announces it (macOS; Windows: a window of it comes to the front,
+/// the shell's passing Alt+Tab and Win+Tab windows aside); `Unsupported` elsewhere. Main thread
+/// only.
+pub fn watch_activations(on_activate: Box<dyn Fn() + Send>) -> Result<Box<dyn ActivationWatch>> {
+    #[cfg(target_os = "macos")]
+    return Ok(macos::watch_activations(on_activate));
+
+    #[cfg(target_os = "windows")]
+    return windows::watches::watch_activations(on_activate);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = on_activate;
+        Err(Unsupported("app activation watching").into())
+    }
+}
+
 /// Whether selected text can be edited where it is selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Editability {
@@ -1546,6 +1703,13 @@ pub enum Editability {
     ReadOnly,
     /// The system does not tell; treated as a text field.
     Unknown,
+}
+
+impl Editability {
+    /// Whether the place takes text, as a text field does: `Editable` or `Unknown`.
+    pub fn takes_text(self) -> bool {
+        self != Self::ReadOnly
+    }
 }
 
 /// The user finished a selection gesture in some app (`SelectionSource::watch`).
@@ -1559,6 +1723,32 @@ pub struct SelectionEnd {
     pub from: Option<(f64, f64)>,
     /// What the window under the press did during the gesture (`press_window`).
     pub window: PressWindow,
+    /// What the button did to make the selection.
+    pub kind: GestureKind,
+}
+
+/// What the left button did to end a selection gesture (`select_gesture::SelectGesture`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GestureKind {
+    /// Not told: the mouse is not watched, or the system told the selection itself.
+    #[default]
+    Unknown,
+    /// One press dragged at least `select_gesture::DRAG_MIN`, without Shift.
+    Drag,
+    /// A double or triple click (dragged after or not) or a Shift-click: a newer click of the
+    /// same chain may still follow.
+    Other,
+    /// A plain click: one press and release with no drag and no Shift; it may have selected a
+    /// whole field.
+    Click,
+}
+
+/// The fewest characters (without the surrounding whitespace) a copied selection has.
+pub const MIN_CHARS: usize = 2;
+
+/// Whether `text` has fewer than `MIN_CHARS` characters without the surrounding whitespace.
+pub fn too_short(text: &str) -> bool {
+    text.trim().chars().nth(MIN_CHARS - 1).is_none()
 }
 
 /// Where a selection gesture's press landed and whether a window moved under it
@@ -1583,6 +1773,10 @@ pub struct WindowFrame {
     /// The system's window number, stable while the window lives.
     pub id: u32,
     pub frame: ScreenRect,
+    /// It covers a whole display with no title bar, as a full-screen app or video does (a
+    /// maximised window keeps its title bar). The OS layer tells it; where it does not (macOS),
+    /// false.
+    pub full_screen: bool,
 }
 
 /// What a selection watch reports (`SelectionSource::watch`).
@@ -1590,9 +1784,10 @@ pub struct WindowFrame {
 pub enum SelectionGesture {
     /// A selection gesture finished.
     Selected(SelectionEnd),
-    /// A plain left click: a press and release with no drag that ends no selection (the first
-    /// click of a double click included). Where the system tells selections itself, never.
-    Click,
+    /// A plain left click: a press and release with no drag and no Shift (the first click of a
+    /// double click included). Its end has both points, the `press_window` verdict and
+    /// `kind: Click`; it is due at the release. Where the system tells selections itself, never.
+    Click(SelectionEnd),
 }
 
 /// Text selected in another app (`SelectionSource::read`).
@@ -1603,6 +1798,36 @@ pub struct SelectionRead {
     /// The app the text is selected in; `None` when unknown.
     pub app: Option<AppId>,
     pub editability: Editability,
+    /// The page blocks `text` spans, in order, as the app's accessibility tells them; empty when
+    /// the source tells no structure. When not empty: ends strictly ascending, each on a char
+    /// boundary of `text`, the last one `text.len()`.
+    pub blocks: Vec<TextBlock>,
+}
+
+/// One block of a selection's text (`SelectionRead::blocks`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextBlock {
+    /// Byte offset into `SelectionRead::text` where the block ends. Its text runs from the
+    /// previous block's end (0 for the first) to here, the whitespace before the next block
+    /// included.
+    pub end: usize,
+    pub kind: BlockKind,
+    /// Bytes at the block's start that are the list marker the app reports as its own element
+    /// ("• ", "1. ", its space included), checked to be what the text starts with. 0 when the
+    /// app reports none, when the selection starts past it, and for every kind but
+    /// [`BlockKind::ListItem`]. Never past the block's end; always on a char boundary.
+    pub marker: usize,
+}
+
+/// What a block of a page is, as the app's accessibility reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockKind {
+    /// Anything not told to be one of the others.
+    Text,
+    Heading,
+    /// An item of a list; the marker the app gives as text stays in its text
+    /// ([`TextBlock::marker`]).
+    ListItem,
 }
 
 /// What `SelectionSource::read` found.
@@ -1613,6 +1838,19 @@ pub enum Selected {
     /// No text could be read, yet the app in front offers its own Copy now (macOS: its menu
     /// item with the key equivalent Command-C is enabled); `SelectionSource::press_copy`.
     CanCopy(CopyOffer),
+}
+
+/// What `SelectionSource::read_click` found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClickRead {
+    /// The click left the whole value of the text field it landed in selected; no blocks.
+    Selected(SelectionRead),
+    /// It landed in a single-line text field that holds text and shows no selection yet: the
+    /// app may select all of it a moment later, so the caller may ask once more after a short
+    /// wait.
+    Soon,
+    /// Anything else.
+    Nothing,
 }
 
 /// The app in front offers its own Copy (`Selected::CanCopy`).
@@ -1645,17 +1883,22 @@ pub enum CopyFocus {
 /// An active selection watch; dropping it stops it.
 pub trait SelectionWatch {}
 
+/// Keeps other apps' selections readable (`SelectionSource::hold`); dropping it lets go.
+pub trait SelectionHold {}
+
+impl SelectionHold for () {}
+
 /// Text selections in other apps, for copy on select: when the user finished one and what it
 /// holds. Never sends a key press; on macOS `press_copy` presses another app's own Copy menu
 /// item through Accessibility. Offered where `selection_copy` is.
 ///
-/// macOS changes other apps while a watch is alive, once per process: an app gets an app-wide
-/// switch that builds its Accessibility tree when it comes to the front (or is in front when
-/// the watch starts), a Chromium browser always and any other app when it tells no focused
-/// element, and again at a read that finds no focused element. A Chromium browser gets
-/// `AXEnhancedUserInterface`, any other app `AXManualAccessibility` (Electron). A switch that
-/// was already on is left alone; those it switched on are switched off when the last watch
-/// stops.
+/// macOS changes other apps while a watch or a hold is alive in the process, once per process:
+/// an app gets an app-wide switch that builds its Accessibility tree when it comes to the front
+/// (or is in front when the watch or hold starts), a Chromium browser always and any other app
+/// when it tells no focused element, and again at a read that finds no focused element. A
+/// Chromium browser gets `AXEnhancedUserInterface`, any other app `AXManualAccessibility`
+/// (Electron). A switch that was already on is left alone; those it switched on are switched
+/// off when the last watch or hold stops.
 pub trait SelectionSource: Send + Sync {
     /// Calls `on_gesture`, on a thread of the watch's own, after each finished selection gesture
     /// (a drag, a double or triple click, a Shift-click: `SelectGesture`; X11: a new PRIMARY
@@ -1666,15 +1909,46 @@ pub trait SelectionSource: Send + Sync {
         on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
     ) -> Result<Box<dyn SelectionWatch>>;
 
+    /// Keeps selections readable by `read` while the hold lives, as a watch does, without
+    /// watching any gesture (macOS: the tree switches above, apps coming to the front followed
+    /// through the main run loop). Elsewhere nothing is needed (the default).
+    fn hold(&self) -> Box<dyn SelectionHold> {
+        Box::new(())
+    }
+
     /// The text selected now, looked up from `end` (the focused element, else the one at
     /// `end.at` and its parents; macOS: its selected text, else the string of its selected
-    /// range or text markers); else `CanCopy` when the app in front, where `end` lies, is not
-    /// Toolcrab and has its own Copy enabled, unless the gesture worked a control there (a
-    /// scrollbar, a button, a row; macOS only). `Ok(None)` when nothing is selected
-    /// or the text is in a password field, which is never read nor copied; an error without
-    /// the permission it needs (macOS: `accessibility`). Asks the app, which may hang: blocks
-    /// up to about half a second, never on the main thread.
+    /// range or text markers; Windows: its text pattern's selection); else, on macOS only,
+    /// `CanCopy` when the app in front, where `end` lies, is not Toolcrab and has its own Copy
+    /// enabled, unless the gesture worked a control there (a scrollbar, a button, a row).
+    /// `Ok(None)` when nothing is selected or the text is in a password field (Windows: also
+    /// where an element does not tell whether it is one), which is never read nor copied; an
+    /// error without the permission it needs (macOS: `accessibility`). Asks the app, which may
+    /// hang: blocks up to about half a second, never on the main thread.
     fn read(&self, end: SelectionEnd) -> Result<Option<Selected>>;
+
+    /// Whether the plain click `end` (both points known) left the whole value of the text field
+    /// it landed in selected: asks only the focused element, a text field whose frame holds the
+    /// press and the release, for its selected range, its length and then its selected text.
+    /// Never offers the app's Copy, never switches an app's Accessibility tree on, never retries
+    /// nor waits; a password field is never read (Windows compares the selection's ends with the
+    /// field's instead of counting). An error without the permission it needs (macOS:
+    /// `accessibility`). Asks the app, which may hang: blocks up to about half a second, never on
+    /// the main thread. Off macOS and Windows always `Nothing` (the default).
+    fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
+        let _ = end;
+        Ok(ClickRead::Nothing)
+    }
+
+    /// Whether the gesture `end` was pressed in the text field that has the focus now (macOS:
+    /// the focused element is no password field, has a text field role and its frame holds
+    /// `end.from`; Windows: an edit control or an editable document); `false` where unknown,
+    /// without the permission or on any failed call. Asks the app, which may hang: never on the
+    /// main thread. Off macOS and Windows always `false` (the default).
+    fn pressed_in_field(&self, end: SelectionEnd) -> bool {
+        let _ = end;
+        false
+    }
 
     /// Presses the Copy of `offer`'s app, so the app itself copies its selection to the
     /// clipboard (macOS: `AXPress` on its menu item; no key event is sent); whether it was
@@ -1685,9 +1959,9 @@ pub trait SelectionSource: Send + Sync {
         Ok(false)
     }
 
-    /// Whether the key that copies (macOS: Command) is held right now, so a clipboard change
-    /// seen now is more likely the user's own copy than a pressed Copy's. False where unknown
-    /// (the default).
+    /// Whether the key that copies (macOS: Command; Windows: Ctrl) is held right now, so a
+    /// clipboard change seen now is more likely the user's own copy than a pressed Copy's.
+    /// False where unknown (the default).
     fn copy_key_held(&self) -> bool {
         false
     }
@@ -1698,14 +1972,18 @@ pub trait SelectionSource: Send + Sync {
     }
 
     /// The app in front and how long ago this source set about switching its tree on (see
-    /// above), while it may still be being built; `None` otherwise (the default).
+    /// above; Windows: first asked it, while its reads found nothing), while it
+    /// may still be being built; `None` otherwise (the default).
     fn warming(&self) -> Option<(Pid, Duration)> {
         None
     }
 }
 
-/// At quit, after every selection watch stopped: waits up to `within` for what they still undo
-/// in other apps (macOS: the Accessibility tree flags), so it is done before the process ends.
+/// At quit, after every selection watch and hold stopped: waits up to `within` for what they
+/// still undo in other apps (macOS: the Accessibility tree flags), so it is done before the
+/// process ends. Elsewhere nothing is left: UI Automation (Windows) changes nothing in the apps
+/// it reads. A stopped watch's gesture thread is not waited for: it ends by itself once its
+/// event channel closes, and it changes nothing in other apps.
 pub fn finish_selection_work(within: Duration) {
     #[cfg(target_os = "macos")]
     macos::finish_tree_work(within);
@@ -1723,6 +2001,11 @@ pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
         return Ok(Box::new(linux::primary::X11Selection));
     }
 
+    #[cfg(target_os = "windows")]
+    if capabilities().selection_copy.usable() {
+        return Ok(Box::new(windows::selection::WindowsSelection));
+    }
+
     #[cfg(not(target_os = "macos"))]
     Err(Unsupported("reading the selection in other apps").into())
 }
@@ -1733,13 +2016,15 @@ pub fn selection_needs_accessibility() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Whether `SelectionRead::editability` can be other than `Unknown` (macOS); X11 never tells.
+/// Whether `SelectionRead::editability` can be other than `Unknown` (macOS, Windows); X11
+/// never tells.
 pub fn selection_tells_editability() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
 /// A `SelectionSource` a test drives: `end` and `click` reach the live watch, `read` answers what
-/// `select` set and logs the end it was asked with. Clones share one state.
+/// `select` set, `read_click` what `select_on_click` set and `pressed_in_field` what
+/// `press_in_field` set, each logging the end it was asked with. Clones share one state.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Default)]
 pub struct FakeSelection(std::sync::Arc<std::sync::Mutex<FakeSelectionState>>);
@@ -1753,6 +2038,10 @@ struct FakeSelectionState {
     watch: Option<OnSelectionEnd>,
     selected: Option<Selected>,
     reads: Vec<SelectionEnd>,
+    clicked: Option<ClickRead>,
+    click_reads: Vec<SelectionEnd>,
+    in_field: bool,
+    field_asks: Vec<SelectionEnd>,
     on_press: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     presses: usize,
     copy_key: bool,
@@ -1794,9 +2083,18 @@ impl FakeSelection {
         self.report(SelectionGesture::Selected(end))
     }
 
-    /// Reports a plain `Click` to the live watch, if there is one (`true`).
+    /// Reports a plain `Click` with a default end of kind `Click` to the live watch, if there is
+    /// one (`true`).
     pub fn click(&self) -> bool {
-        self.report(SelectionGesture::Click)
+        self.click_at(SelectionEnd {
+            kind: GestureKind::Click,
+            ..SelectionEnd::default()
+        })
+    }
+
+    /// Reports `Click(end)` to the live watch, if there is one (`true`).
+    pub fn click_at(&self, end: SelectionEnd) -> bool {
+        self.report(SelectionGesture::Click(end))
     }
 
     fn report(&self, gesture: SelectionGesture) -> bool {
@@ -1810,6 +2108,26 @@ impl FakeSelection {
     /// The ends `read` was asked with, oldest first.
     pub fn reads(&self) -> Vec<SelectionEnd> {
         self.0.lock().unwrap().reads.clone()
+    }
+
+    /// What `read_click` answers from now on (`Nothing` until set).
+    pub fn select_on_click(&self, clicked: ClickRead) {
+        self.0.lock().unwrap().clicked = Some(clicked);
+    }
+
+    /// The ends `read_click` was asked with, oldest first.
+    pub fn click_reads(&self) -> Vec<SelectionEnd> {
+        self.0.lock().unwrap().click_reads.clone()
+    }
+
+    /// What `pressed_in_field` answers from now on (`false` until set).
+    pub fn press_in_field(&self, inside: bool) {
+        self.0.lock().unwrap().in_field = inside;
+    }
+
+    /// The ends `pressed_in_field` was asked with, oldest first.
+    pub fn field_asks(&self) -> Vec<SelectionEnd> {
+        self.0.lock().unwrap().field_asks.clone()
     }
 }
 
@@ -1849,6 +2167,18 @@ impl SelectionSource for FakeSelection {
         let mut state = self.0.lock().unwrap();
         state.reads.push(end);
         Ok(state.selected.clone())
+    }
+
+    fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
+        let mut state = self.0.lock().unwrap();
+        state.click_reads.push(end);
+        Ok(state.clicked.clone().unwrap_or(ClickRead::Nothing))
+    }
+
+    fn pressed_in_field(&self, end: SelectionEnd) -> bool {
+        let mut state = self.0.lock().unwrap();
+        state.field_asks.push(end);
+        state.in_field
     }
 
     fn press_copy(&self, _offer: &CopyOffer) -> Result<bool> {
@@ -1916,19 +2246,61 @@ pub fn set_overlay_frame(
     }
 }
 
+/// Where a panel window's last picture stays while its frame changes and GPUI has not drawn the
+/// new size yet (`set_panel_frame`): the corner or edge its content is laid out from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Held {
+    /// The middle of the bottom edge.
+    #[default]
+    BottomCentre,
+    BottomLeft,
+    TopLeft,
+}
+
 /// Places a small always-on-top window at `frame` (top-left coordinates) at the overlay's level
 /// and on every Space, which never activates the app and never becomes the key window by a
 /// click, so the keyboard stays with the app that had it. Unlike `set_overlay_frame` it does
 /// not make the window the island overlay. Available where `overlay_windows` is usable. On macOS
 /// the frame is applied on the next run-loop turn, and a window opened hidden is shown then;
-/// until GPUI draws the new size, the last frame stays unscaled at the window's bottom edge, so
-/// content laid out from the bottom keeps its place. Main thread only.
+/// until GPUI draws the new size, the last frame stays unscaled at the place `held` names, so
+/// content laid out from that place keeps it. Elsewhere `held` is ignored. Main thread only.
 pub fn set_panel_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
+    held: Held,
 ) -> Result<()> {
     #[cfg(target_os = "macos")]
-    return macos::set_panel_frame(window, frame);
+    return macos::set_panel_frame(window, frame, held, false);
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = held;
+
+    #[cfg(target_os = "linux")]
+    return linux::set_overlay_frame(window, frame);
+
+    #[cfg(target_os = "windows")]
+    return windows::overlay::set_panel_frame(window, frame);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (window, frame);
+        Err(Unsupported("overlay windows").into())
+    }
+}
+
+/// Places a window like `set_panel_frame`, one level above the other overlay windows on macOS,
+/// so it shows in front of them whichever was placed last (a tooltip of a panel). Elsewhere the
+/// same as `set_panel_frame`. Main thread only.
+pub fn set_tip_frame(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    frame: ScreenRect,
+    held: Held,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_panel_frame(window, frame, held, true);
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = held;
 
     #[cfg(target_os = "linux")]
     return linux::set_overlay_frame(window, frame);
@@ -2867,6 +3239,53 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn too_short_counts_the_characters_without_the_surrounding_whitespace() {
+        use super::{MIN_CHARS, too_short};
+        let short = "a".repeat(MIN_CHARS - 1);
+        for (text, want) in [
+            (String::new(), true),
+            ("   ".into(), true),
+            (short.clone(), true),
+            (format!("  {short}\n"), true),
+            ("é".repeat(MIN_CHARS - 1), true),
+            ("é".repeat(MIN_CHARS), false),
+            (format!(" {} ", "b".repeat(MIN_CHARS)), false),
+        ] {
+            assert_eq!(too_short(&text), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_field_and_an_unknown_place_take_text() {
+        use super::Editability;
+        assert!(Editability::Editable.takes_text());
+        assert!(Editability::Unknown.takes_text(), "treated as a text field");
+        assert!(!Editability::ReadOnly.takes_text());
+    }
+
+    #[test]
+    fn only_a_failed_backup_exclusion_is_logged() {
+        use super::{BackupExclusionError, backup_note};
+        let dir = std::path::Path::new("/tmp/history");
+        assert_eq!(backup_note(dir, &Ok(())), None);
+        assert_eq!(
+            backup_note(dir, &Err(BackupExclusionError::Unsupported)),
+            None,
+            "an OS without the flag is no error"
+        );
+        let note = backup_note(
+            dir,
+            &Err(BackupExclusionError::Failed("disk says no".into())),
+        );
+        assert!(
+            note.as_deref().is_some_and(|note| note
+                .starts_with("/tmp/history is not excluded from backups: ")
+                && note.contains("disk says no")),
+            "{note:?}"
+        );
+    }
+
+    #[test]
     fn only_a_busy_or_untouched_write_error_says_the_clipboard_was_not_changed() {
         let plain = anyhow::anyhow!("the formatting was not written");
         assert!(!is_pasteboard_untouched(&plain));
@@ -3137,6 +3556,59 @@ mod tests {
     }
 
     #[test]
+    fn the_fake_selection_answers_a_click_read_with_what_was_set_and_logs_its_ends() {
+        let fake = FakeSelection::default();
+        let first = SelectionEnd {
+            at: Some((3.0, 4.0)),
+            from: Some((3.0, 4.0)),
+            kind: GestureKind::Click,
+            ..SelectionEnd::default()
+        };
+        assert_eq!(
+            fake.read_click(first).unwrap(),
+            ClickRead::Nothing,
+            "the default"
+        );
+        let whole = SelectionRead {
+            text: "a field".into(),
+            app: None,
+            editability: Editability::Editable,
+            blocks: Vec::new(),
+        };
+        fake.select_on_click(ClickRead::Selected(whole.clone()));
+        let second = SelectionEnd {
+            at: Some((5.0, 6.0)),
+            ..first
+        };
+        assert_eq!(fake.read_click(second).unwrap(), ClickRead::Selected(whole));
+        fake.select_on_click(ClickRead::Soon);
+        assert_eq!(fake.read_click(second).unwrap(), ClickRead::Soon);
+        assert_eq!(fake.click_reads(), vec![first, second, second]);
+        assert!(fake.reads().is_empty(), "a click read is not a read");
+    }
+
+    #[test]
+    fn the_fake_selection_answers_a_field_press_with_what_was_set_and_logs_its_ends() {
+        let fake = FakeSelection::default();
+        let first = SelectionEnd {
+            from: Some((3.0, 4.0)),
+            window: PressWindow::TitleBar,
+            kind: GestureKind::Drag,
+            ..SelectionEnd::default()
+        };
+        assert!(!fake.pressed_in_field(first), "the default");
+        fake.press_in_field(true);
+        let second = SelectionEnd {
+            from: Some((5.0, 6.0)),
+            ..first
+        };
+        assert!(fake.pressed_in_field(second));
+        assert_eq!(fake.field_asks(), vec![first, second]);
+        assert!(fake.reads().is_empty(), "no read");
+        assert!(fake.click_reads().is_empty(), "no click read");
+    }
+
+    #[test]
     fn the_fake_selection_reaches_only_the_live_watch_and_logs_its_reads() {
         let fake = FakeSelection::default();
         let end = SelectionEnd {
@@ -3149,6 +3621,7 @@ mod tests {
             text: "two words".into(),
             app: None,
             editability: Editability::ReadOnly,
+            blocks: Vec::new(),
         };
         fake.select(Some(selected.clone()));
         let (sent, ended) = std::sync::mpsc::channel();
@@ -3180,7 +3653,24 @@ mod tests {
             SelectionGesture::Selected(none)
         );
         assert!(fake.click());
-        assert_eq!(later_ended.try_recv().unwrap(), SelectionGesture::Click);
+        assert_eq!(
+            later_ended.try_recv().unwrap(),
+            SelectionGesture::Click(SelectionEnd {
+                kind: GestureKind::Click,
+                ..none
+            })
+        );
+        let clicked = SelectionEnd {
+            at: Some((5.0, 6.0)),
+            from: Some((5.0, 6.0)),
+            window: PressWindow::Content,
+            kind: GestureKind::Click,
+        };
+        assert!(fake.click_at(clicked));
+        assert_eq!(
+            later_ended.try_recv().unwrap(),
+            SelectionGesture::Click(clicked)
+        );
         assert!(ended.try_recv().is_err());
         drop(second);
         assert!(!fake.end(end), "stopped");

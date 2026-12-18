@@ -13,18 +13,21 @@ use toolcrab_core::{CommandSpec, Effect, LogArgs};
 use toolcrab_platform::Permission;
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::MODELS;
+use toolcrab_text_service::commands::{model_state_word, text_model_ids, text_model_status};
+use toolcrab_ui::action_row::ACTION_NO_MODEL;
 use toolcrab_ui::key;
 
+#[cfg(test)]
+use crate::service::ModelState;
 use crate::service::actions::{self, ActionError};
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
 use crate::service::store::{civil_from_days, days_from_civil};
-use crate::service::text_model::text_model;
 use crate::service::voice;
 use crate::service::{
-    Action, CommandError, Dictation, EntryError, Error, MicProblem, ModelKind, ModelRefusal,
-    ModelState, NameError, OwnCommand, PhraseError, Refusal, Replacement, RewriteError,
-    RewriterState, Snapshot, SpeakerProblem, Tag, TextModels, UserPhrase,
+    Action, CommandError, Dictation, EntryError, Error, MicProblem, ModelRefusal, NameError,
+    OwnCommand, PhraseError, Refusal, Replacement, RewriterState, Snapshot, SpeakerProblem, Tag,
+    UserPhrase,
 };
 
 pub const TOGGLE: &str = "dictation.toggle";
@@ -49,7 +52,7 @@ pub const PLAY_STOP: &str = "dictation.play_stop";
 pub const MODEL_DOWNLOAD: &str = "dictation.model_download";
 pub const MODEL_CANCEL: &str = "dictation.model_cancel";
 pub const MODEL_DELETE: &str = "dictation.model_delete";
-/// The text model's file (`service::text_model`); it is chosen by the setting `text_model`.
+/// The text model's file (`service::text_model`); it is chosen by the setting `text.model`.
 pub const TEXT_MODEL_DOWNLOAD: &str = "dictation.text_model_download";
 pub const TEXT_MODEL_CANCEL: &str = "dictation.text_model_cancel";
 pub const TEXT_MODEL_DELETE: &str = "dictation.text_model_delete";
@@ -102,13 +105,8 @@ pub const ACTION_EMPTY_INSTRUCTION: &str = key!("dictation.action.empty_instruct
 pub const ACTION_INSTRUCTION_TOO_LONG: &str = key!("dictation.action.instruction_too_long");
 pub const ACTION_TOO_MANY: &str = key!("dictation.action.too_many");
 pub const ACTION_BUILTIN: &str = key!("dictation.action.builtin");
-pub const ACTION_NO_MODEL: &str = key!("dictation.action.no_model");
 pub const ACTION_RUNNING: &str = key!("dictation.action.running");
 pub const ACTION_NOTHING_TO_UNDO: &str = key!("dictation.action.nothing_to_undo");
-/// The UI texts of a text action that gave no text (`action_failure_text`).
-pub const ACTION_TOO_LONG: &str = key!("dictation.action.too_long");
-pub const ACTION_EMPTY_RESULT: &str = key!("dictation.action.empty_result");
-pub const ACTION_FAILED: &str = key!("dictation.action.failed");
 
 /// The UI texts of a refused tag name (`NameError`).
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
@@ -280,21 +278,6 @@ fn model_ids() -> String {
     MODELS.iter().map(|m| m.id).collect::<Vec<_>>().join(", ")
 }
 
-/// The ids of the text models, for the CLI and agents.
-fn text_model_ids() -> String {
-    ModelKind::ALL.map(ModelKind::id).join(", ")
-}
-
-/// The text model `id` names; `None` for an empty one.
-pub fn text_kind(id: &str) -> Result<Option<ModelKind>, String> {
-    if id.is_empty() {
-        return Ok(None);
-    }
-    ModelKind::from_id(id)
-        .map(Some)
-        .ok_or_else(|| format!("No text model `{id}`; the ids are {}.", text_model_ids()))
-}
-
 fn text_model_download_spec() -> CommandSpec {
     CommandSpec {
         name: TEXT_MODEL_DOWNLOAD.into(),
@@ -309,7 +292,7 @@ fn text_model_download_spec() -> CommandSpec {
                     "type": "string",
                     "description": format!(
                         "The model's id: {}. Without it, the chosen one (setting \
-                         dictation.text_model).",
+                         text.model).",
                         text_model_ids()
                     ),
                 },
@@ -1319,24 +1302,9 @@ pub fn action_refusal(locale: &str, error: &ActionError) -> String {
         }
         ActionError::TooSmallModel(id) => format!(
             "The chosen text model is too small for the text action `{id}`; choose a larger one \
-             in the setting dictation.text_model."
+             in the setting text.model."
         ),
     }
-}
-
-/// The sentence for a text action that gave no text (`Snapshot::action_failure`), in
-/// `locale`; `None` for a cancel.
-pub fn action_failure_text(locale: &str, error: &RewriteError) -> Option<String> {
-    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
-        toolcrab_ui::i18n::text_in(locale, key, args)
-    };
-    Some(match error {
-        RewriteError::Cancelled => return None,
-        RewriteError::NoModel => text(ACTION_NO_MODEL, &[]),
-        RewriteError::TooLong => text(ACTION_TOO_LONG, &[]),
-        RewriteError::Empty => text(ACTION_EMPTY_RESULT, &[]),
-        RewriteError::Failed(why) => text(ACTION_FAILED, &[("reason", why)]),
-    })
 }
 
 /// The answer of a voice phrase call that names `entry`.
@@ -1515,38 +1483,6 @@ fn mic_word(problem: &MicProblem) -> Value {
     }
 }
 
-fn model_state_word(state: &ModelState) -> Value {
-    match state {
-        ModelState::Missing => json!({ "state": "missing" }),
-        ModelState::Downloading { done, total } => {
-            json!({ "state": "downloading", "done_bytes": done, "total_bytes": total })
-        }
-        ModelState::Ready => json!({ "state": "ready" }),
-        ModelState::Failed(why) => json!({ "state": "failed", "reason": why.detail }),
-    }
-}
-
-/// The `text_model` part of `status`: the chosen and the advised model, and each model's file
-/// and whether it is in memory.
-fn text_model_status(text: &TextModels) -> Value {
-    let models: Vec<Value> = text
-        .models
-        .iter()
-        .map(|model| {
-            let mut word = model_state_word(&model.state);
-            word["id"] = json!(model.kind.id());
-            word["bytes"] = json!(text_model(model.kind).file.bytes);
-            word["in_memory"] = json!(text.loaded == Some(model.kind));
-            word
-        })
-        .collect();
-    json!({
-        "chosen": text.chosen.id(),
-        "advised": text.advised.map(ModelKind::id),
-        "models": models,
-    })
-}
-
 /// `status`: what records for how long (`elapsed`, without the pauses), whether and how long it
 /// is paused (`paused_for`), the speech and the text model, the microphone and how many
 /// dictations.
@@ -1651,6 +1587,7 @@ pub fn reason(error: &Error) -> String {
         Error::ActionRunning => text_en(ACTION_RUNNING),
         Error::NoRewriter => text_en(ACTION_NO_MODEL),
         Error::Stopped => "Dictation is not running; turn the module on in Settings.".into(),
+        Error::TextOff => "The Text module is off; turn it on in Settings → Modules.".into(),
     }
 }
 
@@ -1680,7 +1617,7 @@ pub fn mic_refusal(access: MicAccess) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::{Audio, Chunk, State};
+    use crate::service::{Audio, Chunk, RewriteError, State};
     use toolcrab_speech::LangCode;
 
     fn spec(name: &str) -> CommandSpec {
@@ -1979,11 +1916,6 @@ mod tests {
             reason(&Error::ActionRunning),
             "A text action is running; wait for it or cancel it."
         );
-        assert_eq!(action_failure_text("en", &RewriteError::Cancelled), None);
-        assert_eq!(
-            action_failure_text("en", &RewriteError::Failed("boom".into())).as_deref(),
-            Some("The text action failed: boom")
-        );
     }
 
     #[test]
@@ -2160,6 +2092,7 @@ mod tests {
             Error::Mic(MicProblem::Silent),
             Error::Failed("disk".into()),
             Error::Stopped,
+            Error::TextOff,
             Error::UnknownTag("x".into()),
             Error::TagName(NameError::Empty),
             Error::TagName(NameError::TooLong),

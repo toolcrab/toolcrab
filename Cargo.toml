@@ -17,6 +17,7 @@ toolcrab_clipboard = { path = "crates/toolcrab_clipboard" }
 toolcrab_color = { path = "crates/toolcrab_color" }
 toolcrab_core = { path = "crates/toolcrab_core" }
 toolcrab_dictation = { path = "crates/toolcrab_dictation" }
+toolcrab_engine_kit = { path = "crates/toolcrab_engine_kit" }
 toolcrab_fetch = { path = "crates/toolcrab_fetch" }
 toolcrab_homebrew = { path = "crates/toolcrab_homebrew" }
 toolcrab_ipc = { path = "crates/toolcrab_ipc" }
@@ -24,9 +25,13 @@ toolcrab_llm = { path = "crates/toolcrab_llm" }
 toolcrab_monitor = { path = "crates/toolcrab_monitor" }
 toolcrab_platform = { path = "crates/toolcrab_platform" }
 toolcrab_processes = { path = "crates/toolcrab_processes" }
+toolcrab_read_aloud = { path = "crates/toolcrab_read_aloud" }
 toolcrab_secret = { path = "crates/toolcrab_secret" }
 toolcrab_speech = { path = "crates/toolcrab_speech" }
 toolcrab_timer = { path = "crates/toolcrab_timer" }
+toolcrab_text = { path = "crates/toolcrab_text" }
+toolcrab_text_service = { path = "crates/toolcrab_text_service" }
+toolcrab_tts = { path = "crates/toolcrab_tts" }
 toolcrab_island = { path = "crates/toolcrab_island" }
 toolcrab_media = { path = "crates/toolcrab_media" }
 toolcrab_ui = { path = "crates/toolcrab_ui" }
@@ -36,6 +41,8 @@ anyhow = "1"
 cpal = "=0.18.2"
 # Lock-free ring from the audio callback to the dictation writer thread.
 rtrb = "=0.4.1"
+# Time-stretch for read-aloud speed (WSOLA, pitch kept); a one-person crate, so pinned.
+wsola = "=0.3.0"
 base64 = "0.22"
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui-component = "=0.9.1"
@@ -69,6 +76,10 @@ whisper-rs = "=0.16.0"
 # built against (vendor/whisper-rs-sys). GPU features are set per OS by toolcrab_llm.
 llama-cpp-2 = { version = "=0.1.161", default-features = false }
 uuid = { version = "1", features = ["v4"] }
+# Latin language detection for read aloud; trigram tables, no model files.
+whatlang = { version = "=0.18.0", default-features = false }
+# Decodes the voices' samples (Ogg Vorbis) shipped in the app; pure Rust.
+lewton = { version = "=0.10.2", default-features = false, features = ["ogg"] }
 # Password strength estimate for the clipboard's "likely password" check; no builder API needed.
 zxcvbn = { version = "=3.1.1", default-features = false }
 objc2 = "0.6"
@@ -92,6 +103,9 @@ windows = { version = "=0.62.2", default-features = false }
 # Compiles the Windows app icon resource into the exe; the version gpui already uses.
 embed-resource = "=3.0.12"
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+# Build the vendored omnivoice.cpp for toolcrab_tts_helper; the versions already in the lock.
+cmake = "=0.1.58"
+cc = "=1.11.2"
 
 [patch.crates-io]
 # whisper-rs-sys 0.15.0 with two changes: an encode of the input already encoded in the state is

@@ -84,6 +84,12 @@ features:
   processes:
     name: Processi
     description: Chi è in ascolto su una porta e chi usa CPU o memoria, con un Arresta sicuro.
+  read_aloud:
+    name: "Lettura ad alta voce"
+    description: "Legge il testo ad alta voce su questo computer."
+  text:
+    name: "Testo"
+    description: "Tiene su questo computer il modello di testo usato da Traduci e Riassumi su una selezione e dalle azioni sul testo della Dettatura."
   timer:
     name: Timer
     description: Timer con conto alla rovescia sull'isola, con un avviso e un suono alla fine.
@@ -184,14 +190,24 @@ settings:
         label: "Modalità privacy"
       apps:
         label: "Regole per app"
-      copy_on_select:
-        label: "Copia alla selezione"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Azione rapida"
+      read_only:
         label: "Testo non modificabile"
-      select_fields:
+      fields:
         label: "Testo nei campi di testo"
-      select_apps:
-        label: "Copia alla selezione per app"
+      apps:
+        label: "Azione rapida per app"
+      buttons:
+        label: "Pulsanti accanto alla selezione"
+        description:
+          macos: "Mostra dei pulsanti accanto al testo che selezioni in qualsiasi app: Lettura ad alta voce, Traduci, Riassumi, Copia e Incolla. Traduci e Riassumi richiedono il modello di testo (Impostazioni → Modello di testo). Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser mentre legge le selezioni; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
+          others: "Mostra dei pulsanti accanto al testo che selezioni in qualsiasi app: Traduci, Riassumi, Copia e Incolla. Traduci e Riassumi richiedono il modello di testo (Impostazioni → Modello di testo)."
+      button_size:
+        label: "Dimensione dei pulsanti"
+      pinned:
+        label: "Azioni sul testo mostrate come pulsanti"
     audio:
       sort:
         label: "Prima le app in riproduzione"
@@ -250,10 +266,6 @@ settings:
         label: "Scorciatoia globale"
       builtin_replacements:
         label: "Scrivere correttamente i nomi dei prodotti"
-      text_model:
-        label: "Modello di testo"
-      text_model_keep:
-        label: "Tieni il modello di testo in memoria"
       auto_actions:
         label: "Azioni sul testo dopo l'arresto"
       translate_to:
@@ -268,6 +280,38 @@ settings:
         label: "Suono se parli durante la pausa"
       duck_others:
         label: "Abbassa le altre app durante la dettatura"
+      duck_percent:
+        label: "Livello delle altre app"
+    text:
+      model:
+        label: "Modello di testo"
+      keep:
+        label: "Tieni il modello di testo in memoria"
+    read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
+      keep:
+        label: "Tieni il modello vocale in memoria"
+      speed_percent:
+        label: "Velocità di lettura"
+      default_language:
+        label: "Lingua predefinita"
+      duck_others:
+        label: "Abbassa le altre app durante la lettura"
       duck_percent:
         label: "Livello delle altre app"
     timer:
@@ -305,6 +349,7 @@ settings:
       reveal_passwords:
         label: "Gli agenti possono leggere le password"
         description: "Consenti agli agenti MCP di leggere per intero le probabili password nella cronologia appunti. Una copia conservata con “Mantieni” è una voce normale, che gli agenti possono sempre leggere."
+  duck_silent: "Muto"
   hotkey_taken: "un'altra app usa già questa combinazione."
   hotkey_duplicate: "un'altra scorciatoia di Toolcrab usa già questa combinazione."
   hotkeys:
@@ -339,11 +384,14 @@ settings:
     modules: Moduli
     agents: Agenti
     clipboard: Appunti
+    selection: "Selezione"
     audio: Audio
     island: Isola
     color: Colore
     monitor: Monitoraggio
     dictation: "Dettatura"
+    read_aloud: "Lettura ad alta voce"
+    text: "Modello di testo"
     timer: Timer
     processes: Processi
     homebrew: Homebrew
@@ -414,15 +462,14 @@ settings:
       others: "Per incollare, Toolcrab preme %{cmd}V al posto tuo nell'app attiva. Il sistema lo chiede una volta: attiva l'interazione remota e condividi. Dopo ogni incolla, in alto sullo schermo compare per qualche secondo un indicatore di condivisione."
     accessibility_why_caret: "Per mostrare il pannello vicino al cursore serve Accessibilità, così Toolcrab può sapere dov'è il cursore nell'app attiva."
     accessibility_why_both: "Per incollare e mostrare il pannello vicino al cursore serve Accessibilità, così Toolcrab può incollare al posto tuo e sapere dov'è il cursore nell'app attiva."
-    accessibility_why_select: "La copia alla selezione richiede Accessibilità, così Toolcrab può leggere il testo selezionato."
+    accessibility_why_select: "Le azioni sul testo selezionato richiedono Accessibilità, così Toolcrab può leggere il testo selezionato."
     copy_on_select_description:
-      macos: "Il testo selezionato va subito negli appunti, come se lo avessi copiato. I campi password non vengono mai letti. Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser finché questa opzione è attiva; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
+      macos: "Il testo selezionato va subito negli appunti, come se lo avessi copiato. I campi password non vengono mai letti. Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser mentre legge le selezioni; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
       others: "Il testo selezionato va subito negli appunti, come se lo avessi copiato. I campi password non vengono mai letti."
     select_read_only_description: "Pagine web, documenti, chat: in ogni app."
-    select_fields_description:
-      macos: "Campi di testo ed editor, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque."
-      others: "Ogni selezione, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque (all’inizio, i terminali), perché questo sistema non distingue i campi di testo dal resto del testo."
-    select_apps_description: "Ovunque: ogni selezione nell’app viene copiata, anche nei campi di testo. Disattivato: nessuna. Se un terminale non copia nulla, attiva la sua copia alla selezione; in tmux aggiungi set -g set-clipboard on."
+    select_fields_description: "Ogni selezione, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque (all’inizio, i terminali), perché questo sistema non distingue i campi di testo dal resto del testo."
+    select_fields_told_description: "Campi di testo ed editor, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque."
+    select_apps_description: "Ovunque: l’azione rapida agisce su ogni selezione nell’app, anche nei campi di testo. Disattivato: su nessuna. Se le selezioni di un terminale non vengono lette, attiva la sua copia alla selezione; in tmux aggiungi set -g set-clipboard on."
     select_remove: "Usa gli interruttori qui sopra in %{app}"
     allow_accessibility:
       macos: Consenti in Impostazioni di Sistema…
@@ -438,6 +485,17 @@ settings:
     reveal_config:
       macos: Mostra nel Finder
       others: "Mostra in %{file_manager}"
+  selection:
+    quick_action_description: "Cosa succede da sé quando selezioni del testo. Copia: la selezione va negli appunti, come se l’avessi copiata. Lettura ad alta voce: la selezione viene letta ad alta voce."
+    quick_action_copy_description: "Cosa succede da sé quando selezioni del testo. Copia: la selezione va negli appunti, come se l’avessi copiata."
+    nothing: "Niente"
+    copy: "Copia"
+    clipboard_off: "Copia funziona finché Cronologia appunti è attiva: attivala in Moduli."
+    read_aloud_description: "Il testo selezionato viene letto subito ad alta voce. I campi password non vengono mai letti."
+    read_aloud_off: "Lettura ad alta voce funziona finché il suo modulo è attivo: attivalo in Moduli."
+    read_aloud_not_ready: "Lettura ad alta voce funziona quando il suo modello vocale è pronto: scaricalo nella pagina Lettura ad alta voce."
+    compact: "Compatta"
+    large: "Grande"
   audio:
     sort_description: "No: il mixer mantiene il suo ordine mentre è aperto. Sì: le app in riproduzione salgono in cima, poi le app con un volume modificato."
     order_description: "Trascina un'app per l'icona o il nome (o premi %{alt}%{shift}↑ / %{alt}%{shift}↓) per impostare il tuo ordine; le app che non hai posizionato seguono in ordine automatico."
@@ -506,6 +564,52 @@ settings:
     models_description:
       macos: Chiede ai runner su questo Mac (127.0.0.1) quali modelli sono caricati, solo mentre il monitoraggio è sullo schermo. Nulla viene caricato o scaricato.
       others: "Chiede ai runner su questo %{computer} (127.0.0.1) quali modelli sono caricati, solo mentre il monitoraggio è sullo schermo. Nulla viene caricato o scaricato."
+  model:
+    missing: "Non scaricato · %{size}"
+    progress: "%{done} di %{total}"
+    ready: "Scaricato"
+    failed: "Download non riuscito: %{reason}"
+    failure:
+      network: "nessuna connessione a Internet, oppure si è interrotta"
+      server: "il server ha risposto con l'errore %{status}"
+      disk_full: "il disco è pieno"
+      disk: "impossibile leggere o scrivere la cartella dei modelli"
+      corrupt: "il file scaricato era danneggiato ed è stato rimosso"
+      unexpected: "si è verificato un errore imprevisto"
+    download: "Scarica"
+    cancel: "Annulla"
+    retry: "Riprova"
+    keep_at_once: "Scarica subito dalla memoria"
+    keep_five_minutes: "5 minuti"
+    keep_while_running: "Finché l’app è aperta"
+  read_aloud:
+    model_group: "Modello vocale"
+    model_state: "File del modello"
+    model_missing: "Non scaricato"
+    model_checking: "Verifica in corso…"
+    licence: "Solo per uso non commerciale (CC BY-NC 4.0)"
+    model_delete: "Elimina i file per liberare spazio su disco. Si possono scaricare di nuovo"
+    delete_failed: "Impossibile eliminare i file"
+    helper: "Processo vocale ausiliario"
+    helper_missing: "Non trovato: reinstalla l’app"
+    helper_failed: "Avvio non riuscito: riapri l’app"
+    keep_description: "Per quanto tempo il modello vocale resta in memoria dopo aver letto. Ricaricarlo richiede circa un secondo. Un modello inattivo viene scaricato prima se un altro modello ha bisogno della memoria."
+    reading_group: "Lettura"
+    language_auto: "Come l’app"
+    default_language_description: "Per un testo di cui non si riconosce la lingua."
+    voices_group: "Voci"
+    voice_auto: "Automatica (%{voice})"
+    voice_female: "Femminile %{number}"
+    voice_male: "Maschile %{number}"
+    voice_child: "Infantile"
+    voice_teen: "Adolescente"
+    voice_elderly_male: "Maschile anziana"
+    voice_elderly_female: "Femminile anziana"
+    voice_very_low_male: "Maschile molto grave"
+    voice_very_high_female: "Femminile molto acuta"
+    play_sample: "Ascolta un esempio"
+    stop_sample: "Ferma l’esempio"
+    duck_others_description: "Le altre app suonano più piano durante la lettura ad alta voce e tornano al loro volume quando finisce o va in pausa. Le app di produzione musicale non cambiano. Le app per chiamate si abbassano solo se il controllo del loro volume è consentito in Impostazioni → Audio."
   dictation:
     weaker_languages: "Lingue più deboli"
     weaker_warning: "Il modello conosce peggio le lingue contrassegnate: il testo risulta nettamente peggiore che nelle altre."
@@ -551,20 +655,6 @@ settings:
     model_turbo: "Turbo, completo"
     model_small: "Small, per dispositivi senza una GPU veloce"
     model_state: "File del modello"
-    model_missing: "Non scaricato · %{size}"
-    model_progress: "%{done} di %{total}"
-    model_ready: "Scaricato"
-    model_failed: "Download non riuscito: %{reason}"
-    download_failure:
-      network: "nessuna connessione a Internet, oppure si è interrotta"
-      server: "il server ha risposto con l'errore %{status}"
-      disk_full: "il disco è pieno"
-      disk: "impossibile leggere o scrivere la cartella dei modelli"
-      corrupt: "il file scaricato era danneggiato ed è stato rimosso"
-      unexpected: "si è verificato un errore imprevisto"
-    model_download: "Scarica"
-    model_cancel: "Annulla"
-    model_retry: "Riprova"
     model_advice_fits: "Consigliato per questo computer"
     model_advice_fits_light: "Consigliato per questo computer: meno preciso dei modelli più grandi, ma qui funziona bene"
     model_advice_switch: "Consigliato per questo computer: %{model}"
@@ -604,7 +694,7 @@ settings:
     replacement_add: "Aggiungi"
     replacement_remove: "Togli questa sostituzione"
     replacement_builtin_description: "Nomi come Claude Code, GitHub o ChatGPT vengono scritti nel modo consueto anche quando il modello vocale li sente diversamente. Le tue sostituzioni hanno la precedenza."
-    text_model_group: "Modello di testo"
+    text_model_group: "File dei modelli"
     text_model_description: "Riscrive il testo dettato su questo computer, senza internet. Si scarica una volta sola."
     text_model_advice: "Per questo computer"
     text_model_in_memory: "Scaricato · in memoria"
@@ -612,18 +702,16 @@ settings:
     text_model_advice_large: "Scrive meglio e usa più memoria"
     text_model_advice_better: "Consigliato per questo computer. Il modello grande scrive meglio, ma usa più memoria ed è più lento"
     text_model_missing: "Non scaricato"
+    text_model_off: "Il modulo Testo è disattivato: attivalo in Moduli."
     text_model_small: "Piccolo"
     text_model_standard: "Standard"
     text_model_large: "Grande"
     text_model_small_row: "Piccolo — veloce, correzione di base"
     text_model_standard_row: "Standard — consigliato per la maggior parte dei computer"
     text_model_large_row: "Grande — qualità migliore, richiede più memoria"
-    text_model_keep_description: "Per quanto tempo il modello resta in memoria dopo aver riscritto un testo. Ricaricarlo richiede un secondo o due."
-    text_model_keep_at_once: "Scarica subito dalla memoria"
-    text_model_keep_five_minutes: "5 minuti"
-    text_model_keep_while_running: "Finché l’app è aperta"
+    text_model_keep_description: "Per quanto tempo il modello resta in memoria dopo aver riscritto un testo. Ricaricarlo richiede un secondo o due. Un modello inattivo viene scaricato prima se un altro modello ha bisogno della memoria."
     text_actions_group: "Azioni sul testo"
-    text_actions_absent: "Il modello di testo non è ancora scaricato: scaricalo qui sopra, in “Modello di testo”. Puoi già preparare le azioni qui."
+    text_actions_absent: "Le azioni sul testo richiedono il modello di testo: configuralo in Impostazioni → Modello di testo. Puoi già preparare le azioni qui."
     auto_actions_description: "Le azioni attivate partono da sole dopo l’arresto, in quest’ordine, prima che il testo venga incollato o mostrato."
     translate_to_description: "La lingua in cui scrive l’azione Traduci. Automatico: la prima delle tue lingue di dettatura che non è la lingua del testo, altrimenti l’inglese."
     translate_auto: "Automatico"
@@ -644,7 +732,6 @@ settings:
     pause_sound_description: "Un breve suono quando parli mentre la registrazione è in pausa, al massimo una volta ogni 30 secondi."
     duck_others_description: "Le altre app suonano più piano mentre detti e tornano al loro volume quando finisci. Le app di produzione musicale non cambiano. Le app per chiamate si abbassano solo se il controllo del loro volume è consentito in Impostazioni → Audio."
     duck_others_headset_description: "Le altre app suonano più piano mentre detti e tornano al loro volume quando finisci. Le app di produzione musicale non cambiano. Le app per chiamate si abbassano solo se il controllo del loro volume è consentito in Impostazioni → Audio. Non mentre delle cuffie Bluetooth riproducono e registrano con il proprio microfono: il sistema le rende già più basse."
-    duck_silent: "Muto"
   timer:
     sound_description:
       macos: "Riproduce una volta il suono di sistema “Vetro”, al volume di sistema."
@@ -1506,6 +1593,7 @@ dictation:
     too_long: "Il testo è troppo lungo per il modello di testo."
     empty_result: "Il modello di testo non ha restituito testo."
     failed: "L’azione sul testo non è riuscita: %{reason}"
+    no_room: "Memoria insufficiente: il modello di testo richiede %{needs} MB e altri modelli in uso occupano %{busy} MB. Riprova quando hanno finito."
   notice:
     copied: "Dettatura copiata"
     saved: "Dettatura salvata"
@@ -1567,7 +1655,7 @@ dictation:
     undo: "Annulla %{action}"
     undo_edit: "Annulla la modifica"
     action_cancel: "Interrompi %{action}"
-    get_model: "Scarica il modello di testo per ripulire il testo"
+    get_model: "Prepara il modello di testo per ripulire il testo"
     get_model_settings: "Apri Impostazioni"
     auto_none: "Azione automatica"
     auto_more: "%{action} +%{count}"
@@ -1764,6 +1852,63 @@ processes:
     failed: "Il processo non è stato arrestato: %{error}"
     force_needed: "Non gli si può chiedere di chiudersi; solo un arresto forzato lo ferma."
     survived_force: È ancora in esecuzione dopo un arresto forzato.
+
+pill:
+  notice:
+    no_text: "Impossibile ottenere il testo selezionato"
+  quick_action: "%{action} a ogni selezione"
+  quick_choose: "Scegli cosa succede a ogni selezione"
+  quick_header: "A ogni selezione"
+  more: "Altre azioni"
+  pin: "Mostra accanto alla selezione"
+  unpin: "Nascondi accanto alla selezione"
+  copy_selection: "Copia selezione"
+  paste: "Incolla"
+  paste_clipboard: "Incolla gli appunti al posto della selezione"
+  paste_unavailable: "Si può incollare solo in un testo modificabile"
+
+read_aloud:
+  voices:
+    sample_unavailable: "L’esempio si ascolta quando il modello vocale è pronto."
+  player:
+    pause: "Pausa"
+    resume: "Riprendi"
+    previous: "Precedente"
+    repeat: "Ripeti"
+    stop: "Stop"
+    speed: "Velocità %{speed}"
+    preparing: "Preparazione della voce…"
+    paused: "In pausa"
+  quick:
+    pause: "Metti in pausa la lettura"
+    resume: "Riprendi la lettura"
+    read_selection: "Leggi selezione"
+    read_clipboard: "Leggi appunti"
+    stop: "Ferma la lettura"
+    unready: "%{action}: %{reason}"
+    not_reading: "Al momento non viene letto nulla ad alta voce."
+    setup: "Configura la lettura ad alta voce"
+  read:
+    starting: "La lettura ad alta voce si sta avviando; riprova tra un momento."
+    helper_missing: "Manca il programma di supporto vocale; reinstalla Toolcrab."
+    engine_failed: "Il motore vocale non si è avviato: %{reason}"
+    no_model: "Il modello vocale non è scaricato; scaricalo in Impostazioni → Lettura ad alta voce."
+    downloading: "Il modello vocale si sta ancora scaricando; riprova quando ha finito."
+    download_failed: "Il download del modello vocale non è riuscito; scaricalo di nuovo in Impostazioni → Lettura ad alta voce."
+    no_room: "Memoria insufficiente: il modello vocale richiede %{needs} MB e altri modelli in uso occupano %{busy} MB. Riprova quando hanno finito."
+    empty_clipboard: "Negli appunti non c’è testo da leggere."
+    nothing_selected: "Non è selezionato nulla."
+    copy_first: "Questa app fornisce il testo solo tramite Copia: copialo prima, poi usa Leggi appunti."
+    recording: "Mentre una dettatura registra non viene letto nulla ad alta voce."
+    focus_stayed: "Toolcrab ha mantenuto il focus, quindi la selezione non è stata letta. Fai clic nell’app con il testo, poi usa Leggi selezione."
+    failed: "La lettura ad alta voce non è riuscita: %{reason}"
+
+text:
+  selection:
+    summarize: "Riassumi il testo selezionato"
+    translate: "Traduci il testo selezionato"
+  window:
+    paste: "Incolla questo testo al posto della selezione"
 
 timer:
   action:

@@ -34,9 +34,9 @@ fn backend() -> Result<&'static LlamaBackend> {
         .map_err(|why| Error::Engine(why.clone()))
 }
 
-/// `toolcrab_speech::cpu_threads`, as llama.cpp takes it.
+/// `toolcrab_engine_kit::cpu_threads`, as llama.cpp takes it.
 fn threads() -> i32 {
-    i32::try_from(toolcrab_speech::cpu_threads_here()).unwrap_or(4)
+    i32::try_from(toolcrab_engine_kit::cpu_threads_here()).unwrap_or(4)
 }
 
 /// The llama.cpp engine.

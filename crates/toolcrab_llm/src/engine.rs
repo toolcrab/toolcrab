@@ -70,6 +70,8 @@ pub enum Error {
     ModelUnreadable { path: PathBuf, reason: String },
     /// Not enough memory for the model or its context.
     OutOfMemory,
+    /// The shared memory budget refused the load (`toolcrab_engine_kit::budget`).
+    NoRoom(toolcrab_engine_kit::NoRoom),
     /// The prompt and its answer bound need `tokens` of context; the window holds `limit`.
     TooLong { tokens: usize, limit: usize },
     /// The answer reached its bound before the model ended its turn; `partial` is the answer so
@@ -89,6 +91,7 @@ impl fmt::Display for Error {
                 write!(f, "cannot load the model {}: {reason}", path.display())
             }
             Self::OutOfMemory => f.write_str("not enough memory for the model"),
+            Self::NoRoom(refused) => fmt::Display::fmt(refused, f),
             Self::TooLong { tokens, limit } => write!(
                 f,
                 "the text is too long: it needs {tokens} tokens, the model holds {limit}"

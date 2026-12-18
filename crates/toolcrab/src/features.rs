@@ -2,17 +2,27 @@
 //! (`toolcrab_ui::feature::FeatureUi`), then started, synced with `[features]` and given the
 //! app's side (`toolcrab_ui::host::Host`).
 
+use std::sync::Arc;
+
 use gpui::{App, Global};
+use toolcrab_clipboard::KeptCheck;
 use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
+use toolcrab_core::selection::{PressEngine, SelectionHub};
 use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
+use toolcrab_engine_kit::{Budget, WallClock};
+use toolcrab_fetch::UreqHttp;
+use toolcrab_fetch::set::HttpFetch;
 use toolcrab_platform::Capability;
+use toolcrab_speech::arbiter::Arbiter;
+use toolcrab_text_service::holder::Holder;
+use toolcrab_text_service::service::{Parts, TextService};
 use toolcrab_ui::feature::{HasUi, UiRegistry};
 use toolcrab_ui::host::Host;
 use toolcrab_ui::{Presentation, t};
 
 use crate::settings_window::SettingsPage;
-use crate::{island, main_window, popover, settings};
+use crate::{island, main_window, pill, popover, settings};
 
 /// Features registered without a UI of their own: the island is the app's own surface
 /// (`island.rs`, its page in `settings_window`).
@@ -47,6 +57,9 @@ pub struct AppFeatures {
     pub uis: UiRegistry,
     /// Where the features post closed-island notices and activities.
     pub notifier: Notifier,
+    /// The app's selections and press engine, the ones copy on select has, and whether the
+    /// clipboard history keeps what the clipboard holds, for the pill.
+    pub selection: (SelectionHub, PressEngine, KeptCheck),
 }
 
 impl AppFeatures {
@@ -60,15 +73,89 @@ impl AppFeatures {
     }
 }
 
+/// The bytes the app's models may take together on a machine with `memory` bytes: half of it,
+/// leaving the rest to the system and the other apps; no limit while the memory is unknown (or
+/// reported as 0).
+fn memory_budget(memory: Option<u64>) -> u64 {
+    memory
+        .filter(|bytes| *bytes > 0)
+        .map_or(u64::MAX, |bytes| bytes / 2)
+}
+
+/// The app's one text model service, its model counted in `budget`. Cheap: the folder (made and
+/// kept out of backups), the fetch and the holder are made at its `start`.
+fn text_service(budget: Arc<Budget>) -> TextService {
+    TextService::new(Box::new(move || {
+        let budget = budget.clone();
+        let models = toolcrab_platform::app_dirs()
+            .map_err(std::io::Error::other)?
+            .data
+            .join("models");
+        toolcrab_platform::keep_out_of_backups(&models);
+        Ok(Parts {
+            models,
+            fetch: Arc::new(HttpFetch(UreqHttp::new())),
+            memory: toolcrab_platform::machine_facts().memory,
+            holder: Box::new(move || {
+                Ok(Holder::start_sharing(
+                    toolcrab_llm::llama::Llama,
+                    Arc::new(WallClock),
+                    &budget,
+                )?)
+            }),
+        })
+    }))
+}
+
+/// The Text module and `dictation` over the app's one text model service, its model counted in
+/// `budget`.
+fn text_and_dictation(
+    budget: Arc<Budget>,
+    dictation: toolcrab_dictation::DictationFeature,
+) -> (
+    toolcrab_text::TextFeature,
+    toolcrab_dictation::DictationFeature,
+) {
+    let text = text_service(budget);
+    (
+        toolcrab_text::TextFeature::new(text.clone()),
+        dictation.with_text(text),
+    )
+}
+
+/// The clipboard feature on the app's one hub of selections and one press engine, and clones
+/// of both for the pill, so the two press through the same marks, with the clipboard's
+/// `KeptCheck`.
+fn clipboard_on_selections(
+    notifier: &Notifier,
+) -> (
+    toolcrab_clipboard::ClipboardFeature,
+    (SelectionHub, PressEngine, KeptCheck),
+) {
+    let hub = SelectionHub::new(toolcrab_platform::system_selection);
+    let engine = PressEngine::default();
+    let clipboard = toolcrab_clipboard::ClipboardFeature::default()
+        .with_notifier(notifier.clone())
+        .with_selection(hub.clone(), engine.clone());
+    let kept = clipboard.kept_check();
+    (clipboard, (hub, engine, kept))
+}
+
 pub fn all_features() -> AppFeatures {
     let notifier = Notifier::default();
     let ducking = Ducking::default();
+    let (clipboard, selection) = clipboard_on_selections(&notifier);
+    let arbiter = Arbiter::default();
+    let budget = Arc::new(Budget::new(memory_budget(
+        toolcrab_platform::machine_facts().memory,
+    )));
     let mut app = AppFeatures {
         features: Vec::new(),
         uis: UiRegistry::default(),
         notifier: notifier.clone(),
+        selection,
     };
-    app.add(toolcrab_clipboard::ClipboardFeature::default().with_notifier(notifier.clone()));
+    app.add(clipboard);
     app.add(
         toolcrab_audio::AudioFeature::default()
             .with_notifier(notifier.clone())
@@ -80,9 +167,19 @@ pub fn all_features() -> AppFeatures {
     app.add(toolcrab_monitor::MonitorFeature::default());
     app.add(toolcrab_processes::ProcessesFeature::default());
     app.add(toolcrab_homebrew::HomebrewFeature::default());
-    app.add(
+    let (text, dictation) = text_and_dictation(
+        budget.clone(),
         toolcrab_dictation::DictationFeature::default()
             .with_notifier(notifier.clone())
+            .with_ducking(ducking.clone())
+            .with_arbiter(arbiter.clone()),
+    );
+    app.add(text);
+    app.add(dictation);
+    app.add(
+        toolcrab_read_aloud::ReadAloudFeature::default()
+            .with_budget(budget)
+            .with_arbiter(arbiter)
             .with_ducking(ducking),
     );
     app.add(crate::agent_hub::AgentHubFeature);
@@ -113,6 +210,19 @@ pub fn needs(id: &str) -> Option<Capability> {
             .find(|(feature, _)| *feature == id)
             .and_then(|(_, capability)| *capability)
     })
+}
+
+/// The first capability that quick item, widget or tab `id` of `feature` needs (its feature's,
+/// then its own: `item_needs`) and `capabilities` lacks; `None` when the session offers both.
+pub fn lacking_need(
+    feature: Option<&str>,
+    id: &str,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Option<Capability> {
+    [feature.and_then(needs), item_needs(id)]
+        .into_iter()
+        .flatten()
+        .find(|need| !capabilities.offers(Some(*need)))
 }
 
 /// The capability quick item or widget `id` needs besides its feature's (`QuickSpec::needs`,
@@ -152,6 +262,7 @@ fn install_host(cx: &mut App) {
         is_running: |cx, id| cx.global::<Features>().0.is_running(id),
         show_tool: main_window::show_tool,
         show_settings: |page, cx| main_window::show_settings(SettingsPage(page), cx),
+        main_window_active: main_window::is_active,
         leaves_panels: crate::panel_commands::leaves_panels,
         close_panels,
         config_path: settings::config_path,
@@ -193,6 +304,7 @@ pub fn start_features(cx: &mut App) {
         features,
         uis,
         notifier,
+        selection: (hub, engine, kept),
     } = all_features();
     install_host(cx);
     cx.set_global(island::Notices(notifier));
@@ -212,10 +324,26 @@ pub fn start_features(cx: &mut App) {
     }
     cx.set_global(Features(registry));
     island::sync(cx);
+    // Copy on select need not run: the hub and the engine need nothing it starts.
+    if starts_the_pill(&toolcrab_platform::capabilities()) {
+        pill::start(
+            hub,
+            engine,
+            Arc::new(move |prepared| kept.kept(prepared)),
+            cx,
+        );
+    }
     cx.on_app_quit(|cx| {
         cx.global_mut::<Features>().0.sync(&|_| false);
+        if cx.has_global::<pill::Pill>() {
+            pill::set_on(false, cx);
+        }
         toolcrab_platform::finish_selection_work(std::time::Duration::from_secs(1));
+        if !toolcrab_read_aloud::service::finish_stops(std::time::Duration::from_secs(2)) {
+            log::warn!("read aloud: the speech helper may outlive the app");
+        }
         // After the clipboard history stopped, so it does not record the release as a copy.
+        toolcrab_ui::paste::flush_pending(cx);
         if let Ok(pasteboard) = toolcrab_platform::system_pasteboard()
             && let Err(error) = pasteboard.release_put_back()
         {
@@ -349,9 +477,48 @@ pub fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {
     }
 }
 
+/// Whether the pill runs with `capabilities`: selections are read and the pointer is seen on
+/// the whole screen; without it no end tells where the pointer was (X11), so it would watch and
+/// read for nothing.
+fn starts_the_pill(capabilities: &toolcrab_platform::Capabilities) -> bool {
+    capabilities.offers(Some(Capability::SelectionCopy))
+        && capabilities.offers(Some(Capability::GlobalPointer))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pill_starts_where_selections_are_read_and_the_pointer_is_seen() {
+        use toolcrab_platform::{Capabilities, Support};
+        let all = Capabilities::ALL;
+        assert!(starts_the_pill(&all));
+        for lacking in [Capability::SelectionCopy, Capability::GlobalPointer] {
+            assert!(
+                !starts_the_pill(&all.with(lacking, Support::Absent)),
+                "{lacking:?}"
+            );
+        }
+        assert!(!starts_the_pill(&Capabilities::NONE));
+    }
+
+    #[test]
+    fn the_models_get_half_the_memory_and_no_limit_when_it_is_unknown() {
+        for (memory, want) in [
+            (None, u64::MAX),
+            (Some(0), u64::MAX),
+            (Some(1), 0),
+            (Some(2), 1),
+            (Some(7), 3),
+            (Some(8 << 30), 4 << 30),
+            (Some((16 << 30) + 1), 8 << 30),
+            (Some(u64::MAX - 1), u64::MAX / 2),
+            (Some(u64::MAX), u64::MAX / 2),
+        ] {
+            assert_eq!(memory_budget(memory), want, "{memory:?}");
+        }
+    }
 
     #[test]
     fn a_fresh_install_starts_with_this_machines_model_and_keeps_every_other_key() {
@@ -363,6 +530,30 @@ mod tests {
         let model = section.get("model").and_then(|v| v.as_str());
         let memory = toolcrab_platform::machine_facts().memory;
         assert_eq!(model, toolcrab_dictation::fresh_model(memory));
+    }
+
+    #[test]
+    fn the_pill_and_copy_on_select_press_through_one_engines_marks() {
+        let (clipboard, (_, engine, _)) = clipboard_on_selections(&Notifier::default());
+        let clipboards = clipboard.press_engine().expect("copy on select is wired");
+        assert!(Arc::ptr_eq(&clipboards.marks(), &engine.marks()));
+        let other = PressEngine::default();
+        assert!(
+            !Arc::ptr_eq(&other.marks(), &engine.marks()),
+            "the check can fail"
+        );
+    }
+
+    #[test]
+    fn the_text_module_and_dictation_hold_one_text_service() {
+        let budget = Arc::new(Budget::new(u64::MAX));
+        let (text, dictation) = text_and_dictation(
+            budget.clone(),
+            toolcrab_dictation::DictationFeature::default(),
+        );
+        let held = dictation.text().expect("dictation has the text service");
+        assert!(text.service().same(held));
+        assert!(!text_service(budget).same(held), "the check can fail");
     }
 
     #[test]

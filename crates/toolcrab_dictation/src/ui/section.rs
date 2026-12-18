@@ -25,12 +25,14 @@ use gpui_component::popover::Popover;
 use gpui_component::progress::Progress;
 use gpui_component::spinner::Spinner;
 use gpui_component::tag::Tag as TagChip;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Capability;
+use toolcrab_ui::action_row::{GroupClick, Line, Measured, action_group, line_content};
 use toolcrab_ui::calendar;
-use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
+use toolcrab_ui::paste::after_focus_left;
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, Section, host, icon_button, permission, t, tokens};
@@ -43,19 +45,15 @@ use super::logic::{
     RowKey, RowKind, RowView, Save, Status, Step, blocker_text, day_text, main_button,
     mic_problem_text, row_view, section_height, setup, status_text,
 };
-use super::panel::{
-    self, GroupClick, Levels, Measured, Phase, TICK, action_group, elapsed_text, level_meter,
-    translate_to,
-};
+use super::panel::{self, Levels, Phase, TICK, elapsed_text, level_meter, translate_to};
 use super::panel_actions::{
-    self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, Left, ReviewActions, Stamp,
-    Translate, run_command, translate_command, undo_command,
+    self, FieldShows, Left, ReviewActions, Stamp, Translate, run_command, translate_command,
+    undo_command,
 };
 use crate::commands::{
     AUDIO_GONE, COPY, DELETE, DELETE_PROMPTS, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess,
     PLAY, PLAY_RECORDING, PLAY_STOP, REPLACEMENT_ADD, REPLACEMENT_REMOVE, RETRY, REVIEW_CONTINUE,
-    TAG_ADD, TAG_DELETE, TAG_REMOVE, TAG_RENAME, TOGGLE, action_failure_text, mic_access,
-    name_refusal, speaker_text,
+    TAG_ADD, TAG_DELETE, TAG_REMOVE, TAG_RENAME, TOGGLE, mic_access, name_refusal, speaker_text,
 };
 use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
@@ -276,18 +274,12 @@ pub(super) fn toggle_from(from: Presentation, model: Entity<DictationModel>, cx:
         toggle(&model, cx);
         return;
     }
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(toolcrab_platform::PASTE_DELAY)
-            .await;
-        let mut waited = Duration::ZERO;
-        while toolcrab_platform::this_app_is_active() && waited < FOCUS_WAIT {
-            cx.background_executor().timer(FOCUS_POLL).await;
-            waited += FOCUS_POLL;
-        }
-        cx.update(|cx| toggle(&model, cx));
-    })
-    .detach();
+    after_focus_left(
+        true,
+        toolcrab_platform::this_app_is_active,
+        cx,
+        move |_, cx| toggle(&model, cx),
+    );
 }
 
 fn dispatch_on(from: Presentation, name: &'static str, id: &str, cx: &mut App) {
@@ -387,9 +379,8 @@ pub struct DictationSection {
     offer: Option<Offer>,
     /// The open row as last drawn, while the search and chips keep it (`logic::stops_playback`).
     shown_open: Option<String>,
-    /// The left edge and width of the open row's progress bar, measured at paint, in window
-    /// pixels: a click on the bar seeks by them.
-    bar: Rc<Cell<(f32, f32)>>,
+    /// The open row's progress bar, a click on which seeks.
+    bar: toolcrab_ui::seek::SeekTrack,
     /// The width of the open row's line of text actions, measured at paint, in window pixels:
     /// the buttons that fit it are fitted by it on the next draw.
     actions_width: Rc<Cell<f32>>,
@@ -425,7 +416,7 @@ impl DictationSection {
             editor: None,
             offer: None,
             shown_open: None,
-            bar: Rc::default(),
+            bar: toolcrab_ui::seek::SeekTrack::default(),
             actions_width: Rc::default(),
             _model: observed,
         }
@@ -610,6 +601,7 @@ impl DictationSection {
                 translate_command(id, &code, editor.as_deref())
             }
             GroupClick::Undo => undo_command(id),
+            GroupClick::Cancel => panel_actions::cancel_command(),
         };
         host::dispatch(command, cx);
     }
@@ -1155,7 +1147,7 @@ impl DictationSection {
             let id = id.to_string();
             Button::new(element("retry"))
                 .xsmall()
-                .label(t!("settings.dictation.model_retry"))
+                .label(t!("settings.model.retry"))
                 .on_click(move |_, _, cx| dispatch_on(from, RETRY, &id, cx))
         });
         let menu_id = id.to_string();
@@ -1245,7 +1237,7 @@ impl DictationSection {
             actions.tagged.as_deref(),
             &dictation_settings(cx),
         );
-        let measured = Measured::of(&actions, &translate, window);
+        let measured = Measured::of(&actions.row(), &translate, window);
         let fit = measured.fit(
             panel_actions::beside_undo(f64::from(self.actions_width.get()))
                 - panel_actions::translate_room(measured.translate()),
@@ -1295,47 +1287,21 @@ impl DictationSection {
                         .disabled(!can_play)
                         .on_click(move |_, _, cx| dispatch_on(from, PLAY, &id, cx))
                 };
-                let measured = self.bar.clone();
-                let measure = canvas(
-                    move |bounds, _, _| {
-                        measured.set((f32::from(bounds.origin.x), f32::from(bounds.size.width)));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full();
-                let bar = self.bar.clone();
-                let track = div()
-                    .id(element("seek"))
-                    .relative()
+                let track = self
+                    .bar
+                    .element(element("seek"), can_play, move |x, width, _, cx| {
+                        if let Some(from_ms) = logic::seek_ms(x, width, duration_ms) {
+                            dispatch_with(from, PLAY, json!({ "id": id, "from_ms": from_ms }), cx);
+                        }
+                    })
                     .flex_1()
                     .min_w(px(SEEK_MIN_WIDTH))
                     .h(px(logic::OPEN_CONTROLS_HEIGHT))
-                    .flex()
-                    .items_center()
                     .child(
                         Progress::new(element("progress"))
                             .xsmall()
                             .value(logic::progress(at_ms, duration_ms) * 100.0),
-                    )
-                    .child(measure)
-                    .when(can_play, |track| {
-                        track.cursor_pointer().on_mouse_down(
-                            MouseButton::Left,
-                            move |event, _, cx| {
-                                let (left, width) = bar.get();
-                                let x = f32::from(event.position.x) - left;
-                                if let Some(from_ms) = logic::seek_ms(x, width, duration_ms) {
-                                    dispatch_with(
-                                        from,
-                                        PLAY,
-                                        json!({ "id": id, "from_ms": from_ms }),
-                                        cx,
-                                    );
-                                }
-                            },
-                        )
-                    });
+                    );
                 let time = div()
                     .flex_none()
                     .whitespace_nowrap()
@@ -1404,33 +1370,22 @@ impl DictationSection {
                 cx,
             ));
             controls = controls.children(row_actions.line.map(|line| {
-                match line {
-                    ActionLine::GetModel => h_flex()
+                let shell = match line {
+                    Line::GetModel => h_flex()
                         .h(px(logic::OPEN_CONTROLS_HEIGHT))
                         .gap_1()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(tokens::TEXT_SMALL))
-                                .text_color(theme.muted_foreground)
-                                .child(t!(GET_MODEL)),
-                        )
-                        .child(
-                            Button::new(element("get-model"))
-                                .xsmall()
-                                .outline()
-                                .label(t!(GET_MODEL_SETTINGS))
-                                .on_click(|_, _, cx| host::show_settings(ID, cx)),
-                        )
-                        .into_any_element(),
-                    ActionLine::Failed(error) => {
-                        let text = action_failure_text(&toolcrab_ui::i18n::locale(), &error);
-                        small(text.unwrap_or_default(), theme.muted_foreground).into_any_element()
-                    }
-                }
+                        .items_center(),
+                    Line::Failed(_) => div(),
+                };
+                shell
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(theme.muted_foreground)
+                    .children(line_content(
+                        &line,
+                        element("get-model"),
+                        panel_actions::open_text_settings,
+                        false,
+                    ))
             }));
             let (text, color) = match row_actions.shows {
                 FieldShows::Field => (None, theme.foreground),
@@ -1580,12 +1535,24 @@ impl DictationSection {
         let prefix = format!("dictation-row-action-{}", d.id);
         let group = action_group(
             left,
-            actions,
+            &actions.actions,
             measured,
             translate,
             &prefix,
             (Anchor::TopLeft, LIST_MAX_HEIGHT),
             on_click,
+            &|id, tip, element| {
+                div()
+                    .id(id)
+                    .flex_none()
+                    .child(element)
+                    .when_some(tip, |holder, tip| {
+                        let tip = toolcrab_ui::tooltip::text(tip);
+                        holder
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
+                    .into_any_element()
+            },
         );
         let width = self.actions_width.clone();
         let measure = canvas(

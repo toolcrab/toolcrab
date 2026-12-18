@@ -6,9 +6,8 @@
 //! and sets the language of the text (`Dictation::text_lang`).
 
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
+
+use toolcrab_text_service::job::Job;
 
 use super::actions::{self, Action, SavedActions};
 use super::replacements;
@@ -59,12 +58,7 @@ pub(super) enum Then {
 }
 
 /// What the rewrite thread of step `seq` tells the controller.
-#[derive(Debug)]
-pub(super) enum RewriteEvent {
-    Piece(String),
-    /// The last message of the step.
-    End(Result<String, RewriteError>),
-}
+pub(super) use toolcrab_text_service::job::Event as RewriteEvent;
 
 pub(super) struct Rewriting {
     seq: u64,
@@ -78,8 +72,7 @@ pub(super) struct Rewriting {
     target: Option<String>,
     /// Set for a chain run by itself after Stop.
     then: Option<Then>,
-    cancel: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    job: Job,
     partial: String,
     /// `Running::partial`.
     shown: String,
@@ -99,7 +92,7 @@ impl Rewriting {
             action: self.action.clone(),
             partial: self.shown.clone(),
             chain_left: self.chain.len(),
-            cancelling: self.cancel.load(Ordering::Relaxed),
+            cancelling: self.job.cancelling(),
         }
     }
 
@@ -112,16 +105,13 @@ impl Rewriting {
     }
 
     pub(super) fn cancel(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.job.cancel();
         self.chain.clear();
     }
 
     /// Cancels and waits for the thread.
-    pub(super) fn end(mut self) {
-        self.cancel();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    pub(super) fn end(self) {
+        self.job.end();
     }
 }
 
@@ -151,7 +141,7 @@ impl Controller {
         if chain.is_empty() {
             return Err(Error::NoActionGiven);
         }
-        let model = self.settings.text_model();
+        let model = self.text_models.chosen;
         for action in &chain {
             actions::find(&self.saved_actions, action).map_err(Error::Action)?;
             if !actions::runs_on(action, model) {
@@ -195,7 +185,7 @@ impl Controller {
     /// offered and `extra` is none such either, the language model is not ready, or another
     /// action runs.
     pub(super) fn auto_actions(&mut self, id: &str, then: Then, extra: Option<&str>) -> bool {
-        let model = self.settings.text_model();
+        let model = self.text_models.chosen;
         let listed = &self.settings.auto_actions;
         let extra = extra.filter(|a| !listed.iter().any(|l| l == a));
         let mut chain: VecDeque<String> = listed
@@ -245,6 +235,9 @@ impl Controller {
             Some(Then::Send) if done && self.settings.send_preview => {
                 let until_ms = self.clock.now_ms() + SEND_PREVIEW_MS;
                 self.open_review(id, ReviewState::Sending { until_ms }, false);
+                if !self.review_on_screen {
+                    self.review_hold(id).ok();
+                }
             }
             Some(Then::Send) if done => {
                 self.end_review();
@@ -299,23 +292,20 @@ impl Controller {
                 return self.chain_on(id, chain, then, to);
             }
         }
-        let system = rewrite::fill(&found.instruction, d, target.as_deref());
+        let instruction = actions::for_text(&found.id, &found.instruction, &d.text);
+        let system = rewrite::fill(instruction, d, target.as_deref());
         let user = rewrite::message(&d.text);
         let input_chars = d.text.chars().count();
         self.rewrite_seq += 1;
         let seq = self.rewrite_seq;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (rewriter, tx, flag) = (self.rewriter.clone(), self.tx.clone(), cancel.clone());
-        let spawned = thread::Builder::new()
-            .name("toolcrab-dictation-rewrite".into())
-            .spawn(move || {
-                let send = |event| drop(tx.send(Msg::Rewrite { seq, event }));
-                let mut on_piece = |piece: &str| send(RewriteEvent::Piece(piece.into()));
-                let result = rewriter.rewrite(&system, &user, &mut on_piece, &flag);
-                send(RewriteEvent::End(result));
-            });
-        match spawned {
-            Ok(thread) => {
+        let (rewriter, tx) = (self.rewriter.clone(), self.tx.clone());
+        let started = Job::start(
+            "toolcrab-dictation-rewrite",
+            move |on_piece, flag| rewriter.rewrite(&system, &user, on_piece, flag),
+            move |event| drop(tx.send(Msg::Rewrite { seq, event })),
+        );
+        match started {
+            Ok(job) => {
                 self.rewriting = Some(Rewriting {
                     seq,
                     id,
@@ -324,8 +314,7 @@ impl Controller {
                     to,
                     target,
                     then,
-                    cancel,
-                    thread: Some(thread),
+                    job,
                     partial: String::new(),
                     shown: String::new(),
                     shown_at: None,
@@ -381,19 +370,18 @@ impl Controller {
 
     /// The step ended: its text becomes the dictation's and the chain goes on, or it stops.
     fn rewritten(&mut self, result: Result<String, RewriteError>) {
-        let Some(mut r) = self.rewriting.take() else {
+        let Some(r) = self.rewriting.take() else {
             return;
         };
-        if let Some(thread) = r.thread.take() {
-            let _ = thread.join();
-        }
+        let cancelled = r.job.cancelling();
+        r.job.end();
         let Some(i) = self.index(&r.id) else {
             return;
         };
         // Without the panel a cancelled chain delivers nothing: its text stays listed.
         let cancelled_then = r.then.filter(|_| self.outlet.panel_offered());
         let result = match result {
-            _ if r.cancel.load(Ordering::Relaxed) => {
+            _ if cancelled => {
                 return self.auto_ended(&r.id, cancelled_then, false);
             }
             Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, cancelled_then, false),
@@ -421,7 +409,7 @@ impl Controller {
             Err(error) => Err(error),
         };
         let ms = self.clock.now_ms().saturating_sub(r.started_at);
-        let model = super::text_model::text_model(self.settings.text_model())
+        let model = super::text_model::text_model(self.text_models.chosen)
             .file
             .id;
         let step = format!("dictation {}: action {} with model {model}", r.id, r.action);

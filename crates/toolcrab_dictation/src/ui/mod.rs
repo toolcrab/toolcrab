@@ -16,168 +16,28 @@ mod voice_phrases;
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
-use futures::StreamExt;
 use gpui::{App, AppContext, Entity, SharedString};
 use toolcrab_platform::TrayMark;
 use toolcrab_speech::LangCode;
-use toolcrab_ui::attention::Tone;
-use toolcrab_ui::i18n::{bytes, percent};
-use toolcrab_ui::{key, t};
+use toolcrab_ui::follow;
+use toolcrab_ui::model_block::{self, ModelView};
 
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
     Action, Dictation, MicProblem, ModelState, OwnCommandRow, Playing, Probe, Replacement,
-    RewriterState, SpeakerProblem, TagUse, TextModels, Trouble, UserPhrase,
+    RewriterState, SpeakerProblem, TagUse, Trouble, UserPhrase,
 };
-
-/// The least time between two updates of the model: a download reports every megabyte.
-const UPDATE_GAP: Duration = Duration::from_millis(100);
-
-/// The native name of each offered language, for the settings page.
-pub const LANGUAGE_NAMES: [(&str, &str); 44] = [
-    ("es", "Español"),
-    ("it", "Italiano"),
-    ("en", "English"),
-    ("pt", "Português"),
-    ("de", "Deutsch"),
-    ("ja", "日本語"),
-    ("ru", "Русский"),
-    ("pl", "Polski"),
-    ("fr", "Français"),
-    ("ca", "Català"),
-    ("nl", "Nederlands"),
-    ("id", "Bahasa Indonesia"),
-    ("tr", "Türkçe"),
-    ("ms", "Bahasa Melayu"),
-    ("uk", "Українська"),
-    ("sv", "Svenska"),
-    ("vi", "Tiếng Việt"),
-    ("no", "Norsk"),
-    ("fi", "Suomi"),
-    ("th", "ไทย"),
-    ("ko", "한국어"),
-    ("ro", "Română"),
-    ("sk", "Slovenčina"),
-    ("tl", "Tagalog"),
-    ("hr", "Hrvatski"),
-    ("da", "Dansk"),
-    ("cs", "Čeština"),
-    ("ar", "العربية"),
-    ("bg", "Български"),
-    ("el", "Ελληνικά"),
-    ("gl", "Galego"),
-    ("zh", "中文"),
-    ("mk", "Македонски"),
-    ("ta", "தமிழ்"),
-    ("bs", "Bosanski"),
-    ("hu", "Magyar"),
-    ("ur", "اردو"),
-    ("et", "Eesti"),
-    ("hi", "हिन्दी"),
-    ("sl", "Slovenščina"),
-    ("lv", "Latviešu"),
-    ("az", "Azərbaycanca"),
-    ("sr", "Српски"),
-    ("he", "עברית"),
-];
-
-/// The native name of language `code`; the code itself for one not offered.
-pub fn language_name(code: &str) -> &str {
-    LANGUAGE_NAMES
-        .iter()
-        .find(|(known, _)| *known == code)
-        .map_or(code, |(_, name)| name)
-}
 
 /// The tray mark for a service that `recording`.
 pub fn tray_mark(recording: bool) -> Option<TrayMark> {
     recording.then_some(TrayMark::Recording)
 }
 
-/// What the settings row of the chosen model shows.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModelView {
-    pub text: String,
-    /// The share downloaded, `0.0..=1.0`; only while downloading.
-    pub fraction: Option<f32>,
-    /// The button's text and the command it dispatches.
-    pub button: Option<(String, &'static str)>,
-    /// Set while the model cannot be used: the row is marked and its button made primary.
-    pub alert: Option<Tone>,
-    /// The text may be cut short with an ellipsis (a failure's reason has no length limit);
-    /// else it keeps its whole width on one line and the row's label gives way.
-    pub shortens: bool,
-    /// A failure's error as written (English, technical), shown in the text's tooltip.
-    pub detail: Option<String>,
-}
-
-/// The row of the speech model of `size` bytes in `state`. Progress past the total counts as the
-/// total.
+/// The row of the speech model of `size` bytes in `state` (`model_block::model_view`).
 pub fn model_view(state: &ModelState, size: u64) -> ModelView {
-    model_view_with(state, size, MODEL_DOWNLOAD, MODEL_CANCEL)
-}
-
-/// `model_view` whose buttons dispatch `download` (also to try again) and `cancel`.
-pub fn model_view_with(
-    state: &ModelState,
-    size: u64,
-    download: &'static str,
-    cancel: &'static str,
-) -> ModelView {
-    let button = |key: &str, command| Some((t!(key), command));
-    match state {
-        ModelState::Missing => ModelView {
-            text: t!("settings.dictation.model_missing", size = bytes(size)),
-            fraction: None,
-            button: button(key!("settings.dictation.model_download"), download),
-            alert: Some(Tone::Warning),
-            shortens: false,
-            detail: None,
-        },
-        ModelState::Downloading { done, total } => {
-            let done = (*done).min(*total);
-            let fraction = if *total == 0 {
-                0.0
-            } else {
-                done as f64 / *total as f64
-            };
-            let progress = t!(
-                "settings.dictation.model_progress",
-                done = bytes(done),
-                total = bytes(*total)
-            );
-            ModelView {
-                text: format!("{} · {progress}", percent((fraction * 100.0).floor())),
-                fraction: Some(fraction as f32),
-                button: button(key!("settings.dictation.model_cancel"), cancel),
-                alert: None,
-                shortens: false,
-                detail: None,
-            }
-        }
-        ModelState::Ready => ModelView {
-            text: t!("settings.dictation.model_ready"),
-            fraction: None,
-            button: None,
-            alert: None,
-            shortens: false,
-            detail: None,
-        },
-        ModelState::Failed(why) => ModelView {
-            text: t!(
-                "settings.dictation.model_failed",
-                reason = contract::failure_reason(why)
-            ),
-            fraction: None,
-            button: button(key!("settings.dictation.model_retry"), download),
-            alert: Some(Tone::Error),
-            shortens: true,
-            detail: Some(why.detail.clone()),
-        },
-    }
+    model_block::model_view(state, size, MODEL_DOWNLOAD, MODEL_CANCEL)
 }
 
 /// Whether a dictation records, its phase, the chosen model's state and the dictations, as the
@@ -226,8 +86,6 @@ pub struct DictationModel {
     pub voice_commands: Rc<Vec<OwnCommandRow>>,
     /// `Snapshot::downloaded`.
     pub downloaded: Vec<&'static str>,
-    /// `Snapshot::text_model`; `None` while the service does not run.
-    pub text_model: Option<TextModels>,
     /// `Snapshot::probe`.
     pub probe: Option<Probe>,
     /// `Snapshot::actions`.
@@ -242,13 +100,11 @@ pub struct DictationModel {
 
 impl DictationModel {
     /// Creates the model and follows the service's changes; it notifies only when something it
-    /// holds changes, at most once per `UPDATE_GAP`, and always with the latest state. Create it
+    /// holds changes, at most once per `follow::UPDATE_GAP`, and always with the latest state. Create it
     /// once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
-        let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
-        shared.set_on_change(Arc::new(move || {
-            let _ = sender.unbounded_send(());
-        }));
+        let (on_change, changes) = follow::changes();
+        shared.set_on_change(on_change);
         let model = cx.new(|_| {
             let mut model = Self {
                 recording: false,
@@ -273,7 +129,6 @@ impl DictationModel {
                 voice_phrases: Rc::default(),
                 voice_commands: Rc::default(),
                 downloaded: Vec::new(),
-                text_model: None,
                 probe: None,
                 actions: Rc::default(),
                 rewriter: RewriterState::default(),
@@ -283,22 +138,7 @@ impl DictationModel {
             model.follow(&shared);
             model
         });
-        let weak = model.downgrade();
-        cx.spawn(async move |cx| {
-            while changes.next().await.is_some() {
-                while changes.try_recv().is_ok() {}
-                let alive = weak.update(cx, |model, cx| {
-                    if model.follow(&shared) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
-                cx.background_executor().timer(UPDATE_GAP).await;
-            }
-        })
-        .detach();
+        changes.follow(&model, move |model| model.follow(&shared), cx);
         model
     }
 
@@ -390,11 +230,6 @@ impl DictationModel {
             self.downloaded = downloaded;
             changed = true;
         }
-        let text_model = shared.read_snapshot(|s| s.text_model.clone());
-        if self.text_model != text_model {
-            self.text_model = text_model;
-            changed = true;
-        }
         if *self.voice_phrases != voice_phrases {
             self.voice_phrases = Rc::new(voice_phrases);
             changed = true;
@@ -439,144 +274,22 @@ impl DictationModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::{DownloadFailure, FailureCause};
     use toolcrab_speech::languages::LANGUAGES;
+    use toolcrab_ui::i18n::SPEECH_LANGUAGE_NAMES;
 
     #[test]
     fn every_offered_language_has_its_name_in_the_catalogs_order() {
         let codes: Vec<&str> = LANGUAGES.iter().map(|language| language.code).collect();
-        let named: Vec<&str> = LANGUAGE_NAMES.iter().map(|(code, _)| *code).collect();
+        let named: Vec<&str> = SPEECH_LANGUAGE_NAMES
+            .iter()
+            .map(|(code, _)| *code)
+            .collect();
         assert_eq!(named, codes);
-        assert_eq!(language_name("uk"), "Українська");
-        assert_eq!(language_name("cy"), "cy", "not offered: the code");
     }
 
     #[test]
     fn the_tray_mark_follows_the_recording() {
         assert_eq!(tray_mark(true), Some(TrayMark::Recording));
         assert_eq!(tray_mark(false), None);
-    }
-
-    const MB: u64 = 1 << 20;
-
-    fn downloading(done: u64, total: u64) -> ModelView {
-        model_view(&ModelState::Downloading { done, total }, 574 * MB)
-    }
-
-    fn button(text: &str, command: &'static str) -> Option<(String, &'static str)> {
-        Some((text.to_string(), command))
-    }
-
-    #[test]
-    fn a_missing_ready_or_failed_model_says_so_and_offers_what_fits() {
-        assert_eq!(
-            model_view(&ModelState::Missing, 574 * MB),
-            ModelView {
-                text: "Not downloaded · 574 MB".into(),
-                fraction: None,
-                button: button("Download", MODEL_DOWNLOAD),
-                alert: Some(Tone::Warning),
-                shortens: false,
-                detail: None,
-            }
-        );
-        assert_eq!(
-            model_view(&ModelState::Missing, 0).text,
-            "Not downloaded · 0 B"
-        );
-        assert_eq!(
-            model_view(&ModelState::Ready, 574 * MB),
-            ModelView {
-                text: "Downloaded".into(),
-                fraction: None,
-                button: None,
-                alert: None,
-                shortens: false,
-                detail: None,
-            }
-        );
-        let failed = |cause, detail: &str| {
-            model_view(
-                &ModelState::Failed(DownloadFailure {
-                    cause,
-                    detail: detail.into(),
-                }),
-                MB,
-            )
-        };
-        assert_eq!(
-            failed(FailureCause::Server(404), "HTTP status 404"),
-            ModelView {
-                text: "Download failed: the server answered with error 404".into(),
-                fraction: None,
-                button: button("Try again", MODEL_DOWNLOAD),
-                alert: Some(Tone::Error),
-                shortens: true,
-                detail: Some("HTTP status 404".into()),
-            }
-        );
-        let full = failed(
-            FailureCause::DiskFull,
-            "disk error: No space left (os error 28)",
-        );
-        assert_eq!(full.text, "Download failed: the disk is full");
-        assert_eq!(
-            full.detail.as_deref(),
-            Some("disk error: No space left (os error 28)"),
-            "the raw text apart, for the tooltip"
-        );
-        assert_eq!(
-            failed(FailureCause::Unexpected, "").detail.as_deref(),
-            Some(""),
-            "an empty detail stays empty"
-        );
-    }
-
-    #[test]
-    fn a_download_shows_its_share_floored_and_can_be_cancelled() {
-        assert_eq!(
-            downloading(241 * MB, 574 * MB),
-            ModelView {
-                text: "41% · 241 MB of 574 MB".into(),
-                fraction: Some(241.0 / 574.0),
-                button: button("Cancel", MODEL_CANCEL),
-                alert: None,
-                shortens: false,
-                detail: None,
-            }
-        );
-        let start = downloading(0, 574 * MB);
-        assert_eq!(
-            (start.text.as_str(), start.fraction),
-            ("0% · 0 B of 574 MB", Some(0.0))
-        );
-        let almost = downloading(574 * MB - 1, 574 * MB);
-        assert!(almost.text.starts_with("99% · "), "{}", almost.text);
-        let end = downloading(574 * MB, 574 * MB);
-        assert_eq!(
-            (end.text.as_str(), end.fraction),
-            ("100% · 574 MB of 574 MB", Some(1.0))
-        );
-    }
-
-    #[test]
-    fn progress_past_the_total_or_of_an_empty_total_stays_in_range() {
-        let past = downloading(600 * MB, 574 * MB);
-        assert_eq!(
-            (past.text.as_str(), past.fraction),
-            ("100% · 574 MB of 574 MB", Some(1.0))
-        );
-        let empty = downloading(0, 0);
-        assert_eq!(
-            (empty.text.as_str(), empty.fraction),
-            ("0% · 0 B of 0 B", Some(0.0))
-        );
-        let nothing_expected = downloading(5, 0);
-        assert_eq!(nothing_expected.fraction, Some(0.0));
-        assert_eq!(nothing_expected.button, button("Cancel", MODEL_CANCEL));
-        assert_eq!(
-            nothing_expected.alert, None,
-            "a download under way is no alert"
-        );
     }
 }

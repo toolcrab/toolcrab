@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Long</title>
+<style>
+  body { font: 18px/1.5 Helvetica, Arial, sans-serif; margin: 40px; }
+</style>
+<script src="select.js"></script>
+</head>
+<body>
+<main>
+<p>Opening line of the long page.</p>
+</main>
+<script>
+  // Many blocks a few divs deep: groups of a paragraph, a bulleted list and a numbered one.
+  const main = document.querySelector("main");
+  const add = (parent, tag, text) => {
+    const element = document.createElement(tag);
+    if (text) element.textContent = text;
+    parent.append(element);
+    return element;
+  };
+  for (let group = 1; group <= 18; group++) {
+    let at = main;
+    for (let depth = 0; depth < 1 + (group % 3); depth++) at = add(at, "div");
+    add(at, "p", `Group ${group} tells how the beds are kept in good order through the year.`);
+    const bullets = add(at, "ul");
+    add(bullets, "li", `Water bed ${group} in the morning.`);
+    add(bullets, "li", `Weed bed ${group} after rain.`);
+    const steps = add(at, "ol");
+    add(steps, "li", `Rake the soil of bed ${group}.`);
+    add(add(at, "div"), "p", `A short note on bed ${group}.`);
+  }
+  add(main, "p", "Closing line of the long page.");
+</script>
+</body>
+</html>

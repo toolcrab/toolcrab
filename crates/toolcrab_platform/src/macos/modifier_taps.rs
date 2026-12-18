@@ -3,7 +3,9 @@
 //! taps is seen through the event source's time of the last key press, which needs no
 //! permission (a global key-down monitor would need Accessibility). Which of a modifier's two
 //! keys is held comes from the flags' device bits: a `flagsChanged`'s key code names the key
-//! that changed, not whether it went down while the other one is held.
+//! that changed, not whether it went down while the other one is held. Key-downs, all or Escape
+//! only, are watched the same way, a global and a local monitor; that global key-down monitor
+//! needs Accessibility, and without it other apps' keys go unseen.
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
@@ -71,18 +73,70 @@ pub(crate) fn watch_double_tap(
             log::error!("hotkey handler panicked");
         }
     };
-    let report = Rc::new(report);
+    Ok(Box::new(monitor(
+        NSEventMask::FlagsChanged,
+        Rc::new(report),
+    )))
+}
+
+/// `kVK_Escape`.
+const ESCAPE: u16 = 53;
+
+/// Calls `on_press` at each Escape key-down, not a repeat, of other apps and of Toolcrab's own
+/// windows, leaving the key to them, until the result is dropped. Other apps' keys need the
+/// Accessibility permission; without it they go unseen. Main thread.
+pub(crate) fn watch_escape(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistration>> {
+    key_downs(
+        "Escape",
+        |event| escape(event.keyCode(), event.isARepeat()),
+        on_press,
+    )
+}
+
+/// Whether a key-down of `key_code`, a repeat or not, is an Escape press.
+fn escape(key_code: u16, repeat: bool) -> bool {
+    key_code == ESCAPE && !repeat
+}
+
+/// Calls `on_press` at each key-down, repeats included, of other apps and of Toolcrab's own
+/// windows, leaving the key to them, until the result is dropped. Other apps' keys need the
+/// Accessibility permission; without it they go unseen. Main thread.
+pub(crate) fn watch_key_downs(on_press: Box<dyn Fn()>) -> Result<Box<dyn HotkeyRegistration>> {
+    key_downs("a key-down", |_| true, on_press)
+}
+
+/// Calls `on_press` at each key-down `wanted` takes, other apps' and ours, until the result is
+/// dropped; `what` names the watch in its errors. Main thread.
+fn key_downs(
+    what: &'static str,
+    wanted: fn(&NSEvent) -> bool,
+    on_press: Box<dyn Fn()>,
+) -> Result<Box<dyn HotkeyRegistration>> {
+    MainThreadMarker::new().with_context(|| format!("{what} is watched from the main thread"))?;
+    let report = move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit passes a valid event for the duration of the handler.
+        if wanted(unsafe { event.as_ref() })
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(&on_press)).is_err()
+        {
+            log::error!("{what} handler panicked");
+        }
+    };
+    Ok(Box::new(monitor(NSEventMask::KeyDown, Rc::new(report))))
+}
+
+/// Hands each event of `mask` to `report`: other apps' through a global monitor, ours through
+/// a local one that passes the event on unchanged.
+fn monitor(mask: NSEventMask, report: Rc<dyn Fn(NonNull<NSEvent>)>) -> TapWatch {
     let global_report = report.clone();
     let global = RcBlock::new(move |event: NonNull<NSEvent>| global_report(event));
     let local = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
         report(event);
         event.as_ptr()
     });
-    let mask = NSEventMask::FlagsChanged;
     let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global);
     // SAFETY: the block returns the event it was given, a valid pointer, so it is passed on.
     let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
-    Ok(Box::new(TapWatch { global, local }))
+    TapWatch { global, local }
 }
 
 /// Feeds one `flagsChanged` at uptime `at` with the `flags` held after it; a key pressed since
@@ -156,6 +210,13 @@ mod tests {
     const OPTION: usize = 1 << 19;
     const COMMAND: usize = 1 << 20;
     const FUNCTION: usize = 1 << 23;
+
+    #[test]
+    fn only_an_escape_that_is_no_repeat_is_an_escape_press() {
+        assert!(escape(ESCAPE, false));
+        assert!(!escape(ESCAPE, true), "a repeat");
+        assert!(!escape(51, false), "Delete");
+    }
 
     #[test]
     fn the_flag_names_match_appkit() {

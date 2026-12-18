@@ -1,11 +1,13 @@
-//! Downloads a catalog model with resume and checks its sha256, through `toolcrab_fetch`.
+//! Downloads a catalog model with resume and checks its sha256, through `toolcrab_fetch`. `set`,
+//! re-exported from `toolcrab_fetch`, keeps a model as a set of files: presence, download, state
+//! and removal.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 pub use toolcrab_fetch::{
-    CONNECT_TIMEOUT, DownloadError, Http, PROGRESS_STEP, READ_IDLE_TIMEOUT, Response, TextResponse,
-    UreqHttp,
+    CONNECT_TIMEOUT, DownloadError, File, Http, PROGRESS_STEP, READ_IDLE_TIMEOUT, Response,
+    TextResponse, UreqHttp, set,
 };
 
 use crate::models::Model;
@@ -19,13 +21,7 @@ pub fn download(
     cancel: &AtomicBool,
     progress: &dyn Fn(u64, u64),
 ) -> Result<PathBuf, DownloadError> {
-    let file = toolcrab_fetch::File {
-        name: model.file,
-        bytes: model.bytes,
-        sha256: model.sha256,
-        url: model.url,
-    };
-    toolcrab_fetch::download(&file, dir, http, cancel, progress)
+    toolcrab_fetch::download(&model.fetch_file(), dir, http, cancel, progress)
 }
 
 #[cfg(test)]

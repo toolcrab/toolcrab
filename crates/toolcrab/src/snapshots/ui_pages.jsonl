@@ -2,12 +2,15 @@
 {"page":"modules","title":"Modules","icon":"LayoutDashboard"}
 {"page":"agents","title":"Agents","icon":"Bot"}
 {"page":"clipboard","title":"Clipboard","icon":"Clipboard"}
+{"page":"selection","title":"Selection","icon":"TextCursor"}
 {"page":"audio","title":"Audio","icon":"Volume2"}
 {"page":"island","title":"Island","icon":"PanelsTopLeft"}
 {"page":"color","title":"Colour","icon":"Pipette"}
 {"page":"monitor","title":"Monitor","icon":"Gauge"}
 {"page":"timer","title":"Timer","icon":"Timer"}
 {"page":"dictation","title":"Dictation","icon":"MicAudioLines"}
+{"page":"read_aloud","title":"Read aloud","icon":"AudioLines"}
+{"page":"text","title":"Text model","icon":"TextQuote"}
 {"page":"processes","title":"Processes","icon":"Cpu"}
 {"page":"homebrew","title":"Homebrew","icon":"Package"}
 {"page":"about","title":"About","icon":"Info"}

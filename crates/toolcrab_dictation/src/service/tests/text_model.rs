@@ -15,7 +15,8 @@ impl Rig {
     }
 
     fn install_text(&self, kind: ModelKind) {
-        install(&self.text_dir(), &text_model(kind).file);
+        let file = text_model(kind).file;
+        install_file(&self.text_dir(), file.file, file.bytes);
     }
 }
 
@@ -37,10 +38,9 @@ fn downloading(kind: ModelKind, done: u64) -> ModelState {
     }
 }
 
-fn ask(handle: &DictationHandle, rig: &Rig, text: &str) -> Result<String, toolcrab_llm::Error> {
+fn ask(_handle: &DictationHandle, rig: &Rig, text: &str) -> Result<String, toolcrab_llm::Error> {
     rig.text.engine().reply(Reply::text(text));
-    handle
-        .text_holder()
+    rig.text
         .run("sys", "user", &mut |_| {}, &AtomicBool::new(false))
 }
 
@@ -232,42 +232,11 @@ fn the_chosen_model_in_memory_is_unloaded_before_its_file_is_deleted() {
 }
 
 #[test]
-fn the_settings_choose_the_model_and_how_long_it_stays() {
-    let rig = rig("text-settings");
-    rig.install_text(E4B);
-    rig.install_text(E2B);
-    let handle = rig.start();
-    ask(&handle, &rig, "a").unwrap();
-    let mut changed = settings();
-    changed.text_model = E2B.id().into();
-    handle.apply_settings(changed.clone()).unwrap();
-    assert_eq!(handle.snapshot().text_model.chosen, E2B);
-    wait_for("the old model out", || {
-        handle.snapshot().text_model.loaded.is_none()
-    });
-    ask(&handle, &rig, "b").unwrap();
-    assert_eq!(rig.text.engine().calls()[1].kind, E2B);
-    changed.text_model_keep = Keep::AtOnce.as_config().into();
-    handle.apply_settings(changed).unwrap();
-    wait_for("unloaded", || handle.snapshot().text_model.loaded.is_none());
-    ask(&handle, &rig, "c").unwrap();
-    wait_for("unloaded after the answer", || {
-        handle.snapshot().text_model.loaded.is_none()
-    });
-    assert_eq!(rig.text.engine().loads(), 3);
-    let mut unknown = settings();
-    unknown.text_model = "gpt".into();
-    handle.apply_settings(unknown).unwrap();
-    assert_eq!(handle.snapshot().text_model.chosen, E4B, "the default");
-    handle.shutdown();
-}
-
-#[test]
 fn the_rewriter_is_ready_exactly_while_the_chosen_model_is_there() {
     let rig = rig("text-rewriter");
     rig.install_text(E4B);
     let mut deps = rig.deps();
-    deps.rewriter = Arc::new(ModelRewriter::new(rig.text.clone()));
+    deps.rewriter = Arc::new(ModelRewriter::new(deps.text.clone()));
     let handle = DictationHandle::start(deps, settings()).unwrap();
     wait_for("the load", || handle.snapshot().loaded);
     let ready = |handle: &DictationHandle| handle.snapshot().rewriter;
@@ -276,10 +245,10 @@ fn the_rewriter_is_ready_exactly_while_the_chosen_model_is_there() {
         RewriterState::Ready,
         "the default E4B is there"
     );
-    let mut small = settings();
-    small.text_model = E2B.id().into();
-    handle.apply_settings(small.clone()).unwrap();
-    assert_eq!(ready(&handle), RewriterState::Absent, "E2B is not there");
+    rig.choose_text(E2B, Keep::default());
+    wait_for("E2B is not there", || {
+        ready(&handle) == RewriterState::Absent
+    });
     rig.fetch.hold.store(true, Ordering::SeqCst);
     handle.text_model_download(E2B).unwrap();
     wait_for("the start", || state(&handle, E2B) == downloading(E2B, 0));
@@ -291,11 +260,30 @@ fn the_rewriter_is_ready_exactly_while_the_chosen_model_is_there() {
     rig.fetch.hold.store(false, Ordering::SeqCst);
     wait_for("the download", || state(&handle, E2B) == ModelState::Ready);
     assert_eq!(ready(&handle), RewriterState::Ready);
-    handle.apply_settings(settings()).unwrap();
-    assert_eq!(ready(&handle), RewriterState::Ready, "back to E4B");
+    rig.choose_text(E4B, Keep::default());
+    wait_for("back to E4B", || ready(&handle) == RewriterState::Ready);
     assert_eq!(handle.text_model_delete(E2B), Ok(true));
     assert_eq!(ready(&handle), RewriterState::Ready, "another model's file");
     assert_eq!(handle.text_model_delete(E4B), Ok(true));
     assert_eq!(ready(&handle), RewriterState::Absent, "at once");
+    handle.shutdown();
+}
+
+#[test]
+fn the_rewriter_follows_the_text_module_started_and_stopped_under_a_running_dictation() {
+    let rig = rig("text-module-late");
+    rig.install_text(E4B);
+    let mut deps = rig.deps();
+    let text = deps.text.clone();
+    text.stop();
+    deps.rewriter = Arc::new(ModelRewriter::new(text.clone()));
+    let handle = DictationHandle::start(deps, settings()).unwrap();
+    wait_for("the load", || handle.snapshot().loaded);
+    let ready = |handle: &DictationHandle| handle.snapshot().rewriter;
+    assert_eq!(ready(&handle), RewriterState::Absent, "the module is off");
+    text.start().unwrap();
+    wait_for("the module on", || ready(&handle) == RewriterState::Ready);
+    text.stop();
+    wait_for("the module off", || ready(&handle) == RewriterState::Absent);
     handle.shutdown();
 }

@@ -65,7 +65,17 @@ pub fn all(features: &[FeatureInfo]) -> Vec<SettingSpec> {
     specs.push(crate::quick::setting(crate::quick::Place::Island));
     specs.extend(crate::widgets::settings(crate::widgets::Place::Island));
     specs.extend(crate::widgets::settings(crate::widgets::Place::Home));
-    specs.extend(feature_settings(&crate::features::uis()));
+    let mut features = feature_settings(&crate::features::uis());
+    // The pill's keys follow the clipboard's in `[selection]`.
+    let after_selection = features
+        .iter()
+        .rposition(|spec| spec.section == toolcrab_clipboard::SELECTION)
+        .map_or(features.len(), |at| at + 1);
+    features.splice(
+        after_selection..after_selection,
+        crate::pill::settings::settings(),
+    );
+    specs.extend(features);
     specs.extend(setting::agent_settings());
     specs
 }
@@ -768,11 +778,7 @@ fn word_lacks(
     word: &str,
     capabilities: &toolcrab_platform::Capabilities,
 ) -> Option<Capability> {
-    let feature = crate::features::needs(word_feature(name, word)?);
-    [feature, crate::features::item_needs(word)]
-        .into_iter()
-        .flatten()
-        .find(|capability| !capabilities.offers(Some(*capability)))
+    crate::features::lacking_need(Some(word_feature(name, word)?), word, capabilities)
 }
 
 /// `list` without the words of list setting `name` this system lacks.
@@ -813,7 +819,13 @@ fn narrowed(spec: &SettingSpec, capabilities: &toolcrab_platform::Capabilities) 
 
 /// The defaults that came with the `<key>_offered` records or later: a saved list without a
 /// record was offered every other default.
-const NEW_WITH_THE_RECORDS: [&str; 3] = ["dictation", "dictation.dictate", "agent_hub"];
+const NEW_WITH_THE_RECORDS: [&str; 5] = [
+    "dictation",
+    "dictation.dictate",
+    "agent_hub",
+    "read_aloud.read_selection",
+    "read_aloud.read_clipboard",
+];
 
 /// Defaults that are never added to a saved list: a list saved before they became defaults
 /// stays as its owner left it.
@@ -1032,10 +1044,10 @@ fn note(restart: Option<&str>, saved: bool, held: Option<settings::Held>) -> Str
 }
 
 /// What applies a stored change of `[section] key` live, for a command and the Settings window
-/// alike: the app's own sections here, a feature's section by its `FeatureUi::live`. `None`: no
+/// alike: the app's own sections here, a feature's sections by its `FeatureUi::live`. `None`: no
 /// apply function is known (a new setting without one; a test keeps this from happening).
 /// `[features]` goes through `set_feature_enabled` instead.
-fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
+pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
     let nothing: fn(&mut App) = |_| {};
     Some(match (section, key) {
         // `settings::update` applies a new theme; every window is redrawn after a change,
@@ -1063,6 +1075,21 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         }
         ("window", "home_widgets" | "home_wide_widgets") => {
             |cx| crate::widgets::apply(crate::widgets::Place::Home, cx)
+        }
+        (toolcrab_clipboard::SELECTION, "buttons" | "button_size" | "pinned") => crate::pill::apply,
+        // The clipboard runs the quick action Copy, the pill Read aloud.
+        (toolcrab_clipboard::SELECTION, "quick_action") => |cx| {
+            if let Some(apply) = crate::features::uis()
+                .get("clipboard")
+                .and_then(|clipboard| clipboard.live("quick_action"))
+            {
+                apply(cx);
+            }
+            crate::pill::apply(cx);
+        },
+        // The clipboard owns the rest of `[selection]`: the quick action's gates.
+        (toolcrab_clipboard::SELECTION, key) => {
+            return crate::features::uis().get("clipboard")?.live(key);
         }
         (feature, key) => return crate::features::uis().get(feature)?.live(key),
     })
@@ -1184,7 +1211,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 15] = [
+    const NO_SETTINGS_CONTROL: [&str; 16] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "agent_hub.try_asking",
@@ -1200,11 +1227,12 @@ pub(crate) mod tests {
         "processes.sort",
         "audio.device_controls_open",
         "update.move_declined",
+        "text.translate_to",
     ];
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 13] = [
+        let sections: [(&str, &[&str]); 17] = [
             (
                 crate::update::SECTION,
                 field_names::<crate::update::UpdateSettings>(),
@@ -1217,12 +1245,28 @@ pub(crate) mod tests {
                 "clipboard",
                 field_names::<toolcrab_clipboard::ClipboardSettings>(),
             ),
+            (
+                toolcrab_clipboard::SELECTION,
+                field_names::<toolcrab_clipboard::SelectionSettings>(),
+            ),
+            (
+                toolcrab_clipboard::SELECTION,
+                field_names::<crate::pill::settings::PillSettings>(),
+            ),
             ("audio", field_names::<toolcrab_audio::AudioSettings>()),
             ("island", field_names::<toolcrab_island::IslandSettings>()),
             ("timer", field_names::<toolcrab_timer::TimerSettings>()),
             (
                 toolcrab_dictation::ID,
                 field_names::<toolcrab_dictation::DictationSettings>(),
+            ),
+            (
+                toolcrab_read_aloud::ID,
+                field_names::<toolcrab_read_aloud::ReadAloudSettings>(),
+            ),
+            (
+                toolcrab_text::ID,
+                field_names::<toolcrab_text::TextSettings>(),
             ),
             ("color", field_names::<toolcrab_color::ColorSettings>()),
             (
@@ -1371,6 +1415,14 @@ pub(crate) mod tests {
             default
         );
         assert_eq!(clipboard.secret_settings(), default.secret_settings());
+        assert_eq!(
+            read_section::<toolcrab_clipboard::SelectionSettings>(toolcrab_clipboard::SELECTION),
+            Default::default()
+        );
+        assert_eq!(
+            read_section::<crate::pill::settings::PillSettings>(toolcrab_clipboard::SELECTION),
+            Default::default()
+        );
 
         let audio = read_section::<toolcrab_audio::AudioSettings>("audio");
         let default = toolcrab_audio::AudioSettings::default();
@@ -1614,19 +1666,65 @@ pub(crate) mod tests {
                         };
                         Some(settings.panel_place().as_config().into())
                     }
-                    "dictation.text_model" => {
-                        let settings = toolcrab_dictation::DictationSettings {
-                            text_model: word.to_string(),
+                    "text.model" => {
+                        let settings = toolcrab_text::TextSettings {
+                            model: word.to_string(),
                             ..Default::default()
                         };
-                        Some(settings.text_model().id().into())
+                        Some(settings.model().id().into())
                     }
-                    "dictation.text_model_keep" => {
-                        let settings = toolcrab_dictation::DictationSettings {
-                            text_model_keep: word.to_string(),
+                    "text.keep" => {
+                        let settings = toolcrab_text::TextSettings {
+                            keep: word.to_string(),
                             ..Default::default()
                         };
-                        Some(settings.text_model_keep().as_config().into())
+                        Some(settings.keep().as_config().into())
+                    }
+                    "text.translate_to" => {
+                        let settings = toolcrab_text::TextSettings {
+                            translate_to: word.to_string(),
+                            ..Default::default()
+                        };
+                        (*word == "auto")
+                            .then(|| "auto".to_string())
+                            .or_else(|| settings.translate_to().map(Into::into))
+                    }
+                    "read_aloud.keep" => {
+                        let settings = toolcrab_read_aloud::ReadAloudSettings {
+                            keep: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.keep().as_config().into())
+                    }
+                    "read_aloud.default_language" => {
+                        let settings = toolcrab_read_aloud::ReadAloudSettings {
+                            default_language: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(
+                            settings
+                                .chosen_language()
+                                .unwrap_or(toolcrab_read_aloud::AUTO)
+                                .into(),
+                        )
+                    }
+                    voice if voice.starts_with("read_aloud.voice_") => {
+                        let code = &voice["read_aloud.voice_".len()..];
+                        let field = format!("voice_{code}");
+                        let settings: toolcrab_read_aloud::ReadAloudSettings =
+                            serde_json::from_value(json!({ &field: word })).unwrap();
+                        assert_eq!(
+                            serde_json::to_value(&settings).unwrap()[&field],
+                            json!(word),
+                            "{name}: no field {field}"
+                        );
+                        assert_eq!(settings.voice_word(code), *word, "{name}");
+                        Some(
+                            settings
+                                .chosen_voice(code)
+                                .map_or(toolcrab_read_aloud::AUTO, |voice| voice.id)
+                                .into(),
+                        )
                     }
                     "timer.keep_done" => {
                         let settings = toolcrab_timer::TimerSettings {
@@ -1634,6 +1732,16 @@ pub(crate) mod tests {
                             ..Default::default()
                         };
                         Some(settings.keep_done().as_config().into())
+                    }
+                    "selection.quick_action" => {
+                        let settings: toolcrab_clipboard::SelectionSettings =
+                            serde_json::from_value(json!({ "quick_action": word })).unwrap();
+                        Some(settings.quick_action.as_config().into())
+                    }
+                    "selection.button_size" => {
+                        let settings: crate::pill::settings::PillSettings =
+                            serde_json::from_value(json!({ "button_size": word })).unwrap();
+                        Some(settings.button_size.as_config().into())
                     }
                     other => panic!("no parser known for the enum `{other}`; add it here"),
                 };
@@ -1662,6 +1770,10 @@ pub(crate) mod tests {
                     "popover.quick" | "island.quick" => {
                         crate::quick::items().iter().any(|item| item.id == *member)
                     }
+                    "selection.pinned" => crate::features::uis()
+                        .selection_actions()
+                        .iter()
+                        .any(|action| action.id == *member),
                     "island.widgets"
                     | "island.wide_widgets"
                     | "window.home_widgets"
@@ -1701,6 +1813,7 @@ pub(crate) mod tests {
         }
         assert!(live("island", "nope").is_none());
         assert!(live("nope", "x").is_none());
+        assert!(live(toolcrab_clipboard::SELECTION, "apps").is_none());
     }
 
     /// The English names of the Settings window's pages: the `page` its settings name.
@@ -1736,7 +1849,7 @@ pub(crate) mod tests {
         sending.set_key("dictation", "after_stop", "paste_and_send");
         sending.set_key("dictation", "auto_actions", vec!["clean_up"]);
         let mut selecting = Settings::default();
-        selecting.set_key("clipboard", "copy_on_select", true);
+        selecting.set_key(toolcrab_clipboard::SELECTION, "quick_action", "copy");
         let mut names = BTreeSet::new();
         for settings in [Settings::default(), flipped, review, sending, selecting] {
             for page in crate::settings_window::declared_pages() {
@@ -1775,8 +1888,8 @@ pub(crate) mod tests {
         );
         let without: BTreeSet<String> = registry.difference(&shown).cloned().collect();
         // Its row is left out where the system never tells it apart: no dead switch there.
-        let hidden_here = (!toolcrab_platform::selection_tells_editability())
-            .then_some("clipboard.select_read_only");
+        let hidden_here =
+            (!toolcrab_platform::selection_tells_editability()).then_some("selection.read_only");
         assert_eq!(
             without,
             NO_SETTINGS_CONTROL
@@ -1832,10 +1945,11 @@ pub(crate) mod tests {
             "clipboard.password_signal",
             "clipboard.privacy",
             "clipboard.apps",
-            "clipboard.copy_on_select",
-            "clipboard.select_read_only",
-            "clipboard.select_fields",
-            "clipboard.select_apps",
+            "selection.quick_action",
+            "selection.read_only",
+            "selection.fields",
+            "selection.apps",
+            "selection.buttons",
         ];
         assert_eq!(of(Protection::Privacy), privacy.map(String::from).into());
         let switches = [
@@ -2298,10 +2412,32 @@ pub(crate) mod tests {
                 "clipboard.password_signal",
                 "clipboard.privacy",
                 "clipboard.apps",
-                "clipboard.copy_on_select",
-                "clipboard.select_read_only",
-                "clipboard.select_fields",
-                "clipboard.select_apps",
+            ]
+        );
+        let selection = list(
+            &specs,
+            Some("selection"),
+            &settings,
+            &|_| None,
+            &toolcrab_platform::Capabilities::ALL,
+        )
+        .unwrap();
+        let shown: Vec<&str> = selection
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "selection.quick_action",
+                "selection.read_only",
+                "selection.fields",
+                "selection.apps",
+                "selection.buttons",
+                "selection.button_size",
+                "selection.pinned",
             ]
         );
         assert_eq!(clipboard[2]["agent_writable"], false);
@@ -2357,12 +2493,13 @@ pub(crate) mod tests {
                 .collect()
         };
         let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
-        assert_eq!(everything.len(), specs.len() - 13, "{everything:?}");
+        assert_eq!(everything.len(), specs.len() - 15, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
         assert!(
             !everything
                 .iter()
-                .any(|name| name.starts_with("dictation.duck"))
+                .any(|name| name.starts_with("dictation.duck")
+                    || name.starts_with("read_aloud.duck"))
         );
         assert!(!everything.contains(&"clipboard.paste_on_select".to_string()));
         assert!(!everything.contains(&"dictation.auto_paste".to_string()));
@@ -2371,7 +2508,7 @@ pub(crate) mod tests {
         let clipboard =
             names(list(&specs, Some("clipboard"), &settings, &lacks, &session).unwrap());
         assert!(!clipboard.contains(&"clipboard.paste_on_select".to_string()));
-        assert_eq!(clipboard.len(), 9, "{clipboard:?}");
+        assert_eq!(clipboard.len(), 5, "{clipboard:?}");
         let error = list(&specs, Some("audio"), &settings, &lacks, &session).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert_eq!(
@@ -4007,7 +4144,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_list_saved_before_the_records_gets_dictation_once_at_its_rank() {
+    fn a_list_saved_before_the_records_gets_the_voice_buttons_once_at_their_rank() {
         let all = toolcrab_platform::Capabilities::ALL;
         let mut settings = saved_before_the_records();
         assert!(offer_new_defaults(&mut settings, &all));
@@ -4018,6 +4155,8 @@ pub(crate) mod tests {
                 "awake.keep",
                 "audio.mic_mute",
                 "dictation.dictate",
+                "read_aloud.read_selection",
+                "read_aloud.read_clipboard",
                 "monitor.gpu",
                 "monitor.memory",
                 "clipboard.privacy",
@@ -4031,6 +4170,8 @@ pub(crate) mod tests {
                 "audio.mic_mute",
                 "awake.keep",
                 "dictation.dictate",
+                "read_aloud.read_selection",
+                "read_aloud.read_clipboard",
                 "color.pick",
                 "monitor.gpu",
                 "monitor.memory",
@@ -4200,6 +4341,131 @@ pub(crate) mod tests {
             stored(&settings, "popover", "quick").unwrap(),
             words(&["x.unknown", "audio.output_mute"]),
             "an unknown id has no rank: the end"
+        );
+    }
+
+    const READ_SELECTION: &str = "read_aloud.read_selection";
+    const READ_CLIPBOARD: &str = "read_aloud.read_clipboard";
+
+    /// A `[popover]` as 0.2.2 saved it: a chosen list and the record of every default it had,
+    /// dictation's button among them, before Read aloud's buttons existed.
+    fn saved_by_0_2_2() -> Settings {
+        let mut settings = Settings::default();
+        settings.set_key(
+            "popover",
+            "quick",
+            words(&[
+                "awake.keep",
+                "audio.output_mute",
+                "dictation.dictate",
+                "monitor.gpu",
+                "clipboard.privacy",
+            ]),
+        );
+        let recorded: Vec<String> = crate::quick::defaults()
+            .into_iter()
+            .filter(|id| ![READ_SELECTION, READ_CLIPBOARD].contains(id))
+            .map(String::from)
+            .collect();
+        assert!(recorded.iter().any(|id| id == "dictation.dictate"));
+        settings.set_key("popover", "quick_offered", recorded);
+        settings
+    }
+
+    #[test]
+    fn a_0_2_2_list_gets_both_read_buttons_once_and_a_removal_stays() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = saved_by_0_2_2();
+        assert!(offer_new_defaults(&mut settings, &all));
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&[
+                "awake.keep",
+                "audio.output_mute",
+                "dictation.dictate",
+                READ_SELECTION,
+                READ_CLIPBOARD,
+                "monitor.gpu",
+                "clipboard.privacy",
+            ]),
+            "after dictation, before the first saved item ranked after them"
+        );
+        let record = stored(&settings, "popover", "quick_offered").unwrap();
+        assert!(record.iter().any(|id| id == READ_SELECTION));
+        assert!(record.iter().any(|id| id == READ_CLIPBOARD));
+        let once = settings.clone();
+        assert!(!offer_new_defaults(&mut settings, &all), "the next load");
+        assert_eq!(settings, once);
+        settings.set_key(
+            "popover",
+            "quick",
+            words(&["awake.keep", "dictation.dictate", READ_CLIPBOARD]),
+        );
+        let removed = settings.clone();
+        for restart in 0..3 {
+            assert!(!offer_new_defaults(&mut settings, &all), "{restart}");
+            assert_eq!(settings, removed, "removed by the user stays removed");
+        }
+    }
+
+    #[test]
+    fn without_the_model_gpu_the_read_buttons_are_neither_added_nor_recorded() {
+        use toolcrab_platform::{Capabilities, Support};
+        let without = Capabilities::ALL.with(Capability::ModelGpu, Support::Absent);
+        let mut settings = saved_by_0_2_2();
+        let before = settings.clone();
+        offer_new_defaults(&mut settings, &without);
+        assert_eq!(
+            stored(&settings, "popover", "quick"),
+            stored(&before, "popover", "quick")
+        );
+        let record = stored(&settings, "popover", "quick_offered").unwrap();
+        for id in [READ_SELECTION, READ_CLIPBOARD] {
+            assert!(!record.iter().any(|known| known == id), "{id}");
+        }
+        assert!(
+            offer_new_defaults(&mut settings, &Capabilities::ALL),
+            "once it has it"
+        );
+        let list = stored(&settings, "popover", "quick").unwrap();
+        assert!(list.iter().any(|id| id == READ_SELECTION));
+        assert!(list.iter().any(|id| id == READ_CLIPBOARD));
+    }
+
+    #[test]
+    fn without_selection_copy_only_read_clipboard_is_added_and_selection_waits_for_it() {
+        use toolcrab_platform::{Capabilities, Support};
+        let without = Capabilities::ALL.with(Capability::SelectionCopy, Support::Absent);
+        let mut settings = saved_by_0_2_2();
+        assert!(offer_new_defaults(&mut settings, &without));
+        let list = stored(&settings, "popover", "quick").unwrap();
+        assert!(list.iter().any(|id| id == READ_CLIPBOARD));
+        assert!(!list.iter().any(|id| id == READ_SELECTION));
+        let record = stored(&settings, "popover", "quick_offered").unwrap();
+        assert!(record.iter().any(|id| id == READ_CLIPBOARD), "offered");
+        assert!(
+            !record.iter().any(|id| id == READ_SELECTION),
+            "only what was offered is recorded, so it is not lost for good"
+        );
+        let once = settings.clone();
+        assert!(
+            !offer_new_defaults(&mut settings, &without),
+            "the next load"
+        );
+        assert_eq!(settings, once);
+        assert!(offer_new_defaults(&mut settings, &Capabilities::ALL));
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&[
+                "awake.keep",
+                "audio.output_mute",
+                "dictation.dictate",
+                READ_SELECTION,
+                READ_CLIPBOARD,
+                "monitor.gpu",
+                "clipboard.privacy",
+            ]),
+            "offered once the session can copy a selection, at its place"
         );
     }
 

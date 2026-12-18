@@ -600,8 +600,11 @@ fn a_panic_in_a_thread_writes_a_scrubbed_report_and_the_program_goes_on() {
         "{}",
         report.message
     );
+    // The system may resolve no frame names at all; such frames are kept as `<unknown>`.
+    let names: Vec<&str> = report.backtrace.lines().filter_map(frame_name).collect();
+    let no_names = !names.is_empty() && names.iter().all(|name| *name == "<unknown>");
     assert!(
-        report.backtrace.contains("crash::tests"),
+        no_names || report.backtrace.contains("crash::tests"),
         "{}",
         report.backtrace
     );

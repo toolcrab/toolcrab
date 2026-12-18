@@ -1,0 +1,31 @@
+[package]
+name = "toolcrab_read_aloud"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+futures.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+lewton.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toolcrab_core.workspace = true
+toolcrab_engine_kit.workspace = true
+toolcrab_fetch.workspace = true
+toolcrab_platform.workspace = true
+toolcrab_speech.workspace = true
+toolcrab_tts.workspace = true
+toolcrab_ui.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+rtrb.workspace = true
+sha2.workspace = true
+toolcrab_core = { workspace = true, features = ["test-support"] }
+toolcrab_fetch = { workspace = true, features = ["test-support"] }
+toolcrab_ui = { workspace = true, features = ["test-support"] }

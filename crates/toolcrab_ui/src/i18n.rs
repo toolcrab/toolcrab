@@ -147,6 +147,64 @@ pub fn name(code: &str) -> Option<&'static str> {
         .map(|language| language.name)
 }
 
+/// The native name of each language of speech the app can listen to or read, by its ISO 639-1
+/// code, in the order dictation offers them.
+pub const SPEECH_LANGUAGE_NAMES: [(&str, &str); 44] = [
+    ("es", "Español"),
+    ("it", "Italiano"),
+    ("en", "English"),
+    ("pt", "Português"),
+    ("de", "Deutsch"),
+    ("ja", "日本語"),
+    ("ru", "Русский"),
+    ("pl", "Polski"),
+    ("fr", "Français"),
+    ("ca", "Català"),
+    ("nl", "Nederlands"),
+    ("id", "Bahasa Indonesia"),
+    ("tr", "Türkçe"),
+    ("ms", "Bahasa Melayu"),
+    ("uk", "Українська"),
+    ("sv", "Svenska"),
+    ("vi", "Tiếng Việt"),
+    ("no", "Norsk"),
+    ("fi", "Suomi"),
+    ("th", "ไทย"),
+    ("ko", "한국어"),
+    ("ro", "Română"),
+    ("sk", "Slovenčina"),
+    ("tl", "Tagalog"),
+    ("hr", "Hrvatski"),
+    ("da", "Dansk"),
+    ("cs", "Čeština"),
+    ("ar", "العربية"),
+    ("bg", "Български"),
+    ("el", "Ελληνικά"),
+    ("gl", "Galego"),
+    ("zh", "中文"),
+    ("mk", "Македонски"),
+    ("ta", "தமிழ்"),
+    ("bs", "Bosanski"),
+    ("hu", "Magyar"),
+    ("ur", "اردو"),
+    ("et", "Eesti"),
+    ("hi", "हिन्दी"),
+    ("sl", "Slovenščina"),
+    ("lv", "Latviešu"),
+    ("az", "Azərbaycanca"),
+    ("sr", "Српски"),
+    ("he", "עברית"),
+];
+
+/// The native name of speech language `code`; the code itself for one not in
+/// [`SPEECH_LANGUAGE_NAMES`].
+pub fn speech_language_name(code: &str) -> &str {
+    SPEECH_LANGUAGE_NAMES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map_or(code, |(_, name)| name)
+}
+
 /// The locale to show for the `[general] language` word `chosen`: that language when it is
 /// `available`; otherwise (also for `"system"` and unknown words) the first of the OS
 /// languages `system` (most preferred first) that maps to an available one; else English.
@@ -167,12 +225,7 @@ pub fn resolve(chosen: &str, system: &[impl AsRef<str>], available: &[&str]) -> 
 /// know. Spanish of Spain (and plain `es`) is `es-ES`, every other Spanish `es-419`; French of
 /// Canada is `fr-CA`, every other French `fr-FR`; every Portuguese is `pt-BR`.
 pub fn system_language(tag: &str) -> Option<&'static str> {
-    let tag = tag
-        .split(['.', '@'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mut parts = tag.split(['-', '_']);
+    let mut parts = subtags(tag);
     let language = parts.next().unwrap_or_default();
     // The region is the first two-letter or three-digit subtag after the language (a script
     // such as `Latn` comes before it).
@@ -180,7 +233,7 @@ pub fn system_language(tag: &str) -> Option<&'static str> {
         (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
             || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
     });
-    Some(match (language, region) {
+    Some(match (language.as_str(), region.as_deref()) {
         ("en", _) => "en",
         ("uk", _) => "uk",
         ("ru", _) => "ru",
@@ -195,6 +248,22 @@ pub fn system_language(tag: &str) -> Option<&'static str> {
         ("tr", _) => "tr",
         _ => return None,
     })
+}
+
+/// The language subtag of an OS language tag, lower-cased: `uk-UA` → `uk`, `pt_BR.UTF-8` → `pt`,
+/// `zh-Hant-TW` → `zh`; empty for an empty tag.
+pub fn primary_subtag(tag: &str) -> String {
+    subtags(tag).next().unwrap_or_default()
+}
+
+/// The `-` or `_` separated subtags of an OS language tag, lower-cased, without a POSIX
+/// `.UTF-8` or `@…` tail.
+fn subtags(tag: &str) -> impl Iterator<Item = String> + '_ {
+    tag.split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .split(['-', '_'])
+        .map(str::to_ascii_lowercase)
 }
 
 /// Makes `code` the current locale for Toolcrab's and gpui-component's texts. Main thread;
@@ -666,6 +735,24 @@ mod tests {
     }
 
     #[test]
+    fn a_speech_language_has_its_native_name_and_an_unknown_code_stays_itself() {
+        assert_eq!(speech_language_name("uk"), "Українська");
+        assert_eq!(speech_language_name("es"), "Español", "the first");
+        assert_eq!(speech_language_name("he"), "עברית", "the last");
+        assert_eq!(speech_language_name("cy"), "cy", "not offered: the code");
+        assert_eq!(speech_language_name(""), "");
+        assert_eq!(speech_language_name("UK"), "UK", "codes are lower case");
+        let codes: BTreeSet<&str> = SPEECH_LANGUAGE_NAMES
+            .iter()
+            .map(|(code, _)| *code)
+            .collect();
+        assert_eq!(codes.len(), SPEECH_LANGUAGE_NAMES.len(), "each code once");
+        for (code, name) in SPEECH_LANGUAGE_NAMES {
+            assert!(!name.is_empty() && name != code, "{code}");
+        }
+    }
+
+    #[test]
     fn every_locale_file_is_a_known_language_and_complete() {
         let english = messages(SOURCE);
         assert!(!english.is_empty());
@@ -884,6 +971,23 @@ mod tests {
         ];
         for (tag, want) in cases {
             assert_eq!(system_language(tag), want, "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn primary_subtag_is_the_lower_cased_language_of_a_tag() {
+        let cases = [
+            ("uk-UA", "uk"),
+            ("pt_BR.UTF-8", "pt"),
+            ("zh-Hant-TW", "zh"),
+            ("de_DE@euro", "de"),
+            ("FIL", "fil"),
+            ("en", "en"),
+            ("", ""),
+            ("-", ""),
+        ];
+        for (tag, want) in cases {
+            assert_eq!(primary_subtag(tag), want, "{tag:?}");
         }
     }
 

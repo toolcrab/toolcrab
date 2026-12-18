@@ -24,6 +24,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_core::notice::{Detail, Notice};
 use toolcrab_ui::i18n::label_text;
+use toolcrab_ui::permission::AskNotifications;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, icon_button, t, tn, tokens};
 
@@ -58,7 +59,7 @@ impl TimerModel {
     fn with_permission(
         handle: TimerHandle,
         posts: bool,
-        ask: AskPermission,
+        ask: AskNotifications,
         cx: &mut App,
     ) -> Entity<Self> {
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
@@ -69,8 +70,16 @@ impl TimerModel {
         handle.on_unshown(move |notice| {
             let _ = unshown_sender.unbounded_send(notice);
         });
-        let (answer_sender, mut answers) =
-            futures::channel::mpsc::unbounded::<(Notice, bool, Option<String>)>();
+        let post = toolcrab_ui::permission::post_when_answered(
+            ask,
+            |notice: Notice, allowed, error| {
+                if !allowed && first_time(&NOTIFICATIONS_REFUSED) {
+                    log::info!("{}", refusal_line(error.as_deref()));
+                }
+                system_notice(&notice)
+            },
+            cx,
+        );
         let shared = handle.clone();
         cx.spawn(async move |_| {
             while let Some(notice) = unshown.next().await {
@@ -86,22 +95,7 @@ impl TimerModel {
                     }
                     continue;
                 }
-                // Posted once the system answers: one posted while its first prompt is up is lost.
-                let answer = answer_sender.clone();
-                ask(Box::new(move |allowed, error| {
-                    let _ = answer.unbounded_send((notice, allowed, error));
-                }));
-            }
-        })
-        .detach();
-        cx.spawn(async move |cx| {
-            while let Some((notice, allowed, error)) = answers.next().await {
-                if !allowed && first_time(&NOTIFICATIONS_REFUSED) {
-                    log::info!("{}", refusal_line(error.as_deref()));
-                }
-                // Posted on a refusal too, as gpui does: a dev-signed bundle is refused at once
-                // and still shows it, and the system drops it where notifications are off.
-                cx.update(|cx| cx.show_system_notification(system_notice(&notice)));
+                post(notice);
             }
         })
         .detach();
@@ -183,12 +177,6 @@ fn posts_system_notifications(os: &str) -> bool {
 fn notifications_need(os: &str, running: bool, island: bool) -> Option<bool> {
     (running && posts_system_notifications(os)).then_some(!island)
 }
-
-/// Asks for the permission to post notifications and answers whether they are allowed
-/// (`toolcrab_platform::request_notifications`).
-type AskPermission = fn(PermissionAnswer);
-
-type PermissionAnswer = toolcrab_platform::NotificationAnswer;
 
 /// The line logged the first time the system refuses the permission, with its `error` if any.
 fn refusal_line(error: Option<&str>) -> String {
@@ -839,7 +827,7 @@ mod tests {
         notifier: &Notifier,
         dir: &TempDir,
         posts: bool,
-        ask: AskPermission,
+        ask: AskNotifications,
         cx: &mut TestAppContext,
     ) {
         let rig = rig();
@@ -881,11 +869,11 @@ mod tests {
 
     thread_local! {
         /// The answers `ask_later` holds back, as the system does while its prompt is up.
-        static PENDING: std::cell::RefCell<Vec<PermissionAnswer>> =
+        static PENDING: std::cell::RefCell<Vec<toolcrab_platform::NotificationAnswer>> =
             std::cell::RefCell::default();
     }
 
-    fn ask_later(answer: PermissionAnswer) {
+    fn ask_later(answer: toolcrab_platform::NotificationAnswer) {
         PENDING.with(|pending| pending.borrow_mut().push(answer));
     }
 

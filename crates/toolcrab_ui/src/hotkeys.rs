@@ -1846,14 +1846,12 @@ mod tests {
     }
 
     mod listening {
-        use std::path::PathBuf;
-
         use gpui::{Context, Entity, Render, TestAppContext, VisualTestContext};
-        use toolcrab_core::{Command, Settings};
+        use toolcrab_core::Settings;
 
         use super::super::*;
-        use crate::Presentation;
         use crate::host::Host;
+        use crate::testing::quiet_host;
 
         const OWNER: &str = "open";
         const SETTING: &str = "general.hotkey";
@@ -1884,20 +1882,9 @@ mod tests {
         fn host() -> Host {
             Host {
                 settings,
-                log_problems: |_, _, _| {},
-                update: |_, _| {},
                 store,
-                dispatch: |_: Command, _| false,
-                leaves_panels: |_| false,
-                is_running: |_, _| true,
-                show_tool: |_, _| {},
-                show_settings: |_, _| {},
-                close_panels: |_| {},
-                config_path: |_| None::<PathBuf>,
-                loaded_at_start: |_| true,
-                config_unread: |_| false,
-                expected_width: |_: Presentation, _| 0.0,
                 rebind_hotkeys,
+                ..quiet_host()
             }
         }
 

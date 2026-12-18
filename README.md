@@ -2,8 +2,10 @@
 
 Toolcrab is a small desktop utility for macOS, Windows and Linux, written in Rust with GPUI and
 gpui-component. It keeps a searchable clipboard history, sets the volume of each app that plays
-sound, turns speech into text on your computer, and bundles a few other everyday tools. Every
-action is also a command for the terminal (`toolcrab …`) and for AI agents (`toolcrab mcp`).
+sound, turns speech into text on your computer, shows buttons by the text you select on macOS
+and Windows (copy, paste, read aloud, translate, summarize), and bundles a few other everyday
+tools. Every action is also a command for the terminal (`toolcrab …`) and for AI agents
+(`toolcrab mcp`).
 
 Project page and downloads: <https://toolcrab.github.io/toolcrab/>
 
@@ -42,6 +44,9 @@ disconnects the agents itself.
 | Timers | Several countdowns at once, kept on wall-clock time across sleep and restarts, with a notice and a sound. |
 | Media controls | Play / pause, next and previous, like the keyboard's media keys. |
 | Dictation | Speak, and the speech becomes text on this computer (whisper.cpp). See below. |
+| Read aloud (Mac with Apple silicon) | Reads the selected text or the clipboard aloud in a voice on this computer. See below. |
+| Buttons at the selection (macOS, Windows) | Copy, Paste (the clipboard over the selection, in text you can edit), Read aloud, Translate and Summarize next to the text you select in any app, grouped by service; a service with several actions shows its pinned ones and a "…" menu of all of them, and ⚡ chooses what happens at every selection. Translate and Summarize open a small window where the answer grows, with Undo, Cancel, a language menu, and Copy, Paste and Read aloud for the text shown (the last two where they can work). Read aloud is on a Mac with Apple silicon only; on Windows Translate and Summarize are slower than on a Mac. |
+| Text | The text model on this computer (Gemma 4 E4B by default, through llama.cpp), downloaded once in Settings → Text model. Translate and Summarize at a selection and Dictation's text actions run on it. |
 | Processes and ports | What listens on a port and what uses CPU or memory, with a safe Stop (then Force stop). |
 | Homebrew (macOS, Linux) | The packages you installed and which are outdated, with Upgrade and Update Homebrew after a confirmation. It checks on open, on Refresh and every few hours, with `brew outdated` / `brew info`, after `brew update` when the package index is older than the check interval (6 hours unless you change it). It never installs or upgrades by itself. |
 
@@ -63,6 +68,42 @@ Replacements ("heard → written", with built-in spellings of product names) fix
 commands such as "new line" or "stop recording" work in every dictation language out of the
 box; add your own phrases and your own commands. The models are downloaded once from Hugging
 Face, when you ask for them; after that nothing leaves the computer.
+
+**Read aloud.** The module is on: the quick strip of the tray popover and the island has Read
+selection and Read clipboard on a Mac with Apple silicon, and nothing is downloaded until you
+ask for the voice model in Settings → Read aloud (about 630 to 900 MB, once; for non-commercial
+use only, CC BY-NC 4.0). Turn it off in Settings → Modules. Pause reading (Resume reading while
+paused) and Stop reading show in the quick strip by themselves while a reading runs. Until the
+voice model can read (not downloaded, still downloading, starting) the two buttons are greyed
+out and their tooltip says why. A short sound says that the reading starts, another one when
+there is nothing to read or it failed, and a third at the end when the text was cut (after
+20,000 characters). When a reading is refused or fails, a system notification also says why, so
+VoiceOver reads the reason. Read selection reads the text selected in the app you were in; an
+app that gives its text only through Copy needs Copy first, then Read clipboard. On macOS, Read
+aloud among the buttons at a selection, and the quick action of Settings → Selection set to Read
+aloud (`[selection] quick_action = "read_aloud"`), start a reading too. While a reading
+runs, a player bar shows at the bottom centre to the end; until the first sound, after a move
+until that part sounds, and when the sound ran out before the next part is made, it shows
+"Preparing speech…" with a spinner. A heading is read
+apart from the text under it, also on web pages. The bar shows the language, the whole text in a
+scrolling area that follows the part being read, marked (a click on a sentence goes to the part
+it is in), and a place line with a counter such as "3 / 12"; a click on the line goes to that
+part. Its buttons are Previous, Repeat, Speed (the speeds of Settings), Pause / Resume and Stop,
+with Close at the top right. The bar never takes the keyboard focus. A reading that ends while
+the pointer is over the bar leaves it up with its text, for Repeat, until 2 seconds after the
+pointer left it; Close or Escape takes it away (Escape in other apps needs Accessibility). It
+takes the place of a dictation's review. When the bar goes, the review comes back with its text
+if the app you dictated into (or Toolcrab) is in front; if another app is in front by then, the
+review closes as on a switch of apps, and the text stays in the dictation list. A new recording
+ends the reading. A reading paused for 5
+minutes ends by itself. While a reading sounds, other apps play quieter (Lower other apps while
+reading aloud, with Per-app audio on). Settings → Read aloud also sets how long the voice model
+stays in memory, the reading speed (0.5× to 2×), the language of text whose own cannot be told
+(English, German, Spanish, French, Italian, Portuguese, Russian, Ukrainian) and, under Voices,
+one voice per language with a play button (Play sample) at the right of the row, greyed out
+until the voice model is ready; every voice's sample is a recording built into the app, so Play
+sample plays at once without loading the voice model; a new voice applies from the next reading. Agents can see whether it can read and manage the voice
+model, and stop a reading, but never start, pause or move one, or see the text.
 
 **Where it shows:**
 
@@ -103,6 +144,8 @@ what this system offers.
 | Island | yes | yes | X11 session, or GNOME on Wayland (through XWayland) |
 | Hide windows from screen capture | yes | yes | no |
 | Dictation panel at the text caret | yes | yes | no |
+| Read aloud | Apple silicon | no | no |
+| Buttons at the selection | yes | where the app tells Windows its selected text (not the VS Code editor); not in apps run as administrator | no |
 | Hotkeys, pasting | yes | yes | through the desktop portal, where it offers them |
 | Keep awake | yes | yes | through the desktop portal, else the session's screensaver interface (KDE, Xfce) |
 
@@ -142,11 +185,16 @@ cargo run -p toolcrab           # start the app from the build directory
 cargo test --workspace          # run the tests
 ```
 
+The bundle carries the speech helper `toolcrab-tts` beside the app (macOS only for now). A dev
+run with `cargo run -p toolcrab` has it only after `cargo build -p toolcrab_tts_helper`, or with
+`TOOLCRAB_TTS_HELPER` set to a helper elsewhere.
+
 On macOS, build a signed bundle:
 
 ```sh
 scripts/create-dev-cert.sh      # once per machine: a self-signed "Toolcrab Dev" identity
 scripts/bundle.sh               # build target/debug/Toolcrab.app (--release for a release build)
+scripts/bundle.sh --optimized   # the same dev bundle with release-optimised binaries (speed, audio)
 open target/debug/Toolcrab.app
 ```
 
@@ -170,7 +218,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 
 | OS | Permission | Needed for | Without it |
 | --- | --- | --- | --- |
-| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret | choosing an entry only copies it; the media buttons say what they need |
+| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret; Read selection; the buttons at a selection and the quick action of Settings → Selection | choosing an entry only copies it; the media buttons say what they need; Read selection sounds its error cue and a notification says why; the buttons and the quick action do nothing and the island warns |
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |
@@ -179,6 +227,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 | Linux | the desktop's startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
 | Windows | Microphone access, and Let desktop apps access your microphone | dictation and the microphone level | a recording that does not open says the microphone is blocked; the dictation and the mixer point to this page |
 | Windows | Startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
+| Windows | none | the buttons at a selection and the quick action of Settings → Selection | — |
 
 On macOS the panes are in System Settings → Privacy & Security. Toolcrab shows the
 Accessibility prompt only when you click a button for it. A button that asks for a

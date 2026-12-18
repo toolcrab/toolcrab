@@ -27,11 +27,11 @@ Add a language: copy `en.json` to `<code>.json`, translate every value, and add
 `(code, path)` to `LANGUAGES` in `build.py`. Screenshots: drop `site/assets/screens/mcp.png`
 or `dictation.png` in and rebuild; without them the slots stay empty.
 
-The page stays within the budgets `test_build.py` checks: HTML ≤ 68 KB, JS ≤ 25 KB, images
+The page stays within the budgets `test_build.py` checks: HTML ≤ 80 KB, JS ≤ 25 KB, images
 ≤ 60 KB, font ≤ 40 KB, no external requests; the build drops the template's indentation
 (`<pre>` keeps its own). The product demos (island, mixer, dictation,
-Agents tab) are CSS and inline SVG and move only without `prefers-reduced-motion`; their words
-come from the `ui.*`, `mix.*`, `dict.*` and `ag.*` keys. The spoken command must be the first
+the buttons at a selection, Agents tab) are CSS and inline SVG and move only without `prefers-reduced-motion`; their words
+come from the `ui.*`, `mix.*`, `dict.*`, `sel.*` and `ag.*` keys. The spoken command must be the first
 phrase of that command in `crates/toolcrab_dictation/src/service/phrases.tsv`, and the Agents
 tab's button and label names are the app's own words in `crates/toolcrab_ui/locales/<code>.yml`.
 Headings use Onest (SIL OFL 1.1,

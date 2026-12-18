@@ -1,8 +1,10 @@
 //! UI pieces shared by the app and the feature crates: design tokens (sizes only; colours come
 //! from gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
-//! description of a popover section, reorder by drag (`sortable`), pasting what a choice copied
-//! (`paste`), days for lists grouped by day (`calendar`), and the UI texts in the user's
-//! language (`i18n`, with the `t!` and `tn!` macros).
+//! description of a popover section, reorder by drag (`sortable`), the user's plain copy of a
+//! text (`copy`), pasting what a choice copied (`paste`), a feature's floating panel window
+//! (`panel`), the state row of a downloaded model (`model_block`), days for lists grouped by day
+//! (`calendar`), and the UI texts in the user's language (`i18n`, with the `t!` and `tn!`
+//! macros).
 
 /// A key binding with the platform's primary modifier, for `KeyBinding::new`:
 /// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
@@ -24,21 +26,31 @@ macro_rules! primary {
     };
 }
 
+pub mod action_row;
 pub mod attention;
 pub mod calendar;
 pub mod capture;
+pub mod copy;
+pub mod escape;
 pub mod feature;
+pub mod follow;
 pub mod host;
 pub mod hotkeys;
 pub mod i18n;
 pub mod layout;
+pub mod model_block;
+pub mod panel;
 pub mod paste;
 pub mod permission;
 pub mod playback;
+pub mod popup_tip;
 pub mod rows;
 pub mod scroll;
+pub mod seek;
 pub mod settings_page;
 pub mod sortable;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 pub mod tooltip;
 
 use std::borrow::Cow;
@@ -47,7 +59,7 @@ use std::rc::Rc;
 
 use gpui::IntoElement;
 use gpui::prelude::*;
-use gpui::{AnyView, App, AssetSource, ElementId, SharedString, Styled, Window, div, px};
+use gpui::{AnyView, App, AssetSource, ElementId, Pixels, SharedString, Styled, Window, div, px};
 use gpui_component::Icon;
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
@@ -78,6 +90,8 @@ pub mod tokens {
     pub const ICON_BUTTON: f32 = 22.0;
     /// Corner radius of rows and other small controls drawn by the app.
     pub const RADIUS_CONTROL: f32 = 8.0;
+    /// Corner radius of a floating panel (the dictation panel, the player bar).
+    pub const RADIUS_PANEL: f32 = 12.0;
     /// Body text size in lists.
     pub const TEXT_BODY: f32 = 13.0;
     /// Secondary text (times, hints).
@@ -99,6 +113,8 @@ pub mod tokens {
     pub const TAB_MARK: f32 = 7.0;
     /// Height of an inline notice (for example a missing permission).
     pub const NOTICE_HEIGHT: f32 = 84.0;
+    /// Height of a floating panel's top row (`panel_top_row`).
+    pub const PANEL_TOP_ROW: f32 = 32.0;
 
     /// A clipboard card in the island: size, the bar at its bottom, the space between cards.
     pub const CARD_WIDTH: f32 = 150.0;
@@ -180,18 +196,94 @@ pub mod tokens {
     };
 }
 
-/// A small ghost button showing only `icon`, with `tooltip` naming the action and its key.
+/// A small ghost button showing only `icon`, with `tooltip` naming the action and its key, also
+/// its name for assistive technology.
 pub fn icon_button(
     id: impl Into<ElementId>,
     icon: impl Into<Icon>,
     tooltip: impl Into<SharedString>,
+) -> Button {
+    let tooltip = tooltip.into();
+    labelled_icon_button(id, icon, tooltip.clone()).tooltip(crate::tooltip::text(tooltip))
+}
+
+/// [`icon_button`] without a tooltip, for a caller that shows it its own way
+/// (`popup_tip::PopupTips::tipped`): `label` names the action for assistive technology.
+pub fn labelled_icon_button(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    label: impl Into<SharedString>,
 ) -> Button {
     Button::new(id)
         .icon(icon)
         .ghost()
         .xsmall()
         .size(gpui::px(tokens::ICON_BUTTON))
-        .tooltip(crate::tooltip::text(tooltip.into()))
+        .accessibility_label(label)
+}
+
+/// The name for assistive technology of a button showing `label` whose tooltip says more.
+pub fn named(label: &str, tooltip: &str) -> SharedString {
+    format!("{label}: {tooltip}").into()
+}
+
+/// The width in points of `text` on one line in the theme's font at `size`: the sum of each
+/// char shaped alone, which kerning only narrows.
+/// Needs no window and is not rounded; [`line_width`] is the exact width a window draws.
+pub fn text_width(text: &str, size: Pixels, cx: &App) -> f64 {
+    let text_system = cx.text_system();
+    let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
+    text.chars()
+        .map(|ch| f64::from(f32::from(text_system.layout_width(font, size, ch))))
+        .sum()
+}
+
+/// The width in points of `text` shaped as one line in `font` at `size` by `window`, rounded up
+/// to a whole point; [`text_width`] is the windowless estimate in the theme's font.
+pub fn line_width(text: &str, font: gpui::Font, size: Pixels, window: &Window) -> f32 {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::white(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line =
+        window
+            .text_system()
+            .shape_line(SharedString::from(text.to_string()), size, &[run], None);
+    f32::from(line.width()).ceil()
+}
+
+/// The row at the top of a floating panel, over its text, `tokens::PANEL_TOP_ROW` tall: its
+/// icon buttons in a line. The caller adds a spacer, then [`panel_close_button`] at the right
+/// end.
+pub fn panel_top_row() -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .h(px(tokens::PANEL_TOP_ROW))
+        .px_2()
+        .gap_1()
+        .items_center()
+}
+
+/// A floating panel's close button (✕), for the right end of its [`panel_top_row`], named
+/// `label` for assistive technology; the caller gives its tooltip.
+pub fn panel_close_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    labelled_icon_button(id, Lucide::X, label)
+}
+
+/// `element` drawn as a popup's surface: corners of `radius`, a one-point border and the
+/// theme's popover colours for its background and text.
+pub fn popup_surface<E: Styled>(element: E, radius: Pixels, cx: &App) -> E {
+    let theme = cx.theme();
+    element
+        .rounded(radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
 }
 
 /// How tall a section's content wants to be now.
@@ -616,7 +708,11 @@ gpui_kit_assets::icon_assets!(
         SendHorizontal,
         WandSparkles,
         Trash,
-        TextCursor
+        TextCursor,
+        TextQuote,
+        ClipboardType,
+        Zap,
+        Pin
     ]
 );
 
@@ -698,6 +794,49 @@ mod tests {
                 .unwrap()
                 .contains(&APP_ICON_IMAGE.into())
         );
+    }
+
+    #[test]
+    fn the_dictation_review_and_the_read_aloud_player_share_the_top_row_and_its_close() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for file in [
+            "toolcrab_dictation/src/ui/panel.rs",
+            "toolcrab_read_aloud/src/ui/player.rs",
+        ] {
+            let text = std::fs::read_to_string(crates.join(file)).unwrap();
+            assert_eq!(
+                text.matches("toolcrab_ui::panel_top_row()").count(),
+                1,
+                "{file}"
+            );
+            assert_eq!(
+                text.matches("toolcrab_ui::panel_close_button(").count(),
+                1,
+                "{file}"
+            );
+            assert!(!text.contains("Lucide::X"), "{file}: no close of its own");
+        }
+    }
+
+    #[test]
+    fn the_panels_and_the_pill_draw_the_shared_popup_surface() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for (file, surfaces) in [
+            ("toolcrab_dictation/src/ui/panel.rs", 2),
+            ("toolcrab_read_aloud/src/ui/player.rs", 1),
+            ("toolcrab/src/pill/view.rs", 2),
+        ] {
+            let text = std::fs::read_to_string(crates.join(file)).unwrap();
+            assert_eq!(
+                text.matches("toolcrab_ui::popup_surface(").count(),
+                surfaces,
+                "{file}"
+            );
+            assert!(
+                !text.contains("popover_foreground"),
+                "{file}: no surface of its own"
+            );
+        }
     }
 
     /// Every `Lucide` variant written in the workspace's sources, with the file it is in.
@@ -929,5 +1068,56 @@ mod tests {
                 .iter()
                 .any(|p| p.as_ref() == POWER_ICON)
         );
+    }
+
+    /// The icon button with its tooltip and without, side by side.
+    struct IconButtons;
+
+    impl gpui::Render for IconButtons {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            h_flex()
+                .child(div().debug_selector(|| "tipped".into()).child(icon_button(
+                    "tipped-button",
+                    Lucide::X,
+                    "Close",
+                )))
+                .child(
+                    div()
+                        .debug_selector(|| "labelled".into())
+                        .child(labelled_icon_button("labelled-button", Lucide::X, "Close")),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn the_labelled_icon_button_is_drawn_as_the_icon_button(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (_, window) = cx.add_window_view(|_, _| IconButtons);
+        window.run_until_parked();
+        let size = |window: &mut gpui::VisualTestContext, selector| {
+            window.debug_bounds(selector).expect("drawn").size
+        };
+        let tipped = size(window, "tipped");
+        assert_eq!(
+            tipped,
+            gpui::size(px(tokens::ICON_BUTTON), px(tokens::ICON_BUTTON))
+        );
+        assert_eq!(size(window, "labelled"), tipped);
+    }
+
+    #[gpui::test]
+    fn a_line_is_a_whole_number_of_points_and_grows_with_its_text_and_size(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (_, window) = cx.add_window_view(|_, _| IconButtons);
+        window.update(|window, _| {
+            let width = |text, size| line_width(text, window.text_style().font(), px(size), window);
+            let short = width("Read", 14.0);
+            assert!(short > 0.0);
+            assert_eq!(short, short.ceil());
+            assert!(width("Read aloud", 14.0) > short);
+            assert!(width("Read", 20.0) > short);
+        });
     }
 }

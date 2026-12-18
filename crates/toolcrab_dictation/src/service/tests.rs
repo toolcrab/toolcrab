@@ -3,13 +3,14 @@
 //! files, and recording sinks.
 
 use std::collections::VecDeque;
-use std::fs::File;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 use rtrb::{Consumer, Producer};
 use toolcrab_core::notice::{Detail, Glance};
 use toolcrab_core::testing::TempDir;
+use toolcrab_engine_kit::IDLE_MS;
+use toolcrab_fetch::testing::install as install_file;
 use toolcrab_platform::AppId;
 use toolcrab_speech::capture::{Format, Signals};
 use toolcrab_speech::engine::{Detected, Detection, Segment};
@@ -18,12 +19,12 @@ use toolcrab_speech::pipeline::SPAN_CLOSED;
 use toolcrab_speech::playback::PlaySignals;
 use toolcrab_speech::wav::WavSink;
 use toolcrab_speech::{Span, engine};
+use toolcrab_text_service::holder::Holder;
 
 use super::dictation::{Action, ChunkSource, Mark};
 use super::drafts::{COMMAND_SILENCE, DRAFT_STEP_MIN, DRAFT_TOO_SLOW_MS};
 use super::outlet::{Call as Out, FakeOutlet};
 use super::voice::Command;
-use super::worker::IDLE;
 use super::*;
 
 /// 2026-11-25 14:22:33.250 UTC.
@@ -436,50 +437,30 @@ struct FakeFetch(Arc<FetchState>);
 
 /// Writes `model`'s file with its catalog size, sparse: it takes no disk space on any OS.
 pub(crate) fn install(dir: &Path, model: &Model) {
-    fs::create_dir_all(dir).unwrap();
-    let file = File::create(dir.join(model.file)).unwrap();
-    sparse(&file);
-    file.set_len(model.bytes).unwrap();
+    install_file(dir, model.file, model.bytes);
 }
-
-/// Marks `file` sparse: NTFS fills a grown file with zeros on disk otherwise.
-#[cfg(target_os = "windows")]
-fn sparse(file: &File) {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::IO::DeviceIoControl;
-    use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
-    let mut returned = 0;
-    // SAFETY: the handle of an open file; the control code takes no buffers.
-    unsafe {
-        DeviceIoControl(
-            HANDLE(file.as_raw_handle()),
-            FSCTL_SET_SPARSE,
-            None,
-            0,
-            None,
-            0,
-            Some(&mut returned),
-            None,
-        )
-    }
-    .unwrap();
-}
-
-/// APFS and the Linux file systems keep a grown file sparse by themselves.
-#[cfg(not(target_os = "windows"))]
-fn sparse(_: &File) {}
 
 impl Fetch for FakeFetch {
     fn fetch(
         &self,
-        model: &Model,
+        file: &toolcrab_speech::download::File,
         dir: &Path,
         cancel: &AtomicBool,
         progress: &dyn Fn(u64, u64),
     ) -> Result<PathBuf, DownloadError> {
-        lock(&self.0.fetched).push(model.id);
-        progress(0, model.bytes);
+        let id = models::MODELS
+            .iter()
+            .chain([&VAD])
+            .map(|m| (m.file, m.id))
+            .chain(
+                crate::service::text_model::TEXT_MODELS
+                    .iter()
+                    .map(|t| (t.file.file, t.file.id)),
+            )
+            .find(|(name, _)| *name == file.name)
+            .map_or("unknown", |(_, id)| id);
+        lock(&self.0.fetched).push(id);
+        progress(0, file.bytes);
         while self.0.hold.load(Ordering::SeqCst) {
             if cancel.load(Ordering::Relaxed) {
                 return Err(DownloadError::Cancelled);
@@ -489,9 +470,9 @@ impl Fetch for FakeFetch {
         if let Some(error) = lock(&self.0.fail).take() {
             return Err(error);
         }
-        install(dir, model);
-        progress(model.bytes, model.bytes);
-        Ok(dir.join(model.file))
+        install_file(dir, file.name, file.bytes);
+        progress(file.bytes, file.bytes);
+        Ok(dir.join(file.name))
     }
 }
 
@@ -598,11 +579,14 @@ pub(crate) struct Rig {
     glances: FakeGlances,
     awake: FakeAwake,
     ducking: Ducking,
+    arbiter: Arbiter,
     call_mode: FakeCallMode,
     pub(crate) sounds: FakeSounder,
     randoms: Arc<Mutex<VecDeque<u16>>>,
     pub(crate) rewrite: Arc<rewrite::fake::Script>,
     pub(crate) text: Arc<Holder<toolcrab_llm::fake::FakeEngine>>,
+    /// The text model service over `text`, the same one at every start, as the app's.
+    text_service: TextService,
 }
 
 pub(crate) fn rig(name: &str) -> Rig {
@@ -614,26 +598,36 @@ pub(crate) fn rig(name: &str) -> Rig {
         ..EngineState::default()
     });
     *lock(&engines.detect) = Some(("en", 0.9));
+    let dir = TempDir::new(&format!("dictation-rt-{name}"));
+    let fetch: Arc<FetchState> = Arc::default();
+    let text = Holder::start(
+        toolcrab_llm::fake::FakeEngine::new(Arc::new(toolcrab_llm::fake::RealClock)),
+        Arc::new(HoldClock(text_clock)),
+    )
+    .unwrap();
+    let text_service = TextService::new(toolcrab_text_service::testing::parts(
+        dir.path().join("models"),
+        Arc::new(FakeFetch(fetch.clone())),
+        text.clone(),
+    ));
     Rig {
-        dir: TempDir::new(&format!("dictation-rt-{name}")),
+        dir,
         clock,
         mic: FakeMic::default(),
         speaker: FakeSpeaker::default(),
         engines,
-        fetch: Arc::default(),
+        fetch,
         outlet: FakeOutlet::default(),
         glances: FakeGlances::default(),
         awake: FakeAwake::default(),
         ducking: Ducking::default(),
+        arbiter: Arbiter::default(),
         call_mode: FakeCallMode::default(),
         sounds: FakeSounder::default(),
         randoms: Arc::default(),
         rewrite: Arc::default(),
-        text: Holder::start(
-            toolcrab_llm::fake::FakeEngine::new(Arc::new(toolcrab_llm::fake::RealClock)),
-            text_clock,
-        )
-        .unwrap(),
+        text,
+        text_service,
     }
 }
 
@@ -670,7 +664,8 @@ impl Rig {
         handle
     }
 
-    /// The fakes as the service's parts.
+    /// The fakes as the service's parts, the text service started as the Text module starts it
+    /// before dictation.
     pub(crate) fn deps(&self) -> Deps {
         let randoms = self.randoms.clone();
         let mut counter = 0u16;
@@ -698,13 +693,22 @@ impl Rig {
                 script: self.rewrite.clone(),
                 clock: self.clock.clone(),
             }),
-            text: self.text.clone(),
+            text: {
+                self.text_service.start().unwrap();
+                self.text_service.clone()
+            },
             memory: Some(16 << 30),
+            arbiter: self.arbiter.clone(),
         }
     }
 
     fn start(&self) -> DictationHandle {
         self.start_with(settings())
+    }
+
+    /// Chooses the text model and how long it stays, as the Text module does from its settings.
+    pub(crate) fn choose_text(&self, kind: ModelKind, keep: Keep) {
+        self.text_service.configure(kind, keep);
     }
 
     /// Records `samples` and stops; the id.
@@ -1841,7 +1845,7 @@ fn the_model_is_preloaded_at_the_start_only_when_it_is_there_and_not_loaded() {
     assert_ne!(id, id2);
     wait_state(&handle, &id2, State::Done);
     assert_eq!(rig.loads(), 1, "loaded already: nothing happens");
-    rig.clock.advance(IDLE.as_millis() as u64);
+    rig.clock.advance(IDLE_MS);
     wait_for("the drop", || rig.engines.drops.load(Ordering::SeqCst) == 1);
     let id3 = handle.start_recording().unwrap();
     wait_for("the preload after the idle drop", || rig.loads() == 2);
@@ -1914,7 +1918,7 @@ fn engines_are_dropped_after_five_idle_minutes_and_follow_the_model_setting() {
     let handle = rig.start();
     let id = rig.dictate(&handle, &one(1));
     wait_state(&handle, &id, State::Done);
-    let idle = IDLE.as_millis() as u64;
+    let idle = IDLE_MS;
     rig.clock.advance(idle - 1);
     thread::sleep(Duration::from_millis(20));
     assert_eq!(rig.engines.drops.load(Ordering::SeqCst), 0, "1 ms early");
@@ -2689,6 +2693,138 @@ fn playing_and_recording_exclude_each_other() {
         Some(id.clone()),
         "a dictation waiting for the model plays"
     );
+    handle.shutdown();
+}
+
+/// Another feature's voice on the shared arbiter: its stop is counted.
+struct OtherVoice(Arc<AtomicUsize>);
+
+impl Drop for OtherVoice {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn the_replay_holds_the_arbiters_floor_while_it_plays_and_frees_it_at_its_end_or_stop() {
+    let rig = rig("play-floor");
+    let a = saved_done(&rig, 1, &vec![0.25; S / 10]);
+    let handle = rig.start();
+    assert_eq!(rig.arbiter.sounding(), None);
+    handle.play(&a, None).unwrap();
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
+    rig.speaker.drain(usize::MAX);
+    wait_for("the end", || handle.snapshot().playing.is_none());
+    assert_eq!(rig.arbiter.sounding(), None, "free at its end");
+    handle.play(&a, None).unwrap();
+    assert_eq!(handle.play_stop(), Ok(Some(a.clone())));
+    assert_eq!(rig.arbiter.sounding(), None, "free at its stop");
+    handle.shutdown();
+}
+
+#[test]
+fn another_voice_on_the_arbiter_stops_the_replay_and_the_service_forgets_it() {
+    let rig = rig("play-other-voice");
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let handle = rig.start();
+    handle.play(&a, None).unwrap();
+    rig.speaker.drain(S / 10);
+    let stops = Arc::new(AtomicUsize::new(0));
+    let voice = OtherVoice(stops.clone());
+    let other = rig
+        .arbiter
+        .take(Voice::ReadAloud, || Ok::<_, ()>(voice))
+        .unwrap();
+    assert!(
+        !rig.speaker.running(),
+        "the replay is silent before the voice starts"
+    );
+    wait_for("the replay forgotten", || {
+        handle.snapshot().playing.is_none()
+    });
+    assert_eq!(handle.play_position(), None);
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::ReadAloud));
+    assert_eq!(handle.play_stop(), Ok(None));
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        0,
+        "the service stops nothing of it"
+    );
+
+    handle.play(&a, None).unwrap();
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        1,
+        "a replay stops the voice once"
+    );
+    assert!(!other.is_on());
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
+    drop(other);
+    assert_eq!(
+        rig.arbiter.sounding(),
+        Some(Voice::Replay),
+        "the late drop of the voice frees nothing"
+    );
+    handle.shutdown();
+    assert_eq!(rig.arbiter.sounding(), None);
+}
+
+#[test]
+fn a_dictation_stops_another_voice_and_refuses_voices_until_its_recording_ends() {
+    let rig = rig("record-other-voice");
+    let handle = rig.start();
+    let stops = Arc::new(AtomicUsize::new(0));
+    let voice = OtherVoice(stops.clone());
+    let other = rig
+        .arbiter
+        .take(Voice::ReadAloud, || Ok::<_, ()>(voice))
+        .unwrap();
+    let id = handle.start_recording().unwrap();
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        (rig.arbiter.sounding(), rig.arbiter.recording()),
+        (None, true)
+    );
+    let refused = rig
+        .arbiter
+        .take(Voice::ReadAloud, || Ok::<_, ()>(OtherVoice(stops.clone())));
+    assert_eq!(refused.err(), Some(Refused::Recording));
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        1,
+        "the refused voice never started"
+    );
+    handle.pause().unwrap();
+    assert!(rig.arbiter.recording(), "a pause keeps the recording on");
+    handle.resume().unwrap();
+    rig.mic.push(&one(1));
+    handle.stop().unwrap();
+    assert!(!rig.arbiter.recording(), "on until the recording ends");
+    drop(other);
+    handle.play(&id, None).unwrap();
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
+    handle.shutdown();
+}
+
+#[test]
+fn a_dictation_whose_microphone_does_not_open_stops_the_replay_and_ends_its_recording() {
+    let rig = rig("record-no-mic");
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let handle = rig.start();
+    handle.play(&a, None).unwrap();
+    rig.mic.no_device.store(true, Ordering::SeqCst);
+    assert_eq!(
+        handle.start_recording(),
+        Err(Error::Mic(MicProblem::NoDevice))
+    );
+    assert_eq!(handle.snapshot().playing, None, "as before a start");
+    assert!(!rig.speaker.running());
+    assert_eq!(
+        (rig.arbiter.sounding(), rig.arbiter.recording()),
+        (None, false)
+    );
+    handle.play(&a, None).unwrap();
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
     handle.shutdown();
 }
 

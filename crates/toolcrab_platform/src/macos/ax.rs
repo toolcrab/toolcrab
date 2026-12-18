@@ -52,6 +52,12 @@ unsafe extern "C" {
     fn AXValueGetType(value: CFTypeRef) -> u32;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> u8;
     fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
+    fn AXTextMarkerRangeCreate(allocator: CFTypeRef, start: CFTypeRef, end: CFTypeRef)
+    -> CFTypeRef;
+    fn AXTextMarkerRangeCopyStartMarker(range: CFTypeRef) -> CFTypeRef;
+    fn AXTextMarkerRangeCopyEndMarker(range: CFTypeRef) -> CFTypeRef;
+    fn AXTextMarkerGetTypeID() -> usize;
+    fn AXTextMarkerRangeGetTypeID() -> usize;
 }
 
 /// `kAXValueCFRangeType`.
@@ -70,11 +76,21 @@ struct CFRange {
 unsafe extern "C" {
     fn CFGetTypeID(object: CFTypeRef) -> usize;
     fn CFStringGetTypeID() -> usize;
+    fn CFStringGetLength(string: CFTypeRef) -> isize;
+    fn CFStringGetCharacters(string: CFTypeRef, range: CFRange, buffer: *mut u16);
+    fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
     fn CFRelease(object: CFTypeRef);
     fn CFRetain(object: CFTypeRef) -> CFTypeRef;
     fn CFArrayGetTypeID() -> usize;
     fn CFArrayGetCount(array: CFTypeRef) -> isize;
     fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;
+    fn CFArrayCreate(
+        allocator: CFTypeRef,
+        values: *const CFTypeRef,
+        count: isize,
+        callbacks: *const c_void,
+    ) -> CFTypeRef;
+    static kCFTypeArrayCallBacks: c_void;
     fn CFNumberGetTypeID() -> usize;
     fn CFNumberGetValue(number: CFTypeRef, kind: isize, out: *mut c_void) -> u8;
     static kCFBooleanTrue: CFTypeRef;
@@ -106,14 +122,25 @@ impl Owned {
         Some(self)
     }
 
-    /// The text `self` holds when it is a CFString.
+    /// The text `self` holds when it is a CFString; half of a split surrogate pair reads as
+    /// U+FFFD.
     pub(super) fn string(&self) -> Option<String> {
         // SAFETY: reads a constant.
         if self.type_id() != unsafe { CFStringGetTypeID() } {
             return None;
         }
-        // SAFETY: a CFString is toll-free bridged to NSString and lives as long as `self`.
-        Some(unsafe { &*self.0.cast::<NSString>() }.to_string())
+        // Not through UTF-8: Chrome cuts a selection inside a surrogate pair, which NSString
+        // cannot turn into UTF-8.
+        // SAFETY: `self` is a live CFString.
+        let length = unsafe { CFStringGetLength(self.0) };
+        let mut units = vec![0u16; usize::try_from(length).ok()?];
+        let range = CFRange {
+            location: 0,
+            length,
+        };
+        // SAFETY: `range` is the whole string and `units` holds exactly `length` units.
+        unsafe { CFStringGetCharacters(self.0, range, units.as_mut_ptr()) };
+        Some(String::from_utf16_lossy(&units))
     }
 }
 
@@ -249,6 +276,58 @@ pub(super) fn range_value(location: isize, length: isize) -> Option<Owned> {
     Owned::new(unsafe { AXValueCreate(CF_RANGE_TYPE, (&raw const range).cast()) })
 }
 
+/// The start and end text markers of text marker range `range`.
+pub(super) fn marker_ends(range: &Owned) -> Option<(Owned, Owned)> {
+    // SAFETY: reads a constant.
+    if range.type_id() != unsafe { AXTextMarkerRangeGetTypeID() } {
+        return None;
+    }
+    // SAFETY: `range` is a live text marker range (checked above); each call returns a new
+    // reference we own.
+    let start = Owned::new(unsafe { AXTextMarkerRangeCopyStartMarker(range.0) })?;
+    // SAFETY: as above.
+    let end = Owned::new(unsafe { AXTextMarkerRangeCopyEndMarker(range.0) })?;
+    Some((start, end))
+}
+
+/// The text marker range from marker `start` to marker `end`; `None` when either is no marker.
+pub(super) fn marker_range(start: &Owned, end: &Owned) -> Option<Owned> {
+    // SAFETY: reads a constant.
+    let marker = unsafe { AXTextMarkerGetTypeID() };
+    if start.type_id() != marker || end.type_id() != marker {
+        return None;
+    }
+    // SAFETY: both are live text markers (checked above) the call only reads; it returns a new
+    // reference we own.
+    Owned::new(unsafe { AXTextMarkerRangeCreate(ptr::null(), start.0, end.0) })
+}
+
+/// Markers `a` and `b` in text order, as `element`'s app orders them; `None` when either is no
+/// marker or the app cannot tell.
+pub(super) fn in_order(element: &Owned, a: &Owned, b: &Owned) -> Option<(Owned, Owned)> {
+    // SAFETY: reads a constant.
+    let marker = unsafe { AXTextMarkerGetTypeID() };
+    if a.type_id() != marker || b.type_id() != marker {
+        return None;
+    }
+    let values = [a.0, b.0];
+    // SAFETY: two live markers, retained by the new array we own; the callbacks are a constant.
+    let pair = Owned::new(unsafe {
+        CFArrayCreate(
+            ptr::null(),
+            values.as_ptr(),
+            2,
+            (&raw const kCFTypeArrayCallBacks).cast(),
+        )
+    })?;
+    let range = parameterized(
+        element,
+        ns_string!("AXTextMarkerRangeForUnorderedTextMarkers"),
+        &pair,
+    )?;
+    marker_ends(&range)
+}
+
 /// The integer `value` holds when it is a CFNumber.
 pub(super) fn number(value: &Owned) -> Option<i64> {
     // SAFETY: reads a constant.
@@ -287,6 +366,12 @@ pub(super) fn pid(element: &Owned) -> Option<i32> {
     (error == AX_SUCCESS && pid > 0).then_some(pid)
 }
 
+/// Whether `a` and `b` hold equal values, such as the same text marker.
+pub(super) fn same(a: &Owned, b: &Owned) -> bool {
+    // SAFETY: both are live CF objects the call only reads.
+    unsafe { CFEqual(a.0, b.0) != 0 }
+}
+
 /// `element`'s parent.
 pub(super) fn parent(element: &Owned) -> Option<Owned> {
     element_attribute(element, ns_string!("AXParent"))
@@ -307,7 +392,26 @@ mod tests {
         // SAFETY: retains a live, toll-free bridged string we then own a reference to.
         let owned = Owned::new(unsafe { CFRetain(key(text)) }).unwrap();
         assert_eq!(owned.string().as_deref(), Some("two words"));
+        assert!(same(&owned, &owned.clone()));
         assert!(owned.element().is_none());
+    }
+
+    #[test]
+    fn half_a_surrogate_pair_reads_as_a_replacement_character() {
+        unsafe extern "C" {
+            fn CFStringCreateWithCharacters(
+                allocator: CFTypeRef,
+                chars: *const u16,
+                count: isize,
+            ) -> CFTypeRef;
+        }
+        let units: Vec<u16> = "ab👍".encode_utf16().collect();
+        for (count, read) in [(3, "ab\u{FFFD}"), (4, "ab👍"), (0, "")] {
+            // SAFETY: reads `count` live units and returns a new string we own.
+            let made = unsafe { CFStringCreateWithCharacters(ptr::null(), units.as_ptr(), count) };
+            let text = Owned::new(made).unwrap();
+            assert_eq!(text.string().as_deref(), Some(read), "{count} units");
+        }
     }
 
     #[test]
@@ -336,6 +440,7 @@ mod tests {
         let text = Owned::new(unsafe { CFRetain(key(ns_string!("12"))) }).unwrap();
         assert_eq!(range(&text), None);
         assert_eq!(number(&text), None);
+        assert!(!same(&text, &value));
         let copy = value.clone();
         assert_eq!(range(&copy), Some((3, 7)), "a clone holds the same object");
     }
@@ -345,5 +450,16 @@ mod tests {
         let system = system_wide().expect("the system-wide element");
         assert!(children(&system).is_empty());
         assert!(!perform(&system, ns_string!("AXPress")));
+    }
+
+    #[test]
+    fn only_two_text_markers_are_put_in_order() {
+        let system = system_wide().expect("the system-wide element");
+        // SAFETY: retains a live, toll-free bridged string we then own a reference to.
+        let text = Owned::new(unsafe { CFRetain(key(ns_string!("marker"))) }).unwrap();
+        let value = range_value(0, 1).expect("a range value");
+        assert!(in_order(&system, &text, &text).is_none());
+        assert!(in_order(&system, &text, &value).is_none());
+        assert!(in_order(&system, &value, &value).is_none());
     }
 }

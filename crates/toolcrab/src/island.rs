@@ -10,8 +10,8 @@ use toolcrab_island::ui::{BuildSections, CaptureHidden, Island, OpenSettings};
 use toolcrab_island::{
     ID, IslandSettings, default_sections, reordered_sections, shown_sections, toggle_section,
 };
+use toolcrab_ui::Presentation;
 use toolcrab_ui::feature::UiRegistry;
-use toolcrab_ui::{Presentation, QuickShape};
 
 use crate::capture::{self, CaptureMode};
 use crate::settings_window::SettingsPage;
@@ -100,12 +100,12 @@ pub fn sync(cx: &mut App) {
                     );
                     island.set_open_on_hover(settings.open_on_hover, settings.open_delay(), cx);
                     island.set_hover_modifier(settings.hover_key(&capabilities), cx);
-                    let built: Built = Rc::default();
+                    let built: quick::Built = Rc::default();
                     let record = built.clone();
                     island.set_quick_builder(
                         Rc::new(move |show_section, cx| {
                             let ids = strip_ids(cx);
-                            *record.borrow_mut() = (ids.clone(), quick::shapes(&ids, cx));
+                            quick::record(&record, &ids, cx);
                             let mut items = quick::build(&ids, show_section, cx);
                             if ids.contains(&widgets::ADD_ID) {
                                 items.push(widgets::add_quick_item(cx));
@@ -174,9 +174,6 @@ pub fn sync(cx: &mut App) {
     }
 }
 
-/// The quick items of the island's last build and their shapes.
-type Built = Rc<RefCell<(Vec<&'static str>, Vec<QuickShape>)>>;
-
 /// The island's quick-strip ids: the shown quick items, then the "+" that adds a widget while
 /// the widget panel is empty.
 fn strip_ids(cx: &App) -> Vec<&'static str> {
@@ -187,31 +184,20 @@ fn strip_ids(cx: &App) -> Vec<&'static str> {
     ids
 }
 
-/// Rebuilds the open island's quick strip when a feature's change may alter its items (its
-/// automatic items or their shapes, its attention items); other changes cost a comparison. An
-/// attention change also redraws the island, whose tab marks and attention mark follow it.
-fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription> {
-    let marked = island.clone();
-    let check = Rc::new(move |cx: &mut App| {
-        let ids = strip_ids(cx);
-        let shapes = quick::shapes(&ids, cx);
-        if *built.borrow() != (ids, shapes) {
-            island.reload_quick(cx);
-        }
-    });
+/// Rebuilds the open island's quick strip as `quick::follow` says. An attention change also
+/// redraws the island, whose tab marks and attention mark follow it.
+fn follow_quick(island: Island, built: quick::Built, cx: &mut App) -> Vec<Subscription> {
+    let reload = island.clone();
+    let mut follow = quick::follow(
+        strip_ids,
+        built,
+        Rc::new(move |cx| reload.reload_quick(cx)),
+        cx,
+    );
     let uis = cx.global::<UiRegistry>().clone();
-    let mut follow = Vec::new();
     for ui in uis.iter() {
-        let on_quick = check.clone();
-        follow.extend(ui.observe_quick(Rc::new(move |cx| on_quick(cx)), cx));
-        let (on_attention, marked) = (check.clone(), marked.clone());
-        follow.extend(ui.observe_attention(
-            Rc::new(move |cx| {
-                on_attention(cx);
-                marked.redraw(cx);
-            }),
-            cx,
-        ));
+        let marked = island.clone();
+        follow.extend(ui.observe_attention(Rc::new(move |cx| marked.redraw(cx)), cx));
     }
     follow
 }

@@ -1,0 +1,21 @@
+[package]
+name = "toolcrab_tts_helper"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+# Its own ggml (omnivoice.cpp, GGML_MAX_NAME=128) must never meet the app's in one binary, so no
+# crate depends on this one and it depends on no Toolcrab crate.
+links = "toolcrab_omnivoice"
+
+[[bin]]
+name = "toolcrab-tts"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+cmake.workspace = true
+cc.workspace = true

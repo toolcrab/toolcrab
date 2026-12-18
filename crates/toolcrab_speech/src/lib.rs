@@ -1,9 +1,12 @@
 //! Speech to text for dictation: cutting audio at pauses, language choice, Whisper decoding,
-//! microphone capture into a wav file, its playback and the model catalog. Portable: no UI and no
-//! per-OS code.
+//! microphone capture into a wav file, its playback and the model catalog; the player of
+//! synthesized speech and the arbiter that lets one voice sound at a time; the app's cue sounds.
+//! Portable: no UI and no per-OS code.
 
+pub mod arbiter;
 pub mod capture;
 pub mod capture_cpal;
+pub mod cue;
 pub mod cut;
 pub mod download;
 pub mod engine;
@@ -17,6 +20,7 @@ pub mod playback;
 pub mod playback_cpal;
 pub mod recorder;
 pub mod resample;
+pub mod speech_player;
 pub mod wav;
 pub mod whisper;
 
@@ -28,18 +32,6 @@ pub const SAMPLE_RATE: u32 = 16_000;
 pub struct Span {
     pub start: u32,
     pub end: u32,
-}
-
-/// Threads for a model that decodes on the CPU, speech or text: half of `cores` (the logical
-/// ones), 1 to 8. Decoding is bound by memory bandwidth, and more threads than performance cores
-/// slow it down and the whole machine with it.
-pub fn cpu_threads(cores: usize) -> usize {
-    cores.div_ceil(2).clamp(1, 8)
-}
-
-/// `cpu_threads` of this machine, taken as 4 cores when it cannot tell.
-pub fn cpu_threads_here() -> usize {
-    cpu_threads(std::thread::available_parallelism().map_or(4, usize::from))
 }
 
 /// A Whisper language code such as "uk".

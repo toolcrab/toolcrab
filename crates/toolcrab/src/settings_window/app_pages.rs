@@ -1,6 +1,7 @@
 //! The app's own declared pages: General (the menu-bar panel's quick strip, theme, language,
 //! launch at login, the hotkey that opens it and, where the tray hides new icons, a way to keep
-//! Toolcrab's visible) and Island (its quick strip, the sections it shows, its notices and its behaviour).
+//! Toolcrab's visible), Island (its quick strip, the sections it shows, its notices and its behaviour)
+//! and Selection (what happens by itself when text is selected, and the buttons shown by it).
 
 use std::rc::Rc;
 
@@ -20,19 +21,18 @@ use super::known_words;
 use crate::quick::Place;
 use crate::settings;
 
-/// The capability quick item `id` needs: its own (which `requires` its feature's), else its
-/// feature's.
-fn quick_needs(id: &str) -> Option<Capability> {
-    crate::features::item_needs(id).or_else(|| {
-        crate::features::uis()
-            .owner_of_quick(id)
-            .and_then(|ui| crate::features::needs(ui.id()))
-    })
+/// The capability quick item `id` needs in a session that offers `capabilities`: the first of
+/// its feature's and its own that the session lacks, else its own, else its feature's.
+fn quick_needs(id: &str, capabilities: &Capabilities) -> Option<Capability> {
+    let feature = crate::features::uis().owner_of_quick(id).map(|ui| ui.id());
+    crate::features::lacking_need(feature, id, capabilities)
+        .or_else(|| crate::features::item_needs(id))
+        .or_else(|| feature.and_then(crate::features::needs))
 }
 
-/// The checkboxes of the quick items for the strip at `place`, each shown where its feature
-/// is; a change applies at once.
-fn quick_group(place: Place, title: Text) -> Group {
+/// The checkboxes of the quick items for the strip at `place`, each shown where it can show;
+/// a change applies at once.
+fn quick_group(place: Place, title: Text, capabilities: &Capabilities) -> Group {
     let setting = match place {
         Place::Popover => "popover.quick",
         Place::Island => "island.quick",
@@ -54,7 +54,7 @@ fn quick_group(place: Place, title: Text) -> Group {
                     }),
                 },
             )
-            .needs(quick_needs(id))
+            .needs(quick_needs(id, capabilities))
         }))
 }
 
@@ -253,7 +253,7 @@ pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
         label_key: key!("settings.pages.general"),
         icon: Lucide::Settings2,
         rank: 0,
-        groups: Rc::new(move |settings, _| {
+        groups: Rc::new(move |settings, capabilities| {
             let open_hotkey = crate::tray::open_hotkey(settings);
             let shown_hotkey = match open_hotkey.trim() {
                 "" => t!("settings.general.hotkey_none"),
@@ -268,7 +268,11 @@ pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
                 .map(|(word, label)| (SharedString::from(word), SharedString::from(label)))
                 .collect();
             vec![
-                quick_group(Place::Popover, Text::SettingLabel("popover.quick")),
+                quick_group(
+                    Place::Popover,
+                    Text::SettingLabel("popover.quick"),
+                    capabilities,
+                ),
                 Group::new()
                     .row(
                         Row::new(
@@ -333,6 +337,106 @@ pub fn island_page() -> PageSpec {
             )
         }),
     }
+}
+
+/// The Selection page, right after Clipboard: what happens by itself when text is selected
+/// (`toolcrab_clipboard::ui::contract::selection_groups`, while Read aloud's selection action is
+/// `read_aloud_ready` or not, or Read aloud is not offered here, with its one permission row
+/// while a quick action is chosen or the buttons are on), then the buttons by the selection
+/// (`pill_group`) and, while they are on, the text actions shown as buttons (`pinned_group`).
+/// Every row needs the selection-copy capability, so the page is not listed where the system
+/// cannot read selections.
+pub fn selection_page(read_aloud_ready: bool) -> PageSpec {
+    PageSpec {
+        id: toolcrab_clipboard::SELECTION,
+        label_key: key!("settings.pages.selection"),
+        icon: Lucide::TextCursor,
+        rank: 35,
+        groups: Rc::new(move |settings, capabilities| {
+            let read_aloud = if capabilities.offers(crate::features::needs(toolcrab_read_aloud::ID))
+            {
+                crate::pill::read_aloud_readiness(settings, read_aloud_ready)
+            } else {
+                toolcrab_clipboard::Readiness::Absent
+            };
+            let buttons = crate::pill::settings::read_from(settings).buttons;
+            let mut groups =
+                toolcrab_clipboard::ui::contract::selection_groups(settings, read_aloud, buttons);
+            groups.push(pill_group(settings));
+            if buttons {
+                groups.extend(pinned_group());
+            }
+            groups
+        }),
+    }
+}
+
+/// A checkbox per registered selection action of a service with more than one, by rank: it
+/// is a button in the pill (`[selection] pinned`, read and changed by the pill's own rule);
+/// none when no service has more than one.
+fn pinned_group() -> Option<Group> {
+    use crate::pill::settings::{pin, pinned, read, service};
+    const SETTING: &str = "selection.pinned";
+    let actions = crate::features::uis().selection_actions();
+    let rows: Vec<Row> = actions
+        .iter()
+        .filter_map(|action| {
+            let id = action.id;
+            let group: Vec<&'static str> = actions
+                .iter()
+                .map(|other| other.id)
+                .filter(|other| service(other) == service(id))
+                .collect();
+            if group.len() < 2 {
+                return None;
+            }
+            let read_group = group.clone();
+            Some(
+                Row::new(
+                    Text::Key(action.title_key),
+                    Control::Checkbox {
+                        setting: SETTING,
+                        read: Rc::new(move |cx| {
+                            pinned(&read_group, &read(cx).pinned).contains(&id)
+                        }),
+                        write: Rc::new(move |on, cx| {
+                            json!(known_words(SETTING, pin(&group, &read(cx).pinned, id, on)))
+                        }),
+                    },
+                )
+                .needs(Some(Capability::SelectionCopy)),
+            )
+        })
+        .collect();
+    (!rows.is_empty()).then(|| Group::new().title(Text::SettingLabel(SETTING)).rows(rows))
+}
+
+/// The pill's switch and, while it is on, its size.
+fn pill_group(settings: &Settings) -> Group {
+    use crate::pill::settings::{ButtonSize, read, read_from};
+    let row = |name, control| {
+        Row::new(Text::SettingLabel(name), control).needs(Some(Capability::SelectionCopy))
+    };
+    let group = Group::new().row(
+        row(
+            "selection.buttons",
+            Control::switch("selection.buttons", |cx| read(cx).buttons),
+        )
+        .description(Text::SettingDescription("selection.buttons")),
+    );
+    if !read_from(settings).buttons {
+        return group;
+    }
+    let options = ButtonSize::ALL
+        .into_iter()
+        .map(|size| (size.as_config().into(), t!(size.label_key()).into()))
+        .collect();
+    group.row(row(
+        "selection.button_size",
+        Control::words("selection.button_size", options, |cx| {
+            read(cx).button_size.as_config().into()
+        }),
+    ))
 }
 
 /// The groups of the Island page; `strip`: the closed island is a thin strip on this screen.
@@ -536,7 +640,11 @@ pub(super) fn island_groups(
         );
     }
     vec![
-        quick_group(Place::Island, Text::SettingLabel("island.quick")),
+        quick_group(
+            Place::Island,
+            Text::SettingLabel("island.quick"),
+            capabilities,
+        ),
         shown,
         closed,
         behaviour,

@@ -56,17 +56,24 @@ toolcrab_clipboard.workspace = true
 toolcrab_color.workspace = true
 toolcrab_core.workspace = true
 toolcrab_dictation.workspace = true
+toolcrab_engine_kit.workspace = true
 toolcrab_homebrew.workspace = true
 toolcrab_ipc.workspace = true
 toolcrab_monitor.workspace = true
 toolcrab_island.workspace = true
+toolcrab_llm.workspace = true
 toolcrab_media.workspace = true
 toolcrab_platform.workspace = true
 toolcrab_processes.workspace = true
+toolcrab_read_aloud.workspace = true
+toolcrab_speech.workspace = true
+toolcrab_text.workspace = true
+toolcrab_text_service.workspace = true
 toolcrab_timer.workspace = true
 toolcrab_ui.workspace = true
 toolcrab_fetch.workspace = true
 toolcrab_update.workspace = true
+toml.workspace = true
 
 [features]
 # For the update test before a release, never in a release build: `TOOLCRAB_UPDATE_URL`
@@ -82,4 +89,4 @@ embed-resource.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 toolcrab_core = { workspace = true, features = ["test-support"] }
-toml.workspace = true
+toolcrab_ui = { workspace = true, features = ["test-support"] }

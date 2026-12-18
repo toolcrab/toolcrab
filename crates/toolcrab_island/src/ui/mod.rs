@@ -939,7 +939,11 @@ impl IslandView {
                 .map(|item| ear_item(&item))
         };
         let wanted = shown.as_ref().map(|item| {
-            let measure = |text: &gpui::SharedString| measure_text(text, window);
+            let measure = |text: &gpui::SharedString| {
+                let mut font = window.text_style().font();
+                font.weight = gpui::FontWeight::MEDIUM;
+                toolcrab_ui::line_width(text, font, px(NOTICE_TEXT_SIZE), window)
+            };
             let glyphs = item.glyphs.len() as f32;
             let left = glyphs * GLYPH_SIZE
                 + (glyphs - 1.0) * GLYPH_GAP
@@ -2232,24 +2236,6 @@ fn ear_item(item: &Item<'_>) -> EarItem {
             detail: None,
         },
     }
-}
-
-/// The width of `text` in the ears' font, rounded up so it is not truncated by a fraction.
-fn measure_text(text: &gpui::SharedString, window: &Window) -> f32 {
-    let mut font = window.text_style().font();
-    font.weight = gpui::FontWeight::MEDIUM;
-    let run = gpui::TextRun {
-        len: text.len(),
-        font,
-        color: gpui::white(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = window
-        .text_system()
-        .shape_line(text.clone(), px(NOTICE_TEXT_SIZE), &[run], None);
-    f32::from(line.width()).ceil()
 }
 
 /// The icon of a glyph; `None` for a colour swatch, which is drawn instead.

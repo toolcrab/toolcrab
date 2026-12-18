@@ -985,7 +985,7 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    use toolcrab_core::duck::Ducking;
+    use toolcrab_core::duck::{DuckHold, Ducking};
     use toolcrab_core::{ErrorCode, Registry};
     use toolcrab_platform::{
         AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, Pid,
@@ -5018,16 +5018,17 @@ pub(crate) mod tests {
     /// A ramp long enough that polling lands mid-way even on a slow, busy machine.
     const SEEN_RAMP: Duration = Duration::from_millis(1500);
 
-    /// A setup that follows the returned ducking, its ramps taking `fall` and `rise` in full.
-    fn ducking_setup(name: &str, fall: Duration, rise: Duration) -> (Setup, Ducking) {
+    /// A setup that follows a ducking whose only holder is the returned one, its ramps taking
+    /// `fall` and `rise` in full.
+    fn ducking_setup(name: &str, fall: Duration, rise: Duration) -> (Setup, DuckHold) {
         let ducking = Ducking::default();
         let feature = AudioFeature::default().with_ducking(ducking.clone());
         feature.shared.set_duck_lengths(fall, rise);
-        (setup_of(name, feature), ducking)
+        (setup_of(name, feature), ducking.holder())
     }
 
     /// `ducking_setup` whose ramps jump at once, started with the browser playing.
-    fn ducked_at_once(name: &str) -> (Setup, Ducking) {
+    fn ducked_at_once(name: &str) -> (Setup, DuckHold) {
         let (mut setup, ducking) = ducking_setup(name, Duration::ZERO, Duration::ZERO);
         started(&mut setup);
         (setup, ducking)
@@ -5060,7 +5061,7 @@ pub(crate) mod tests {
         set_volume(&mut setup, "Music", 50);
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
         assert!(!setup.handle.ducked());
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         wait_until("the playing browser lowered", || {
             gain_on(&setup, BROWSER) == Some(0.04)
         });
@@ -5089,7 +5090,7 @@ pub(crate) mod tests {
             "a duck tap is no change of the user's"
         );
         assert_eq!(setup.handle.saved_count(), 1);
-        ducking.hold(None);
+        ducking.set(None);
         wait_until("the duck tap gone", || gain_on(&setup, BROWSER).is_none());
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "exactly as set");
         wait_until("no longer ducked", || !setup.handle.ducked());
@@ -5104,7 +5105,7 @@ pub(crate) mod tests {
         let own = [(101, "hdmi"), (102, "speakers"), (200, "hdmi")];
         setup.source.0.lock().unwrap().own_outputs =
             own.map(|(pid, uid)| (pid, uid.to_string())).into();
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         wait_until("the user tap lowered", || {
             gain_on(&setup, &[200]) == Some(0.01)
         });
@@ -5128,7 +5129,7 @@ pub(crate) mod tests {
     #[test]
     fn a_slider_moved_mid_duck_is_lowered_now_and_exact_after() {
         let (mut setup, ducking) = ducked_at_once("au-duck-slider");
-        ducking.hold(Some(0.5));
+        ducking.set(Some(0.5));
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.25));
         set_volume(&mut setup, "Browser", 80);
         // 80 % × 0.5 = 40 % on the curve.
@@ -5141,7 +5142,7 @@ pub(crate) mod tests {
         assert_eq!(setup.source.started().len(), 1, "the duck tap is kept");
         assert_eq!(app_named(&setup, "com.example.Browser").volume, 80);
         assert_eq!(saved_volume(&setup, "com.example.Browser"), Some(80));
-        ducking.hold(None);
+        ducking.set(None);
         wait_until("back", || gain_on(&setup, BROWSER) == Some(0.64));
         wait_until("no longer ducked", || !setup.handle.ducked());
         drained(&setup);
@@ -5153,7 +5154,7 @@ pub(crate) mod tests {
     fn a_reset_mid_duck_keeps_the_tap_until_the_duck_ends() {
         let (mut setup, ducking) = ducked_at_once("au-duck-reset");
         set_volume(&mut setup, "Browser", 80);
-        ducking.hold(Some(0.5));
+        ducking.set(Some(0.5));
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.16));
         setup.handle.reset(Some("com.example.Browser")).unwrap();
         wait_until("at 100 % × 0.5", || gain_on(&setup, BROWSER) == Some(0.25));
@@ -5165,14 +5166,14 @@ pub(crate) mod tests {
         drained(&setup);
         assert_eq!(gain_on(&setup, BROWSER), Some(0.25), "still lowered");
         assert_eq!(setup.source.started().len(), 1);
-        ducking.hold(None);
+        ducking.set(None);
         wait_until("the tap gone", || gain_on(&setup, BROWSER).is_none());
     }
 
     #[test]
     fn an_app_that_starts_playing_mid_duck_starts_lowered() {
         let (setup, ducking) = ducked_at_once("au-duck-new");
-        ducking.hold(Some(0.3));
+        ducking.set(Some(0.3));
         wait_until("browser", || gain_on(&setup, BROWSER) == Some(0.09));
         assert!(gain_on(&setup, &[200]).is_none(), "Music is silent");
         let before = setup.source.started().len();
@@ -5188,7 +5189,7 @@ pub(crate) mod tests {
     fn an_app_that_starts_playing_after_the_fall_fades_down_from_its_own_volume() {
         let (mut setup, ducking) = ducking_setup("au-duck-join", SEEN_RAMP, SEEN_RAMP);
         started(&mut setup);
-        ducking.hold(Some(0.3));
+        ducking.set(Some(0.3));
         wait_until("browser", || gain_on(&setup, BROWSER) == Some(0.09));
         let first = Arc::new(Mutex::new(None));
         let (seen, source) = (first.clone(), setup.source.clone());
@@ -5216,7 +5217,7 @@ pub(crate) mod tests {
     #[test]
     fn a_duck_tap_made_again_on_a_new_device_starts_lowered() {
         let (setup, ducking) = ducked_at_once("au-duck-rebuild");
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
         let first = Arc::new(Mutex::new(None));
         let (seen, source) = (first.clone(), setup.source.clone());
@@ -5246,7 +5247,7 @@ pub(crate) mod tests {
             std::thread::sleep(slow);
             *done.lock().unwrap() = Some((Instant::now(), source.taps()));
         }));
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         wait_until("the browser tap made", || made.lock().unwrap().is_some());
         let (made_at, taps) = made.lock().unwrap().take().unwrap();
         assert_eq!(
@@ -5271,7 +5272,7 @@ pub(crate) mod tests {
             step: "create the tap",
             status: 7,
         }));
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         wait_until("tried", || !setup.source.started().is_empty());
         drained(&setup);
         let browser = app_named(&setup, "com.example.Browser");
@@ -5290,11 +5291,11 @@ pub(crate) mod tests {
     #[test]
     fn level_0_silences_and_a_new_level_mid_duck_moves_there() {
         let (setup, ducking) = ducked_at_once("au-duck-levels");
-        ducking.hold(Some(0.0));
+        ducking.set(Some(0.0));
         wait_until("silent", || gain_on(&setup, BROWSER) == Some(0.0));
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         wait_until("0.2", || gain_on(&setup, BROWSER) == Some(0.04));
-        ducking.hold(Some(0.5));
+        ducking.set(Some(0.5));
         wait_until("0.5", || gain_on(&setup, BROWSER) == Some(0.25));
         assert_eq!(setup.source.started().len(), 1, "one tap throughout");
     }
@@ -5307,14 +5308,14 @@ pub(crate) mod tests {
         ] {
             let (mut setup, ducking) = ducking_setup("au-duck-flip", fall, rise);
             started(&mut setup);
-            ducking.hold(Some(0.2));
-            ducking.hold(None);
-            ducking.hold(Some(0.2));
+            ducking.set(Some(0.2));
+            ducking.set(None);
+            ducking.set(Some(0.2));
             wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
             assert!(setup.handle.ducked());
-            ducking.hold(None);
-            ducking.hold(Some(0.2));
-            ducking.hold(None);
+            ducking.set(None);
+            ducking.set(Some(0.2));
+            ducking.set(None);
             wait_until("back", || gain_on(&setup, BROWSER).is_none());
             wait_until("not ducked", || !setup.handle.ducked());
         }
@@ -5323,7 +5324,7 @@ pub(crate) mod tests {
     #[test]
     fn a_service_started_mid_recording_ducks_at_once() {
         let (mut setup, ducking) = ducking_setup("au-duck-late", Duration::ZERO, Duration::ZERO);
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         started(&mut setup);
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
     }
@@ -5331,7 +5332,7 @@ pub(crate) mod tests {
     #[test]
     fn stopping_mid_duck_drops_the_taps_and_a_start_follows_the_level_held_then() {
         let (mut setup, ducking) = ducked_at_once("au-duck-stop");
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
         setup.registry.sync(&|_| false);
         assert!(setup.source.taps().is_empty(), "the sound comes back");
@@ -5339,7 +5340,7 @@ pub(crate) mod tests {
         started(&mut setup);
         wait_until("lowered again", || gain_on(&setup, BROWSER) == Some(0.04));
         setup.registry.sync(&|_| false);
-        ducking.hold(None);
+        ducking.set(None);
         started(&mut setup);
         drained(&setup);
         assert!(setup.source.taps().is_empty());
@@ -5349,7 +5350,7 @@ pub(crate) mod tests {
     #[test]
     fn without_a_held_level_nothing_changes() {
         let (mut setup, ducking) = ducked_at_once("au-duck-none");
-        ducking.hold(None);
+        ducking.set(None);
         set_volume(&mut setup, "Music", 50);
         drained(&setup);
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
@@ -5362,7 +5363,7 @@ pub(crate) mod tests {
         setup.handle.set_call_apps_allowed(true);
         set_volume(&mut setup, "zoom.us", 50);
         assert_eq!(gain_on(&setup, &[520]), Some(0.25));
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         wait_until("browser", || gain_on(&setup, BROWSER) == Some(0.04));
         wait_until("zoom at 50 % × 0.2", || {
             gain_on(&setup, &[520]) == Some(0.01)
@@ -5380,7 +5381,7 @@ pub(crate) mod tests {
         wait_until("zoom lowered again", || {
             gain_on(&setup, &[520]) == Some(0.01)
         });
-        ducking.hold(None);
+        ducking.set(None);
         wait_until("zoom given back", || gain_on(&setup, &[520]) == Some(0.25));
         wait_until("the duck tap gone", || gain_on(&setup, BROWSER).is_none());
         assert_eq!(saved_volume(&setup, "us.zoom.xos"), Some(50));
@@ -5390,7 +5391,7 @@ pub(crate) mod tests {
     fn a_playing_call_app_gets_a_duck_tap_only_while_allowed() {
         let (setup, ducking) = ducked_at_once("au-duck-call-playing");
         setup.source.emit(loud_scene(), Some("speakers"));
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         wait_until("music", || gain_on(&setup, &[200]) == Some(0.04));
         drained(&setup);
         assert!(gain_on(&setup, &[520]).is_none(), "not allowed: no tap");
@@ -5403,7 +5404,7 @@ pub(crate) mod tests {
             "it keeps its own volume, lowered"
         );
         assert_eq!(app_named(&setup, "us.zoom.xos").reason, None);
-        ducking.hold(None);
+        ducking.set(None);
         wait_until("the zoom tap gone", || gain_on(&setup, &[520]).is_none());
         assert_eq!(setup.handle.saved_count(), 0, "nothing saved");
     }
@@ -5422,9 +5423,9 @@ pub(crate) mod tests {
             });
             between.get()
         };
-        ducking.hold(Some(0.2));
+        ducking.set(Some(0.2));
         assert!(seen(&|gain| gain == 0.01), "a fall, not a jump");
-        ducking.hold(None);
+        ducking.set(None);
         assert!(seen(&|gain| gain == 0.25), "a rise, not a jump");
         wait_until("not ducked", || !setup.handle.ducked());
         wait_until("the duck tap gone", || gain_on(&setup, BROWSER).is_none());

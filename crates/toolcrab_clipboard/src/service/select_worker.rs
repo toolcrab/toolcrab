@@ -1,91 +1,59 @@
-//! Copy on select while the clipboard runs: the selection watch, made and dropped on the main
-//! thread, and a thread that reads each finished selection, asks `select_copy::decide` and
-//! writes the text to the pasteboard; where the text cannot be read but the app offers its own
-//! Copy, it presses that and keeps or undoes the app's copy (`copy_by_menu`), also when the copy
-//! comes late (`await_press`). The selected text is never logged.
+//! Copy on select while the clipboard runs: a listener on the app's `SelectionHub`, watching
+//! while the switch is on, and a thread that takes each finished selection, has the hub read it,
+//! asks `select_copy::decide` and writes the text to the pasteboard; where the text cannot be
+//! read but the app offers its own Copy, the app's `PressEngine` presses that and the app's copy
+//! is kept or undone (`copy_by_menu`), also when it comes late (`await_press`). The selected
+//! text is never logged.
 
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use toolcrab_core::selection::{
+    Inbox, Judged, Listener, NotPressed, OwnWrite, PRESS_POLL, Prepared, Press, PressEngine,
+    PressVerdict, Pressing, SelectionHub, Stopped, Waited, gesture_may_press,
+};
 use toolcrab_platform::{
-    AppId, CopyOffer, DRAG_MIN, Editability, Pasteboard, PasteboardContent, PasteboardRead,
-    PasteboardSnapshot, Pid, RichText, Selected, SelectionEnd, SelectionGesture, SelectionRead,
-    SelectionSource, SelectionWatch,
+    AppId, CopyOffer, DRAG_MIN, Pasteboard, PasteboardContent, PasteboardRead, Pid, RichText,
+    Selected, SelectionEnd, SelectionRead,
 };
 
 use super::history::History;
-use super::select_copy::{self, ChangeBy, ChangeSigns, Current, Selection, Skip, Verdict};
+use super::select_copy::{self, Current, Selection, Skip, Verdict};
 use super::store::Store;
 use super::{
-    Entry, EntryKind, OwnWrite, Shared, content, copied_notice, lock, password_skipped_notice,
-    save, unix_now,
+    Entry, EntryKind, Shared, content, copied_notice, lock, password_skipped_notice, save, unix_now,
 };
+
+/// How long a selection copy waits, by the real time, for another feature's awaited press of an
+/// app's Copy to end before it is skipped.
+const FOREIGN_PRESS_WAIT: Duration = Duration::from_millis(100);
 
 /// Copy on select for one run of the clipboard: a reading thread from `start` on, a watch while
 /// `set_watching(true)`. Main thread only; dropping it stops both without waiting for a read.
 pub struct SelectionCopier {
     shared: Arc<Shared>,
-    /// The one source that watches and reads.
-    source: Arc<dyn SelectionSource>,
+    listener: Listener,
     ends: Arc<Ends>,
-    watch: Option<Box<dyn SelectionWatch>>,
 }
 
-/// How long after its tree was switched on an app may still be building it, so a read that
-/// finds nothing there is tried again.
-const WARMING_FOR: Duration = Duration::from_secs(3);
-/// When an empty read is tried again in an app whose tree is being built, counted from it.
-const RETRIES: [Duration; 4] = [
-    Duration::from_millis(300),
-    Duration::from_millis(800),
-    Duration::from_millis(1500),
-    Duration::from_millis(2500),
-];
-
-/// How long the reading thread waits for the copy of an app's pressed Copy before it goes on.
-const PRESS_WAIT: Duration = Duration::from_millis(300);
-/// How long after the press a change is still judged as the pressed Copy's (and the watcher
-/// leaves it to the copier).
-const PRESS_PENDING: Duration = Duration::from_secs(2);
-/// The most bytes of clipboard content put back exactly; with more, Copy is never pressed.
-const SNAPSHOT_CAP: usize = 64 * 1024 * 1024;
-/// How often the clipboard is checked meanwhile.
-const PRESS_POLL: Duration = Duration::from_millis(10);
-/// How long after its first change the app may still be writing the clipboard.
-const PRESS_SETTLE: Duration = Duration::from_millis(20);
-
-/// When try `attempt` (from 0) reads again after an empty read in an app whose tree was set
-/// about `warming` before it, counted from that read; `None`: give up.
-fn retry_at(warming: Duration, attempt: usize) -> Option<Duration> {
-    if warming > WARMING_FOR {
-        return None;
-    }
-    RETRIES.get(attempt).copied()
-}
-
-/// The newest finished selection not read yet (a newer one replaces it), and whether the
-/// copier stopped; the selection judged last and the gesture that pressed Copy last, while
-/// watching; and how many gestures came.
-#[derive(Default)]
+/// The copier's side of the hub, and, while watching, the selection judged last and the gesture
+/// that pressed Copy last.
 struct Ends {
-    state: Mutex<(Option<SelectionEnd>, bool)>,
-    wake: Condvar,
-    seen: Mutex<Option<Seen>>,
-    pressed: Mutex<Option<(Pid, SelectionEnd)>>,
-    gestures: AtomicU64,
+    inbox: Inbox,
+    seen: Arc<Mutex<Option<Seen>>>,
+    pressed: Arc<Mutex<Option<(Pid, SelectionEnd)>>>,
     /// Keyed per copier, so `Seen` tells nothing outside this run.
     hasher: RandomState,
     /// How many ends the reading thread dealt with (read, then copied, skipped or pressed).
     #[cfg(test)]
     handled: AtomicU64,
 }
-
-/// The copier stopped (`Ends::next`).
-struct Stopped;
 
 /// A selection read: a hash of its text (never the text itself) and its app.
 #[derive(PartialEq)]
@@ -95,34 +63,8 @@ struct Seen {
 }
 
 impl Ends {
-    fn put(&self, end: SelectionEnd) {
-        lock(&self.state).0 = Some(end);
-        self.wake.notify_one();
-    }
-
-    /// Takes what a watch reports: an end waits to be read; a click (most often a deselection)
-    /// forgets the selection judged last and the gesture pressed last, so selecting the same
-    /// text again copies it.
-    fn take(&self, gesture: SelectionGesture) {
-        self.gestures.fetch_add(1, Ordering::SeqCst);
-        match gesture {
-            SelectionGesture::Selected(end) => self.put(end),
-            SelectionGesture::Click => {
-                *lock(&self.seen) = None;
-                *lock(&self.pressed) = None;
-            }
-        }
-    }
-
-    /// How many gestures came so far.
-    fn gestures(&self) -> u64 {
-        self.gestures.load(Ordering::SeqCst)
-    }
-
-    /// Forgets the selection waiting to be read, the one judged last and the gesture pressed
-    /// last.
-    fn drop_waiting(&self) {
-        lock(&self.state).0 = None;
+    /// Forgets the selection judged last and the gesture pressed last.
+    fn forget(&self) {
         *lock(&self.seen) = None;
         *lock(&self.pressed) = None;
     }
@@ -164,137 +106,91 @@ impl Ends {
         *lock(&self.seen) = Some(self.seen(read));
     }
 
-    /// Waits until `now` reaches `until` unless a newer end or the stop comes first (`true`).
-    fn newer_before(&self, until: Instant, now: impl Fn() -> Instant) -> bool {
-        let mut state = lock(&self.state);
-        loop {
-            if state.1 || state.0.is_some() {
-                return true;
-            }
-            let left = until.saturating_duration_since(now());
-            if left.is_zero() {
-                return false;
-            }
-            // A time a test holds moves without waking this wait.
-            #[cfg(test)]
-            let left = left.min(Duration::from_millis(1));
-            state = self
-                .wake
-                .wait_timeout(state, left)
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .0;
-        }
-    }
-
-    fn stop(&self) {
-        lock(&self.state).1 = true;
-        self.wake.notify_one();
-    }
-
     fn stopped(&self) -> bool {
-        lock(&self.state).1
-    }
-
-    /// Waits for the next end, until `until` at most (`Ok(None)`); `Err` once stopped.
-    fn next(&self, until: Option<Instant>) -> Result<Option<SelectionEnd>, Stopped> {
-        let mut state = lock(&self.state);
-        loop {
-            if state.1 {
-                return Err(Stopped);
-            }
-            if let Some(end) = state.0.take() {
-                return Ok(Some(end));
-            }
-            state = match until {
-                None => self
-                    .wake
-                    .wait(state)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                Some(until) => {
-                    let Some(left) = until.checked_duration_since(Instant::now()) else {
-                        return Ok(None);
-                    };
-                    self.wake
-                        .wait_timeout(state, left)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .0
-                }
-            };
-        }
+        self.inbox.stopped()
     }
 }
 
 impl SelectionCopier {
-    /// Starts the thread that reads from `source` and writes to `pasteboard` (one read at a
-    /// time); nothing is watched until `set_watching(true)`. `shared` is the running service's.
+    /// Listens on `hub` and starts the thread that has it read and writes to `pasteboard` (one
+    /// read at a time), pressing an app's own Copy through `engine`; nothing is watched until
+    /// `set_watching(true)`. A click forgets the selection judged last and the gesture pressed
+    /// last, so selecting the same text again copies it. `shared` is the running service's,
+    /// reading `engine`'s marks. Errs when the hub has no source.
     pub fn start(
-        source: Box<dyn SelectionSource>,
+        hub: &SelectionHub,
+        engine: PressEngine,
         pasteboard: Box<dyn Pasteboard>,
         shared: Arc<Shared>,
-    ) -> Self {
-        let source: Arc<dyn SelectionSource> = Arc::from(source);
-        let ends = Arc::new(Ends::default());
-        let (reader, waiting, worker_shared) = (source.clone(), ends.clone(), shared.clone());
+    ) -> Result<Self> {
+        let (seen, pressed) = (Arc::<Mutex<_>>::default(), Arc::<Mutex<_>>::default());
+        let listener = {
+            let (seen, pressed) = (seen.clone(), pressed.clone());
+            hub.listen(move || {
+                *lock(&seen) = None;
+                *lock(&pressed) = None;
+            })?
+        };
+        let ends = Arc::new(Ends {
+            inbox: listener.inbox(),
+            seen,
+            pressed,
+            hasher: RandomState::new(),
+            #[cfg(test)]
+            handled: AtomicU64::new(0),
+        });
+        let (waiting, worker_shared) = (ends.clone(), shared.clone());
         thread::spawn(move || {
-            let (shared, pasteboard, reader) =
-                (worker_shared.as_ref(), pasteboard.as_ref(), reader.as_ref());
+            let (shared, pasteboard, engine) =
+                (worker_shared.as_ref(), pasteboard.as_ref(), &engine);
             let mut awaited: Option<Press> = None;
             loop {
-                let next = waiting.next(awaited.as_ref().map(|_| Instant::now() + PRESS_POLL));
+                let next = waiting
+                    .inbox
+                    .next(awaited.as_ref().map(|_| Instant::now() + PRESS_POLL));
                 if let Some(press) = awaited.take() {
-                    awaited = await_press(shared, pasteboard, reader, &waiting, press);
+                    awaited = await_press(shared, pasteboard, engine, &waiting, press);
                 }
-                let end = match next {
-                    Ok(Some(end)) => end,
+                let (end, gestures) = match next {
+                    Ok(Some(taken)) => taken,
                     Ok(None) => continue,
                     Err(Stopped) => break,
                 };
                 // A new gesture: a copy coming after it is told as the user's anyway.
-                if awaited.take().is_some() {
-                    end_press(shared, None);
-                }
-                let read = read_warm(shared, reader, &waiting, end);
+                awaited = None;
+                let read = waiting.inbox.read(end);
                 if waiting.stopped() {
                     break;
                 }
-                awaited = handle(shared, pasteboard, reader, &waiting, end, read);
+                awaited = handle(shared, pasteboard, engine, &waiting, end, gestures, read);
                 #[cfg(test)]
                 waiting.handled.fetch_add(1, Ordering::SeqCst);
             }
-            if awaited.is_some() {
-                end_press(shared, None);
-            }
+            drop(awaited);
         });
-        Self {
+        Ok(Self {
             shared,
-            source,
+            listener,
             ends,
-            watch: None,
-        }
+        })
     }
 
     /// Starts (`on`) or stops watching for finished selections; stopping drops a selection
     /// waiting to be read and the permission need.
     pub fn set_watching(&mut self, on: bool) {
-        if on == self.watch.is_some() {
+        if on == self.listener.watching() {
             return;
         }
         if !on {
-            self.watch = None;
-            self.ends.drop_waiting();
+            // Never fails when stopping.
+            let _ = self.listener.set_watching(false);
+            self.ends.forget();
             self.shared.set_selection_denied(false);
             log::info!("copy on select: stopped watching selections");
             return;
         }
-        let ends = self.ends.clone();
-        match self
-            .source
-            .watch(Box::new(move |gesture| ends.take(gesture)))
-        {
-            Ok(watch) => {
-                self.watch = Some(watch);
-                log::info!("copy on select: watching selections");
-            }
+        match self.listener.set_watching(true) {
+            Ok(()) => log::info!("copy on select: watching selections"),
             Err(error) => log::error!("copy on select cannot watch selections: {error:#}"),
         }
     }
@@ -302,64 +198,23 @@ impl SelectionCopier {
 
 impl Drop for SelectionCopier {
     fn drop(&mut self) {
-        self.watch = None;
-        self.ends.stop();
+        // Stopped first, so a read failing meanwhile cannot raise the need again.
+        self.listener.stop();
         self.shared.set_selection_denied(false);
     }
-}
-
-/// Reads `end`; when no text is found in an app whose tree is being built, reads again at
-/// `retry_at` (by `Shared::now`) until text is found, a newer end comes, or the app leaves the
-/// front; then the last read.
-fn read_warm(
-    shared: &Shared,
-    source: &dyn SelectionSource,
-    ends: &Ends,
-    end: SelectionEnd,
-) -> Result<Option<Selected>> {
-    let mut read = source.read(end);
-    // Before `warming`, which tests wait for to move the time they hold.
-    let missed = shared.now();
-    let (Ok(None | Some(Selected::CanCopy(_))), Some((app, warming))) = (&read, source.warming())
-    else {
-        return read;
-    };
-    for attempt in 0.. {
-        let Some(after) = retry_at(warming, attempt) else {
-            break;
-        };
-        if ends.newer_before(missed + after, || shared.now()) {
-            log::debug!("copy on select: no more tries, a newer selection came");
-            break;
-        }
-        if source.warming().map(|(front, _)| front) != Some(app) {
-            log::debug!("copy on select: no more tries, the app left the front");
-            break;
-        }
-        read = source.read(end);
-        let found = matches!(read, Ok(Some(Selected::Text(_))) | Err(_));
-        log::debug!(
-            "copy on select: try {} found {}",
-            attempt + 1,
-            if found { "an answer" } else { "no text" }
-        );
-        if found {
-            return read;
-        }
-    }
-    read
 }
 
 /// What the reading thread does with one read: an error is a missing permission. Nothing is
 /// copied before the history has loaded, nor the selection judged last again. Logs the outcome
 /// at debug, with the app and the text's length only. An app's pressed Copy whose copy is still
-/// awaited, if one is.
+/// awaited, if one is. `gestures`: the count `end` got (`Inbox::next`).
 fn handle(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
-    source: &dyn SelectionSource,
+    engine: &PressEngine,
     ends: &Ends,
     end: SelectionEnd,
+    gestures: u64,
     read: Result<Option<Selected>>,
 ) -> Option<Press> {
     let selected = match read {
@@ -386,13 +241,11 @@ fn handle(
     let selected = match selected {
         Selected::Text(selected) => selected,
         Selected::CanCopy(offer) => {
-            return copy_by_menu(shared, pasteboard, source, ends, end, &offer).unwrap_or_else(
-                |error| {
-                    end_press(shared, None);
+            return copy_by_menu(shared, pasteboard, engine, ends, end, gestures, &offer)
+                .unwrap_or_else(|error| {
                     log::error!("copy on select by the app's Copy failed: {error:#}");
                     None
-                },
-            );
+                });
         }
     };
     if !ends.is_new(end, &selected) {
@@ -410,8 +263,10 @@ fn handle(
 /// Writes `selected` as plain text when `decide` says so and records it, as one own write the
 /// watcher leaves alone: in the history marked `Origin::Selection` with "Copied", or, when it
 /// looks like a password, concealed and out of the history. Nothing is written or recorded
-/// once the copier or the service stopped. Whether it was judged for good: written, or skipped
-/// for a reason other than the clipboard's state, which may change.
+/// once the copier or the service stopped, nor while another feature's press of an app's Copy
+/// is still awaited after `FOREIGN_PRESS_WAIT`; that skip has no retry of its own, so the
+/// selection is copied only when it is read again. Whether it was judged for good: written, or
+/// skipped for a reason other than the clipboard's state, which may change.
 fn copy(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -422,14 +277,26 @@ fn copy(
     let store = shared.store()?;
     let text = PasteboardContent::Text(selected.text.clone());
     let kind = content::kind_for(&text, "");
+    let bound = Instant::now() + FOREIGN_PRESS_WAIT;
+    while shared.press_awaited(shared.now()) && Instant::now() < bound {
+        thread::sleep(PRESS_POLL);
+    }
     let keep_out_of_history = {
         // Held until the write is remembered, so the watcher cannot take it for a copy.
         let mut own = lock(&shared.own_write);
+        if own.press_awaited(shared.now()) {
+            log::debug!("copy on select: skipped, another press of an app's Copy is awaited");
+            return Ok(false);
+        }
         let count = pasteboard.change_count();
-        let ours = own.last.is_some_and(|own| own.count == count);
-        let read = read_clipboard(pasteboard, count)?;
-        let empty = read == PasteboardRead::Empty && pasteboard.is_empty();
-        let current = current(&read, empty, kind.as_ref(), &lock(&shared.history), ours);
+        let prepared = Prepared::read(pasteboard, count, own.at(count).is_some())?;
+        let current = current(
+            &prepared.read,
+            prepared.empty,
+            kind.as_ref(),
+            &lock(&shared.history),
+            prepared.ours,
+        );
         let selection = Selection {
             text: &selected.text,
             app: selected.app.as_ref(),
@@ -484,22 +351,6 @@ fn copy(
     Ok(true)
 }
 
-/// The clipboard now, at change count `count`; what Toolcrab put back after its own paste is
-/// the user's earlier copy, not a secret.
-fn read_clipboard(pasteboard: &dyn Pasteboard, count: i64) -> Result<PasteboardRead> {
-    Ok(match pasteboard.read()? {
-        PasteboardRead::Concealed => pasteboard.put_back_content(count).map_or(
-            PasteboardRead::Concealed,
-            |(content, rich)| PasteboardRead::Content {
-                content,
-                source_app: None,
-                rich,
-            },
-        ),
-        read => read,
-    })
-}
-
 /// Records `selected`, now on the clipboard: in the history marked `Origin::Selection` with
 /// "Copied", or, `keep_out_of_history`, only the password notice. Nothing once the copier or
 /// the service stopped.
@@ -548,39 +399,23 @@ fn record(
     Ok(())
 }
 
-/// An app's pressed Copy whose copy is awaited: what judges it and what undoes it.
-struct Press {
-    app: Option<AppId>,
-    pid: Pid,
-    editability: Editability,
-    end: SelectionEnd,
-    /// The change count right before the press.
-    count: i64,
-    /// Until when a change is judged as its copy (`Shared::press_awaited` agrees).
-    until: Instant,
-    /// `Ends::gestures` at the press.
-    gestures: u64,
-    /// Every type the clipboard held before, and what Toolcrab read of it (`None`: it was
-    /// empty).
-    earlier: PasteboardSnapshot,
-    before: Option<(PasteboardContent, RichText)>,
-}
-
-/// Presses the app's own Copy (`offer`) for a selection Toolcrab cannot read, when the gesture
-/// may (`gesture_may_press`), `may_press` allows it and what the clipboard holds can be put
-/// back exactly (`Pasteboard::snapshot`, at most `SNAPSHOT_CAP`). A copy within `PRESS_WAIT`
-/// is judged at once (`judge_change`); else the press is returned, awaited until
-/// `PRESS_PENDING` (`await_press`). `own_write` is held only around change-count checks and
-/// Toolcrab's own writes. Logs the outcome at debug.
+/// Has `engine` press the app's own Copy (`offer`) for a selection Toolcrab cannot read, when
+/// the gesture may (`gesture_may_press`), `may_press` allows it and the engine can put what the
+/// clipboard holds back exactly, and no gesture came after `end`'s (counted `gestures`). A copy
+/// within `PRESS_WAIT` is judged at once (`judge_change`); else the press is returned, awaited
+/// until `PRESS_PENDING` (`await_press`). Logs the outcome at debug.
 fn copy_by_menu(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
-    source: &dyn SelectionSource,
+    engine: &PressEngine,
     ends: &Ends,
     end: SelectionEnd,
+    gestures: u64,
     offer: &CopyOffer,
 ) -> Result<Option<Press>> {
-    let alive = || !ends.stopped() && shared.live.load(Ordering::SeqCst);
+    let alive = || {
+        !ends.stopped() && shared.live.load(Ordering::SeqCst) && ends.inbox.gestures() == gestures
+    };
     let editability = select_copy::offered_editability(offer.focus);
     let note = |what: &str| {
         log::debug!(
@@ -588,17 +423,12 @@ fn copy_by_menu(
             app_name(offer.app.as_ref())
         );
     };
-    if let Some(why) = select_copy::gesture_may_press(end.window, ends.again(offer.pid, end)) {
+    if let Some(why) = gesture_may_press(end.window, ends.again(offer.pid, end)) {
         note(&format!("not pressed, the gesture is {why:?}"));
         return Ok(None);
     }
-    let count = pasteboard.change_count();
-    let ours = lock(&shared.own_write)
-        .last
-        .is_some_and(|own| own.count == count);
-    let read = read_clipboard(pasteboard, count)?;
-    let empty = read == PasteboardRead::Empty && pasteboard.is_empty();
-    let kept = current(&read, empty, None, &lock(&shared.history), ours).kept;
+    let prepared = engine.prepare(pasteboard)?;
+    let kept = shared.kept(&prepared);
     if let Some(skip) = select_copy::may_press(
         shared.select_switches(),
         &shared.select_rules(),
@@ -610,55 +440,32 @@ fn copy_by_menu(
         note(&format!("not pressed, skipped as {skip:?}"));
         return Ok(None);
     }
-    let before = match read {
-        PasteboardRead::Content { content, rich, .. } => Some((content, rich)),
-        _ if empty => None,
-        _ => {
-            note("not pressed, the clipboard could not be put back");
-            return Ok(None);
+    let why = match engine.press(pasteboard, &ends.inbox, prepared, offer, end, alive)? {
+        Pressing::Pressed(press) => {
+            ends.pressed(offer.pid, end);
+            return match engine.first_wait(pasteboard, *press) {
+                Waited::Awaited(press) => {
+                    note("pressed, nothing copied yet");
+                    Ok(Some(press))
+                }
+                Waited::Changed(press) => {
+                    judge_change(shared, pasteboard, engine, ends, &press)?;
+                    Ok(None)
+                }
+            };
         }
-    };
-    let Some(earlier) = pasteboard.snapshot(SNAPSHOT_CAP)? else {
-        note("not pressed, the clipboard cannot be put back exactly");
-        return Ok(None);
-    };
-    let until = shared.now() + PRESS_PENDING;
-    {
-        let mut own = lock(&shared.own_write);
-        if pasteboard.change_count() != count || !alive() {
-            note("not pressed, the clipboard changed or the copier stopped");
-            return Ok(None);
+        Pressing::NotPressed(NotPressed::NotFront(error)) => {
+            note("not pressed, the app left the front");
+            return error.map_or(Ok(None), Err);
         }
-        own.press_until = Some(until);
-    }
-    let gestures = ends.gestures();
-    let pressed = source.press_copy(offer);
-    if !matches!(pressed, Ok(true)) {
-        end_press(shared, None);
-        note("not pressed, the app left the front");
-        return pressed.map(|_| None);
-    }
-    ends.pressed(offer.pid, end);
-    let press = Press {
-        app: offer.app.clone(),
-        pid: offer.pid,
-        editability,
-        end,
-        count,
-        until,
-        gestures,
-        earlier,
-        before,
-    };
-    let deadline = shared.now() + PRESS_WAIT;
-    while pasteboard.change_count() == count {
-        if shared.now() >= deadline {
-            note("pressed, nothing copied yet");
-            return Ok(Some(press));
+        Pressing::NotPressed(NotPressed::Unreadable) => "the clipboard could not be put back",
+        Pressing::NotPressed(NotPressed::NotExact) => "the clipboard cannot be put back exactly",
+        Pressing::NotPressed(NotPressed::Changed) => {
+            "the clipboard changed, a newer gesture came or the copier stopped"
         }
-        thread::sleep(PRESS_POLL);
-    }
-    judge_change(shared, pasteboard, source, ends, &press)?;
+        Pressing::NotPressed(NotPressed::Busy) => "another press is awaited",
+    };
+    note(&format!("not pressed, {why}"));
     Ok(None)
 }
 
@@ -667,163 +474,133 @@ fn copy_by_menu(
 fn await_press(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
-    source: &dyn SelectionSource,
+    engine: &PressEngine,
     ends: &Ends,
     press: Press,
 ) -> Option<Press> {
-    if pasteboard.change_count() == press.count {
-        if shared.now() < press.until && !ends.stopped() {
-            return Some(press);
+    match engine.check(pasteboard, &ends.inbox, press) {
+        Some(Waited::Awaited(press)) => Some(press),
+        None => {
+            log::debug!("copy on select: menu pressed, nothing copied");
+            None
         }
-        end_press(shared, None);
-        log::debug!("copy on select: menu pressed, nothing copied");
-        return None;
-    }
-    if let Err(error) = judge_change(shared, pasteboard, source, ends, &press) {
-        end_press(shared, None);
-        log::error!("copy on select by the app's Copy failed: {error:#}");
-    }
-    None
-}
-
-/// Stops awaiting a press and, with `last`, remembers Toolcrab's own write with it.
-fn end_press(shared: &Shared, last: Option<OwnWrite>) {
-    let mut own = lock(&shared.own_write);
-    own.press_until = None;
-    if last.is_some() {
-        own.last = last;
+        Some(Waited::Changed(press)) => {
+            if let Err(error) = judge_change(shared, pasteboard, engine, ends, &press) {
+                drop(press);
+                log::error!("copy on select by the app's Copy failed: {error:#}");
+            }
+            None
+        }
     }
 }
 
-/// Judges the clipboard change that came while `press` was awaited, once it settled: left
-/// alone when Toolcrab or the user made it (`change_by`); kept when it is plain text (no files,
-/// no image) `decide` copies, recorded as `record` does (a likely password is written again
-/// concealed, as a selection copy is); anything else is undone with
-/// `Pasteboard::restore_snapshot` while the clipboard still holds it.
+/// Judges the clipboard change that came while `press` was awaited (`PressEngine::judge`):
+/// plain text `decide` copies is kept and recorded as `record` does (a likely password is
+/// written again concealed, as a selection copy is); text that is the selection judged last
+/// again, or that `decide` skips, is put back, except `Skip::Same`, which is kept and not
+/// recorded.
 fn judge_change(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
-    source: &dyn SelectionSource,
+    engine: &PressEngine,
     ends: &Ends,
     press: &Press,
 ) -> Result<()> {
     let alive = || !ends.stopped() && shared.live.load(Ordering::SeqCst);
+    let editability = select_copy::offered_editability(press.offer.focus);
     let note = |what: &str| {
         log::debug!(
-            "copy on select: menu pressed, {what}, {:?} in {}",
-            press.editability,
-            app_name(press.app.as_ref())
+            "copy on select: menu pressed, {what}, {editability:?} in {}",
+            app_name(press.offer.app.as_ref())
         );
     };
-    let mut signs = ChangeSigns {
-        copy_key: source.copy_key_held(),
-        gesture: ends.gestures() != press.gestures,
-        other_app: source.front().is_some_and(|front| front != press.pid),
-        ..ChangeSigns::default()
-    };
-    thread::sleep(PRESS_SETTLE);
-    let copied = pasteboard.change_count();
-    signs.toolcrab = lock(&shared.own_write)
-        .last
-        .is_some_and(|own| own.count == copied);
-    let by = select_copy::change_by(signs);
-    if by != ChangeBy::Press {
-        end_press(shared, None);
-        note(&format!("the change is {by:?}'s, left alone"));
-        return Ok(());
-    }
-    let undo = |why: &str| -> Result<()> {
-        let mut own = lock(&shared.own_write);
-        own.press_until = None;
-        let before = press.before.as_ref().map(|(content, rich)| (content, rich));
-        if pasteboard.restore_snapshot(&press.earlier, before, copied)? {
-            own.last = Some(OwnWrite {
-                count: pasteboard.change_count(),
-                recorded: true,
-            });
-            note(&format!("restored because {why}"));
-        } else {
-            note(&format!("not restored as the clipboard changed ({why})"));
+    let judged = engine.judge(pasteboard, &ends.inbox, press, alive, |text| {
+        let selected = SelectionRead {
+            text: text.to_owned(),
+            app: press.offer.app.clone(),
+            editability,
+            blocks: Vec::new(),
+        };
+        if !ends.is_new(press.end, &selected) {
+            return PressVerdict::PutBack("it is the selection judged last again".into());
         }
-        Ok(())
+        let same_text = press.before.as_ref().is_some_and(|(content, _)| {
+            content::kind_for(content, "")
+                .zip(content::kind_for(
+                    &PasteboardContent::Text(selected.text.clone()),
+                    "",
+                ))
+                .is_some_and(|(before, now)| before.same_content(&now))
+        });
+        let verdict = select_copy::decide(
+            shared.select_switches(),
+            &shared.select_rules(),
+            &shared.app_rules(),
+            &Selection {
+                text: &selected.text,
+                app: selected.app.as_ref(),
+                editability,
+            },
+            shared.secret_settings().mode,
+            Current {
+                same_text,
+                kept: true,
+            },
+        );
+        match verdict {
+            Verdict::Skip(Skip::Same) => PressVerdict::Keep((selected, Kept::Same)),
+            Verdict::Skip(skip) => PressVerdict::PutBack(format!("it is skipped as {skip:?}")),
+            Verdict::Copy {
+                keep_out_of_history: true,
+            } => PressVerdict::KeepConcealed((
+                selected,
+                Kept::Copied {
+                    keep_out_of_history: true,
+                },
+            )),
+            Verdict::Copy {
+                keep_out_of_history: false,
+            } => PressVerdict::Keep((
+                selected,
+                Kept::Copied {
+                    keep_out_of_history: false,
+                },
+            )),
+        }
+    })?;
+    let no_text = || "the app copied no plain text".to_owned();
+    let (selected, kept) = match judged {
+        Judged::Kept(kept) => kept,
+        Judged::LeftAlone(by) => {
+            note(&format!("the change is {by:?}'s, left alone"));
+            return Ok(());
+        }
+        Judged::Overtaken => {
+            note("left alone as the clipboard changed again or the copier stopped");
+            return Ok(());
+        }
+        Judged::PutBack(why) => {
+            note(&format!("restored because {}", why.unwrap_or_else(no_text)));
+            return Ok(());
+        }
+        Judged::NotPutBack(why) => {
+            note(&format!(
+                "not restored as the clipboard changed ({})",
+                why.unwrap_or_else(no_text)
+            ));
+            return Ok(());
+        }
     };
-    let read = pasteboard.read()?;
-    if pasteboard.change_count() != copied || !alive() {
-        end_press(shared, None);
-        note("left alone as the clipboard changed again or the copier stopped");
-        return Ok(());
-    }
-    let Some(text) = select_copy::copied_text(&read) else {
-        return undo("the app copied no plain text");
-    };
-    let selected = SelectionRead {
-        text: text.to_owned(),
-        app: press.app.clone(),
-        editability: press.editability,
-    };
-    if !ends.is_new(press.end, &selected) {
-        return undo("it is the selection judged last again");
-    }
-    let same_text = press.before.as_ref().is_some_and(|(content, _)| {
-        content::kind_for(content, "")
-            .zip(content::kind_for(
-                &PasteboardContent::Text(selected.text.clone()),
-                "",
-            ))
-            .is_some_and(|(before, now)| before.same_content(&now))
-    });
-    let verdict = select_copy::decide(
-        shared.select_switches(),
-        &shared.select_rules(),
-        &shared.app_rules(),
-        &Selection {
-            text: &selected.text,
-            app: selected.app.as_ref(),
-            editability: press.editability,
-        },
-        shared.secret_settings().mode,
-        Current {
-            same_text,
-            kept: true,
-        },
-    );
-    let keep_out_of_history = match verdict {
-        Verdict::Skip(Skip::Same) => {
-            end_press(
-                shared,
-                Some(OwnWrite {
-                    count: copied,
-                    recorded: true,
-                }),
-            );
-            ends.judged(&selected);
+    ends.judged(&selected);
+    let keep_out_of_history = match kept {
+        Kept::Same => {
             note("the clipboard held the same text");
             return Ok(());
         }
-        Verdict::Skip(skip) => return undo(&format!("it is skipped as {skip:?}")),
-        Verdict::Copy {
+        Kept::Copied {
             keep_out_of_history,
         } => keep_out_of_history,
     };
-    {
-        let mut own = lock(&shared.own_write);
-        own.press_until = None;
-        own.last = Some(OwnWrite {
-            count: copied,
-            recorded: true,
-        });
-        if keep_out_of_history {
-            let text = PasteboardContent::Text(selected.text.clone());
-            pasteboard.write(&text, &RichText::default(), true)?;
-            if pasteboard.change_count() == copied + 1 {
-                own.last = Some(OwnWrite {
-                    count: copied + 1,
-                    recorded: true,
-                });
-            }
-        }
-    }
-    ends.judged(&selected);
     note(&format!(
         "copied (out of the history: {keep_out_of_history}, {} chars)",
         selected.text.chars().count()
@@ -837,8 +614,31 @@ fn judge_change(
     )
 }
 
+/// How `judge_change` records a kept copy.
+enum Kept {
+    /// The clipboard held the same text: marked as judged, never recorded.
+    Same,
+    /// Recorded as `record` does.
+    Copied { keep_out_of_history: bool },
+}
+
 fn app_name(app: Option<&AppId>) -> String {
     app.map_or_else(|| "an unknown app".into(), ToString::to_string)
+}
+
+impl Shared {
+    /// `Current::kept` for what the clipboard held at `prepared`: Toolcrab wrote it, it holds
+    /// nothing at all, or the history holds its content (none while the service is stopped).
+    pub fn kept(&self, prepared: &Prepared) -> bool {
+        current(
+            &prepared.read,
+            prepared.empty,
+            None,
+            &lock(&self.history),
+            prepared.ours,
+        )
+        .kept
+    }
 }
 
 /// The clipboard as `decide` sees it. `empty`: it holds nothing at all (`Pasteboard::is_empty`),
@@ -878,18 +678,26 @@ fn current(
 mod tests {
     use super::*;
     use crate::service::content::MAX_TEXT_CHARS;
-    use crate::service::select_copy::{MIN_CHARS, SelectAppRule, SelectSwitches};
+    use crate::service::select_copy::{SelectAppRule, SelectSwitches};
     use crate::service::{
         AppRule, COPIED_NOTICE, ClipboardService, Origin, PASSWORD_NOTICE, PasswordMode,
         SecretSettings, english,
     };
     use crate::test_dir;
     use crate::test_support::{FakePasteboard, PATIENCE, excluded, text_from};
+    use std::sync::Condvar;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
+    use toolcrab_core::selection::{
+        Fetched, MIN_CHARS, PRESS_PENDING, PRESS_WAIT, RETRIES, SNAPSHOT_CAP, WARMING_FOR,
+        read_clipboard,
+    };
     use toolcrab_core::testing::TempDir;
-    use toolcrab_platform::{AppId, CopyFocus, Editability, FakeSelection, Pid};
+    use toolcrab_platform::{
+        AppId, CopyFocus, Editability, FakeSelection, PasteboardSnapshot, Pid, SelectionGesture,
+        SelectionSource, SelectionWatch,
+    };
 
     const POLL: Duration = Duration::from_millis(5);
     const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
@@ -1073,6 +881,7 @@ mod tests {
         shared: Arc<Shared>,
         pasteboard: FakePasteboard,
         source: Source,
+        hub: SelectionHub,
         copier: SelectionCopier,
         notices: Arc<Mutex<Vec<Notice>>>,
         changes: Arc<AtomicUsize>,
@@ -1119,17 +928,21 @@ mod tests {
             );
             assert!(wait(|| changes.load(Ordering::SeqCst) > 0), "loaded");
             let source = Source::default();
+            let hub = hub(&source, &shared);
             let mut copier = SelectionCopier::start(
-                Box::new(source.clone()),
+                &hub,
+                engine(&shared),
                 Box::new(pasteboard.clone()),
                 shared.clone(),
-            );
+            )
+            .unwrap();
             copier.set_watching(switches.on);
             Self {
                 _real_time: RealTime(shared.clone()),
                 shared,
                 pasteboard,
                 source,
+                hub,
                 copier,
                 notices,
                 changes,
@@ -1143,16 +956,19 @@ mod tests {
                 text: text.into(),
                 app: Some(AppId::parse(app)),
                 editability,
+                blocks: Vec::new(),
             }));
         }
 
         /// Replaces the copier with one that writes through `board`.
         fn copy_through(&mut self, board: Board) {
             self.copier = SelectionCopier::start(
-                Box::new(self.source.clone()),
+                &self.hub,
+                engine(&self.shared),
                 Box::new(board),
                 self.shared.clone(),
-            );
+            )
+            .unwrap();
             self.copier.set_watching(true);
         }
 
@@ -1202,6 +1018,18 @@ mod tests {
         }
     }
 
+    /// A hub over `source`, timed by the copier's time (`Shared::now`).
+    fn hub(source: &Source, shared: &Arc<Shared>) -> SelectionHub {
+        let (source, shared) = (source.clone(), shared.clone());
+        SelectionHub::with_clock(move || Ok(Box::new(source.clone())), move || shared.now())
+    }
+
+    /// A press engine on `shared`'s marks, timed by the copier's time (`Shared::now`).
+    fn engine(shared: &Arc<Shared>) -> PressEngine {
+        let clock = shared.clone();
+        PressEngine::with_clock(shared.own_write.clone(), move || clock.now())
+    }
+
     /// Gives the real time back when dropped: a held time keeps a copier waiting for a press.
     struct RealTime(Arc<Shared>);
 
@@ -1246,6 +1074,36 @@ mod tests {
         assert!(
             !rig.source.fake.end(end_at(1.0)),
             "dropping it stops the watch"
+        );
+    }
+
+    #[test]
+    fn a_selection_copy_waits_for_another_features_awaited_press_and_skips_past_the_wait() {
+        let rig = Rig::new("select-foreign-press", ON);
+        let awaited = |on: bool| {
+            lock(&rig.shared.own_write).press_until = on.then(|| Instant::now() + PRESS_PENDING);
+        };
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        awaited(true);
+        rig.end_and_settle();
+        assert!(rig.writes().is_empty(), "still awaited after the wait");
+        awaited(false);
+        rig.end_and_settle();
+        assert_eq!(rig.writes(), [written("hello world", false)], "read again");
+
+        rig.select("second words", "com.apple.Safari", Editability::ReadOnly);
+        // Expires inside the wait of the copy, which begins after this however late it runs.
+        lock(&rig.shared.own_write).press_until = Some(Instant::now() + FOREIGN_PRESS_WAIT / 3);
+        let handled = rig.handled();
+        assert!(rig.end());
+        assert!(wait(|| rig.handled() > handled));
+        assert_eq!(
+            rig.writes(),
+            [
+                written("hello world", false),
+                written("second words", false)
+            ],
+            "the press ended within the wait"
         );
     }
 
@@ -1520,6 +1378,23 @@ mod tests {
     }
 
     #[test]
+    fn an_end_left_waiting_during_a_read_and_then_a_click_is_never_read() {
+        let rig = Rig::new("select-end-click", ON);
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        rig.source.hold(true);
+        assert!(rig.source.fake.end(end_at(1.0)));
+        assert!(wait(|| rig.source.fake.reads().len() == 1));
+        assert!(rig.source.fake.end(end_at(2.0)));
+        assert!(rig.source.fake.click());
+        // The worker is held in its read, so nothing else takes the end meanwhile.
+        let inbox = rig.copier.ends.inbox.clone();
+        assert_eq!(inbox.next(Some(Instant::now())).unwrap(), None);
+        rig.source.hold(false);
+        assert!(wait(|| rig.handled() == 1));
+        assert_eq!(rig.source.fake.reads(), [end_at(1.0)]);
+    }
+
+    #[test]
     fn lengths_at_the_edges_of_what_is_copied() {
         let rig = Rig::new("select-lengths", ON);
         let longest = "a".repeat(MAX_TEXT_CHARS);
@@ -1711,29 +1586,6 @@ mod tests {
         assert!(!saved.contains("hello world"));
     }
 
-    #[test]
-    fn retries_follow_a_tree_switched_on_up_to_its_window_and_their_count() {
-        let window = WARMING_FOR;
-        let ms = Duration::from_millis;
-        for warming in [Duration::ZERO, ms(1), window / 2, window] {
-            let tries: Vec<_> = (0..)
-                .map_while(|attempt| retry_at(warming, attempt))
-                .collect();
-            assert_eq!(tries, RETRIES, "{warming:?}");
-        }
-        for warming in [window + ms(1), window * 2, Duration::MAX] {
-            assert_eq!(retry_at(warming, 0), None, "{warming:?}: built by now");
-        }
-        assert_eq!(retry_at(Duration::ZERO, 0), Some(ms(300)), "the first");
-        assert_eq!(retry_at(Duration::ZERO, 3), Some(ms(2500)), "the last");
-        assert_eq!(retry_at(Duration::ZERO, 4), None, "no more");
-        assert_eq!(retry_at(Duration::ZERO, usize::MAX), None);
-        assert!(
-            RETRIES.windows(2).all(|pair| pair[0] < pair[1]),
-            "later each time"
-        );
-    }
-
     fn warming(rig: &Rig, pid: u32) {
         *rig.source.warming.lock().unwrap() = Some((Pid(pid), Duration::ZERO));
     }
@@ -1912,15 +1764,18 @@ mod tests {
         );
         let source = Source::default();
         let mut copier = SelectionCopier::start(
-            Box::new(source.clone()),
+            &hub(&source, &shared),
+            engine(&shared),
             Box::new(pasteboard.clone()),
             shared.clone(),
-        );
+        )
+        .unwrap();
         copier.set_watching(true);
         source.fake.select(Some(SelectionRead {
             text: "hello world".into(),
             app: Some(AppId::parse("com.apple.Safari")),
             editability: Editability::ReadOnly,
+            blocks: Vec::new(),
         }));
         assert!(source.fake.end(end_at(1.0)));
         assert!(wait(|| copier.ends.handled.load(Ordering::SeqCst) == 1));
@@ -2021,6 +1876,21 @@ mod tests {
             "the next copy is the user's"
         );
         assert_eq!(rig.shared.entries()[0].origin, None);
+    }
+
+    #[test]
+    fn copy_is_never_pressed_once_a_click_came_after_the_end() {
+        let rig = Rig::new("menu-click", ON);
+        rig.user_copy("the user's copy");
+        rig.offer(in_messages(), Some(plain_text("chat words")));
+        rig.source.hold(true);
+        assert!(rig.end());
+        assert!(wait(|| rig.source.fake.reads().len() == 1));
+        assert!(rig.source.fake.click());
+        rig.source.hold(false);
+        assert!(wait(|| rig.handled() == 1));
+        assert_eq!(rig.source.fake.presses(), 0);
+        assert_eq!(rig.pasteboard.current(), plain_text("the user's copy"));
     }
 
     #[test]
@@ -2317,6 +2187,7 @@ mod tests {
             at: Some((at, 300.0)),
             from: Some((from, 300.0)),
             window,
+            ..SelectionEnd::default()
         }
     }
 
@@ -2496,6 +2367,128 @@ mod tests {
             [COPIED_NOTICE],
             "no notice for its own write"
         );
+    }
+
+    #[test]
+    fn a_fetchers_put_back_press_leaves_the_clipboard_and_the_history_as_they_were() {
+        // Copy on select off, as while the quick action is Read aloud.
+        let rig = Rig::new("menu-fetch-put-back", SelectSwitches::default());
+        rig.user_copy("the user's copy");
+        let offered = in_messages();
+        rig.offer(offered.clone(), Some(plain_text("chat words")));
+        let mut listener = rig.hub.listen(|| {}).unwrap();
+        listener.set_fetching(true);
+        let inbox = listener.inbox();
+        let fetched = engine(&rig.shared)
+            .fetch_text(
+                &rig.pasteboard,
+                &inbox,
+                &offered,
+                inbox.gestures(),
+                false,
+                || true,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(
+            matches!(&fetched, Fetched::Text { text, kept: false } if text == "chat words"),
+            "{fetched:?}"
+        );
+        assert_eq!(rig.source.fake.presses(), 1);
+        assert_eq!(
+            rig.put_back_now(),
+            Some(PasteboardContent::Text("the user's copy".into())),
+            "put back"
+        );
+        rig.watcher_saw();
+        assert_eq!(rig.shared.entries().len(), 1, "never in the history");
+        assert_eq!(rig.notice_kinds(), [COPIED_NOTICE], "nor told");
+    }
+
+    #[test]
+    fn a_fetch_gated_by_kept_presses_only_over_a_clipboard_the_history_keeps() {
+        let never = "com.agilebits.onepassword7";
+        // (name, what the clipboard holds, pressed)
+        let cases = [
+            ("in the history", None, true),
+            (
+                "from a never app",
+                Some(text_from("from a vault", never)),
+                false,
+            ),
+            ("not yet recorded", Some(plain_text("too new")), false),
+        ];
+        for (index, (name, held, pressed)) in cases.into_iter().enumerate() {
+            let rig = Rig::new(
+                &format!("menu-fetch-kept-{index}"),
+                SelectSwitches::default(),
+            );
+            rig.shared
+                .set_app_rules([(AppId::parse(never), AppRule::Never)].into());
+            rig.user_copy("the user's copy");
+            let shared = rig.shared.clone();
+            let gate = move |prepared: &Prepared| {
+                if shared.kept(prepared) {
+                    Ok(())
+                } else {
+                    Err("not kept".to_owned())
+                }
+            };
+            let read = match held {
+                Some(read) => {
+                    // Paused: the watcher has not recorded it yet.
+                    rig.shared.set_paused(name == "not yet recorded");
+                    rig.pasteboard.copy(read.clone());
+                    rig.watcher_saw();
+                    read
+                }
+                None => rig.pasteboard.current(),
+            };
+            let offered = in_messages();
+            rig.offer(offered.clone(), Some(plain_text("chat words")));
+            let mut listener = rig.hub.listen(|| {}).unwrap();
+            listener.set_fetching(true);
+            let inbox = listener.inbox();
+            let fetched = engine(&rig.shared)
+                .fetch_text(
+                    &rig.pasteboard,
+                    &inbox,
+                    &offered,
+                    inbox.gestures(),
+                    false,
+                    || true,
+                    gate,
+                )
+                .unwrap();
+            assert_eq!(rig.source.fake.presses(), usize::from(pressed), "{name}");
+            if pressed {
+                assert!(
+                    matches!(&fetched, Fetched::Text { text, .. } if text == "chat words"),
+                    "{name}: {fetched:?}"
+                );
+            } else {
+                assert!(
+                    matches!(&fetched, Fetched::Refused(why) if why == "not kept"),
+                    "{name}: {fetched:?}"
+                );
+                assert_eq!(rig.pasteboard.current(), read, "{name}: untouched");
+            }
+        }
+    }
+
+    #[test]
+    fn with_the_service_stopped_only_an_empty_clipboard_or_toolcrabs_own_write_is_kept() {
+        let (shared, engine) = (Shared::default(), PressEngine::default());
+        let board = crate::test_support::FakePasteboard::new();
+        let kept = || shared.kept(&engine.prepare(&board).unwrap());
+        assert!(kept(), "nothing at all");
+        board.copy(plain_text("a copy"));
+        assert!(!kept(), "content the stopped history does not hold");
+        lock(&engine.marks()).last = Some(OwnWrite {
+            count: board.change_count(),
+            recorded: true,
+        });
+        assert!(kept(), "Toolcrab's own write");
     }
 
     #[test]

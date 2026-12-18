@@ -84,8 +84,12 @@ pub struct Capabilities {
     /// Playing a named system sound (`play_system_sound`).
     pub system_sound: Support,
     /// Noticing a finished text selection in another app and reading its text
-    /// (`system_selection`): copy on select.
+    /// (`system_selection`): copy on select and the buttons at a selection. Offered on macOS and
+    /// on Windows where UI Automation starts.
     pub selection_copy: Support,
+    /// A GPU the app's local models run on (Metal on Apple silicon): a fact of the build, never
+    /// probed.
+    pub model_gpu: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -122,11 +126,12 @@ pub enum Capability {
     AppActivation,
     SystemSound,
     SelectionCopy,
+    ModelGpu,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 30] = [
+    pub const ALL: [Capability; 31] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -157,6 +162,7 @@ impl Capability {
         Capability::AppActivation,
         Capability::SystemSound,
         Capability::SelectionCopy,
+        Capability::ModelGpu,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -192,6 +198,7 @@ impl Capability {
             Capability::AppActivation => "app_activation",
             Capability::SystemSound => "system_sound",
             Capability::SelectionCopy => "selection_copy",
+            Capability::ModelGpu => "model_gpu",
         }
     }
 
@@ -322,7 +329,15 @@ fn probe() -> Capabilities {
         .with(Capability::PerAppPlayback, Support::Absent)
         .with(Capability::OutputLevel, Support::Absent)
         .with(Capability::DelayedBoost, Support::Absent)
-        .with(Capability::LaunchAtLogin, crate::login_item::support());
+        .with(Capability::LaunchAtLogin, crate::login_item::support())
+        .with(
+            Capability::ModelGpu,
+            if cfg!(target_arch = "aarch64") {
+                Support::Available
+            } else {
+                Support::Absent
+            },
+        );
 
     #[cfg(target_os = "linux")]
     return {
@@ -335,7 +350,8 @@ fn probe() -> Capabilities {
         let found = Capabilities {
             pasteboard_watch: pasteboard,
             source_app: crate::linux::source_app_support(pasteboard),
-            selection_copy: crate::linux::selection_copy_support(pasteboard),
+            // Held to macOS and Windows until the selection features work well on Linux.
+            selection_copy: Support::Absent,
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
             gpu_sample: crate::linux::gpu::support(),
@@ -386,6 +402,7 @@ fn probe() -> Capabilities {
         caret_position: Support::Available,
         app_activation: crate::windows::clipboard_support(),
         system_sound: crate::windows::sound_support(),
+        selection_copy: crate::windows::selection::support(),
         ..Capabilities::NONE
     };
 
@@ -431,6 +448,7 @@ impl Capabilities {
             app_activation: support,
             system_sound: support,
             selection_copy: support,
+            model_gpu: support,
         }
     }
 
@@ -467,6 +485,7 @@ impl Capabilities {
             Capability::AppActivation => self.app_activation,
             Capability::SystemSound => self.system_sound,
             Capability::SelectionCopy => self.selection_copy,
+            Capability::ModelGpu => self.model_gpu,
         }
     }
 
@@ -512,13 +531,14 @@ impl Capabilities {
             Capability::AppActivation => &mut self.app_activation,
             Capability::SystemSound => &mut self.system_sound,
             Capability::SelectionCopy => &mut self.selection_copy,
+            Capability::ModelGpu => &mut self.model_gpu,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 30] {
+    pub fn entries(&self) -> [(&'static str, Support); 31] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -551,6 +571,7 @@ impl Capabilities {
             app_activation,
             system_sound,
             selection_copy,
+            model_gpu,
         } = *self;
         [
             ("tray", tray),
@@ -583,6 +604,7 @@ impl Capabilities {
             ("app_activation", app_activation),
             ("system_sound", system_sound),
             ("selection_copy", selection_copy),
+            ("model_gpu", model_gpu),
         ]
     }
 }
@@ -808,16 +830,27 @@ mod tests {
     }
 
     #[test]
+    fn the_models_have_a_gpu_only_on_apple_silicon() {
+        let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        assert_eq!(
+            capabilities().offers(Some(Capability::ModelGpu)),
+            apple_silicon
+        );
+        assert_eq!(Capability::ModelGpu.requires(), None);
+    }
+
+    #[test]
     fn windows_test_build_offers_its_functions_but_no_watch_awake_gpu_login_or_media() {
         if !cfg!(target_os = "windows") {
             return;
         }
         // A test build never watches the clipboard, names its app, keeps the computer awake,
         // hooks the input for a colour pick, opens the GPU's PDH query, writes the login items,
-        // talks to the media sessions, presses a media key nor reaches the sound system, so
-        // `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`, `GpuSample`, `LaunchAtLogin`,
-        // `MediaKeys`, `PerAppPlayback`, `PerAppVolume` and both device choices stay absent here; the
-        // processes are only read, and the only test that stops one stops a child it started.
+        // talks to the media sessions, presses a media key, reads other apps' selections nor
+        // reaches the sound system, so `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`,
+        // `GpuSample`, `LaunchAtLogin`, `MediaKeys`, `PerAppPlayback`, `PerAppVolume`,
+        // `SelectionCopy` and both device choices stay absent here; the processes are only read,
+        // and the only test that stops one stops a child it started.
         // `CaptureHiding` follows the Windows build (checked below).
         let offered = [
             Capability::Tray,

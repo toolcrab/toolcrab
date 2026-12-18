@@ -7,7 +7,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -42,6 +42,14 @@ impl PlaySignals {
         }
     }
 
+    /// Takes the error not yet reported.
+    pub(crate) fn take_error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
     /// Takes an error from the device's stream by its `capture::severity`: only a fatal one
     /// ends the playback.
     pub fn device_error(&self, error: &cpal::Error) {
@@ -60,6 +68,53 @@ pub trait Output: Send {
     fn start(&mut self, ring: Consumer<f32>, signals: Arc<PlaySignals>) -> Result<()>;
     /// Stops; no sample is taken after it returns.
     fn stop(&mut self);
+}
+
+/// The ring's size for `RING_MS` at `rate`.
+pub(crate) fn ring_size(rate: u32) -> usize {
+    (rate as usize * RING_MS / 1000).max(1)
+}
+
+/// Pushes `pending[*sent..]` into `ring` while it has room; how many went in.
+pub(crate) fn push_pending(ring: &mut Producer<f32>, pending: &[f32], sent: &mut usize) -> usize {
+    let n = ring.slots().min(pending.len() - *sent);
+    for &v in &pending[*sent..*sent + n] {
+        // Room for `n` was checked above and only this thread pushes.
+        let _ = ring.push(v);
+    }
+    *sent += n;
+    n
+}
+
+/// The end: all audio was rendered (`rendered_all`), went into the ring and was played, `fed`
+/// samples in all.
+pub(crate) fn played_out(
+    rendered_all: bool,
+    pending: &[f32],
+    sent: usize,
+    signals: &PlaySignals,
+    fed: u64,
+) -> bool {
+    rendered_all && sent == pending.len() && signals.played.load(Ordering::Relaxed) >= fed
+}
+
+/// Stops a feeder thread once: sets `stop`, runs `stop_output`, wakes the feeder and waits for
+/// it. Called on the feeder itself (from its callback) it does not wait: the feeder ends when the
+/// callback returns.
+pub(crate) fn shut_down(
+    stop: &AtomicBool,
+    feeder: &mut Option<JoinHandle<()>>,
+    stop_output: impl FnOnce(),
+) {
+    let Some(handle) = feeder.take() else {
+        return;
+    };
+    stop.store(true, Ordering::Release);
+    stop_output();
+    handle.thread().unpark();
+    if handle.thread().id() != thread::current().id() {
+        let _ = handle.join();
+    }
 }
 
 /// How a playback ended by itself.
@@ -108,7 +163,8 @@ pub struct Player {
 
 impl Player {
     /// Plays the samples `from..` of `wav` (cut to what it holds) through `output`. `on_end`
-    /// runs once on the feeder thread when the playback ends by itself, never after `stop`.
+    /// runs once on the feeder thread when the playback ends by itself, never after `stop`; it
+    /// may drop the player.
     pub fn start(
         wav: &Path,
         from: u32,
@@ -120,7 +176,7 @@ impl Player {
         if format.rate == 0 {
             return Err("the output has no sample rate".into());
         }
-        let (producer, ring) = RingBuffer::new((format.rate as usize * RING_MS / 1000).max(1));
+        let (producer, ring) = RingBuffer::new(ring_size(format.rate));
         let signals = Arc::new(PlaySignals::default());
         let shared = Arc::new(Shared {
             from: from.min(to),
@@ -166,25 +222,14 @@ impl Player {
     }
 
     /// Stops the output and the feeder; `on_end` does not run after it.
-    pub fn stop(mut self) {
-        self.shutdown();
-    }
-
-    fn shutdown(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
-        self.output.stop();
-        if let Some(feeder) = self.feeder.take() {
-            feeder.thread().unpark();
-            let _ = feeder.join();
-        }
+    pub fn stop(self) {
+        drop(self);
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        if self.feeder.is_some() {
-            self.shutdown();
-        }
+        shut_down(&self.shared.stop, &mut self.feeder, || self.output.stop());
     }
 }
 
@@ -210,14 +255,7 @@ impl Feeder {
             if self.shared.stop.load(Ordering::Acquire) {
                 return None;
             }
-            let error = self
-                .shared
-                .signals
-                .error
-                .lock()
-                .ok()
-                .and_then(|mut e| e.take());
-            if let Some(error) = error {
+            if let Some(error) = self.shared.signals.take_error() {
                 return Some(PlayEnd::Failed(error));
             }
             if let Err(error) = self.fill() {
@@ -225,8 +263,13 @@ impl Feeder {
                     "the recording cannot be read: {error}"
                 )));
             }
-            let played = self.shared.signals.played.load(Ordering::Relaxed);
-            if self.read_all && self.sent == self.pending.len() && played >= self.fed {
+            if played_out(
+                self.read_all,
+                &self.pending,
+                self.sent,
+                &self.shared.signals,
+                self.fed,
+            ) {
                 return Some(PlayEnd::Finished);
             }
             thread::park_timeout(TICK);
@@ -257,13 +300,7 @@ impl Feeder {
                 }
                 continue;
             }
-            let n = self.ring.slots().min(self.pending.len() - self.sent);
-            for &v in &self.pending[self.sent..self.sent + n] {
-                // Room for `n` was checked above and only this thread pushes.
-                let _ = self.ring.push(v);
-            }
-            self.sent += n;
-            self.fed += n as u64;
+            self.fed += push_pending(&mut self.ring, &self.pending, &mut self.sent) as u64;
         }
         Ok(())
     }
@@ -286,6 +323,8 @@ pub(crate) mod tests {
         signals: Arc<Mutex<Option<Arc<PlaySignals>>>>,
         /// Every sample taken, in order.
         pub(crate) heard: Arc<Mutex<Vec<f32>>>,
+        /// `start` fails with this text while it is set.
+        refusal: Arc<Mutex<Option<String>>>,
     }
 
     impl FakeOutput {
@@ -295,18 +334,39 @@ pub(crate) mod tests {
                 ring: Arc::default(),
                 signals: Arc::default(),
                 heard: Arc::default(),
+                refusal: Arc::default(),
             }
         }
 
         /// Takes up to `n` samples, waiting for the feeder; fewer only at the end.
         pub(crate) fn drain(&self, n: usize) -> usize {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            self.pump(n, Duration::from_secs(5), 50)
+        }
+
+        /// Takes exactly `n` samples however long the feeder needs; panics after 30 s, as a guard
+        /// against a hang.
+        pub(crate) fn take(&self, n: usize) {
+            let taken = self.pump(n, Duration::from_secs(30), u32::MAX);
+            assert_eq!(taken, n, "the feeder gave {taken} of {n} samples in 30 s");
+        }
+
+        /// Takes what the ring holds now, up to `n`.
+        pub(crate) fn take_ready(&self, n: usize) -> usize {
+            self.pump(n, Duration::ZERO, 1)
+        }
+
+        /// Takes up to `n` samples until `limit` passes or `idle_polls` 2 ms polls in a row
+        /// find the ring empty.
+        fn pump(&self, n: usize, limit: Duration, idle_polls: u32) -> usize {
+            let deadline = Instant::now() + limit;
             let mut taken = 0;
             let mut idle = 0;
-            while taken < n && Instant::now() < deadline && idle < 50 {
+            loop {
                 let got = {
                     let mut ring = self.ring.lock().unwrap();
-                    let Some(ring) = ring.as_mut() else { break };
+                    let Some(ring) = ring.as_mut() else {
+                        return taken;
+                    };
                     let mut heard = self.heard.lock().unwrap();
                     let mut got = 0;
                     while taken + got < n {
@@ -321,11 +381,18 @@ pub(crate) mod tests {
                 }
                 taken += got;
                 idle = if got == 0 { idle + 1 } else { 0 };
+                if taken >= n || idle >= idle_polls || Instant::now() >= deadline {
+                    return taken;
+                }
                 if got == 0 {
                     thread::sleep(Duration::from_millis(2));
                 }
             }
-            taken
+        }
+
+        /// Makes every later `start` fail with `why`.
+        pub(crate) fn refuse_start(&self, why: &str) {
+            *self.refusal.lock().unwrap() = Some(why.into());
         }
 
         pub(crate) fn fail(&self, why: &str) {
@@ -354,6 +421,9 @@ pub(crate) mod tests {
         }
 
         fn start(&mut self, ring: Consumer<f32>, signals: Arc<PlaySignals>) -> Result<()> {
+            if let Some(why) = self.refusal.lock().unwrap().clone() {
+                return Err(why.into());
+            }
             *self.ring.lock().unwrap() = Some(ring);
             *self.signals.lock().unwrap() = Some(signals);
             Ok(())
@@ -546,6 +616,30 @@ pub(crate) mod tests {
             |_| {},
         );
         assert!(missing.is_err());
+    }
+
+    #[test]
+    fn dropping_the_player_inside_on_end_stops_it_without_waiting_for_itself() {
+        let dir = TempDir::new("play-drop-in-end");
+        let path = write(&dir, &steps(100));
+        let output = FakeOutput::new(SAMPLE_RATE);
+        let slot: Arc<Mutex<Option<Player>>> = Arc::default();
+        let in_end = slot.clone();
+        let (tx, ends) = mpsc::channel();
+        let player = Player::start(&path, 0, Box::new(output.clone()), move |end| {
+            drop(in_end.lock().unwrap().take());
+            let _ = tx.send(end);
+        })
+        .unwrap();
+        *slot.lock().unwrap() = Some(player);
+        output.take(100);
+        assert_eq!(
+            ends.recv_timeout(Duration::from_secs(30)),
+            Ok(PlayEnd::Finished),
+            "a panic in on_end drops the sender first"
+        );
+        assert!(slot.lock().unwrap().is_none());
+        assert!(!output.running());
     }
 
     #[test]

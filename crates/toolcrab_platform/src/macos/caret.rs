@@ -1,6 +1,7 @@
 //! The text caret of the focused app through the Accessibility API (`ax`): the system-wide
 //! focused element, the start of its selected text range, the bounds of that range on screen
-//! and the element's own frame.
+//! and the element's own frame. `rect_value` reads such a bounds value for the selection reader
+//! too.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -113,7 +114,7 @@ pub(crate) fn caret() -> Option<Caret> {
 }
 
 /// `element`'s frame from its `AXPosition` and `AXSize`.
-fn frame(element: &Owned) -> Option<ScreenRect> {
+pub(super) fn frame(element: &Owned) -> Option<ScreenRect> {
     let at: CGPoint = value(&attribute(element, ns_string!("AXPosition"))?)?;
     let size: CGSize = value(&attribute(element, ns_string!("AXSize"))?)?;
     Some(ScreenRect {
@@ -142,13 +143,23 @@ fn bounds(element: &Owned, range: CFRange) -> Option<ScreenRect> {
     if error != AX_SUCCESS {
         return None;
     }
-    let rect: CGRect = value(&result)?;
-    Some(ScreenRect {
+    rect_value(&result)
+}
+
+/// An Accessibility rect as it is: both are global points from the primary screen's top-left
+/// corner, y down.
+fn screen(rect: CGRect) -> ScreenRect {
+    ScreenRect {
         x: rect.x,
         y: rect.y,
         width: rect.width,
         height: rect.height,
-    })
+    }
+}
+
+/// The rect `object` holds when it is a rect AXValue, taken as `screen` takes it.
+pub(super) fn rect_value(object: &Owned) -> Option<ScreenRect> {
+    Some(screen(value(object)?))
 }
 
 /// What `object` holds when it is an AXValue of `T`'s kind.
@@ -201,5 +212,25 @@ mod tests {
         let back: CGSize = value(&object).expect("a CGSize");
         assert_eq!((back.width, back.height), (300.0, 36.0));
         assert!(value::<CGPoint>(&object).is_none(), "a size is not a point");
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn an_accessibility_rect_is_taken_as_it_is() {
+        let given = CGRect {
+            x: -1200.5,
+            y: 40.25,
+            width: 600.0,
+            height: 36.0,
+        };
+        assert_eq!(screen(given), rect(-1200.5, 40.25, 600.0, 36.0));
     }
 }

@@ -2,6 +2,8 @@
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::thread::ThreadId;
 
 /// A fresh empty directory under the system temp dir, removed again when dropped. Keep it in
 /// a variable for as long as the test uses the directory.
@@ -128,6 +130,60 @@ pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
+/// Each line with the thread that logged it.
+static LOGGED: Mutex<Vec<(ThreadId, String)>> = Mutex::new(Vec::new());
+
+struct Capture;
+
+impl log::Log for Capture {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        let line = record.args().to_string();
+        LOGGED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((std::thread::current().id(), line));
+    }
+
+    fn flush(&self) {}
+}
+
+/// Keeps every log line of this test binary, of every level, from now on for [`logged`]. The
+/// first call sets the binary's logger; a later one, or one after another logger was set, does
+/// nothing.
+pub fn capture_logs() {
+    static CAPTURE: Capture = Capture;
+    if log::set_logger(&CAPTURE).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
+/// The messages logged since [`capture_logs`] first ran, in order, from every thread and test
+/// of this binary.
+pub fn logged() -> Vec<String> {
+    lines(|_| true)
+}
+
+/// The messages the calling thread logged since [`capture_logs`] first ran, in order: a
+/// test's own lines, without those of tests running at the same time.
+pub fn logged_here() -> Vec<String> {
+    let here = std::thread::current().id();
+    lines(|thread| *thread == here)
+}
+
+fn lines(by: impl Fn(&ThreadId) -> bool) -> Vec<String> {
+    LOGGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(thread, _)| by(thread))
+        .map(|(_, line)| line.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +209,23 @@ mod tests {
         assert!(path.join("file").exists());
         drop(dir);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_thread_sees_its_own_lines_here_and_every_thread_s_in_all() {
+        capture_logs();
+        log::info!("logged-here: mine");
+        std::thread::spawn(|| log::info!("logged-here: theirs"))
+            .join()
+            .unwrap();
+        let ours = |lines: Vec<String>| -> Vec<String> {
+            lines
+                .into_iter()
+                .filter(|line| line.starts_with("logged-here: "))
+                .collect()
+        };
+        assert_eq!(ours(logged_here()), ["logged-here: mine"]);
+        assert_eq!(ours(logged()), ["logged-here: mine", "logged-here: theirs"]);
     }
 
     #[test]

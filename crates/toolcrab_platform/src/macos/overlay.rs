@@ -1,7 +1,7 @@
 //! What an overlay window at the top of the screen (the island) needs beyond GPUI: the notch
-//! geometry, Reduce Motion, screen-change and pointer notifications, held modifier keys, and
-//! window settings (level, Spaces, shadow, click-through, key status without activating the
-//! app).
+//! geometry, Reduce Motion, screen-change, app-activation and pointer notifications, held
+//! modifier keys, and window settings (level, Spaces, shadow, click-through, key status without
+//! activating the app).
 
 use std::ptr::NonNull;
 
@@ -11,22 +11,23 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use std::ffi::CString;
 
-use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{Encode, msg_send, sel};
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSEventType, NSScreen, NSStatusWindowLevel, NSView, NSViewLayerContentsPlacement, NSWindow,
-    NSWindowCollectionBehavior, NSWindowSharingType, NSWorkspace,
+    NSEventType, NSRunningApplication, NSScreen, NSStatusWindowLevel, NSView,
+    NSViewLayerContentsPlacement, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{main_queue, primary_height, to_top_left};
+use super::{Observer, main_queue, primary_height, to_top_left};
 use crate::{
-    Display, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect, ScreenWatch,
-    TopOfScreen,
+    ActivationWatch, Display, Held, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect,
+    ScreenWatch, TopOfScreen,
 };
 
 /// The primary screen (the one with the menu bar): its frame, menu bar height and notch.
@@ -116,12 +117,12 @@ fn gpui_view(window: &dyn HasWindowHandle) -> Result<Retained<NSView>> {
     Ok(view.retain())
 }
 
-/// Level just above the status bar, on every Space (also over full-screen apps), not moved
-/// by Mission Control, not in the window cycle, without a shadow, and kept on screen when the
-/// app is hidden (⌘H).
-pub(crate) fn configure_overlay(window: &NSWindow) {
+/// Level just above the status bar (one more when `raised`, in front of the other overlay
+/// windows), on every Space (also over full-screen apps), not moved by Mission Control, not in
+/// the window cycle, without a shadow, and kept on screen when the app is hidden (⌘H).
+pub(crate) fn configure_overlay(window: &NSWindow, raised: bool) {
     window.setCanHide(false);
-    window.setLevel(NSStatusWindowLevel + 1);
+    window.setLevel(NSStatusWindowLevel + 1 + isize::from(raised));
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::Stationary
@@ -176,6 +177,7 @@ pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) 
         &*gpui_view(window)?,
         frame,
         NSViewLayerContentsPlacement::Top,
+        false,
     )
     .map(|_| ())
 }
@@ -184,15 +186,17 @@ pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) 
 /// synchronously, and GPUI drops them while the caller holds the `App`. A window GPUI has
 /// closed in between (no delegate any more) is left alone. A window opened hidden
 /// (`show: false`) appears once it is placed. Until GPUI draws the new size, the layer shows its
-/// last frame unscaled, held to `held_to`.
+/// last frame unscaled, held to `held_to` (AppKit's `Bottom` is the bottom edge's middle).
+/// `raised` as `configure_overlay`.
 fn place_overlay(
     view: &NSView,
     frame: ScreenRect,
     held_to: NSViewLayerContentsPlacement,
+    raised: bool,
 ) -> Result<Retained<NSWindow>> {
     let mtm = MainThreadMarker::new().context("main thread")?;
     let ns_window = view.window().context("the view is not in a window")?;
-    configure_overlay(&ns_window);
+    configure_overlay(&ns_window, raised);
     allow_top_edge(&ns_window);
     // GPUI paces an inactive window (~30 fps) and so may skip the draw AppKit asks for in
     // `setFrame:display:`; the old frame would then be scaled into the new bounds.
@@ -217,12 +221,19 @@ fn place_overlay(
 
 /// Places the window like the overlay and, when it is a panel, keeps a click on it from making
 /// it the key window (a view that needs the keyboard, such as a text field, still does).
-pub(crate) fn set_panel_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
-    let ns_window = place_overlay(
-        &*gpui_view(window)?,
-        frame,
-        NSViewLayerContentsPlacement::Bottom,
-    )?;
+/// `raised` as `configure_overlay`.
+pub(crate) fn set_panel_frame(
+    window: &dyn HasWindowHandle,
+    frame: ScreenRect,
+    held: Held,
+    raised: bool,
+) -> Result<()> {
+    let held_to = match held {
+        Held::BottomCentre => NSViewLayerContentsPlacement::Bottom,
+        Held::BottomLeft => NSViewLayerContentsPlacement::BottomLeft,
+        Held::TopLeft => NSViewLayerContentsPlacement::TopLeft,
+    };
+    let ns_window = place_overlay(&*gpui_view(window)?, frame, held_to, raised)?;
     let set_only_if_needed = sel!(setBecomesKeyOnlyIfNeeded:);
     if ns_window.respondsToSelector(set_only_if_needed) {
         // SAFETY: the window answers `setBecomesKeyOnlyIfNeeded:`, `NSPanel`'s setter that takes
@@ -395,36 +406,70 @@ pub(crate) fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<d
     Ok(Box::new(MacPointerWatch { global, local }))
 }
 
-struct MacScreenWatch(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+struct MacScreenWatch {
+    _observer: Observer,
+}
 
 impl ScreenWatch for MacScreenWatch {}
-
-impl Drop for MacScreenWatch {
-    fn drop(&mut self) {
-        // SAFETY: the observer was returned by `addObserverForName…` and is removed once.
-        unsafe {
-            NSNotificationCenter::defaultCenter()
-                .removeObserver(AsRef::<AnyObject>::as_ref(&*self.0))
-        };
-    }
-}
 
 /// Calls `on_change` (on the main thread) when screens are added, removed or change
 /// resolution, which also moves or removes the notch. Dropping the result stops it.
 pub(crate) fn watch_screens(on_change: Box<dyn Fn()>) -> Result<Box<dyn ScreenWatch>> {
     MainThreadMarker::new().context("screens are watched from the main thread")?;
     let block = RcBlock::new(move |_: NonNull<NSNotification>| on_change());
-    // SAFETY: the name is an AppKit constant; no object filter; a null queue runs the block on
-    // the posting thread, which for this notification is the main thread.
+    // SAFETY: an AppKit constant, posted on the main thread, where the block may run.
     let observer = unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(NSApplicationDidChangeScreenParametersNotification),
-            None,
-            None,
+        Observer::new(
+            NSNotificationCenter::defaultCenter(),
+            NSApplicationDidChangeScreenParametersNotification,
             &block,
         )
     };
-    Ok(Box::new(MacScreenWatch(observer)))
+    Ok(Box::new(MacScreenWatch {
+        _observer: observer,
+    }))
+}
+
+struct MacActivationWatch {
+    _observer: Observer,
+}
+
+impl ActivationWatch for MacActivationWatch {}
+
+/// Calls `on_activate` (on the main thread) when an app other than Toolcrab becomes the active
+/// app, from the workspace's notification. Dropping the result stops it.
+pub(crate) fn watch_activations(on_activate: Box<dyn Fn()>) -> Box<dyn ActivationWatch> {
+    let own = std::process::id() as i32;
+    let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
+        // SAFETY: AppKit passes a valid notification for the duration of the block.
+        if activated_pid(unsafe { notification.as_ref() }) != Some(own) {
+            on_activate();
+        }
+    });
+    // SAFETY: an AppKit constant; the workspace posts its notifications on the main thread,
+    // where the block may run.
+    let observer = unsafe {
+        Observer::new(
+            NSWorkspace::sharedWorkspace().notificationCenter(),
+            NSWorkspaceDidActivateApplicationNotification,
+            &block,
+        )
+    };
+    Box::new(MacActivationWatch {
+        _observer: observer,
+    })
+}
+
+/// The process of the app an activation notification names.
+fn activated_pid(notification: &NSNotification) -> Option<i32> {
+    // SAFETY: the key is an AppKit constant.
+    let key: &AnyObject = unsafe { NSWorkspaceApplicationKey }.as_ref();
+    let app = notification.userInfo()?.objectForKey(key)?;
+    Some(
+        app.downcast::<NSRunningApplication>()
+            .ok()?
+            .processIdentifier(),
+    )
 }
 
 #[cfg(test)]
@@ -637,5 +682,30 @@ mod tests {
             ModifierKey::Shift,
             NSEventModifierFlags::CapsLock
         ));
+    }
+
+    #[test]
+    fn an_activation_names_its_app_by_process_and_a_bare_one_names_none() {
+        use objc2_foundation::{NSDictionary, NSString};
+        let me = NSRunningApplication::currentApplication();
+        // SAFETY: AppKit constants.
+        let (name, key) = unsafe {
+            (
+                NSWorkspaceDidActivateApplicationNotification,
+                NSWorkspaceApplicationKey,
+            )
+        };
+        let info = NSDictionary::<NSString, AnyObject>::from_slices(&[key], &[me.as_ref()]);
+        // SAFETY: a dictionary of strings to objects is one of objects to objects.
+        let info: Retained<NSDictionary> = unsafe { Retained::cast_unchecked(info) };
+        // SAFETY: no object; the user info holds what the workspace puts there.
+        let told = unsafe {
+            NSNotification::notificationWithName_object_userInfo(name, None, Some(&info))
+        };
+        // In a test binary the app's own record reads pid -1.
+        assert_eq!(activated_pid(&told), Some(me.processIdentifier()));
+        // SAFETY: no object.
+        let bare = unsafe { NSNotification::notificationWithName_object(name, None) };
+        assert_eq!(activated_pid(&bare), None);
     }
 }

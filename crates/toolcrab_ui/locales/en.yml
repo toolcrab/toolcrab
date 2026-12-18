@@ -84,6 +84,12 @@ features:
   processes:
     name: Processes
     description: What listens on a port and what uses CPU or memory, with a safe Stop.
+  read_aloud:
+    name: "Read aloud"
+    description: "Reads text aloud in a voice on this computer."
+  text:
+    name: "Text"
+    description: "Keeps the text model on this computer; Translate and Summarize at a selection and Dictation's text actions run on it."
   timer:
     name: Timer
     description: Countdown timers on the island, with a notice and a sound at the end.
@@ -186,14 +192,24 @@ settings:
         label: "Privacy mode"
       apps:
         label: "App rules"
-      copy_on_select:
-        label: "Copy on select"
-      select_read_only:
+    selection:
+      quick_action:
+        label: "Quick action"
+      read_only:
         label: "Text that cannot be edited"
-      select_fields:
+      fields:
         label: "Text in text fields"
-      select_apps:
-        label: "Copy on select per app"
+      apps:
+        label: "Quick action per app"
+      buttons:
+        label: "Buttons at the selection"
+        description:
+          macos: "Shows buttons next to the text you select in any app: Read aloud, Translate, Summarize, Copy and Paste. Translate and Summarize need the text model (Settings → Text model). In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while it reads selections; window-arranging tools may move those windows less smoothly."
+          others: "Shows buttons next to the text you select in any app: Translate, Summarize, Copy and Paste. Translate and Summarize need the text model (Settings → Text model)."
+      button_size:
+        label: "Button size"
+      pinned:
+        label: "Text actions shown as buttons"
     audio:
       sort:
         label: "Playing apps first"
@@ -252,10 +268,6 @@ settings:
         label: "Global hotkey"
       builtin_replacements:
         label: "Write product names correctly"
-      text_model:
-        label: "Text model"
-      text_model_keep:
-        label: "Keep the text model in memory"
       auto_actions:
         label: "Text actions after stopping"
       translate_to:
@@ -270,6 +282,38 @@ settings:
         label: "Sound when speaking while paused"
       duck_others:
         label: "Lower other apps while dictating"
+      duck_percent:
+        label: "Level of other apps"
+    text:
+      model:
+        label: "Text model"
+      keep:
+        label: "Keep the text model in memory"
+    read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
+      keep:
+        label: "Keep the voice model in memory"
+      speed_percent:
+        label: "Reading speed"
+      default_language:
+        label: "Default language"
+      duck_others:
+        label: "Lower other apps while reading aloud"
       duck_percent:
         label: "Level of other apps"
     timer:
@@ -307,6 +351,7 @@ settings:
       reveal_passwords:
         label: "Agents may read passwords"
         description: "Let MCP agents read likely passwords in the clipboard history in full. A copy you keep with “Keep” is a normal entry, and agents can always read it."
+  duck_silent: "Silent"
   hotkey_taken: "another app already uses this combination."
   hotkey_duplicate: "another Toolcrab hotkey already uses this combination."
   hotkeys:
@@ -341,11 +386,14 @@ settings:
     modules: Modules
     agents: Agents
     clipboard: Clipboard
+    selection: "Selection"
     audio: Audio
     island: Island
     color: Colour
     monitor: Monitor
     dictation: "Dictation"
+    read_aloud: "Read aloud"
+    text: "Text model"
     timer: Timer
     processes: Processes
     homebrew: Homebrew
@@ -416,15 +464,14 @@ settings:
       others: "To paste, Toolcrab presses %{cmd}V for you in the active app. The system asks once: Remote Desktop → turn on Allow Remote Interaction → Share. After each paste, a sharing indicator shows at the top of the screen for a few seconds."
     accessibility_why_caret: "Showing the panel at the caret needs Accessibility, so Toolcrab may read where the caret is in the active app."
     accessibility_why_both: "Pasting and showing the panel at the caret need Accessibility, so Toolcrab may paste for you and read where the caret is in the active app."
-    accessibility_why_select: "Copy on select needs Accessibility, so Toolcrab may read the text you select."
+    accessibility_why_select: "Acting on selected text needs Accessibility, so Toolcrab may read the text you select."
     copy_on_select_description:
-      macos: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while this is on; window-arranging tools may move those windows less smoothly."
+      macos: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while it reads selections; window-arranging tools may move those windows less smoothly."
       others: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read."
     select_read_only_description: "Web pages, documents, chats — in every app."
-    select_fields_description:
-      macos: "Text fields and editors, in every app. Off: only in the apps below set to Everywhere."
-      others: "Every selection, in every app. Off: only in the apps below set to Everywhere (at first, the terminals), as this system cannot tell text fields from other text."
-    select_apps_description: "Everywhere: every selection in the app is copied, in text fields too. Off: none. A terminal that copies nothing needs its own copy on select turned on; in tmux, add set -g set-clipboard on."
+    select_fields_description: "Every selection, in every app. Off: only in the apps below set to Everywhere (at first, the terminals), as this system cannot tell text fields from other text."
+    select_fields_told_description: "Text fields and editors, in every app. Off: only in the apps below set to Everywhere."
+    select_apps_description: "Everywhere: the quick action runs on every selection in the app, in text fields too. Off: on none. A terminal whose selections are not read needs its own copy on select turned on; in tmux, add set -g set-clipboard on."
     select_remove: "Use the switches above in %{app}"
     allow_accessibility:
       macos: Allow in System Settings…
@@ -440,6 +487,17 @@ settings:
     reveal_config:
       macos: Reveal in Finder
       others: "Reveal in %{file_manager}"
+  selection:
+    quick_action_description: "What happens by itself when you select text. Copy: the selection goes to the clipboard, as if you had copied it. Read aloud: the selection is read aloud."
+    quick_action_copy_description: "What happens by itself when you select text. Copy: the selection goes to the clipboard, as if you had copied it."
+    nothing: "Nothing"
+    copy: "Copy"
+    clipboard_off: "Copy works while Clipboard history is on: turn it on in Modules."
+    read_aloud_description: "Selected text is read aloud at once. Password fields are never read."
+    read_aloud_off: "Read aloud works while its module is on: turn it on in Modules."
+    read_aloud_not_ready: "Read aloud works once its voice model is ready: download it on the Read aloud page."
+    compact: "Compact"
+    large: "Large"
   audio:
     sort_description: "Off: the mixer keeps its order while it is open. On: apps that play move to the top, then apps with a changed volume."
     order_description: "Drag an app by its icon or name (or press %{alt}%{shift}↑ / %{alt}%{shift}↓) to set your own order; apps you have not placed follow it in the automatic order."
@@ -508,6 +566,52 @@ settings:
     models_description:
       macos: Asks the runners on this Mac (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded.
       others: "Asks the runners on this %{computer} (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded."
+  model:
+    missing: "Not downloaded · %{size}"
+    progress: "%{done} of %{total}"
+    ready: "Downloaded"
+    failed: "Download failed: %{reason}"
+    failure:
+      network: "no internet connection, or it broke"
+      server: "the server answered with error %{status}"
+      disk_full: "the disk is full"
+      disk: "the models folder cannot be read or written"
+      corrupt: "the downloaded file was damaged and was removed"
+      unexpected: "something unexpected went wrong"
+    download: "Download"
+    cancel: "Cancel"
+    retry: "Try again"
+    keep_at_once: "Unload at once"
+    keep_five_minutes: "5 minutes"
+    keep_while_running: "While the app runs"
+  read_aloud:
+    model_group: "Voice model"
+    model_state: "Model files"
+    model_missing: "Not downloaded"
+    model_checking: "Checking…"
+    licence: "Non-commercial use only (CC BY-NC 4.0)"
+    model_delete: "Delete the files to free disk space. They can be downloaded again"
+    delete_failed: "Could not delete the files"
+    helper: "Speech helper"
+    helper_missing: "Not found: install the app again"
+    helper_failed: "Could not start: open the app again"
+    keep_description: "How long the voice model stays in memory after it reads. Loading it again takes about a second. An idle model is unloaded sooner when another model needs the memory."
+    reading_group: "Reading"
+    language_auto: "Same as the app"
+    default_language_description: "For text whose language cannot be told."
+    voices_group: "Voices"
+    voice_auto: "Automatic (%{voice})"
+    voice_female: "Female %{number}"
+    voice_male: "Male %{number}"
+    voice_child: "Child"
+    voice_teen: "Teenager"
+    voice_elderly_male: "Elderly male"
+    voice_elderly_female: "Elderly female"
+    voice_very_low_male: "Very low male"
+    voice_very_high_female: "Very high female"
+    play_sample: "Play sample"
+    stop_sample: "Stop sample"
+    duck_others_description: "Other apps play quieter while a reading sounds and come back when it ends or pauses. Music production apps are not changed. Call apps are lowered only while their volume control is allowed in Settings → Audio."
   dictation:
     weaker_languages: "Weaker languages"
     weaker_warning: "The speech model knows the marked languages less well: the text comes out noticeably worse than in the others."
@@ -553,20 +657,6 @@ settings:
     model_turbo: "Turbo, full size"
     model_small: "Small, for machines without a fast GPU"
     model_state: "Model file"
-    model_missing: "Not downloaded · %{size}"
-    model_progress: "%{done} of %{total}"
-    model_ready: "Downloaded"
-    model_failed: "Download failed: %{reason}"
-    download_failure:
-      network: "no internet connection, or it broke"
-      server: "the server answered with error %{status}"
-      disk_full: "the disk is full"
-      disk: "the models folder cannot be read or written"
-      corrupt: "the downloaded file was damaged and was removed"
-      unexpected: "something unexpected went wrong"
-    model_download: "Download"
-    model_cancel: "Cancel"
-    model_retry: "Try again"
     model_advice_fits: "Recommended for this computer"
     model_advice_fits_light: "Recommended for this computer: less accurate than the larger models, but it runs well here"
     model_advice_switch: "Recommended for this computer: %{model}"
@@ -606,7 +696,7 @@ settings:
     replacement_add: "Add"
     replacement_remove: "Remove this replacement"
     replacement_builtin_description: "Names such as Claude Code, GitHub or ChatGPT are written the usual way even when the speech model hears them differently. Your own replacements win."
-    text_model_group: "Text model"
+    text_model_group: "Model files"
     text_model_description: "Rewrites dictated text on this computer, without the internet. It is downloaded once."
     text_model_advice: "For this computer"
     text_model_in_memory: "Downloaded · in memory"
@@ -614,18 +704,16 @@ settings:
     text_model_advice_large: "Writes best, and uses the most memory"
     text_model_advice_better: "Recommended for this computer. The large model writes better, but uses more memory and is slower"
     text_model_missing: "Not downloaded"
+    text_model_off: "The Text module is off: turn it on in Modules."
     text_model_small: "Small"
     text_model_standard: "Standard"
     text_model_large: "Large"
     text_model_small_row: "Small — fast, basic clean-up"
     text_model_standard_row: "Standard — recommended for most computers"
     text_model_large_row: "Large — best quality, needs more memory"
-    text_model_keep_description: "How long the model stays in memory after it rewrites a text. Loading it again takes a second or two."
-    text_model_keep_at_once: "Unload at once"
-    text_model_keep_five_minutes: "5 minutes"
-    text_model_keep_while_running: "While the app runs"
+    text_model_keep_description: "How long the model stays in memory after it rewrites a text. Loading it again takes a second or two. An idle model is unloaded sooner when another model needs the memory."
     text_actions_group: "Text actions"
-    text_actions_absent: "The text model is not downloaded yet: download it above, under “Text model”. You can already set up the actions here."
+    text_actions_absent: "Text actions need the text model: set it up in Settings → Text model. You can already prepare the actions here."
     auto_actions_description: "The switched-on actions run by themselves after Stop, in this order, before the text is pasted or shown."
     translate_to_description: "The language the Translate action writes. Automatic: the first of your dictation languages that is not the language of the text, otherwise English."
     translate_auto: "Automatic"
@@ -646,7 +734,6 @@ settings:
     pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
     duck_others_description: "Other apps play quieter while you dictate and come back when you stop. Music production apps are not changed. Call apps are lowered only while their volume control is allowed in Settings → Audio."
     duck_others_headset_description: "Other apps play quieter while you dictate and come back when you stop. Music production apps are not changed. Call apps are lowered only while their volume control is allowed in Settings → Audio. Nothing is lowered while Bluetooth headphones play and record with their own microphone: the system already makes them quieter then."
-    duck_silent: "Silent"
   timer:
     sound_description:
       macos: "Plays the system sound “Glass” once, at the system volume."
@@ -1488,6 +1575,7 @@ dictation:
     too_long: "The text is too long for the text model."
     empty_result: "The text model gave no text."
     failed: "The text action failed: %{reason}"
+    no_room: "Not enough memory: the text model needs %{needs} MB, and other models in use take %{busy} MB. Try again once they are done."
   notice:
     copied: "Dictation copied"
     saved: "Dictation saved"
@@ -1549,7 +1637,7 @@ dictation:
     undo: "Undo %{action}"
     undo_edit: "Undo the edit"
     action_cancel: "Cancel %{action}"
-    get_model: "Download the text model to clean up the text"
+    get_model: "Set up the text model to clean up the text"
     get_model_settings: "Open Settings"
     auto_none: "Auto action"
     auto_more: "%{action} +%{count}"
@@ -1743,6 +1831,63 @@ processes:
     failed: "The process was not stopped: %{error}"
     force_needed: "It cannot be asked to close; only a force stop ends it."
     survived_force: It is still running after a force stop.
+
+pill:
+  notice:
+    no_text: "Could not get the selected text"
+  quick_action: "%{action} every selection"
+  quick_choose: "Choose what happens at every selection"
+  quick_header: "At every selection"
+  more: "More actions"
+  pin: "Show at the selection"
+  unpin: "Hide from the selection"
+  copy_selection: "Copy selection"
+  paste: "Paste"
+  paste_clipboard: "Paste the clipboard over the selection"
+  paste_unavailable: "Paste works only in text you can edit"
+
+read_aloud:
+  voices:
+    sample_unavailable: "The sample plays once the voice model is ready."
+  player:
+    pause: "Pause"
+    resume: "Resume"
+    previous: "Previous"
+    repeat: "Repeat"
+    stop: "Stop"
+    speed: "Speed %{speed}"
+    preparing: "Preparing speech…"
+    paused: "Paused"
+  quick:
+    pause: "Pause reading"
+    resume: "Resume reading"
+    read_selection: "Read selection"
+    read_clipboard: "Read clipboard"
+    stop: "Stop reading"
+    unready: "%{action}: %{reason}"
+    not_reading: "Nothing is being read aloud."
+    setup: "Set up Read aloud"
+  read:
+    starting: "Read aloud is starting; try again in a moment."
+    helper_missing: "The speech helper is missing; install Toolcrab again."
+    engine_failed: "The speech engine did not start: %{reason}"
+    no_model: "The voice model is not downloaded; download it in Settings → Read aloud."
+    downloading: "The voice model is still downloading; try again once it is done."
+    download_failed: "The voice model's download failed; download it again in Settings → Read aloud."
+    no_room: "Not enough memory: the voice model needs %{needs} MB, and other models in use take %{busy} MB. Try again once they are done."
+    empty_clipboard: "The clipboard holds no text to read."
+    nothing_selected: "Nothing is selected."
+    copy_first: "This app gives its text only through Copy: copy it first, then use Read clipboard."
+    recording: "Nothing is read aloud while a dictation records."
+    focus_stayed: "Toolcrab kept the focus, so the selection was not read. Click in the app with the text, then use Read selection."
+    failed: "Reading aloud failed: %{reason}"
+
+text:
+  selection:
+    summarize: "Summarize the selected text"
+    translate: "Translate the selected text"
+  window:
+    paste: "Paste this text over the selection"
 
 timer:
   action:

@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use toolcrab_core::acting_agent;
 use toolcrab_core::notice::{Glyph, Label, Notice, Notifier};
+use toolcrab_core::selection::{Marks, OwnWrite};
 use toolcrab_platform::{
     AppId, BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, RichText,
 };
@@ -200,8 +201,8 @@ pub struct Shared {
     live: AtomicBool,
     on_change: Mutex<Option<OnChange>>,
     /// Toolcrab's own last write and an app's pressed Copy still awaited (see `own_write`,
-    /// `select_worker`).
-    own_write: Mutex<OwnWrites>,
+    /// `PressEngine`): the app's press engine's marks once copy on select is wired.
+    own_write: Marks,
     /// The last selection read failed for want of a permission (see `selection_denied`).
     selection_denied: AtomicBool,
     notifier: Mutex<Notifier>,
@@ -222,24 +223,6 @@ pub struct Shared {
     /// The time `now` answers while a test holds it.
     #[cfg(test)]
     held_time: Mutex<Option<Instant>>,
-}
-
-/// What the watcher leaves alone, as Toolcrab caused it.
-#[derive(Debug, Default)]
-struct OwnWrites {
-    last: Option<OwnWrite>,
-    /// Until when the copy of an app's pressed Copy is awaited: every change before then is
-    /// the copier's to judge (`select_worker`).
-    press_until: Option<Instant>,
-}
-
-/// A pasteboard write of Toolcrab's own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct OwnWrite {
-    /// The change count right after it.
-    count: i64,
-    /// Its writer recorded it (a selection copy), so the watcher must not.
-    recorded: bool,
 }
 
 /// The kind of the "Copied" notice on the closed island.
@@ -408,14 +391,17 @@ impl Shared {
     /// Whether Toolcrab made the pasteboard change `count`: `None` it did not, `Some(true)` it
     /// is in the history already (or kept out of it) and the watcher leaves it alone.
     fn own_write_at(&self, count: i64) -> Option<bool> {
-        lock(&self.own_write)
-            .last
-            .filter(|own| own.count == count)
-            .map(|own| own.recorded)
+        lock(&self.own_write).at(count).map(|own| own.recorded)
     }
 
-    /// The time copy on select goes by (the wait for a pressed Copy, the retries of an empty
-    /// read): `Instant::now()`, or what a test set (`hold_time`).
+    /// Makes the watcher read `marks`, the press engine's (`PressEngine::marks`).
+    pub(crate) fn set_marks(&mut self, marks: Marks) {
+        self.own_write = marks;
+    }
+
+    /// The time the watcher tells an awaited press by (in tests also the hub's retries of an
+    /// empty read and the press engine's waits): `Instant::now()`, or what a test set
+    /// (`hold_time`).
     fn now(&self) -> Instant {
         #[cfg(test)]
         if let Some(held) = *lock(&self.held_time) {
@@ -430,11 +416,9 @@ impl Shared {
         *lock(&self.held_time) = at;
     }
 
-    /// Whether a change seen `now` is left to the copier, which awaits a pressed Copy.
+    /// Whether a change seen `now` is left to the feature that awaits a pressed Copy.
     fn press_awaited(&self, now: Instant) -> bool {
-        lock(&self.own_write)
-            .press_until
-            .is_some_and(|until| now < until)
+        lock(&self.own_write).press_awaited(now)
     }
 
     /// The last selection read failed for want of a permission (macOS: Accessibility); false
@@ -497,7 +481,7 @@ impl Shared {
         *lock(&self.on_rule_change) = Some(on_rule_change);
     }
 
-    /// `[clipboard] copy_on_select`, `select_read_only` and `select_fields`.
+    /// `[selection] quick_action` (Copy), `read_only` and `fields`.
     pub fn set_select_switches(&self, switches: SelectSwitches) {
         *lock(&self.select_switches) = switches;
     }
@@ -884,7 +868,7 @@ impl ClipboardService {
             shared: shared.clone(),
         };
         let thread = thread::spawn(move || {
-            keep_out_of_backups(&dir, exclude_from_backup);
+            toolcrab_platform::keep_out_of_backups_with(&dir, exclude_from_backup);
             worker.run(start_count, poll_interval, stopped)
         });
         Self {
@@ -1333,32 +1317,6 @@ impl Worker {
     }
 }
 
-/// Makes the history folder (the owner's only, like every app folder) and asks for it to be
-/// left out of backups, at every start: a folder made anew has lost the flag.
-fn keep_out_of_backups(
-    dir: &Path,
-    exclude: impl FnOnce(&Path) -> Result<(), BackupExclusionError>,
-) {
-    let result = toolcrab_platform::owner_only::create_dirs(dir)
-        .map_err(|error| {
-            BackupExclusionError::Failed(format!("cannot create {}: {error}", dir.display()))
-        })
-        .and_then(|()| exclude(dir));
-    if let Some(note) = backup_note(&result) {
-        log::warn!("{note}");
-    }
-}
-
-/// The log line for a backup exclusion: none when it worked or the OS has no such flag.
-fn backup_note(result: &Result<(), BackupExclusionError>) -> Option<String> {
-    match result {
-        Ok(()) | Err(BackupExclusionError::Unsupported) => None,
-        Err(BackupExclusionError::Failed(reason)) => Some(format!(
-            "the clipboard history is not excluded from backups: {reason}"
-        )),
-    }
-}
-
 /// Writes the formatting of a text or link copy to `rich/`; a flavour that cannot be
 /// written is dropped (the entry stays plain rather than being lost).
 fn store_rich(store: &Store, kind: &EntryKind, rich: &RichText) -> Option<RichFiles> {
@@ -1460,6 +1418,16 @@ mod tests {
     use toolcrab_core::as_agent;
 
     const POLL: Duration = Duration::from_millis(5);
+
+    #[test]
+    fn the_watcher_reads_the_marks_of_the_apps_press_engine() {
+        let press = toolcrab_core::selection::PressEngine::default();
+        let feature = crate::ClipboardFeature::default().with_selection(
+            toolcrab_core::selection::SelectionHub::new(|| Err(anyhow::anyhow!("no source"))),
+            press.clone(),
+        );
+        assert!(Arc::ptr_eq(&feature.shared.own_write, &press.marks()));
+    }
 
     #[test]
     fn only_a_source_app_the_os_fully_reports_counts_as_known() {
@@ -1658,23 +1626,6 @@ mod tests {
         assert!(entries[0].created_at > 1_700_000_000);
         drop(service);
         assert_eq!(saved_texts(&dir), ["hello"]);
-    }
-
-    #[test]
-    fn only_a_failed_backup_exclusion_is_logged() {
-        assert_eq!(backup_note(&Ok(())), None);
-        assert_eq!(
-            backup_note(&Err(BackupExclusionError::Unsupported)),
-            None,
-            "an OS without the flag is no error"
-        );
-        let note = backup_note(&Err(BackupExclusionError::Failed("disk says no".into())));
-        assert!(
-            note.as_deref().is_some_and(|note| note
-                .starts_with("the clipboard history is not excluded from backups: ")
-                && note.contains("disk says no")),
-            "{note:?}"
-        );
     }
 
     #[test]
@@ -3148,7 +3099,9 @@ mod tests {
 
     #[test]
     fn a_hold_whose_save_fails_still_reaches_the_ui() {
-        let (dir, _pasteboard, shared, service) = never_save_setup("svc-agent-save-fail");
+        let (dir, pasteboard, shared, service) = never_save_setup("svc-agent-save-fail");
+        // The watcher notifies after the setup's last copy shows in the entries.
+        assert!(pasteboard.wait_poll(), "the setup's last copy handled");
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = changes.clone();
         shared.set_on_change(Arc::new(move || {

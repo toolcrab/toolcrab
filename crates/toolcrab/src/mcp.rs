@@ -316,7 +316,7 @@ fn module_phrase(id: &str) -> Option<&'static str> {
 
 /// A privacy setting agents cannot switch on by default, so the text sends the user to it.
 const COPY_ON_SELECT: &str = " Clipboard history can also copy on select; only the user turns \
-                              that on, in Settings → Clipboard.";
+                              that on, in Settings → Selection.";
 
 /// The `instructions` of `initialize` and `server/discover`: a short map of the app for an agent (under 1500
 /// characters), for the tools of `mode`. The first 512 characters stand alone: what the app
@@ -696,6 +696,7 @@ pub fn tool_name(command: &str) -> String {
 /// `clipboard.app_rule` → `Clipboard: app rule`; `commands` → `Commands`.
 fn title(command: &str) -> String {
     let (feature, action) = command.split_once('.').unwrap_or((command, ""));
+    let feature = feature.replace('_', " ");
     let mut letters = feature.chars();
     let feature: String = letters
         .next()
@@ -1281,7 +1282,7 @@ mod tests {
                                 .map_or(word, |widget| widget.feature()),
                         };
                         assert!(
-                            capabilities.offers(crate::features::needs(feature)),
+                            capabilities.offers(crate::settings_window::section_needs(feature)),
                             "{}: `{word}`",
                             spec.name
                         );
@@ -1325,7 +1326,7 @@ mod tests {
             modules(&settings)
                 .iter()
                 .map(|(_, name, _)| *name)
-                .filter(|name| ["Dictation", "Timer"].contains(name))
+                .filter(|name| ["Text", "Dictation", "Timer"].contains(name))
                 .collect::<Vec<_>>()
         );
         let linux_like = Capabilities::NONE
@@ -1334,13 +1335,14 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            70,
+            74,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
             tray_only.iter().all(|name| {
                 [
                     "homebrew.",
+                    "text.",
                     "dictation.",
                     "timer.",
                     "settings.",
@@ -1632,7 +1634,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (113, 114));
+        assert_eq!((off.len(), on.len()), (122, 123));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1725,7 +1727,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            113
+            122
         );
     }
 
@@ -1941,6 +1943,10 @@ mod tests {
                 "processes_ports",
                 "homebrew_outdated",
                 "homebrew_refresh",
+                "text_status",
+                "text_model_download",
+                "text_model_cancel",
+                "text_model_delete",
                 "dictation_stop",
                 "dictation_discard",
                 "dictation_pause",
@@ -1979,6 +1985,11 @@ mod tests {
                 "dictation_delete_prompts",
                 "dictation_dismiss_language_hint",
                 "dictation_actions",
+                "read_aloud_status",
+                "read_aloud_model_download",
+                "read_aloud_model_cancel",
+                "read_aloud_model_delete",
+                "read_aloud_stop",
                 "timer_start",
                 "timer_list",
                 "timer_pause",
@@ -2505,7 +2516,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 114] = {
+    const EFFECTS: [(&str, Effect); 123] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2548,6 +2559,10 @@ mod tests {
             ("processes_stop", Destructive),
             ("homebrew_outdated", ReadOnly),
             ("homebrew_refresh", ReadOnly),
+            ("text_status", ReadOnly),
+            ("text_model_download", Changes),
+            ("text_model_cancel", Changes),
+            ("text_model_delete", Destructive),
             ("dictation_stop", Changes),
             ("dictation_discard", Destructive),
             ("dictation_pause", Idempotent),
@@ -2586,6 +2601,11 @@ mod tests {
             ("dictation_delete_prompts", Destructive),
             ("dictation_dismiss_language_hint", Idempotent),
             ("dictation_actions", ReadOnly),
+            ("read_aloud_status", ReadOnly),
+            ("read_aloud_model_download", Changes),
+            ("read_aloud_model_cancel", Changes),
+            ("read_aloud_model_delete", Destructive),
+            ("read_aloud_stop", Idempotent),
             ("timer_start", Changes),
             ("timer_list", ReadOnly),
             ("timer_pause", Idempotent),
@@ -2626,13 +2646,16 @@ mod tests {
     };
 
     /// The tools that may reach outside this Mac: Homebrew's reads may download its index, the
-    /// dictation downloads its speech and text models, the update check reads the release list,
-    /// the bug report opens a GitHub page.
-    const OPEN_WORLD: [&str; 6] = [
+    /// Text module downloads the text model, the dictation its speech and text models, Read
+    /// aloud its voice model, the update check reads the release list, the bug report opens a
+    /// GitHub page.
+    const OPEN_WORLD: [&str; 8] = [
         "homebrew_outdated",
         "homebrew_refresh",
+        "text_model_download",
         "dictation_model_download",
         "dictation_text_model_download",
+        "read_aloud_model_download",
         "update_check",
         "report_open",
     ];
@@ -2668,6 +2691,10 @@ mod tests {
         assert_eq!(title("clipboard.app_rule"), "Clipboard: app rule");
         assert_eq!(title("toolcrab.capabilities"), "Toolcrab: capabilities");
         assert_eq!(title("commands"), "Commands");
+        assert_eq!(
+            title("read_aloud.model_download"),
+            "Read aloud: model download"
+        );
     }
 
     #[test]
@@ -3586,7 +3613,7 @@ mod tests {
              start one), timers, media play, pause and next, and its own windows and settings. Each command is a tool: its name with _ \
              for the dot (clipboard.list is clipboard_list). Modules on: M. The user turns \
              modules on and off in Settings → Modules. Clipboard history can also copy on \
-             select; only the user turns that on, in Settings → Clipboard. Call settings_list to see every option \
+             select; only the user turns that on, in Settings → Selection. Call settings_list to see every option \
              and its allowed values, or toolcrab_capabilities for everything at once. By default \
              agents cannot change privacy settings, read likely passwords in full or stop \
              processes; only the user can allow these, in Toolcrab's Settings. The user can see \
@@ -3611,6 +3638,10 @@ mod tests {
         assert!(text.contains("settings.list") && text.contains("toolcrab.capabilities"));
     }
 
+    /// Modules named only in "Modules on": the first 512 characters have no room for them, and
+    /// they offer agents nothing to use yet but their own status and model.
+    const NO_PHRASE: [&str; 2] = ["text", "read_aloud"];
+
     #[test]
     fn the_first_512_characters_of_the_instructions_say_how_to_start() {
         let all = modules(&Settings::default());
@@ -3624,6 +3655,10 @@ mod tests {
             assert!(first.contains("the user's own computer"), "{first}");
             assert!(first.contains("its own windows and settings"), "{first}");
             for (id, name, _) in &all {
+                if NO_PHRASE.contains(id) {
+                    assert_eq!(module_phrase(id), None, "{name}");
+                    continue;
+                }
                 let phrase = module_phrase(id).unwrap_or_else(|| panic!("{name}: no phrase"));
                 assert!(first.contains(phrase), "{name}: {first}");
             }
@@ -3678,7 +3713,7 @@ mod tests {
             assert!(
                 text.contains(
                     "Settings → Modules. Clipboard history can also copy on select; only the \
-                     user turns that on, in Settings → Clipboard. "
+                     user turns that on, in Settings → Selection. "
                 ),
                 "{mode:?}: {text}"
             );

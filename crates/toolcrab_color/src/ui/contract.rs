@@ -121,6 +121,7 @@ impl FeatureUi for ColorFeatureUi {
             default: false,
             actions: &["color.pick", "color.pick_status"],
             needs: None,
+            automatic_only: false,
         }]
     }
 
@@ -230,6 +231,8 @@ fn history_limit_control(settings: &Settings) -> Control {
 
 #[cfg(test)]
 mod tests {
+    use toolcrab_ui::testing::{TestSettings, quiet_host};
+
     use super::*;
 
     fn with_formats(formats: Option<&[&str]>) -> ColorSettings {
@@ -289,28 +292,15 @@ mod tests {
         assert!(formats_toggled(&settings, Format::Tuple, false).is_empty());
     }
 
-    /// The settings the test host gives, and whether they loaded at start.
-    struct Start(Settings, bool);
+    /// Whether the test host's settings loaded at start.
+    struct Loaded(bool);
 
-    impl Global for Start {}
+    impl Global for Loaded {}
 
     fn test_host() -> host::Host {
         host::Host {
-            settings: |cx| &cx.global::<Start>().0,
-            log_problems: |_, _, _| {},
-            update: |_, _| {},
-            store: |_, _, _| {},
-            dispatch: |_, _| false,
-            leaves_panels: |_| false,
-            is_running: |_, _| true,
-            show_tool: |_, _| {},
-            show_settings: |_, _| {},
-            close_panels: |_| {},
-            config_path: |_| None,
-            loaded_at_start: |cx| cx.global::<Start>().1,
-            config_unread: |_| false,
-            expected_width: |_, _| 0.0,
-            rebind_hotkeys: |_| {},
+            loaded_at_start: |cx| cx.global::<Loaded>().0,
+            ..quiet_host()
         }
     }
 
@@ -322,7 +312,8 @@ mod tests {
             };
             let value = cx.update(|cx| {
                 cx.set_global(test_host());
-                cx.set_global(Start(settings, loaded));
+                cx.set_global(TestSettings(settings));
+                cx.set_global(Loaded(loaded));
                 read(cx).to_string()
             });
             assert!(

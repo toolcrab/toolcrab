@@ -13,6 +13,7 @@ mod files;
 pub mod lease;
 mod migrate;
 pub mod notice;
+pub mod selection;
 pub mod setting;
 mod settings;
 #[cfg(any(test, feature = "test-support"))]
@@ -27,7 +28,7 @@ pub use files::{
     has_broken_copy, keep_bytes_as, keep_copy, keep_copy_as, kept_copies, move_aside,
     write_atomically,
 };
-pub use migrate::{Migrated, Step, VERSION_KEY, migrate, rename_key};
+pub use migrate::{Migrated, Step, VERSION_KEY, migrate, move_key, remove_key, rename_key};
 pub use settings::{Loaded, Settings, ThemeMode};
 pub use versioned::{MovedAside, VersionedFile};
 

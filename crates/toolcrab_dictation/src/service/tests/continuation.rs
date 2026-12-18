@@ -149,8 +149,10 @@ fn a_cancel_drops_only_the_new_part_and_the_review_goes_on() {
     let (rig, handle, id) = reviewed("continue-cancel", with(AfterStop::Review, &[]));
     let before = find(&handle, &id);
     handle.review_continue(&id, None, None).unwrap();
+    assert!(rig.arbiter.recording(), "a continuation is a recording");
     rig.record(&id, &one(2), 2 * ONE);
     handle.discard().unwrap();
+    assert!(!rig.arbiter.recording());
     assert_eq!(handle.snapshot().recording, None);
     assert_eq!(review_state(&handle), Some(ReviewState::Open));
     assert_eq!(

@@ -10,34 +10,33 @@ pub mod commands;
 pub mod service;
 pub mod ui;
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
-use toolcrab_core::duck::Ducking;
+use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, Ducking, MAX_DUCK_PERCENT};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
-use toolcrab_platform::{BackupExclusionError, Capability, Permission};
+use toolcrab_platform::{Capability, Permission};
 use toolcrab_speech::LangCode;
+use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_speech::download::UreqHttp;
 use toolcrab_speech::languages::{self, LANGUAGES};
 use toolcrab_speech::models::{self, Facts, MODELS, Model, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_speech::recorder::BANDS;
+use toolcrab_ui::panel::PanelPlace;
 
 use calls::{Answer, Calls};
 use commands::*;
 use service::retention::AudioDays;
 use service::review::{AfterStop, ReviewHotkey};
-use service::text_model::{DEFAULT_TEXT_MODEL, TEXT_MODELS};
 use service::{
-    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, Holder, HttpFetch, Keep, KeepAwake,
-    ModelKind, SystemClock, SystemOutlet, WhisperEngines,
+    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock,
+    SystemOutlet, TextService, WhisperEngines,
 };
-use ui::panel::PanelPlace;
 
 pub const ID: &str = "dictation";
 
@@ -87,10 +86,6 @@ pub struct DictationSettings {
     pub voice_commands: bool,
     /// The built-in replacements apply (`service::builtin`) beside the user's own.
     pub builtin_replacements: bool,
-    /// A `toolcrab_llm::ModelKind` id: the text model of the text actions.
-    pub text_model: String,
-    /// A `service::Keep` word: how long the text model stays in memory.
-    pub text_model_keep: String,
     /// Text action ids (`service::actions`) run in this order on each dictation once it is
     /// transcribed, before it is delivered; unknown ids are skipped. Empty: none.
     pub auto_actions: Vec<String>,
@@ -174,8 +169,6 @@ impl Default for DictationSettings {
             language_hint: true,
             voice_commands: true,
             builtin_replacements: true,
-            text_model: DEFAULT_TEXT_MODEL.id().into(),
-            text_model_keep: Keep::default().as_config().into(),
             auto_actions: Vec::new(),
             translate_to: AUTO.into(),
             send_preview: false,
@@ -291,16 +284,6 @@ impl DictationSettings {
         ReviewHotkey::from_config(&self.review_hotkey).unwrap_or_default()
     }
 
-    /// The text model; the default for an unknown id.
-    pub fn text_model(&self) -> ModelKind {
-        ModelKind::from_id(&self.text_model).unwrap_or(DEFAULT_TEXT_MODEL)
-    }
-
-    /// How long the text model stays in memory; the default for an unknown word.
-    pub fn text_model_keep(&self) -> Keep {
-        Keep::from_config(&self.text_model_keep).unwrap_or_default()
-    }
-
     /// Where the recording panel opens; the default for an unknown word.
     pub fn panel_place(&self) -> PanelPlace {
         PanelPlace::from_config(&self.panel_place).unwrap_or_default()
@@ -326,14 +309,10 @@ impl DictationSettings {
         minutes * 60 * 1000
     }
 
-    /// The level other apps play at while a dictation records, as a fraction of their own
-    /// volume (`toolcrab_core::duck::Ducking::hold`); `None`: they are not lowered. The default
-    /// for a `duck_percent` outside `0..=100`.
+    /// The level other apps play at while a dictation records (`toolcrab_core::duck::duck_level`);
+    /// `None`: they are not lowered.
     pub fn duck_level(&self) -> Option<f32> {
-        let percent = Some(self.duck_percent)
-            .filter(|p| (0..=MAX_DUCK_PERCENT).contains(p))
-            .unwrap_or(DEFAULT_DUCK_PERCENT);
-        self.duck_others.then(|| percent as f32 / 100.0)
+        toolcrab_core::duck::duck_level(self.duck_others, self.duck_percent)
     }
 }
 
@@ -348,12 +327,6 @@ pub const SAVED_NOTE_CHOICES: [i64; 5] = [0, 2, 4, 6, 10];
 pub const DEFAULT_PAUSE_REMINDER_MINUTES: i64 = 5;
 pub const MAX_PAUSE_REMINDER_MINUTES: i64 = 15;
 pub const PAUSE_REMINDER_CHOICES: [i64; 5] = [0, 2, 5, 10, 15];
-
-/// `duck_percent`: its default, its largest value and the choices the Settings page offers
-/// (0 is silent).
-pub const DEFAULT_DUCK_PERCENT: i64 = 20;
-pub const MAX_DUCK_PERCENT: i64 = 100;
-pub const DUCK_PERCENT_CHOICES: [i64; 3] = [0, 20, 50];
 
 /// The `[dictation]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
@@ -498,24 +471,6 @@ pub fn settings() -> Vec<SettingSpec> {
              dictation.replacement_builtin.",
         ),
         spec(
-            "text_model",
-            "Text model",
-            Kind::Enum(TEXT_MODELS.iter().map(|model| model.kind.id()).collect()),
-            json!(defaults.text_model),
-            "The model on this computer that rewrites dictated text; it is downloaded once. \
-             gemma-4-e2b is the lightest, gemma-4-e4b suits 8 GB of memory and more, gemma-4-12b \
-             writes better and needs 16 GB.",
-        ),
-        spec(
-            "text_model_keep",
-            "Keep the text model in memory",
-            Kind::Enum(Keep::ALL.map(Keep::as_config).to_vec()),
-            json!(defaults.text_model_keep),
-            "How long the text model stays in memory after it answers: at_once (unloaded after \
-             each answer), five_minutes (after five minutes without one) or while_running (until \
-             the app quits). Loading it again takes a second or two.",
-        ),
-        spec(
             "auto_actions",
             "Text actions after stopping",
             Kind::List { members: None },
@@ -621,6 +576,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// Tells a running service whether the review's window is on screen
+    /// (`DictationHandle::review_on_screen`).
+    pub fn review_on_screen(&self, on: bool) {
+        if let Some(running) = lock(&self.running).as_ref() {
+            running.handle.review_on_screen(on);
+        }
+    }
+
     /// Takes `[dictation]`; a running service gets it on the call thread.
     pub fn set_settings(&self, settings: DictationSettings) {
         *lock(&self.settings) = settings.clone();
@@ -727,16 +690,6 @@ impl KeepAwake for SystemAwake {
     }
 }
 
-/// Makes `dir` and keeps it out of backups; a failure is logged and changes nothing else.
-fn keep_out_of_backups(dir: &Path) {
-    let result = toolcrab_platform::owner_only::create_dirs(dir)
-        .map_err(|error| BackupExclusionError::Failed(format!("{}: {error}", dir.display())))
-        .and_then(|()| toolcrab_platform::exclude_from_backup(dir));
-    if let Err(BackupExclusionError::Failed(why)) = result {
-        log::warn!("the speech models are not excluded from backups: {why}");
-    }
-}
-
 /// `models::Facts` of this computer with `memory` bytes.
 pub(crate) fn this_machine(memory: u64) -> Facts {
     Facts {
@@ -761,24 +714,29 @@ pub fn fresh_model(memory: Option<u64>) -> Option<&'static str> {
     memory.map(|memory| model_for(&this_machine(memory)))
 }
 
-/// The real parts, the folders under the app's data folder.
-fn system_deps(notifier: Notifier, ducking: Ducking) -> Result<Deps> {
+/// The real parts, the folders under the app's data folder, over `text`, the app's text model
+/// service.
+fn system_deps(
+    notifier: Notifier,
+    ducking: Ducking,
+    arbiter: Arbiter,
+    text: Option<TextService>,
+) -> Result<Deps> {
+    let text = text.ok_or_else(|| anyhow!("dictation was built without the text service"))?;
     let data = toolcrab_platform::app_dirs()?.data;
     let models = data.join("models");
-    keep_out_of_backups(&models);
+    toolcrab_platform::keep_out_of_backups(&models);
     let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
-    let text: Arc<dyn service::TextHolder> =
-        Holder::start(toolcrab_llm::llama::Llama, clock.clone())?;
+    let fetch: Arc<dyn service::Fetch> = Arc::new(HttpFetch(UreqHttp::new()));
     Ok(Deps {
         rewriter: Arc::new(service::ModelRewriter::new(text.clone())),
         text,
-        memory: toolcrab_platform::machine_facts().memory,
         root: data.join(ID),
         models,
         microphone: Box::new(CpalMicrophone),
         speaker: Box::new(CpalSpeaker),
         engines: Box::new(WhisperEngines),
-        fetch: Arc::new(HttpFetch(UreqHttp::new())),
+        fetch,
         outlet: Box::new(SystemOutlet::new()?),
         clock,
         random: Box::new(service::random_part),
@@ -787,14 +745,23 @@ fn system_deps(notifier: Notifier, ducking: Ducking) -> Result<Deps> {
         ducking,
         call_mode: service::system_call_mode(),
         sounder: Box::new(toolcrab_platform::SystemSounder(service::HEARD_SOUND)),
+        memory: toolcrab_platform::machine_facts().memory,
+        arbiter,
     })
 }
+
+/// Builds the service's parts from what the app shares (`DictationFeature::deps`).
+type MakeDeps = dyn Fn(Notifier, Ducking, Arbiter, Option<TextService>) -> Result<Deps>;
 
 pub struct DictationFeature {
     shared: Arc<Shared>,
     notifier: Notifier,
     /// Where a recording lowers other apps.
     ducking: Ducking,
+    /// Where a recording stops other voices and the replay takes its turn.
+    arbiter: Arbiter,
+    /// The app's text model service, which the Text module starts, stops and configures.
+    text: Option<TextService>,
     /// The microphone permission a start needs, and the request of the system's prompt (never
     /// a pane).
     permission: fn() -> Permission,
@@ -802,7 +769,7 @@ pub struct DictationFeature {
     /// The microphone permission that explains a recording that did not open.
     explain: fn() -> Permission,
     /// Builds the service's parts at each start.
-    deps: Box<dyn Fn(Notifier, Ducking) -> Result<Deps>>,
+    deps: Box<MakeDeps>,
 }
 
 impl Default for DictationFeature {
@@ -811,6 +778,8 @@ impl Default for DictationFeature {
             shared: Arc::default(),
             notifier: Notifier::default(),
             ducking: Ducking::default(),
+            arbiter: Arbiter::default(),
+            text: None,
             permission: toolcrab_platform::microphone_gate,
             request: toolcrab_platform::prompt_microphone,
             explain: toolcrab_platform::microphone,
@@ -829,6 +798,25 @@ impl DictationFeature {
     pub fn with_ducking(mut self, ducking: Ducking) -> Self {
         self.ducking = ducking;
         self
+    }
+
+    /// Shares `arbiter` with the other features that sound, so only one voice sounds at a time
+    /// and none while a dictation records.
+    pub fn with_arbiter(mut self, arbiter: Arbiter) -> Self {
+        self.arbiter = arbiter;
+        self
+    }
+
+    /// Uses `text`, the app's text model service, which the Text module starts, stops and
+    /// configures.
+    pub fn with_text(mut self, text: TextService) -> Self {
+        self.text = Some(text);
+        self
+    }
+
+    /// The text model service given by `with_text`.
+    pub fn text(&self) -> Option<&TextService> {
+        self.text.as_ref()
     }
 
     pub fn shared(&self) -> Arc<Shared> {
@@ -867,7 +855,12 @@ impl Feature for DictationFeature {
     }
 
     fn start(&mut self) -> Result<()> {
-        let deps = (self.deps)(self.notifier.clone(), self.ducking.clone())?;
+        let deps = (self.deps)(
+            self.notifier.clone(),
+            self.ducking.clone(),
+            self.arbiter.clone(),
+            self.text.clone(),
+        )?;
         let settings = lock(&self.shared.settings).clone();
         let handle = DictationHandle::start(deps, settings)?;
         let calls = match Calls::start() {
@@ -1320,7 +1313,7 @@ impl Feature for DictationFeature {
                 })
             }
             TEXT_MODEL_DOWNLOAD | TEXT_MODEL_DELETE => {
-                let kind = commands::text_kind(&id)
+                let kind = toolcrab_text_service::commands::text_kind(&id)
                     .map_err(|reason| anyhow!(reason))?
                     .unwrap_or_else(|| handle.snapshot().text_model.chosen);
                 if command.name == TEXT_MODEL_DOWNLOAD {
@@ -1369,10 +1362,12 @@ mod feature_tests {
             shared: Arc::default(),
             notifier: Notifier::default(),
             ducking: Ducking::default(),
+            arbiter: Arbiter::default(),
+            text: None,
             permission,
             request,
             explain: permission,
-            deps: Box::new(move |_, _| Ok(rig.deps())),
+            deps: Box::new(move |_, _, _, _| Ok(rig.deps())),
         };
         feature.shared.set_settings(settings());
         let mut registry = Registry::default();
@@ -1774,7 +1769,9 @@ mod feature_tests {
         let calls = rig.rewrite.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 1);
         assert!(
-            calls[0].0.contains("Translate it into German."),
+            calls[0]
+                .0
+                .contains("Translate the text from English into German."),
             "{}",
             calls[0].0
         );
@@ -2264,6 +2261,39 @@ mod feature_tests {
     }
 
     #[test]
+    fn the_text_service_of_the_builder_reaches_the_parts_and_none_without_it() {
+        let text = TextService::new(Box::new(|| Err(std::io::Error::other("never started"))));
+        for given in [Some(text.clone()), None] {
+            let rig = Rc::new(rig("feature-text"));
+            let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (rig2, seen2) = (rig.clone(), seen.clone());
+            let mut feature = DictationFeature {
+                permission: granted,
+                request: || false,
+                explain: granted,
+                deps: Box::new(move |_, _, _, text| {
+                    seen2.borrow_mut().push(text);
+                    Ok(rig2.deps())
+                }),
+                ..DictationFeature::default()
+            };
+            if let Some(text) = &given {
+                feature = feature.with_text(text.clone());
+            }
+            let mut registry = Registry::default();
+            registry.register(Box::new(feature));
+            assert!(registry.sync(&|_| true).is_empty());
+            registry.sync(&|_| false);
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1, "one start");
+            assert_eq!(seen[0].is_some(), given.is_some());
+            if let (Some(given), Some(passed)) = (&given, &seen[0]) {
+                assert!(given.same(passed), "the same service, not a copy");
+            }
+        }
+    }
+
+    #[test]
     fn the_shared_state_tells_the_ui_when_recording_starts_and_ends() {
         let rig = Rc::new(rig("feature-mark"));
         let rig2 = rig.clone();
@@ -2271,10 +2301,12 @@ mod feature_tests {
             shared: Arc::default(),
             notifier: Notifier::default(),
             ducking: Ducking::default(),
+            arbiter: Arbiter::default(),
+            text: None,
             permission: granted,
             request: || false,
             explain: granted,
-            deps: Box::new(move |_, _| Ok(rig2.deps())),
+            deps: Box::new(move |_, _, _, _| Ok(rig2.deps())),
         };
         let shared = feature.shared();
         let changes = Arc::new(AtomicUsize::new(0));
@@ -2367,6 +2399,7 @@ mod feature_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_core::duck::DUCK_PERCENT_CHOICES;
     use toolcrab_core::setting::{find, validate};
 
     fn codes(settings: &DictationSettings) -> Vec<String> {
@@ -2502,28 +2535,8 @@ mod tests {
     }
 
     #[test]
-    fn other_apps_are_lowered_to_the_set_percent_and_a_value_out_of_range_is_the_default() {
-        let level = |on: bool, percent: i64| {
-            DictationSettings {
-                duck_others: on,
-                duck_percent: percent,
-                ..DictationSettings::default()
-            }
-            .duck_level()
-        };
+    fn other_apps_are_lowered_to_the_set_percent() {
         assert_eq!(DictationSettings::default().duck_level(), Some(0.2));
-        assert_eq!(level(true, 0), Some(0.0), "silent");
-        assert_eq!(level(true, 1), Some(0.01));
-        assert_eq!(level(true, 35), Some(0.35), "between the offered choices");
-        assert_eq!(level(true, 100), Some(1.0));
-        for broken in [-1, 101, i64::MIN, i64::MAX] {
-            assert_eq!(level(true, broken), Some(0.2), "{broken}");
-        }
-        for percent in [0, 20, 100, -1] {
-            assert_eq!(level(false, percent), None, "off: {percent}");
-        }
-        assert!(DUCK_PERCENT_CHOICES.contains(&DEFAULT_DUCK_PERCENT));
-        assert!(DUCK_PERCENT_CHOICES.is_sorted());
         let mut settings = toolcrab_core::Settings::default();
         settings.set_key(ID, "duck_percent", 50);
         let section = settings.section::<DictationSettings>(ID).unwrap();
@@ -2749,12 +2762,8 @@ mod tests {
             panel_place: "top".into(),
             after_stop: "later".into(),
             review_hotkey: "send".into(),
-            text_model: "gemma-3".into(),
-            text_model_keep: "".into(),
             ..DictationSettings::default()
         };
-        assert_eq!(settings.text_model(), ModelKind::Gemma4E4b);
-        assert_eq!(settings.text_model_keep(), Keep::FiveMinutes);
         assert_eq!(settings.panel_place(), PanelPlace::BottomCentre);
         assert_eq!(settings.after_stop(), AfterStop::Paste);
         assert_eq!(settings.review_hotkey(), ReviewHotkey::Paste);
@@ -2808,7 +2817,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 25);
+        assert_eq!(specs.len(), 23);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -2838,15 +2847,6 @@ mod tests {
             assert!(ok("model", json!(model.id)));
         }
         assert!(!ok("model", json!("silero-v5.1.2")), "the VAD is no choice");
-        for kind in ModelKind::ALL {
-            assert!(ok("text_model", json!(kind.id())));
-        }
-        assert!(!ok("text_model", json!("gemma-4-E4B")), "ids match exactly");
-        assert!(!ok("text_model", json!(MODELS[0].id)), "no speech model");
-        for keep in ["at_once", "five_minutes", "while_running"] {
-            assert!(ok("text_model_keep", json!(keep)));
-        }
-        assert!(!ok("text_model_keep", json!("forever")));
         assert!(ok("auto_actions", json!([])));
         assert!(
             ok("auto_actions", json!(["clean_up", "a1f00", "not_yet"])),

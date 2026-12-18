@@ -415,6 +415,7 @@ Capabilities:
   app_activation    available
   system_sound      available
   selection_copy    available
+  model_gpu         available
 
 Permissions (of this process):
   accessibility     missing
@@ -477,6 +478,7 @@ Directories:
                     "app_activation": "available",
                     "system_sound": "available",
                     "selection_copy": "available",
+                    "model_gpu": "available",
                 },
                 "permissions": {
                     "accessibility": "missing",
@@ -516,7 +518,7 @@ Directories:
         ];
         assert!(
             text(&facts).contains(
-                "  selection_copy    available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
+                "  selection_copy    available\n  model_gpu         available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
             ),
             "{}",
             text(&facts)

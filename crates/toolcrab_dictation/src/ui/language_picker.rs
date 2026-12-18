@@ -20,8 +20,8 @@ use toolcrab_ui::settings_page::FIELD_MAX_W;
 use toolcrab_ui::{host, key, t};
 
 use super::contract::dictation_settings;
-use super::language_name;
 use crate::DictationSettings;
+use toolcrab_ui::i18n::speech_language_name;
 
 /// Characters the names of the summary may take; the languages past them are counted.
 const SUMMARY_CHARS: usize = 20;
@@ -193,7 +193,7 @@ impl Languages {
                 .into_iter()
                 .map(|code| Language {
                     code,
-                    name: language_name(code).to_string().into(),
+                    name: speech_language_name(code).to_string().into(),
                     weak: false,
                 })
                 .collect::<Vec<_>>()
@@ -353,7 +353,7 @@ pub fn render(options: &RenderOptions, window: &mut Window, cx: &mut App) -> Any
             let names: Vec<&str> = trigger
                 .selection()
                 .iter()
-                .map(|(_, language)| language_name(language.code))
+                .map(|(_, language)| speech_language_name(language.code))
                 .collect();
             h_flex()
                 .w_full()
@@ -422,7 +422,11 @@ mod tests {
 
     #[test]
     fn the_summary_of_every_language_fits_one_short_line() {
-        let all: Vec<&str> = offered().concat().into_iter().map(language_name).collect();
+        let all: Vec<&str> = offered()
+            .concat()
+            .into_iter()
+            .map(speech_language_name)
+            .collect();
         assert_eq!(all.len(), 44);
         let text = summary(&all);
         assert_eq!(text, "Español, Italiano +42");

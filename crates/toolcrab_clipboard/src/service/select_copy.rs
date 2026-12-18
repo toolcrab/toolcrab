@@ -1,18 +1,17 @@
 //! Copy on select: whether a selection goes to the clipboard, the per-app table
-//! (`[clipboard] select_apps`) and the terminals it holds by default on each OS. Pure functions.
+//! (`[selection] apps`) and the terminals it holds by default on each OS. Pure functions.
 
 use std::collections::BTreeMap;
 
+use toolcrab_core::selection::{is_own_app, too_short};
 pub use toolcrab_platform::Editability;
-use toolcrab_platform::{
-    AppId, CopyFocus, OsWords, PasteboardContent, PasteboardRead, PressWindow,
-};
+use toolcrab_platform::{AppId, CopyFocus, OsWords};
 
 use super::apps::{self, AppRule, AppRules};
 use super::content::MAX_TEXT_CHARS;
 use super::{PasswordMode, looks_secret};
 
-/// One app's entry in `[clipboard] select_apps`. Written in the config as a lowercase word.
+/// One app's entry in `[selection] apps`. Written in the config as a lowercase word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectAppRule {
     /// Every selection in the app is copied, in text fields too.
@@ -46,11 +45,11 @@ pub type SelectAppRules = BTreeMap<AppId, SelectAppRule>;
 /// The copy-on-select switches of `[clipboard]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SelectSwitches {
-    /// `copy_on_select`: the feature itself.
+    /// `quick_action` is Copy: the feature itself.
     pub on: bool,
-    /// `select_read_only`: text that cannot be edited is copied in every app.
+    /// `read_only`: text that cannot be edited is copied in every app.
     pub read_only: bool,
-    /// `select_fields`: text in text fields is copied in every app.
+    /// `fields`: text in text fields is copied in every app.
     pub fields_everywhere: bool,
 }
 
@@ -76,7 +75,7 @@ pub struct Current {
 /// Why a selection is not copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Skip {
-    /// `copy_on_select` is off.
+    /// The quick action is not Copy.
     FeatureOff,
     /// Selected in Toolcrab itself.
     OwnApp,
@@ -94,9 +93,9 @@ pub enum Skip {
     Same,
     /// The clipboard holds something the history did not keep.
     ClipboardNotKept,
-    /// In a text field, with neither `select_fields` nor the app's `Everywhere`.
+    /// In a text field, with neither `fields` nor the app's `Everywhere`.
     Field,
-    /// Text that cannot be edited, with neither `select_read_only` nor the app's `Everywhere`.
+    /// Text that cannot be edited, with neither `read_only` nor the app's `Everywhere`.
     ReadOnlyOff,
 }
 
@@ -110,9 +109,6 @@ pub enum Verdict {
     },
     Skip(Skip),
 }
-
-/// The fewest characters (without the surrounding whitespace) a copied selection has.
-pub const MIN_CHARS: usize = 2;
 
 /// Whether `selection` goes to the clipboard. The first reason that holds wins, in this order:
 /// feature off, Toolcrab itself, the app's `Off`, a clipboard `Never` rule (for an unknown app
@@ -139,7 +135,7 @@ pub fn decide(
     if trimmed.is_empty() {
         return skip(Skip::Blank);
     }
-    if trimmed.chars().nth(MIN_CHARS - 1).is_none() {
+    if too_short(trimmed) {
         return skip(Skip::TooShort);
     }
     if text.chars().nth(MAX_TEXT_CHARS).is_some() {
@@ -180,77 +176,6 @@ pub fn may_press(
     place_gate(switches, rule, editability)
 }
 
-/// Why a gesture never presses an app's own Copy, whatever the app and the switches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoPress {
-    /// A window under the press moved or changed size: a window drag or resize.
-    WindowMoved,
-    /// The press was on a window's title bar: a window drag, or a double click that zooms.
-    TitleBar,
-    /// The same press and release in the same app as the last press, with no click between:
-    /// the same selection again.
-    Again,
-}
-
-/// Whether a finished gesture may press an app's Copy (`None`, else why not), from where its
-/// press landed (`window`) and whether it is the last pressed gesture again (`again`).
-pub fn gesture_may_press(window: PressWindow, again: bool) -> Option<NoPress> {
-    match window {
-        PressWindow::Moved => Some(NoPress::WindowMoved),
-        PressWindow::TitleBar => Some(NoPress::TitleBar),
-        PressWindow::Content | PressWindow::Unknown => again.then_some(NoPress::Again),
-    }
-}
-
-/// The text an app's pressed Copy left on the clipboard (`read`), when that is plain text
-/// alone: files (a Finder copy also carries their names as text) and images read as such.
-pub fn copied_text(read: &PasteboardRead) -> Option<&str> {
-    match read {
-        PasteboardRead::Content {
-            content: PasteboardContent::Text(text),
-            ..
-        } => Some(text),
-        _ => None,
-    }
-}
-
-/// Who made a clipboard change while an app's pressed Copy was awaited.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChangeBy {
-    /// The pressed Copy, as far as can be told.
-    Press,
-    /// Toolcrab's own write.
-    Toolcrab,
-    /// The user: never undone.
-    User,
-}
-
-/// What tells a clipboard change during an awaited press apart (`change_by`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ChangeSigns {
-    /// Toolcrab wrote the change itself.
-    pub toolcrab: bool,
-    /// The copy key (Command) was held as the change came.
-    pub copy_key: bool,
-    /// A mouse gesture (a click, a selection) came after the press.
-    pub gesture: bool,
-    /// Another app than the pressed one was in front as the change came.
-    pub other_app: bool,
-}
-
-/// Who made a change seen while a press was awaited: Toolcrab's own write is its own; a
-/// change that comes with the copy key held, after a mouse gesture (the Edit menu, a context
-/// menu) or with another app in front is the user's; anything else is the pressed Copy's.
-pub fn change_by(signs: ChangeSigns) -> ChangeBy {
-    if signs.toolcrab {
-        ChangeBy::Toolcrab
-    } else if signs.copy_key || signs.gesture || signs.other_app {
-        ChangeBy::User
-    } else {
-        ChangeBy::Press
-    }
-}
-
 /// Where a selection Toolcrab cannot read is, from the focused element of the app that offers
 /// its Copy: outside a text field, unless a text field holds the focus and may hold it (its
 /// selection is not empty or cannot be read) or the focus is a window that tells nothing of
@@ -262,7 +187,7 @@ pub fn offered_editability(focus: CopyFocus) -> Editability {
     }
 }
 
-/// `decide`'s first checks, on the app alone: the app's `select_apps` rule when they pass.
+/// `decide`'s first checks, on the app alone: the app's `[selection] apps` rule when they pass.
 fn app_gate(
     switches: SelectSwitches,
     select_rules: &SelectAppRules,
@@ -272,7 +197,7 @@ fn app_gate(
     if !switches.on {
         return Err(Skip::FeatureOff);
     }
-    if app.is_some_and(apps::is_own_app) {
+    if app.is_some_and(is_own_app) {
         return Err(Skip::OwnApp);
     }
     let rule = app.and_then(|app| select_rules.get(app)).copied();
@@ -293,18 +218,16 @@ fn place_gate(
     editability: Editability,
 ) -> Option<Skip> {
     let everywhere = rule == Some(SelectAppRule::Everywhere);
-    match editability {
-        Editability::Editable | Editability::Unknown
-            if !switches.fields_everywhere && !everywhere =>
-        {
-            Some(Skip::Field)
-        }
-        Editability::ReadOnly if !switches.read_only && !everywhere => Some(Skip::ReadOnlyOff),
-        _ => None,
+    if everywhere {
+        None
+    } else if editability.takes_text() {
+        (!switches.fields_everywhere).then_some(Skip::Field)
+    } else {
+        (!switches.read_only).then_some(Skip::ReadOnlyOff)
     }
 }
 
-/// The terminals `select_apps` holds as `Everywhere` while it is absent, by OS
+/// The terminals `[selection] apps` holds as `Everywhere` while it is absent, by OS
 /// (`OsWords::name`), as `AppId` text; on Linux the desktop file name, case kept, as the app
 /// lookup names a running app.
 const PRESETS: &[(&str, &[&str])] = &[
@@ -349,7 +272,7 @@ const PRESETS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The `select_apps` table of `os` while the config has none: its terminals as `everywhere`,
+/// The `[selection] apps` table of `os` while the config has none: its terminals as `everywhere`,
 /// keyed by `AppId` text. Empty for an OS without presets.
 pub fn presets(os: &OsWords) -> BTreeMap<String, String> {
     PRESETS
@@ -365,7 +288,7 @@ pub fn presets(os: &OsWords) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The rules of a `select_apps` table, keyed by `AppId` text; an absent table (`None`) reads
+/// The rules of a `[selection] apps` table, keyed by `AppId` text; an absent table (`None`) reads
 /// as the `presets` of `os`. A word this version does not know is left out.
 pub fn rules_from_config(table: Option<&BTreeMap<String, String>>, os: &OsWords) -> SelectAppRules {
     let parse = |table: &BTreeMap<String, String>| -> SelectAppRules {
@@ -690,7 +613,7 @@ mod tests {
     }
 
     /// The written rule: an `Off` app never copies; a text field (also an unknown one) copies
-    /// with `select_fields` or `Everywhere`; read-only text with `select_read_only` or
+    /// with `fields` or `Everywhere`; read-only text with `read_only` or
     /// `Everywhere`.
     fn expected(
         editability: Editability,
@@ -1133,85 +1056,6 @@ mod tests {
                 ),
             ],
             "unknown words are left out, the presets are not added"
-        );
-    }
-
-    #[test]
-    fn a_moved_window_or_a_title_bar_never_presses_and_the_same_gesture_not_twice() {
-        use PressWindow::{Content, Moved, TitleBar, Unknown};
-        let cases = [
-            (Moved, false, Some(NoPress::WindowMoved)),
-            (Moved, true, Some(NoPress::WindowMoved)),
-            (TitleBar, false, Some(NoPress::TitleBar)),
-            (TitleBar, true, Some(NoPress::TitleBar)),
-            (Content, false, None),
-            (Content, true, Some(NoPress::Again)),
-            (Unknown, false, None),
-            (Unknown, true, Some(NoPress::Again)),
-        ];
-        for (window, again, expected) in cases {
-            assert_eq!(
-                gesture_may_press(window, again),
-                expected,
-                "{window:?} again {again}"
-            );
-        }
-    }
-
-    #[test]
-    fn only_plain_text_without_files_or_an_image_is_a_copied_text() {
-        let content = |content| PasteboardRead::Content {
-            content,
-            source_app: None,
-            rich: toolcrab_platform::RichText::default(),
-        };
-        let text = content(PasteboardContent::Text("chat words".into()));
-        assert_eq!(copied_text(&text), Some("chat words"));
-        // A read gives files before an image before text: text beside files reads as files.
-        let files = content(PasteboardContent::Files(vec!["/etc/hosts".into()]));
-        assert_eq!(copied_text(&files), None);
-        let image = content(PasteboardContent::Image(vec![137, 80, 78, 71]));
-        assert_eq!(copied_text(&image), None);
-        for read in [
-            PasteboardRead::Empty,
-            PasteboardRead::Concealed,
-            PasteboardRead::Transient,
-        ] {
-            assert_eq!(copied_text(&read), None, "{read:?}");
-        }
-    }
-
-    #[test]
-    fn a_change_is_the_presss_only_when_nothing_tells_it_is_toolcrabs_or_the_users() {
-        let none = ChangeSigns::default();
-        assert_eq!(change_by(none), ChangeBy::Press);
-        let user = [
-            ChangeSigns {
-                copy_key: true,
-                ..none
-            },
-            ChangeSigns {
-                gesture: true,
-                ..none
-            },
-            ChangeSigns {
-                other_app: true,
-                ..none
-            },
-        ];
-        for signs in user {
-            assert_eq!(change_by(signs), ChangeBy::User, "{signs:?}");
-        }
-        let all = ChangeSigns {
-            toolcrab: true,
-            copy_key: true,
-            gesture: true,
-            other_app: true,
-        };
-        assert_eq!(
-            change_by(all),
-            ChangeBy::Toolcrab,
-            "Toolcrab's own write wins"
         );
     }
 }

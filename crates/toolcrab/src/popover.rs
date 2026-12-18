@@ -316,6 +316,14 @@ fn window_kind(panel: PanelWindow) -> WindowKind {
 pub struct Popover {
     /// The quick strip above the tabs (empty: no strip).
     quick: Vec<QuickItem>,
+    /// Opens a tab from a quick item.
+    show_section: ShowSection,
+    /// What `quick` was built from.
+    built: quick::Built,
+    /// The strip changed during a drag; it is rebuilt once the drag ends.
+    quick_stale: bool,
+    /// Rebuilds the strip when its items change while the popover is open (Stop reading).
+    _quick: Vec<Subscription>,
     sections: Vec<Section>,
     active: usize,
     focus: FocusHandle,
@@ -338,7 +346,7 @@ impl Popover {
     /// `press_closes`.
     fn new(
         ids: &[&str],
-        quick_ids: &[&str],
+        quick_ids: &[&'static str],
         active: usize,
         frames: (ScreenRect, Option<ScreenRect>),
         window: &mut Window,
@@ -356,7 +364,18 @@ impl Popover {
                 })
                 .unwrap_or(false)
         });
-        let quick = quick::build(quick_ids, show_section, cx);
+        let quick = quick::build(quick_ids, show_section.clone(), cx);
+        let built: quick::Built = Rc::default();
+        quick::record(&built, quick_ids, cx);
+        let stale = cx.weak_entity();
+        let follow_quick = quick::follow(
+            popover_quick_ids,
+            built.clone(),
+            Rc::new(move |cx| {
+                let _ = stale.update(cx, |popover, cx| popover.reload_quick(cx));
+            }),
+            cx,
+        );
         // Losing key status closes it (another app or window comes forward) …
         let grace = toolcrab_platform::focus_loss_grace();
         let focus_loss = Rc::new(RefCell::new(FocusLoss::default()));
@@ -418,6 +437,10 @@ impl Popover {
         });
         let mut popover = Self {
             quick,
+            show_section,
+            built,
+            quick_stale: false,
+            _quick: follow_quick,
             sections,
             active,
             focus,
@@ -439,6 +462,19 @@ impl Popover {
 
     fn ids(&self) -> Vec<&'static str> {
         self.sections.iter().map(|section| section.id).collect()
+    }
+
+    /// Rebuilds the quick strip from the items shown now, or once the drag that runs ends: a
+    /// strip that changes under the pointer would move the drop targets. The window keeps its
+    /// height, as for a tab that starts.
+    fn reload_quick(&mut self, cx: &mut Context<Self>) {
+        self.quick_stale = cx.has_active_drag();
+        if !self.quick_stale {
+            let ids = popover_quick_ids(cx);
+            quick::record(&self.built, &ids, cx);
+            self.quick = quick::build(&ids, self.show_section.clone(), cx);
+        }
+        cx.notify();
     }
 
     /// Matches the tabs to the running features; the shown tab stays unless it stopped. The
@@ -545,6 +581,8 @@ impl Popover {
                 entity.update(cx, |popover, cx| {
                     let quick = std::mem::take(&mut popover.quick);
                     popover.quick = arrange(quick, &order, |item| item.id);
+                    let ids: Vec<&'static str> = popover.quick.iter().map(|item| item.id).collect();
+                    quick::record(&popover.built, &ids, cx);
                     cx.notify();
                 });
                 crate::quick::set_order(crate::quick::Place::Popover, &order, cx);
@@ -559,6 +597,11 @@ fn clipboard_visible(shown: Option<&str>) -> bool {
     crate::capture::shows_clipboard(shown)
 }
 
+/// The popover's quick-strip ids now.
+fn popover_quick_ids(cx: &App) -> Vec<&'static str> {
+    quick::shown(quick::Place::Popover, cx)
+}
+
 /// `TOOLCRAB_DEBUG_TIMING=1` logs how long a tab switch takes to draw.
 fn debug_timing() -> bool {
     std::env::var_os("TOOLCRAB_DEBUG_TIMING").is_some_and(|value| value == "1")
@@ -571,6 +614,10 @@ impl Render for Popover {
             window.on_next_frame(move |_, _| {
                 log::debug!("timing: tab switch → frame {:?}", started.elapsed());
             });
+        }
+        if self.quick_stale && !cx.has_active_drag() {
+            self.quick_stale = false;
+            cx.defer_in(window, |popover, _, cx| popover.reload_quick(cx));
         }
         let section = self.sections.get(self.active);
         self.capture.apply(

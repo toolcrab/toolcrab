@@ -319,7 +319,8 @@ pub(crate) fn pasteboard_support() -> crate::Support {
 }
 
 /// Copy on select where the clipboard watch has `pasteboard`: only in an X11 session, where
-/// every app's selection is the PRIMARY; XWayland sees only X11 apps' selections.
+/// every app's selection is the PRIMARY; XWayland sees only X11 apps' selections. Not used by
+/// `capabilities` for now, which holds copy on select to macOS.
 pub fn selection_copy_for(
     session: &session::Session,
     pasteboard: crate::Support,
@@ -329,13 +330,6 @@ pub fn selection_copy_for(
     } else {
         crate::Support::Absent
     }
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn selection_copy_support(pasteboard: crate::Support) -> crate::Support {
-    session::current().map_or(crate::Support::Absent, |session| {
-        selection_copy_for(&session, pasteboard)
-    })
 }
 
 /// How far this session tells a copy's app, where the clipboard watch has `pasteboard`.

@@ -533,6 +533,7 @@ fn summary(
         }
         LogArgs::Safe => false,
         LogArgs::All => true,
+        LogArgs::Nothing => return name.to_string(),
     };
     let listed = |key: &str, word: &str| {
         spec.and_then(|spec| spec.params["properties"][key]["enum"].as_array())
@@ -1755,6 +1756,12 @@ color.copy: changed | color.copy format=hex
 color.copy odd: color.copy format=<format> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 processes.stop: changed | processes.stop pid=2 port=0 started_us=7 force=true
 processes.stop odd: processes.stop pid=<pid> port=<port> started_us=<started_us> force=<force> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+text.model_download: changed | text.model_download id=<id>
+text.model_download odd: text.model_download id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+text.model_cancel: changed | text.model_cancel
+text.model_cancel odd: text.model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+text.model_delete: changed | text.model_delete id=<id>
+text.model_delete odd: text.model_delete id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.toggle: changed | dictation.toggle
 dictation.toggle odd: dictation.toggle x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.start: changed | dictation.start
@@ -1853,6 +1860,30 @@ dictation.action_reset: changed | dictation.action_reset action=<action>
 dictation.action_reset odd: dictation.action_reset action=<action> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.action_remove: changed | dictation.action_remove action=<action>
 dictation.action_remove odd: dictation.action_remove action=<action> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.model_download: changed | read_aloud.model_download
+read_aloud.model_download odd: read_aloud.model_download x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.model_cancel: changed | read_aloud.model_cancel
+read_aloud.model_cancel odd: read_aloud.model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.model_delete: changed | read_aloud.model_delete
+read_aloud.model_delete odd: read_aloud.model_delete x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.read_clipboard: changed | read_aloud.read_clipboard
+read_aloud.read_clipboard odd: read_aloud.read_clipboard x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.read_selection: changed | read_aloud.read_selection
+read_aloud.read_selection odd: read_aloud.read_selection x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.stop: changed | read_aloud.stop
+read_aloud.stop odd: read_aloud.stop
+read_aloud.pause: changed | read_aloud.pause
+read_aloud.pause odd: read_aloud.pause x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.resume: changed | read_aloud.resume
+read_aloud.resume odd: read_aloud.resume x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.previous: changed | read_aloud.previous
+read_aloud.previous odd: read_aloud.previous x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.repeat: changed | read_aloud.repeat
+read_aloud.repeat odd: read_aloud.repeat x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.seek: changed | read_aloud.seek
+read_aloud.seek odd: read_aloud.seek
+read_aloud.play_sample: changed | read_aloud.play_sample language=en voice=<voice>
+read_aloud.play_sample odd: read_aloud.play_sample language=<language> voice=<voice> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1
@@ -2042,6 +2073,8 @@ refused: blocked"#;
                 "dictation.action_run Safe",
                 "dictation.action_add Safe",
                 "dictation.action_update Safe",
+                "read_aloud.stop Nothing",
+                "read_aloud.seek Nothing",
                 "settings.set Setting { key: \"key\", value: Some(\"value\") }",
                 "settings.reset Setting { key: \"key\", value: None }",
                 "report.open Safe",
