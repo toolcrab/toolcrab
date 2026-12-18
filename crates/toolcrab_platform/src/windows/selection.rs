@@ -254,6 +254,8 @@ impl SelectionSource for WindowsSelection {
         let Some(from) = end.from else {
             return false;
         };
+        let deadline = Instant::now() + READ_BUDGET;
+        let in_time = || Instant::now() < deadline;
         let Some(front) = Front::now("field press") else {
             return false;
         };
@@ -261,16 +263,21 @@ impl SelectionSource for WindowsSelection {
         let Ok(uia) = Uia::new() else {
             return false;
         };
-        let Some(focused) = uia.focused(&front) else {
+        let Some(focused) = in_time().then(|| uia.focused(&front)).flatten() else {
             return false;
         };
+        if !in_time() {
+            log::debug!("field press: out of time before the field");
+            return false;
+        }
         let field = field_of(&focused);
         let inside =
-            select_read::field_refusal(field, || uia.frame_holds(&focused, [from])[0]).is_none();
+            select_read::field_refusal(field, || in_time() && uia.frame_holds(&focused, [from])[0])
+                .is_none();
         log::debug!(
             "field press: focus {field:?}, press inside {} in {}",
             if inside { "yes" } else { "no" },
-            app_name(element_pid(&focused)),
+            app_name(in_time().then(|| element_pid(&focused)).flatten()),
         );
         inside
     }
