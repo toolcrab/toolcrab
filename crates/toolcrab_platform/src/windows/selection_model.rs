@@ -64,11 +64,12 @@ pub fn full_screen(frame: ScreenRect, maximised: bool, displays: &[ScreenRect]) 
     !maximised && covers_display(frame, displays)
 }
 
-/// The windows of other processes than `own`, in the same order, for `press_window`.
+/// The windows of other processes than `own` that take presses, in the same order, for
+/// `press_window`: a click-through overlay is no window a press lands on.
 pub fn others(windows: &[OnScreen], own: u32) -> Vec<WindowFrame> {
     windows
         .iter()
-        .filter(|window| window.pid != own)
+        .filter(|window| window.pid != own && !window.click_through)
         .map(|window| window.frame)
         .collect()
 }
@@ -527,14 +528,31 @@ mod tests {
     }
 
     #[test]
-    fn the_press_rules_see_only_other_processes_windows_in_order() {
+    fn the_press_rules_see_only_other_processes_windows_that_take_presses_in_order() {
+        let mut overlay = on_screen(4, 9, 0.0, 0.0, 1024.0, 768.0);
+        overlay.click_through = true;
         let windows = [
+            overlay,
             on_screen(1, 7, 0.0, 0.0, 10.0, 10.0),
             on_screen(2, 9, 0.0, 0.0, 10.0, 10.0),
             on_screen(3, 8, 0.0, 0.0, 10.0, 10.0),
         ];
-        let ids: Vec<u32> = others(&windows, 7).iter().map(|w| w.id).collect();
-        assert_eq!(ids, [2, 3]);
+        let ids = |windows: &[OnScreen]| -> Vec<u32> {
+            others(windows, 7).iter().map(|w| w.id).collect()
+        };
+        assert_eq!(
+            ids(&windows),
+            [2, 3],
+            "the overlay over every window skipped"
+        );
+        assert_eq!(ids(&windows[..1]), Vec::<u32>::new(), "an overlay alone");
+        assert_eq!(ids(&[]), Vec::<u32>::new());
+        let pressed = others(&windows, 7);
+        assert_eq!(
+            crate::select_gesture::press_window((5.0, 5.0), &pressed, &pressed),
+            crate::PressWindow::TitleBar,
+            "the title bar under the overlay"
+        );
     }
 
     #[test]
