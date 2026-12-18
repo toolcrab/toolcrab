@@ -143,16 +143,7 @@ impl SelectionSource for WindowsSelection {
             }
             Walked::Found((text, element), route) => {
                 let pid = element_pid(&element);
-                let read = SelectionRead {
-                    text,
-                    app: pid.and_then(|pid| apps::owning_app(Pid(pid))?.app_id),
-                    editability: selection_model::editability(
-                        read_only(&element),
-                        control(&element),
-                        browser(&element),
-                    ),
-                    blocks: Vec::new(),
-                };
+                let read = selection_read(text, &element, pid);
                 log::debug!(
                     "selection read: {} chars by {route} in {}, {ms} ms",
                     read.text.chars().count(),
@@ -251,16 +242,9 @@ impl SelectionSource for WindowsSelection {
         );
         Ok(match (verdict, text) {
             (ClickVerdict::Whole, Some(_)) if late("its editability") => ClickRead::Nothing,
-            (ClickVerdict::Whole, Some(text)) => ClickRead::Selected(SelectionRead {
-                text,
-                app: pid.and_then(|pid| apps::owning_app(Pid(pid))?.app_id),
-                editability: selection_model::editability(
-                    read_only(&focused),
-                    control(&focused),
-                    browser(&focused),
-                ),
-                blocks: Vec::new(),
-            }),
+            (ClickVerdict::Whole, Some(text)) => {
+                ClickRead::Selected(selection_read(text, &focused, pid))
+            }
             (ClickVerdict::Soon, _) => ClickRead::Soon,
             _ => ClickRead::Nothing,
         })
@@ -355,6 +339,20 @@ pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
         started.elapsed().as_millis()
     );
     Some(to_global(rect, uia.scale))
+}
+
+/// `text` read from `element` of process `pid`, with its app and editability.
+fn selection_read(text: String, element: &IUIAutomationElement, pid: Option<u32>) -> SelectionRead {
+    SelectionRead {
+        text,
+        app: pid.and_then(|pid| apps::owning_app(Pid(pid))?.app_id),
+        editability: selection_model::editability(
+            read_only(element),
+            control(element),
+            browser(element),
+        ),
+        blocks: Vec::new(),
+    }
 }
 
 /// The foreground window and its process; `None` without one.
