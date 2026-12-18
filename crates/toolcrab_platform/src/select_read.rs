@@ -115,6 +115,22 @@ mod tests {
     }
 
     #[test]
+    fn a_press_is_in_the_field_only_inside_a_text_field_that_is_no_password_field() {
+        for field in [Field::SingleLine, Field::MultiLine] {
+            assert_eq!(field_refusal(field, || true), None, "{field:?}");
+            let outside = field_refusal(field, || false);
+            assert_eq!(outside, Some(ClickVerdict::Outside), "{field:?}");
+        }
+        for (field, want) in [
+            (Field::Secure, ClickVerdict::Secure),
+            (Field::Other, ClickVerdict::NotField),
+        ] {
+            let got = field_refusal(field, || panic!("asked the frame"));
+            assert_eq!(got, Some(want));
+        }
+    }
+
+    #[test]
     fn a_click_with_either_end_outside_the_field_asks_no_range() {
         for field in [Field::SingleLine, Field::MultiLine] {
             for inside in [(false, true), (true, false), (false, false)] {
@@ -160,6 +176,10 @@ mod tests {
         );
         assert_eq!(
             clicked(Field::MultiLine, Some((0, 0)), 23),
+            ClickVerdict::Empty
+        );
+        assert_eq!(
+            clicked(Field::MultiLine, Some((3, 0)), 23),
             ClickVerdict::Empty
         );
     }

@@ -2365,167 +2365,33 @@ mod tests {
     }
 
     #[test]
-    fn a_press_counts_as_in_the_field_only_inside_a_text_field_that_is_no_password_field() {
+    fn a_focused_element_s_role_and_subrole_tell_its_field() {
+        let secure = Some("AXSecureTextField");
         let cases = [
-            (Some("AXTextField"), None, Some(true), None),
-            (Some("AXComboBox"), None, Some(true), None),
+            (Some("AXTextField"), None, Field::SingleLine),
             (
                 Some("AXTextField"),
-                None,
-                Some(false),
-                Some(ClickVerdict::Outside),
+                Some("AXSearchField"),
+                Field::SingleLine,
             ),
-            (
-                Some("AXTextField"),
-                Some("AXSecureTextField"),
-                None,
-                Some(ClickVerdict::Secure),
-            ),
-            (Some("AXWebArea"), None, None, Some(ClickVerdict::NotField)),
-            (None, None, None, Some(ClickVerdict::NotField)),
+            (Some("AXComboBox"), None, Field::SingleLine),
+            (Some("AXTextArea"), None, Field::MultiLine),
+            (Some("AXTextField"), secure, Field::Secure),
+            (Some("AXGroup"), secure, Field::Secure),
+            (None, secure, Field::Secure),
+            (Some("AXWebArea"), None, Field::Other),
+            (Some("AXStaticText"), Some("AXSearchField"), Field::Other),
+            (Some("AXButton"), None, Field::Other),
+            (None, None, Field::Other),
         ];
-        for (role, subrole, inside, want) in cases {
-            let got = field_refusal(role, subrole, || inside.expect("asked the frame"));
-            assert_eq!(got, want, "{role:?} {subrole:?} {inside:?}");
-        }
-    }
-
-    /// `click_verdict` of a field of `role` with nothing secure, the click inside, `range` and
-    /// `total`.
-    fn clicked(role: &str, range: Option<(isize, isize)>, total: i64) -> ClickVerdict {
-        click_verdict(Some(role), None, || (true, true), || range, || Some(total))
-    }
-
-    #[test]
-    fn a_click_outside_a_text_field_role_asks_nothing_more() {
-        for role in [
-            Some("AXWebArea"),
-            Some("AXStaticText"),
-            Some("AXButton"),
-            None,
-        ] {
-            assert_eq!(
-                click_verdict(
-                    role,
-                    Some("AXSearchField"),
-                    || panic!("asked the frame"),
-                    || panic!("asked the range"),
-                    || panic!("asked the length"),
-                ),
-                ClickVerdict::NotField,
-                "{role:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_click_in_a_password_field_asks_nothing_more() {
-        for role in [Some("AXTextField"), Some("AXGroup"), None] {
-            assert_eq!(
-                click_verdict(
-                    role,
-                    Some("AXSecureTextField"),
-                    || panic!("asked the frame"),
-                    || panic!("asked the range"),
-                    || panic!("asked the length"),
-                ),
-                ClickVerdict::Secure,
-                "{role:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_click_pressed_or_released_outside_the_field_asks_no_range() {
-        for inside in [(false, true), (true, false), (false, false)] {
-            assert_eq!(
-                click_verdict(
-                    Some("AXTextField"),
-                    None,
-                    || inside,
-                    || panic!("asked the range"),
-                    || panic!("asked the length"),
-                ),
-                ClickVerdict::Outside,
-                "{inside:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_click_in_a_field_with_no_readable_range_gives_nothing() {
-        for range in [None, Some((-1, 3)), Some((0, -1))] {
-            assert_eq!(
-                click_verdict(
-                    Some("AXTextField"),
-                    None,
-                    || (true, true),
-                    || range,
-                    || panic!("asked the length"),
-                ),
-                ClickVerdict::NoRange,
-                "{range:?}"
-            );
-        }
-        assert_eq!(
-            click_verdict(
-                Some("AXTextField"),
-                None,
-                || (true, true),
-                || Some((0, 3)),
-                || None
-            ),
-            ClickVerdict::NoTotal
-        );
-    }
-
-    #[test]
-    fn an_empty_selection_may_come_soon_only_in_a_single_line_field_with_text() {
-        assert_eq!(clicked("AXTextField", Some((0, 0)), 23), ClickVerdict::Soon);
-        assert_eq!(clicked("AXComboBox", Some((5, 0)), 23), ClickVerdict::Soon);
-        assert_eq!(clicked("AXTextArea", Some((0, 0)), 23), ClickVerdict::Empty);
-        assert_eq!(clicked("AXTextField", Some((0, 0)), 0), ClickVerdict::Empty);
-        assert_eq!(clicked("AXComboBox", Some((0, 0)), 0), ClickVerdict::Empty);
-    }
-
-    #[test]
-    fn only_the_whole_value_of_a_field_passes() {
-        for role in FIELDS {
-            assert_eq!(
-                clicked(role, Some((0, 23)), 23),
-                ClickVerdict::Whole,
-                "{role}"
-            );
-            assert_eq!(
-                clicked(role, Some((1, 22)), 23),
-                ClickVerdict::Part,
-                "{role}"
-            );
-            assert_eq!(
-                clicked(role, Some((0, 22)), 23),
-                ClickVerdict::Part,
-                "{role}"
-            );
-            assert_ne!(
-                clicked(role, Some((3, 0)), 23),
-                ClickVerdict::Whole,
-                "{role}"
-            );
+        for (role, subrole, want) in cases {
+            assert_eq!(field_of(role, subrole), want, "{role:?} {subrole:?}");
         }
     }
 
     #[test]
     fn a_field_length_from_its_value_counts_utf16_units() {
-        let total = utf16_len("a😀");
-        assert_eq!(total, 3);
-        assert_eq!(
-            clicked("AXTextField", Some((0, 3)), total),
-            ClickVerdict::Whole
-        );
-        assert_eq!(
-            clicked("AXTextField", Some((0, 2)), total),
-            ClickVerdict::Part
-        );
+        assert_eq!(utf16_len("a😀"), 3);
         assert_eq!(utf16_len(""), 0);
     }
 
