@@ -883,6 +883,7 @@ fn run_hook(
     started: mpsc::SyncSender<Result<u32>>,
 ) {
     let _pixels = Pixels::start();
+    super::hotkeys::hurry_hook_thread();
     let mut message = MSG::default();
     // SAFETY: `message` is a live MSG; this only makes the thread's message queue exist, so a
     // `WM_QUIT` posted from now on is kept.

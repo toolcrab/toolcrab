@@ -22,7 +22,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 use ::windows::core::{PCWSTR, w};
 use anyhow::{Context, Result};
 
-use super::hotkeys::{LoopThread, keyboard_hook, start_queue};
+use super::hotkeys::{LoopThread, hurry_hook_thread, keyboard_hook, start_queue};
 use super::watch_model::{KeyState, activation_counts};
 use crate::{ActivationWatch, HotkeyRegistration};
 
@@ -153,6 +153,7 @@ fn start_hook(window: HWND) -> Result<LoopThread> {
         .name("toolcrab-keys".into())
         .spawn(move || {
             let id = start_queue();
+            hurry_hook_thread();
             HOOKED.with_borrow_mut(|hooked| hooked.1 = target);
             let hook = match keyboard_hook(Some(on_key)) {
                 Ok(hook) => hook,

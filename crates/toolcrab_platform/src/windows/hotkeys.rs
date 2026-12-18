@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use ::windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use ::windows::Win32::System::Threading::GetCurrentThreadId;
+use ::windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
 };
@@ -105,6 +107,13 @@ pub(super) fn start_queue() -> u32 {
     let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
     // SAFETY: takes nothing, returns this thread's id.
     unsafe { GetCurrentThreadId() }
+}
+
+/// Raises this thread, which runs a low-level hook, to time-critical priority: Windows drops
+/// a hook that answers too slowly without a word.
+pub(super) fn hurry_hook_thread() {
+    // SAFETY: this thread's pseudo handle; a refusal leaves its priority as it was.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
 }
 
 /// Installs `on_key` as a low-level keyboard hook run on this thread, which must pump messages
