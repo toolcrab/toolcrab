@@ -19,7 +19,7 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
     LLKHF_UP, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_HOTKEY, WM_QUIT,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOWS_HOOK_ID, WM_APP, WM_HOTKEY, WM_QUIT,
 };
 use anyhow::Context;
 
@@ -89,6 +89,53 @@ pub(super) struct LoopThread {
     pub(super) thread: Option<JoinHandle<()>>,
 }
 
+impl LoopThread {
+    /// Starts thread `name` for a low-level hook: it makes its queue, runs at hook priority and
+    /// calls `install`, then pumps messages (the hook runs within them) until `WM_QUIT`, removes
+    /// the hook and drops what `install` gave with it. Returns once the hook is in, or why not.
+    pub(super) fn spawn<K: 'static>(
+        name: &str,
+        install: impl FnOnce() -> anyhow::Result<(HHOOK, K)> + Send + 'static,
+    ) -> anyhow::Result<Self> {
+        let (started, start) = mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let id = start_queue();
+                hurry_hook_thread();
+                let (hook, kept) = match install() {
+                    Ok(installed) => installed,
+                    Err(error) => {
+                        let _ = started.send(Err(error));
+                        return;
+                    }
+                };
+                let _ = started.send(Ok(id));
+                let mut message = MSG::default();
+                // SAFETY: `message` is a live MSG; the loop ends on WM_QUIT (0) or an error (-1).
+                while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {}
+                // SAFETY: the hook was installed on this thread and is removed once.
+                let _ = unsafe { UnhookWindowsHookEx(hook) };
+                drop(kept);
+            })
+            .with_context(|| format!("cannot start the {name} thread"))?;
+        match start.recv() {
+            Ok(Ok(id)) => Ok(Self {
+                id,
+                thread: Some(thread),
+            }),
+            Ok(Err(error)) => {
+                let _ = thread.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                anyhow::bail!("the {name} thread ended before it started")
+            }
+        }
+    }
+}
+
 impl Drop for LoopThread {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
@@ -116,18 +163,14 @@ pub(super) fn hurry_hook_thread() {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
 }
 
-/// Installs `on_key` as a low-level keyboard hook run on this thread, which must pump messages
+/// Installs `proc` as a low-level hook of `kind` run on this thread, which must pump messages
 /// and remove the hook (`UnhookWindowsHookEx`) before it ends.
-pub(super) fn keyboard_hook(on_key: HOOKPROC) -> ::windows::core::Result<HHOOK> {
-    // SAFETY: `on_key` stays valid for the process; the caller keeps the rest of the contract.
-    unsafe {
-        SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            on_key,
-            GetModuleHandleW(None).ok().map(Into::into),
-            0,
-        )
-    }
+pub(super) fn low_level_hook(
+    kind: WINDOWS_HOOK_ID,
+    proc: HOOKPROC,
+) -> ::windows::core::Result<HHOOK> {
+    // SAFETY: `proc` stays valid for the process; the caller keeps the rest of the contract.
+    unsafe { SetWindowsHookExW(kind, proc, GetModuleHandleW(None).ok().map(Into::into), 0) }
 }
 
 /// The keyboard hook: posts each key event a person typed (not an injected one, such as
@@ -174,7 +217,7 @@ fn run(
         if let Key::Twice(key, side) = hotkey.key {
             if hook.is_none() {
                 // This thread pumps messages and removes the hook below before it ends.
-                let installed = keyboard_hook(Some(on_key));
+                let installed = low_level_hook(WH_KEYBOARD_LL, Some(on_key));
                 hook = Some(installed.context("cannot watch the keyboard for a double tap")?);
             }
             taps.push((DoubleTap::new(key, side), name));

@@ -13,18 +13,15 @@
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use ::windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use ::windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY};
-use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::System::Ole::{
     SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
     SafeArrayUnaccessData,
 };
-use ::windows::Win32::System::Threading::GetCurrentThreadId;
 use ::windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationTextRange, IUIAutomationTreeWalker, IUIAutomationValuePattern,
@@ -33,21 +30,20 @@ use ::windows::Win32::UI::Accessibility::{
 };
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, VK_CONTROL, VK_SHIFT};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, ES_MULTILINE, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, HC_ACTION, IsIconic, IsWindowVisible, IsZoomed, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
-    WS_EX_TRANSPARENT,
+    CallNextHookEx, ES_MULTILINE, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowRect, HC_ACTION, HHOOK, IsIconic, IsWindowVisible, IsZoomed, MSLLHOOKSTRUCT,
+    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_TRANSPARENT,
 };
 use ::windows::core::{BSTR, Interface};
 use anyhow::{Context, Result};
 
+use super::hotkeys::{LoopThread, low_level_hook};
 use super::imaging::Com;
+use super::monitors::{self, Pixels};
 use super::screens::{PixelRect, displays_from, primary_scale, to_global};
 use super::selection_model::{
     self, Control, Ends, OnScreen, Seen, Walked, Warming, focus_counts, point_counts, to_pixels,
 };
-use super::monitors::{self, Pixels};
 use super::{apps, paste};
 use crate::select_read::{self, ClickVerdict, Field, MAX_PARENTS, READ_BUDGET};
 use crate::{
@@ -108,24 +104,8 @@ impl SelectionSource for WindowsSelection {
                 pump_gestures_except(events, double_click, scale, windows, ours, on_gesture);
             })
             .context("cannot start the selection gesture thread")?;
-        let (started, start) = mpsc::sync_channel(1);
-        let thread = std::thread::Builder::new()
-            .name("selection mouse hook".into())
-            .spawn(move || run_hook(sender, started))
-            .context("cannot start the mouse hook thread")?;
-        match start.recv() {
-            Ok(Ok(thread_id)) => Ok(Box::new(WindowsSelectionWatch {
-                hook: Some((thread_id, thread)),
-            })),
-            Ok(Err(error)) => {
-                let _ = thread.join();
-                Err(error)
-            }
-            Err(_) => {
-                let _ = thread.join();
-                anyhow::bail!("the mouse hook thread ended before it started")
-            }
-        }
+        let hook = LoopThread::spawn("selection mouse hook", move || install_hook(sender))?;
+        Ok(Box::new(WindowsSelectionWatch { _hook: hook }))
     }
 
     fn read(&self, end: SelectionEnd) -> Result<Option<Selected>> {
@@ -842,61 +822,36 @@ impl Hook {
     }
 }
 
-/// The hook thread: installs the hook, reports its id or why it could not through `started`,
-/// pumps messages (the hook runs within them) until `WM_QUIT`, and removes it, which ends the
-/// gesture thread.
-fn run_hook(events: Sender<(GestureInput, Instant)>, started: mpsc::SyncSender<Result<u32>>) {
-    let _pixels = Pixels::start();
-    super::hotkeys::hurry_hook_thread();
-    let mut message = MSG::default();
-    // SAFETY: `message` is a live MSG; this only makes the thread's message queue exist, so a
-    // `WM_QUIT` posted from now on is kept.
-    let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
-    // SAFETY: takes nothing, returns this thread's id.
-    let thread_id = unsafe { GetCurrentThreadId() };
+/// Installs the mouse hook on this hook thread, which sends to `events` until the returned
+/// guard is dropped.
+fn install_hook(events: Sender<(GestureInput, Instant)>) -> Result<(HHOOK, MouseHook)> {
+    let kept = MouseHook {
+        _pixels: Pixels::start(),
+    };
     HOOK.set(Some(Hook {
         events,
         held: Cell::new(false),
     }));
-    // SAFETY: `on_mouse` stays valid for the process; the hook runs on this thread, which pumps
-    // messages, and is removed below before the thread ends.
-    let hook = unsafe {
-        SetWindowsHookExW(
-            WH_MOUSE_LL,
-            Some(on_mouse),
-            GetModuleHandleW(None).ok().map(Into::into),
-            0,
-        )
-    };
-    let hook = match hook {
-        Ok(hook) => hook,
-        Err(error) => {
-            HOOK.set(None);
-            let _ = started.send(Err(anyhow::anyhow!("cannot watch the mouse: {error}")));
-            return;
-        }
-    };
-    let _ = started.send(Ok(thread_id));
-    // SAFETY: `message` is a live MSG; the loop ends on WM_QUIT (0) or an error (-1).
-    while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {}
-    // SAFETY: the hook was installed on this thread and is removed once.
-    let _ = unsafe { UnhookWindowsHookEx(hook) };
-    HOOK.set(None);
+    let hook = low_level_hook(WH_MOUSE_LL, Some(on_mouse))
+        .map_err(|error| anyhow::anyhow!("cannot watch the mouse: {error}"))?;
+    Ok((hook, kept))
+}
+
+/// The hook thread's coordinates in device pixels and its `HOOK`, cleared on drop, which ends
+/// the gesture thread.
+struct MouseHook {
+    _pixels: Pixels,
+}
+
+impl Drop for MouseHook {
+    fn drop(&mut self) {
+        HOOK.set(None);
+    }
 }
 
 /// A running watch: dropping it removes the hook and so ends both threads.
 struct WindowsSelectionWatch {
-    hook: Option<(u32, JoinHandle<()>)>,
+    _hook: LoopThread,
 }
 
 impl SelectionWatch for WindowsSelectionWatch {}
-
-impl Drop for WindowsSelectionWatch {
-    fn drop(&mut self) {
-        if let Some((thread_id, thread)) = self.hook.take() {
-            // SAFETY: plain values; posting to a thread that already ended only fails.
-            let _ = unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-            let _ = thread.join();
-        }
-    }
-}

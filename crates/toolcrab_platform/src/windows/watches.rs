@@ -8,21 +8,20 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc;
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, EVENT_SYSTEM_FOREGROUND, GetClassNameW,
-    GetMessageW, HC_ACTION, HWND_MESSAGE, KBDLLHOOKSTRUCT, LLKHF_UP, MSG, PostMessageW,
-    RegisterClassW, UnhookWindowsHookEx, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP, WNDCLASSW,
+    HC_ACTION, HWND_MESSAGE, KBDLLHOOKSTRUCT, LLKHF_UP, PostMessageW, RegisterClassW,
+    WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_APP, WNDCLASSW,
 };
 use ::windows::core::{PCWSTR, w};
 use anyhow::{Context, Result};
 
-use super::hotkeys::{LoopThread, hurry_hook_thread, keyboard_hook, start_queue};
+use super::hotkeys::{LoopThread, low_level_hook};
 use super::watch_model::{KeyState, activation_counts};
 use crate::{ActivationWatch, HotkeyRegistration};
 
@@ -148,42 +147,12 @@ fn window() -> Result<HWND> {
 /// Starts the `toolcrab-keys` thread with the keyboard hook, which posts to `window`.
 fn start_hook(window: HWND) -> Result<LoopThread> {
     let target = window.0 as isize;
-    let (started, start) = mpsc::sync_channel(1);
-    let thread = std::thread::Builder::new()
-        .name("toolcrab-keys".into())
-        .spawn(move || {
-            let id = start_queue();
-            hurry_hook_thread();
-            HOOKED.with_borrow_mut(|hooked| hooked.1 = target);
-            let hook = match keyboard_hook(Some(on_key)) {
-                Ok(hook) => hook,
-                Err(error) => {
-                    let _ = started.send(Err(error));
-                    return;
-                }
-            };
-            let _ = started.send(Ok(id));
-            let mut message = MSG::default();
-            // SAFETY: `message` is a live MSG; the loop ends on WM_QUIT (0) or an error (-1).
-            while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {}
-            // SAFETY: the hook was installed on this thread and is removed once.
-            let _ = unsafe { UnhookWindowsHookEx(hook) };
-        })
-        .context("cannot start the key watch thread")?;
-    match start.recv() {
-        Ok(Ok(id)) => Ok(LoopThread {
-            id,
-            thread: Some(thread),
-        }),
-        Ok(Err(error)) => {
-            let _ = thread.join();
-            Err(error).context("cannot watch the keyboard")
-        }
-        Err(_) => {
-            let _ = thread.join();
-            anyhow::bail!("the key watch thread ended before it started")
-        }
-    }
+    LoopThread::spawn("toolcrab-keys", move || {
+        HOOKED.with_borrow_mut(|hooked| hooked.1 = target);
+        let hook =
+            low_level_hook(WH_KEYBOARD_LL, Some(on_key)).context("cannot watch the keyboard")?;
+        Ok((hook, ()))
+    })
 }
 
 /// The keyboard hook: posts each key-down to the watch window and passes every key on
