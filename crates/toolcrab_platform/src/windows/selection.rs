@@ -139,19 +139,21 @@ impl SelectionSource for WindowsSelection {
 
     fn read(&self, end: SelectionEnd) -> Result<Option<Selected>> {
         let started = Instant::now();
+        let deadline = started + READ_BUDGET;
+        let in_time = || Instant::now() < deadline;
         let Some(front) = Front::now("selection read") else {
             return Ok(None);
         };
         let since = warming().asked(front.pid, started);
         let uia = Uia::new()?;
-        let walked = uia.search(&front, end.at, started + READ_BUDGET, |element| {
+        let walked = uia.search(&front, end.at, deadline, |element| {
             if let Some(seen) = selection_model::unreadable(password(element)) {
                 return seen;
             }
-            let Some(pattern) = text_pattern(element) else {
+            let Some(pattern) = in_time().then(|| text_pattern(element)).flatten() else {
                 return Seen::NoPattern;
             };
-            let text = selected_text(element, &pattern, started + READ_BUDGET);
+            let text = selected_text(element, &pattern, deadline);
             if text.is_empty() {
                 Seen::Empty
             } else {
@@ -161,6 +163,13 @@ impl SelectionSource for WindowsSelection {
         let ms = started.elapsed().as_millis();
         warming().read(front.pid, walked.found(), since);
         let found = match walked {
+            Walked::Found(_, route) if !in_time() => {
+                log::debug!(
+                    "selection read: out of time after {route} in {}, {ms} ms",
+                    app_name(Some(front.pid)),
+                );
+                None
+            }
             Walked::Found((text, element), route) => {
                 let pid = element_pid(&element);
                 let read = SelectionRead {
@@ -206,11 +215,21 @@ impl SelectionSource for WindowsSelection {
         };
         let deadline = Instant::now() + READ_BUDGET;
         let in_time = || Instant::now() < deadline;
+        let late = |before: &str| {
+            let late = !in_time();
+            if late {
+                log::debug!("click read: out of time before {before}");
+            }
+            late
+        };
         let Some(front) = Front::now("click read") else {
             return Ok(ClickRead::Nothing);
         };
         warming().asked(front.pid, Instant::now());
         let uia = Uia::new()?;
+        if late("the focus") {
+            return Ok(ClickRead::Nothing);
+        }
         let Some(focused) = uia.focused(&front) else {
             log::debug!(
                 "click read: no focused element in {}",
@@ -218,17 +237,23 @@ impl SelectionSource for WindowsSelection {
             );
             return Ok(ClickRead::Nothing);
         };
+        if late("the field") {
+            return Ok(ClickRead::Nothing);
+        }
         let field = field_of(&focused);
         let pattern = || in_time().then(|| text_pattern(&focused)).flatten();
         let ends = Cell::new(None);
         let verdict = select_read::click_verdict(
             field,
             || {
+                if !in_time() {
+                    return (false, false);
+                }
                 let [press, release] = uia.frame_holds(&focused, [from, at]);
                 (press, release)
             },
             || {
-                ends.set(pattern().and_then(|pattern| field_ends(&pattern)));
+                ends.set(pattern().and_then(|pattern| in_time().then(|| field_ends(&pattern))?));
                 ends.get()
                     .map(|ends| selection_model::click_numbers(ends).0)
             },
@@ -242,7 +267,7 @@ impl SelectionSource for WindowsSelection {
             .flatten()
             .map(|pattern| selected_text(&focused, &pattern, deadline))
             .filter(|text| !text.is_empty());
-        let pid = element_pid(&focused);
+        let pid = in_time().then(|| element_pid(&focused)).flatten();
         log::debug!(
             "click read: focus {:?}, {verdict:?}, {} in {}",
             field,
@@ -254,6 +279,7 @@ impl SelectionSource for WindowsSelection {
             app_name(pid),
         );
         Ok(match (verdict, text) {
+            (ClickVerdict::Whole, Some(_)) if late("its editability") => ClickRead::Nothing,
             (ClickVerdict::Whole, Some(text)) => ClickRead::Selected(SelectionRead {
                 text,
                 app: pid.and_then(|pid| apps::owning_app(Pid(pid))?.app_id),
@@ -316,21 +342,30 @@ pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
         return None;
     }
     let started = Instant::now();
+    let deadline = started + READ_BUDGET;
+    let in_time = || Instant::now() < deadline;
     let front = Front::now("selection bounds")?;
     warming().asked(front.pid, started);
     let uia = Uia::new().ok()?;
-    let walked = uia.search(&front, at, started + READ_BUDGET, |element| {
+    let walked = uia.search(&front, at, deadline, |element| {
         if let Some(seen) = selection_model::unreadable(password(element)) {
             return seen;
         }
-        let Some(pattern) = text_pattern(element) else {
+        let Some(pattern) = in_time().then(|| text_pattern(element)).flatten() else {
             return Seen::NoPattern;
         };
-        let rects = selected_ranges(&pattern)
-            .iter()
-            .filter(|range| !collapsed(range))
-            .flat_map(rectangles)
-            .collect::<Vec<f64>>();
+        if !in_time() {
+            return Seen::Empty;
+        }
+        let mut rects = Vec::new();
+        for range in selected_ranges(&pattern) {
+            if !in_time() {
+                return Seen::Empty;
+            }
+            if !collapsed(&range) {
+                rects.extend(rectangles(&range));
+            }
+        }
         match selection_model::union(&rects) {
             Some(rect) => Seen::Found((rect, rects.len() / 4)),
             None => Seen::Empty,
@@ -569,26 +604,37 @@ fn selected_ranges(pattern: &IUIAutomationTextPattern) -> Vec<IUIAutomationTextR
 }
 
 /// The text `pattern` of `element` has selected, up to `MAX_TEXT_UNITS`
-/// (`selection_model::joined`); in Firefox paragraph by paragraph while `deadline` allows.
+/// (`selection_model::joined`); in Firefox paragraph by paragraph. Empty when `deadline`
+/// passes before the whole selection is read.
 fn selected_text(
     element: &IUIAutomationElement,
     pattern: &IUIAutomationTextPattern,
     deadline: Instant,
 ) -> String {
+    let in_time = || Instant::now() < deadline;
+    if !in_time() {
+        return String::new();
+    }
     // SAFETY: a live object.
     let apart = unsafe { element.CurrentFrameworkId() }
         .is_ok_and(|framework| selection_model::paragraphs_unbroken(&framework.to_string()));
+    if !in_time() {
+        return String::new();
+    }
     let mut taken = 0;
     let mut texts = Vec::new();
     for range in selected_ranges(pattern) {
         let Some(left) = selection_model::units_left(taken) else {
             break;
         };
-        let parts = apart
-            .then(|| paragraphs(&range, left, deadline))
-            .flatten()
+        let mut parts = apart.then(|| paragraphs(&range, left, deadline)).flatten();
+        if parts.is_none() {
+            if !in_time() {
+                return String::new();
+            }
             // SAFETY: a live object.
-            .or_else(|| unsafe { range.GetText(left) }.ok().map(|text| vec![text]));
+            parts = unsafe { range.GetText(left) }.ok().map(|text| vec![text]);
+        }
         for text in parts.into_iter().flatten() {
             taken += text.len();
             texts.push(text.to_string());
@@ -615,6 +661,9 @@ fn paragraphs(range: &IUIAutomationTextRange, left: i32, deadline: Instant) -> O
             let last = moved == 0 || part.CompareEndpoints(end, range, end).ok()? >= 0;
             if last {
                 part.MoveEndpointByRange(end, range, end).ok()?;
+            }
+            if Instant::now() >= deadline {
+                return None;
             }
             let text = part.GetText(left - taken).ok()?;
             taken += i32::try_from(text.len()).unwrap_or(i32::MAX);
