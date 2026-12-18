@@ -22,11 +22,13 @@ use ::windows::Win32::System::Ole::{
     SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
     SafeArrayUnaccessData,
 };
+use ::windows::Win32::System::Variant::{VT_BOOL, VariantClear};
 use ::windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationTextRange, IUIAutomationTreeWalker, IUIAutomationValuePattern,
     TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Paragraph,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_IsReadOnlyAttributeId, UIA_TextPatternId,
+    UIA_ValuePatternId,
 };
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, VK_CONTROL, VK_SHIFT};
 use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -42,7 +44,7 @@ use super::imaging::Com;
 use super::monitors::{self, Pixels};
 use super::screens::{PixelRect, displays_from, primary_scale, to_global};
 use super::selection_model::{
-    self, Control, Ends, FocusMet, Met, OnScreen, Route, Seen, Start, Walked, Warming,
+    self, Control, Decided, Ends, FocusMet, Met, OnScreen, Route, Seen, Start, Walked, Warming,
     focus_counts, point_counts, to_pixels,
 };
 use super::{apps, paste};
@@ -178,11 +180,13 @@ impl SelectionSource for WindowsSelection {
                 None
             }
             Walked::Found((taken, element), route) => {
-                let editability = uia.editability(taken.first.as_ref(), &element, deadline);
+                let (editability, decided) =
+                    uia.editability(taken.first.as_ref(), &element, deadline);
                 let pid = element_pid(&element);
                 let read = selection_read(taken.text, editability, pid);
                 log::debug!(
-                    "selection read: {} chars by {route} in {}, {editability:?}, {ms} ms",
+                    "selection read: {} chars by {route} in {}, {editability:?} by {decided}, \
+                     {ms} ms",
                     read.text.chars().count(),
                     app_name(pid),
                 );
@@ -515,21 +519,24 @@ impl Uia {
     }
 
     /// The editability of a selection read from `element` whose first range with text is
-    /// `range`: told by the range's enclosing element and its nearest parents
-    /// (`selection_model::selection_editability`), else by `element`. Once `deadline` passes no
-    /// more is asked, and the enclosing element's kind tells it.
+    /// `range`, and what told it: the range's read-only attribute, else its enclosing element
+    /// and its nearest parents (`selection_model::selection_editability`), else `element`. Once
+    /// `deadline` passes no more is asked, and the enclosing element's kind tells it.
     fn editability(
         &self,
         range: Option<&IUIAutomationTextRange>,
         element: &IUIAutomationElement,
         deadline: Instant,
-    ) -> Editability {
+    ) -> (Editability, Decided) {
         let in_time = || Instant::now() < deadline;
         selection_model::selection_editability(
+            || range.and_then(range_read_only),
             // SAFETY: a live object.
-            range
-                .filter(|_| in_time())
-                .and_then(|range| unsafe { range.GetEnclosingElement() }.ok()),
+            || {
+                range
+                    .filter(|_| in_time())
+                    .and_then(|range| unsafe { range.GetEnclosingElement() }.ok())
+            },
             MAX_PARENTS,
             // SAFETY: live objects.
             |element| unsafe { self.walker.GetParentElement(element) }.ok(),
@@ -595,6 +602,20 @@ fn read_only(element: &IUIAutomationElement) -> Option<bool> {
             .CurrentIsReadOnly()
             .ok()
             .map(|read_only| read_only.as_bool())
+    }
+}
+
+/// `range`'s `IsReadOnly` text attribute; `None` unless a plain bool, as the mixed and the
+/// not-supported answers are objects.
+fn range_read_only(range: &IUIAutomationTextRange) -> Option<bool> {
+    // SAFETY: a live object; the value is read by its tag and cleared once, which releases an
+    // object it holds.
+    unsafe {
+        let mut value = range.GetAttributeValue(UIA_IsReadOnlyAttributeId).ok()?;
+        let inner = &value.Anonymous.Anonymous;
+        let read_only = (inner.vt == VT_BOOL).then(|| inner.Anonymous.boolVal.as_bool());
+        let _ = VariantClear(&mut value);
+        read_only
     }
 }
 

@@ -267,25 +267,60 @@ pub fn editability(read_only: Option<bool>, control: Control, browser: bool) -> 
     }
 }
 
-/// Whether a selection can be edited, told by the element that encloses it (`enclosing`), not
-/// by the one whose text pattern gave it: a page's document also holds a field's selection.
-/// The `IsReadOnly` (`read_only`) of the nearest of `enclosing` and its `parents` nearest
-/// parents that answers decides. When none answers, or `in_time` fails before one does,
-/// `editability` of `enclosing` without one, by its `kind` (control, browser); without an
-/// enclosing element, `found`.
+/// What told a selection's editability (`selection_editability`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decided {
+    /// The selected range's own read-only text attribute.
+    Range,
+    /// The `IsReadOnly` of the enclosing element (depth 0) or of its parent that many up.
+    Enclosing(usize),
+    /// The enclosing element's kind, as no element around it answered.
+    Kind,
+    /// The element whose text pattern gave the selection.
+    Found,
+}
+
+impl std::fmt::Display for Decided {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Range => write!(out, "the range"),
+            Self::Enclosing(depth) => write!(out, "the enclosing element at depth {depth}"),
+            Self::Kind => write!(out, "the kind of the enclosing element"),
+            Self::Found => write!(out, "the found element"),
+        }
+    }
+}
+
+/// Whether a selection can be edited. The selected range's read-only text attribute
+/// (`range_read_only`) decides when it answers: a browser's editable element without a role
+/// has no value pattern, and the page's document around it is read-only. Else the element that
+/// encloses the selection (`enclosing`) tells, not the one whose text pattern gave it: a page's
+/// document also holds a field's selection. The `IsReadOnly` (`read_only`) of the nearest of
+/// `enclosing` and its `parents` nearest parents that answers decides. When none answers, or
+/// `in_time` fails before one does, `editability` of `enclosing` without one, by its `kind`
+/// (control, browser); without an enclosing element, `found`. Returns what decided with it.
+#[allow(clippy::too_many_arguments)]
 pub fn selection_editability<E>(
-    enclosing: Option<E>,
+    range_read_only: impl FnOnce() -> Option<bool>,
+    enclosing: impl FnOnce() -> Option<E>,
     parents: usize,
     mut parent: impl FnMut(&E) -> Option<E>,
     mut read_only: impl FnMut(&E) -> Option<bool>,
     kind: impl FnOnce(&E) -> (Control, bool),
     found: impl FnOnce() -> Editability,
     in_time: impl Fn() -> bool,
-) -> Editability {
-    let Some(enclosing) = enclosing else {
-        return found();
+) -> (Editability, Decided) {
+    if let Some(read_only) = in_time().then(range_read_only).flatten() {
+        return (
+            editability(Some(read_only), Control::Other, false),
+            Decided::Range,
+        );
+    }
+    let Some(enclosing) = enclosing() else {
+        return (found(), Decided::Found);
     };
     let mut answer = in_time().then(|| read_only(&enclosing)).flatten();
+    let mut depth = 0;
     let mut current: Option<E> = None;
     for _ in 0..parents {
         if answer.is_some() || !in_time() {
@@ -297,14 +332,18 @@ pub fn selection_editability<E>(
         if !in_time() {
             break;
         }
+        depth += 1;
         answer = read_only(&up);
         current = Some(up);
     }
     match answer {
-        Some(read_only) => editability(Some(read_only), Control::Other, false),
+        Some(read_only) => (
+            editability(Some(read_only), Control::Other, false),
+            Decided::Enclosing(depth),
+        ),
         None => {
             let (control, browser) = kind(&enclosing);
-            editability(None, control, browser)
+            (editability(None, control, browser), Decided::Kind)
         }
     }
 }
@@ -919,16 +958,19 @@ mod tests {
     }
 
     /// `selection_editability` over elements that are numbers, each one's parent one more,
-    /// up to `top`: `answers` gives each one's `IsReadOnly`, `kind` the enclosing element's.
-    fn enclosed(
+    /// up to `top`: `answers` gives each one's `IsReadOnly`, `kind` the enclosing element's,
+    /// `range` the range's read-only attribute. With what decided and the elements asked.
+    fn ranged(
+        range: Option<bool>,
         enclosing: Option<u32>,
         top: u32,
         answers: impl Fn(u32) -> Option<bool>,
         kind: (Control, bool),
-    ) -> (Editability, Vec<u32>) {
+    ) -> (Editability, Decided, Vec<u32>) {
         let asked = std::cell::RefCell::new(Vec::new());
-        let got = selection_editability(
-            enclosing,
+        let (got, decided) = selection_editability(
+            || range,
+            || enclosing,
             MAX_PARENTS,
             |element| (*element < top).then_some(element + 1),
             |element| {
@@ -939,7 +981,18 @@ mod tests {
             || panic!("the found element asked though an enclosing one is known"),
             || true,
         );
-        (got, asked.into_inner())
+        (got, decided, asked.into_inner())
+    }
+
+    /// `ranged` without a range attribute's answer.
+    fn enclosed(
+        enclosing: Option<u32>,
+        top: u32,
+        answers: impl Fn(u32) -> Option<bool>,
+        kind: (Control, bool),
+    ) -> (Editability, Vec<u32>) {
+        let (got, _, asked) = ranged(None, enclosing, top, answers, kind);
+        (got, asked)
     }
 
     #[test]
@@ -999,7 +1052,8 @@ mod tests {
     fn without_an_enclosing_element_or_time_the_rule_falls_back() {
         use Editability::*;
         let got = selection_editability(
-            None::<u32>,
+            || None,
+            || None::<u32>,
             MAX_PARENTS,
             |_| panic!("no parent asked"),
             |_| panic!("no answer asked"),
@@ -1007,9 +1061,14 @@ mod tests {
             || ReadOnly,
             || true,
         );
-        assert_eq!(got, ReadOnly, "the found element's editability");
+        assert_eq!(
+            got,
+            (ReadOnly, Decided::Found),
+            "the found element's editability"
+        );
         let got = selection_editability(
-            Some(10u32),
+            || panic!("no range asked after the time"),
+            || Some(10u32),
             MAX_PARENTS,
             |_| panic!("no parent asked after the time"),
             |_| panic!("no answer asked after the time"),
@@ -1017,10 +1076,15 @@ mod tests {
             || panic!("the found element asked"),
             || false,
         );
-        assert_eq!(got, Editable, "out of time: the enclosing element's kind");
+        assert_eq!(
+            got,
+            (Editable, Decided::Kind),
+            "out of time: the enclosing element's kind"
+        );
         let calls = std::cell::Cell::new(0);
         let got = selection_editability(
-            Some(10u32),
+            || None,
+            || Some(10u32),
             MAX_PARENTS,
             |element| Some(element + 1),
             |element| (*element == 12).then_some(false),
@@ -1031,7 +1095,106 @@ mod tests {
                 calls.get() <= 3
             },
         );
-        assert_eq!(got, ReadOnly, "time up before the answer: the page's rule");
+        assert_eq!(
+            got,
+            (ReadOnly, Decided::Kind),
+            "time up before the answer: the page's rule"
+        );
+    }
+
+    #[test]
+    fn the_ranges_own_answer_wins_and_the_elements_around_it_are_not_asked() {
+        use Editability::*;
+        let page = (Control::Document, true);
+        for (range, want) in [(false, Editable), (true, ReadOnly)] {
+            let (got, decided, asked) = ranged(Some(range), Some(10), 99, |_| Some(!range), page);
+            assert_eq!((got, decided), (want, Decided::Range));
+            assert!(asked.is_empty(), "no element asked: {asked:?}");
+        }
+        let (got, decided, _) = ranged(
+            Some(false),
+            Some(10),
+            99,
+            |e| (e == 12).then_some(true),
+            page,
+        );
+        assert_eq!(
+            (got, decided),
+            (Editable, Decided::Range),
+            "a role-less editable in a page whose document is read-only"
+        );
+        let got = selection_editability(
+            || Some(false),
+            || -> Option<u32> { panic!("no enclosing element asked") },
+            MAX_PARENTS,
+            |_| panic!("no parent asked"),
+            |_| panic!("no answer asked"),
+            |_| panic!("no kind asked"),
+            || panic!("the found element asked"),
+            || true,
+        );
+        assert_eq!(got, (Editable, Decided::Range));
+    }
+
+    #[test]
+    fn without_the_ranges_answer_the_elements_around_it_decide_as_before() {
+        use Editability::*;
+        let page = (Control::Document, true);
+        let (got, decided, asked) = ranged(None, Some(10), 99, |e| (e == 12).then_some(true), page);
+        assert_eq!(
+            (got, decided),
+            (ReadOnly, Decided::Enclosing(2)),
+            "mixed or not supported over a page: the page's answer"
+        );
+        assert_eq!(asked, [10, 11, 12]);
+        let (_, decided, _) = ranged(None, Some(10), 99, |_| Some(false), page);
+        assert_eq!(decided, Decided::Enclosing(0));
+        let (got, decided, _) = ranged(None, Some(10), 99, |_| None, page);
+        assert_eq!((got, decided), (ReadOnly, Decided::Kind));
+        let got = selection_editability(
+            || None,
+            || None::<u32>,
+            MAX_PARENTS,
+            |_| panic!("no parent asked"),
+            |_| panic!("no answer asked"),
+            |_| panic!("no kind asked"),
+            || Unknown,
+            || true,
+        );
+        assert_eq!(
+            got,
+            (Unknown, Decided::Found),
+            "no range, no enclosing element"
+        );
+        let got = selection_editability(
+            || panic!("no range asked after the time"),
+            || None::<u32>,
+            MAX_PARENTS,
+            |_| panic!("no parent asked"),
+            |_| panic!("no answer asked"),
+            |_| panic!("no kind asked"),
+            || Editable,
+            || false,
+        );
+        assert_eq!(
+            got,
+            (Editable, Decided::Found),
+            "out of time before the range: the found element"
+        );
+    }
+
+    #[test]
+    fn what_decided_reads_as_where_the_answer_came_from() {
+        assert_eq!(Decided::Range.to_string(), "the range");
+        assert_eq!(
+            Decided::Enclosing(3).to_string(),
+            "the enclosing element at depth 3"
+        );
+        assert_eq!(
+            Decided::Kind.to_string(),
+            "the kind of the enclosing element"
+        );
+        assert_eq!(Decided::Found.to_string(), "the found element");
     }
 
     #[test]
