@@ -5,11 +5,32 @@ use ::windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     MonitorFromPoint,
 };
-use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use ::windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
+    MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
+};
 use ::windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use ::windows::core::BOOL;
 
 use super::screens::{Monitor, PixelRect};
+
+/// This thread's coordinates in device pixels while it lives, as `monitors` reads them.
+pub(crate) struct Pixels(DPI_AWARENESS_CONTEXT);
+
+impl Pixels {
+    pub(crate) fn start() -> Self {
+        // SAFETY: plain value; the context this thread had is put back on drop.
+        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+    }
+}
+
+impl Drop for Pixels {
+    fn drop(&mut self) {
+        // SAFETY: plain value; the context this thread had (a failed first call gave null,
+        // which this call refuses).
+        let _ = unsafe { SetThreadDpiAwarenessContext(self.0) };
+    }
+}
 
 /// Every monitor, as Win32 lists them.
 pub(crate) fn monitors() -> Vec<Monitor> {

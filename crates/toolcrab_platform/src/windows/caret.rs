@@ -5,13 +5,11 @@
 
 use ::windows::Win32::Foundation::{POINT, RECT};
 use ::windows::Win32::Graphics::Gdi::ClientToScreen;
-use ::windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
-};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId,
 };
 
+use super::monitors::{Pixels, monitors};
 use super::screens::{PixelRect, primary_scale, to_global};
 use crate::Caret;
 
@@ -19,21 +17,14 @@ use crate::Caret;
 /// scale, as `displays` gives them. Any thread: it reads in device pixels for the call and puts
 /// the thread's DPI mode back.
 pub(crate) fn caret() -> Option<Caret> {
-    // SAFETY: plain value; the thread's coordinates become device pixels, as `monitors` reads
-    // them on the main thread.
-    let before =
-        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let caret = caret_pixels().map(|(caret, field)| {
-        let scale = primary_scale(&super::monitors::monitors());
+    let _pixels = Pixels::start();
+    caret_pixels().map(|(caret, field)| {
+        let scale = primary_scale(&monitors());
         Caret {
             caret: to_global(caret, scale),
             field: field.map(|field| to_global(field, scale)),
         }
-    });
-    // SAFETY: plain value; the context this thread had (a failed first call gave null, which
-    // this call refuses).
-    let _ = unsafe { SetThreadDpiAwarenessContext(before) };
-    caret
+    })
 }
 
 /// The caret of the foreground window's thread and the frame of its focused window, in screen

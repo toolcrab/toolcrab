@@ -31,9 +31,6 @@ use ::windows::Win32::UI::Accessibility::{
     TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Paragraph,
     UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
 };
-use ::windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
-};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, VK_CONTROL, VK_SHIFT};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, ES_MULTILINE, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetMessageW,
@@ -50,7 +47,8 @@ use super::screens::{PixelRect, displays_from, primary_scale, to_global};
 use super::selection_model::{
     self, Control, Ends, OnScreen, Seen, Walked, Warming, focus_counts, point_counts, to_pixels,
 };
-use super::{apps, monitors, paste};
+use super::monitors::{self, Pixels};
+use super::{apps, paste};
 use crate::select_read::{self, ClickVerdict, Field, MAX_PARENTS, READ_BUDGET};
 use crate::{
     ClickRead, GestureInput, Pid, ScreenRect, Selected, SelectionEnd, SelectionGesture,
@@ -412,24 +410,6 @@ impl Front {
         let mut pids = vec![pid];
         pids.extend(apps::child_pids(window));
         Some(Self { pid, pids })
-    }
-}
-
-/// This thread's coordinates in device pixels while it lives, as `monitors` reads them.
-struct Pixels(DPI_AWARENESS_CONTEXT);
-
-impl Pixels {
-    fn start() -> Self {
-        // SAFETY: plain value; the context this thread had is put back on drop.
-        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
-    }
-}
-
-impl Drop for Pixels {
-    fn drop(&mut self) {
-        // SAFETY: plain value; the context this thread had (a failed first call gave null,
-        // which this call refuses).
-        let _ = unsafe { SetThreadDpiAwarenessContext(self.0) };
     }
 }
 
