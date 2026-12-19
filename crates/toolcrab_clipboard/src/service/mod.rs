@@ -3297,26 +3297,45 @@ mod tests {
             let mut kept = saved_entry("k", "k", 1, false, None);
             kept["rich"] = serde_json::json!({ "rtf": "k.rtf" });
             write_history(&dir, &[kept, pinned]);
-            for name in ["p.html", "k.rtf", "notes.txt"] {
+            // Not the store's own names, so never touched; a temp of the other folder's kind too.
+            for name in ["p.html", "k.rtf", "notes.txt", "notes.txt.tmp", "x.png.tmp"] {
                 fs::write(dir.join("rich").join(name), b"x").unwrap();
             }
-            fs::write(dir.join("images").join("readme"), b"x").unwrap();
+            for name in ["readme", "x.rtf.tmp", ".tmp"] {
+                fs::write(dir.join("images").join(name), b"x").unwrap();
+            }
+            // The leftovers: unnamed payloads and the temp files of cut-off writes.
             for i in 0..orphans {
-                fs::write(dir.join("rich").join(format!("gone{i}.html")), b"x").unwrap();
-                fs::write(dir.join("images").join(format!("gone{i}.png")), b"x").unwrap();
+                for name in [format!("gone{i}.html"), format!("gone{i}.rtf.tmp")] {
+                    fs::write(dir.join("rich").join(name), b"x").unwrap();
+                }
+                fs::write(dir.join("rich").join(format!("gone{i}.html.tmp")), b"x").unwrap();
+                for name in [format!("gone{i}.png"), format!("gone{i}.png.tmp")] {
+                    fs::write(dir.join("images").join(name), b"x").unwrap();
+                }
             }
             let pasteboard = FakePasteboard::new();
             let service = start(&pasteboard, &dir);
             wait_for(&service, |e| e.len() == 2);
             assert!(pasteboard.wait_poll(), "{orphans}: loaded");
-            let mut rich: Vec<String> = fs::read_dir(dir.join("rich"))
-                .unwrap()
-                .map(|f| f.unwrap().file_name().into_string().unwrap())
-                .collect();
-            rich.sort();
-            assert_eq!(rich, ["k.rtf", "notes.txt", "p.html"], "{orphans}");
-            assert!(dir.join("images").join("readme").exists(), "{orphans}");
-            assert_eq!(files_in(&dir, "images"), 1, "{orphans}");
+            let names = |sub: &str| {
+                let mut names: Vec<String> = fs::read_dir(dir.join(sub))
+                    .unwrap()
+                    .map(|f| f.unwrap().file_name().into_string().unwrap())
+                    .collect();
+                names.sort();
+                names
+            };
+            assert_eq!(
+                names("rich"),
+                ["k.rtf", "notes.txt", "notes.txt.tmp", "p.html", "x.png.tmp"],
+                "{orphans}"
+            );
+            assert_eq!(
+                names("images"),
+                [".tmp", "readme", "x.rtf.tmp"],
+                "{orphans}"
+            );
         }
     }
 
