@@ -24,6 +24,10 @@ pre-release.
 - Dictation: an edit that cannot be written (a full disk, a folder that cannot be written)
   is now reported as failed and the dictation keeps its old text; before, the edit showed as
   saved and was gone after a restart.
+- Dictation: when Text actions after stopping were due while another text action was still
+  running, the text was pasted (and with Paste and Send also sent) without them. It now opens
+  in the review panel with a notice instead, as after a failed action; only where the panel
+  cannot show is it still pasted.
 
 ## [0.4.0] - 2026-12-19
 

@@ -1593,6 +1593,7 @@ dictation:
     not_pasted_gone: "Nicht eingefügt: Die App ist nicht mehr geöffnet"
     not_sent: "Eingefügt, nicht gesendet: eine andere App ist vorne"
     enter_failed: "Eingefügt, nicht gesendet: Enter konnte nicht gedrückt werden"
+    actions_busy: "Textaktionen übersprungen: eine andere Textaktion läuft"
     still_paused: "Das Diktat ist noch pausiert"
   island:
     paused: "Pausiert"

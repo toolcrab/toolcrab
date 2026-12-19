@@ -1637,6 +1637,7 @@ dictation:
     not_pasted_gone: "Non incollato: l’app non è più aperta"
     not_sent: "Incollato, non inviato: in primo piano c'è un'altra app"
     enter_failed: "Incollato, non inviato: impossibile premere Invio"
+    actions_busy: "Azioni sul testo saltate: è in corso un’altra azione sul testo"
     still_paused: "La dettatura è ancora in pausa"
   island:
     paused: "In pausa"

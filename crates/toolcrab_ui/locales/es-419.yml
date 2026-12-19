@@ -1634,6 +1634,7 @@ dictation:
     not_pasted_gone: "No se pegó: la app ya no está abierta"
     not_sent: "Se pegó, no se envió: hay otra app al frente"
     enter_failed: "Se pegó, no se envió: no se pudo presionar Enter"
+    actions_busy: "Acciones de texto omitidas: hay otra acción de texto en curso"
     still_paused: "El dictado sigue en pausa"
   island:
     paused: "En pausa"

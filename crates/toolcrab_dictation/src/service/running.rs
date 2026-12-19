@@ -7,13 +7,14 @@
 
 use std::collections::VecDeque;
 
+use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_text_service::job::Job;
 
 use super::actions::{self, Action, SavedActions};
 use super::replacements;
 use super::review::{ReviewState, SEND_PREVIEW_MS};
 use super::rewrite::{self, RewriteError, RewriterState};
-use super::{Controller, Error, ID_TRIES, Msg, Refusal};
+use super::{ACTIONS_BUSY, Controller, Error, ID_TRIES, Msg, NOTICE, Refusal};
 
 /// The partial answer in `Snapshot::action` changes at most this often. Ours.
 pub const PARTIAL_EVERY_MS: u64 = 100;
@@ -182,8 +183,10 @@ impl Controller {
     /// Starts the automatic actions on `id`, which was just transcribed, and then `extra` unless
     /// it is among them, opening its review unless `then` is `Stay` or the panel cannot show;
     /// false, and nothing runs, when none applies: the setting lists none the chosen model is
-    /// offered and `extra` is none such either, the language model is not ready, or another
-    /// action runs.
+    /// offered and `extra` is none such either, or the language model is not ready. While
+    /// another action runs, nothing runs either: `ACTIONS_BUSY` is shown and the text is
+    /// handled as after a failed chain, so it opens in review and is not pasted (false only
+    /// where no review can show, as a failure then delivers it).
     pub(super) fn auto_actions(&mut self, id: &str, then: Then, extra: Option<&str>) -> bool {
         let model = self.text_models.chosen;
         let listed = &self.settings.auto_actions;
@@ -196,12 +199,21 @@ impl Controller {
             .map(str::to_string)
             .collect();
         let ready = self.rewriter.ready() == RewriterState::Ready;
-        let Some(first) = chain
-            .pop_front()
-            .filter(|_| ready && self.rewriting.is_none())
-        else {
+        let Some(first) = chain.pop_front().filter(|_| ready) else {
             return false;
         };
+        if self.rewriting.is_some() {
+            let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ACTIONS_BUSY));
+            self.glances.notice(notice);
+            if then == Then::Stay {
+                return true;
+            }
+            if !self.outlet.panel_offered() {
+                return false;
+            }
+            self.open_review(id, ReviewState::Open, false);
+            return true;
+        }
         self.action_failure = None;
         if then != Then::Stay && self.outlet.panel_offered() {
             self.open_review(id, ReviewState::Open, false);
