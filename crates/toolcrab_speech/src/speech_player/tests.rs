@@ -1795,3 +1795,113 @@ fn a_read_aloud_whose_output_does_not_start_leaves_the_floor_free() {
     );
     assert_eq!(arbiter.sounding(), None);
 }
+
+/// Half the paused wait: a feeder woken by a change acts well within it, one left to its
+/// timeout does not.
+const PROMPT: Duration = Duration::from_millis(500);
+
+/// Whether `done` holds within `limit`, polled every 2 ms.
+fn within(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Pauses and gives the feeder time to see it and start its long wait.
+fn pause_and_settle(player: &SpeechPlayer) {
+    player.pause();
+    thread::sleep(Duration::from_millis(50));
+}
+
+#[test]
+fn while_playing_the_feeder_tops_up_the_ring_with_no_wake() {
+    let output = FakeOutput::new(RATE);
+    let (player, _rx) = start(&output, 1.0);
+    player.push(clip(&[tone(48_000, 8_000.0)], &[], false));
+    output.take(1_000);
+    for _ in 0..5 {
+        output.take_ready(usize::MAX);
+        assert!(within(PROMPT, || output.take_ready(usize::MAX) > 0));
+    }
+    player.stop();
+}
+
+#[test]
+fn a_resume_wakes_a_paused_feeder_at_once() {
+    let output = FakeOutput::new(RATE);
+    let (player, _rx) = start(&output, 1.0);
+    player.push(clip(&[tone(48_000, 8_000.0)], &[], false));
+    output.take(1_000);
+    pause_and_settle(&player);
+    player.resume().unwrap();
+    assert!(within(PROMPT, || output.take_ready(usize::MAX) > 0));
+    player.stop();
+}
+
+#[test]
+fn a_move_wakes_a_paused_feeder_at_once() {
+    let output = FakeOutput::new(RATE);
+    let (player, rx) = start(&output, 1.0);
+    player.push(two_sentences());
+    player.push(two_sentences());
+    output.take(100);
+    pause_and_settle(&player);
+    rx.try_iter().for_each(drop);
+    assert!(player.jump_to_unit(1));
+    let mut told = Vec::new();
+    assert!(within(PROMPT, || {
+        told.extend(rx.try_iter());
+        sentences(&told).contains(&(1, 0))
+    }));
+    assert!(player.is_paused());
+    player.stop();
+}
+
+#[test]
+fn an_end_wakes_a_paused_feeder_at_once() {
+    let output = FakeOutput::new(RATE);
+    let (player, rx) = start(&output, 1.0);
+    player.push(clip(&[tone(4_800, 8_000.0)], &[], false));
+    output.take(4_800 + UNIT_PAUSE);
+    until_waiting(&rx, true);
+    pause_and_settle(&player);
+    player.end();
+    let mut events = Vec::new();
+    assert!(within(PROMPT, || {
+        events.extend(rx.try_iter());
+        !ends(&events).is_empty()
+    }));
+    assert_eq!(ends(&events), [&PlayEnd::Finished]);
+}
+
+#[test]
+fn an_output_error_while_paused_ends_the_playback_within_the_paused_wait() {
+    let output = FakeOutput::new(RATE);
+    let (player, rx) = start(&output, 1.0);
+    player.push(clip(&[tone(48_000, 8_000.0)], &[], false));
+    output.take(1_000);
+    pause_and_settle(&player);
+    rx.try_iter().for_each(drop);
+    let failed = Instant::now();
+    output.fail("device unplugged");
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "a paused feeder does not wake every tick"
+    );
+    let end = rx
+        .recv_timeout(PAUSED_TICK + Duration::from_secs(1))
+        .expect("the error is reported within the paused wait");
+    assert_eq!(
+        end,
+        SpeechEvent::End(PlayEnd::Failed("device unplugged".into()))
+    );
+    assert!(failed.elapsed() < PAUSED_TICK + Duration::from_secs(1));
+    player.stop();
+}

@@ -7,6 +7,11 @@ pre-release.
 
 ## [Unreleased]
 
+### Changed
+
+- Read aloud: a paused reading no longer wakes Toolcrab 100 times a second. While paused it
+  checks once a second; resume, a move to another sentence and the end still act at once.
+
 ### Fixed
 
 - Packages: THIRD-PARTY-LICENSES.txt now also holds the MIT licence texts of omnivoice.cpp and
