@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-19
+
 ### Changed
 
 - Read aloud: a paused reading no longer wakes Toolcrab 100 times a second. While paused it
