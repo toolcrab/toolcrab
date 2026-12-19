@@ -4,8 +4,8 @@ Toolcrab is a small desktop utility for macOS, Windows and Linux, written in Rus
 gpui-component. It keeps a searchable clipboard history, sets the volume of each app that plays
 sound, turns speech into text on your computer, shows buttons by the text you select on macOS
 and Windows (copy, paste, read aloud, translate, summarize), and bundles a few other everyday
-tools. Every action is also a command for the terminal (`toolcrab …`) and for AI agents
-(`toolcrab mcp`).
+tools. Most actions are also commands for the terminal (`toolcrab …`), and AI agents get the
+ones you allow (`toolcrab mcp`).
 
 Project page and downloads: <https://toolcrab.github.io/toolcrab/>
 
@@ -35,7 +35,7 @@ disconnects the agents itself.
 | Feature | What it does |
 | --- | --- |
 | Clipboard history | Text, links, images and files, newest first, with search and pinned entries. Choosing an entry can paste it into the active app. |
-| Audio mixer | Each app that uses audio, with its own volume (0 to 200 %), mute, left/right balance and a live level. |
+| Audio mixer | Each app that uses audio, with its own volume (0 to 200 %), mute, left/right balance and a live level. A 10-band equalizer with presets, one per app and a master one for every app without its own. Rows or vertical strips in the island and the main window (Settings → Audio); the tray panel always shows rows. |
 | Per-app output | Play one app on a chosen output device; switch the system output device and set its balance. |
 | Mute buttons | Mute all sound (the system output mute) and the microphone. |
 | Keep awake | Keeps the display and the system awake while it is on. |
@@ -136,6 +136,7 @@ what this system offers.
 | --- | --- | --- | --- |
 | Per-app volume | needs macOS 14.4 | above 100 % needs build 20348 and `audio.boost_above_100` (adds 20–40 ms delay) | PulseAudio or PipeWire (`pipewire-pulse`) |
 | Default device, per-app output | yes | undocumented Windows interfaces; hidden when missing | yes |
+| Equalizer per app and master | needs macOS 14.4 | no | no |
 | Media controls go to | the system's media keys | the current media session | the MPRIS player |
 | Play / pause per mixer row | no | yes | yes |
 | Homebrew | yes | no | yes |
