@@ -203,6 +203,10 @@ settings:
         label: "行の順序"
       listen_mic:
         label: "マイクのレベルを表示"
+      layout:
+        label: "ミキサーのレイアウト"
+      strip_scroll_to_panel:
+        label: "チャンネルを選択したらそのパネルまでスクロール"
       allow_call_apps:
         label: "通話アプリの音量調整を許可"
       boost_above_100:
@@ -489,6 +493,12 @@ settings:
     order_description: "アプリのアイコンまたは名前をドラッグして（または%{alt}%{shift}↑ / %{alt}%{shift}↓を押して）独自の順序を設定します。配置していないアプリは、その後に自動の順序で並びます。"
     reset_order: "自動の順序に戻す"
     listen_mic_description: "サウンドパネルが画面に表示されている間だけマイクを測定します。オフ：パネルはマイクを聞きません。音声入力を始めると、その間は録音します。"
+    layout_description:
+      macos: "行：アプリごとに1行。チャンネル：ミキサー卓のように縦のフェーダーを横に並べます。アイランドとウインドウはこの設定に従います。メニューバーパネルは常に行で表示します。"
+      others: "行：アプリごとに1行。チャンネル：ミキサー卓のように縦のフェーダーを横に並べます。アイランドとウインドウはこの設定に従います。%{tray}パネルは常に行で表示します。"
+    layout_rows: "行"
+    layout_strips: "チャンネル"
+    strip_scroll_to_panel_description: "チャンネルを選択すると、バランスとイコライザーのあるパネルまで下にスクロールします。オフ：表示はその位置のままです。"
     allow_call_apps_description: "Zoom、Teams、FaceTime などの通話アプリをほかのアプリと同じように調整でき、音声入力中は音が小さくなります。通話のエコーキャンセルが正しく働かなくなるおそれがあります。オフ：一切変更しません。"
     boost_above_100_description: "アプリを最大 2 倍の音量にできます。その場合、音が約 20〜40 ms 遅れます（動画では映像と音がずれ、ゲームや通話でも遅れを感じます）。100 %を超えている間、Windows の音量ミキサーではそのアプリがほぼ 0 %と表示され、Toolcrab が予期せず終了すると、Toolcrab を再び起動するまでそのアプリの音はほとんど聞こえません。100 %以下のアプリには影響しません。オフ：最大 100 %。"
     volumes_description: "変更した音量はアプリごとに記憶されます。"
@@ -1170,6 +1180,10 @@ audio:
     slider: "音量（← →で5ずつ、%{shift_key}で1ずつ。↑ ↓で選択）"
     balance: "バランス：%{balance}"
     equalizer: "イコライザー：%{preset}"
+  strip:
+    select: "このチャンネルを選択"
+    deselect: "選択を解除"
+    fader: "音量（↑ ↓で5ずつ、%{shift_key}で1ずつ。← →で選択）"
   balance:
     tooltip: "バランス"
     centre: "中央"
@@ -1189,6 +1203,8 @@ audio:
     treble_boost: "高音強調"
     vocal: "ボーカル"
     custom: "カスタム"
+    default: "デフォルト"
+    default_tooltip: "すべてのアプリのイコライザーに従う"
     reset: "リセット"
     reset_tooltip: "すべての帯域を 0 dB にする"
   device:
@@ -1212,6 +1228,7 @@ audio:
     microphone: "マイク"
     listen: "マイクのレベルを聞く"
     stop_listening: "聞くのをやめる"
+    equalizer: "すべてのアプリのイコライザー：%{preset}"
   input:
     none: "入力なし"
     tooltip: "入力：%{name} — クリックして切り替え"

@@ -37,8 +37,8 @@ pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
 pub use volume::{
-    Action, Change, Denial, EqChoice, LINGER_HOLD, Level, MAX_VOLUME, NEVER_CONTROLLED, Route,
-    Setting, TapTarget, Wanted, active_routes, band_db, bundle_denial, can_heal, denial,
+    Action, Change, Denial, EqChoice, EqSetting, LINGER_HOLD, Level, MAX_VOLUME, NEVER_CONTROLLED,
+    Route, Setting, TapTarget, Wanted, active_routes, band_db, bundle_denial, can_heal, denial,
     device_percent, gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device,
     wanted_taps,
 };
@@ -119,9 +119,13 @@ pub struct AudioApp {
     pub muted: bool,
     /// -100 (full left) to 100 (full right); 0 is the centre.
     pub balance: i32,
+    /// The equalizer that plays: the app's own, or the master's while it follows.
     pub equalizer: EqChoice,
+    /// The app's own equalizer (`None`: it follows the master); the flat preset where none
+    /// plays (no app equalizer here, or a denied app).
+    pub equalizer_own: Option<EqChoice>,
     /// The curve that plays now in whole dB per band (`BAND_HZ` order): the preset's gains
-    /// rounded, or the custom curve.
+    /// rounded, or the custom curve; the master's while the app follows.
     pub equalizer_bands: [i8; BANDS],
     pub controllable: bool,
     /// Why the app is never controlled (`None`: it is controllable).
@@ -352,10 +356,10 @@ pub const NOTIFY_SWITCH: &str = "notify_volume";
 
 enum Message {
     Update(Result<AudioSnapshot>),
-    /// Re-plan the taps. `retry` forgets an earlier failure of that app; `reply` gets the
-    /// outcome for it.
+    /// Re-plan the taps. `retry` forgets an earlier failure of those apps; `reply` gets the
+    /// first failure among them.
     Reconcile {
-        retry: Option<String>,
+        retry: Vec<String>,
         reply: Option<mpsc::Sender<Result<(), String>>>,
     },
     /// Make `uid` the default output device; `reply` gets the outcome.
@@ -437,6 +441,9 @@ pub struct Shared {
     metering_until: Mutex<Option<Instant>>,
     /// Until when the sound panel is on screen (see `keep_panel`); the device levels follow it.
     panel_until: Mutex<Option<Instant>>,
+    /// Until when the panel shows its strips (see `keep_strips`): the device levels run as
+    /// with open device controls.
+    strips_until: Mutex<Option<Instant>>,
     /// The user wants the microphone's level while the panel shows (off: never recorded).
     mic_listening: Mutex<bool>,
     /// The sound panel's device controls are open (closed: no device level runs).
@@ -454,6 +461,8 @@ pub struct Shared {
     device_errors: Mutex<BTreeMap<AudioSide, TapError>>,
     /// The default devices' volumes (0..=1) from the last snapshot or the last change.
     volumes: Mutex<BTreeMap<AudioSide, f32>>,
+    /// The default devices' volumes in dB from the last snapshot (only sides that have one).
+    volume_dbs: Mutex<BTreeMap<AudioSide, f32>>,
     /// `Level::before_zero` of each device by side and UID; in memory only.
     before_zero: Mutex<BTreeMap<DeviceKey, BeforeZero>>,
     /// The device mute Toolcrab last asked for, by side.
@@ -480,6 +489,8 @@ pub struct Shared {
     store: Mutex<Option<VolumeStore>>,
     /// The output device chosen per app (bundle id), as saved.
     routes: Mutex<BTreeMap<String, Route>>,
+    /// The equalizer every app without its own plays, as saved.
+    master_equalizer: Mutex<EqSetting>,
     /// The output devices and the default one, from the last snapshot.
     devices: Mutex<Vec<OutputDevice>>,
     default_output: Mutex<Option<String>>,
@@ -559,15 +570,22 @@ impl Shared {
         let playback = assign(&rows, &players);
         let now = Instant::now();
         let routed = self.offers(Capability::AppOutput);
+        let master = self.master_equalizer();
         rows.into_iter()
             .zip(playback)
             .map(|(row, player)| {
                 let key = row.key().unwrap_or_default();
                 let denial = self.denial(&row);
-                // A denied app plays untouched, whatever is stored for it.
-                let setting = match denial {
-                    None => self.as_played(settings.get(&key).copied().unwrap_or_default()),
-                    Some(_) => Setting::default(),
+                // A denied app plays untouched (flat), whatever is stored for it.
+                let (own, setting) = match denial {
+                    None => {
+                        let own = self.as_here(settings.get(&key).copied().unwrap_or_default());
+                        (own, own.resolved(master))
+                    }
+                    Some(_) => {
+                        let untouched = Setting::default().with_equalizer(EqChoice::default());
+                        (untouched, untouched)
+                    }
                 };
                 let denied = denial.map(|denial| denial.to_string());
                 let boost_problem = taps
@@ -589,7 +607,8 @@ impl Shared {
                     volume: setting.volume,
                     muted: setting.muted,
                     balance: setting.balance,
-                    equalizer: setting.equalizer,
+                    equalizer: setting.equalizer.unwrap_or_default(),
+                    equalizer_own: own.equalizer,
                     equalizer_bands: setting.equalizer_bands(),
                     controllable: denied.is_none(),
                     denial,
@@ -735,7 +754,7 @@ impl Shared {
             "not saved"
         };
         let applied = self.reconcile(
-            Some(bundle.clone()),
+            vec![bundle.clone()],
             apply == Apply::Wait && route.is_some(),
         );
         // A device that went meanwhile is left out of the plan, which then succeeds without it.
@@ -904,18 +923,8 @@ impl Shared {
     /// when the calls stop, the meters stop. Returns at once; the meters start on the
     /// controller thread.
     pub fn keep_metering(&self) {
-        let now = Instant::now();
-        let was_active = {
-            let mut until = lock(&self.metering_until);
-            let was_active = lease_active(*until, now);
-            *until = Some(now + METER_LEASE);
-            was_active
-        };
-        if !was_active && let Some(control) = lock(&self.control).clone() {
-            let _ = control.send(Message::Reconcile {
-                retry: None,
-                reply: None,
-            });
+        if !renew(&self.metering_until) {
+            self.ask_reconcile();
         }
     }
 
@@ -926,13 +935,7 @@ impl Shared {
     /// Like `keep_metering`, for the sound panel only: it also holds the device levels (the
     /// media buttons call `keep_metering` alone, so they never start the microphone).
     pub fn keep_panel(&self) {
-        let now = Instant::now();
-        let was_active = {
-            let mut until = lock(&self.panel_until);
-            let was_active = lease_active(*until, now);
-            *until = Some(now + METER_LEASE);
-            was_active
-        };
+        let was_active = renew(&self.panel_until);
         self.keep_metering();
         if !was_active {
             self.ask_reconcile();
@@ -943,10 +946,25 @@ impl Shared {
         lease_active(*lock(&self.panel_until), now)
     }
 
+    /// `keep_panel` for the strips layout, whose device strips always show: the device levels
+    /// run whether the rows' device controls are open or not (that choice is kept).
+    pub fn keep_strips(&self) {
+        let was_active = renew(&self.strips_until);
+        self.keep_panel();
+        if !was_active {
+            self.ask_reconcile();
+        }
+    }
+
+    /// The device controls count as open: opened in the rows, or the strips are shown.
+    fn device_controls_shown(&self, now: Instant) -> bool {
+        self.device_controls_open() || lease_active(*lock(&self.strips_until), now)
+    }
+
     fn ask_reconcile(&self) {
         if let Some(control) = lock(&self.control).clone() {
             let _ = control.send(Message::Reconcile {
-                retry: None,
+                retry: Vec::new(),
                 reply: None,
             });
         }
@@ -1004,22 +1022,125 @@ impl Shared {
         max_volume(&self.capabilities(), self.boost_allowed())
     }
 
-    /// The saved settings as they apply now (`as_played`).
-    fn effective_settings(&self) -> BTreeMap<String, Setting> {
-        lock(&self.settings)
-            .iter()
-            .map(|(app, setting)| (app.clone(), self.as_played(*setting)))
+    /// The saved settings and those of the other `apps` (the default one) as they apply now
+    /// (`as_played`): an app without a setting still plays the master equalizer.
+    fn effective_settings(&self, apps: &BTreeMap<String, Vec<Pid>>) -> BTreeMap<String, Setting> {
+        let settings = lock(&self.settings);
+        settings
+            .keys()
+            .chain(apps.keys())
+            .map(|app| {
+                let setting = settings.get(app).copied().unwrap_or_default();
+                (app.clone(), self.as_played(setting))
+            })
             .collect()
     }
 
-    /// `setting` as it plays here: the volume at most `max_volume`, and the flat preset where
-    /// this system has no app equalizer (one stored on another system stays in the file).
-    fn as_played(&self, setting: Setting) -> Setting {
+    /// The `apps` whose only reason for a tap is the master's curve: their own setting plays
+    /// untouched, they follow the master and have no route (`routes`).
+    fn master_only(
+        &self,
+        apps: &BTreeMap<String, Vec<Pid>>,
+        routes: &BTreeMap<String, String>,
+    ) -> BTreeSet<String> {
+        let settings = lock(&self.settings);
+        apps.keys()
+            .filter(|app| !routes.contains_key(*app))
+            .filter(|app| {
+                let own = settings.get(*app).copied().unwrap_or_default();
+                own.plays_default() && !self.as_played(own).plays_default()
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// `setting` as this system keeps it: the volume at most `max_volume`, and the flat preset
+    /// as its own where there is no app equalizer (one stored on another system stays in the
+    /// file).
+    fn as_here(&self, setting: Setting) -> Setting {
         let setting = setting.capped(self.max_volume());
         if self.offers(Capability::AppEqualizer) {
             setting
         } else {
             setting.with_equalizer(EqChoice::default())
+        }
+    }
+
+    /// `setting` as it plays here (`as_here`), the master equalizer as its own while it
+    /// follows (`Setting::resolved`).
+    fn as_played(&self, setting: Setting) -> Setting {
+        self.as_here(setting)
+            .resolved(*lock(&self.master_equalizer))
+    }
+
+    /// The master equalizer, which every app without its own plays.
+    pub fn master_equalizer(&self) -> EqSetting {
+        *lock(&self.master_equalizer)
+    }
+
+    /// Changes the master equalizer by `change`; every app that follows it hears the new curve
+    /// at once, and taps are made or removed where it needs or no longer needs one; earlier
+    /// failures of those apps are forgotten. Saved as `apply` says. As in `update`, with
+    /// `Apply::Wait` a new tap that fails is the error and the previous master is back.
+    pub fn set_master_equalizer(
+        &self,
+        change: impl FnOnce(EqSetting) -> EqSetting,
+        apply: Apply,
+    ) -> Result<EqSetting, String> {
+        let rows = self.rows();
+        let tapped: BTreeSet<String> = lock(&self.meters).keys().cloned().collect();
+        let (master, previous, followers, needs_new_tap) = {
+            let settings = lock(&self.settings);
+            let (master, previous) = {
+                let mut master = lock(&self.master_equalizer);
+                let previous = *master;
+                *master = change(previous);
+                (*master, previous)
+            };
+            self.sync_taps(&settings);
+            let followers: Vec<String> = rows
+                .iter()
+                .filter(|row| self.denial(row).is_none())
+                .filter_map(AppRow::key)
+                .filter(|key| settings.get(key).is_none_or(|own| own.equalizer.is_none()))
+                .collect();
+            let needs_new_tap = followers.iter().any(|key| {
+                let setting = settings.get(key).copied().unwrap_or_default();
+                !tapped.contains(key) && !self.as_played(setting).plays_default()
+            });
+            (master, previous, followers, needs_new_tap)
+        };
+        {
+            let mut errors = lock(&self.errors);
+            for key in &followers {
+                errors.remove(key);
+            }
+        }
+        self.persist(apply);
+        let wait = needs_new_tap && apply == Apply::Wait;
+        let outcome = self.reconcile(followers.clone(), wait);
+        let failed = || {
+            let errors = lock(&self.errors);
+            followers.iter().any(|key| errors.contains_key(key))
+        };
+        if wait && outcome.is_err() && failed() {
+            {
+                let settings = lock(&self.settings);
+                *lock(&self.master_equalizer) = previous;
+                self.sync_taps(&settings);
+            }
+            self.persist(apply);
+            self.ask_reconcile();
+        }
+        self.notify();
+        outcome.map(|()| master)
+    }
+
+    /// `sync_gain` for every app with a tap.
+    fn sync_taps(&self, settings: &BTreeMap<String, Setting>) {
+        let tapped: Vec<String> = lock(&self.meters).keys().cloned().collect();
+        for app in tapped {
+            self.sync_gain(settings, &app);
         }
     }
 
@@ -1091,6 +1212,12 @@ impl Shared {
     /// volume control.
     pub fn device_volume(&self, side: AudioSide) -> Option<f32> {
         lock(&self.volumes).get(&side).copied()
+    }
+
+    /// The volume of the default device of `side` in dB, as of the last snapshot: `None`
+    /// without a dB scale or where the OS gives none.
+    pub fn device_volume_db(&self, side: AudioSide) -> Option<f32> {
+        lock(&self.volume_dbs).get(&side).copied()
     }
 
     /// Sets the volume of the default device of `side` (clamped to 0..=1) without waiting,
@@ -1342,7 +1469,7 @@ impl Shared {
         };
         lock(&self.errors).remove(&key);
         self.persist(apply);
-        let outcome = self.reconcile(Some(key.clone()), needs_new_tap && apply == Apply::Wait);
+        let outcome = self.reconcile(vec![key.clone()], needs_new_tap && apply == Apply::Wait);
         self.notify();
         outcome?;
         let current = self
@@ -1361,13 +1488,17 @@ impl Shared {
             .ok_or_else(|| format!("{} stopped using audio", row.name))
     }
 
-    /// Sets `app` back to 100 % and unmuted, or every app when `app` is `None`. An app that
-    /// is not running can be named by its bundle id. Returns the bundle ids that were reset.
+    /// Sets `app` back to 100 %, unmuted, centred and following the master equalizer, or every
+    /// app when `app` is `None`, which also sets the master back to flat. An app that is not
+    /// running can be named by its bundle id. Returns the bundle ids that were reset.
     pub fn reset(&self, app: Option<&str>, apply: Apply) -> Result<Vec<String>, String> {
         let reset: Vec<String> = {
             let mut settings = lock(&self.settings);
             match app {
-                None => std::mem::take(&mut *settings).into_keys().collect(),
+                None => {
+                    *lock(&self.master_equalizer) = EqSetting::default();
+                    std::mem::take(&mut *settings).into_keys().collect()
+                }
                 Some(app) => {
                     let key = match resolve(&self.rows(), app) {
                         Ok(row) => row.key().unwrap_or_default(),
@@ -1387,7 +1518,8 @@ impl Shared {
     }
 
     /// Sets every app back to 100 %, unmuted and centred, as `reset(None, ..)` does, but each
-    /// keeps its equalizer (`volume_reset`); an app left at the default setting is forgotten.
+    /// keeps its equalizer choice and the master stays (`volume_reset`); an app left at the
+    /// default setting is forgotten.
     /// Returns the bundle ids that changed.
     pub fn reset_volumes(&self, apply: Apply) -> Vec<String> {
         let reset: Vec<String> = {
@@ -1410,19 +1542,15 @@ impl Shared {
         self.apply_reset(reset, apply)
     }
 
-    /// Saves and applies the settings of the apps `reset` changed; returns `reset`.
+    /// Saves and applies the settings of the apps `reset` changed (and the master equalizer);
+    /// returns `reset`.
     fn apply_reset(&self, reset: Vec<String>, apply: Apply) -> Vec<String> {
         self.persist(apply);
-        {
-            let settings = lock(&self.settings);
-            for key in &reset {
-                self.sync_gain(&settings, key);
-            }
-        }
+        self.sync_taps(&lock(&self.settings));
         for key in &reset {
             lock(&self.errors).remove(key);
         }
-        let _ = self.reconcile(None, false);
+        let _ = self.reconcile(Vec::new(), false);
         self.notify();
         reset
     }
@@ -1522,7 +1650,11 @@ impl Shared {
     fn save(&self) -> bool {
         let store = lock(&self.store).clone();
         if let Some(store) = store
-            && let Err(error) = store.save_all(&lock(&self.settings), &lock(&self.routes))
+            && let Err(error) = store.save_all(
+                &lock(&self.settings),
+                &lock(&self.routes),
+                *lock(&self.master_equalizer),
+            )
         {
             log::error!("cannot save the app volumes: {error:#}");
             return false;
@@ -1530,8 +1662,8 @@ impl Shared {
         true
     }
 
-    /// Asks the controller to re-plan; with `wait`, returns its outcome for `retry`.
-    fn reconcile(&self, retry: Option<String>, wait: bool) -> Result<(), String> {
+    /// Asks the controller to re-plan; with `wait`, returns the first failure among `retry`.
+    fn reconcile(&self, retry: Vec<String>, wait: bool) -> Result<(), String> {
         let Some(control) = lock(&self.control).clone() else {
             return Err("per-app audio is not running".into());
         };
@@ -1551,6 +1683,15 @@ impl Shared {
             Err(RecvTimeoutError::Disconnected) => Err("per-app audio stopped".into()),
         }
     }
+}
+
+/// Extends `lease` to `METER_LEASE` from now; whether it was still running.
+fn renew(lease: &Mutex<Option<Instant>>) -> bool {
+    let now = Instant::now();
+    let mut until = lock(lease);
+    let was_active = lease_active(*until, now);
+    *until = Some(now + METER_LEASE);
+    was_active
 }
 
 /// `TOOLCRAB_DEBUG_METER=1`: meters run without the mixer on screen, and their starts and
@@ -1588,6 +1729,7 @@ impl AudioService {
         });
         *lock(&shared.settings) = saved.apps;
         *lock(&shared.routes) = saved.outputs;
+        *lock(&shared.master_equalizer) = saved.master_equalizer;
         *lock(&shared.store) = Some(store);
 
         let players = match players {
@@ -1713,10 +1855,12 @@ impl Drop for AudioService {
         }
         *lock(&self.shared.metering_until) = None;
         *lock(&self.shared.panel_until) = None;
+        *lock(&self.shared.strips_until) = None;
         lock(&self.shared.device_meters).clear();
         lock(&self.shared.device_levels).clear();
         lock(&self.shared.device_errors).clear();
         lock(&self.shared.volumes).clear();
+        lock(&self.shared.volume_dbs).clear();
         lock(&self.shared.mute_sent).clear();
         lock(&self.shared.devices).clear();
         *lock(&self.shared.default_output) = None;
@@ -1806,6 +1950,12 @@ impl Controller {
                 lock(&self.shared.panel_until)
                     .map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
             });
+            // Only a lease still running: a spent one would wake the loop at once, again and again.
+            let strips = (!self.levels.is_empty())
+                .then(|| *lock(&self.shared.strips_until))
+                .flatten()
+                .filter(|until| *until > now)
+                .map(|until| until - now);
             let retry = next_retry(self.meter_failed.values().chain(self.failed.values()), now);
             let answer = (awaiting_answer(&self.levels)
                 || self.mic_refused_missing
@@ -1814,10 +1964,18 @@ impl Controller {
             let lingered = self
                 .linger_end()
                 .map(|end| end.saturating_duration_since(now));
-            let others = [saving.wait(now), lease, panel, retry, answer, lingered]
-                .into_iter()
-                .flatten()
-                .min();
+            let others = [
+                saving.wait(now),
+                lease,
+                panel,
+                strips,
+                retry,
+                answer,
+                lingered,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             let duck = self.duck_moving.then_some(DUCK_STEP);
             let wait = others.into_iter().chain(duck).chain(starved).min();
             let message = match wait {
@@ -1926,6 +2084,10 @@ impl Controller {
                     .filter_map(|(side, volume)| Some((side, volume?)))
                     .collect();
                     *lock(&self.shared.volumes) = self.device_volumes.clone();
+                    *lock(&self.shared.volume_dbs) = [AudioSide::Output, AudioSide::Input]
+                        .into_iter()
+                        .filter_map(|side| Some((side, self.source.volume_db(side)?)))
+                        .collect();
                     *lock(&self.shared.inputs) = snapshot.inputs;
                     *lock(&self.shared.default_input) = snapshot.default_input;
                     self.shared.saw_device_volumes(&self.device_volumes);
@@ -1941,15 +2103,15 @@ impl Controller {
                     log::error!("cannot read audio processes: {error:#}")
                 }
                 Message::Reconcile { retry, reply } => {
-                    if let Some(app) = &retry {
+                    for app in &retry {
                         self.failed.remove(app);
                         self.refused.remove(app);
                         self.route_failed.remove(app);
                         self.route_attempts.remove(app);
                     }
                     self.reconcile();
-                    if let (Some(app), Some(reply)) = (retry, reply) {
-                        let _ = reply.send(self.outcome(&app));
+                    if let Some(reply) = reply {
+                        let _ = reply.send(retry.iter().try_for_each(|app| self.outcome(app)));
                     }
                     self.shared.notify();
                 }
@@ -2036,6 +2198,16 @@ impl Controller {
                         log::error!("cannot change the {side:?} volume: {error:#}");
                         // The server kept its volume, so the slider shows that one again.
                         *lock(&self.shared.volumes) = self.device_volumes.clone();
+                        self.shared.notify();
+                    } else {
+                        // The dB note follows the new volume now, not at the next snapshot.
+                        let db = self.source.volume_db(side);
+                        let mut dbs = lock(&self.shared.volume_dbs);
+                        match db {
+                            Some(db) => dbs.insert(side, db),
+                            None => dbs.remove(&side),
+                        };
+                        drop(dbs);
                         self.shared.notify();
                     }
                 }
@@ -2170,24 +2342,29 @@ impl Controller {
             .filter(|row| self.shared.denial(row).is_none())
             .filter_map(|row| Some((row.key()?, row.pids.clone())))
             .collect();
-        let settings = self.shared.effective_settings();
         let now = Instant::now();
         let mut duck = self.shared.duck_at(now);
         let current = self.current_taps();
         let output = self.output.as_deref();
+        let routes = self.routes();
+        let master_only = self.shared.master_only(&apps, &routes);
         duck.elsewhere = apps
             .iter()
-            .filter(|(app, _)| duck.active || current.contains_key(*app))
+            .filter(|(app, _)| {
+                duck.active || current.contains_key(*app) || master_only.contains(*app)
+            })
             .filter(|(_, pids)| plays_elsewhere(&self.source.own_outputs(pids), output))
             .map(|(app, _)| app.clone())
             .collect();
+        let mut settings = self.shared.effective_settings(&apps);
+        // A tap for the master's curve alone would move an app that plays elsewhere itself.
+        settings.retain(|app, _| !(master_only.contains(app) && duck.elsewhere.contains(app)));
         let playing: BTreeSet<String> = lock(&self.shared.rows)
             .iter()
             .filter(|row| row.playing)
             .filter_map(AppRow::key)
             .collect();
         track_quiet(&mut self.quiet_since, &apps, &playing, now);
-        let routes = self.routes();
         // Failed taps that must still wait: refused ones until the user changes something,
         // the others until their retry time.
         let mut blocked = waiting_targets(&self.failed, Instant::now());
@@ -2244,7 +2421,7 @@ impl Controller {
         }
         let wanted = wanted_taps(
             &apps,
-            &self.shared.effective_settings(),
+            &self.shared.effective_settings(&apps),
             &fresh_routes,
             &self.current_taps(),
             self.output.as_deref(),
@@ -2327,9 +2504,10 @@ impl Controller {
 
     /// Starts and stops the device levels of the sound panel (see `plan_levels`).
     fn reconcile_levels(&mut self) {
+        let now = Instant::now();
         let wants = LevelWants {
-            shown: self.shared.panel_shown(Instant::now()),
-            controls_open: self.shared.device_controls_open(),
+            shown: self.shared.panel_shown(now),
+            controls_open: self.shared.device_controls_shown(now),
             mic_on: self.shared.mic_listening(),
             output_level: self.shared.offers(Capability::OutputLevel),
             input_level: self.shared.offers(Capability::InputLevel),

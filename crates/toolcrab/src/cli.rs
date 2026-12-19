@@ -1157,6 +1157,27 @@ mod tests {
                 json!({ "app": "Music", "bands": "1,2,3" })
             ))
         );
+        assert_eq!(
+            parsed(&["audio", "equalizer", "Music", "default"]),
+            Ok((
+                "audio.equalizer".to_string(),
+                json!({ "app": "Music", "preset": "default" })
+            ))
+        );
+        assert_eq!(
+            parsed(&["audio", "master-equalizer", "rock"]),
+            Ok((
+                "audio.master_equalizer".to_string(),
+                json!({ "preset": "rock" })
+            ))
+        );
+        assert_eq!(
+            parsed(&["audio", "master-equalizer", "--bands", "1,2,3"]),
+            Ok((
+                "audio.master_equalizer".to_string(),
+                json!({ "bands": "1,2,3" })
+            ))
+        );
     }
 
     #[test]

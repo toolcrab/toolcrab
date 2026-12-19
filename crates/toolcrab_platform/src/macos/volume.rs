@@ -12,7 +12,9 @@ use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectHasProperty,
     AudioObjectID, AudioObjectIsPropertySettable, AudioObjectPropertyAddress,
     AudioObjectPropertyElement, AudioObjectPropertySelector, AudioObjectRemovePropertyListener,
-    AudioObjectSetPropertyData, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain,
+    AudioObjectSetPropertyData, kAudioDevicePropertyVolumeDecibels,
+    kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyVolumeScalarToDecibels,
+    kAudioObjectPropertyElementMain,
 };
 
 use super::audio::on_property_change;
@@ -104,6 +106,53 @@ pub(crate) fn device_volume(device: AudioObjectID, side: Side) -> Option<f32> {
         )
     };
     (status == 0).then(|| crate::clamp_volume(value))
+}
+
+/// The `side` volume of `device` in dB: the main element's own dB, else the scalar volume
+/// (`device_volume`) converted by the first element that converts it. `None` without a
+/// volume control or a dB scale.
+pub(crate) fn device_volume_db(device: AudioObjectID, side: Side) -> Option<f32> {
+    let main = volume_address(
+        kAudioDevicePropertyVolumeDecibels,
+        kAudioObjectPropertyElementMain,
+        side,
+    );
+    if let Some(db) = read_f32(device, &main, 0.0) {
+        return Some(db);
+    }
+    let scalar = device_volume(device, side)?;
+    ELEMENTS.into_iter().find_map(|element| {
+        let address = volume_address(kAudioDevicePropertyVolumeScalarToDecibels, element, side);
+        // The translation property converts the value passed in, in place.
+        read_f32(device, &address, scalar)
+    })
+}
+
+/// Reads an `f32` property at `address` into a buffer that starts as `start`; `None` when
+/// the device lacks the property, refuses it or answers NaN.
+fn read_f32(
+    device: AudioObjectID,
+    address: &AudioObjectPropertyAddress,
+    start: f32,
+) -> Option<f32> {
+    // SAFETY: a valid address; the call only reads.
+    if !unsafe { AudioObjectHasProperty(device, NonNull::from(address)) } {
+        return None;
+    }
+    let mut value = start;
+    let mut size = size_of::<f32>() as u32;
+    // SAFETY: `value` is a writable buffer of exactly `size` bytes; the address is valid.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            device,
+            NonNull::from(address),
+            0,
+            null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast(),
+        )
+    };
+    (status == 0 && !value.is_nan()).then_some(value)
 }
 
 /// Sets the volume (0 to 1) of the default device of `side`: its main volume when settable,
@@ -212,6 +261,8 @@ mod tests {
         for side in [Side::Output, Side::Input] {
             assert_eq!(device_volume(0, side), None);
             assert_eq!(device_volume(AudioObjectID::MAX, side), None);
+            assert_eq!(device_volume_db(0, side), None);
+            assert_eq!(device_volume_db(AudioObjectID::MAX, side), None);
         }
     }
 }

@@ -259,6 +259,13 @@ pub trait AudioSource: Send {
     /// Fails without a device or a volume control. Not on the main thread.
     fn set_volume(&self, side: AudioSide, volume: f32) -> Result<()>;
 
+    /// The volume of the default device of `side` in dB, as the device reports it. `None`
+    /// without a device, a volume control or a dB scale, and where the OS gives none. Read
+    /// again on each `watch` update; not on the main thread.
+    fn volume_db(&self, _side: AudioSide) -> Option<f32> {
+        None
+    }
+
     /// Makes the input device `uid` (one of `AudioSnapshot::inputs`) the system default. The
     /// new state arrives through `watch`. Not on the main thread.
     fn set_default_input(&self, uid: &str) -> Result<()>;

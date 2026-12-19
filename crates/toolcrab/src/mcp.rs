@@ -1634,7 +1634,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (123, 124));
+        assert_eq!((off.len(), on.len()), (124, 125));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1727,7 +1727,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            123
+            124
         );
     }
 
@@ -1918,6 +1918,7 @@ mod tests {
                 "audio_set",
                 "audio_balance",
                 "audio_equalizer",
+                "audio_master_equalizer",
                 "audio_mute",
                 "audio_mute_all",
                 "audio_mic_mute",
@@ -2517,7 +2518,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 124] = {
+    const EFFECTS: [(&str, Effect); 125] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2534,6 +2535,7 @@ mod tests {
             ("audio_set", Idempotent),
             ("audio_balance", Idempotent),
             ("audio_equalizer", Idempotent),
+            ("audio_master_equalizer", Idempotent),
             ("audio_mute", Idempotent),
             ("audio_mute_all", Changes),
             ("audio_mic_mute", Changes),

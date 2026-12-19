@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 16] = [
+    const NO_SETTINGS_CONTROL: [&str; 17] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "agent_hub.try_asking",
@@ -1226,6 +1226,7 @@ pub(crate) mod tests {
         "processes.view",
         "processes.sort",
         "audio.device_controls_open",
+        "audio.strip_selected",
         "update.move_declined",
         "text.translate_to",
     ];
@@ -1603,6 +1604,11 @@ pub(crate) mod tests {
                             .as_config()
                             .into(),
                     ),
+                    "audio.layout" => Some(
+                        toolcrab_audio::MixerLayout::from_config(word)
+                            .as_config()
+                            .into(),
+                    ),
                     "color.copy_format" => Format::from_name(word).map(|f| f.name().into()),
                     "processes.view" => Some(View::parse(Some(word)).name().into()),
                     "processes.sort" => Sort::parse(word).map(|sort| sort.name().into()),
@@ -1850,8 +1856,17 @@ pub(crate) mod tests {
         sending.set_key("dictation", "auto_actions", vec!["clean_up"]);
         let mut selecting = Settings::default();
         selecting.set_key(toolcrab_clipboard::SELECTION, "quick_action", "copy");
+        let mut rows = Settings::default();
+        rows.set_key("audio", "layout", "rows");
         let mut names = BTreeSet::new();
-        for settings in [Settings::default(), flipped, review, sending, selecting] {
+        for settings in [
+            Settings::default(),
+            flipped,
+            review,
+            sending,
+            selecting,
+            rows,
+        ] {
             for page in crate::settings_window::declared_pages() {
                 let described = page.describe(&settings);
                 for group in described["groups"].as_array().unwrap() {
@@ -2493,7 +2508,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
-        assert_eq!(everything.len(), specs.len() - 15, "{everything:?}");
+        assert_eq!(everything.len(), specs.len() - 18, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
         assert!(
             !everything

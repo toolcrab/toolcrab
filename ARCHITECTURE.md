@@ -131,7 +131,7 @@ Rules the diagram encodes:
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
 | `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
-| `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute |
+| `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute; the mixer section in two layouts (`[audio] layout`): rows, and vertical channel strips (`ui/strips.rs`, the default) in the island and the main window (the popover always shows rows, `ui::logic::shown_layout`) |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
 | `toolcrab_monitor` | CPU, GPU, memory, swap, loaded local models |
@@ -1301,8 +1301,12 @@ activity. Agents never record and never run text actions (section 5, step 3).
   gains come through `TapMeter`'s atomics with a generation; every change glides over
   `TAP_FADE`. A volume tap notes input buffers that end in exact zeros after sound
   (`TapMeter::note_input`); after a second of them the audio controller rebuilds the tap (at
-  most once a minute per app). The channel mapping (`Mixdown`) and the equalizer are pure and
-  tested without hardware. The mixer's spectrum FFT runs on
+  most once a minute per app). The curve a tap plays is the app's own equalizer, or the master
+  equalizer while the app follows it (`Setting::resolved` in `Shared::as_played`, the one place
+  that also makes it flat without `app_equalizer`); a non-flat master therefore taps every
+  controlled process without its own choice, and a master change reaches running taps through
+  `sync_gain` and makes or removes taps through the next plan. The channel mapping (`Mixdown`)
+  and the equalizer are pure and tested without hardware. The mixer's spectrum FFT runs on
   the UI thread; the dictation meter's runs on the recorder's writer thread.
 
 ## 10. Configuration and data
@@ -1323,7 +1327,7 @@ History and logs are data or state, never config.
 | --- | --- |
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `clipboard/history.json`, `images/`, `rich/` | History, images as PNG, RTF / HTML formatting |
-| `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: a preset id or `custom`, absent when flat; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0) by `AppId` (defaults left out) |
+| `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: the app's own preset id or `custom`, absent while it follows the master; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0) by `AppId` (defaults left out); at the top `master_equalizer` (absent when flat) and `master_equalizer_custom` (absent when all 0) |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 | `dictation/` | One folder per dictation, plus language, tags, replacements, voice phrases, text actions |

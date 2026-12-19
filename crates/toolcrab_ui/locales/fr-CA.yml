@@ -215,6 +215,10 @@ settings:
         label: "Ordre des lignes"
       listen_mic:
         label: "Afficher le niveau du micro"
+      layout:
+        label: "Disposition du mélangeur"
+      strip_scroll_to_panel:
+        label: "Faire défiler jusqu’au panneau de la tranche sélectionnée"
       allow_call_apps:
         label: "Autoriser le réglage du volume des apps d’appels"
       boost_above_100:
@@ -501,6 +505,12 @@ settings:
     order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur %{alt}%{shift}↑ / %{alt}%{shift}↓) pour définir votre propre ordre; les apps que vous n’avez pas placées suivent dans l’ordre automatique."
     reset_order: "Rétablir l’ordre automatique"
     listen_mic_description: "Le panneau du son mesure le micro tant qu'il est à l'écran. Désactivé : le panneau n'écoute pas le micro ; une dictée que vous lancez enregistre quand même."
+    layout_description:
+      macos: "Lignes : une ligne par app. Tranches : des curseurs verticaux côte à côte, comme sur une console de mixage. L’îlot et la fenêtre suivent ce choix; le panneau de la barre des menus affiche toujours des lignes."
+      others: "Lignes : une ligne par app. Tranches : des curseurs verticaux côte à côte, comme sur une console de mixage. L’îlot et la fenêtre suivent ce choix; le panneau de la %{tray} affiche toujours des lignes."
+    layout_rows: "Lignes"
+    layout_strips: "Tranches"
+    strip_scroll_to_panel_description: "Sélectionner une tranche fait défiler jusqu’à son panneau avec la balance et l’égaliseur. Désactivé : la vue reste où elle est."
     allow_call_apps_description: "Zoom, Teams, FaceTime et les autres apps d’appels se règlent comme n’importe quelle app et baissent pendant que vous dictez. Cela peut nuire à l’annulation d’écho pendant les appels. Désactivé : elles ne sont jamais modifiées."
     boost_above_100_description: "Une app peut devenir jusqu’à deux fois plus forte. Son son arrive alors avec environ 20 à 40 ms de retard : dans les vidéos, l’image et le son se décalent, et on le sent dans les jeux et les appels. Tant qu’elle dépasse 100 %, le mélangeur de volume de Windows l’affiche à presque 0 %, et si Toolcrab s’arrête de façon inattendue, l’app reste presque inaudible jusqu’au prochain démarrage de Toolcrab. Les apps à 100 % ou moins ne sont pas touchées. Désactivé : 100 % au maximum."
     volumes_description: "Les volumes que vous avez modifiés sont mémorisés par app."
@@ -1238,6 +1248,10 @@ audio:
     slider: "Volume (← → par 5, %{shift_key} par 1; ↑ ↓ pour sélectionner)"
     balance: "Balance : %{balance}"
     equalizer: "Égaliseur : %{preset}"
+  strip:
+    select: "Sélectionner cette tranche"
+    deselect: "Retirer la sélection"
+    fader: "Volume (↑ ↓ par 5, %{shift_key} par 1; ← → pour sélectionner)"
   balance:
     tooltip: "Balance"
     centre: "Centre"
@@ -1257,6 +1271,8 @@ audio:
     treble_boost: "Plus d’aigus"
     vocal: "Voix"
     custom: "Personnalisé"
+    default: "Par défaut"
+    default_tooltip: "Suivre l'égaliseur pour toutes les apps"
     reset: "Réinitialiser"
     reset_tooltip: "Mettre toutes les bandes à 0 dB"
   device:
@@ -1280,6 +1296,7 @@ audio:
     microphone: "Micro"
     listen: "Écouter le niveau du micro"
     stop_listening: "Arrêter d'écouter"
+    equalizer: "Égaliseur pour toutes les apps : %{preset}"
   input:
     none: "Aucune entrée"
     tooltip: "Entrée : %{name} — cliquez pour changer"

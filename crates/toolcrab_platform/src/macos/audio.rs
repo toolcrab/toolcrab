@@ -103,6 +103,11 @@ impl AudioSource for MacAudioSource {
         super::volume::set_volume(mute_side(side), volume.clamp(0.0, 1.0))
     }
 
+    fn volume_db(&self, side: crate::AudioSide) -> Option<f32> {
+        let side = mute_side(side);
+        super::volume::device_volume_db(side.device()?, side)
+    }
+
     fn set_default_input(&self, uid: &str) -> Result<()> {
         super::devices::set_default_input(uid)
     }

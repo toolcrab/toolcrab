@@ -56,7 +56,9 @@
     "settings.specs.selection.buttons.description": "Shows buttons next to the text you select in any app: Read aloud, Translate, Summarize, Copy and Paste. Translate and Summarize need the text model (Settings → Text model). In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while it reads selections; window-arranging tools may move those windows less smoothly.",
     "settings.clipboard.select_fields_told_description": "Text fields and editors, in every app. Off: only in the apps below set to Everywhere.",
     "settings.specs.island.tray_attention.label": "Show an attention sign beside the menu bar icon",
-    "settings.timer.sound_description": "Plays the system sound “Glass” once, at the system volume."
+    "settings.timer.sound_description": "Plays the system sound “Glass” once, at the system volume.",
+    "settings.audio.layout_description": "Rows: one line per app. Strips: vertical faders side by side, like a hardware mixer. The island and the window follow this; the menu-bar panel always shows rows.",
+    "audio.strip.fader": "Volume (↑ ↓ by 5, ⇧ by 1; ← → select)"
   },
   "uk": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — наступна; перетягніть, щоб змінити порядок, або ⌥⇧← / ⌥⇧→)",
@@ -115,7 +117,9 @@
     "settings.specs.selection.buttons.description": "Показує кнопки поруч із текстом, який ви виділяєте в будь-якій програмі: «Читання вголос», «Перекласти», «Стисло», «Копіювати» і «Вставити». Для «Перекласти» і «Стисло» потрібна текстова модель (Налаштування → Текстова модель). У браузерах на Chromium (Chrome, Edge, Brave…) Toolcrab, поки читає виділений текст, вмикає режим доступності браузера; програми для розкладання вікон можуть рухати ці вікна менш плавно.",
     "settings.clipboard.select_fields_told_description": "Текстові поля й редактори, у кожній програмі. Вимкнено: лише в програмах нижче з «Усюди».",
     "settings.specs.island.tray_attention.label": "Показувати знак уваги біля значка в смузі меню",
-    "settings.timer.sound_description": "Один раз відтворює системний звук «Glass» із системною гучністю."
+    "settings.timer.sound_description": "Один раз відтворює системний звук «Glass» із системною гучністю.",
+    "settings.audio.layout_description": "Рядки: один рядок на застосунок. Канали: вертикальні фейдери поруч, як на мікшерному пульті. Острів і вікно дотримуються цього вибору; панель у смузі меню завжди показує рядки.",
+    "audio.strip.fader": "Гучність (↑ ↓ на 5, ⇧ на 1; ← → вибір)"
   },
   "ru": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — следующая; перетащите, чтобы изменить порядок, или ⌥⇧← / ⌥⇧→)",
@@ -174,7 +178,9 @@
     "settings.specs.selection.buttons.description": "Показывает кнопки рядом с текстом, который вы выделяете в любом приложении: «Чтение вслух», «Перевести», «Кратко», «Копировать» и «Вставить». Для «Перевести» и «Кратко» нужна текстовая модель (Настройки → Текстовая модель). В браузерах на Chromium (Chrome, Edge, Brave…) Toolcrab, пока читает выделенный текст, переводит браузер в режим универсального доступа; программы для раскладки окон могут двигать эти окна менее плавно.",
     "settings.clipboard.select_fields_told_description": "Текстовые поля и редакторы, в любом приложении. Выключено: только в приложениях ниже с «Везде».",
     "settings.specs.island.tray_attention.label": "Показывать знак внимания у значка в строке меню",
-    "settings.timer.sound_description": "Один раз воспроизводит системный звук «Glass» с системной громкостью."
+    "settings.timer.sound_description": "Один раз воспроизводит системный звук «Glass» с системной громкостью.",
+    "settings.audio.layout_description": "Строки: одна строка на приложение. Каналы: вертикальные фейдеры рядом, как на микшерном пульте. Остров и окно следуют этому выбору; панель в строке меню всегда показывает строки.",
+    "audio.strip.fader": "Громкость (↑ ↓ на 5, ⇧ на 1; ← → выбор)"
   },
   "de": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ nächster; zum Sortieren ziehen oder ⌥⇧← / ⌥⇧→)",
@@ -233,7 +239,9 @@
     "settings.specs.selection.buttons.description": "Zeigt neben markiertem Text in jeder App die Schaltflächen „Vorlesen“, „Übersetzen“, „Zusammenfassen“, „Kopieren“ und „Einfügen“. „Übersetzen“ und „Zusammenfassen“ brauchen das Textmodell (Einstellungen → Textmodell). In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange es markierten Text liest, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig.",
     "settings.clipboard.select_fields_told_description": "Textfelder und Editoren, in jeder App. Aus: nur in den Apps unten mit „Überall“.",
     "settings.specs.island.tray_attention.label": "Hinweiszeichen neben dem Menüleistensymbol zeigen",
-    "settings.timer.sound_description": "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
+    "settings.timer.sound_description": "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab.",
+    "settings.audio.layout_description": "Zeilen: eine Zeile pro App. Kanalzüge: senkrechte Regler nebeneinander wie an einem Mischpult. Island und Fenster folgen dieser Wahl; das Menüleisten-Panel zeigt immer Zeilen.",
+    "audio.strip.fader": "Lautstärke (↑ ↓ um 5, ⇧ um 1; ← → auswählen)"
   },
   "es-419": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -292,7 +300,9 @@
     "settings.specs.selection.buttons.description": "Muestra botones junto al texto seleccionado en cualquier app: Leer en voz alta, Traducir, Resumir, Copiar y Pegar. Traducir y Resumir necesitan el modelo de texto (Configuración → Modelo de texto). En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras lee el texto seleccionado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez.",
     "settings.clipboard.select_fields_told_description": "Campos de texto y editores, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes.",
     "settings.specs.island.tray_attention.label": "Mostrar un aviso junto al ícono de la barra de menús",
-    "settings.timer.sound_description": "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
+    "settings.timer.sound_description": "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema.",
+    "settings.audio.layout_description": "Filas: una línea por app. Canales: faders verticales uno al lado del otro, como en una mesa de mezclas. La isla y la ventana siguen esta opción; el panel de la barra de menús siempre muestra filas.",
+    "audio.strip.fader": "Volumen (↑ ↓ de 5 en 5, ⇧ de 1 en 1; ← → seleccionar)"
   },
   "es-ES": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -351,7 +361,9 @@
     "settings.specs.selection.buttons.description": "Muestra botones junto al texto seleccionado en cualquier app: Leer en voz alta, Traducir, Resumir, Copiar y Pegar. Traducir y Resumir necesitan el modelo de texto (Ajustes → Modelo de texto). En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras lee el texto seleccionado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez.",
     "settings.clipboard.select_fields_told_description": "Campos de texto y editores, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes.",
     "settings.specs.island.tray_attention.label": "Mostrar un aviso junto al icono de la barra de menús",
-    "settings.timer.sound_description": "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
+    "settings.timer.sound_description": "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema.",
+    "settings.audio.layout_description": "Filas: una línea por app. Canales: faders verticales uno al lado del otro, como en una mesa de mezclas. La isla y la ventana siguen esta opción; el panel de la barra de menús siempre muestra filas.",
+    "audio.strip.fader": "Volumen (↑ ↓ de 5 en 5, ⇧ de 1 en 1; ← → seleccionar)"
   },
   "fr-CA": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -410,7 +422,9 @@
     "settings.specs.selection.buttons.description": "Affiche des boutons près du texte que vous sélectionnez dans n’importe quelle app : Lecture à voix haute, Traduire, Résumer, Copier et Coller. Traduire et Résumer ont besoin du modèle de texte (Réglages → Modèle de texte). Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant qu’il lit les sélections; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement.",
     "settings.clipboard.select_fields_told_description": "Champs de texte et éditeurs, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout.",
     "settings.specs.island.tray_attention.label": "Afficher un signe d’attention à côté de l’icône de la barre des menus",
-    "settings.timer.sound_description": "Joue une fois le son système « Verre », au volume du système."
+    "settings.timer.sound_description": "Joue une fois le son système « Verre », au volume du système.",
+    "settings.audio.layout_description": "Lignes : une ligne par app. Tranches : des curseurs verticaux côte à côte, comme sur une console de mixage. L’îlot et la fenêtre suivent ce choix; le panneau de la barre des menus affiche toujours des lignes.",
+    "audio.strip.fader": "Volume (↑ ↓ par 5, ⇧ par 1; ← → pour sélectionner)"
   },
   "fr-FR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant ; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -469,7 +483,9 @@
     "settings.specs.selection.buttons.description": "Affiche des boutons près du texte que vous sélectionnez dans n’importe quelle app : Lecture à voix haute, Traduire, Résumer, Copier et Coller. Traduire et Résumer ont besoin du modèle de texte (Réglages → Modèle de texte). Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant qu’il lit les sélections ; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement.",
     "settings.clipboard.select_fields_told_description": "Champs de texte et éditeurs, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout.",
     "settings.specs.island.tray_attention.label": "Afficher un signe d’attention à côté de l’icône de la barre des menus",
-    "settings.timer.sound_description": "Joue une fois le son système « Verre », au volume du système."
+    "settings.timer.sound_description": "Joue une fois le son système « Verre », au volume du système.",
+    "settings.audio.layout_description": "Lignes : une ligne par app. Tranches : des curseurs verticaux côte à côte, comme sur une console de mixage. L’îlot et la fenêtre suivent ce choix ; le panneau de la barre des menus affiche toujours des lignes.",
+    "audio.strip.fader": "Volume (↑ ↓ par 5, ⇧ par 1 ; ← → pour sélectionner)"
   },
   "it": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ successivo; trascina per riordinare, o ⌥⇧← / ⌥⇧→)",
@@ -528,7 +544,9 @@
     "settings.specs.selection.buttons.description": "Mostra dei pulsanti accanto al testo che selezioni in qualsiasi app: Lettura ad alta voce, Traduci, Riassumi, Copia e Incolla. Traduci e Riassumi richiedono il modello di testo (Impostazioni → Modello di testo). Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser mentre legge le selezioni; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido.",
     "settings.clipboard.select_fields_told_description": "Campi di testo ed editor, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque.",
     "settings.specs.island.tray_attention.label": "Mostra un segno di attenzione accanto all'icona della barra dei menu",
-    "settings.timer.sound_description": "Riproduce una volta il suono di sistema “Vetro”, al volume di sistema."
+    "settings.timer.sound_description": "Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.",
+    "settings.audio.layout_description": "Righe: una riga per app. Canali: fader verticali affiancati, come su un mixer. L'isola e la finestra seguono questa scelta; il pannello della barra dei menu mostra sempre le righe.",
+    "audio.strip.fader": "Volume (↑ ↓ di 5, ⇧ di 1; ← → seleziona)"
   },
   "ja": {
     "ui.tabs.tooltip": "%{title}（⌃⇥で次へ。ドラッグ、または⌥⇧← / ⌥⇧→で並べ替え）",
@@ -587,7 +605,9 @@
     "settings.specs.selection.buttons.description": "どのアプリでも、選択したテキストの横に「読み上げ」、「翻訳」、「要約」、「コピー」、「貼り付け」のボタンを表示します。「翻訳」と「要約」にはテキストモデルが必要です（設定 → テキストモデル）。Chromium 系ブラウザ（Chrome、Edge、Brave など）では、選択範囲を読み取る間、Toolcrab がブラウザのアクセシビリティモードをオンにします。ウインドウ整列ツールでは、そのウインドウの動きが滑らかでなくなることがあります。",
     "settings.clipboard.select_fields_told_description": "テキストフィールドとエディタ、すべてのアプリで。オフ：下の一覧で「どこでも」にしたアプリだけ。",
     "settings.specs.island.tray_attention.label": "メニューバーのアイコンの横に注意マークを表示",
-    "settings.timer.sound_description": "システムサウンド「Glass」を、システムの音量で1回再生します。"
+    "settings.timer.sound_description": "システムサウンド「Glass」を、システムの音量で1回再生します。",
+    "settings.audio.layout_description": "行：アプリごとに1行。チャンネル：ミキサー卓のように縦のフェーダーを横に並べます。アイランドとウインドウはこの設定に従います。メニューバーパネルは常に行で表示します。",
+    "audio.strip.fader": "音量（↑ ↓で5ずつ、⇧で1ずつ。← →で選択）"
   },
   "pt-BR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ próxima; arraste para reordenar ou ⌥⇧← / ⌥⇧→)",
@@ -646,7 +666,9 @@
     "settings.specs.selection.buttons.description": "Mostra botões ao lado do texto que você seleciona em qualquer app: Ler em voz alta, Traduzir, Resumir, Copiar e Colar. Traduzir e Resumir precisam do modelo de texto (Ajustes → Modelo de texto). Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto lê as seleções; ferramentas que organizam janelas podem movê-las com menos fluidez.",
     "settings.clipboard.select_fields_told_description": "Campos de texto e editores, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar.",
     "settings.specs.island.tray_attention.label": "Mostrar um sinal de atenção ao lado do ícone da barra de menus",
-    "settings.timer.sound_description": "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
+    "settings.timer.sound_description": "Toca uma vez o som do sistema “Vidro”, no volume do sistema.",
+    "settings.audio.layout_description": "Linhas: uma linha por app. Canais: faders verticais lado a lado, como numa mesa de som. A ilha e a janela seguem esta opção; o painel da barra de menus sempre mostra linhas.",
+    "audio.strip.fader": "Volume (↑ ↓ de 5 em 5, ⇧ de 1 em 1; ← → selecionam)"
   },
   "tr": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ sonraki; yeniden sıralamak için sürükleyin veya ⌥⇧← / ⌥⇧→)",
@@ -705,6 +727,8 @@
     "settings.specs.selection.buttons.description": "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Çevir, Özetle, Kopyala ve Yapıştır düğmelerini gösterir. Çevir ve Özetle metin modeline ihtiyaç duyar (Ayarlar → Metin modeli). Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) Toolcrab, seçimleri okurken tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir.",
     "settings.clipboard.select_fields_told_description": "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda.",
     "settings.specs.island.tray_attention.label": "Menü çubuğu simgesinin yanında dikkat işareti göster",
-    "settings.timer.sound_description": "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
+    "settings.timer.sound_description": "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar.",
+    "settings.audio.layout_description": "Satırlar: her uygulama için bir satır. Kanallar: bir mikser masasındaki gibi yan yana dikey sürgüler. Ada ve pencere bu seçimi izler; menü çubuğu paneli her zaman satırları gösterir.",
+    "audio.strip.fader": "Ses düzeyi (↑ ↓ 5'er, ⇧ ile 1'er; ← → seç)"
   }
 }

@@ -47,7 +47,7 @@ impl MasterSliders {
         }
     }
 
-    fn state(&self, side: AudioSide) -> &Entity<SliderState> {
+    pub(super) fn state(&self, side: AudioSide) -> &Entity<SliderState> {
         match side {
             AudioSide::Output => &self.speakers,
             AudioSide::Input => &self.mic,
@@ -56,10 +56,11 @@ impl MasterSliders {
 }
 
 impl AudioModel {
-    /// The master rows that show: none while the device controls are closed.
-    pub(super) fn master_rows(&self) -> MasterRows {
+    /// The master rows that show in the `strips` layout or in rows: in rows none while the
+    /// device controls are closed; the strips always show them.
+    pub(super) fn master_rows(&self, strips: bool) -> MasterRows {
         self.device_rows()
-            .when_open(self.handle.device_controls_open())
+            .when_open(strips || self.handle.device_controls_open())
     }
 
     /// The master rows for this OS, the devices now and the listening choice, open or not.
@@ -154,13 +155,13 @@ impl MixerSection {
         }
     }
 
-    /// The master rows that show, top to bottom; the output's `balance` row, when open, goes
-    /// under the speakers.
+    /// The master rows that show, top to bottom; the open device `extra` row (the output's
+    /// balance or the master equalizer) goes under the speakers.
     pub(super) fn render_master(
         &self,
         rows: MasterRows,
         layout: RowLayout,
-        balance: Option<gpui::AnyElement>,
+        extra: Option<gpui::AnyElement>,
         cx: &Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let speakers = rows
@@ -194,10 +195,81 @@ impl MixerSection {
             .read(cx)
             .mic_notice(rows)
             .then(|| render_notice(microphone_notice(), cx).into_any_element());
-        [speakers, balance, picker, mic, mic_notice]
+        [speakers, extra, picker, mic, mic_notice]
             .into_iter()
             .flatten()
             .collect()
+    }
+
+    /// The mute button of `side`'s device (danger while muted) and the device's label; `id`
+    /// prefixes the button's id.
+    pub(super) fn master_mute(
+        &self,
+        side: AudioSide,
+        id: &str,
+        cx: &Context<Self>,
+    ) -> (Button, String) {
+        let model = self.model.read(cx);
+        let (label, (tooltip, muted, no_control), icon) = match side {
+            AudioSide::Output => {
+                let state = logic::mute_all_button(model.output_muted);
+                let icon = if state.1 {
+                    Lucide::VolumeX
+                } else {
+                    Lucide::Volume2
+                };
+                (t!("audio.master.speakers"), state, icon)
+            }
+            AudioSide::Input => {
+                let state = logic::mic_button(model.input_muted);
+                let icon = if state.1 { Lucide::MicOff } else { Lucide::Mic };
+                (t!("audio.master.microphone"), state, icon)
+            }
+        };
+        let model = self.model.clone();
+        let mute = icon_button(SharedString::from(format!("{id}-mute")), icon, tooltip)
+            .flex_none()
+            .when(muted, |this| this.danger())
+            .disabled(no_control)
+            .on_click(move |_, _, cx| toggle_device_mute(&model, side, cx));
+        (mute, label)
+    }
+
+    /// The button that turns the microphone's level on or off, lit while on.
+    pub(super) fn listen_button(&self, cx: &Context<Self>) -> Button {
+        let on = self.model.read(cx).handle.mic_listening();
+        let model = self.model.clone();
+        icon_button("master-listen", Lucide::AudioLines, listen_tooltip(on))
+            .flex_none()
+            .selected(on)
+            .on_click(move |_, _, cx| {
+                model.update(cx, |model, cx| model.set_listening(!on, cx));
+            })
+    }
+
+    /// The speakers row's button that opens the master equalizer's row; `None` where no app
+    /// equalizer is offered.
+    fn master_equalizer_button(&self, cx: &Context<Self>) -> Option<Button> {
+        let model = self.model.read(cx);
+        let open = model.extra_open == Some(ExtraRow::MasterEqualizer);
+        let master = model.master_equalizer;
+        let highlighted =
+            logic::master_equalizer_button(model.handle.equalizer_offered(), master, open)?;
+        let toggle = self.model.clone();
+        Some(
+            icon_button(
+                "master-equalizer",
+                Lucide::SlidersVertical,
+                logic::master_equalizer_tooltip(master.choice),
+            )
+            .flex_none()
+            .selected(highlighted)
+            .on_click(move |_, _, cx| {
+                toggle.update(cx, |model, cx| {
+                    model.toggle_extra(ExtraRow::MasterEqualizer, cx)
+                });
+            }),
+        )
     }
 
     fn master_row(
@@ -208,40 +280,12 @@ impl MixerSection {
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let theme = cx.theme();
-        let model = self.model.read(cx);
-        let handle = model.handle.clone();
-        let (id, label, (tooltip, muted, no_control), icon) = match side {
-            AudioSide::Output => {
-                let state = logic::mute_all_button(model.output_muted);
-                let icon = if state.1 {
-                    Lucide::VolumeX
-                } else {
-                    Lucide::Volume2
-                };
-                ("master-speakers", t!("audio.master.speakers"), state, icon)
-            }
-            AudioSide::Input => {
-                let state = logic::mic_button(model.input_muted);
-                let icon = if state.1 { Lucide::MicOff } else { Lucide::Mic };
-                ("master-mic", t!("audio.master.microphone"), state, icon)
-            }
+        let handle = self.model.read(cx).handle.clone();
+        let id = match side {
+            AudioSide::Output => "master-speakers",
+            AudioSide::Input => "master-mic",
         };
-        let refresh = self.model.clone();
-        let mute_handle = handle.clone();
-        let mute = icon_button(SharedString::from(format!("{id}-mute")), icon, tooltip)
-            .flex_none()
-            .when(muted, |this| this.danger())
-            .disabled(no_control)
-            .on_click(move |_, _, cx| {
-                let result = match side {
-                    AudioSide::Output => mute_handle.mute_all(None),
-                    AudioSide::Input => mute_handle.mic_mute(None),
-                };
-                if let Err(error) = result {
-                    log::error!("{error}");
-                }
-                refresh.update(cx, |model, cx| model.refresh(cx));
-            });
+        let (mute, label) = self.master_mute(side, id, cx);
         let lead = h_flex()
             .w(px(lead_width(layout)))
             .flex_none()
@@ -276,6 +320,22 @@ impl MixerSection {
             .text_size(px(tokens::TEXT_SMALL))
             .text_color(theme.muted_foreground)
             .children(volume.map(|volume| percent_text(device_percent(volume))));
+        // Under the app rows' dB, so the percents end in the same column.
+        let db = div()
+            .w(px(DB_WIDTH))
+            .flex_none()
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_color(theme.muted_foreground)
+            .children(volume.and_then(|volume| {
+                logic::device_db_note(device_percent(volume), handle.device_volume_db(side))
+            }));
+        let equalizer = match side {
+            AudioSide::Output => self.master_equalizer_button(cx),
+            AudioSide::Input => None,
+        };
+        let equalizer_offered = self.model.read(cx).handle.equalizer_offered();
+        let blank = || div().size(px(tokens::ICON_BUTTON)).flex_none();
         h_flex()
             .id(SharedString::from(format!("{id}-row")))
             .h(px(MASTER_ROW_HEIGHT))
@@ -286,9 +346,27 @@ impl MixerSection {
             .child(lead)
             .child(slider)
             .child(percent)
-            // Under the app rows' buttons, so the sliders end in the same column.
-            .when(layout == RowLayout::Wide, |this| {
-                this.child(div().w(px(buttons_width())).flex_none())
+            // Under the app rows' buttons, so the sliders end in the same column; the equalizer
+            // button under theirs (after the reset and balance places).
+            .map(|this| match layout {
+                RowLayout::Wide => this.child(db).child(
+                    h_flex()
+                        .w(px(buttons_width()))
+                        .flex_none()
+                        .gap(px(ROW_PART_GAP))
+                        .when_some(equalizer, |this, button| {
+                            this.child(blank()).child(blank()).child(button)
+                        }),
+                ),
+                // The microphone row keeps the place, so both sliders end in one column.
+                RowLayout::Narrow => {
+                    this.when(equalizer_offered, |this| {
+                        this.child(equalizer.map_or_else(
+                            || blank().into_any_element(),
+                            IntoElement::into_any_element,
+                        ))
+                    })
+                }
             })
             .into_any_element()
     }
@@ -311,17 +389,7 @@ impl MixerSection {
                 this.child(level_indicator(bars, theme.success))
             });
         let button = match side {
-            AudioSide::Input if rows.listen_button => {
-                let on = self.model.read(cx).handle.mic_listening();
-                let model = self.model.clone();
-                icon_button("master-listen", Lucide::AudioLines, listen_tooltip(on))
-                    .flex_none()
-                    .selected(on)
-                    .on_click(move |_, _, cx| {
-                        model.update(cx, |model, cx| model.set_listening(!on, cx));
-                    })
-                    .into_any_element()
-            }
+            AudioSide::Input if rows.listen_button => self.listen_button(cx).into_any_element(),
             _ => div()
                 .size(px(tokens::ICON_BUTTON))
                 .flex_none()
@@ -334,6 +402,20 @@ impl MixerSection {
             .child(button)
             .child(meter)
     }
+}
+
+/// Mutes or unmutes `side`'s device (the speakers' button mutes every app), as its mute button
+/// does.
+pub(super) fn toggle_device_mute(model: &Entity<AudioModel>, side: AudioSide, cx: &mut App) {
+    let handle = model.read(cx).handle.clone();
+    let result = match side {
+        AudioSide::Output => handle.mute_all(None),
+        AudioSide::Input => handle.mic_mute(None),
+    };
+    if let Err(error) = result {
+        log::error!("{error}");
+    }
+    model.update(cx, |model, cx| model.refresh(cx));
 }
 
 /// The width of an app row's grip, icon and name, so a master slider starts where theirs do.

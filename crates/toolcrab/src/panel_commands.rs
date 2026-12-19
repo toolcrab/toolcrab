@@ -54,6 +54,7 @@ mod tests {
         "audio.device_balance",
         "audio.equalizer",
         "audio.list",
+        "audio.master_equalizer",
         "audio.mic_mute",
         "audio.mute",
         "audio.mute_all",
