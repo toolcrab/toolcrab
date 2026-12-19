@@ -1822,14 +1822,20 @@ fn pause_and_settle(player: &SpeechPlayer) {
 
 #[test]
 fn while_playing_the_feeder_tops_up_the_ring_with_no_wake() {
+    const TOP_UPS: usize = 20;
+    let ring = ring_size(RATE);
     let output = FakeOutput::new(RATE);
     let (player, _rx) = start(&output, 1.0);
-    player.push(clip(&[tone(48_000, 8_000.0)], &[], false));
+    // More speech than the takes below can use: the ring never stays empty for lack of it.
+    player.push(clip(&[tone(ring * (TOP_UPS + 2), 8_000.0)], &[], false));
     output.take(1_000);
-    for _ in 0..5 {
-        output.take_ready(usize::MAX);
-        assert!(within(PROMPT, || output.take_ready(usize::MAX) > 0));
-    }
+    let mut seen = 0;
+    // One shared limit, so a single slow moment on a busy machine does not fail it; a feeder
+    // left on the paused wait fills the ring about once a second and cannot reach the count.
+    assert!(within(PROMPT * 5, || {
+        seen += usize::from(output.take_ready(ring) > 0);
+        seen == TOP_UPS
+    }));
     player.stop();
 }
 
