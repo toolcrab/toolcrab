@@ -61,6 +61,10 @@ pre-release.
   its Accessibility tree on no longer keeps that switch on after copy on select stops or
   Toolcrab quits. Toolcrab now switches it off at the end even when the app did not answer,
   asks once more when switching it off fails, and logs a warning if it still did not work.
+- Copy on select (macOS): Toolcrab no longer switches on the Accessibility tree of a browser or
+  an Electron app that did not answer whether it was on. Such an app, when it answered late,
+  could keep the switch on after Toolcrab was done, or have it switched off under VoiceOver or
+  another tool that had it on. Toolcrab now switches it on only when the app says it is off.
 - Copy on select (Windows): a selected text was recorded twice, first as a selection and then
   again as an ordinary copy, which took the selection mark off its entry and saved the history
   a second time. Toolcrab now knows its own copy however far one write moves the Windows
@@ -79,6 +83,9 @@ pre-release.
   longer offered where there is no app equalizer, and `audio.set_output` and `audio.app_output`
   no longer where the system does not let Toolcrab choose the output device. A call answers
   that the command is not available on this system.
+- Command line: a command whose output goes to a program that stops reading early, such as
+  `toolcrab clipboard list | head -1`, no longer ends with an error and leaves an error report
+  that the app then offers to send. It now ends quietly.
 - Packages: THIRD-PARTY-LICENSES.txt now also holds the MIT licence texts of omnivoice.cpp and
   its ggml, the speech engine of read aloud on macOS.
 
