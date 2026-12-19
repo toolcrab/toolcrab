@@ -61,6 +61,8 @@ pub struct Call {
     pub kind: ModelKind,
     pub system: String,
     pub user: String,
+    /// The call's `Options::restates`.
+    pub restates: bool,
 }
 
 /// A model loaded by `FakeEngine`.
@@ -180,6 +182,7 @@ impl Engine for FakeEngine {
                 kind: model.kind,
                 system: system.to_owned(),
                 user: user.to_owned(),
+                restates: opts.restates,
             });
             state.replies.pop_front()
         };
@@ -294,6 +297,7 @@ mod tests {
                 kind: ModelKind::Gemma4E4b,
                 system: "sys".into(),
                 user: "user".into(),
+                restates: false,
             }
         );
     }
