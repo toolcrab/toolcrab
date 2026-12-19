@@ -81,7 +81,7 @@ Toolcrab sends no telemetry and no usage or crash data. It connects to the netwo
 | What | Where | When |
 | --- | --- | --- |
 | Update check | `api.github.com`, then GitHub's release downloads | On a timer (turn off with `check = false` under `[update]`) and when you ask. |
-| Speech and text models | `huggingface.co` | Only when you start a download. |
+| Speech, text and voice models | `huggingface.co` | Only when you start a download. |
 | Homebrew updates (macOS, Linux) | Homebrew's own servers, through `brew` | When the Homebrew tool checks. |
 
 These services have their own privacy policies:
