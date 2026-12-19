@@ -416,12 +416,22 @@ impl RateWatch {
         self.forget_meter();
     }
 
-    /// The tap's meter while the tap runs.
-    fn meter(&self) -> Option<Arc<TapMeter>> {
-        self.meter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .upgrade()
+    /// Reads the aggregate's nominal rate and stores it in the meter: `(before, rate)` when the
+    /// stored rate changed.
+    fn refresh(&self) -> Option<(f32, f64)> {
+        self.refresh_with(|aggregate| {
+            read_value::<f64>(aggregate, kAudioDevicePropertyNominalSampleRate).ok()
+        })
+    }
+
+    /// `refresh` with `read` in place of the HAL read. The read and the store share one hold of
+    /// the lock, so of two refreshes the later one stores the later rate.
+    fn refresh_with(&self, read: impl FnOnce(AudioObjectID) -> Option<f64>) -> Option<(f32, f64)> {
+        let held = self.meter.lock().unwrap_or_else(PoisonError::into_inner);
+        let meter = held.upgrade()?;
+        let rate = read(self.aggregate)?;
+        let before = meter.sample_rate().unwrap_or(0.0);
+        follow_rate(&meter, rate).then_some((before, rate))
     }
 
     fn forget_meter(&self) {
@@ -448,14 +458,8 @@ unsafe extern "C-unwind" fn on_rate_change(
 ) -> i32 {
     // SAFETY: `client` is a `RateWatch` leaked in `RateWatch::add`, so it is never freed.
     let watch = unsafe { &*client.cast::<RateWatch>() };
-    let Some(meter) = watch.meter() else {
-        return 0;
-    };
-    if let Ok(rate) = read_value::<f64>(watch.aggregate, kAudioDevicePropertyNominalSampleRate) {
-        let before = meter.sample_rate().unwrap_or(0.0);
-        if follow_rate(&meter, rate) {
-            log::debug!("tap: the sample rate changed from {before} Hz to {rate} Hz");
-        }
+    if let Some((before, rate)) = watch.refresh() {
+        log::debug!("tap: the sample rate changed from {before} Hz to {rate} Hz");
     }
     0
 }
@@ -581,9 +585,8 @@ pub(crate) fn start(
         let aggregated = glide.made.elapsed();
         // Listening first, so a change right after the read below is not missed.
         RateWatch::add(&mut parts, &meter);
-        if let Ok(rate) = read_value::<f64>(parts.aggregate, kAudioDevicePropertyNominalSampleRate)
-        {
-            follow_rate(&meter, rate);
+        if let Some(watch) = parts.rate_watch {
+            watch.refresh();
         }
         // Tuned before the first buffer, so it starts filtered; and this first take of the
         // lock, which may allocate, stays off the realtime thread.
@@ -1587,16 +1590,88 @@ mod tests {
             meter: Mutex::new(Arc::downgrade(&meter)),
         };
         assert_eq!(Arc::weak_count(&meter), 1);
-        assert!(
-            watch
-                .meter()
-                .is_some_and(|found| Arc::ptr_eq(&found, &meter))
+        assert_eq!(
+            watch.refresh_with(|_| Some(48_000.0)),
+            Some((0.0, 48_000.0))
         );
         watch.forget_meter();
         assert_eq!(Arc::weak_count(&meter), 0, "nothing keeps the allocation");
-        assert!(watch.meter().is_none(), "a late callback finds no meter");
+        let late = || watch.refresh_with(|_| panic!("a late callback reads nothing"));
+        assert_eq!(late(), None, "a late callback finds no meter");
         watch.forget_meter();
-        assert!(watch.meter().is_none(), "twice is harmless");
+        assert_eq!(late(), None, "twice is harmless");
+    }
+
+    #[test]
+    fn a_rate_watch_refresh_stores_a_valid_new_rate_while_the_meter_lives() {
+        let meter = Arc::new(TapMeter::new(1.0));
+        let watch = RateWatch {
+            aggregate: 7,
+            output_device: 0,
+            meter: Mutex::new(Arc::downgrade(&meter)),
+        };
+        assert_eq!(watch.refresh_with(|_| None), None, "a failed read");
+        assert_eq!(meter.sample_rate(), None);
+        assert_eq!(
+            watch.refresh_with(|object| {
+                assert_eq!(object, 7, "the aggregate is read");
+                Some(48_000.0)
+            }),
+            Some((0.0, 48_000.0))
+        );
+        assert_eq!(watch.refresh_with(|_| Some(48_000.0)), None, "unchanged");
+        assert_eq!(
+            watch.refresh_with(|_| Some(96_000.0)),
+            Some((48_000.0, 96_000.0))
+        );
+        assert_eq!(meter.sample_rate(), Some(96_000.0));
+    }
+
+    #[test]
+    fn a_rate_read_before_a_change_cannot_overwrite_the_newer_rate() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+
+        let meter = Arc::new(TapMeter::new(1.0));
+        let watch = Arc::new(RateWatch {
+            aggregate: 0,
+            output_device: 0,
+            meter: Mutex::new(Arc::downgrade(&meter)),
+        });
+        let (read_done, has_read) = mpsc::channel();
+        let (go, may_store) = mpsc::channel::<()>();
+        let start = std::thread::spawn({
+            let watch = watch.clone();
+            move || {
+                watch.refresh_with(|_| {
+                    read_done.send(()).unwrap();
+                    may_store.recv().unwrap();
+                    Some(48_000.0)
+                })
+            }
+        });
+        has_read.recv().unwrap();
+        // The device has switched to 96 kHz; its listener runs now.
+        let listener_read = Arc::new(AtomicBool::new(false));
+        let listener = std::thread::spawn({
+            let watch = watch.clone();
+            let listener_read = listener_read.clone();
+            move || {
+                watch.refresh_with(|_| {
+                    listener_read.store(true, Ordering::SeqCst);
+                    Some(96_000.0)
+                })
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !listener_read.load(Ordering::SeqCst),
+            "the listener waits for the start's store"
+        );
+        go.send(()).unwrap();
+        start.join().unwrap();
+        listener.join().unwrap();
+        assert_eq!(meter.sample_rate(), Some(96_000.0), "the newest rate wins");
     }
 
     #[test]
