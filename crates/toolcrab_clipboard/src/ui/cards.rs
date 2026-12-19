@@ -25,9 +25,9 @@ use super::cards_logic::{
     CardContent, FileChecks, FilePreview, Glide, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer,
     THUMBNAIL_CAP, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, built_cards, can_page,
     card_content, card_picture_box, card_picture_size, card_under, click_hint, edge_fades,
-    file_key, file_preview, island_height, max_scroll, notch_step, open_target, open_tooltip,
-    page_size, pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show, shown_cards,
-    step_target, thumbnail_file,
+    file_key, file_preview, has_stale_index, island_height, max_scroll, notch_step, open_target,
+    open_tooltip, page_size, pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show,
+    shown_cards, step_target, thumbnail_file,
 };
 use super::paste::{plain_tooltip, shows_plain_button};
 use super::row::relative_time;
@@ -664,6 +664,10 @@ fn ids<'a>(entries: &[&'a Entry]) -> Vec<&'a str> {
 impl Render for ClipboardCards {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         set_placeholder(&self.search, &mut self.placeholder, window, cx);
+        // The cards below index both the list and the model: they must agree.
+        if has_stale_index(&self.shown, self.model.read(cx).entries.len()) {
+            self.refresh(cx);
+        }
         let count = self.shown.len();
         if let Some(glide) = self.glide {
             let now = Instant::now();

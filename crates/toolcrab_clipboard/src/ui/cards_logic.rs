@@ -608,6 +608,11 @@ pub fn shown_cards(entries: &[Entry], query: &str) -> Vec<usize> {
     shown
 }
 
+/// True when some index in `shown` is past the end of a list of `len` entries.
+pub fn has_stale_index(shown: &[usize], len: usize) -> bool {
+    shown.iter().any(|&index| index >= len)
+}
+
 const BAR_WIDTHS: [f32; 4] = [0.92, 0.7, 0.84, 0.56];
 
 /// The bars privacy mode draws in place of a hidden text, link or file names, as fractions
@@ -1644,6 +1649,23 @@ mod tests {
             entry("p2", EntryKind::Text { text: "p".into() }, true),
         ];
         assert_eq!(shown_cards(&entries, ""), [1, 3, 0, 2]);
+    }
+
+    #[test]
+    fn stale_indexes_are_found() {
+        assert!(!has_stale_index(&[], 0));
+        assert!(!has_stale_index(&[], 3));
+        assert!(!has_stale_index(&[2, 0, 1], 3));
+        assert!(
+            !has_stale_index(&[1, 2], 3),
+            "the last index one below the length"
+        );
+        assert!(has_stale_index(&[0, 3], 3), "the last index at the length");
+        assert!(
+            has_stale_index(&[0, 7, 1], 3),
+            "a stale index in the middle"
+        );
+        assert!(has_stale_index(&[0], 0));
     }
 
     #[test]
