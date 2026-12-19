@@ -27,7 +27,7 @@ new code are in [performance.md](performance.md); how to measure is in
 | `[profile.profiling] inherits = "release"` with line tables, for profilers | `Cargo.toml` | in the code |
 | First criterion benches: `Equalizer::process`, `card_lines_styled`, clipboard search, `Resampler::push` | `benches/` in the owning crates | planned for 0.4.1 |
 | Paused read-aloud feeder parks without a timeout instead of waking every 10 ms | feeder loop in `speech_player.rs` | planned for 0.4.1 |
-| CI saves the Rust cache only from `main` (`save-if`), to stay under the 10 GB cache limit | `.github/workflows/ci.yml` | planned for 0.4.1 |
+| CI saves the Rust cache only from `main` (`save-if`), to stay under the 10 GB cache limit | `.github/workflows/ci.yml`, `release.yml` | in the code |
 
 ## Later
 
