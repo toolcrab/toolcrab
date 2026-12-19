@@ -1474,3 +1474,5 @@ MCP tools, the agent log, settings pages).
 - Every Rust file starts with a `//!` header. Public items document their contract (units,
   defaults, thread). Inline comments are rare and explain why.
 - Plain, short English in comments, docs and UI text.
+- Performance rules for new code, how to measure, and the techniques used or rejected are in
+  [docs/practices/](docs/practices/README.md).
