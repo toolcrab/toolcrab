@@ -3,16 +3,20 @@
 //! 1. a private process tap on the app's processes. A volume tap is "muted when tapped", so
 //!    the app is heard only through us; a meter tap is "unmuted", so the app sounds as before;
 //! 2. a private aggregate device: the chosen output device (it gives the clock; the default
-//!    one for meters) plus that tap as input, at the output device's IO buffer size;
+//!    one for meters) plus that tap as input with drift compensation (without it the
+//!    aggregate can come to read the tap ahead of where it is written, a crackle after hours),
+//!    at the output device's IO buffer size;
 //! 3. an IO block on the aggregate device. A volume tap plays the tap's stereo frames × gain
 //!    on the output's left and right channels (whatever the layout), with the app's balance,
 //!    gliding each buffer from the previous buffer's gains (a `TAP_FADE` from silence when it
-//!    first hears sound, to silence when it closes); a meter tap only measures the peak and writes
-//!    silence.
+//!    first hears sound, to silence when it closes), after the app's equalizer (`Equalizer`,
+//!    tuned whenever the meter's wanted gains change); a meter tap only measures the peak and
+//!    writes silence.
 //!
-//! The IO block runs on the audio server's realtime thread: it reads the gain and the balance
-//! and writes the levels, and while the UI asks for them the latest mono samples, through
-//! atomics only (`TapMeter`, `Glide`), and never allocates or locks.
+//! The IO block runs on the audio server's realtime thread: it reads the gain, the balance and
+//! the equalizer gains and writes the levels, and while the UI asks for them the latest mono
+//! samples, through atomics and one try-only lock (`TapMeter`, `Glide`), and never allocates or
+//! waits. A volume tap's input that keeps ending in zeros raises `TapMeter::take_starved_run`.
 //! `Drop` asks a volume tap to fade out at once; a short-lived thread then waits for that
 //! buffer (at most `FADE_WAIT`), stops the device and destroys the IO proc, the aggregate
 //! device and the tap, in that order. If Toolcrab crashes, the audio server drops the private
@@ -20,8 +24,8 @@
 
 use std::ops::Range;
 use std::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -45,7 +49,11 @@ use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 
 use super::audio::{default_output, process_object, read_scoped, read_value, write_value};
-use crate::audio::{ChannelGains, Mixdown, TapError, TapMeter, VolumeTap, fade_frames, peak_of};
+use super::tap_dump::{self, Cycle, TapDump};
+use crate::audio::{
+    ChannelGains, Mixdown, TapCounters, TapError, TapMeter, VolumeTap, fade_frames, peak_of,
+};
+use crate::equalizer::{EqGains, Equalizer};
 
 /// A running tap. `Drop` hands its `Parts` to a short-lived thread to release.
 struct MacVolumeTap {
@@ -66,6 +74,10 @@ struct Parts {
     sample_rate: f64,
     /// When `MacVolumeTap` was dropped.
     closing: Option<Instant>,
+    /// For the counters in the closing log line.
+    meter: Arc<TapMeter>,
+    /// The diagnostic capture (`tap_dump`), written once more after the tap is destroyed.
+    dump: Option<Arc<TapDump>>,
 }
 
 /// How long a closing volume tap waits for its IO block to play the fade-out buffer.
@@ -76,12 +88,18 @@ const START_WAIT: Duration = Duration::from_millis(100);
 
 /// What a volume tap's IO block keeps between buffers: the gains its last buffer ended at
 /// (silence before the first, so the tap fades in) and whether it closes (it then fades out);
-/// and, for the debug log, when it first ran and first heard sound. Atomics only: the IO block
-/// runs on the audio server's realtime thread.
+/// the limiter's factor and where the next cycle's input should start; for the debug log,
+/// when it first ran and first heard sound; and its equalizer. Atomics only, and the
+/// equalizer's lock is only tried: the IO block runs on the audio server's realtime thread.
 struct Glide {
     left: AtomicU32,
     right: AtomicU32,
     state: AtomicU8,
+    /// The limiter's factor at the end of the last buffer (`Mixdown::limiter`), as f32 bits.
+    limiter: AtomicU32,
+    /// The input sample time the next IO cycle should start at, as f64 bits (NaN: no cycle
+    /// yet).
+    next_input: AtomicU64,
     /// When the tap was made; the moments below are microseconds after it (0: not yet).
     made: Instant,
     first_io: AtomicU64,
@@ -89,6 +107,67 @@ struct Glide {
     /// Output sample time minus input sample time of the first IO cycle, in frames
     /// (`u32::MAX`: not known).
     latency: AtomicU32,
+    /// The IO block only tries it; `start` takes it once before the IO block runs.
+    equalizer: Mutex<TapEqualizer>,
+}
+
+/// The samples the equalizer can filter in one buffer (8192 stereo frames); a larger buffer
+/// plays unfiltered.
+const EQ_SCRATCH: usize = 8192 * 2;
+
+/// A volume tap's equalizer: the filters, the meter's equalizer generation and sample rate
+/// they were tuned for, and room for one filtered buffer, allocated before the IO block runs.
+struct TapEqualizer {
+    equalizer: Equalizer,
+    generation: u32,
+    sample_rate: f32,
+    scratch: Vec<f32>,
+}
+
+impl TapEqualizer {
+    fn new() -> Self {
+        Self {
+            equalizer: Equalizer::new(),
+            generation: 0,
+            sample_rate: 0.0,
+            scratch: vec![0.0; EQ_SCRATCH],
+        }
+    }
+
+    /// Tunes the filters to the meter's equalizer gains and sample rate when either changed
+    /// since the last call: gliding there (`Equalizer::set`), or at once when `at_once`.
+    fn follow(&mut self, meter: &TapMeter, at_once: bool) {
+        let (generation, gains) = meter.equalizer();
+        let rate = meter.sample_rate().unwrap_or(0.0);
+        if generation != self.generation || rate != self.sample_rate {
+            if at_once {
+                self.equalizer = Equalizer::tuned(gains, rate);
+            } else {
+                self.equalizer.set(gains, rate);
+            }
+            self.generation = generation;
+            self.sample_rate = rate;
+        }
+    }
+
+    /// `source` (`channels` interleaved) through the meter's equalizer: the scratch slice, or
+    /// `source` itself when flat or when it does not fit; and whether it was filtered.
+    fn filter<'a>(
+        &'a mut self,
+        source: &'a [f32],
+        channels: usize,
+        meter: &TapMeter,
+    ) -> (&'a [f32], bool) {
+        self.follow(meter, false);
+        if self.equalizer.is_flat() {
+            return (source, false);
+        }
+        let Some(out) = self.scratch.get_mut(..source.len()) else {
+            return (source, false);
+        };
+        self.equalizer.process(source, channels, out);
+        (out, true)
+    }
 }
 
 /// Before the first buffer with sound: it fades in.
@@ -114,10 +193,13 @@ impl Glide {
             left: AtomicU32::new(gains.left.to_bits()),
             right: AtomicU32::new(gains.right.to_bits()),
             state: AtomicU8::new(OPEN),
+            limiter: AtomicU32::new(1.0f32.to_bits()),
+            next_input: AtomicU64::new(f64::NAN.to_bits()),
             made: Instant::now(),
             first_io: AtomicU64::new(0),
             first_sound: AtomicU64::new(0),
             latency: AtomicU32::new(u32::MAX),
+            equalizer: Mutex::new(TapEqualizer::new()),
         }
     }
 
@@ -140,6 +222,14 @@ impl Glide {
         if self.latency.load(Ordering::Relaxed) == u32::MAX && (0.0..1e9).contains(&frames) {
             self.latency.store(frames as u32, Ordering::Relaxed);
         }
+    }
+
+    /// Notes an IO cycle whose input starts at `sample_time` and holds `frames` frames; true
+    /// when a cycle came before and this one does not start where it ended.
+    fn follows_gap(&self, sample_time: f64, frames: usize) -> bool {
+        let next = (sample_time + frames as f64).to_bits();
+        let expected = f64::from_bits(self.next_input.swap(next, Ordering::Relaxed));
+        !expected.is_nan() && (sample_time - expected).abs() >= 0.5
     }
 
     fn last(&self) -> ChannelGains {
@@ -229,13 +319,25 @@ impl Drop for Parts {
                 AudioHardwareDestroyProcessTap(self.tap);
             }
         }
+        let destroyed = ms(Instant::now());
+        if let Some(dump) = self.dump.as_ref().filter(|_| self.started) {
+            dump.write_logged();
+        }
         let Some(glide) = self.glide.as_ref().filter(|_| self.started) else {
             return;
         };
         let latency = glide.latency.load(Ordering::Relaxed);
-        log::debug!(
+        let counters = self.meter.counters();
+        let level = if counters == TapCounters::default() {
+            log::Level::Debug
+        } else {
+            log::Level::Info
+        };
+        log::log!(
+            level,
             "tap: closed after {:.1} s; first sound {}, input to output {}; faded {}, stopped {}, \
-             destroyed {:.1} ms after closing; the output device's buffer {} frames",
+             destroyed {destroyed:.1} ms after closing; the output device's buffer {} frames; {} \
+             hot buffers, {} limited buffers, {} IO gaps, {} short cycles, {} starved buffers",
             closing.saturating_duration_since(glide.made).as_secs_f64(),
             shown_ms(Glide::moment(&glide.first_sound)),
             if latency == u32::MAX || self.sample_rate <= 0.0 {
@@ -245,8 +347,12 @@ impl Drop for Parts {
             },
             faded.map_or("-".into(), |faded| format!("{faded:.1} ms")),
             stopped.map_or("-".into(), |stopped| format!("{stopped:.1} ms")),
-            ms(Instant::now()),
             frames_of(self.output_device).map_or("unknown".into(), |frames| frames.to_string()),
+            counters.hot,
+            counters.limited,
+            counters.gaps,
+            counters.short,
+            counters.starved,
         );
     }
 }
@@ -274,10 +380,12 @@ fn refused(step: &'static str, status: i32) -> TapError {
     TapError::Refused { step, status }
 }
 
-/// `output`: the device UID to play to; `None` for the current default (meters).
+/// `output`: the device UID to play to; `None` for the current default (meters). A volume tap
+/// plays `equalizer` from its first buffer on.
 pub(crate) fn start(
     pids: &[crate::Pid],
     gain: f32,
+    equalizer: EqGains,
     kind: Kind,
     output: Option<&str>,
 ) -> Result<Box<dyn VolumeTap>, TapError> {
@@ -293,14 +401,18 @@ pub(crate) fn start(
                 super::devices::device_of(uid).ok_or(TapError::NoOutputDevice)?,
                 uid.to_string(),
             ),
-            None => default.clone().ok_or(TapError::NoOutputDevice)?,
+            None => default.ok_or(TapError::NoOutputDevice)?,
         };
-        let drift = drift_compensation(
-            &output_uid,
-            &super::devices::process_outputs(&objects),
-            default.as_ref().map(|(_, uid)| uid.as_str()),
-        );
+        let forced = tap_dump::drift_override(std::env::var(tap_dump::DRIFT_VAR).ok().as_deref());
+        let drift = forced.unwrap_or(true);
+        let drift_label = match (drift, forced.is_some()) {
+            (true, false) => "on",
+            (false, false) => "off",
+            (true, true) => "on (forced)",
+            (false, true) => "off (forced)",
+        };
         let meter = Arc::new(TapMeter::new(gain));
+        meter.set_equalizer(equalizer);
         let glide = Arc::new(Glide::new());
         let mut parts = Parts {
             tap: 0,
@@ -311,6 +423,8 @@ pub(crate) fn start(
             output_device,
             sample_rate: 0.0,
             closing: None,
+            meter: meter.clone(),
+            dump: None,
         };
         let device_frames = frames_of(output_device);
 
@@ -356,6 +470,13 @@ pub(crate) fn start(
             meter.set_sample_rate(rate as f32);
             parts.sample_rate = rate;
         }
+        // Tuned before the first buffer, so it starts filtered; and this first take of the
+        // lock, which may allocate, stays off the realtime thread.
+        glide
+            .equalizer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .follow(&meter, true);
         // Started at another size, the aggregate would change the output device's IO size
         // and with it every app's sound.
         if let Some(frames) = device_frames
@@ -373,8 +494,22 @@ pub(crate) fn start(
              {aggregate_inputs:?}, the tap {tap_count}"
         );
 
+        parts.dump = tap_dump::dump_dir(std::env::var_os(tap_dump::DUMP_VAR).as_deref())
+            .filter(|_| kind == Kind::Volume)
+            .map(|dir| {
+                let facts = format!(
+                    "sample rate: {}\nkind: {kind:?}\ndrift compensation: {drift_label}\n\
+                     aggregate buffer frames: {:?}\n",
+                    parts.sample_rate,
+                    frames_of(parts.aggregate),
+                );
+                let label = format!("pid{}", pids.first().map_or(0, |pid| pid.0));
+                let dump = Arc::new(TapDump::new(dir, &label, facts, meter.clone()));
+                TapDump::spawn_writer(&dump);
+                dump
+            });
         let block = {
-            let (meter, glide) = (meter.clone(), glide.clone());
+            let (meter, glide, dump) = (meter.clone(), glide.clone(), parts.dump.clone());
             RcBlock::new(
                 move |_now: NonNull<AudioTimeStamp>,
                       input: NonNull<AudioBufferList>,
@@ -386,11 +521,21 @@ pub(crate) fn start(
                     unsafe {
                         match kind {
                             Kind::Volume => {
-                                glide.note_latency(
-                                    output_time.as_ref().mSampleTime
-                                        - input_time.as_ref().mSampleTime,
-                                );
-                                copy_with_gain(input, output, &meter, &glide, tap_count)
+                                let cycle = Cycle {
+                                    input_time: input_time.as_ref().mSampleTime,
+                                    output_time: output_time.as_ref().mSampleTime,
+                                    host_time: input_time.as_ref().mHostTime,
+                                };
+                                glide.note_latency(cycle.output_time - cycle.input_time);
+                                copy_with_gain(
+                                    input,
+                                    output,
+                                    cycle,
+                                    &meter,
+                                    &glide,
+                                    tap_count,
+                                    dump.as_deref(),
+                                )
                             }
                             Kind::Meter => measure(input, output, &meter, tap_count),
                         }
@@ -424,14 +569,14 @@ pub(crate) fn start(
         let side = |selector, scope| read_scoped::<u32>(parts.aggregate, selector, scope).ok();
         log::debug!(
             "tap: {kind:?} tap made in {:.1} ms, aggregate {:.1} ms, started {:.1} ms, first IO \
-             {}; drift compensation {}; aggregate buffer {:?} frames, safety offset {:?}/{:?}, \
+             {}; drift compensation {drift_label}; aggregate buffer {:?} frames, safety offset \
+             {:?}/{:?}, \
              latency {:?}/{:?} (in/out); the output device's buffer {:?} frames before, {:?} \
              after the start",
             tapped.as_secs_f64() * 1000.0,
             aggregated.as_secs_f64() * 1000.0,
             started.as_secs_f64() * 1000.0,
             shown_ms(Glide::moment(&glide.first_io)),
-            if drift { "on" } else { "off" },
             frames_of(parts.aggregate),
             side(
                 kAudioDevicePropertySafetyOffset,
@@ -453,19 +598,9 @@ pub(crate) fn start(
     })
 }
 
-/// Drift compensation is needed only when the tap plays to another device than its app does:
-/// on the same device both run on one clock, and the compensation only adds latency and
-/// inserts or drops samples. `app_outputs`: the devices the app plays to (empty: not known,
-/// then the default output `default_uid`, where an app plays unless it chose another).
-fn drift_compensation(output_uid: &str, app_outputs: &[String], default_uid: Option<&str>) -> bool {
-    if app_outputs.is_empty() {
-        return default_uid != Some(output_uid);
-    }
-    app_outputs.iter().any(|uid| uid != output_uid)
-}
-
 /// The settings of the private aggregate device: the output device as main device and the
-/// tap as input, with drift compensation when `drift` (see `drift_compensation`).
+/// tap as input, with drift compensation when `drift` (always, unless `TOOLCRAB_TAP_DRIFT`
+/// forces it off).
 fn aggregate_description(
     tap_uid: &NSString,
     output_uid: &str,
@@ -535,10 +670,14 @@ fn tap_buffers(available: usize, tap_count: usize) -> Range<usize> {
     available.saturating_sub(tap_count)..available
 }
 
-/// Plays the tap's stream (its first buffer, interleaved) on every output buffer, frame
-/// by frame (`Mixdown`), gliding over the buffer from the gains `glide` kept to the meter's;
+/// Plays the tap's stream (its first buffer, interleaved, through the equalizer) on every
+/// output buffer, frame by frame (`Mixdown`), gliding over the buffer from the gains `glide` kept to the meter's;
 /// the first buffer with sound fades in, and once the tap closes one fades out, each over
-/// `fade_frames`.
+/// `fade_frames`. Counts the buffers whose input goes above full scale, those the limiter
+/// lowers, the cycles whose input does not start where the previous one's ended and those
+/// whose input and output frame counts differ (`TapCounters`); notes how the input ends
+/// (`TapMeter::note_input`); and, with a `dump`, notes the
+/// cycle and both sides' channel 0 for `out_frames` frames (missing input as zeros).
 /// The output's channels are counted across its buffers (interleaved or one per channel), so
 /// left and right reach the device's channels 0 and 1. Samples are 32-bit floats, the format
 /// the audio server uses for IO procs.
@@ -548,9 +687,11 @@ fn tap_buffers(available: usize, tap_count: usize) -> Range<usize> {
 unsafe fn copy_with_gain(
     input: NonNull<AudioBufferList>,
     output: NonNull<AudioBufferList>,
+    cycle: Cycle,
     meter: &TapMeter,
     glide: &Glide,
     tap_count: usize,
+    dump: Option<&TapDump>,
 ) {
     // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
     let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
@@ -578,6 +719,30 @@ unsafe fn copy_with_gain(
         Some(buffer) => (unsafe { samples(buffer) }, channels_of(buffer)),
         None => (&[], 1),
     };
+    meter.note_input(source, in_channels);
+    let in_frames = source.len() / in_channels;
+    if glide.follows_gap(cycle.input_time, in_frames) {
+        meter.count_gap();
+    }
+    if in_frames != out_frames {
+        meter.count_short();
+    }
+    if let Some(dump) = dump {
+        dump.note_cycle(cycle, in_frames, out_frames);
+        let raw = source;
+        dump.input.push(out_frames, |frame| {
+            raw.get(frame * in_channels).copied().unwrap_or(0.0)
+        });
+    }
+    let raw_peak = peak_of(source);
+    if raw_peak > 1.0 {
+        meter.count_hot();
+    }
+    let mut equalizer = glide.equalizer.try_lock().ok();
+    let (source, filtered) = match equalizer.as_deref_mut() {
+        Some(equalizer) => equalizer.filter(source, in_channels, meter),
+        None => (source, false),
+    };
     meter.keep_samples(source, in_channels, meter.gain(), now);
     let mix = Mixdown::gliding(
         source,
@@ -587,7 +752,18 @@ unsafe fn copy_with_gain(
         span,
         device_channels,
         out_frames,
+    )
+    .limiter(
+        f32::from_bits(glide.limiter.load(Ordering::Relaxed)),
+        meter.sample_rate().unwrap_or(f32::NAN),
+        filtered.then_some(raw_peak),
     );
+    glide
+        .limiter
+        .store(mix.scale().to_bits(), Ordering::Relaxed);
+    if mix.limited() {
+        meter.count_limited();
+    }
     if mix.peak_in > 0.0 {
         glide.mark(&glide.first_sound, now);
     }
@@ -596,7 +772,16 @@ unsafe fn copy_with_gain(
         // SAFETY: as above, writable.
         let out = unsafe { samples_mut(target) };
         peak_out = peak_out.max(mix.render(source, out, first, channels_of(target)));
+        if let Some(dump) = dump.filter(|_| first == 0) {
+            let channels = channels_of(target);
+            dump.output.push(out_frames, |frame| {
+                out.get(frame * channels).copied().unwrap_or(0.0)
+            });
+        }
         first += channels_of(target);
+    }
+    if let Some(dump) = dump.filter(|_| outputs.is_empty()) {
+        dump.output.push(out_frames, |_| 0.0);
     }
     meter.record(mix.peak_in, peak_out, now);
     let heard = mix.peak_in > 0.0;
@@ -641,6 +826,9 @@ unsafe fn measure(
     for buffer in outputs {
         // SAFETY: as above, writable.
         unsafe { samples_mut(buffer) }.fill(0.0);
+    }
+    if peak > 1.0 {
+        meter.count_hot();
     }
     meter.record(peak, peak, now);
 }
@@ -693,6 +881,7 @@ unsafe fn samples_mut<'a>(buffer: &AudioBuffer) -> &'a mut [f32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::equalizer::EqGains;
 
     /// The buffers a callback gives the tap when the device fills `device_inputs` and the tap
     /// `tap_count`, device first.
@@ -804,6 +993,112 @@ mod tests {
     }
 
     #[test]
+    fn a_cycle_that_does_not_follow_the_previous_one_is_a_gap() {
+        let glide = steady();
+        assert!(!glide.follows_gap(1000.0, 512), "the first cycle");
+        assert!(!glide.follows_gap(1512.0, 512));
+        assert!(glide.follows_gap(2536.0, 512), "one cycle skipped");
+        assert!(!glide.follows_gap(3048.0, 256));
+        assert!(glide.follows_gap(3300.0, 256), "late by a few frames");
+        assert!(!glide.follows_gap(3556.0, 0));
+        assert!(!glide.follows_gap(3556.25, 512), "within half a frame");
+    }
+
+    #[test]
+    fn a_volume_tap_counts_hot_and_limited_buffers() {
+        let meter = TapMeter::new(1.0);
+        let glide = steady();
+        let cycle = |level: f32| {
+            let mut app = [level; 8];
+            let mut input = List::new([&mut app], [2]);
+            let mut out = [9.0f32; 8];
+            let mut output = List::new([&mut out], [2]);
+            // SAFETY: both lists point at live arrays of the stated sizes.
+            unsafe {
+                copy_with_gain(
+                    input.ptr(),
+                    output.ptr(),
+                    Cycle::UNKNOWN,
+                    &meter,
+                    &glide,
+                    1,
+                    None,
+                )
+            };
+            out
+        };
+        assert_eq!(cycle(1.3), [1.3; 8], "the app's own overs pass at unity");
+        assert_eq!(cycle(0.5), [0.5; 8]);
+        meter.set_gain(2.0);
+        assert!(cycle(0.8).iter().all(|s| s.abs() <= 1.0));
+        let counters = meter.counters();
+        assert_eq!((counters.hot, counters.limited, counters.gaps), (1, 1, 0));
+    }
+
+    #[test]
+    fn a_capture_keeps_raw_input_and_played_output_aligned() {
+        let meter = Arc::new(TapMeter::new(0.5));
+        let dump = TapDump::new(std::env::temp_dir(), "test", String::new(), meter.clone());
+        let glide = Glide::at(ChannelGains::new(0.5, 0.0, 2));
+        let mut app = [0.8f32, 0.1, -0.4, 0.2, 0.6, 0.3];
+        let mut input = List::new([&mut app], [2]);
+        let mut out = [9.0f32; 8];
+        let mut output = List::new([&mut out], [2]);
+        // SAFETY: both lists point at live arrays of the stated sizes.
+        unsafe {
+            copy_with_gain(
+                input.ptr(),
+                output.ptr(),
+                Cycle::UNKNOWN,
+                &meter,
+                &glide,
+                1,
+                Some(&dump),
+            )
+        };
+        assert_eq!(
+            dump.input.snapshot(dump.input.written(), 0),
+            [0.8, -0.4, 0.6, 0.0],
+            "missing input as 0"
+        );
+        assert_eq!(
+            dump.output.snapshot(dump.output.written(), 0),
+            [0.4, -0.2, 0.3, 0.0]
+        );
+        assert_eq!(meter.counters().short, 1);
+    }
+
+    #[test]
+    fn a_cycle_with_fewer_input_than_output_frames_is_short() {
+        let meter = TapMeter::new(1.0);
+        let glide = steady();
+        let cycle = |in_frames: usize, out_frames: usize| {
+            let mut app = vec![APP; in_frames * 2];
+            let mut input = List::new([&mut app[..]], [2]);
+            let mut out = vec![9.0f32; out_frames * 2];
+            let mut output = List::new([&mut out[..]], [2]);
+            // SAFETY: both lists point at live buffers of the stated sizes.
+            unsafe {
+                copy_with_gain(
+                    input.ptr(),
+                    output.ptr(),
+                    Cycle::UNKNOWN,
+                    &meter,
+                    &glide,
+                    1,
+                    None,
+                )
+            };
+        };
+        cycle(4, 4);
+        assert_eq!(meter.counters().short, 0);
+        cycle(3, 4);
+        cycle(5, 4);
+        cycle(0, 4);
+        assert_eq!(meter.counters().short, 3);
+    }
+
+    #[test]
     fn a_volume_tap_fades_in_glides_to_a_new_gain_and_fades_out() {
         let mut app = [APP; 8];
         let mut input = List::new([&mut app], [2]);
@@ -813,7 +1108,17 @@ mod tests {
             let mut out = [9.0f32; 8];
             let mut output = List::new([&mut out], [2]);
             // SAFETY: both lists point at live arrays of the stated sizes.
-            unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &glide, 1) };
+            unsafe {
+                copy_with_gain(
+                    input.ptr(),
+                    output.ptr(),
+                    Cycle::UNKNOWN,
+                    &meter,
+                    &glide,
+                    1,
+                    None,
+                )
+            };
             out.iter().step_by(2).copied().collect::<Vec<f32>>()
         };
         let first = cycle();
@@ -845,7 +1150,17 @@ mod tests {
             let mut out = [9.0f32; 8];
             let mut output = List::new([&mut out], [2]);
             // SAFETY: both lists point at live arrays of the stated sizes.
-            unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &glide, 1) };
+            unsafe {
+                copy_with_gain(
+                    input.ptr(),
+                    output.ptr(),
+                    Cycle::UNKNOWN,
+                    &meter,
+                    &glide,
+                    1,
+                    None,
+                )
+            };
             out.iter().step_by(2).copied().collect::<Vec<f32>>()
         };
         for _ in 0..3 {
@@ -909,7 +1224,17 @@ mod tests {
             let mut out = [9.0f32; 16];
             let mut output = List::new([&mut out], [2]);
             // SAFETY: both lists point at live arrays of the stated sizes.
-            unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &glide, 1) };
+            unsafe {
+                copy_with_gain(
+                    input.ptr(),
+                    output.ptr(),
+                    Cycle::UNKNOWN,
+                    &meter,
+                    &glide,
+                    1,
+                    None,
+                )
+            };
             out.iter()
                 .step_by(2)
                 .map(|sample| sample / APP)
@@ -943,7 +1268,17 @@ mod tests {
         let mut output = List::new([&mut out], [2]);
         assert_eq!(Glide::moment(&glide.first_io), None);
         // SAFETY: both lists point at live arrays of the stated sizes.
-        unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &glide, 1) };
+        unsafe {
+            copy_with_gain(
+                input.ptr(),
+                output.ptr(),
+                Cycle::UNKNOWN,
+                &meter,
+                &glide,
+                1,
+                None,
+            )
+        };
         let ran = Glide::moment(&glide.first_io).expect("ran");
         assert_eq!(
             Glide::moment(&glide.first_sound),
@@ -953,7 +1288,17 @@ mod tests {
         let mut app = [APP; 8];
         let mut input = List::new([&mut app], [2]);
         // SAFETY: as above.
-        unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &glide, 1) };
+        unsafe {
+            copy_with_gain(
+                input.ptr(),
+                output.ptr(),
+                Cycle::UNKNOWN,
+                &meter,
+                &glide,
+                1,
+                None,
+            )
+        };
         assert_eq!(Glide::moment(&glide.first_io), Some(ran), "the first stays");
         assert!(Glide::moment(&glide.first_sound).is_some_and(|heard| heard >= ran));
         glide.note_latency(-5.0);
@@ -969,48 +1314,23 @@ mod tests {
     }
 
     #[test]
-    fn drift_is_compensated_only_towards_another_device_than_the_apps_own() {
-        let own = |uids: &[&str]| uids.iter().map(|uid| uid.to_string()).collect::<Vec<_>>();
-        let speakers = own(&["speakers"]);
-        assert!(
-            !drift_compensation("speakers", &speakers, Some("speakers")),
-            "the app's own device"
-        );
-        assert!(
-            drift_compensation("headphones", &speakers, Some("speakers")),
-            "routed"
-        );
-        assert!(
-            drift_compensation("speakers", &own(&["hdmi"]), Some("speakers")),
-            "the app plays to another device than the default"
-        );
-        assert!(
-            drift_compensation("speakers", &own(&["speakers", "hdmi"]), Some("speakers")),
-            "one of its devices is another"
-        );
-        assert!(
-            !drift_compensation("hdmi", &own(&["hdmi"]), Some("speakers")),
-            "routed to where it plays anyway"
-        );
-        assert!(
-            !drift_compensation("speakers", &[], Some("speakers")),
-            "not known: the default"
-        );
-        assert!(drift_compensation("headphones", &[], Some("speakers")));
-        assert!(
-            drift_compensation("speakers", &[], None),
-            "nothing known: safe"
-        );
-    }
-
-    #[test]
     fn a_volume_tap_plays_the_app_not_the_device_microphone() {
         let (mut mic, mut app, mut out) = ([MIC; 8], [APP; 8], [1.0f32; 8]);
         let mut input = List::new([&mut mic, &mut app], [2, 2]);
         let mut output = List::new([&mut out], [2]);
         let meter = TapMeter::new(1.0);
         // SAFETY: both lists point at live arrays of the stated sizes.
-        unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &steady(), 1) };
+        unsafe {
+            copy_with_gain(
+                input.ptr(),
+                output.ptr(),
+                Cycle::UNKNOWN,
+                &meter,
+                &steady(),
+                1,
+                None,
+            )
+        };
         let levels = meter.take_levels();
         assert_eq!(levels.input_peak, APP);
         assert_eq!(levels.output_peak, APP);
@@ -1024,7 +1344,17 @@ mod tests {
         let mut output = List::new([&mut out], [2]);
         let meter = TapMeter::new(1.0);
         // SAFETY: as above.
-        unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &steady(), 1) };
+        unsafe {
+            copy_with_gain(
+                input.ptr(),
+                output.ptr(),
+                Cycle::UNKNOWN,
+                &meter,
+                &steady(),
+                1,
+                None,
+            )
+        };
         assert_eq!(meter.take_levels().input_peak, APP);
         assert!(out.iter().all(|&sample| sample == APP), "{out:?}");
     }
@@ -1036,9 +1366,121 @@ mod tests {
         let mut empty = List::<0>::new([], []);
         let meter = TapMeter::new(1.0);
         // SAFETY: an empty list is valid; the output points at a live array.
-        unsafe { copy_with_gain(empty.ptr(), output.ptr(), &meter, &steady(), 1) };
+        unsafe {
+            copy_with_gain(
+                empty.ptr(),
+                output.ptr(),
+                Cycle::UNKNOWN,
+                &meter,
+                &steady(),
+                1,
+                None,
+            )
+        };
         assert_eq!(meter.take_levels().input_peak, 0.0);
         assert!(out.iter().all(|&sample| sample == 0.0), "{out:?}");
+    }
+
+    /// `frames` stereo frames of a 1 kHz sine at 48 kHz, the same on both sides.
+    fn stereo_sine(frames: usize) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|n| {
+                let s = 0.5 * (std::f32::consts::TAU * 1000.0 * n as f32 / 48_000.0).sin();
+                [s, s]
+            })
+            .collect()
+    }
+
+    /// Plays `app` through a steady volume tap `cycles` times; the last output.
+    fn play(app: &[f32], meter: &TapMeter, glide: &Glide, cycles: usize) -> Vec<f32> {
+        let mut out = vec![9.0f32; app.len()];
+        for _ in 0..cycles {
+            let mut source = app.to_vec();
+            let mut input = List::new([&mut source], [2]);
+            let mut output = List::new([&mut out], [2]);
+            // SAFETY: both lists point at live arrays of the stated sizes.
+            unsafe {
+                copy_with_gain(
+                    input.ptr(),
+                    output.ptr(),
+                    Cycle::UNKNOWN,
+                    meter,
+                    glide,
+                    1,
+                    None,
+                )
+            };
+        }
+        out
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn a_volume_tap_plays_through_the_equalizer() {
+        // 960 frames: whole periods, so the buffers join into one sine.
+        let app = stereo_sine(960);
+        let meter = TapMeter::new(1.0);
+        meter.set_sample_rate(48_000.0);
+        let glide = steady();
+        let mut cut = EqGains::flat();
+        cut.0[5] = -12.0;
+        meter.set_equalizer(cut);
+        play(&app, &meter, &glide, 9);
+        meter.take_levels();
+        let out = play(&app, &meter, &glide, 1);
+        let db = 20.0 * (rms(&out) / rms(&app)).log10();
+        assert!((db + 12.0).abs() < 1.0, "the 1 kHz band cut: {db} dB");
+        let heard = meter.take_levels().input_peak;
+        assert!(heard < 0.25, "the level is measured after the cut: {heard}");
+
+        meter.set_equalizer(EqGains::flat());
+        let fade = fade_frames(48_000.0, usize::MAX) * 2;
+        let faded = play(&app, &meter, &glide, 1);
+        assert_ne!(faded[..fade], app[..fade], "fading out");
+        assert_eq!(faded[fade..], app[fade..], "flat again after the fade");
+        assert_eq!(play(&app, &meter, &glide, 1), app, "flat again: as played");
+    }
+
+    #[test]
+    fn a_tap_tuned_as_it_starts_filters_its_first_buffer_fully() {
+        let app = stereo_sine(960);
+        let meter = TapMeter::new(1.0);
+        meter.set_sample_rate(48_000.0);
+        let rock = crate::equalizer::EqPreset::Rock.gains();
+        meter.set_equalizer(rock);
+        let glide = steady();
+        glide.equalizer.lock().unwrap().follow(&meter, true);
+        let mut expected = vec![0.0; app.len()];
+        Equalizer::tuned(rock, 48_000.0).process(&app, 2, &mut expected);
+        assert_eq!(play(&app, &meter, &glide, 1), expected);
+    }
+
+    #[test]
+    fn a_flat_equalizer_leaves_the_sound_as_it_was() {
+        let app = stereo_sine(960);
+        let meter = TapMeter::new(1.0);
+        meter.set_sample_rate(48_000.0);
+        assert_eq!(play(&app, &meter, &steady(), 3), app);
+    }
+
+    #[test]
+    fn a_buffer_larger_than_the_scratch_plays_unfiltered() {
+        let app = stereo_sine(EQ_SCRATCH / 2 + 1);
+        let meter = TapMeter::new(1.0);
+        meter.set_sample_rate(48_000.0);
+        let mut cut = EqGains::flat();
+        cut.0[5] = -12.0;
+        meter.set_equalizer(cut);
+        assert_eq!(play(&app, &meter, &steady(), 2), app);
+        let fits = stereo_sine(EQ_SCRATCH / 2);
+        assert_ne!(
+            play(&fits, &meter, &steady(), 1),
+            fits,
+            "one frame less is filtered"
+        );
     }
 
     #[test]

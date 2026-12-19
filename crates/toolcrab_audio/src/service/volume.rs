@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use toolcrab_platform::equalizer::{BANDS, EqGains, EqPreset, MAX_BAND_DB};
 use toolcrab_platform::{AppId, AppIdKind, Capabilities, Capability, Pid, TapError};
 
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,24 @@ pub struct Setting {
         deserialize_with = "lenient_balance"
     )]
     pub balance: i32,
+    /// The app's own equalizer, saved as a preset id or `"custom"`; `None` follows the master
+    /// equalizer. Absent in older files, and an unknown id, follows.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "own_choice_id",
+        deserialize_with = "lenient_own_choice"
+    )]
+    pub equalizer: Option<EqChoice>,
+    /// The user's own curve in whole dB per band (`BAND_HZ` order), each within ±12; kept while
+    /// a preset plays or the app follows, so `EqChoice::Custom` returns to it. Unreadable: all
+    /// zeros.
+    #[serde(
+        default,
+        skip_serializing_if = "is_zero_curve",
+        deserialize_with = "lenient_curve"
+    )]
+    pub equalizer_custom: [i8; BANDS],
     /// `Level::before_zero`; not saved, so it lasts until Toolcrab quits.
     #[serde(skip)]
     pub before_zero: Option<u16>,
@@ -114,6 +133,164 @@ pub struct Setting {
 
 fn is_centre(balance: &i32) -> bool {
     *balance == 0
+}
+
+/// An app's equalizer: a named preset or the user's own curve (`Setting::equalizer_custom`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EqChoice {
+    Preset(EqPreset),
+    Custom,
+}
+
+impl Default for EqChoice {
+    fn default() -> Self {
+        Self::Preset(EqPreset::Flat)
+    }
+}
+
+impl From<EqPreset> for EqChoice {
+    fn from(preset: EqPreset) -> Self {
+        Self::Preset(preset)
+    }
+}
+
+impl EqChoice {
+    /// The id for settings and commands: the preset's id, or `"custom"`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Preset(preset) => preset.id(),
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "custom" => Some(Self::Custom),
+            id => EqPreset::from_id(id).map(Self::Preset),
+        }
+    }
+
+    /// Every id `from_id` takes: the presets in order, then `"custom"`.
+    pub fn ids() -> Vec<&'static str> {
+        EqPreset::ALL
+            .iter()
+            .map(|preset| preset.id())
+            .chain(["custom"])
+            .collect()
+    }
+}
+
+/// `db` clamped to one band's range, ±`MAX_BAND_DB`.
+pub fn band_db(db: i64) -> i8 {
+    let max = MAX_BAND_DB as i64;
+    db.clamp(-max, max) as i8
+}
+
+/// An equalizer as chosen: a preset or `EqChoice::Custom`, with the custom curve kept while a
+/// preset plays. The master equalizer is one; an app's own (`Setting::equalizer`) is another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EqSetting {
+    pub choice: EqChoice,
+    /// Whole dB per band (`BAND_HZ` order), each within ±12.
+    pub custom: [i8; BANDS],
+}
+
+impl EqSetting {
+    /// This equalizer playing `choice`; the custom curve stays.
+    pub fn with_choice(self, choice: impl Into<EqChoice>) -> Self {
+        Self {
+            choice: choice.into(),
+            ..self
+        }
+    }
+
+    /// This equalizer playing its custom curve with `band` (below `BANDS`) at `db` (clamped to
+    /// ±12). From a preset, the curve first becomes that preset's, so only one band moves.
+    pub fn with_band(self, band: usize, db: i64) -> Self {
+        let mut curve = self.bands();
+        curve[band] = band_db(db);
+        self.with_curve(curve.map(i64::from))
+    }
+
+    /// This equalizer playing the custom `curve` (each band clamped to ±12).
+    pub fn with_curve(self, curve: [i64; BANDS]) -> Self {
+        Self {
+            choice: EqChoice::Custom,
+            custom: curve.map(band_db),
+        }
+    }
+
+    /// The curve that plays, in whole dB: the preset's gains rounded, or the custom curve.
+    pub fn bands(&self) -> [i8; BANDS] {
+        match self.choice {
+            EqChoice::Preset(preset) => preset.gains().0.map(|db| band_db(db.round() as i64)),
+            EqChoice::Custom => self.custom,
+        }
+    }
+
+    /// The gains the tap plays (`bands` in dB).
+    pub fn gains(&self) -> EqGains {
+        match self.choice {
+            EqChoice::Preset(preset) => preset.gains(),
+            EqChoice::Custom => EqGains(self.custom.map(f32::from)),
+        }
+    }
+}
+
+pub(super) fn is_flat(choice: &EqChoice) -> bool {
+    *choice == EqChoice::default()
+}
+
+pub(super) fn is_zero_curve(curve: &[i8; BANDS]) -> bool {
+    curve.iter().all(|&db| db == 0)
+}
+
+pub(super) fn choice_id<S: serde::Serializer>(
+    choice: &EqChoice,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(choice.id())
+}
+
+fn own_choice_id<S: serde::Serializer>(
+    choice: &Option<EqChoice>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    choice_id(&choice.unwrap_or_default(), serializer)
+}
+
+/// A stored app choice: a known id is that choice; anything else follows the master (`None`).
+fn lenient_own_choice<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<EqChoice>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(EqChoice::from_id))
+}
+
+/// A stored master choice: a known id is that choice; anything else is the flat preset.
+pub(super) fn lenient_choice<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<EqChoice, D::Error> {
+    Ok(lenient_own_choice(deserializer)?.unwrap_or_default())
+}
+
+/// A stored curve: `BANDS` numbers, each rounded and clamped; anything else is all zeros.
+pub(super) fn lenient_curve<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[i8; BANDS], D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let curve = value
+        .as_array()
+        .filter(|bands| bands.len() == BANDS)
+        .and_then(|bands| {
+            // `as` saturates, and `band_db` clamps.
+            let dbs: Option<Vec<i8>> = bands
+                .iter()
+                .map(|db| db.as_f64().map(|db| band_db(db.round() as i64)))
+                .collect();
+            dbs?.try_into().ok()
+        });
+    Ok(curve.unwrap_or_default())
 }
 
 /// A stored balance: a number is rounded, clamped and snapped; anything else is the centre.
@@ -131,6 +308,8 @@ impl Default for Setting {
             volume: 100,
             muted: false,
             balance: 0,
+            equalizer: None,
+            equalizer_custom: [0; BANDS],
             before_zero: None,
         }
     }
@@ -194,7 +373,71 @@ impl Setting {
         }
     }
 
-    /// This setting with the volume at most `max`; the mute and the balance stay.
+    /// This setting with its own equalizer `choice` (a preset or `EqChoice::Custom`); the custom
+    /// curve stays.
+    pub fn with_equalizer(self, choice: impl Into<EqChoice>) -> Self {
+        Self {
+            equalizer: Some(choice.into()),
+            ..self
+        }
+    }
+
+    /// This setting following the master equalizer; its custom curve stays.
+    pub fn following(self) -> Self {
+        Self {
+            equalizer: None,
+            ..self
+        }
+    }
+
+    /// This setting playing its own custom curve with `band` (below `BANDS`) at `db` (clamped
+    /// to ±12), starting from the curve that plays with `master` (`equalizer_with`).
+    pub fn with_equalizer_band(self, band: usize, db: i64, master: EqSetting) -> Self {
+        self.with_eq(self.equalizer_with(master).with_band(band, db))
+    }
+
+    /// This setting playing the custom `curve` (each band clamped to ±12).
+    pub fn with_equalizer_curve(self, curve: [i64; BANDS]) -> Self {
+        self.with_eq(EqSetting::default().with_curve(curve))
+    }
+
+    /// This setting with `eq` as its own equalizer.
+    fn with_eq(self, eq: EqSetting) -> Self {
+        Self {
+            equalizer: Some(eq.choice),
+            equalizer_custom: eq.custom,
+            ..self
+        }
+    }
+
+    /// The equalizer that plays: the app's own, or `master` while it follows.
+    pub fn equalizer_with(&self, master: EqSetting) -> EqSetting {
+        match self.equalizer {
+            Some(choice) => EqSetting {
+                choice,
+                custom: self.equalizer_custom,
+            },
+            None => master,
+        }
+    }
+
+    /// This setting with `master`'s curve as its own while it follows; what `Shared::as_played`
+    /// gives the planner and the taps.
+    pub fn resolved(self, master: EqSetting) -> Self {
+        self.with_eq(self.equalizer_with(master))
+    }
+
+    /// The own curve that plays, in whole dB; a following setting is flat here (see `resolved`).
+    pub fn equalizer_bands(&self) -> [i8; BANDS] {
+        self.equalizer_with(EqSetting::default()).bands()
+    }
+
+    /// The gains the tap plays (`equalizer_bands` in dB).
+    pub fn equalizer_gains(&self) -> EqGains {
+        self.equalizer_with(EqSetting::default()).gains()
+    }
+
+    /// This setting with the volume at most `max`; the rest of the setting stays.
     pub fn capped(self, max: u16) -> Self {
         Self {
             volume: self.volume.min(max),
@@ -202,12 +445,26 @@ impl Setting {
         }
     }
 
-    /// True at 100 %, not muted and at the centre: the app needs no volume tap.
+    /// True when there is nothing to remember: 100 %, not muted, at the centre, following the
+    /// master equalizer and no custom curve.
     pub fn is_default(&self) -> bool {
         Setting {
             before_zero: None,
             ..*self
         } == Setting::default()
+    }
+
+    /// True when the app plays as it would untouched (100 %, not muted, at the centre, a flat
+    /// curve playing): it needs no volume tap. A custom curve kept under a preset does not count.
+    /// Asked of a `resolved` setting, so a following app hears the master.
+    pub fn plays_default(&self) -> bool {
+        Setting {
+            equalizer: None,
+            equalizer_custom: [0; BANDS],
+            ..*self
+        }
+        .is_default()
+            && self.equalizer_gains().is_flat()
     }
 
     /// The balance as the tap takes it, -1 (full left) to 1 (full right).
@@ -702,7 +959,7 @@ pub fn wanted_taps(
         .filter_map(|(app, pids)| {
             let ducked = duck.active && duckable(app, duck.calls);
             let (setting, duck_only) = match settings.get(app) {
-                Some(setting) if !setting.is_default() => (*setting, false),
+                Some(setting) if !setting.plays_default() => (*setting, false),
                 _ if routes.contains_key(app) => (Setting::default(), false),
                 _ if ducked
                     && !duck.elsewhere.contains(app)
@@ -1028,18 +1285,50 @@ mod tests {
     }
 
     #[test]
-    fn a_tap_is_needed_off_100_percent_or_off_centre() {
+    fn a_tap_is_needed_off_100_percent_off_centre_or_not_flat() {
         for volume in [0, 1, 50, 99, 100, 101, 200] {
             for balance in [-100, -5, 0, 5, 100] {
-                let setting = Setting::new(volume, false).with_balance(balance);
-                let needs_tap = volume != 100 || balance != 0;
-                assert_eq!(!setting.is_default(), needs_tap, "{volume}% {balance}");
+                for preset in [EqPreset::Flat, EqPreset::Rock, EqPreset::Vocal] {
+                    let setting = Setting::new(volume, false)
+                        .with_balance(balance)
+                        .with_equalizer(preset);
+                    let needs_tap = volume != 100 || balance != 0 || preset != EqPreset::Flat;
+                    let case = format!("{volume}% {balance} {preset:?}");
+                    assert_eq!(!setting.plays_default(), needs_tap, "{case}");
+                    assert!(!setting.is_default(), "an own choice is remembered: {case}");
+                }
             }
         }
+        for preset in EqPreset::ALL {
+            let setting = Setting::default().with_equalizer(preset);
+            assert_eq!(
+                setting.plays_default(),
+                preset == EqPreset::Flat,
+                "{preset:?}"
+            );
+            assert!(!setting.is_default(), "an own {preset:?} is remembered");
+            assert!(
+                setting.following().is_default(),
+                "{preset:?}, following again"
+            );
+        }
+        let snapped = Setting::new(100, false).with_balance(4);
+        assert!(snapped.plays_default(), "snapped to the centre");
+        assert!(snapped.is_default(), "snapped to the centre");
+        // Remembered but needs no tap: a custom curve kept under Flat, or a flat custom curve.
+        let mut curve = [0; BANDS];
+        curve[0] = 3;
+        let kept = Setting::default()
+            .with_equalizer_curve(curve)
+            .with_equalizer(EqPreset::Flat);
         assert!(
-            Setting::new(100, false).with_balance(4).is_default(),
-            "snapped to the centre"
+            kept.plays_default() && !kept.is_default(),
+            "kept under Flat"
         );
+        let flat_custom = Setting::default().with_equalizer_curve([0; BANDS]);
+        assert!(flat_custom.plays_default(), "a flat custom curve");
+        assert_eq!(flat_custom.equalizer, Some(EqChoice::Custom));
+        assert!(!flat_custom.is_default(), "Custom is remembered");
     }
 
     #[test]
@@ -1689,6 +1978,279 @@ mod tests {
             ),
             []
         );
+    }
+
+    #[test]
+    fn an_equalizer_preset_alone_keeps_a_tap_and_flat_lets_it_go() {
+        let apps = map(&[("a", pids_of(&[1]))]);
+        let plan_with = |setting: Setting, taps: &BTreeMap<String, TapTarget>| {
+            plan(
+                &apps,
+                &map(&[("a", setting)]),
+                &BTreeMap::new(),
+                taps,
+                &BTreeMap::new(),
+                Some("out"),
+                &Duck::NONE,
+            )
+        };
+        let rock = Setting::default().with_equalizer(EqPreset::Rock);
+        assert_eq!(
+            plan_with(rock, &BTreeMap::new()),
+            [Action::Create {
+                app: "a".into(),
+                target: target(&[1], "out"),
+                gain: 1.0,
+                duck_only: false
+            }]
+        );
+        let running = map(&[("a", target(&[1], "out"))]);
+        assert_eq!(
+            plan_with(rock.with_equalizer(EqPreset::Jazz), &running),
+            [Action::Gain {
+                app: "a".into(),
+                gain: 1.0
+            }],
+            "another preset keeps the tap as it is"
+        );
+        assert_eq!(
+            plan_with(rock.with_equalizer(EqPreset::Flat), &running),
+            [Action::Destroy { app: "a".into() }],
+            "back to flat: no longer needed"
+        );
+    }
+
+    #[test]
+    fn a_band_edit_starts_from_the_playing_curve_and_moves_one_band() {
+        let rock = Setting::new(80, true)
+            .with_balance(-40)
+            .with_equalizer(EqPreset::Rock);
+        let edited = rock.with_equalizer_band(0, -3, EqSetting::default());
+        assert_eq!(edited.equalizer, Some(EqChoice::Custom));
+        assert_eq!(edited.equalizer_custom, [-3, 4, 3, 1, -1, -1, 1, 3, 4, 5]);
+        assert_eq!(
+            (edited.volume, edited.muted, edited.balance),
+            (80, true, -40),
+            "the rest stays"
+        );
+        let edited = edited.with_equalizer_band(9, 2, EqSetting::default());
+        assert_eq!(edited.equalizer_custom, [-3, 4, 3, 1, -1, -1, 1, 3, 4, 2]);
+        let kept = edited.with_equalizer(EqPreset::Vocal);
+        assert_eq!(
+            kept.equalizer_custom, edited.equalizer_custom,
+            "kept under a preset"
+        );
+        assert_eq!(kept.equalizer_bands(), [-2, -2, -1, 1, 3, 4, 4, 2, 0, -1]);
+        assert_eq!(
+            kept.with_equalizer_band(5, 0, EqSetting::default())
+                .equalizer_custom,
+            [-2, -2, -1, 1, 3, 0, 4, 2, 0, -1],
+            "a new edit under a preset starts from that preset, not the kept curve"
+        );
+        for (db, stored) in [
+            (-12, -12),
+            (12, 12),
+            (-13, -12),
+            (13, 12),
+            (0, 0),
+            (i64::MIN, -12),
+            (i64::MAX, 12),
+        ] {
+            let edited = Setting::default().with_equalizer_band(4, db, EqSetting::default());
+            assert_eq!(edited.equalizer_custom[4], stored, "{db}");
+            assert_eq!(edited.equalizer_gains().0[4], f32::from(stored));
+        }
+        let wild = [i64::MIN, -13, -12, -1, 0, 1, 12, 13, i64::MAX, 5];
+        assert_eq!(
+            Setting::default()
+                .with_equalizer_curve(wild)
+                .equalizer_custom,
+            [-12, -12, -12, -1, 0, 1, 12, 12, 12, 5]
+        );
+    }
+
+    #[test]
+    fn a_following_app_plays_the_master_and_an_own_choice_replaces_it() {
+        let mut curve = [0; BANDS];
+        curve[2] = 6;
+        let rock = EqSetting::default().with_choice(EqPreset::Rock);
+        let masters = [
+            ("flat", EqSetting::default()),
+            ("rock", rock),
+            ("custom", EqSetting::default().with_curve(curve)),
+            (
+                "kept under flat",
+                EqSetting::default()
+                    .with_curve(curve)
+                    .with_choice(EqPreset::Flat),
+            ),
+        ];
+        let rounded = |preset: EqPreset| preset.gains().0.map(|db| band_db(db.round() as i64));
+        for (name, master) in masters {
+            let follows = Setting::default().resolved(master);
+            assert_eq!(follows.equalizer_bands(), master.bands(), "{name}");
+            assert_eq!(follows.equalizer_gains(), master.gains(), "{name}");
+            let flat = master.gains().is_flat();
+            assert_eq!(
+                follows.plays_default(),
+                flat,
+                "{name}: a tap only for a curve"
+            );
+            let own_flat = Setting::default()
+                .with_equalizer(EqPreset::Flat)
+                .resolved(master);
+            assert!(
+                own_flat.plays_default(),
+                "{name}: an own flat replaces the master"
+            );
+            let own_pop = Setting::new(70, false)
+                .with_equalizer(EqPreset::Pop)
+                .resolved(master);
+            assert_eq!(own_pop.equalizer_bands(), rounded(EqPreset::Pop), "{name}");
+            assert_eq!(own_pop.volume, 70, "{name}: the rest stays");
+            let own_custom = Setting::default()
+                .with_equalizer_curve([1; BANDS])
+                .resolved(master);
+            assert_eq!(
+                own_custom.equalizer_bands(),
+                [1; BANDS],
+                "{name}: never stacked"
+            );
+        }
+        let kept = Setting::default()
+            .with_equalizer_curve([2; BANDS])
+            .following();
+        assert_eq!(kept.equalizer, None);
+        assert_eq!(kept.equalizer_custom, [2; BANDS], "the own curve is kept");
+        assert!(kept.resolved(EqSetting::default()).plays_default());
+        assert_eq!(
+            kept.resolved(rock).equalizer_bands(),
+            rounded(EqPreset::Rock)
+        );
+        assert_eq!(
+            kept.with_equalizer(EqChoice::Custom)
+                .resolved(rock)
+                .equalizer_bands(),
+            [2; BANDS],
+            "back to its own curve"
+        );
+    }
+
+    #[test]
+    fn a_master_curve_taps_every_following_app_and_a_flat_master_none() {
+        let apps = map(&[
+            ("a", pids_of(&[1])),
+            ("b", pids_of(&[2])),
+            ("c", pids_of(&[3])),
+        ]);
+        let stored = map(&[
+            ("b", Setting::default().with_equalizer(EqPreset::Flat)),
+            ("c", Setting::new(50, false)),
+        ]);
+        let resolved = |master: EqSetting| -> BTreeMap<String, Setting> {
+            apps.keys()
+                .map(|app| {
+                    let setting = stored.get(app).copied().unwrap_or_default();
+                    (app.clone(), setting.resolved(master))
+                })
+                .collect()
+        };
+        let wanted = |master: EqSetting| -> Vec<String> {
+            wanted_taps(
+                &apps,
+                &resolved(master),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                Some("out"),
+                &Duck::NONE,
+            )
+            .into_keys()
+            .collect()
+        };
+        assert_eq!(wanted(EqSetting::default()), ["c"], "flat: only the volume");
+        assert_eq!(
+            wanted(EqSetting::default().with_curve([0; BANDS])),
+            ["c"],
+            "a flat custom master"
+        );
+        assert_eq!(
+            wanted(EqSetting::default().with_choice(EqPreset::Vocal)),
+            ["a", "c"],
+            "the app without a setting follows; the own flat does not"
+        );
+    }
+
+    #[test]
+    fn a_band_moved_while_following_starts_from_the_master_curve() {
+        let mut curve = [0; BANDS];
+        curve[9] = -4;
+        let master = EqSetting::default()
+            .with_curve(curve)
+            .with_choice(EqPreset::Jazz);
+        let jazz = master.bands();
+        let moved = Setting::new(60, false).with_equalizer_band(0, 5, master);
+        assert_eq!(moved.equalizer, Some(EqChoice::Custom));
+        let mut expected = jazz;
+        expected[0] = 5;
+        assert_eq!(
+            moved.equalizer_custom, expected,
+            "the preset that plays, not the kept curve"
+        );
+        assert_eq!(moved.volume, 60);
+        let master_custom = master.with_choice(EqChoice::Custom);
+        let moved = Setting::default().with_equalizer_band(5, 2, master_custom);
+        let mut expected = master_custom.custom;
+        expected[5] = 2;
+        assert_eq!(moved.equalizer_custom, expected, "the master's own curve");
+        let own = Setting::default().with_equalizer(EqPreset::Rock);
+        assert_eq!(
+            own.with_equalizer_band(1, 0, master).equalizer_custom,
+            own.with_equalizer_band(1, 0, EqSetting::default())
+                .equalizer_custom,
+            "an own choice ignores the master"
+        );
+        let edited = master.with_band(9, 99);
+        assert_eq!(edited.choice, EqChoice::Custom);
+        let mut expected = jazz;
+        expected[9] = 12;
+        assert_eq!(
+            edited.custom, expected,
+            "the master under a preset, clamped"
+        );
+    }
+
+    #[test]
+    fn only_a_playing_curve_wants_a_tap_but_a_kept_one_is_remembered() {
+        let mut one = [0; BANDS];
+        one[3] = 1;
+        let custom = Setting::default().with_equalizer_curve(one);
+        assert!(
+            !custom.plays_default() && !custom.is_default(),
+            "custom, not flat"
+        );
+        let zeros = Setting::default().with_equalizer_curve([0; BANDS]);
+        assert!(zeros.plays_default(), "custom but flat");
+        assert!(!zeros.is_default(), "the custom choice is remembered");
+        let kept = custom.with_equalizer(EqPreset::Flat);
+        assert!(kept.plays_default(), "a kept curve under Flat plays flat");
+        assert!(!kept.is_default(), "but is remembered");
+        assert!(!custom.with_equalizer(EqPreset::Pop).plays_default());
+        assert!(
+            !Setting::new(99, false)
+                .with_equalizer_curve([0; BANDS])
+                .plays_default()
+        );
+        for (setting, wants) in [(custom, true), (zeros, false), (kept, false)] {
+            let wanted = wanted_taps(
+                &map(&[("a", pids_of(&[1]))]),
+                &map(&[("a", setting)]),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                Some("out"),
+                &Duck::NONE,
+            );
+            assert_eq!(wanted.contains_key("a"), wants, "{setting:?}");
+        }
     }
 
     #[test]

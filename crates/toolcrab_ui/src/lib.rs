@@ -672,6 +672,7 @@ gpui_kit_assets::icon_assets!(
         MicOff,
         Coffee,
         SlidersHorizontal,
+        SlidersVertical,
         RemoveFormatting,
         Pipette,
         Gauge,

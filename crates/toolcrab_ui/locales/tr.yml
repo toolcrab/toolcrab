@@ -209,6 +209,10 @@ settings:
         label: "Satır sırası"
       listen_mic:
         label: "Mikrofon seviyesini göster"
+      layout:
+        label: "Mikser düzeni"
+      strip_scroll_to_panel:
+        label: "Bir kanal seçildiğinde kanal paneline kaydır"
       allow_call_apps:
         label: "Arama uygulamalarında ses denetimine izin ver"
       boost_above_100:
@@ -495,6 +499,12 @@ settings:
     order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da %{alt}%{shift}↑ / %{alt}%{shift}↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."
     reset_order: "Otomatik sıraya sıfırla"
     listen_mic_description: "Ses paneli ekrandayken mikrofonu ölçer. Kapalı: panel mikrofonu dinlemez; başlatılan bir dikte yine de kaydeder."
+    layout_description:
+      macos: "Satırlar: her uygulama için bir satır. Kanallar: bir mikser masasındaki gibi yan yana dikey sürgüler. Ada ve pencere bu seçimi izler; menü çubuğu paneli her zaman satırları gösterir."
+      others: "Satırlar: her uygulama için bir satır. Kanallar: bir mikser masasındaki gibi yan yana dikey sürgüler. Ada ve pencere bu seçimi izler; %{tray} paneli her zaman satırları gösterir."
+    layout_rows: "Satırlar"
+    layout_strips: "Kanallar"
+    strip_scroll_to_panel_description: "Bir kanalı seçmek, dengenin ve ekolayzerin olduğu paneline kaydırır. Kapalı: görünüm olduğu yerde kalır."
     allow_call_apps_description: "Zoom, Teams, FaceTime ve diğer arama uygulamaları her uygulama gibi denetlenebilir ve dikte ederken sesleri kısılır. Bu, aramalarda yankı engellemeyi bozabilir. Kapalı: bunlara hiç dokunulmaz."
     boost_above_100_description: "Bir uygulama iki katına kadar yüksek sesli yapılabilir. Bu durumda sesi yaklaşık 20–40 ms gecikir: videolarda ses görüntüden kayar, oyunlarda ve aramalarda fark edilir. %100'ün üzerindeyken Windows ses düzeyi karıştırıcısı onu neredeyse %0'da gösterir ve Toolcrab beklenmedik şekilde kapanırsa uygulama, Toolcrab yeniden başlayana kadar neredeyse sessiz kalır. %100 veya altındaki uygulamalar etkilenmez. Kapalı: en fazla %100."
     volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır."
@@ -1203,6 +1213,11 @@ audio:
     reset: "%100'e sıfırla (R)"
     slider: "Ses düzeyi (← → 5'er, %{shift_key} ile 1'er; ↑ ↓ seç)"
     balance: "Denge: %{balance}"
+    equalizer: "Ekolayzer: %{preset}"
+  strip:
+    select: "Bu kanalı seç"
+    deselect: "Seçimi kaldır"
+    fader: "Ses düzeyi (↑ ↓ 5'er, %{shift_key} ile 1'er; ← → seç)"
   balance:
     tooltip: "Denge"
     centre: "Orta"
@@ -1212,6 +1227,20 @@ audio:
     right_side: "Sağ"
     reset: "Sıfırla"
     reset_tooltip: "Dengeyi ortala"
+  equalizer:
+    flat: "Düz"
+    rock: "Rock"
+    pop: "Pop"
+    jazz: "Caz"
+    classical: "Klasik"
+    bass_boost: "Bas artırma"
+    treble_boost: "Tiz artırma"
+    vocal: "Vokal"
+    custom: "Özel"
+    default: "Varsayılan"
+    default_tooltip: "Tüm uygulamalar için ekolayzeri izle"
+    reset: "Sıfırla"
+    reset_tooltip: "Tüm bantları 0 dB yap"
   device:
     system_default: "Sistem varsayılanı"
     not_connected: "%{name} (bağlı değil)"
@@ -1233,6 +1262,7 @@ audio:
     microphone: "Mikrofon"
     listen: "Mikrofon seviyesini dinle"
     stop_listening: "Dinlemeyi durdur"
+    equalizer: "Tüm uygulamalar için ekolayzer: %{preset}"
   input:
     none: "Giriş yok"
     tooltip: "Giriş: %{name} — değiştirmek için tıklayın"

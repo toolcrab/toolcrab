@@ -215,6 +215,10 @@ settings:
         label: "Ordem das linhas"
       listen_mic:
         label: "Mostrar o nível do microfone"
+      layout:
+        label: "Layout do mixer"
+      strip_scroll_to_panel:
+        label: "Rolar até o painel do canal ao selecionar um canal"
       allow_call_apps:
         label: "Permitir o controle de volume de apps de chamadas"
       boost_above_100:
@@ -501,6 +505,12 @@ settings:
     order_description: "Arraste um app pelo ícone ou pelo nome (ou pressione %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir sua própria ordem; os apps que você não posicionou vêm depois, na ordem automática."
     reset_order: "Redefinir para a ordem automática"
     listen_mic_description: "O painel de som mede o microfone enquanto está na tela. Desligado: o painel não escuta o microfone; um ditado que você iniciar grava mesmo assim."
+    layout_description:
+      macos: "Linhas: uma linha por app. Canais: faders verticais lado a lado, como numa mesa de som. A ilha e a janela seguem esta opção; o painel da barra de menus sempre mostra linhas."
+      others: "Linhas: uma linha por app. Canais: faders verticais lado a lado, como numa mesa de som. A ilha e a janela seguem esta opção; o painel da %{tray} sempre mostra linhas."
+    layout_rows: "Linhas"
+    layout_strips: "Canais"
+    strip_scroll_to_panel_description: "Selecionar um canal rola até o painel dele, com o balanço e o equalizador. Desligado: a visualização fica onde está."
     allow_call_apps_description: "Zoom, Teams, FaceTime e outros apps de chamadas podem ser controlados como qualquer app e ficam mais baixos enquanto você dita. Isso pode prejudicar o cancelamento de eco nas chamadas. Desligado: eles nunca são alterados."
     boost_above_100_description: "Um app pode ficar até duas vezes mais alto. O som dele passa a chegar uns 20–40 ms atrasado: em vídeos, imagem e som saem de sincronia, e dá para sentir em jogos e chamadas. Enquanto ele estiver acima de 100 %, o mixer de volume do Windows o mostra em quase 0 %, e se o Toolcrab parar inesperadamente, o app fica quase mudo até o Toolcrab abrir de novo. Apps em 100 % ou menos não são afetados. Desligado: no máximo 100 %."
     volumes_description: "Os volumes que você alterou são lembrados por app."
@@ -1237,6 +1247,11 @@ audio:
     reset: "Redefinir para 100% (R)"
     slider: "Volume (← → de 5 em 5, %{shift_key} de 1 em 1; ↑ ↓ selecionam)"
     balance: "Balanço: %{balance}"
+    equalizer: "Equalizador: %{preset}"
+  strip:
+    select: "Selecionar este canal"
+    deselect: "Limpar a seleção"
+    fader: "Volume (↑ ↓ de 5 em 5, %{shift_key} de 1 em 1; ← → selecionam)"
   balance:
     tooltip: "Balanço"
     centre: "Centro"
@@ -1246,6 +1261,20 @@ audio:
     right_side: "D"
     reset: "Redefinir"
     reset_tooltip: "Centralizar o balanço"
+  equalizer:
+    flat: "Plano"
+    rock: "Rock"
+    pop: "Pop"
+    jazz: "Jazz"
+    classical: "Clássica"
+    bass_boost: "Mais graves"
+    treble_boost: "Mais agudos"
+    vocal: "Voz"
+    custom: "Personalizado"
+    default: "Padrão"
+    default_tooltip: "Seguir o equalizador para todos os apps"
+    reset: "Redefinir"
+    reset_tooltip: "Colocar todas as bandas em 0 dB"
   device:
     system_default: "Padrão do sistema"
     not_connected: "%{name} (não conectado)"
@@ -1267,6 +1296,7 @@ audio:
     microphone: "Microfone"
     listen: "Ouvir o nível do microfone"
     stop_listening: "Parar de ouvir"
+    equalizer: "Equalizador para todos os apps: %{preset}"
   input:
     none: "Sem entrada"
     tooltip: "Entrada: %{name} — clique para alternar"

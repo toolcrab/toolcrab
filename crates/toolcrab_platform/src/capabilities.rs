@@ -77,6 +77,9 @@ pub struct Capabilities {
     /// Choosing the default output device (`AudioSource::set_default_output`); offered only
     /// with `per_app_volume`.
     pub output_choice: Support,
+    /// An equalizer preset on one app's sound, played by its volume tap
+    /// (`TapMeter::set_equalizer`); offered only with `per_app_volume`.
+    pub app_equalizer: Support,
     /// Where the text caret of the focused app is (`caret`), for placing a window by it.
     pub caret_position: Support,
     /// Bringing another app to the front (`activate_app`).
@@ -122,6 +125,7 @@ pub enum Capability {
     DelayedBoost,
     AppOutput,
     OutputChoice,
+    AppEqualizer,
     CaretPosition,
     AppActivation,
     SystemSound,
@@ -131,7 +135,7 @@ pub enum Capability {
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 31] = [
+    pub const ALL: [Capability; 32] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -158,6 +162,7 @@ impl Capability {
         Capability::DelayedBoost,
         Capability::AppOutput,
         Capability::OutputChoice,
+        Capability::AppEqualizer,
         Capability::CaretPosition,
         Capability::AppActivation,
         Capability::SystemSound,
@@ -194,6 +199,7 @@ impl Capability {
             Capability::DelayedBoost => "delayed_boost",
             Capability::AppOutput => "app_output",
             Capability::OutputChoice => "output_choice",
+            Capability::AppEqualizer => "app_equalizer",
             Capability::CaretPosition => "caret_position",
             Capability::AppActivation => "app_activation",
             Capability::SystemSound => "system_sound",
@@ -211,7 +217,8 @@ impl Capability {
             | Capability::InputChoice
             | Capability::AppBoost
             | Capability::AppOutput
-            | Capability::OutputChoice => Some(Capability::PerAppVolume),
+            | Capability::OutputChoice
+            | Capability::AppEqualizer => Some(Capability::PerAppVolume),
             Capability::DelayedBoost => Some(Capability::AppBoost),
             _ => None,
         }
@@ -444,6 +451,7 @@ impl Capabilities {
             delayed_boost: support,
             app_output: support,
             output_choice: support,
+            app_equalizer: support,
             caret_position: support,
             app_activation: support,
             system_sound: support,
@@ -481,6 +489,7 @@ impl Capabilities {
             Capability::DelayedBoost => self.delayed_boost,
             Capability::AppOutput => self.app_output,
             Capability::OutputChoice => self.output_choice,
+            Capability::AppEqualizer => self.app_equalizer,
             Capability::CaretPosition => self.caret_position,
             Capability::AppActivation => self.app_activation,
             Capability::SystemSound => self.system_sound,
@@ -527,6 +536,7 @@ impl Capabilities {
             Capability::DelayedBoost => &mut self.delayed_boost,
             Capability::AppOutput => &mut self.app_output,
             Capability::OutputChoice => &mut self.output_choice,
+            Capability::AppEqualizer => &mut self.app_equalizer,
             Capability::CaretPosition => &mut self.caret_position,
             Capability::AppActivation => &mut self.app_activation,
             Capability::SystemSound => &mut self.system_sound,
@@ -538,7 +548,7 @@ impl Capabilities {
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 31] {
+    pub fn entries(&self) -> [(&'static str, Support); 32] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -567,6 +577,7 @@ impl Capabilities {
             delayed_boost,
             app_output,
             output_choice,
+            app_equalizer,
             caret_position,
             app_activation,
             system_sound,
@@ -600,6 +611,7 @@ impl Capabilities {
             ("delayed_boost", delayed_boost),
             ("app_output", app_output),
             ("output_choice", output_choice),
+            ("app_equalizer", app_equalizer),
             ("caret_position", caret_position),
             ("app_activation", app_activation),
             ("system_sound", system_sound),
@@ -752,6 +764,7 @@ mod tests {
             Capability::DelayedBoost,
             Capability::AppOutput,
             Capability::OutputChoice,
+            Capability::AppEqualizer,
         ] {
             assert!(Capabilities::ALL.offers(Some(level)));
             assert!(!no_mixer.offers(Some(level)), "{level:?} without the mixer");
@@ -827,6 +840,20 @@ mod tests {
         };
         assert_eq!(capabilities().system_sound, expected);
         assert_eq!(Capability::SystemSound.requires(), None);
+    }
+
+    #[test]
+    fn an_app_equalizer_is_offered_only_on_macos_and_only_with_per_app_volume() {
+        assert_eq!(
+            capabilities().offers(Some(Capability::AppEqualizer)),
+            cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            Capability::AppEqualizer.requires(),
+            Some(Capability::PerAppVolume)
+        );
+        let no_mixer = capabilities().with(Capability::PerAppVolume, Support::Absent);
+        assert!(!no_mixer.offers(Some(Capability::AppEqualizer)));
     }
 
     #[test]

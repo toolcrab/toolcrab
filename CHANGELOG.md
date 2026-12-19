@@ -7,6 +7,61 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Per-app audio (macOS): an equalizer for one app. The Equalizer button in an app's mixer row,
+  next to Balance, opens a row of presets under it: Flat, Rock, Pop, Jazz, Classical, Bass
+  boost, Treble boost, Vocal and Custom (the app's own curve), and under them ten band sliders
+  (31 Hz to 16 kHz, -12 to +12 dB) that show the curve playing; dragging one changes the sound
+  live and turns the choice to Custom; Reset after the presets sets the Custom curve back to
+  0 dB. A click changes the sound at once, gliding over a few milliseconds so it never clicks;
+  the button is highlighted while the sound is not flat, and the choice is remembered with the
+  app's volume. Agents and the command line can use `audio.equalizer` (`toolcrab audio
+  equalizer Music bass_boost`, or `--bands` with ten values in dB for an own curve);
+  `audio.list` shows each app's choice and the curve it plays. Linux and Windows do not have it
+  yet; an equalizer saved on a Mac is kept there but not played.
+- Per-app audio: a new mixer layout, Strips, now the default (Rows can be chosen in Settings →
+  Audio → Mixer layout). The island and the main window show vertical channel strips side by
+  side, like a hardware mixer: Speakers and Mic always at the left (the header's
+  device-controls button is for rows only; the Mic level still waits for its listen button,
+  which sits beside the Mic's mute button and turns green while on), then one strip per app (scrolling sideways when they do not
+  fit), each with its name, a level meter beside a fader with marks at +6, +4, 0, -6, -12, -20
+  and -40 dB, the volume and its dB, and icon buttons to mute it and to select it (the selected
+  strip gets a thick green frame; ← → move the selection, ↑ ↓ change its volume, M mutes it,
+  R sets an app back to 100 %). The selected strip opens a panel under the strips with its icon
+  and full name: for an app, Reset to 100 %, play / pause, its output device, its balance and
+  its equalizer; for Speakers, the output device, the device balance and the master equalizer
+  (each where the system and the app offer it); selecting it again closes the panel. With
+  Settings → Audio → Scroll to the strip's panel when a strip is selected (shown in Strips,
+  on by default) selecting a strip also glides the page smoothly until its panel shows (it
+  jumps when the system asks to reduce motion; your own scroll stops it). The output picker,
+  the input picker and the sort button (playing apps first) share one line right above the
+  strips, with a thin line between each. Drag an app strip by its name sideways to put the
+  apps in your own order: an accent line shows where it lands, the dragged strip dims, the
+  strips scroll near their ends, Esc or a release outside the strips changes nothing; ⌥⇧← and
+  ⌥⇧→ move the selected app strip one place. It is the same order the rows use. The whole layout scrolls up and down when the window or the island is too short.
+  Over the app strips an up-down scroll moves the page and a sideways one (a trackpad swipe,
+  Shift + wheel, a sideways wheel) moves the strips. The menu-bar panel always shows rows. A wide app row now shows the dB after the percent, such as `50% (−12 dB)`; on macOS
+  the Speakers and Mic volumes show the device's own dB too, in the strips and in wide rows.
+- Per-app audio (macOS): a master equalizer that every app plays unless it has its own choice;
+  an app's own choice, Flat included, replaces the master curve rather than adding to it. While
+  the master is Flat nothing changes and the sound plays directly, and an app that only follows
+  it while playing to its own device (AirPlay, HDMI) is left alone there. In the mixer's rows the
+  Speakers row has an equalizer button that opens the master's presets and band sliders under
+  it, and an app's equalizer row starts with Default, which has the app follow the master (its
+  sliders then show the master curve; moving one gives the app its own Custom curve). Agents
+  and the command line can use `audio.master_equalizer` (`toolcrab audio master-equalizer
+  rock`, or `--bands`), and `toolcrab audio equalizer Music default` has an app follow the
+  master again; `audio.status` shows the master, and `audio.list` shows `default` for an app
+  that follows it. Settings → Reset all keeps every equalizer; `audio.reset` for one app has it
+  follow the master again, and without an app it also sets the master back to Flat.
+
+### Fixed
+
+- Per-app audio (macOS): an app whose volume Toolcrab changes could start to crackle after a
+  couple of hours of play. Its sound now always keeps in step with the output device, and if it
+  still starts to break up, Toolcrab sets up that app's volume control again by itself.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

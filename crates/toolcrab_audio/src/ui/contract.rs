@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{AnyView, App, Entity, Global, Subscription, Window};
+use gpui::{AnyView, App, Entity, Global, SharedString, Subscription, Window};
 use gpui_component::button::Button;
 use gpui_component::{Disableable, Sizable};
 use serde_json::json;
@@ -17,7 +17,7 @@ use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, Presentation, QuickItem, Section, ShowSection, host, key, t};
 
 use super::{AudioModel, MIC_MUTE_ID, OUTPUT_ID, OUTPUT_MUTE_ID, logic};
-use crate::{AudioFeature, AudioHandle, AudioSettings, SortMode};
+use crate::{AudioFeature, AudioHandle, AudioSettings, MixerLayout, SortMode};
 
 const ID: &str = "audio";
 const OUTPUT_WIDGET: &str = "output";
@@ -71,6 +71,39 @@ fn apply_device_controls(cx: &mut App) {
     let open = audio_settings(cx).device_controls_open;
     model(cx).read(cx).handle().set_device_controls_open(open);
     model(cx).update(cx, |_, cx| cx.notify());
+}
+
+/// Gives the mixer the saved `[audio] layout`.
+fn apply_layout(cx: &mut App) {
+    let layout = audio_settings(cx).layout();
+    model(cx).update(cx, |model, cx| model.set_layout(layout, cx));
+}
+
+/// Gives the mixer the saved `[audio] strip_scroll_to_panel`.
+fn apply_strip_scroll_to_panel(cx: &mut App) {
+    let on = audio_settings(cx).strip_scroll_to_panel;
+    model(cx).update(cx, |model, _| model.set_strip_scroll_to_panel(on));
+}
+
+/// Saves `[audio] strip_selected` (empty for none), chosen in the strips layout.
+fn save_strip_selected(key: Option<String>, cx: &mut App) {
+    host::update(cx, |settings| {
+        settings.set_key(ID, "strip_selected", key.unwrap_or_default())
+    });
+}
+
+/// Gives the mixer the saved `[audio] strip_selected`.
+fn apply_strip_selected(cx: &mut App) {
+    let key = audio_settings(cx).strip_selected();
+    model(cx).update(cx, |model, cx| model.set_strip_selected(key, cx));
+}
+
+/// The label of a layout in the Settings dropdown.
+fn layout_label(layout: MixerLayout) -> String {
+    match layout {
+        MixerLayout::Rows => t!("settings.audio.layout_rows"),
+        MixerLayout::Strips => t!("settings.audio.layout_strips"),
+    }
 }
 
 /// Gives the service the saved `[audio] allow_call_apps`.
@@ -183,6 +216,7 @@ impl FeatureUi for AudioFeatureUi {
     fn install(&self, cx: &mut App) {
         let model = AudioModel::new(self.handle.clone(), cx);
         let audio_config = audio_settings(cx);
+        let (layout, strip_selected) = (audio_config.layout(), audio_config.strip_selected());
         model.update(cx, |model, cx| {
             model.set_sort_mode(audio_config.sort_mode(), cx);
             model.set_on_sort_change(Rc::new(save_sort_mode));
@@ -194,6 +228,10 @@ impl FeatureUi for AudioFeatureUi {
                 .handle()
                 .set_device_controls_open(audio_config.device_controls_open);
             model.set_on_controls_change(Rc::new(save_device_controls));
+            model.set_layout(layout, cx);
+            model.set_strip_selected(strip_selected, cx);
+            model.set_strip_scroll_to_panel(audio_config.strip_scroll_to_panel);
+            model.set_on_strip_select(Rc::new(save_strip_selected));
             model
                 .handle()
                 .set_call_apps_allowed(audio_config.allow_call_apps);
@@ -216,7 +254,10 @@ impl FeatureUi for AudioFeatureUi {
 
     fn first_height(&self, cx: &App) -> f32 {
         let width = host::expected_width(cx, Presentation::Popover, None);
-        cx.global::<AudioUi>().0.read(cx).wanted_height(width)
+        cx.global::<AudioUi>()
+            .0
+            .read(cx)
+            .wanted_height(width, Presentation::Popover)
     }
 
     fn popover_screen_fraction(&self) -> f32 {
@@ -231,7 +272,7 @@ impl FeatureUi for AudioFeatureUi {
     ) -> Option<Section> {
         let model = model(cx);
         let expected = host::expected_width(cx, at.presentation, None);
-        Some(super::section(model, expected, window, cx))
+        Some(super::section(model, expected, at.presentation, window, cx))
     }
 
     fn quick_items(&self) -> Vec<QuickSpec> {
@@ -327,6 +368,9 @@ fn live(key: &str) -> Option<fn(&mut App)> {
         "order" => Some(apply_mixer_order),
         "listen_mic" => Some(apply_listen_mic),
         "device_controls_open" => Some(apply_device_controls),
+        "layout" => Some(apply_layout),
+        "strip_selected" => Some(apply_strip_selected),
+        "strip_scroll_to_panel" => Some(apply_strip_scroll_to_panel),
         "allow_call_apps" => Some(apply_allow_call_apps),
         "boost_above_100" => Some(apply_boost_above_100),
         _ => None,
@@ -352,8 +396,8 @@ fn volumes_description(settings: &Settings) -> &'static str {
     }
 }
 
-/// The mixer order, listening, call-app and boost switches, and a reset of every remembered
-/// volume.
+/// The mixer order, its layout (with the strips' scroll switch only while it is strips), the
+/// listening, call-app and boost switches, and a reset of every remembered volume.
 fn audio_group(settings: &Settings) -> Group {
     let reset_field = Control::custom("reset-volumes", |options, _, cx| {
         let running = host::is_running(cx, ID);
@@ -366,10 +410,7 @@ fn audio_group(settings: &Settings) -> Group {
                 "settings.audio.reset_volumes_tooltip"
             )))
             .on_click(|_, window, cx| {
-                let handle = cx.global::<AudioUi>().0.read(cx).handle().clone();
-                if let Err(error) = handle.reset(None) {
-                    log::error!("{error}");
-                }
+                cx.global::<AudioUi>().0.read(cx).handle().reset_volumes();
                 window.refresh();
             })
             .into_any_element()
@@ -390,6 +431,27 @@ fn audio_group(settings: &Settings) -> Group {
                 window.refresh();
             })
             .into_any_element()
+    });
+    let layout_options = MixerLayout::ALL
+        .into_iter()
+        .map(|layout| {
+            (
+                SharedString::from(layout.as_config()),
+                SharedString::from(layout_label(layout)),
+            )
+        })
+        .collect();
+    let layout_field = Control::words("audio.layout", layout_options, |cx| {
+        SharedString::from(cx.global::<AudioUi>().0.read(cx).layout().as_config())
+    });
+    let saved = host::read_section::<AudioSettings>(settings, ID).0;
+    let scroll_row = (saved.layout() == MixerLayout::Strips).then(|| {
+        let field = Control::switch("audio.strip_scroll_to_panel", |cx| {
+            audio_settings(cx).strip_scroll_to_panel
+        });
+        Row::new(Text::SettingLabel("audio.strip_scroll_to_panel"), field).description(Text::Key(
+            key!("settings.audio.strip_scroll_to_panel_description"),
+        ))
     });
     let listen_field = Control::switch("audio.listen_mic", |cx| {
         cx.global::<AudioUi>().0.read(cx).handle().mic_listening()
@@ -413,6 +475,11 @@ fn audio_group(settings: &Settings) -> Group {
             Row::new(Text::SettingLabel("audio.order"), order_field)
                 .description(Text::Key(key!("settings.audio.order_description"))),
         )
+        .row(
+            Row::new(Text::SettingLabel("audio.layout"), layout_field)
+                .description(Text::Key(key!("settings.audio.layout_description"))),
+        )
+        .rows(scroll_row)
         .row(
             Row::new(Text::SettingLabel("audio.listen_mic"), listen_field)
                 .description(Text::Key(key!("settings.audio.listen_mic_description")))
@@ -493,8 +560,11 @@ mod tests {
     }
 
     #[test]
-    fn only_sort_order_listening_controls_call_apps_and_boost_apply_live() {
+    fn only_sort_order_layout_selection_scroll_listening_controls_call_apps_and_boost_apply_live() {
         assert!(live("boost_above_100").is_some());
+        assert!(live("layout").is_some());
+        assert!(live("strip_selected").is_some());
+        assert!(live("strip_scroll_to_panel").is_some());
         assert!(live("sort").is_some());
         assert!(live("order").is_some());
         assert!(live("listen_mic").is_some());
@@ -508,6 +578,8 @@ mod tests {
             "order.x",
             "allow_call_apps ",
             "device_controls",
+            "Layout",
+            "strip",
         ] {
             assert!(live(key).is_none(), "{key:?}");
         }
@@ -542,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_lists_sort_order_listening_call_apps_boost_then_volumes() {
+    fn the_page_lists_sort_order_layout_scroll_listening_call_apps_boost_then_volumes() {
         let page = ui().settings_page().unwrap();
         assert_eq!(
             (page.id, page.rank, page.icon),
@@ -556,13 +628,15 @@ mod tests {
             [
                 Text::SettingLabel("audio.sort"),
                 Text::SettingLabel("audio.order"),
+                Text::SettingLabel("audio.layout"),
+                Text::SettingLabel("audio.strip_scroll_to_panel"),
                 Text::SettingLabel("audio.listen_mic"),
                 Text::SettingLabel("audio.allow_call_apps"),
                 Text::SettingLabel("audio.boost_above_100"),
                 Text::SettingLabel("audio.volumes"),
             ]
         );
-        let boost = &groups[0].rows[4];
+        let boost = &groups[0].rows[6];
         assert_eq!(
             boost.needs,
             Some(toolcrab_platform::Capability::DelayedBoost),
@@ -581,6 +655,66 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn the_strip_scroll_switch_follows_the_layout_dropdown_only_in_strips() {
+        let page = ui().settings_page().unwrap();
+        let labels = |layout: Option<&str>| {
+            let mut settings = Settings::default();
+            if let Some(layout) = layout {
+                settings.set_key(ID, "layout", layout);
+            }
+            let groups = (page.groups)(&settings, &toolcrab_platform::Capabilities::ALL);
+            groups[0]
+                .rows
+                .iter()
+                .map(|row| row.label.clone())
+                .collect::<Vec<_>>()
+        };
+        let scroll = Text::SettingLabel("audio.strip_scroll_to_panel");
+        let rows = labels(Some("rows"));
+        assert!(!rows.contains(&scroll), "hidden in rows");
+        for layout in [None, Some("strips"), Some("sideways")] {
+            let strips = labels(layout);
+            let at = strips
+                .iter()
+                .position(|label| *label == Text::SettingLabel("audio.layout"))
+                .unwrap();
+            assert_eq!(
+                strips[at + 1],
+                scroll,
+                "{layout:?}: right after the layout dropdown"
+            );
+            assert_eq!(strips.len(), rows.len() + 1, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn the_layout_dropdown_offers_rows_then_strips_by_their_config_words() {
+        let page = ui().settings_page().unwrap();
+        let groups = (page.groups)(&Settings::default(), &toolcrab_platform::Capabilities::ALL);
+        let Control::Dropdown {
+            setting, options, ..
+        } = &groups[0].rows[2].control
+        else {
+            panic!("the layout row is a dropdown");
+        };
+        assert_eq!(*setting, "audio.layout");
+        let options: Vec<_> = options
+            .iter()
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+            .collect();
+        assert_eq!(
+            options,
+            [
+                ("rows".to_string(), "Rows".to_string()),
+                ("strips".to_string(), "Strips".to_string())
+            ]
+        );
+        for (value, _) in &options {
+            assert_eq!(MixerLayout::from_config(value).as_config(), value);
+        }
     }
 
     #[test]

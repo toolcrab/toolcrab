@@ -217,6 +217,10 @@ settings:
         label: "Row order"
       listen_mic:
         label: "Show the microphone level"
+      layout:
+        label: "Mixer layout"
+      strip_scroll_to_panel:
+        label: "Scroll to the strip's panel when a strip is selected"
       allow_call_apps:
         label: "Allow volume control for call apps"
       boost_above_100:
@@ -503,6 +507,12 @@ settings:
     order_description: "Drag an app by its icon or name (or press %{alt}%{shift}↑ / %{alt}%{shift}↓) to set your own order; apps you have not placed follow it in the automatic order."
     reset_order: Reset to automatic order
     listen_mic_description: "The sound panel measures the microphone while it is on screen. Off: the panel does not listen to the microphone; a dictation still records when you start it."
+    layout_description:
+      macos: "Rows: one line per app. Strips: vertical faders side by side, like a hardware mixer. The island and the window follow this; the menu-bar panel always shows rows."
+      others: "Rows: one line per app. Strips: vertical faders side by side, like a hardware mixer. The island and the window follow this; the %{tray} panel always shows rows."
+    layout_rows: "Rows"
+    layout_strips: "Strips"
+    strip_scroll_to_panel_description: "Selecting a strip scrolls down to its panel with the balance and the equalizer. Off: the view stays where it is."
     allow_call_apps_description: "Zoom, Teams, FaceTime and other call apps can be controlled like any app and are lowered while you dictate. This can break echo cancellation in calls. Off: they are never touched."
     boost_above_100_description: "An app can be made up to twice as loud. Its sound then comes about 20–40 ms late: lip sync drifts in videos, and you feel it in games and calls. While it is above 100 %, the Windows volume mixer shows it at almost 0 %, and if Toolcrab stops unexpectedly the app stays quiet until Toolcrab starts again. Apps at 100 % or below are not affected. Off: at most 100 %."
     volumes_description: Volumes you changed are remembered per app.
@@ -1224,6 +1234,11 @@ audio:
     reset: Reset to 100 % (R)
     slider: "Volume (← → by 5, %{shift_key} by 1; ↑ ↓ select)"
     balance: "Balance: %{balance}"
+    equalizer: "Equalizer: %{preset}"
+  strip:
+    select: "Select this strip"
+    deselect: "Clear the selection"
+    fader: "Volume (↑ ↓ by 5, %{shift_key} by 1; ← → select)"
   balance:
     tooltip: Balance
     centre: Centre
@@ -1233,6 +1248,20 @@ audio:
     right_side: R
     reset: Reset
     reset_tooltip: Centre the balance
+  equalizer:
+    flat: "Flat"
+    rock: "Rock"
+    pop: "Pop"
+    jazz: "Jazz"
+    classical: "Classical"
+    bass_boost: "Bass boost"
+    treble_boost: "Treble boost"
+    vocal: "Vocal"
+    custom: "Custom"
+    default: "Default"
+    default_tooltip: "Follow the equalizer for all apps"
+    reset: "Reset"
+    reset_tooltip: "Set every band to 0 dB"
   device:
     system_default: System default
     not_connected: "%{name} (not connected)"
@@ -1254,6 +1283,7 @@ audio:
     microphone: "Microphone"
     listen: "Listen to the microphone level"
     stop_listening: "Stop listening"
+    equalizer: "Equalizer for all apps: %{preset}"
   input:
     none: "No input"
     tooltip: "Input: %{name} — click to switch"

@@ -411,6 +411,7 @@ Capabilities:
   delayed_boost     available
   app_output        available
   output_choice     available
+  app_equalizer     available
   caret_position    available
   app_activation    available
   system_sound      available
@@ -474,6 +475,7 @@ Directories:
                     "delayed_boost": "available",
                     "app_output": "available",
                     "output_choice": "available",
+                    "app_equalizer": "available",
                     "caret_position": "available",
                     "app_activation": "available",
                     "system_sound": "available",

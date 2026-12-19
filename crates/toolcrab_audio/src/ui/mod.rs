@@ -7,6 +7,7 @@
 pub mod contract;
 pub mod logic;
 mod master;
+mod strips;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,21 +30,30 @@ use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_fl
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::sortable::Sortable;
 use toolcrab_ui::{
-    Lucide, QuickItem, QuickShape, Section, ShowSection, balance_icon, icon_button, t, tokens,
+    Lucide, Presentation, QuickItem, QuickShape, Section, ShowSection, balance_icon, icon_button,
+    t, tokens,
 };
 
-use crate::service::{AudioApp, Level, MAX_BALANCE};
-use crate::{AudioHandle, SortMode};
+use crate::service::{AudioApp, EqSetting, Level, MAX_BALANCE};
+use crate::{AudioHandle, MixerLayout, SortMode};
 use logic::{
-    ANIMATION_FRAME, BALANCE_ROW_HEIGHT, BUTTON_LINE_HEIGHT, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN,
-    METER_BAR_GAP, METER_BAR_WIDTH, METER_BARS, METER_BUTTONS_GAP, METER_HEIGHT, METER_WIDTH,
-    MixerOrder, NAME_WIDTH, NARROW_LINE_HEIGHT, NARROW_NAME_WIDTH, PERCENT_WIDTH, RowLayout,
-    SHOWN_WITHIN, STEP, balance_label, bar_heights, bar_time, is_listed, meter_bars, mixer_height,
+    ANIMATION_FRAME, AppExtra, BALANCE_ROW_HEIGHT, BUTTON_LINE_HEIGHT, DB_WIDTH, EqChip, EqShown,
+    EqTarget, ExtraRow, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN, METER_BAR_GAP, METER_BAR_WIDTH,
+    METER_BARS, METER_BUTTONS_GAP, METER_HEIGHT, METER_WIDTH, MasterRows, MixerOrder, NAME_WIDTH,
+    NARROW_LINE_HEIGHT, NARROW_NAME_WIDTH, PERCENT_WIDTH, PanelSubject, RowLayout, SHOWN_WITHIN,
+    STEP, balance_label, bar_heights, bar_time, is_listed, meter_bars, mixer_height,
     move_selection, mute_tooltip, on_screen, percent_text, permission_refused, row_gap, row_height,
     row_key, row_layout, shows_boost, shows_reset, snap, sort_tooltip, step,
 };
+use toolcrab_platform::equalizer::{BAND_HZ, BANDS, MAX_BAND_DB};
 
 const CONTEXT: &str = "MixerSection";
+/// The section's key context while it shows strips.
+const STRIPS_CONTEXT: &str = "MixerSection strips";
+/// The predicate of the arrow keys that act on rows.
+const IN_ROWS: &str = "MixerSection && !strips";
+/// The predicate of the arrow keys that act on strips.
+const IN_STRIPS: &str = "MixerSection && strips";
 /// Icons are fetched at twice their size for Retina screens.
 const ICON_PIXELS: u32 = (tokens::APP_ICON * 2.0) as u32;
 /// Wide enough for "Centre" and "L 100".
@@ -80,20 +90,30 @@ pub fn init(cx: &mut App) {
     cx.bind_keys(key_bindings());
 }
 
+/// The mixer's keys. Rows go up and down and their volume left and right; strips the other way.
 fn key_bindings() -> Vec<KeyBinding> {
     let context = Some(CONTEXT);
+    let (rows, strips) = (Some(IN_ROWS), Some(IN_STRIPS));
     vec![
-        KeyBinding::new("up", SelectPrevious, context),
-        KeyBinding::new("down", SelectNext, context),
-        KeyBinding::new("left", VolumeDown, context),
-        KeyBinding::new("right", VolumeUp, context),
-        KeyBinding::new("shift-left", VolumeDownFine, context),
-        KeyBinding::new("shift-right", VolumeUpFine, context),
+        KeyBinding::new("up", SelectPrevious, rows),
+        KeyBinding::new("down", SelectNext, rows),
+        KeyBinding::new("left", VolumeDown, rows),
+        KeyBinding::new("right", VolumeUp, rows),
+        KeyBinding::new("shift-left", VolumeDownFine, rows),
+        KeyBinding::new("shift-right", VolumeUpFine, rows),
+        KeyBinding::new("left", SelectPrevious, strips),
+        KeyBinding::new("right", SelectNext, strips),
+        KeyBinding::new("down", VolumeDown, strips),
+        KeyBinding::new("up", VolumeUp, strips),
+        KeyBinding::new("shift-down", VolumeDownFine, strips),
+        KeyBinding::new("shift-up", VolumeUpFine, strips),
         KeyBinding::new("m", ToggleMute, context),
         KeyBinding::new("r", ResetVolume, context),
         KeyBinding::new("backspace", ResetVolume, context),
         KeyBinding::new("alt-shift-up", MoveRowUp, context),
         KeyBinding::new("alt-shift-down", MoveRowDown, context),
+        KeyBinding::new("alt-shift-left", MoveRowUp, strips),
+        KeyBinding::new("alt-shift-right", MoveRowDown, strips),
     ]
 }
 
@@ -112,10 +132,11 @@ pub struct AudioModel {
     input_muted: Option<bool>,
     /// The output balance, -100 to 100 (`None`: the device has none).
     output_balance: Option<i32>,
-    /// The balance row under the header is open (in every view of the mixer).
-    balance_open: bool,
-    /// The row key of the app whose balance row is open (at most one).
-    app_balance_open: Option<String>,
+    /// The master equalizer, as last read from the service.
+    master_equalizer: EqSetting,
+    /// The one extra row open in the mixer (in every view): the device balance, the master
+    /// equalizer or an app's balance or equalizer.
+    extra_open: Option<ExtraRow>,
     /// Saves a sort mode chosen with the mixer's button (set by the app).
     on_sort_change: Option<OnSortChange>,
     /// `[audio] order`: the rows as the user put them (empty: automatic).
@@ -126,6 +147,15 @@ pub struct AudioModel {
     on_listen_change: Option<OnListenChange>,
     /// Saves the device controls opened or closed with the header's button (set by the app).
     on_controls_change: Option<OnControlsChange>,
+    /// `[audio] layout`, kept here by the app; the popover shows rows whatever it says.
+    layout: MixerLayout,
+    /// `[audio] strip_selected`: the selected strip's key (see `logic::shown_strip`), in every
+    /// view of the mixer.
+    strip_selected: Option<String>,
+    /// `[audio] strip_scroll_to_panel`: selecting a strip scrolls its panel into view.
+    strip_scroll_to_panel: bool,
+    /// Saves a strip selection made in the mixer (set by the app).
+    on_strip_select: Option<OnStripSelect>,
     /// The last update at which an app played or had just stopped (`None`: none yet).
     played_at: Option<Instant>,
 }
@@ -141,6 +171,9 @@ pub type OnControlsChange = Rc<dyn Fn(bool, &mut App)>;
 
 /// Called with the new mode after the mixer's sort button was clicked.
 pub type OnSortChange = Rc<dyn Fn(SortMode, &mut App)>;
+
+/// Called with the new selection (`None`: none) after a strip was selected or cleared.
+pub type OnStripSelect = Rc<dyn Fn(Option<String>, &mut App)>;
 
 impl AudioModel {
     /// Creates the model and starts listening for changes. Create it once per app: the
@@ -159,8 +192,8 @@ impl AudioModel {
                 output_muted: handle.output_muted(),
                 input_muted: handle.input_muted(),
                 output_balance: handle.output_balance(),
-                balance_open: false,
-                app_balance_open: None,
+                master_equalizer: handle.master_equalizer(),
+                extra_open: None,
                 handle,
                 icons: HashMap::new(),
                 sort: SortMode::default(),
@@ -169,6 +202,10 @@ impl AudioModel {
                 on_order_change: None,
                 on_listen_change: None,
                 on_controls_change: None,
+                layout: MixerLayout::default(),
+                strip_selected: None,
+                strip_scroll_to_panel: true,
+                on_strip_select: None,
             };
             // Icons load in the background from the start, not when the mixer is first shown.
             model.load_icons(cx);
@@ -239,30 +276,184 @@ impl AudioModel {
         self.on_sort_change = Some(save);
     }
 
-    /// How tall the mixer wants to be now when it is `width` points wide (its rows, the
-    /// permission notice and the balance rows).
-    pub fn wanted_height(&self, width: f32) -> f32 {
+    pub fn layout(&self) -> MixerLayout {
+        self.layout
+    }
+
+    /// Sets the layout (from the settings); the island and the main window change at once.
+    pub fn set_layout(&mut self, layout: MixerLayout, cx: &mut Context<Self>) {
+        self.layout = layout;
+        cx.notify();
+    }
+
+    /// The stored strip selection, shown or not (see `logic::shown_strip`).
+    pub fn strip_selected(&self) -> Option<&str> {
+        self.strip_selected.as_deref()
+    }
+
+    /// Sets the strip selection (from the config), without saving it.
+    pub fn set_strip_selected(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.strip_selected = key;
+        cx.notify();
+    }
+
+    /// Sets whether selecting a strip scrolls its panel into view (from the settings).
+    pub fn set_strip_scroll_to_panel(&mut self, on: bool) {
+        self.strip_scroll_to_panel = on;
+    }
+
+    /// `save` is called with the new selection after the user selected or cleared a strip.
+    pub fn set_on_strip_select(&mut self, save: OnStripSelect) {
+        self.on_strip_select = Some(save);
+    }
+
+    /// Selects strip `key`, or clears it when it is the selected one, and saves the choice.
+    fn toggle_strip(&mut self, key: &str, cx: &mut Context<Self>) {
+        let selected = logic::toggle_strip(self.strip_selected.as_deref(), key);
+        self.select_strip(selected, cx);
+    }
+
+    /// Selects strip `key` (`None`: none) and saves the choice.
+    fn select_strip(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        if self.strip_selected == key {
+            return;
+        }
+        self.strip_selected = key.clone();
+        if let Some(save) = self.on_strip_select.clone() {
+            save(key, cx);
+        }
+        cx.notify();
+    }
+
+    /// The selected strip as shown among the strips in `order` (the app rows' keys) and the
+    /// speakers' (see `logic::shown_strip`).
+    fn shown_strip(&self, order: &[String]) -> Option<String> {
+        let keys = logic::selectable_strips(self.master_rows(true).speakers, order, &self.apps);
+        logic::shown_strip(self.strip_selected.as_deref(), &keys).map(str::to_string)
+    }
+
+    /// How tall the mixer wants to be now when it is `width` points wide in `presentation`.
+    pub fn wanted_height(&self, width: f32, presentation: Presentation) -> f32 {
+        match logic::shown_layout(self.layout, presentation) {
+            MixerLayout::Rows => self.rows_height(width),
+            MixerLayout::Strips => self.strips_height(width),
+        }
+    }
+
+    /// The strips layout's height when it is `width` points wide (`logic::strips_height`).
+    fn strips_height(&self, width: f32) -> f32 {
+        let order: Vec<String> = self
+            .apps
+            .iter()
+            .filter(|app| is_listed(app))
+            .map(row_key)
+            .collect();
+        logic::strips_height(
+            permission_refused(&self.apps),
+            self.mic_notice(self.master_rows(true)),
+            &logic::strip_panel(self.panel_subject(&order)),
+            width,
+        )
+    }
+
+    /// What the panel under the strips shows for the selected strip among `order` (the app
+    /// rows' keys); `None` without a shown selection.
+    fn panel_subject(&self, order: &[String]) -> Option<PanelSubject> {
+        let key = self.shown_strip(order)?;
+        if key == logic::SPEAKERS_STRIP {
+            return Some(PanelSubject::Speakers {
+                balance: self.output_balance.is_some(),
+                equalizer: self.equalizer_shown(&EqTarget::Master).is_some(),
+            });
+        }
+        let app = self
+            .apps
+            .iter()
+            .find(|app| is_listed(app) && row_key(app) == key)?;
+        let offers = |capability| toolcrab_platform::capabilities().offers(Some(capability));
+        Some(logic::app_panel_subject(
+            app,
+            offers(toolcrab_platform::Capability::PerAppPlayback),
+            offers(toolcrab_platform::Capability::AppOutput),
+            self.equalizer_shown(&EqTarget::App(key)).is_some(),
+        ))
+    }
+
+    /// The rows layout's height (its rows, the permission notice, the balance rows and the
+    /// equalizer row) when it is `width` points wide.
+    fn rows_height(&self, width: f32) -> f32 {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
         let layout = row_layout(width);
-        let master = self.master_rows();
+        let master = self.master_rows(false);
         mixer_height(rows, permission_refused(&self.apps), layout)
             + logic::master_rows_space(master)
             + logic::mic_notice_space(self.mic_notice(master))
             + logic::balance_row_space(self.balance_shown())
             + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
+            + logic::app_equalizer_row_space(self.app_equalizer_shown().is_some(), layout, width)
+            + logic::master_equalizer_row_space(self.master_equalizer_shown(master), width)
     }
 
-    /// The app whose balance row is on screen: opened, listed and controllable.
-    fn app_balance_shown(&self) -> Option<&AudioApp> {
-        let key = self.app_balance_open.as_deref()?;
+    /// The app whose extra row is on screen, and which one: opened, listed and controllable,
+    /// and for the equalizer offered here.
+    fn app_extra_shown(&self) -> Option<(&AudioApp, AppExtra)> {
+        let (key, extra) = self.extra_open.as_ref()?.app()?;
+        if extra == AppExtra::Equalizer && !self.handle.equalizer_offered() {
+            return None;
+        }
         self.apps
             .iter()
             .find(|app| is_listed(app) && app.controllable && row_key(app) == key)
+            .map(|app| (app, extra))
+    }
+
+    /// The app whose balance row is on screen.
+    fn app_balance_shown(&self) -> Option<&AudioApp> {
+        self.app_extra_shown()
+            .filter(|(_, extra)| *extra == AppExtra::Balance)
+            .map(|(app, _)| app)
+    }
+
+    /// The app whose equalizer row is on screen.
+    fn app_equalizer_shown(&self) -> Option<&AudioApp> {
+        self.app_extra_shown()
+            .filter(|(_, extra)| *extra == AppExtra::Equalizer)
+            .map(|(app, _)| app)
     }
 
     /// The balance row is on screen: opened, and the device has a balance.
     fn balance_shown(&self) -> bool {
-        self.balance_open && self.output_balance.is_some()
+        self.extra_open == Some(ExtraRow::DeviceBalance) && self.output_balance.is_some()
+    }
+
+    /// The master equalizer's row is on screen among the master `rows`: opened, offered here,
+    /// and under a speakers row that shows.
+    fn master_equalizer_shown(&self, rows: MasterRows) -> bool {
+        self.extra_open == Some(ExtraRow::MasterEqualizer)
+            && rows.speakers
+            && self.handle.equalizer_offered()
+    }
+
+    /// `target`'s equalizer as a row shows it; `None` where none is offered, or for an app
+    /// that is not listed or cannot be controlled.
+    pub(super) fn equalizer_shown(&self, target: &EqTarget) -> Option<EqShown> {
+        if !self.handle.equalizer_offered() {
+            return None;
+        }
+        match target {
+            EqTarget::Master => Some(EqShown::of_master(self.master_equalizer)),
+            EqTarget::App(key) => self
+                .apps
+                .iter()
+                .find(|app| is_listed(app) && app.controllable && row_key(app) == *key)
+                .map(EqShown::of_app),
+        }
+    }
+
+    /// Opens the extra row `clicked`, or closes it when it is the one open (`logic::toggle_extra`).
+    pub(super) fn toggle_extra(&mut self, clicked: ExtraRow, cx: &mut Context<Self>) {
+        self.extra_open = logic::toggle_extra(self.extra_open.take(), clicked);
+        cx.notify();
     }
 
     /// Every app using audio, as last reported.
@@ -287,6 +478,7 @@ impl AudioModel {
         self.output_muted = self.handle.output_muted();
         self.input_muted = self.handle.input_muted();
         self.output_balance = self.handle.output_balance();
+        self.master_equalizer = self.handle.master_equalizer();
         self.load_icons(cx);
         cx.notify();
     }
@@ -324,16 +516,18 @@ impl AudioModel {
     }
 }
 
-/// The mixer's section for the popover, the island or the main window. `model` is the app's
-/// one `AudioModel`; `expected_width` is the section's width before it is first drawn (it is
+/// The mixer's section for the popover, the island or the main window (`presentation`, which
+/// decides whether it may show strips: `logic::shown_layout`). `model` is the app's one
+/// `AudioModel`; `expected_width` is the section's width before it is first drawn (it is
 /// measured after).
 pub fn section(
     model: Entity<AudioModel>,
     expected_width: f32,
+    presentation: Presentation,
     window: &mut Window,
     cx: &mut App,
 ) -> Section {
-    let view = cx.new(|cx| MixerSection::new(model, expected_width, window, cx));
+    let view = cx.new(|cx| MixerSection::new(model, expected_width, presentation, window, cx));
     let height_view = view.clone();
     let focus_view = view.clone();
     Section {
@@ -365,9 +559,12 @@ struct RowSlider {
     _events: Subscription,
 }
 
-/// The section view: an optional permission notice, then the rows.
+/// The section view: the header, the device rows or strips, an optional permission notice, then
+/// the app rows or strips.
 pub struct MixerSection {
     model: Entity<AudioModel>,
+    /// Where the section is shown; the popover never shows strips.
+    presentation: Presentation,
     sliders: HashMap<String, RowSlider>,
     /// Row keys in display order (see `MixerOrder`).
     order: Vec<String>,
@@ -382,11 +579,25 @@ pub struct MixerSection {
     _balance_events: Subscription,
     /// The slider of the open app balance row (one row is open at a time).
     app_balance_slider: Entity<SliderState>,
-    app_balance_dragging: bool,
+    /// The row key of the app whose balance slider is held down.
+    app_balance_dragging: Option<String>,
     _app_balance_events: Subscription,
+    /// The band sliders of the open equalizer row, low to high.
+    eq_sliders: [Entity<SliderState>; BANDS],
+    /// The target of the band sliders and the band whose slider is held down.
+    eq_dragging: Option<(EqTarget, usize)>,
+    _eq_events: Vec<Subscription>,
     selected: Option<String>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// Scrolls the apps' strips sideways.
+    strips_scroll: ScrollHandle,
+    /// Scrolls the strips layout up and down: its top part (item 0) and the panel (item 1).
+    page_scroll: ScrollHandle,
+    /// The page's way to a newly selected strip's panel, if one is under way.
+    panel_scroll: Option<strips::PanelScroll>,
+    /// The app strip being dragged and the strips' sideways scroll per frame under it.
+    strip_drag: Option<(String, f32)>,
     /// The section's width at the last paint; it picks the row layout.
     width: Rc<Cell<f32>>,
     /// When the section was last drawn; it is not drawn while another section is shown.
@@ -414,6 +625,7 @@ impl MixerSection {
     pub fn new(
         model: Entity<AudioModel>,
         expected_width: f32,
+        presentation: Presentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -432,15 +644,37 @@ impl MixerSection {
         let app_balance_slider = new_slider(0, cx);
         let app_balance_events =
             cx.subscribe_in(&app_balance_slider, window, Self::on_app_balance_slider);
+        let eq_sliders: [Entity<SliderState>; BANDS] = std::array::from_fn(|_| {
+            cx.new(|_| {
+                SliderState::new()
+                    .min(-MAX_BAND_DB)
+                    .max(MAX_BAND_DB)
+                    .step(1.0)
+                    .default_value(0.0)
+            })
+        });
+        let eq_events = eq_sliders
+            .iter()
+            .enumerate()
+            .map(|(band, slider)| {
+                cx.subscribe_in(slider, window, move |this, state, event, window, cx| {
+                    this.on_eq_slider(band, state, event, window, cx)
+                })
+            })
+            .collect();
         let master = master::MasterSliders::new(window, cx);
         Self {
+            presentation,
+            eq_sliders,
+            eq_dragging: None,
+            _eq_events: eq_events,
             master,
             device_levels: BTreeMap::new(),
             balance_slider,
             balance_dragging: false,
             _balance_events: balance_events,
             app_balance_slider,
-            app_balance_dragging: false,
+            app_balance_dragging: None,
             _app_balance_events: app_balance_events,
             sliders: HashMap::new(),
             order: Vec::new(),
@@ -450,6 +684,10 @@ impl MixerSection {
             selected: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            strips_scroll: ScrollHandle::new(),
+            page_scroll: ScrollHandle::new(),
+            panel_scroll: None,
+            strip_drag: None,
             width: Rc::new(Cell::new(expected_width)),
             // Not drawn yet: a section created behind another tab must not count as shown.
             drawn_at: Instant::now()
@@ -518,7 +756,7 @@ impl MixerSection {
         handle.refresh_players();
         self.levels = handle.levels();
         self.device_levels = handle.device_levels();
-        if row_layout(self.width.get()) == RowLayout::Narrow {
+        if !self.strips(cx) && row_layout(self.width.get()) == RowLayout::Narrow {
             let spectra = handle.spectra();
             self.spectrum.retain(|key, _| self.order.contains(key));
             for key in &self.order {
@@ -535,7 +773,23 @@ impl MixerSection {
 
     /// How tall the section wants to be now.
     pub fn height(&self, cx: &App) -> f32 {
-        self.model.read(cx).wanted_height(self.width.get())
+        self.model
+            .read(cx)
+            .wanted_height(self.width.get(), self.presentation)
+    }
+
+    /// The section shows strips: chosen, and not in the popover.
+    fn strips(&self, cx: &App) -> bool {
+        logic::shown_layout(self.model.read(cx).layout, self.presentation) == MixerLayout::Strips
+    }
+
+    /// The key the keys act on: the selected strip in strips, else the selected row.
+    fn key_target(&self, cx: &App) -> Option<String> {
+        if self.strips(cx) {
+            self.model.read(cx).shown_strip(&self.order)
+        } else {
+            self.selected.clone()
+        }
     }
 
     fn app(&self, key: &str, cx: &App) -> Option<AudioApp> {
@@ -548,8 +802,13 @@ impl MixerSection {
     }
 
     fn selected_app(&self, cx: &App) -> Option<AudioApp> {
-        let app = self.app(self.selected.as_deref()?, cx)?;
+        let app = self.app(&self.key_target(cx)?, cx)?;
         app.controllable.then_some(app)
+    }
+
+    /// The speakers' strip is the one the keys act on.
+    fn speakers_targeted(&self, cx: &App) -> bool {
+        self.key_target(cx).as_deref() == Some(logic::SPEAKERS_STRIP)
     }
 
     /// Runs `change` with the app's id text (nothing without one), reports a refusal, and reads the new state at
@@ -676,7 +935,16 @@ impl MixerSection {
     /// Moves the balance sliders to the device's and the open app's balance, unless the
     /// pointer holds them.
     fn sync_balance_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let balance_app = self.balance_app(cx);
+        let open = balance_app.as_ref().map(row_key);
         let model = self.model.read(cx);
+        if !logic::still_held(
+            self.app_balance_dragging.as_ref(),
+            drags(self.pressed, window),
+            open.as_ref(),
+        ) {
+            self.app_balance_dragging = None;
+        }
         let wanted = [
             (
                 &self.balance_slider,
@@ -685,8 +953,8 @@ impl MixerSection {
             ),
             (
                 &self.app_balance_slider,
-                self.app_balance_dragging,
-                model.app_balance_shown().map(|app| app.balance),
+                self.app_balance_dragging.is_some(),
+                balance_app.map(|app| app.balance),
             ),
         ]
         .map(|(slider, dragging, balance)| (slider.clone(), dragging, balance));
@@ -710,22 +978,41 @@ impl MixerSection {
         match event {
             SliderEvent::Change(value) => {
                 let balance = logic::balance_from_slider(value.end());
-                self.app_balance_dragging = true;
+                self.app_balance_dragging = logic::hold_after_change(
+                    self.balance_app(cx).as_ref().map(row_key),
+                    drags(self.pressed, window),
+                );
                 if value.end() != balance as f32 {
                     state.update(cx, |state, cx| state.set_value(balance as f32, window, cx));
                 }
                 self.set_app_balance(balance, cx);
             }
             SliderEvent::Release(_) => {
-                self.app_balance_dragging = false;
+                self.app_balance_dragging = None;
                 cx.notify();
             }
         }
     }
 
-    /// Sets the balance of the app whose balance row is open.
+    /// The app whose balance slider is on screen: the selected strip's in strips, else the one
+    /// whose balance row is open.
+    fn balance_app(&self, cx: &App) -> Option<AudioApp> {
+        let model = self.model.read(cx);
+        if !self.strips(cx) {
+            return model.app_balance_shown().cloned();
+        }
+        let key = model.shown_strip(&self.order)?;
+        model
+            .apps
+            .iter()
+            .find(|app| is_listed(app) && row_key(app) == key)
+            .filter(|app| logic::row_balance_button(app, false).is_some())
+            .cloned()
+    }
+
+    /// Sets the balance of the app whose balance slider is on screen.
     fn set_app_balance(&mut self, balance: i32, cx: &mut Context<Self>) {
-        let Some(app) = self.model.read(cx).app_balance_shown().cloned() else {
+        let Some(app) = self.balance_app(cx) else {
             return;
         };
         self.change(
@@ -735,14 +1022,171 @@ impl MixerSection {
         );
     }
 
+    /// The target the band sliders belong to and show: the selected strip's in strips, else the
+    /// open equalizer row's (`logic::eq_target`).
+    fn eq_target(&self, cx: &App) -> Option<EqTarget> {
+        let model = self.model.read(cx);
+        let strips = self.strips(cx);
+        let shown = if strips {
+            model.shown_strip(&self.order)
+        } else {
+            None
+        };
+        match logic::eq_target(strips, shown.as_deref(), model.extra_open.as_ref())? {
+            target if strips => model.equalizer_shown(&target).map(|_| target),
+            EqTarget::Master => model
+                .master_equalizer_shown(model.master_rows(false))
+                .then_some(EqTarget::Master),
+            EqTarget::App(_) => model
+                .app_equalizer_shown()
+                .map(|app| EqTarget::App(row_key(app))),
+        }
+    }
+
+    fn on_eq_slider(
+        &mut self,
+        band: usize,
+        state: &Entity<SliderState>,
+        event: &SliderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SliderEvent::Change(value) => {
+                let db = logic::band_from_slider(value.end());
+                let target = self.eq_target(cx);
+                self.eq_dragging =
+                    logic::hold_after_change(target.clone(), drags(self.pressed, window))
+                        .map(|target| (target, band));
+                if value.end() != f32::from(db) {
+                    state.update(cx, |state, cx| state.set_value(f32::from(db), window, cx));
+                }
+                if let Some(target) = target {
+                    self.change_equalizer(&target, EqChange::Band(band, db), cx);
+                }
+            }
+            SliderEvent::Release(_) => {
+                self.eq_dragging = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Moves the band sliders to the curve of their target (`eq_target`), except the one held
+    /// down.
+    fn sync_eq_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.eq_target(cx);
+        if !logic::still_held(
+            self.eq_dragging.as_ref().map(|(target, _)| target),
+            drags(self.pressed, window),
+            target.as_ref(),
+        ) {
+            self.eq_dragging = None;
+        }
+        let Some(shown) = target.and_then(|target| self.model.read(cx).equalizer_shown(&target))
+        else {
+            return;
+        };
+        let held = self.eq_dragging.as_ref().map(|(_, band)| *band);
+        let values = logic::band_slider_values(shown.bands, held);
+        for (slider, value) in self.eq_sliders.clone().iter().zip(values) {
+            if let Some(db) = value
+                && slider.read(cx).value().end() != f32::from(db)
+            {
+                slider.update(cx, |state, cx| state.set_value(f32::from(db), window, cx));
+            }
+        }
+    }
+
+    /// Changes `target`'s equalizer: a chip picked, one band moved (a following app turns to
+    /// its own "Custom"), or "Reset" (its custom curve to 0 dB).
+    pub(super) fn change_equalizer(
+        &mut self,
+        target: &EqTarget,
+        change: EqChange,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.model.read(cx).handle.clone();
+        let result = match target {
+            EqTarget::Master => match change {
+                EqChange::Pick(EqChip::Choice(choice)) => handle.set_master_equalizer(choice),
+                EqChange::Pick(EqChip::Default) => return,
+                EqChange::Band(band, db) => handle.set_master_equalizer_band(band, i64::from(db)),
+                EqChange::Reset => handle.set_master_equalizer_bands(&[0; BANDS]),
+            },
+            EqTarget::App(key) => {
+                let model = self.model.read(cx);
+                let Some(id) = model
+                    .apps
+                    .iter()
+                    .find(|app| row_key(app) == *key)
+                    .and_then(AudioApp::key)
+                else {
+                    return;
+                };
+                match change {
+                    EqChange::Pick(EqChip::Choice(choice)) => handle.set_equalizer(&id, choice),
+                    EqChange::Pick(EqChip::Default) => handle.follow_master_equalizer(&id),
+                    EqChange::Band(band, db) => handle.set_equalizer_band(&id, band, i64::from(db)),
+                    EqChange::Reset => handle.set_equalizer_bands(&id, &[0; BANDS]),
+                }
+            }
+        };
+        if let Err(error) = result {
+            log::error!("{error}");
+        }
+        self.model.update(cx, |model, cx| model.refresh(cx));
+    }
+
+    /// The equalizer block of `target` (its chips, "Reset" and the band sliders, see
+    /// `equalizer_row`) for a mixer `width` points wide; `None` where it has none.
+    pub(super) fn render_equalizer(
+        &self,
+        target: &EqTarget,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let shown = self.model.read(cx).equalizer_shown(target)?;
+        let (pick, reset) = (cx.entity(), cx.entity());
+        let (pick_target, reset_target) = (target.clone(), target.clone());
+        let id = match target {
+            EqTarget::Master => "master-equalizer-row".to_string(),
+            EqTarget::App(key) => format!("equalizer-row-{key}"),
+        };
+        Some(tracking_press(
+            equalizer_row(
+                id,
+                &shown,
+                &self.eq_sliders,
+                width,
+                move |chip, cx| {
+                    pick.update(cx, |this, cx| {
+                        this.change_equalizer(&pick_target, EqChange::Pick(chip), cx)
+                    })
+                },
+                move |cx| {
+                    reset.update(cx, |this, cx| {
+                        this.change_equalizer(&reset_target, EqChange::Reset, cx)
+                    })
+                },
+                cx,
+            ),
+            cx,
+        ))
+    }
+
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.strips(cx) {
+            self.change_strip(logic::StripChange::Step(delta), cx);
+            return;
+        }
         self.selected = move_selection(&self.order, self.selected.as_deref(), delta);
         let model = self.model.read(cx);
-        let balance_open = model.app_balance_shown().map(row_key);
+        let extra_open = model.app_extra_shown().map(|(app, _)| row_key(app));
         if let Some(index) = self
             .selected
             .as_deref()
-            .and_then(|key| logic::list_index(&self.order, key, balance_open.as_deref()))
+            .and_then(|key| logic::list_index(&self.order, key, extra_open.as_deref()))
         {
             self.scroll.scroll_to_item(index);
         }
@@ -750,7 +1194,9 @@ impl MixerSection {
     }
 
     fn step_selected(&mut self, delta: i32, cx: &mut Context<Self>) {
-        if let Some(app) = self.selected_app(cx) {
+        if self.speakers_targeted(cx) {
+            self.step_speakers(delta, cx);
+        } else if let Some(app) = self.selected_app(cx) {
             let max = self.model.read(cx).handle.max_volume();
             self.set_volume(&app, step(app.volume, delta, max), cx);
         }
@@ -781,26 +1227,55 @@ impl MixerSection {
     }
 
     fn toggle_mute_selected(&mut self, _: &ToggleMute, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(app) = self.selected_app(cx) {
+        if self.speakers_targeted(cx) {
+            master::toggle_device_mute(&self.model, toolcrab_platform::AudioSide::Output, cx);
+        } else if let Some(app) = self.selected_app(cx) {
             self.toggle_mute(&app, cx);
         }
     }
 
     fn move_row_up(&mut self, _: &MoveRowUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_selected_row(-1, cx);
+        self.move_row(-1, cx);
     }
 
     fn move_row_down(&mut self, _: &MoveRowDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_selected_row(1, cx);
+        self.move_row(1, cx);
+    }
+
+    /// Moves the selected row or strip `delta` places along the order.
+    fn move_row(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.strips(cx) {
+            self.change_strip(logic::StripChange::Move(delta), cx);
+        } else {
+            self.move_selected_row(delta, cx);
+        }
     }
 
     fn move_selected_row(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(key) = self.selected.clone() else {
+        let Some(key) = self.key_target(cx) else {
             return;
         };
         if let Some(order) = toolcrab_ui::sortable::move_by(&self.order, &key, delta) {
             self.model.update(cx, |model, cx| model.reorder(&order, cx));
         }
+    }
+
+    /// The mixer's order as a `Sortable` list `group` laid along `axis`; a drop or a key that
+    /// moves an app saves the new order as the manual one.
+    fn sortable(&self, group: &'static str, axis: gpui::Axis) -> Sortable {
+        let model = self.model.clone();
+        Sortable::new(
+            group,
+            self.order
+                .iter()
+                .map(|key| SharedString::from(key.clone()))
+                .collect(),
+            axis,
+            Rc::new(move |order, _, cx| {
+                let order: Vec<String> = order.iter().map(|key| key.to_string()).collect();
+                model.update(cx, |model, cx| model.reorder(&order, cx));
+            }),
+        )
     }
 
     fn reset_selected(&mut self, _: &ResetVolume, _: &mut Window, cx: &mut Context<Self>) {
@@ -868,8 +1343,13 @@ impl Render for MixerSection {
         }
         self.read_levels_while_shown(cx);
         // Renews the panel's lease while shown; returns at once (the controller starts the
-        // meters).
-        self.model.read(cx).handle.keep_panel();
+        // meters). The strips' device strips are measured as open device controls are.
+        let handle = self.model.read(cx).handle.clone();
+        if self.strips(cx) {
+            handle.keep_strips();
+        } else {
+            handle.keep_panel();
+        }
         let apps = self.model.read(cx).apps.clone();
         let audible: BTreeSet<String> = apps
             .iter()
@@ -891,8 +1371,13 @@ impl Render for MixerSection {
         self.order = logic::with_manual_order(&self.model.read(cx).manual_order, &automatic);
         self.sync_sliders(&apps, window, cx);
         self.sync_balance_sliders(window, cx);
+        self.sync_eq_sliders(window, cx);
         self.sync_master_sliders(window, cx);
-        let device_balance = self.model.read(cx).balance_shown().then(|| {
+        let strips = self.strips(cx);
+        if strips {
+            self.step_strip_scrolls(window, cx);
+        }
+        let device_balance = (!strips && self.model.read(cx).balance_shown()).then(|| {
             let balance = self.model.read(cx).output_balance.unwrap_or(0);
             let entity = cx.entity();
             balance_row(
@@ -903,7 +1388,11 @@ impl Render for MixerSection {
                 cx,
             )
         });
-        let app_balance_key = self.model.read(cx).app_balance_shown().map(row_key);
+        let app_extra = self
+            .model
+            .read(cx)
+            .app_extra_shown()
+            .map(|(app, extra)| (row_key(app), extra));
         // The real width, measured at paint; a change draws the layout again next frame.
         let width = self.width.clone();
         let measure = canvas(
@@ -919,13 +1408,23 @@ impl Render for MixerSection {
         .absolute()
         .size_full();
         let layout = row_layout(self.width.get());
-
-        let master = self.render_master(
-            self.model.read(cx).master_rows(),
-            layout,
-            device_balance.map(IntoElement::into_any_element),
-            cx,
-        );
+        let master_rows = self.model.read(cx).master_rows(strips);
+        let shown_master_rows = if strips {
+            master_rows.above_strips()
+        } else {
+            master_rows
+        };
+        let device_extra = device_balance
+            .map(IntoElement::into_any_element)
+            .or_else(|| {
+                self.model
+                    .read(cx)
+                    .master_equalizer_shown(shown_master_rows)
+                    .then(|| self.render_equalizer(&EqTarget::Master, self.width.get(), cx))
+                    .flatten()
+                    .map(IntoElement::into_any_element)
+            });
+        let master = self.render_master(shown_master_rows, layout, device_extra, cx);
         let notice = permission_refused(&apps)
             .then(|| render_notice(audio_capture_notice(self.model.read(cx).handle.clone()), cx));
         let ducked = self
@@ -934,51 +1433,49 @@ impl Render for MixerSection {
             .handle
             .ducked()
             .then(|| render_ducked(cx));
-        let body = if self.order.is_empty() {
-            div()
+        let strip_panel = strips.then(|| self.render_strip_panel(&apps, cx)).flatten();
+        let body = if strips {
+            self.render_strips(&apps, master_rows, cx)
+        } else if self.order.is_empty() {
+            empty_state(cx)
                 .h(px(tokens::EMPTY_STATE_HEIGHT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(tokens::TEXT_BODY))
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("audio.mixer.empty"))
                 .into_any_element()
         } else {
-            let model = self.model.clone();
-            let rows_order = Sortable::new(
-                "mixer-rows",
-                self.order
-                    .iter()
-                    .map(|key| SharedString::from(key.clone()))
-                    .collect(),
-                gpui::Axis::Vertical,
-                Rc::new(move |order, _, cx| {
-                    let order: Vec<String> = order.iter().map(|key| key.to_string()).collect();
-                    model.update(cx, |model, cx| model.reorder(&order, cx));
-                }),
-            );
+            let rows_order = self.sortable("mixer-rows", gpui::Axis::Vertical);
             let rows: Vec<_> = self
                 .order
                 .iter()
                 .filter_map(|key| apps.iter().find(|app| row_key(app) == *key))
                 .flat_map(|app| {
-                    let open = app_balance_key.as_deref() == Some(row_key(app).as_str());
+                    let open = app_extra
+                        .as_ref()
+                        .filter(|(key, _)| *key == row_key(app))
+                        .map(|(_, extra)| *extra);
                     let row = self
                         .render_row(app, open, layout, &rows_order, cx)
                         .into_any_element();
-                    let balance = open.then(|| {
-                        let entity = cx.entity();
-                        balance_row(
-                            "app-balance",
-                            &self.app_balance_slider,
-                            app.balance,
-                            move |cx| entity.update(cx, |this, cx| this.set_app_balance(0, cx)),
-                            cx,
-                        )
-                        .into_any_element()
+                    let entity = cx.entity();
+                    let extra = open.and_then(|extra| match extra {
+                        AppExtra::Balance => Some(
+                            tracking_press(
+                                balance_row(
+                                    "app-balance",
+                                    &self.app_balance_slider,
+                                    app.balance,
+                                    move |cx| {
+                                        entity.update(cx, |this, cx| this.set_app_balance(0, cx))
+                                    },
+                                    cx,
+                                ),
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                        AppExtra::Equalizer => self
+                            .render_equalizer(&EqTarget::App(row_key(app)), self.width.get(), cx)
+                            .map(IntoElement::into_any_element),
                     });
-                    std::iter::once(row).chain(balance)
+                    std::iter::once(row).chain(extra)
                 })
                 .collect();
             div()
@@ -994,8 +1491,16 @@ impl Render for MixerSection {
                 .into_any_element()
         };
 
-        v_flex()
-            .key_context(CONTEXT)
+        let content: Vec<gpui::AnyElement> =
+            std::iter::once(self.render_header(cx).into_any_element())
+                .chain(master)
+                .chain((!strips).then(|| self.render_divider(cx).into_any_element()))
+                .chain(notice.map(IntoElement::into_any_element))
+                .chain(ducked.map(IntoElement::into_any_element))
+                .chain([body])
+                .collect();
+        let root = v_flex()
+            .key_context(if strips { STRIPS_CONTEXT } else { CONTEXT })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_next))
@@ -1007,25 +1512,63 @@ impl Render for MixerSection {
             .on_action(cx.listener(Self::reset_selected))
             .on_action(cx.listener(Self::move_row_up))
             .on_action(cx.listener(Self::move_row_down))
+            .capture_key_down(cx.listener(Self::cancel_strip_drag))
             .relative()
             .size_full()
             .gap(px(tokens::GAP))
-            .child(measure)
-            .child(self.render_header(cx))
-            .children(master)
-            .child(self.render_divider(cx))
-            .children(notice)
-            .children(ducked)
-            .child(body)
+            .child(measure);
+        if !strips {
+            return root.children(content);
+        }
+        root.child(
+            div()
+                .id("mixer-strips-page")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::GAP))
+                .overflow_y_scroll()
+                // Without it gpui's y-only scroller turns a sideways wheel delta into a vertical scroll.
+                .restrict_scroll_to_axis()
+                .track_scroll(&self.page_scroll)
+                // The user's own scroll wins over a glide to the panel.
+                .on_scroll(cx.listener(|this, _, _, _| this.panel_scroll = None))
+                .child(v_flex().flex_none().gap(px(tokens::GAP)).children(content))
+                .children(strip_panel),
+        )
     }
 }
 
 impl MixerSection {
     /// The header row: the output picker, the device's balance button and, at the edge, the
-    /// button that opens the device rows (none when there are none).
+    /// button that opens the device rows (none when there are none, or in strips, which always
+    /// show them). In strips the input picker takes its right half, after a thin line, and the
+    /// sort button ends the line after another.
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let strips = self.strips(cx);
+        let line = || {
+            div()
+                .w(px(tokens::DIVIDER))
+                .h(px(tokens::ICON_BUTTON))
+                .flex_none()
+                .bg(cx.theme().border)
+        };
+        let input = (strips && self.model.read(cx).master_rows(true).input_picker).then(|| {
+            [
+                line(),
+                picker_cell(master::device_picker(
+                    &self.model,
+                    "mixer-input",
+                    toolcrab_platform::AudioSide::Input,
+                    true,
+                    cx,
+                )),
+            ]
+        });
         let controls_model = self.model.clone();
-        let controls = self.model.read(cx).device_rows().any().then(|| {
+        let offers_controls = self.model.read(cx).device_rows().any() && !strips;
+        let controls = offers_controls.then(|| {
             let open = self.model.read(cx).handle.device_controls_open();
             let (icon, tooltip) = logic::device_controls_toggle(open);
             icon_button("mixer-device-controls", icon, tooltip)
@@ -1037,38 +1580,40 @@ impl MixerSection {
                 })
         });
         let balance_model = self.model.clone();
-        let balance = logic::balance_button(self.model.read(cx).output_balance).map(|active| {
-            icon_button("mixer-balance", balance_icon(), t!("audio.balance.tooltip"))
-                .flex_none()
-                .selected(active)
-                .on_click(move |_, _, cx| {
-                    balance_model.update(cx, |model, cx| {
-                        model.balance_open = !model.balance_open;
-                        cx.notify();
-                    });
-                })
-        });
+        // In strips the balance is in the speakers strip's panel.
+        let balance = logic::balance_button(self.model.read(cx).output_balance)
+            .filter(|_| !strips)
+            .map(|active| {
+                icon_button("mixer-balance", balance_icon(), t!("audio.balance.tooltip"))
+                    .flex_none()
+                    .selected(active)
+                    .on_click(move |_, _, cx| {
+                        balance_model.update(cx, |model, cx| {
+                            model.toggle_extra(ExtraRow::DeviceBalance, cx);
+                        });
+                    })
+            });
         h_flex()
             .h(px(tokens::ICON_BUTTON))
             .flex_none()
             .min_w_0()
             .gap_1()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(output_picker(&self.model, "mixer-output", true, cx)),
-            )
+            .child(picker_cell(output_picker(
+                &self.model,
+                "mixer-output",
+                true,
+                cx,
+            )))
+            .children(input.into_iter().flatten())
             .children(balance)
             .children(controls)
+            .children(strips.then(line))
+            .children(strips.then(|| self.render_sort_button(cx)))
     }
 
-    /// The line between the device rows and the apps, ending in the sort toggle at the rows'
-    /// right edge; kept without apps, so nothing moves when the first one appears.
+    /// The rows' line between the device rows and the apps, ending in the sort toggle at the
+    /// rows' right edge; kept without apps, so nothing moves when the first one appears.
     fn render_divider(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let mode = self.model.read(cx).sort;
-        let model = self.model.clone();
         h_flex()
             .h(px(tokens::ICON_BUTTON))
             .flex_none()
@@ -1082,28 +1627,34 @@ impl MixerSection {
                     .h(px(tokens::DIVIDER))
                     .bg(cx.theme().border),
             )
-            .child(
-                icon_button(
-                    "mixer-sort",
-                    Lucide::ArrowDownWideNarrow,
-                    sort_tooltip(mode),
-                )
-                .flex_none()
-                .selected(mode == SortMode::ActiveFirst)
-                .on_click(move |_, _, cx| {
-                    let mode = match mode {
-                        SortMode::Fixed => SortMode::ActiveFirst,
-                        SortMode::ActiveFirst => SortMode::Fixed,
-                    };
-                    let save = model.update(cx, |model, cx| {
-                        model.set_sort_mode(mode, cx);
-                        model.on_sort_change.clone()
-                    });
-                    if let Some(save) = save {
-                        save(mode, cx);
-                    }
-                }),
-            )
+            .child(self.render_sort_button(cx))
+    }
+
+    /// The toggle between the fixed order and playing apps first.
+    fn render_sort_button(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let mode = self.model.read(cx).sort;
+        let model = self.model.clone();
+        icon_button(
+            "mixer-sort",
+            Lucide::ArrowDownWideNarrow,
+            sort_tooltip(mode),
+        )
+        .flex_none()
+        .selected(mode == SortMode::ActiveFirst)
+        .on_click(move |_, _, cx| {
+            let mode = match mode {
+                SortMode::Fixed => SortMode::ActiveFirst,
+                SortMode::ActiveFirst => SortMode::Fixed,
+            };
+            let save = model.update(cx, |model, cx| {
+                model.set_sort_mode(mode, cx);
+                model.on_sort_change.clone()
+            });
+            if let Some(save) = save {
+                save(mode, cx);
+            }
+        })
+        .into_any_element()
     }
 }
 
@@ -1151,10 +1702,153 @@ fn balance_row(
         )
 }
 
+/// A change to an equalizer from its row or panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EqChange {
+    Pick(EqChip),
+    /// A band (lowest first) to this many dB.
+    Band(usize, i8),
+    Reset,
+}
+
+/// An equalizer row: the chips of `shown` (a click calls `on_pick`) and "Reset" (calls
+/// `on_reset`) on as many lines as a mixer `width` points wide needs (`logic::equalizer_lines`);
+/// under them a column per band with its value, its slider from `sliders` and its frequency.
+fn equalizer_row(
+    id: String,
+    shown: &EqShown,
+    sliders: &[Entity<SliderState>; BANDS],
+    width: f32,
+    on_pick: impl Fn(EqChip, &mut App) + 'static,
+    on_reset: impl Fn(&mut App) + 'static,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let on_pick = Rc::new(on_pick);
+    let (_, per_line) = logic::equalizer_lines(shown.cells(), width);
+    let chips = shown.chips().into_iter().map(|(chip, on)| {
+        let on_pick = on_pick.clone();
+        let button = Button::new(SharedString::from(format!("eq-{}", chip.id())))
+            .label(chip.label())
+            .xsmall()
+            .w_full()
+            // Only outline buttons draw a border; the same one keeps the label still.
+            .border_1()
+            .selected(on)
+            .when_some(chip.tooltip(), |this, tooltip| {
+                this.tooltip(toolcrab_ui::tooltip::text(tooltip))
+            })
+            .on_click(move |_, _, cx| on_pick(chip, cx));
+        // The cell owns the width: a button's flex basis grows by its border.
+        chip_cell().child(if on {
+            button.primary()
+        } else {
+            button.outline()
+        })
+    });
+    let reset = chip_cell().child(
+        Button::new("eq-reset")
+            .label(t!("audio.equalizer.reset"))
+            .ghost()
+            .xsmall()
+            .w_full()
+            .border_1()
+            .disabled(!shown.reset_enabled())
+            .tooltip(toolcrab_ui::tooltip::text(t!(
+                "audio.equalizer.reset_tooltip"
+            )))
+            .on_click(move |_, _, cx| on_reset(cx)),
+    );
+    let mut cells = chips.chain([reset]).peekable();
+    let lines = std::iter::from_fn(move || {
+        cells.peek()?;
+        let line: Vec<_> = cells.by_ref().take(per_line).collect();
+        let filled = line.len();
+        Some(
+            h_flex()
+                .h(px(BALANCE_ROW_HEIGHT))
+                .gap_1()
+                .children(line)
+                // Empty places keep the last line's cells as wide as the others.
+                .children((filled..per_line).map(|_| chip_cell())),
+        )
+    });
+    v_flex()
+        .id(SharedString::from(id))
+        .flex_none()
+        .gap_1()
+        .px_1()
+        .children(lines)
+        .child(band_sliders(sliders, cx))
+}
+
+/// The equalizer row's band columns, sharing the row's width: the value, the vertical slider
+/// (up boosts) and the frequency, over a mark at 0 dB.
+fn band_sliders(sliders: &[Entity<SliderState>; BANDS], cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let label = || {
+        div()
+            .h(px(logic::EQ_LABEL_HEIGHT))
+            .line_height(px(logic::EQ_LABEL_HEIGHT))
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_center()
+    };
+    let zero = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(logic::EQ_LABEL_HEIGHT
+            + logic::EQ_THUMB_ROOM
+            + logic::EQ_TRACK_HEIGHT / 2.0))
+        .h(px(1.0))
+        .bg(theme.muted_foreground.opacity(0.4));
+    h_flex()
+        .relative()
+        .h(px(logic::EQ_SLIDERS_HEIGHT))
+        .child(zero)
+        .children(sliders.iter().zip(BAND_HZ).map(|(slider, hz)| {
+            let db = logic::band_from_slider(slider.read(cx).value().end());
+            chip_cell().child(
+                v_flex()
+                    .items_center()
+                    .child(
+                        label()
+                            .w(px(logic::EQ_VALUE_WIDTH))
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(logic::band_value_text(db)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(logic::EQ_TRACK_HEIGHT + 2.0 * logic::EQ_THUMB_ROOM))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Slider::new(slider)
+                                    .vertical()
+                                    .h(px(logic::EQ_TRACK_HEIGHT))
+                                    .accessibility_label(logic::band_accessibility_label(hz)),
+                            ),
+                    )
+                    .child(
+                        label()
+                            .w_full()
+                            .text_color(theme.muted_foreground)
+                            .child(logic::band_label(hz)),
+                    ),
+            )
+        }))
+}
+
+/// One equal share of a chip line, whatever its chip shows.
+fn chip_cell() -> gpui::Div {
+    div().flex_1().flex_basis(px(0.)).min_w_0()
+}
+
 /// Called with the device picked in a device menu (`None`: "System default").
 type OnPick = Rc<dyn Fn(Option<String>, &mut App)>;
 
-/// A device menu from its lines; a pick calls `on_pick`.
 /// `element` with `MixerSection::pressed` set while a pointer button is down on it; seen
 /// before its controls handle the press (they stop it from bubbling).
 fn tracking_press(
@@ -1185,6 +1879,7 @@ fn drags(pressed: bool, window: &Window) -> bool {
     pressed || window.last_input_was_touch()
 }
 
+/// A device menu from its lines; a pick calls `on_pick`.
 fn device_menu(menu: PopupMenu, lines: Vec<logic::MenuLine>, on_pick: OnPick) -> PopupMenu {
     lines.into_iter().fold(menu, |menu, line| {
         let on_pick = on_pick.clone();
@@ -1196,6 +1891,22 @@ fn device_menu(menu: PopupMenu, lines: Vec<logic::MenuLine>, on_pick: OnPick) ->
                 .on_click(move |_, _, cx| on_pick(uid.clone(), cx)),
         )
     })
+}
+
+/// A device picker taking the rest of its line, cut where it does not fit.
+fn picker_cell(picker: impl IntoElement) -> gpui::Div {
+    div().flex_1().min_w_0().overflow_hidden().child(picker)
+}
+
+/// The text shown where no app plays sound, centred; the caller sets its size.
+fn empty_state(cx: &App) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(tokens::TEXT_BODY))
+        .text_color(cx.theme().muted_foreground)
+        .child(t!("audio.mixer.empty"))
 }
 
 /// The system output picker: the current device's icon (and name), a menu of the devices.
@@ -1510,10 +2221,110 @@ fn render_notice(notice: Notice, cx: &App) -> impl IntoElement + use<> {
 }
 
 impl MixerSection {
+    /// An app's mute button: the speaker, crossed and red while muted.
+    fn mute_button(&self, app: &AudioApp, cx: &Context<Self>) -> Button {
+        let mute_app = app.clone();
+        let entity = cx.entity();
+        let icon = if app.muted {
+            Lucide::VolumeX
+        } else {
+            Lucide::Volume2
+        };
+        icon_button(
+            SharedString::from(format!("mute-{}", row_key(app))),
+            icon,
+            mute_tooltip(app.muted),
+        )
+        .when(app.muted, |this| this.danger())
+        .disabled(!app.controllable)
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |this, cx| this.toggle_mute(&mute_app, cx));
+        })
+    }
+
+    /// `app`'s output device button: the chosen device's icon (dimmed while it is away) and a
+    /// menu of the devices; only where `logic::app_output_offered`.
+    fn app_device_button(&self, app: &AudioApp, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let key = row_key(app);
+        let (devices, _) = self.model.read(cx).handle.outputs();
+        let icon = app.output.as_ref().map_or(Lucide::Speaker, |chosen| {
+            devices
+                .iter()
+                .find(|device| device.uid == chosen.uid)
+                .map_or(Lucide::Speaker, |device| {
+                    logic::transport_icon(device.transport)
+                })
+        });
+        let dim = app.output.as_ref().is_some_and(|chosen| !chosen.connected);
+        let handle = self.model.read(cx).handle.clone();
+        let bundle = app.key().unwrap_or_default();
+        let chosen = app.output.clone();
+        icon_button(
+            SharedString::from(format!("device-{key}")),
+            icon,
+            logic::app_device_tooltip(app.output.as_ref()),
+        )
+        .tab_stop(true)
+        .selected(app.output.is_some() && !dim)
+        .when(dim, |this| this.opacity(0.5))
+        .dropdown_menu(move |menu, _, _| {
+            let (devices, _) = handle.outputs();
+            let lines = logic::app_device_menu(&devices, chosen.as_ref());
+            let handle = handle.clone();
+            let bundle = bundle.clone();
+            device_menu(
+                menu,
+                lines,
+                Rc::new(move |uid, _| {
+                    if let Err(error) = handle.set_app_output(&bundle, uid.as_deref()) {
+                        log::error!("{error}");
+                    }
+                }),
+            )
+        })
+    }
+
+    /// `app`'s play / pause button; `None` when no player was found for it.
+    fn playback_button(&self, app: &AudioApp, cx: &Context<Self>) -> Option<Button> {
+        let playback = app.playback.as_ref()?;
+        let play_app = app.clone();
+        let play_entity = cx.entity();
+        let (icon, tooltip) = if playback.playing {
+            (Lucide::Pause, t!("media.play.pause"))
+        } else {
+            (Lucide::Play, t!("media.play.play"))
+        };
+        Some(
+            icon_button(
+                SharedString::from(format!("play-{}", row_key(app))),
+                icon,
+                tooltip,
+            )
+            .flex_none()
+            .on_click(move |_, _, cx| {
+                play_entity.update(cx, |this, cx| this.toggle_playback(&play_app, cx));
+            }),
+        )
+    }
+
+    /// `app`'s icon at the rows' and strips' size; `None` before it is fetched or without one.
+    fn app_icon(&self, app: &AudioApp, cx: &App) -> Option<gpui::AnyElement> {
+        let image = app
+            .key()
+            .and_then(|id| self.model.read(cx).icons.get(&id).cloned().flatten())?;
+        Some(
+            img(image)
+                .size(px(tokens::APP_ICON))
+                .flex_none()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+        )
+    }
+
     fn render_row(
         &self,
         app: &AudioApp,
-        balance_open: bool,
+        extra_open: Option<AppExtra>,
         layout: RowLayout,
         order: &Sortable,
         cx: &Context<Self>,
@@ -1526,23 +2337,14 @@ impl MixerSection {
         let boost_lost = app.boost_problem.is_some();
         let controllable = app.controllable;
         let reason = logic::reason_label(app).map(SharedString::from);
-        let icon = app
-            .key()
-            .and_then(|id| self.model.read(cx).icons.get(&id).cloned().flatten());
         let slider = self.sliders.get(&key).map(|slider| slider.state.clone());
         let entity = cx.entity();
-
-        let icon = match icon {
-            Some(image) => img(image)
+        let icon = self.app_icon(app, cx).unwrap_or_else(|| {
+            div()
                 .size(px(tokens::APP_ICON))
                 .flex_none()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            None => div()
-                .size(px(tokens::APP_ICON))
-                .flex_none()
-                .into_any_element(),
-        };
+                .into_any_element()
+        });
         let name = h_flex()
             .id(SharedString::from(format!("name-{key}")))
             .w(px(match layout {
@@ -1597,19 +2399,24 @@ impl MixerSection {
                 Tooltip::new(toolcrab_ui::tooltip::text(slider_tip.clone())).build(window, cx)
             });
 
-        let percent = div()
+        let value = || {
+            div()
+                .flex_none()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(if boosted {
+                    theme.warning
+                } else {
+                    theme.muted_foreground
+                })
+                .when(boost_lost, |this| this.line_through())
+        };
+        let percent = value()
             .w(px(PERCENT_WIDTH))
-            .flex_none()
             .text_right()
-            .font_family(theme.mono_font_family.clone())
-            .text_size(px(tokens::TEXT_SMALL))
-            .text_color(if boosted {
-                theme.warning
-            } else {
-                theme.muted_foreground
-            })
-            .when(boost_lost, |this| this.line_through())
             .child(percent_text(app.volume));
+        // Only a wide row has room for it.
+        let db = value().w(px(DB_WIDTH)).child(logic::db_note(app.volume));
 
         let reset_app = app.clone();
         let reset_entity = entity.clone();
@@ -1631,9 +2438,23 @@ impl MixerSection {
                 .into_any_element()
         };
 
-        let balance = logic::row_balance_button(app, balance_open).map(|highlighted| {
+        let toggle = |extra: AppExtra| {
             let model = self.model.clone();
             let open_key = key.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                model.update(cx, |model, cx| {
+                    model.toggle_extra(ExtraRow::App(open_key.clone(), extra), cx);
+                });
+            }
+        };
+        let empty_slot = || {
+            div()
+                .size(px(tokens::ICON_BUTTON))
+                .flex_none()
+                .into_any_element()
+        };
+        let balance_open = extra_open == Some(AppExtra::Balance);
+        let balance = logic::row_balance_button(app, balance_open).map(|highlighted| {
             icon_button(
                 SharedString::from(format!("balance-{key}")),
                 balance_icon(),
@@ -1641,71 +2462,34 @@ impl MixerSection {
             )
             .flex_none()
             .selected(highlighted)
-            .on_click(move |_, _, cx| {
-                model.update(cx, |model, cx| {
-                    model.app_balance_open = match model.app_balance_open.take() {
-                        Some(open) if open == open_key => None,
-                        _ => Some(open_key.clone()),
-                    };
-                    cx.notify();
-                });
-            })
+            .on_click(toggle(AppExtra::Balance))
             .into_any_element()
         });
-        let balance = balance.unwrap_or_else(|| {
-            div()
-                .size(px(tokens::ICON_BUTTON))
-                .flex_none()
-                .into_any_element()
+        let balance = balance.unwrap_or_else(empty_slot);
+        // Offered here: every row keeps the slot, so the other buttons stay in their columns.
+        let equalizer_offered = self.model.read(cx).handle.equalizer_offered();
+        let equalizer_open = extra_open == Some(AppExtra::Equalizer);
+        let equalizer = equalizer_offered.then(|| {
+            logic::row_equalizer_button(app, equalizer_open).map_or_else(
+                empty_slot,
+                |highlighted| {
+                    icon_button(
+                        SharedString::from(format!("equalizer-{key}")),
+                        Lucide::SlidersVertical,
+                        logic::row_equalizer_tooltip(app.equalizer),
+                    )
+                    .flex_none()
+                    .selected(highlighted)
+                    .on_click(toggle(AppExtra::Equalizer))
+                    .into_any_element()
+                },
+            )
         });
 
-        let mute_app = app.clone();
-        let mute_icon = if app.muted {
-            Lucide::VolumeX
-        } else {
-            Lucide::Volume2
-        };
         let routable = toolcrab_platform::capabilities()
             .offers(Some(toolcrab_platform::Capability::AppOutput));
-        let device = (routable && controllable && app.app_id.is_some()).then(|| {
-            let (devices, _) = self.model.read(cx).handle.outputs();
-            let icon = app.output.as_ref().map_or(Lucide::Speaker, |chosen| {
-                devices
-                    .iter()
-                    .find(|device| device.uid == chosen.uid)
-                    .map_or(Lucide::Speaker, |device| {
-                        logic::transport_icon(device.transport)
-                    })
-            });
-            let dim = app.output.as_ref().is_some_and(|chosen| !chosen.connected);
-            let handle = self.model.read(cx).handle.clone();
-            let bundle = app.key().unwrap_or_default();
-            let chosen = app.output.clone();
-            icon_button(
-                SharedString::from(format!("device-{key}")),
-                icon,
-                logic::app_device_tooltip(app.output.as_ref()),
-            )
-            .tab_stop(true)
-            .selected(app.output.is_some() && !dim)
-            .when(dim, |this| this.opacity(0.5))
-            .dropdown_menu(move |menu, _, _| {
-                let (devices, _) = handle.outputs();
-                let lines = logic::app_device_menu(&devices, chosen.as_ref());
-                let handle = handle.clone();
-                let bundle = bundle.clone();
-                device_menu(
-                    menu,
-                    lines,
-                    Rc::new(move |uid, _| {
-                        if let Err(error) = handle.set_app_output(&bundle, uid.as_deref()) {
-                            log::error!("{error}");
-                        }
-                    }),
-                )
-            })
-            .into_any_element()
-        });
+        let device = logic::app_output_offered(app, routable)
+            .then(|| self.app_device_button(app, cx).into_any_element());
         let device = routable.then(|| {
             device.unwrap_or_else(|| {
                 div()
@@ -1714,40 +2498,21 @@ impl MixerSection {
                     .into_any_element()
             })
         });
-        let mute = icon_button(
-            SharedString::from(format!("mute-{key}")),
-            mute_icon,
-            mute_tooltip(app.muted),
-        )
-        .when(app.muted, |this| this.danger())
-        .disabled(!controllable)
-        .on_click(move |_, _, cx| {
-            entity.update(cx, |this, cx| this.toggle_mute(&mute_app, cx));
-        });
+        let mute = self.mute_button(app, cx);
 
         // Offered here: every row keeps the slot, so the other buttons stay in their columns.
         let playback = toolcrab_platform::capabilities()
             .offers(Some(toolcrab_platform::Capability::PerAppPlayback))
-            .then(|| match &app.playback {
-                Some(playback) => {
-                    let play_app = app.clone();
-                    let play_entity = cx.entity();
-                    let (icon, tooltip) = if playback.playing {
-                        (Lucide::Pause, t!("media.play.pause"))
-                    } else {
-                        (Lucide::Play, t!("media.play.play"))
-                    };
-                    icon_button(SharedString::from(format!("play-{key}")), icon, tooltip)
-                        .flex_none()
-                        .on_click(move |_, _, cx| {
-                            play_entity.update(cx, |this, cx| this.toggle_playback(&play_app, cx));
-                        })
-                        .into_any_element()
-                }
-                None => div()
-                    .size(px(tokens::ICON_BUTTON))
-                    .flex_none()
-                    .into_any_element(),
+            .then(|| {
+                self.playback_button(app, cx).map_or_else(
+                    || {
+                        div()
+                            .size(px(tokens::ICON_BUTTON))
+                            .flex_none()
+                            .into_any_element()
+                    },
+                    IntoElement::into_any_element,
+                )
             });
 
         let select_key = key.clone();
@@ -1786,6 +2551,7 @@ impl MixerSection {
             .gap_1()
             .child(reset)
             .child(balance)
+            .children(equalizer)
             .children(device)
             .children(playback)
             .child(mute);
@@ -1797,6 +2563,7 @@ impl MixerSection {
                 .child(handle)
                 .child(slider)
                 .child(percent)
+                .child(db)
                 .child(buttons),
             RowLayout::Narrow => row
                 .flex_col()
@@ -1839,10 +2606,14 @@ mod tests {
     use gpui::{Action, KeyContext, Keymap, Keystroke};
 
     fn winner(keys: &'static str) -> String {
+        winner_in(CONTEXT, keys)
+    }
+
+    fn winner_in(context: &str, keys: &'static str) -> String {
         let keymap = Keymap::new(key_bindings());
         let stack = [
             KeyContext::parse("TrayPopover").unwrap(),
-            KeyContext::parse(CONTEXT).unwrap(),
+            KeyContext::parse(context).unwrap(),
         ];
         let (found, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
         found
@@ -1866,6 +2637,30 @@ mod tests {
         ] {
             assert_eq!(winner(keys), action, "{keys}");
         }
+    }
+
+    #[test]
+    fn in_strips_the_arrows_turn_and_the_other_keys_stay() {
+        for (keys, action) in [
+            ("left", SelectPrevious.name()),
+            ("right", SelectNext.name()),
+            ("up", VolumeUp.name()),
+            ("down", VolumeDown.name()),
+            ("shift-up", VolumeUpFine.name()),
+            ("shift-down", VolumeDownFine.name()),
+            ("m", ToggleMute.name()),
+            ("r", ResetVolume.name()),
+            ("backspace", ResetVolume.name()),
+            ("alt-shift-up", MoveRowUp.name()),
+            ("alt-shift-down", MoveRowDown.name()),
+            ("alt-shift-left", MoveRowUp.name()),
+            ("alt-shift-right", MoveRowDown.name()),
+        ] {
+            assert_eq!(winner_in(STRIPS_CONTEXT, keys), action, "{keys}");
+        }
+        assert_eq!(winner_in(STRIPS_CONTEXT, "shift-left"), "");
+        assert_eq!(winner("shift-up"), "", "rows keep their keys");
+        assert_eq!(winner("alt-shift-left"), "", "rows move up and down only");
     }
 
     #[test]

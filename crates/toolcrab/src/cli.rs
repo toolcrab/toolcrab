@@ -1117,6 +1117,70 @@ mod tests {
     }
 
     #[test]
+    fn an_app_equalizer_takes_a_preset_id_as_a_positional_value() {
+        let specs = toolcrab_clipboard_specs();
+        let parsed =
+            |words: &[&str]| parse(&args(words), &specs).map(|i| (i.command.name, i.command.args));
+        assert_eq!(
+            parsed(&["audio", "equalizer", "Music", "bass_boost"]),
+            Ok((
+                "audio.equalizer".to_string(),
+                json!({ "app": "Music", "preset": "bass_boost" })
+            ))
+        );
+        assert_eq!(
+            parsed(&["audio", "equalizer", "Music", "--preset", "flat"]),
+            Ok((
+                "audio.equalizer".to_string(),
+                json!({ "app": "Music", "preset": "flat" })
+            ))
+        );
+        assert_eq!(
+            parsed(&[
+                "audio",
+                "equalizer",
+                "Music",
+                "custom",
+                "--bands",
+                "-12,0,0,0,0,0,0,0,3,12"
+            ]),
+            Ok((
+                "audio.equalizer".to_string(),
+                json!({ "app": "Music", "preset": "custom", "bands": "-12,0,0,0,0,0,0,0,3,12" })
+            )),
+            "the app checks the bands"
+        );
+        assert_eq!(
+            parsed(&["audio", "equalizer", "Music", "--bands=1,2,3"]),
+            Ok((
+                "audio.equalizer".to_string(),
+                json!({ "app": "Music", "bands": "1,2,3" })
+            ))
+        );
+        assert_eq!(
+            parsed(&["audio", "equalizer", "Music", "default"]),
+            Ok((
+                "audio.equalizer".to_string(),
+                json!({ "app": "Music", "preset": "default" })
+            ))
+        );
+        assert_eq!(
+            parsed(&["audio", "master-equalizer", "rock"]),
+            Ok((
+                "audio.master_equalizer".to_string(),
+                json!({ "preset": "rock" })
+            ))
+        );
+        assert_eq!(
+            parsed(&["audio", "master-equalizer", "--bands", "1,2,3"]),
+            Ok((
+                "audio.master_equalizer".to_string(),
+                json!({ "bands": "1,2,3" })
+            ))
+        );
+    }
+
+    #[test]
     fn media_commands_take_dashes() {
         let specs = toolcrab_clipboard_specs();
         let name = |words: &[&str]| parse(&args(words), &specs).map(|i| i.command.name);
