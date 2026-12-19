@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use crate::prompt::RewriteError;
 
-/// How long quitting waits for a run to stop after its cancel: one model step on a CPU build.
+/// How long quitting waits for a run to stop after its cancel: one model step, or a prompt batch
+/// on a fast CPU; a slower one may still be inside llama.cpp then (`end_within`).
 pub const QUIT_WAIT: Duration = Duration::from_secs(2);
 
 /// What a run reports, from its own thread: every piece of the answer as it comes, then the end.

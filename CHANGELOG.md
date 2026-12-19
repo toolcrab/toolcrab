@@ -49,9 +49,10 @@ pre-release.
   This holds in the text window and for dictation's text actions. An automatic action whose
   result is pasted with no review panel shown never pastes a cut answer: it counts as failed,
   and the text from before it is pasted.
-- Text actions (Linux, Windows): Cancel on a long text stops within a few seconds instead of
-  after one long model step, and quitting Toolcrab while a text action runs no longer freezes
-  the app: it waits at most two seconds for the action to stop.
+- Text actions (Linux, Windows): Cancel on a long text stops about four times sooner while the
+  model is still reading the text (on a slow processor about 4 seconds instead of 15), and
+  quitting Toolcrab while a text action runs no longer freezes the app: it waits at most two
+  seconds for the action to stop.
 - The buttons at a selection and copy on select (macOS): dragging a web map or a page that
   pans with an open or closed hand cursor no longer brings the buttons back, nor copies, when
   something was selected on the page before: neither a text still selected elsewhere on the
