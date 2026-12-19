@@ -7684,6 +7684,7 @@ name = "toolcrab_speech"
 version = "0.4.0"
 dependencies = [
  "cpal",
+ "criterion",
  "rtrb",
  "toolcrab_engine_kit",
  "toolcrab_fetch",
