@@ -510,7 +510,7 @@ fn is_url(word: &str) -> bool {
 }
 
 /// A path by its look: rooted (`/`, `~/`, `./`, `../`, `C:\`), with a backslash, a domain then a
-/// slash (`example.com/setup.exe`), or a folder (a segment with no dot but a leading one) then a
+/// slash (`example.com/setup.exe`, see [`is_domain`]), or a folder (a segment with no dot but a leading one) then a
 /// slash and a name with a file extension that has a letter (`src/main.rs`). `и/или`, `km/h`,
 /// `1/2.5` and `Node.js/Vue.js` are not paths.
 fn is_path(word: &str) -> bool {
@@ -541,11 +541,27 @@ fn is_path(word: &str) -> bool {
             .is_some_and(|(host, _)| is_domain(host))
 }
 
-/// Lower-case labels joined by dots, the last one letters only and at least two long:
-/// `example.com`, `sub.example.co.uk`. A capital (`Node.js`), a digit at the end (`v1.2`) or the
-/// `js` of a lower-case `node.js` make it a name, not a domain.
+/// Top-level domains a host may end with. Ones that are also common file extensions or
+/// abbreviations (`md`, `rs`, `py`, `sh`, `js`, `ts`, `go`, `cc`, `so`, `zip`, `mov`) are left out:
+/// a word that looks like an address with one of them is read, not dropped.
+const TOP_DOMAINS: &[&str] = &[
+    "com", "org", "net", "io", "dev", "app", "ai", "co", "me", "info", "edu", "gov", "biz", "pro",
+    "xyz", "site", "online", "tech", "tv", "ru", "ua", "by", "kz", "uz", "ge", "am", "az", "lt",
+    "lv", "ee", "de", "uk", "us", "eu", "fr", "es", "it", "pl", "nl", "be", "ch", "at", "se", "fi",
+    "cz", "ca", "jp", "cn", "kr", "tr", "br", "il", "рф", "укр", "бел", "рус", "срб", "қаз",
+];
+
+/// Lower-case labels joined by dots, the last one a known top-level domain ([`TOP_DOMAINS`]),
+/// optionally followed by a port: `example.com`, `sub.example.co.uk`, `example.com:8080`. A capital
+/// (`Node.js`), a digit at the end (`v1.2`) or an unknown last label (`тыс.руб`, `file.txt`) make
+/// it a name, not a domain.
 fn is_domain(host: &str) -> bool {
-    let labels: Vec<&str> = host.split('.').collect();
+    let name = match host.split_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        Some(_) => return false,
+        None => host,
+    };
+    let labels: Vec<&str> = name.split('.').collect();
     let Some((&top, rest)) = labels.split_last() else {
         return false;
     };
@@ -558,9 +574,7 @@ fn is_domain(host: &str) -> bool {
                     .chars()
                     .all(|c| c == '-' || (c.is_alphanumeric() && !c.is_uppercase()))
         })
-        && top.chars().count() >= 2
-        && top.chars().all(|c| c.is_alphabetic() && !c.is_uppercase())
-        && top != "js"
+        && TOP_DOMAINS.contains(&top)
 }
 
 /// Emphasis, strike-through and code marks removed; `_` between letters becomes a space. Escaped
@@ -1070,7 +1084,7 @@ mod tests {
 
     #[test]
     fn urls_and_paths_removed() {
-        let cases: [(&str, &[&str]); 20] = [
+        let cases: [(&str, &[&str]); 27] = [
             (
                 "Сайт https://example.com/a?b=c тут.",
                 &["Сайт \u{E000} тут."],
@@ -1118,6 +1132,28 @@ mod tests {
                 &["Файлы README.md/LICENSE и node.js/vue.js."],
             ),
             ("Доли 1.5/2.5 и т.е./т.к.", &["Доли 1.5/2.5 и т.е./т.к."]),
+            (
+                "Цена 5 тыс.руб/мес, 2 млн.руб/год, 10 тыс.шт/год и 3 тис.грн/міс.",
+                &["Цена 5 тыс.руб/мес, 2 млн.руб/год, 10 тыс.шт/год и 3 тис.грн/міс."],
+            ),
+            (
+                "Сравни file.txt/other.txt и config.yaml/config.json.",
+                &["Сравни file.txt/other.txt и config.yaml/config.json."],
+            ),
+            (
+                "Код main.rs/lib.rs, run.sh/app.py, notes.md/todo.md и index.js/index.ts.",
+                &["Код main.rs/lib.rs, run.sh/app.py, notes.md/todo.md и index.js/index.ts."],
+            ),
+            (
+                "Адрес example.COM/x, localhost/x и foo.bar/baz.",
+                &["Адрес example.COM/x, localhost/x и foo.bar/baz."],
+            ),
+            ("Сервер example.com:8080/x тут.", &["Сервер тут."]),
+            (
+                "Порт example.com:/x и example.com:80a/x.",
+                &["Порт example.com:/x и example.com:80a/x."],
+            ),
+            ("Сайты shop.example.de/a и мой.сайт.укр/б.", &["Сайты и."]),
         ];
         for (text, expected) in cases {
             assert_eq!(cleaned(text), expected, "{text:?}");
