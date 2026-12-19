@@ -805,10 +805,13 @@ pub fn run_cli(print: bool) -> i32 {
         Some(report) => issue_filing(report, &crate::app_log::tail()),
         None => bug_page(doctor::app_state()),
     };
-    println!("{}", filing.details);
+    if let Err(code) = crate::cli::print_text(&format!("{}\n", filing.details)) {
+        return code;
+    }
     if print {
-        println!("Issue form:\n{}", filing.url);
-        return EXIT_OK;
+        return crate::cli::print_text(&format!("Issue form:\n{}\n", filing.url))
+            .err()
+            .unwrap_or(EXIT_OK);
     }
     if let Err(error) = toolcrab_platform::open_url(&filing.url) {
         eprintln!(
@@ -821,11 +824,12 @@ pub fn run_cli(print: bool) -> i32 {
         Some(report) => format!("the error of {}", utc(report.time)),
         None => "this system".to_string(),
     };
-    println!(
+    crate::cli::print_text(&format!(
         "Opened an empty issue form; nothing was sent. Copy the details of {what} above into its \
-         Details field, read them and remove anything private, then submit."
-    );
-    EXIT_OK
+         Details field, read them and remove anything private, then submit.\n"
+    ))
+    .err()
+    .unwrap_or(EXIT_OK)
 }
 
 #[cfg(test)]
