@@ -600,10 +600,12 @@ pub fn island_height(preview: Option<(f32, f32)>, has_cards: bool) -> f32 {
     tokens::SEARCH_HEIGHT + tokens::GAP + row + preview
 }
 
-/// `entries` with pinned ones first, each group in its order.
-pub fn pinned_first(mut entries: Vec<Entry>) -> Vec<Entry> {
-    entries.sort_by_key(|entry| !entry.pinned);
-    entries
+/// The indexes of the `entries` that match `query`, pinned ones first, each group in its order:
+/// the cards, left to right.
+pub fn shown_cards(entries: &[Entry], query: &str) -> Vec<usize> {
+    let mut shown = super::shown_entries(entries, query);
+    shown.sort_by_key(|&index| !entries[index].pinned);
+    shown
 }
 
 const BAR_WIDTHS: [f32; 4] = [0.92, 0.7, 0.84, 0.56];
@@ -1634,17 +1636,45 @@ mod tests {
 
     #[test]
     fn pinned_cards_come_first_in_their_order() {
+        assert!(shown_cards(&[], "").is_empty());
         let entries = vec![
             text("a", "a"),
             entry("p1", EntryKind::Text { text: "p".into() }, true),
             text("b", "b"),
             entry("p2", EntryKind::Text { text: "p".into() }, true),
         ];
-        let ids: Vec<String> = pinned_first(entries)
-            .into_iter()
-            .map(|entry| entry.id)
-            .collect();
-        assert_eq!(ids, ["p1", "p2", "a", "b"]);
+        assert_eq!(shown_cards(&entries, ""), [1, 3, 0, 2]);
+    }
+
+    #[test]
+    fn shown_cards_follow_the_entries_and_the_query() {
+        let ids = |entries: &[Entry], query: &str| -> Vec<String> {
+            shown_cards(entries, query)
+                .into_iter()
+                .map(|index| entries[index].id.clone())
+                .collect()
+        };
+        let mut entries = vec![text("1", "apple pie"), text("2", "banana")];
+        assert_eq!(ids(&entries, ""), ["1", "2"]);
+        // Added at the front, as a new copy is.
+        entries.insert(0, text("3", "apple tart"));
+        assert_eq!(ids(&entries, ""), ["3", "1", "2"]);
+        assert_eq!(ids(&entries, "apple"), ["3", "1"]);
+        // Pinned: it moves first, also within a query.
+        entries[1].pinned = true;
+        assert_eq!(ids(&entries, ""), ["1", "3", "2"]);
+        assert_eq!(ids(&entries, "apple"), ["1", "3"]);
+        // Removed: the indexes after it shift and still name the right entries.
+        entries.remove(0);
+        assert_eq!(shown_cards(&entries, ""), [0, 1]);
+        assert_eq!(ids(&entries, ""), ["1", "2"]);
+        // The query changes: a narrower one, one that matches nothing, none.
+        assert_eq!(ids(&entries, "banana"), ["2"]);
+        assert!(ids(&entries, "cherry").is_empty());
+        assert_eq!(ids(&entries, "  "), ["1", "2"]);
+        // The last entry removed.
+        entries.clear();
+        assert!(shown_cards(&entries, "apple").is_empty());
     }
 
     #[test]
