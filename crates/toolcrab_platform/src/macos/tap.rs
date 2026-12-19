@@ -365,12 +365,13 @@ impl Drop for Parts {
 }
 
 /// What a tap's sample-rate listener reaches: the aggregate, whose nominal rate the IO block
-/// runs at, and the tap's meter. Leaked on purpose: the HAL may still run a queued callback
-/// after a remove; the `Weak` lets the meter's buffers go with the tap.
+/// runs at, and the tap's meter. Leaked on purpose, about 32 bytes per tap: the HAL may still
+/// run a queued callback after a remove. `remove` empties `meter`, so the leak never keeps the
+/// meter's allocation alive.
 struct RateWatch {
     aggregate: AudioObjectID,
     output_device: AudioObjectID,
-    meter: Weak<TapMeter>,
+    meter: Mutex<Weak<TapMeter>>,
 }
 
 impl RateWatch {
@@ -379,7 +380,7 @@ impl RateWatch {
         let watch: &'static RateWatch = Box::leak(Box::new(RateWatch {
             aggregate: parts.aggregate,
             output_device: parts.output_device,
-            meter: Arc::downgrade(meter),
+            meter: Mutex::new(Arc::downgrade(meter)),
         }));
         for object in watch.objects() {
             // SAFETY: the address is valid for the call; `watch` is never freed.
@@ -398,7 +399,7 @@ impl RateWatch {
         parts.rate_watch = Some(watch);
     }
 
-    /// Stops listening.
+    /// Stops listening and lets go of the meter.
     fn remove(&'static self) {
         for object in self.objects() {
             // SAFETY: the same arguments as in `add`; a listener that is not there returns an
@@ -412,6 +413,19 @@ impl RateWatch {
                 )
             };
         }
+        self.forget_meter();
+    }
+
+    /// The tap's meter while the tap runs.
+    fn meter(&self) -> Option<Arc<TapMeter>> {
+        self.meter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()
+    }
+
+    fn forget_meter(&self) {
+        *self.meter.lock().unwrap_or_else(PoisonError::into_inner) = Weak::new();
     }
 
     fn objects(&self) -> [AudioObjectID; 2] {
@@ -434,7 +448,7 @@ unsafe extern "C-unwind" fn on_rate_change(
 ) -> i32 {
     // SAFETY: `client` is a `RateWatch` leaked in `RateWatch::add`, so it is never freed.
     let watch = unsafe { &*client.cast::<RateWatch>() };
-    let Some(meter) = watch.meter.upgrade() else {
+    let Some(meter) = watch.meter() else {
         return 0;
     };
     if let Ok(rate) = read_value::<f64>(watch.aggregate, kAudioDevicePropertyNominalSampleRate) {
@@ -1562,6 +1576,27 @@ mod tests {
         let mut expected = vec![0.0; app.len()];
         Equalizer::tuned(rock, 48_000.0).process(&app, 2, &mut expected);
         assert_eq!(play(&app, &meter, &glide, 1), expected);
+    }
+
+    #[test]
+    fn a_removed_rate_watch_lets_the_meter_go() {
+        let meter = Arc::new(TapMeter::new(1.0));
+        let watch = RateWatch {
+            aggregate: 0,
+            output_device: 0,
+            meter: Mutex::new(Arc::downgrade(&meter)),
+        };
+        assert_eq!(Arc::weak_count(&meter), 1);
+        assert!(
+            watch
+                .meter()
+                .is_some_and(|found| Arc::ptr_eq(&found, &meter))
+        );
+        watch.forget_meter();
+        assert_eq!(Arc::weak_count(&meter), 0, "nothing keeps the allocation");
+        assert!(watch.meter().is_none(), "a late callback finds no meter");
+        watch.forget_meter();
+        assert!(watch.meter().is_none(), "twice is harmless");
     }
 
     #[test]
