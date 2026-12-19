@@ -7435,6 +7435,7 @@ name = "toolcrab_clipboard"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "criterion",
  "futures",
  "gpui-component",
  "gpui-pre",
