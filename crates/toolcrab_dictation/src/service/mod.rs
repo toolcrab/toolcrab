@@ -1193,9 +1193,9 @@ impl DictationHandle {
         self.call(|reply| Call::ReviewCopy(id.into(), text.map(Into::into), reply))
     }
 
-    /// Ends the review without pasting, also one whose paste is under way; `text`, when given,
-    /// is saved first, and a text that cannot be written (`Error::Failed`, with `SAVE_FAILED`
-    /// shown) keeps the review open. The dictation stays; automatic actions at work on it are
+    /// Ends the review without pasting, also one whose paste is under way; `text`, when given
+    /// and not the same, is saved first, and a text that cannot be written (`Error::Failed`,
+    /// with `SAVE_FAILED` shown) keeps the review open. The dictation stays; automatic actions at work on it are
     /// cancelled and it is not delivered.
     pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
         self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))

@@ -290,12 +290,17 @@ impl Controller {
     }
 
     /// Saves `text`, when given, as the edit of `id` through `Dictation::edit`, the main
-    /// window's path: the same text changes nothing. A failed write (`Error::Failed`) shows
-    /// `SAVE_FAILED`; every review call that takes the field's text keeps the review open then.
+    /// window's path: the same text (trimmed) changes and writes nothing. A failed write
+    /// (`Error::Failed`) shows `SAVE_FAILED`; every review call that takes the field's text
+    /// keeps the review open then.
     pub(super) fn review_edit(&mut self, id: &str, text: Option<&str>) -> Result<(), Error> {
         let Some(text) = text else { return Ok(()) };
         self.not_rewriting(id)?;
         let at = self.clock.now_ms();
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        if !self.list[i].clone().edit(text, at)? {
+            return Ok(());
+        }
         let edited = self.change(id, |d| d.edit(text, at).map(drop));
         if let Err(Error::Failed(reason)) = &edited {
             let notice = super::failure_notice(SAVE_FAILED, reason.clone());
