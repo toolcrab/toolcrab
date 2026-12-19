@@ -104,7 +104,7 @@ privacy = false                # hide every entry's content until you point at i
                                          # (adds to "expire" and "mark"; nothing with "off")
 
 [selection]                    # what happens by itself when you select text (Settings →
-                               # Selection); macOS only in this version
+                               # Selection); macOS and Windows, not Linux
 quick_action = "nothing"       # "nothing"; "copy": the selection goes to the clipboard at
                                # once, as if you had copied it (needs the Clipboard module
                                # on); or "read_aloud": the selection is read aloud at once
@@ -114,7 +114,10 @@ quick_action = "nothing"       # "nothing"; "copy": the selection goes to the cl
                                # kept by the history
 read_only = true               # with a quick action: text that cannot be edited, in every
                                # app
-fields = false                 # with a quick action: text in text fields, in every app
+fields = false                 # with a quick action: text in text fields, in every app.
+                               # Windows cannot tell fields from other text: on, every
+                               # selection counts; off, only in the apps set to
+                               # "everywhere" (at first, the terminals)
 buttons = true                 # Copy, Paste, Read aloud, Translate and Summarize buttons
                                # next to the text you select, in every app; they close by
                                # themselves after 6 seconds. Translate and Summarize need
@@ -174,6 +177,14 @@ allow_call_apps = false        # Zoom, Teams, FaceTime and other call apps can b
                                # break echo cancellation); off: never touched
 boost_above_100 = false        # Windows: allow per-app volume above 100 % (delays the app's
                                # sound by 20–40 ms; needs build 20348 or later)
+layout = "strips"              # the mixer in the island and the main window: "strips"
+                               # (vertical faders side by side) or "rows" (one line per
+                               # app); the tray panel always shows rows
+strip_scroll_to_panel = true   # strips: selecting a strip scrolls to its panel with the
+                               # balance and the equalizer
+                               # The equalizers are not in this file: they are kept in
+                               # audio/volumes.json and set with audio.equalizer and
+                               # audio.master_equalizer (macOS only)
 
 [processes]
 agent_stop = false             # let MCP agents stop processes (processes.stop)
