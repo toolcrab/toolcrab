@@ -5,6 +5,7 @@ use super::*;
 use crate::service::actions::{AS_PROMPT, ActionError, CLEAN_UP, SUMMARIZE};
 use crate::service::review::{SEND_DELAY_MS, SEND_PREVIEW_MS};
 use crate::service::rewrite::fake::{Answer, Step};
+use crate::service::rewrite::rewrite_error;
 
 fn term() -> AppId {
     AppId::bundle("com.apple.Terminal")
@@ -801,6 +802,149 @@ fn while_another_action_runs_without_the_panel_the_text_is_delivered_as_after_a_
         assert!(
             case.rig.glances.notices().contains(&ACTIONS_BUSY),
             "{after:?}: says why the actions did not run"
+        );
+        case.handle.shutdown();
+    }
+}
+
+/// A rig as `run` makes, where the panel can show (`panel`) or not, whose `CLEAN_UP`, `SUMMARIZE`
+/// chain under `after` gets `answers`, once the chain has ended.
+fn ended_with(name: &str, after: AfterStop, answers: Vec<Answer>, panel: bool) -> Case {
+    let rig = rig(name);
+    rig.install();
+    *lock(&rig.outlet.no_panel) = !panel;
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    lock(&rig.rewrite.answers).extend(answers);
+    let settings = with(after, &CHAIN);
+    let handle = rig.start_with(settings.clone());
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    wait_for("the chain's end", || handle.snapshot().action.is_none());
+    Case {
+        rig,
+        handle,
+        settings,
+        id,
+    }
+}
+
+fn cut(partial: &str) -> Answer {
+    Answer {
+        steps: Vec::new(),
+        end: Err(RewriteError::Cut(partial.into())),
+    }
+}
+
+/// The chain ended without the panel: `text` was pasted (and sent under `PasteAndSend`) and is
+/// the dictation's, saved with `versions` earlier versions, and `action` failed with `error`.
+fn delivered_unseen(
+    case: &Case,
+    after: AfterStop,
+    text: &str,
+    versions: usize,
+    failed: (&str, RewriteError),
+) {
+    case.tick(PASTE_DELAY_MS);
+    case.tick(SEND_DELAY_MS);
+    let mut want = vec![Out::CopyKeeping(text.into()), Out::Paste];
+    if after == AfterStop::PasteAndSend {
+        want.push(Out::Enter);
+    }
+    assert_eq!(case.rig.outlet.calls(), want, "{after:?}");
+    assert_eq!(case.state(), None, "{after:?}: no review");
+    let d = find(&case.handle, &case.id);
+    assert_eq!(
+        (d.text.as_str(), d.versions.len()),
+        (text, versions),
+        "{after:?}"
+    );
+    assert_eq!(
+        case.rig.store().load(&case.id).unwrap(),
+        Some(d),
+        "{after:?}: the saved text is the one handed over"
+    );
+    let failure = case.handle.snapshot().action_failure.expect("the failure");
+    assert_eq!(
+        (failure.action.as_str(), failure.error),
+        (failed.0, failed.1),
+        "{after:?}"
+    );
+}
+
+#[test]
+fn without_the_panel_a_cut_first_answer_is_dropped_and_the_dictated_text_is_delivered() {
+    for after in PASTE_MODES {
+        let name = format!("auto-cut-first-{after:?}");
+        let case = ended_with(&name, after, vec![cut("Half of it")], false);
+        assert_eq!(
+            lock(&case.rig.rewrite.calls).len(),
+            1,
+            "{after:?}: the chain stops"
+        );
+        let failed = RewriteError::Failed(RewriteError::Cut(String::new()).to_string());
+        delivered_unseen(&case, after, "w1.", 0, (CLEAN_UP, failed));
+        case.handle.shutdown();
+    }
+}
+
+#[test]
+fn without_the_panel_a_cut_second_answer_delivers_the_first_steps_result() {
+    for after in PASTE_MODES {
+        let name = format!("auto-cut-second-{after:?}");
+        let answers = vec![Answer::text("Step one."), cut("Half of it")];
+        let case = ended_with(&name, after, answers, false);
+        let failed = RewriteError::Failed(RewriteError::Cut(String::new()).to_string());
+        delivered_unseen(&case, after, "Step one.", 1, (SUMMARIZE, failed));
+        case.handle.shutdown();
+    }
+}
+
+#[test]
+fn without_the_panel_a_blank_cut_is_a_plain_failure() {
+    let blank = toolcrab_llm::Error::Unfinished {
+        partial: " \n".into(),
+    };
+    let error = rewrite_error(blank);
+    assert!(matches!(error, RewriteError::Failed(_)), "{error:?}");
+    let answer = Answer {
+        steps: Vec::new(),
+        end: Err(error.clone()),
+    };
+    let case = ended_with("auto-cut-blank", AfterStop::Paste, vec![answer], false);
+    delivered_unseen(&case, AfterStop::Paste, "w1.", 0, (CLEAN_UP, error));
+    case.handle.shutdown();
+}
+
+#[test]
+fn with_the_panel_a_cut_answer_is_shown_in_review_with_undo_and_not_pasted() {
+    for after in PASTE_MODES {
+        let name = format!("auto-cut-panel-{after:?}");
+        let case = ended_with(&name, after, vec![cut("Half of it")], true);
+        assert_eq!(
+            case.text(),
+            "Half of it",
+            "{after:?}: the part written is shown"
+        );
+        assert_eq!(case.state(), Some(ReviewState::Open), "{after:?}");
+        let d = find(&case.handle, &case.id);
+        assert_eq!(d.versions.len(), 1, "{after:?}: Undo brings the text back");
+        assert_eq!(
+            case.rig.store().load(&case.id).unwrap(),
+            Some(d),
+            "{after:?}: saved"
+        );
+        case.tick(ALL_DELAYS);
+        assert!(
+            case.rig.outlet.calls().is_empty(),
+            "{after:?}: nothing pasted"
+        );
+        let failure = case.handle.snapshot().action_failure.expect("the failure");
+        assert_eq!(
+            (failure.action.as_str(), failure.error),
+            (CLEAN_UP, RewriteError::Cut("Half of it".into())),
+            "{after:?}"
         );
         case.handle.shutdown();
     }

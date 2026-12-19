@@ -45,7 +45,9 @@ pre-release.
   has streamed in. The answer may now use all the room the text model has, a text too long for
   that room is refused at once with "The text is too long", and an answer that still runs out of
   room is kept as the result, with a line saying it is cut (Undo brings the text before back).
-  This holds in the text window and for dictation's text actions.
+  This holds in the text window and for dictation's text actions. An automatic action whose
+  result is pasted with no review panel shown never pastes a cut answer: it counts as failed,
+  and the text from before it is pasted.
 - Text actions (Linux, Windows): Cancel on a long text stops within a few seconds instead of
   after one long model step, and quitting Toolcrab while a text action runs no longer freezes
   the app: it waits at most two seconds for the action to stop.

@@ -51,7 +51,8 @@ pub(super) enum Then {
     /// In review (`ReviewState::Open`) while it runs, then pasted as a stop pastes and the
     /// review ends; after a failure or a cancel the review stays. A review closed meanwhile
     /// delivers nothing. Where the panel cannot show, no review opens and the text is pasted
-    /// when the chain ends, also after a failure; after a cancel nothing is.
+    /// when the chain ends, also after a failure (a cut answer counts as one there); after a
+    /// cancel nothing is.
     Paste,
     /// As `Paste`, with an Enter after; with `send_preview`, the review turns
     /// `ReviewState::Sending` first.
@@ -234,14 +235,19 @@ impl Controller {
         }
     }
 
+    /// Whether a chain ending with `then` hands its text over with no review shown first.
+    fn hands_over_unseen(&self, then: Option<Then>) -> bool {
+        matches!(then, Some(Then::Paste | Then::Send)) && !self.outlet.panel_offered()
+    }
+
     /// An automatic chain on `id` ended, `done` when every step gave its text.
     fn auto_ended(&mut self, id: &str, then: Option<Then>, done: bool) {
         let shown = self.review.as_ref().is_some_and(|r| r.id == id);
         match then {
-            None | Some(Then::Stay) => {}
             // No review could show it: delivered as a stop without actions delivers, also after
             // a failure, which stays in `action_failure`.
-            Some(then) if !self.outlet.panel_offered() => self.hand_over(id, then == Then::Send),
+            _ if self.hands_over_unseen(then) => self.hand_over(id, then == Some(Then::Send)),
+            None | Some(Then::Stay) => {}
             Some(Then::Paste | Then::Send) if !shown => {}
             Some(Then::Paste) if done => {
                 self.end_review();
@@ -384,8 +390,8 @@ impl Controller {
         }
     }
 
-    /// Makes `text`, the answer of `action` (into `target`), the text of dictation `i`,
-    /// learning the names it corrected unless it is `cut`, which then stops the chain as
+    /// Makes `text`, the answer of `action` (into `target`), the text of dictation `i` and saves
+    /// it, learning the names it corrected unless it is `cut`, which then stops the chain as
     /// `RewriteError::Cut`.
     fn take_answer(
         &mut self,
@@ -396,7 +402,7 @@ impl Controller {
     ) -> Result<(), RewriteError> {
         let at = self.clock.now_ms();
         let before = self.list[i].text.clone();
-        match self.list[i].rewrite(text, action, target, at) {
+        let taken = match self.list[i].rewrite(text, action, target, at) {
             Ok(_) if cut => Err(RewriteError::Cut(text.to_owned())),
             Ok(changed) => {
                 if changed && target.is_none() {
@@ -411,14 +417,17 @@ impl Controller {
                 }
                 Ok(())
             }
-            Err(Refusal::EmptyText) => Err(RewriteError::Empty),
-            Err(refusal) => Err(RewriteError::Failed(refusal.to_string())),
-        }
+            Err(Refusal::EmptyText) => return Err(RewriteError::Empty),
+            Err(refusal) => return Err(RewriteError::Failed(refusal.to_string())),
+        };
+        self.save(&self.list[i]);
+        taken
     }
 
     /// The step ended: its text becomes the dictation's and the chain goes on, or it stops. An
     /// answer cut at its bound (`RewriteError::Cut`) becomes the text too, and the chain stops
-    /// on it as on a failure.
+    /// on it as on a failure; where the chain hands its text over unseen (`hands_over_unseen`)
+    /// it is a plain failure instead, and the text stays as it was before the step.
     fn rewritten(&mut self, result: Result<String, RewriteError>) {
         let Some(r) = self.rewriting.take() else {
             return;
@@ -436,6 +445,9 @@ impl Controller {
             }
             Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, cancelled_then, false),
             Ok(text) => self.take_answer(i, (&r.action, r.target.as_deref()), &text, false),
+            Err(cut @ RewriteError::Cut(_)) if self.hands_over_unseen(r.then) => {
+                Err(RewriteError::Failed(cut.to_string()))
+            }
             Err(RewriteError::Cut(text)) => {
                 self.take_answer(i, (&r.action, r.target.as_deref()), &text, true)
             }
@@ -455,14 +467,8 @@ impl Controller {
             Err(error) => log::warn!("{step} failed after {ms} ms: {error}"),
         }
         match result {
-            Ok(()) => {
-                self.save(&self.list[i]);
-                self.chain_on(r.id, r.chain, r.then, r.to);
-            }
+            Ok(()) => self.chain_on(r.id, r.chain, r.then, r.to),
             Err(error) => {
-                if matches!(error, RewriteError::Cut(_)) {
-                    self.save(&self.list[i]);
-                }
                 self.auto_ended(&r.id, r.then, false);
                 self.action_failure = Some(ActionFailure {
                     id: r.id,
