@@ -1629,6 +1629,7 @@ dictation:
     failed: "O ditado falhou"
     copy_failed: "Não foi possível copiar o ditado"
     paste_failed: "Não foi possível colar o ditado"
+    save_failed: "Não foi possível salvar o ditado"
     not_pasted_access: "Não colado: colar ainda não é permitido"
     not_pasted_app: "Não colado: outro app está na frente"
     not_pasted_elevated: "Não colado: o app na frente está rodando como administrador"

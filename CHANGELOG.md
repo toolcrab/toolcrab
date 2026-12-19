@@ -29,7 +29,8 @@ pre-release.
   keep the time they had.
 - Dictation: an edit that cannot be written (a full disk, a folder that cannot be written)
   is now reported as failed and the dictation keeps its old text; before, the edit showed as
-  saved and was gone after a restart.
+  saved and was gone after a restart. In the review panel, Close, Copy and Paste then say
+  "Could not save the dictation" and leave the panel open with the edit.
 - Dictation: when Text actions after stopping were due while another text action was still
   running, the text was pasted (and with Paste and Send also sent) without them. It now opens
   in the review panel with a notice instead, as after a failed action; only where the panel

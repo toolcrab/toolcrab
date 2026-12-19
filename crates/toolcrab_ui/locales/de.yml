@@ -1588,6 +1588,7 @@ dictation:
     failed: "Diktat fehlgeschlagen"
     copy_failed: "Diktat nicht kopiert"
     paste_failed: "Diktat nicht eingefügt"
+    save_failed: "Diktat nicht gespeichert"
     not_pasted_access: "Nicht eingefügt: Einfügen ist noch nicht erlaubt"
     not_pasted_app: "Nicht eingefügt: eine andere App ist vorne"
     not_pasted_elevated: "Nicht eingefügt: die App vorne läuft als Administrator"

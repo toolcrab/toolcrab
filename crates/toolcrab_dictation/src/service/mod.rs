@@ -142,6 +142,8 @@ pub const EMPTY: &str = "dictation.notice.empty";
 pub const FAILED: &str = "dictation.notice.failed";
 pub const COPY_FAILED: &str = "dictation.notice.copy_failed";
 pub const PASTE_FAILED: &str = "dictation.notice.paste_failed";
+/// The notice when an edit in review cannot be saved; the review stays open with it.
+pub const SAVE_FAILED: &str = "dictation.notice.save_failed";
 /// The details of `COPIED` when a paste was wanted but did not happen.
 pub const NOT_PASTED_ACCESS: &str = "dictation.notice.not_pasted_access";
 pub const NOT_PASTED_APP: &str = "dictation.notice.not_pasted_app";
@@ -1192,8 +1194,9 @@ impl DictationHandle {
     }
 
     /// Ends the review without pasting, also one whose paste is under way; `text`, when given,
-    /// is saved first. The dictation stays; automatic actions at work on it are cancelled and
-    /// it is not delivered.
+    /// is saved first, and a text that cannot be written (`Error::Failed`, with `SAVE_FAILED`
+    /// shown) keeps the review open. The dictation stays; automatic actions at work on it are
+    /// cancelled and it is not delivered.
     pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
         self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))
     }
@@ -2141,12 +2144,19 @@ impl Controller {
                 answer(reply, result.map(drop))
             }
             Call::ReviewClose(id, text, reply) => {
-                let result = self.in_review(&id, true);
+                let mut result = self.in_review(&id, true);
                 if result.is_ok() {
-                    // A close always closes: a text not saved (empty, still transcribing) is dropped.
-                    if let Err(error) = self.review_edit(&id, text.as_deref()) {
-                        log::warn!("dictation {id}: the edit in review is dropped: {error}");
+                    // A text that may not be saved (empty, still transcribing) is dropped; one
+                    // whose save failed keeps the review open (`review_edit`).
+                    match self.review_edit(&id, text.as_deref()) {
+                        Err(error @ Error::Failed(_)) => result = Err(error),
+                        Err(error) => {
+                            log::warn!("dictation {id}: the edit in review is dropped: {error}");
+                        }
+                        Ok(()) => {}
                     }
+                }
+                if result.is_ok() {
                     self.end_review();
                     let done = self
                         .index(&id)

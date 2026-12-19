@@ -1547,6 +1547,7 @@ dictation:
     failed: "音声入力に失敗しました"
     copy_failed: "音声入力をコピーできませんでした"
     paste_failed: "音声入力をペーストできませんでした"
+    save_failed: "音声入力を保存できませんでした"
     not_pasted_access: "ペーストされませんでした：ペーストがまだ許可されていません"
     not_pasted_app: "ペーストされませんでした：別のアプリが前面にあります"
     not_pasted_elevated: "ペーストされませんでした：前面のアプリが管理者として実行されています"

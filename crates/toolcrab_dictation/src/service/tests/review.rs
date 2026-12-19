@@ -488,6 +488,66 @@ fn copy_and_close_end_the_review_and_keep_the_dictation() {
     handle.shutdown();
 }
 
+/// Puts a folder in place of the saved file of `id`, so that no write of it succeeds; the path
+/// to clear to make it writable again.
+fn unwritable(rig: &Rig, id: &str) -> std::path::PathBuf {
+    let file = rig.store().session_dir(id).unwrap().join("dictation.json");
+    fs::remove_file(&file).unwrap();
+    // The atomic rename onto a folder fails on every system.
+    fs::create_dir_all(file.join("in-the-way")).unwrap();
+    file
+}
+
+#[test]
+fn an_edit_in_review_that_cannot_be_saved_keeps_the_review_open_and_says_so() {
+    let (rig, handle) = started("review-unsaved", AfterStop::Review);
+    let id = in_review(&rig, &handle, 1);
+    let file = unwritable(&rig, &id);
+    rig.clock.advance(1_000);
+    let failed = |result: Result<(), Error>| matches!(result, Err(Error::Failed(_)));
+
+    assert!(failed(handle.review_close(&id, Some("Mine."))), "close");
+    assert!(failed(handle.review_copy(&id, Some("Mine."))), "copy");
+    assert!(
+        failed(handle.review_paste(&id, Some("Mine."), false)),
+        "paste"
+    );
+    assert_eq!(
+        state(&handle),
+        Some(ReviewState::Open),
+        "the edit stays in the panel"
+    );
+    assert_eq!(
+        find(&handle, &id).text,
+        "w1.",
+        "nothing unsaved is taken as saved"
+    );
+    assert!(rig.outlet.calls().is_empty(), "nothing copied or pasted");
+    assert_eq!(rig.glances.notices(), [SAVE_FAILED; 3]);
+
+    handle.review_close(&id, Some("  ")).unwrap();
+    assert_eq!(
+        review(&handle),
+        None,
+        "an edit that is refused closes as before"
+    );
+
+    let again = in_review(&rig, &handle, 2);
+    let file_again = unwritable(&rig, &again);
+    assert!(failed(handle.review_close(&again, Some("Kept."))));
+    fs::remove_dir_all(&file_again).unwrap();
+    handle.review_close(&again, Some("Kept.")).unwrap();
+    assert_eq!(review(&handle), None, "once writable, the close goes");
+    assert_eq!(find(&handle, &again).text, "Kept.");
+    assert_eq!(
+        rig.store().load(&again).unwrap().map(|d| d.text),
+        Some("Kept.".into()),
+        "saved"
+    );
+    fs::remove_dir_all(&file).unwrap();
+    handle.shutdown();
+}
+
 #[test]
 fn a_new_start_a_delete_or_a_restart_ends_the_review() {
     let (rig, handle) = started("review-ends", AfterStop::Review);

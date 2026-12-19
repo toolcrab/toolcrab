@@ -1588,6 +1588,7 @@ dictation:
     failed: "Dikte başarısız oldu"
     copy_failed: "Dikte kopyalanamadı"
     paste_failed: "Dikte yapıştırılamadı"
+    save_failed: "Dikte kaydedilemedi"
     not_pasted_access: "Yapıştırılmadı: yapıştırmaya henüz izin verilmedi"
     not_pasted_app: "Yapıştırılmadı: önde başka bir uygulama var"
     not_pasted_elevated: "Yapıştırılmadı: öndeki uygulama yönetici olarak çalışıyor"

@@ -1629,6 +1629,7 @@ dictation:
     failed: "Échec de la dictée"
     copy_failed: "Impossible de copier la dictée"
     paste_failed: "Impossible de coller la dictée"
+    save_failed: "Impossible d’enregistrer la dictée"
     not_pasted_access: "Pas collé : coller n'est pas encore autorisé"
     not_pasted_app: "Pas collé : une autre app est au premier plan"
     not_pasted_elevated: "Pas collé : l'app au premier plan s'exécute en administrateur"

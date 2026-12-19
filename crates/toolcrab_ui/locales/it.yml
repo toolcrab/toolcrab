@@ -1632,6 +1632,7 @@ dictation:
     failed: "Dettatura non riuscita"
     copy_failed: "Impossibile copiare la dettatura"
     paste_failed: "Impossibile incollare la dettatura"
+    save_failed: "Impossibile salvare la dettatura"
     not_pasted_access: "Non incollato: incollare non è ancora consentito"
     not_pasted_app: "Non incollato: in primo piano c'è un'altra app"
     not_pasted_elevated: "Non incollato: l'app in primo piano è eseguita come amministratore"
