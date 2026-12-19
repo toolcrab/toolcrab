@@ -60,6 +60,12 @@ pre-release.
   its Accessibility tree on no longer keeps that switch on after copy on select stops or
   Toolcrab quits. Toolcrab now switches it off at the end even when the app did not answer,
   asks once more when switching it off fails, and logs a warning if it still did not work.
+- Per-app audio (macOS): when the output device changes its sample rate while an app plays
+  through Toolcrab (a Bluetooth headset switching to its call profile, a lossless track
+  switching to 96 kHz, a new rate in Audio MIDI Setup), the app's equalizer and the master
+  equalizer now follow it. Before, every band sat at the wrong frequency, and the fades, the
+  limiter and the spectrum kept the old rate, until the app's sound was rebuilt for another
+  reason.
 
 ## [0.4.0] - 2026-12-19
 

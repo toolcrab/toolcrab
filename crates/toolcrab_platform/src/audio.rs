@@ -645,7 +645,7 @@ impl TapMeter {
         (rate.is_finite() && rate > 0.0).then_some(rate)
     }
 
-    /// Sets the sample rate (when the tap starts).
+    /// Sets the sample rate (when the tap starts and when its device changes rate).
     pub fn set_sample_rate(&self, rate: f32) {
         self.sample_rate.store(rate.to_bits(), Ordering::Relaxed);
     }
@@ -2186,6 +2186,23 @@ mod tests {
     }
 
     #[test]
+    fn the_release_takes_a_second_at_every_rate() {
+        for rate in [44_100.0f32, 48_000.0, 96_000.0] {
+            let frames = (rate / 100.0) as usize;
+            let quiet = vec![0.1f32; frames * 2];
+            let mut previous = 0.5;
+            for _ in 0..100 {
+                previous = limit(&quiet, 1.0, previous, rate).1.scale();
+            }
+            let expected = 0.5 * 10f32.powf(LIMITER_RELEASE_DB / 20.0);
+            assert!(
+                (previous - expected).abs() < 1e-3,
+                "{rate} Hz after 1 s: {previous}"
+            );
+        }
+    }
+
+    #[test]
     fn sound_within_full_scale_plays_as_without_the_limiter() {
         let input: Vec<f32> = (0..64).map(|n| (n as f32 / 32.0 - 1.0) * 0.99).collect();
         let gains = ChannelGains::new(1.0, 0.3, 2);
@@ -2759,5 +2776,12 @@ mod tests {
             Some(187),
             "one second at 96 kHz is twice the buffers"
         );
+        let meter = TapMeter::new(1.0);
+        meter.set_sample_rate(44_100.0);
+        let raised = (0..500).find(|_| {
+            meter.note_input(&starved, 2);
+            meter.take_starved_run()
+        });
+        assert_eq!(raised, Some(86), "one second at 44.1 kHz");
     }
 }

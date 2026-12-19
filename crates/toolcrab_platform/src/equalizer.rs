@@ -589,6 +589,35 @@ mod tests {
     }
 
     #[test]
+    fn a_new_rate_retunes_the_bands_and_drops_those_past_nyquist() {
+        let gains = one_band(5, 6.0);
+        let mut eq = equalizer(gains, 48_000.0);
+        eq.set(gains, 96_000.0);
+        let preamp = 20.0 * eq.preamp_to.log10();
+        let centre = level_db(&mut eq, BAND_HZ[5], 96_000.0);
+        assert!(
+            (centre - (preamp + 6.0)).abs() <= 0.5,
+            "the centre stays at 1 kHz: {centre} dB"
+        );
+        let octave_up = level_db(&mut eq, 2.0 * BAND_HZ[5], 96_000.0);
+        assert!(octave_up - preamp < 3.0, "not at 2 kHz: {octave_up} dB");
+
+        let mut eq = equalizer(EqGains([1.0; BANDS]), 48_000.0);
+        eq.set(EqGains([1.0; BANDS]), 16_000.0);
+        let mut expected = [true; BANDS];
+        expected[8] = false;
+        expected[9] = false;
+        assert_eq!(eq.active, expected, "16 kHz drops the top bands");
+        eq.set(EqGains([1.0; BANDS]), 44_100.0);
+        assert_eq!(eq.active, [true; BANDS], "and 44.1 kHz brings them back");
+
+        let mut only_high = equalizer(one_band(9, 6.0), 48_000.0);
+        only_high.set(one_band(9, 6.0), 16_000.0);
+        level_db(&mut only_high, 1000.0, 16_000.0);
+        assert!(only_high.is_flat(), "nothing left to filter: it fades out");
+    }
+
+    #[test]
     fn an_invalid_rate_is_flat() {
         for rate in [
             0.0,
