@@ -14,8 +14,9 @@ serde.workspace = true
 serde_json.workspace = true
 sys-locale.workspace = true
 
-# The Linux audio's plain-Rust parts are tested on every OS.
 [dev-dependencies]
+criterion.workspace = true
+# The Linux audio's plain-Rust parts are tested on every OS.
 pulse-native.workspace = true
 
 [features]
@@ -168,3 +169,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSWindow",
     "objc2-core-foundation",
 ] }
+
+[[bench]]
+name = "equalizer"
+harness = false
