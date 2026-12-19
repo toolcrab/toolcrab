@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::audio_model::{ChannelSide, SESSION_ACTIVE, channel_side};
-use crate::{BoostProblem, ChannelGains, TapError};
+use crate::{BoostProblem, ChannelGains, Mixdown, TapError};
 
 /// The session volume of a boosted app (-60 dB): its own sound is inaudible, and the captured
 /// copy keeps its full float precision when it is multiplied back.
@@ -199,6 +199,71 @@ impl Replay {
         } else {
             self.before
         }
+    }
+}
+
+/// Where a boost's copy left off at the last frame it played, carried to its next block: the
+/// gains on the app's own sound (the factor × the session volume the block was captured at,
+/// so a block captured at another session volume continues without a step) and the
+/// limiter's factor (`Mixdown::limiter`). One per playback stream, owned by its thread. A
+/// hushed block, or one too loud for its session volume, is cut to silence at once and the
+/// next block fades in from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplayGlide {
+    own: ChannelGains,
+    limiter: f32,
+}
+
+impl ReplayGlide {
+    /// A playback that has not played yet: it fades in from silence, the limiter at rest.
+    pub const START: Self = Self {
+        own: ChannelGains {
+            left: 0.0,
+            right: 0.0,
+        },
+        limiter: 1.0,
+    };
+
+    /// The mix of the first `frames` frames of `block` (`channels` interleaved, at `rate` Hz),
+    /// captured at the session volume `session` with `peak`, towards `gains` (the block's
+    /// factor and balance): the gains glide over the frames played from where the copy left
+    /// off, the limiter continues from its last factor, and the copy is left at the last
+    /// frame played. No frame played leaves the copy where it was. A `hushed` block (its
+    /// session volume is not known) or one too loud for `session` (`GUARD`) is silent from
+    /// its first frame, whatever `gains` say, as no factor fits it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mix(
+        &mut self,
+        block: &[f32],
+        channels: usize,
+        gains: ChannelGains,
+        session: f32,
+        peak: f32,
+        hushed: bool,
+        frames: usize,
+        rate: f32,
+    ) -> Mixdown {
+        let times = |gains: ChannelGains, by: f32| ChannelGains {
+            left: gains.left * by,
+            right: gains.right * by,
+        };
+        let fits = !hushed && session.is_finite() && session > 0.0 && peak <= session * GUARD;
+        let (from, gains) = if fits {
+            (times(self.own, 1.0 / session), gains)
+        } else {
+            (Self::START.own, Self::START.own)
+        };
+        let mix = Mixdown::gliding(block, channels, from, gains, usize::MAX, channels, frames)
+            .limiter(self.limiter, rate, None);
+        if (block.len() / channels.max(1)).min(frames) > 0 {
+            self.own = if fits {
+                times(gains, session)
+            } else {
+                Self::START.own
+            };
+            self.limiter = mix.scale();
+        }
+        mix
     }
 }
 
@@ -787,6 +852,170 @@ mod tests {
             "captured before the session was lowered"
         );
         assert_eq!(replay_factor(2.0, QUIET, 0.5), 0.0, "someone raised it");
+    }
+
+    const BLOCK: usize = 8;
+
+    /// The left channel `glide` writes for `frames` frames of a stereo block of `BLOCK` frames
+    /// at `sample`, captured at `session` and played with `factor` (as the boost thread
+    /// plays a block), and the limiter's factor it ends with.
+    fn played(
+        glide: &mut ReplayGlide,
+        sample: f32,
+        factor: f32,
+        session: f32,
+        frames: usize,
+    ) -> (Vec<f32>, f32) {
+        played_as(glide, sample, factor, session, false, frames)
+    }
+
+    /// `played`, `hushed` or not.
+    fn played_as(
+        glide: &mut ReplayGlide,
+        sample: f32,
+        factor: f32,
+        session: f32,
+        hushed: bool,
+        frames: usize,
+    ) -> (Vec<f32>, f32) {
+        let block = [sample; BLOCK * 2];
+        let gains = ChannelGains::new(factor, 0.0, 2);
+        let peak = sample.abs();
+        let mix = glide.mix(&block, 2, gains, session, peak, hushed, frames, 48_000.0);
+        let mut out = vec![0.0; frames * 2];
+        mix.render(&block, &mut out, 0, 2);
+        (out.into_iter().step_by(2).collect(), mix.scale())
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn a_boosts_copy_fades_in_and_glides_across_block_edges() {
+        let mut glide = ReplayGlide::START;
+        let mut heard = Vec::new();
+        for (factor, hushed) in [
+            (1000.0, false),
+            (1500.0, false),
+            (0.0, true),
+            (1500.0, false),
+        ] {
+            heard.extend(played_as(&mut glide, 0.0005, factor, QUIET, hushed, BLOCK).0);
+        }
+        assert!(close(heard[0], 0.5 / BLOCK as f32), "fades in from silence");
+        assert!(
+            close(heard[BLOCK - 1], 0.5),
+            "at the gain by the block's end"
+        );
+        assert!(close(heard[2 * BLOCK - 1], 0.75));
+        assert!(
+            heard[2 * BLOCK..3 * BLOCK]
+                .iter()
+                .all(|&sample| sample == 0.0),
+            "hushed: silent from its first frame"
+        );
+        assert!(
+            close(heard[3 * BLOCK], 0.75 / BLOCK as f32),
+            "back from silence"
+        );
+        let largest = 0.75 / BLOCK as f32 + 1e-4;
+        for (index, pair) in heard.windows(2).enumerate() {
+            let cut = index == 2 * BLOCK - 1;
+            assert!(
+                cut || (pair[1] - pair[0]).abs() <= largest,
+                "a step of {} at frame {index} (only the cut into the hush may step)",
+                pair[1] - pair[0]
+            );
+        }
+    }
+
+    #[test]
+    fn a_hushed_block_is_silent_from_its_first_frame_even_within_the_guard() {
+        for sample in [QUIET * GUARD / 2.0, QUIET * GUARD] {
+            let mut glide = ReplayGlide::START;
+            played(&mut glide, 0.0005, 1500.0, QUIET, BLOCK);
+            let (hushed, _) = played_as(&mut glide, sample, 1500.0, QUIET, true, BLOCK);
+            assert!(
+                hushed.iter().all(|&out| out == 0.0),
+                "a hushed block at {sample} played {hushed:?}"
+            );
+            let (next, _) = played(&mut glide, 0.0005, 1500.0, QUIET, BLOCK);
+            assert!(close(next[0], 0.75 / BLOCK as f32), "fades in from silence");
+        }
+    }
+
+    #[test]
+    fn a_change_of_session_volume_between_blocks_is_no_step() {
+        let mut glide = ReplayGlide::START;
+        played(&mut glide, 0.2, 3.0, 0.5, BLOCK);
+        let (before, _) = played(&mut glide, 0.2, 3.0, 0.5, BLOCK);
+        let (after, _) = played(&mut glide, 0.0004, 1500.0, QUIET, BLOCK);
+        assert!(
+            before
+                .iter()
+                .chain(&after)
+                .all(|&sample| close(sample, 0.6))
+        );
+    }
+
+    #[test]
+    fn a_block_too_loud_for_its_session_is_silent_from_its_first_frame() {
+        let mut glide = ReplayGlide::START;
+        played(&mut glide, 0.0005, 200.0, QUIET, BLOCK);
+        let at_guard = QUIET * GUARD;
+        let (kept, _) = played(&mut glide, at_guard, 200.0, QUIET, BLOCK);
+        assert!(close(kept[0], at_guard * 200.0), "at the guard: played on");
+        let (loud, _) = played(&mut glide, 0.5, 0.0, QUIET, BLOCK);
+        assert!(loud.iter().all(|&sample| sample == 0.0));
+        let (next, _) = played(&mut glide, 0.0005, 1500.0, QUIET, BLOCK);
+        assert!(close(next[0], 0.75 / BLOCK as f32), "fades in again");
+        let mut unknown = ReplayGlide::START;
+        played(&mut unknown, 0.0005, 1500.0, QUIET, BLOCK);
+        let (lost, _) = played(&mut unknown, 0.0005, 0.0, f32::NAN, BLOCK);
+        assert!(
+            lost.iter().all(|&sample| sample == 0.0),
+            "no session volume"
+        );
+    }
+
+    #[test]
+    fn an_over_full_block_is_limited_and_the_limiter_releases_after_it() {
+        let mut glide = ReplayGlide::START;
+        played(&mut glide, 0.001, 1000.0, QUIET, BLOCK);
+        let (full, scale) = played(&mut glide, 0.002, 1000.0, QUIET, BLOCK);
+        assert!(full.iter().all(|&sample| sample <= 1.0));
+        assert!(close(scale, 0.5), "limited to full scale");
+        let (quiet, released) = played(&mut glide, 0.0001, 1000.0, QUIET, BLOCK);
+        assert!(
+            close(quiet[0], 0.1 * 0.5),
+            "continues at the factor it ended with"
+        );
+        let release = 10f32.powf(crate::audio::LIMITER_RELEASE_DB / 20.0 * BLOCK as f32 / 48_000.0);
+        assert!(
+            close(released, 0.5 * release),
+            "rises back slowly, not at once"
+        );
+    }
+
+    #[test]
+    fn a_block_played_in_part_carries_its_last_played_frame() {
+        let mut glide = ReplayGlide::START;
+        let (part, _) = played(&mut glide, 0.0005, 1000.0, QUIET, BLOCK / 2);
+        assert_eq!(part.len(), BLOCK / 2);
+        assert!(
+            close(part[BLOCK / 2 - 1], 0.5),
+            "at the gain by the last frame played"
+        );
+        let (next, _) = played(&mut glide, 0.0005, 2000.0, QUIET, BLOCK);
+        assert!(close(next[0], 0.5 + 0.5 / BLOCK as f32));
+        let kept = glide;
+        let (none, _) = played(&mut glide, 0.0005, 0.0, QUIET, 0);
+        assert!(none.is_empty());
+        assert_eq!(
+            glide, kept,
+            "a block not played leaves the copy where it was"
+        );
     }
 
     #[test]

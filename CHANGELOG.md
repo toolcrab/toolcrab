@@ -66,6 +66,10 @@ pre-release.
   equalizer now follow it. Before, every band sat at the wrong frequency, and the fades, the
   limiter and the spectrum kept the old rate, until the app's sound was rebuilt for another
   reason.
+- Per-app audio (Windows): an app boosted above 100 % no longer crackles when it plays loud or
+  when its volume slider moves. Its gain now glides from one buffer to the next, a loud passage
+  is lowered smoothly and rises back slowly, and the boost fades in when it starts and after a
+  pause, as on macOS since 0.4.0.
 - Agents and the CLI (Linux, Windows): `audio.equalizer` and `audio.master_equalizer` are no
   longer offered where there is no app equalizer, and `audio.set_output` and `audio.app_output`
   no longer where the system does not let Toolcrab choose the output device. A call answers
