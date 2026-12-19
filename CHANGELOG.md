@@ -56,6 +56,10 @@ pre-release.
   its Accessibility tree on no longer keeps that switch on after copy on select stops or
   Toolcrab quits. Toolcrab now switches it off at the end even when the app did not answer,
   asks once more when switching it off fails, and logs a warning if it still did not work.
+- Copy on select (Windows): a selected text was recorded twice, first as a selection and then
+  again as an ordinary copy, which took the selection mark off its entry and saved the history
+  a second time. Toolcrab now knows its own copy however far one write moves the Windows
+  clipboard's count; a copy you make right after it is still recorded as yours.
 - Per-app audio (macOS): when the output device changes its sample rate while an app plays
   through Toolcrab (a Bluetooth headset switching to its call profile, a lossless track
   switching to 96 kHz, a new rate in Audio MIDI Setup), the app's equalizer and the master

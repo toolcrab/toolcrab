@@ -44,6 +44,15 @@ impl Pasteboard for MacPasteboard {
     }
 
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
+        self.write_counted(content, rich, concealed).map(drop)
+    }
+
+    fn write_counted(
+        &self,
+        content: &PasteboardContent,
+        rich: &RichText,
+        concealed: bool,
+    ) -> Result<i64> {
         autoreleasepool(|_| write_general(content, rich, concealed))
     }
 
@@ -114,9 +123,10 @@ fn write_snapshot_general(snapshot: &PasteboardSnapshot, concealed: bool) -> Res
     Ok(())
 }
 
-fn write_general(content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
+/// The change count the write left: the one of its clear, which its own sets keep.
+fn write_general(content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<i64> {
     let pasteboard = NSPasteboard::generalPasteboard();
-    pasteboard.clearContents();
+    let count = pasteboard.clearContents() as i64;
     let mut written = match content {
         PasteboardContent::Text(text) => {
             let mut written =
@@ -153,7 +163,7 @@ fn write_general(content: &PasteboardContent, rich: &RichText, concealed: bool) 
     if !written {
         bail!("the pasteboard refused the content");
     }
-    Ok(())
+    Ok(count)
 }
 
 fn read_general() -> Result<PasteboardRead> {

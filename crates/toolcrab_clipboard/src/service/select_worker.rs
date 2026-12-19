@@ -15,12 +15,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use toolcrab_core::selection::{
-    Inbox, Judged, Listener, NotPressed, OwnWrite, PRESS_POLL, Prepared, Press, PressEngine,
-    PressVerdict, Pressing, SelectionHub, Stopped, Waited, gesture_may_press,
+    Inbox, Judged, Listener, NotPressed, PRESS_POLL, Prepared, Press, PressEngine, PressVerdict,
+    Pressing, SelectionHub, Stopped, Waited, gesture_may_press,
 };
 use toolcrab_platform::{
-    AppId, CopyOffer, DRAG_MIN, Pasteboard, PasteboardContent, PasteboardRead, Pid, RichText,
-    Selected, SelectionEnd, SelectionRead,
+    AppId, CopyOffer, DRAG_MIN, Pasteboard, PasteboardContent, PasteboardRead, Pid, Selected,
+    SelectionEnd, SelectionRead,
 };
 
 use super::history::History;
@@ -337,14 +337,7 @@ fn copy(
             log::debug!("copy on select: skipped, the clipboard changed or the copier stopped");
             return Ok(false);
         }
-        pasteboard.write(&text, &RichText::default(), keep_out_of_history)?;
-        // More than our one change: a copy landed right after, which is the user's to record.
-        if pasteboard.change_count() == count + 1 {
-            own.last = Some(OwnWrite {
-                count: count + 1,
-                recorded: true,
-            });
-        }
+        own.write_recorded(pasteboard, &selected.text, keep_out_of_history)?;
         keep_out_of_history
     };
     record(shared, &store, ends, selected, keep_out_of_history)?;
@@ -689,13 +682,13 @@ mod tests {
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
     use toolcrab_core::selection::{
-        Fetched, MIN_CHARS, PRESS_PENDING, PRESS_WAIT, RETRIES, SNAPSHOT_CAP, WARMING_FOR,
-        read_clipboard,
+        Fetched, MIN_CHARS, OwnWrite, PRESS_PENDING, PRESS_WAIT, RETRIES, SNAPSHOT_CAP,
+        WARMING_FOR, read_clipboard,
     };
     use toolcrab_core::testing::TempDir;
     use toolcrab_platform::{
-        AppId, CopyFocus, Editability, FakeSelection, PasteboardSnapshot, Pid, SelectionGesture,
-        SelectionSource, SelectionWatch,
+        AppId, CopyFocus, Editability, FakeSelection, PasteboardSnapshot, Pid, RichText,
+        SelectionGesture, SelectionSource, SelectionWatch,
     };
 
     const POLL: Duration = Duration::from_millis(5);
@@ -805,11 +798,21 @@ mod tests {
             rich: &RichText,
             concealed: bool,
         ) -> Result<()> {
-            self.fake.write(content, rich, concealed)?;
+            self.write_counted(content, rich, concealed).map(drop)
+        }
+
+        /// The count of the fake's write, before the copy that lands after it.
+        fn write_counted(
+            &self,
+            content: &PasteboardContent,
+            rich: &RichText,
+            concealed: bool,
+        ) -> Result<i64> {
+            let count = self.fake.write_counted(content, rich, concealed)?;
             if let Some(text) = self.after_write {
                 self.fake.copy_text(text);
             }
-            Ok(())
+            Ok(count)
         }
 
         fn put_back_content(&self, count: i64) -> Option<(PasteboardContent, RichText)> {
@@ -1551,38 +1554,174 @@ mod tests {
         );
     }
 
+    /// How far one write raises the change count: macOS and X11, and Windows (more than one,
+    /// by the formats written).
+    const RISES: [i64; 4] = [1, 2, 5, 7];
+
+    impl Rig {
+        fn own_last(&self) -> Option<OwnWrite> {
+            lock(&self.shared.own_write).last
+        }
+    }
+
+    #[test]
+    fn a_selection_copy_is_ours_whatever_one_write_raises_the_count_by() {
+        for rise in RISES {
+            let rig = Rig::new(&format!("select-rise-{rise}"), ON);
+            rig.pasteboard.raise_writes_by(rise);
+            rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+            let (before, count) = (
+                rig.changes.load(Ordering::SeqCst),
+                rig.pasteboard.change_count(),
+            );
+            rig.end_and_settle();
+            assert_eq!(rig.writes(), [written("hello world", false)], "rise {rise}");
+            assert_eq!(rig.pasteboard.change_count(), count + rise);
+            let ours = OwnWrite {
+                count: count + rise,
+                recorded: true,
+            };
+            assert_eq!(rig.own_last(), Some(ours), "rise {rise}");
+            assert_eq!(
+                texts(&rig.shared.entries()),
+                [("hello world".into(), Some(Origin::Selection))],
+                "rise {rise}: recorded once, as a selection"
+            );
+            assert_eq!(
+                rig.changes.load(Ordering::SeqCst),
+                before + 1,
+                "rise {rise}"
+            );
+            assert_eq!(rig.notice_kinds(), [COPIED_NOTICE], "rise {rise}");
+            rig.pasteboard.copy_text("the user's own copy");
+            assert!(wait(|| rig.shared.entries().len() == 2), "rise {rise}");
+            assert_eq!(rig.shared.entries()[0].origin, None, "rise {rise}");
+        }
+    }
+
+    #[test]
+    fn a_copy_right_after_a_write_of_any_rise_is_the_users() {
+        for rise in RISES {
+            let mut rig = Rig::new(&format!("select-rise-race-{rise}"), ON);
+            rig.pasteboard.raise_writes_by(rise);
+            rig.copy_through(Board::new(
+                &rig.pasteboard,
+                Gate::default(),
+                Some("the user's copy"),
+            ));
+            rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+            let count = rig.pasteboard.change_count();
+            rig.end_and_settle();
+            assert!(wait(|| rig.shared.entries().len() == 2), "rise {rise}");
+            let mut entries = texts(&rig.shared.entries());
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                entries,
+                [
+                    ("hello world".into(), Some(Origin::Selection)),
+                    ("the user's copy".into(), None),
+                ],
+                "rise {rise}"
+            );
+            assert_eq!(rig.pasteboard.change_count(), count + rise + 1);
+            assert_eq!(rig.own_last().map(|own| own.count), Some(count + rise));
+        }
+    }
+
+    #[test]
+    fn a_copy_before_a_write_of_any_rise_stops_it_and_marks_nothing() {
+        for rise in RISES {
+            let mut rig = Rig::new(&format!("select-rise-before-{rise}"), ON);
+            rig.pasteboard.raise_writes_by(rise);
+            let gate = Gate::default();
+            rig.copy_through(Board::new(&rig.pasteboard, gate.clone(), None));
+            gate.hold(true);
+            rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+            assert!(rig.end());
+            assert!(wait(|| gate.came() == 1));
+            rig.pasteboard.copy_text("the user's copy");
+            gate.hold(false);
+            assert!(wait(|| rig.handled() == 1), "rise {rise}");
+            assert!(rig.writes().is_empty(), "rise {rise}");
+            assert_eq!(rig.own_last(), None, "rise {rise}");
+            rig.watcher_saw();
+            assert_eq!(
+                texts(&rig.shared.entries()),
+                [("the user's copy".into(), None)],
+                "rise {rise}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_write_of_any_rise_marks_nothing() {
+        for (rise, changed) in RISES
+            .into_iter()
+            .flat_map(|rise| [(rise, false), (rise, true)])
+        {
+            let rig = Rig::new(&format!("select-rise-fail-{rise}-{changed}"), ON);
+            rig.pasteboard.raise_writes_by(rise);
+            rig.pasteboard.fail_next_write(changed);
+            rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+            rig.end_and_settle();
+            assert_eq!(rig.writes(), [written("hello world", false)], "rise {rise}");
+            assert_eq!(rig.own_last(), None, "rise {rise}, changed {changed}");
+            let entries = texts(&rig.shared.entries());
+            if changed {
+                // The watcher records what the failed write left, as any change not ours.
+                assert!(wait(|| rig.shared.entries().len() == 1), "rise {rise}");
+                assert_eq!(
+                    texts(&rig.shared.entries()),
+                    [("hello world".into(), None)],
+                    "rise {rise}"
+                );
+            } else {
+                assert!(entries.is_empty(), "rise {rise}: {entries:?}");
+            }
+        }
+    }
+
     #[test]
     fn stopping_during_a_copy_never_writes_records_or_saves() {
-        let mut rig = Rig::new("select-stop", ON);
-        rig.pasteboard.copy_text("the user's copy");
-        assert!(wait(|| rig.shared.entries().len() == 1));
-        let gate = Gate::default();
-        rig.copy_through(Board::new(&rig.pasteboard, gate.clone(), None));
-        gate.hold(true);
-        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
-        assert!(rig.end());
-        assert!(wait(|| gate.came() == 1), "the copy reads the clipboard");
-        let Rig {
-            copier,
-            _service: service,
-            pasteboard,
-            _dir: dir,
-            ..
-        } = rig;
-        let ends = copier.ends.clone();
-        drop(copier);
-        // Its stop waits for `own_write`, which the copy holds at the gate.
-        let stopping = std::thread::spawn(move || drop(service));
-        gate.hold(false);
-        stopping.join().unwrap();
-        assert!(
-            wait(|| ends.handled.load(Ordering::SeqCst) == 1),
-            "dealt with"
-        );
-        assert!(pasteboard.writes().is_empty());
-        let saved = std::fs::read_to_string(dir.join("history.json")).unwrap();
-        assert!(saved.contains("the user's copy"), "the history is whole");
-        assert!(!saved.contains("hello world"));
+        for rise in RISES {
+            let mut rig = Rig::new(&format!("select-stop-{rise}"), ON);
+            rig.pasteboard.raise_writes_by(rise);
+            let shared = rig.shared.clone();
+            rig.pasteboard.copy_text("the user's copy");
+            assert!(wait(|| rig.shared.entries().len() == 1));
+            let gate = Gate::default();
+            rig.copy_through(Board::new(&rig.pasteboard, gate.clone(), None));
+            gate.hold(true);
+            rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+            assert!(rig.end());
+            assert!(wait(|| gate.came() == 1), "the copy reads the clipboard");
+            let Rig {
+                copier,
+                _service: service,
+                pasteboard,
+                _dir: dir,
+                ..
+            } = rig;
+            let ends = copier.ends.clone();
+            drop(copier);
+            // Its stop waits for `own_write`, which the copy holds at the gate.
+            let stopping = std::thread::spawn(move || drop(service));
+            gate.hold(false);
+            stopping.join().unwrap();
+            assert!(
+                wait(|| ends.handled.load(Ordering::SeqCst) == 1),
+                "dealt with"
+            );
+            assert!(pasteboard.writes().is_empty());
+            let saved = std::fs::read_to_string(dir.join("history.json")).unwrap();
+            assert!(saved.contains("the user's copy"), "the history is whole");
+            assert!(!saved.contains("hello world"));
+            assert_eq!(
+                lock(&shared.own_write).last,
+                None,
+                "rise {rise}: nothing marked"
+            );
+        }
     }
 
     fn warming(rig: &Rig, pid: u32) {

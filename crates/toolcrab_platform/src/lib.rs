@@ -569,9 +569,23 @@ pub trait Pasteboard: Send {
     /// Replaces the pasteboard content: text as plain text (plus the flavours of `rich`), an
     /// image as PNG, files as file URLs (`rich` is ignored for both). `concealed` adds the
     /// `org.nspasteboard.ConcealedType` marker, so other clipboard managers skip the content.
-    /// Bumps the change count like any copy: by exactly one on macOS and X11. A failure that
+    /// Bumps the change count like any copy: by exactly one on macOS and X11, by several on
+    /// Windows (as many as the formats written and the ones the system adds). A failure that
     /// changed nothing says so (`is_pasteboard_untouched`).
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()>;
+
+    /// `write`, then the change count it left: a later copy moves the count off it. Read right
+    /// after `write` returns (the default), so a copy counted in between is taken for part of
+    /// the write; macOS gives the count of its own clear, which no later copy can share.
+    fn write_counted(
+        &self,
+        content: &PasteboardContent,
+        rich: &RichText,
+        concealed: bool,
+    ) -> Result<i64> {
+        self.write(content, rich, concealed)?;
+        Ok(self.change_count())
+    }
 
     /// `write` of `text` as plain text, with no formatting.
     fn write_text(&self, text: &str, concealed: bool) -> Result<()> {
