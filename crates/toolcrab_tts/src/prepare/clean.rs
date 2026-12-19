@@ -509,9 +509,10 @@ fn is_url(word: &str) -> bool {
         .any(|scheme| lower.starts_with(scheme) && lower.len() > scheme.len())
 }
 
-/// A path by its look: rooted (`/`, `~/`, `./`, `../`, `C:\`), with a backslash, or a folder
-/// (a segment with no dot but a leading one) then a slash and a name with a file extension that
-/// has a letter (`src/main.rs`). `и/или`, `km/h`, `1/2.5` and `Node.js/Vue.js` are not paths.
+/// A path by its look: rooted (`/`, `~/`, `./`, `../`, `C:\`), with a backslash, a domain then a
+/// slash (`example.com/setup.exe`), or a folder (a segment with no dot but a leading one) then a
+/// slash and a name with a file extension that has a letter (`src/main.rs`). `и/или`, `km/h`,
+/// `1/2.5` and `Node.js/Vue.js` are not paths.
 fn is_path(word: &str) -> bool {
     let bytes = word.as_bytes();
     let drive = bytes.len() > 2
@@ -535,6 +536,31 @@ fn is_path(word: &str) -> bool {
         || drive
         || word.contains('\\')
         || extension
+        || word
+            .split_once('/')
+            .is_some_and(|(host, _)| is_domain(host))
+}
+
+/// Lower-case labels joined by dots, the last one letters only and at least two long:
+/// `example.com`, `sub.example.co.uk`. A capital (`Node.js`), a digit at the end (`v1.2`) or the
+/// `js` of a lower-case `node.js` make it a name, not a domain.
+fn is_domain(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    let Some((&top, rest)) = labels.split_last() else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.iter().all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|c| c == '-' || (c.is_alphanumeric() && !c.is_uppercase()))
+        })
+        && top.chars().count() >= 2
+        && top.chars().all(|c| c.is_alphabetic() && !c.is_uppercase())
+        && top != "js"
 }
 
 /// Emphasis, strike-through and code marks removed; `_` between letters becomes a space. Escaped
@@ -1044,7 +1070,7 @@ mod tests {
 
     #[test]
     fn urls_and_paths_removed() {
-        let cases: [(&str, &[&str]); 14] = [
+        let cases: [(&str, &[&str]); 20] = [
             (
                 "Сайт https://example.com/a?b=c тут.",
                 &["Сайт \u{E000} тут."],
@@ -1077,6 +1103,21 @@ mod tests {
             ),
             ("Файл `./run.sh` готов", &["Файл готов"]),
             ("Это https: и http://", &["Это https: и http://"]),
+            (
+                "Скачай example.com/setup.exe или github.io/index.html.",
+                &["Скачай или."],
+            ),
+            (
+                "Там sub.example.co.uk/a/b и example.com/ тоже.",
+                &["Там и тоже."],
+            ),
+            ("Сайт пример.рф/файл.txt тут.", &["Сайт тут."]),
+            ("Сайт example.com тут.", &["Сайт example.com тут."]),
+            (
+                "Файлы README.md/LICENSE и node.js/vue.js.",
+                &["Файлы README.md/LICENSE и node.js/vue.js."],
+            ),
+            ("Доли 1.5/2.5 и т.е./т.к.", &["Доли 1.5/2.5 и т.е./т.к."]),
         ];
         for (text, expected) in cases {
             assert_eq!(cleaned(text), expected, "{text:?}");
