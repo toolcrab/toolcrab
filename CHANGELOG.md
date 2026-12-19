@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
 ### Added
 
 - Per-app audio (macOS): an equalizer for one app. The Equalizer button in an app's mixer row,
