@@ -34,6 +34,27 @@ fn invisible(c: char) -> bool {
     )
 }
 
+/// A control character other than `\n` and `\t`: never reaches the engine, which refuses a NUL.
+fn control(c: char) -> bool {
+    c.is_control() && c != '\n' && c != '\t'
+}
+
+/// Characters of the terminal control sequence at the start of `chars` (`ESC [`, parameter bytes,
+/// a final byte, as in `\x1b[0m`); 0 when there is none.
+fn escape_len(chars: &[char]) -> usize {
+    if chars.first() != Some(&'\u{1B}') || chars.get(1) != Some(&'[') {
+        return 0;
+    }
+    let body = chars[2..]
+        .iter()
+        .take_while(|c| ('!'..='?').contains(*c))
+        .count();
+    match chars.get(2 + body) {
+        Some(c) if ('@'..='~').contains(c) => body + 3,
+        _ => 0,
+    }
+}
+
 const JOINER: char = '\u{200D}';
 
 /// Whether `c` is dropped between `before` and `after`: an [`invisible`] character anywhere, the
@@ -89,7 +110,8 @@ enum Block {
 /// not end with a comma, semicolon or hyphen (a heading or a title without a mark); a heading and
 /// a list item are paragraphs of their own. A line break after a soft hyphen between two letters
 /// joins the word; any other line break is a space. `\r\n`, `\r`,
-/// U+2028 and U+2029 break lines as `\n` does.
+/// U+2028 and U+2029 break lines as `\n` does. A terminal control sequence (`\x1b[0m`) is
+/// dropped; any other control character but `\n` and `\t` is a space.
 pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
     let lines = lines(text);
     let bodies: Vec<&str> = lines
@@ -149,16 +171,24 @@ pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
         }
         let at = start + skip;
         let all: Vec<char> = content.chars().collect();
+        let mut escape = 0;
         current.extend(
             content
                 .char_indices()
                 .enumerate()
                 .filter(|&(n, (_, c))| {
+                    if escape == 0 {
+                        escape = escape_len(&all[n..]);
+                    }
+                    if escape > 0 {
+                        escape -= 1;
+                        return false;
+                    }
                     let before = n.checked_sub(1).map(|n| all[n]);
                     !dropped(before, c, all.get(n + 1).copied())
                 })
                 .map(|(_, (i, c))| Ch {
-                    c,
+                    c: if control(c) { ' ' } else { c },
                     start: at + i,
                     end: at + i + c.len_utf8(),
                     escaped: false,
@@ -1062,6 +1092,33 @@ mod tests {
         assert_eq!(&text[prepared(text, &RU)[0].source.clone()], "Заголовок");
         let text = "Раз\u{2028}два.";
         assert_eq!(&text[prepared(text, &RU)[0].source.clone()], text);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_engine() {
+        let cases: [(&str, &[&str]); 14] = [
+            ("\0Привет", &["Привет"]),
+            ("При\0вет", &["При вет"]),
+            ("Раз\0два", &["Раз два"]),
+            ("Раз \0 два", &["Раз два"]),
+            ("Конец.\0", &["Конец."]),
+            ("Раз.\r\nДва.", &["Раз.", "Два."]),
+            ("Раз\r\nдва", &["Раз два"]),
+            ("\x1b[31mERROR\x1b[0m: диск", &["ERROR: диск"]),
+            ("\x1b[1;32mok\x1b[m готово", &["ok готово"]),
+            ("Раз\x1bдва \x1b[ три", &["Раз два [ три"]),
+            ("Раз\x07\x08\x7f\u{85}\u{9b}два", &["Раз два"]),
+            ("Раз\tдва", &["Раз два"]),
+            ("\0\x01\x1b\x7f", &[]),
+            ("\x1b[0m", &[]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+        let text = "\x1b[1mРаз\x1b[0m\0два.";
+        let piece = &prepared(text, &RU)[0];
+        assert_eq!(piece.text, "Раз два.");
+        assert_eq!(&text[piece.source.clone()], "Раз\x1b[0m\0два.");
     }
 
     #[test]

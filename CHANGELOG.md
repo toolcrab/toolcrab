@@ -11,6 +11,9 @@ pre-release.
 
 - Packages: THIRD-PARTY-LICENSES.txt now also holds the MIT licence texts of omnivoice.cpp and
   its ggml, the speech engine of read aloud on macOS.
+- Read aloud: a text with a NUL or another control character (copied from a terminal, a PDF or
+  a hex viewer) no longer stops the reading as refused. Terminal colour codes such as `\x1b[0m`
+  are skipped, and any other control character but a line break or a tab is read as a space.
 
 ## [0.4.0] - 2026-12-19
 
