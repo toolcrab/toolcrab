@@ -1309,6 +1309,29 @@ mod tests {
         let no_selection = without(Capability::SelectionCopy);
         assert!(!no_selection.contains(&"clipboard.select_app".to_string()));
         assert_eq!(no_selection.len(), all.len() - 1);
+        let equalizers = [toolcrab_audio::EQUALIZER, toolcrab_audio::MASTER_EQUALIZER];
+        assert!(
+            equalizers
+                .iter()
+                .all(|name| all.contains(&name.to_string()))
+        );
+        let no_equalizer = without(Capability::AppEqualizer);
+        assert!(
+            !equalizers
+                .iter()
+                .any(|name| no_equalizer.contains(&name.to_string()))
+        );
+        assert!(no_equalizer.contains(&toolcrab_audio::SET_OUTPUT.to_string()));
+        assert_eq!(no_equalizer.len(), all.len() - 2);
+        for (capability, name) in [
+            (Capability::OutputChoice, toolcrab_audio::SET_OUTPUT),
+            (Capability::AppOutput, toolcrab_audio::APP_OUTPUT),
+        ] {
+            assert!(all.contains(&name.to_string()), "{name}");
+            let lacking = without(capability);
+            assert!(!lacking.contains(&name.to_string()), "{name}");
+            assert!(lacking.contains(&toolcrab_audio::SET.to_string()), "{name}");
+        }
         let no_island = without(Capability::OverlayWindows);
         assert!(!no_island.iter().any(|name| name.starts_with("island.")));
         assert!(no_island.contains(&"widgets.add".to_string()));

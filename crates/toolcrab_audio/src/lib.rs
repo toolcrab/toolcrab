@@ -761,6 +761,12 @@ impl Feature for AudioFeature {
         cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
     }
 
+    /// What the service offers now, so a command's `needs` follows the same session as its
+    /// handler (in tests, the fake one).
+    fn offers(&self, capability: Option<toolcrab_platform::Capability>) -> bool {
+        capability.is_none_or(|capability| self.shared.offers(capability))
+    }
+
     fn name(&self) -> &'static str {
         "Per-app audio"
     }
@@ -894,7 +900,8 @@ impl Feature for AudioFeature {
                 effect: Effect::Idempotent,
                 rules: Default::default(),
             }
-            .logs(LogArgs::All),
+            .logs(LogArgs::All)
+            .needs(Some(toolcrab_platform::Capability::AppEqualizer)),
             CommandSpec {
                 name: MASTER_EQUALIZER.into(),
                 description: "Set the master equalizer, which every app without its own plays (macOS only). \
@@ -913,7 +920,8 @@ impl Feature for AudioFeature {
                 effect: Effect::Idempotent,
                 rules: Default::default(),
             }
-            .logs(LogArgs::All),
+            .logs(LogArgs::All)
+            .needs(Some(toolcrab_platform::Capability::AppEqualizer)),
             CommandSpec {
                 name: MUTE.into(),
                 description: "Mute or unmute one app's sound. Muting keeps its volume; unmuting at 0 brings back the \
@@ -1015,7 +1023,8 @@ impl Feature for AudioFeature {
                 effect: Effect::Idempotent,
                 rules: Default::default(),
             }
-            .logs(LogArgs::All),
+            .logs(LogArgs::All)
+            .needs(Some(toolcrab_platform::Capability::OutputChoice)),
             CommandSpec {
                 name: APP_OUTPUT.into(),
                 description: "Play one app on a chosen output device. Use `default` for the system default. \
@@ -1033,7 +1042,8 @@ impl Feature for AudioFeature {
                 effect: Effect::Idempotent,
                 rules: Default::default(),
             }
-            .logs(LogArgs::All),
+            .logs(LogArgs::All)
+            .needs(Some(toolcrab_platform::Capability::AppOutput)),
             CommandSpec {
                 name: RESET.into(),
                 description: "Reset volume, mute, balance and equalizer of one app, or of all without `app`. \
@@ -3778,9 +3788,13 @@ pub(crate) mod tests {
         let music = app_named(&setup, "com.apple.Music");
         assert_eq!(music.output, None);
         let refused = run(&mut setup.registry, APP_OUTPUT, to_desk).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
         assert_eq!(
             refused.message,
-            toolcrab_platform::Unsupported("playing one app on another device").to_string()
+            format!(
+                "command `{APP_OUTPUT}` is not available on this system: it needs the \
+                 `app_output` capability"
+            )
         );
     }
 
@@ -5117,7 +5131,14 @@ pub(crate) mod tests {
             json!({ "app": "Music", "preset": "rock" }),
         )
         .unwrap_err();
-        assert_eq!(command.message, refused);
+        assert_eq!(command.code, ErrorCode::Unsupported);
+        assert_eq!(
+            command.message,
+            format!(
+                "command `{EQUALIZER}` is not available on this system: it needs the \
+                 `app_equalizer` capability"
+            )
+        );
         assert_eq!(music(&setup).equalizer, EqPreset::Flat.into());
         let saved = std::fs::read_to_string(setup.dir.path().join("volumes.json")).unwrap();
         assert!(!saved.contains("equalizer"), "{saved}");
@@ -5809,7 +5830,13 @@ pub(crate) mod tests {
             MASTER_EQUALIZER,
             json!({ "preset": "pop" }),
         );
-        assert_eq!(command.unwrap_err().message, unsupported);
+        assert_eq!(
+            command.unwrap_err().message,
+            format!(
+                "command `{MASTER_EQUALIZER}` is not available on this system: it needs the \
+                 `app_equalizer` capability"
+            )
+        );
         let status = run(&mut setup.registry, STATUS, json!({})).unwrap();
         assert_eq!(status["master_equalizer"], Value::Null);
         assert_eq!(status["master_equalizer_bands"], Value::Null);

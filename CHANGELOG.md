@@ -66,6 +66,10 @@ pre-release.
   equalizer now follow it. Before, every band sat at the wrong frequency, and the fades, the
   limiter and the spectrum kept the old rate, until the app's sound was rebuilt for another
   reason.
+- Agents and the CLI (Linux, Windows): `audio.equalizer` and `audio.master_equalizer` are no
+  longer offered where there is no app equalizer, and `audio.set_output` and `audio.app_output`
+  no longer where the system does not let Toolcrab choose the output device. A call answers
+  that the command is not available on this system.
 
 ## [0.4.0] - 2026-12-19
 

@@ -3274,6 +3274,43 @@ pub(crate) mod tests {
             "a command's own need"
         );
         assert_eq!(unsupported(apps, &Capabilities::ALL), None);
+        for (capability, word, name) in [
+            (
+                Capability::AppEqualizer,
+                "app_equalizer",
+                toolcrab_audio::EQUALIZER,
+            ),
+            (
+                Capability::AppEqualizer,
+                "app_equalizer",
+                toolcrab_audio::MASTER_EQUALIZER,
+            ),
+            (
+                Capability::OutputChoice,
+                "output_choice",
+                toolcrab_audio::SET_OUTPUT,
+            ),
+            (
+                Capability::AppOutput,
+                "app_output",
+                toolcrab_audio::APP_OUTPUT,
+            ),
+        ] {
+            let lacking = Capabilities::ALL.with(capability, Support::Absent);
+            assert_eq!(
+                unsupported(name, &lacking).map(|error| error.message),
+                Some(format!(
+                    "command `{name}` is not available on this system: it needs the `{word}` \
+                     capability"
+                ))
+            );
+            assert_eq!(unsupported(name, &Capabilities::ALL), None, "{name}");
+            assert_eq!(
+                unsupported(toolcrab_audio::SET, &lacking),
+                None,
+                "{name}: the rest of the feature stays"
+            );
+        }
         for name in ["settings.set", "nope", "nope.nothing", "processes.nope", ""] {
             assert_eq!(unsupported(name, &Capabilities::ALL), None, "{name}");
         }
