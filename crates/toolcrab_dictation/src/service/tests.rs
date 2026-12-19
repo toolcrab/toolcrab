@@ -443,7 +443,7 @@ pub(crate) fn install(dir: &Path, model: &Model) {
 impl Fetch for FakeFetch {
     fn fetch(
         &self,
-        file: &toolcrab_speech::download::File,
+        file: &toolcrab_fetch::File,
         dir: &Path,
         cancel: &AtomicBool,
         progress: &dyn Fn(u64, u64),
@@ -2490,6 +2490,62 @@ fn an_edit_replaces_the_text_copy_and_search_use_keeps_the_chunks_and_survives_a
     handle.shutdown();
     let again = rig.start();
     assert_eq!(find(&again, &id), edited, "saved with the edit");
+    again.shutdown();
+}
+
+#[test]
+fn an_edit_that_cannot_be_written_is_an_error_and_leaves_the_dictation_as_it_was() {
+    let rig = rig("edit-unwritable");
+    rig.install();
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(1));
+    let before = wait_state(&handle, &id, State::Done);
+    let file = rig.store().session_dir(&id).unwrap().join("dictation.json");
+    fs::remove_file(&file).unwrap();
+    // A folder in the file's place: the atomic rename onto it fails on every system.
+    fs::create_dir_all(file.join("in-the-way")).unwrap();
+
+    rig.clock.advance(1_000);
+    let refused = handle.edit(&id, "Not saved.");
+    assert!(
+        matches!(&refused, Err(Error::Failed(why)) if why.contains(&id)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        find(&handle, &id),
+        before,
+        "the live item keeps the old text"
+    );
+
+    fs::remove_dir_all(&file).unwrap();
+    rig.clock.advance(1_000);
+    assert_eq!(
+        handle.edit(&id, "Saved."),
+        Ok(true),
+        "once writable, the edit goes"
+    );
+    let edited = find(&handle, &id);
+    assert_eq!(edited.text, "Saved.");
+
+    let saved = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::create_dir_all(file.join("in-the-way")).unwrap();
+    rig.clock.advance(1_000);
+    assert!(matches!(handle.edit(&id, "Lost."), Err(Error::Failed(_))));
+    assert_eq!(
+        find(&handle, &id),
+        edited,
+        "a failed edit keeps the last saved one"
+    );
+    fs::remove_dir_all(&file).unwrap();
+    fs::write(&file, saved).unwrap();
+    handle.shutdown();
+    let again = rig.start();
+    assert_eq!(
+        find(&again, &id),
+        edited,
+        "after a restart, as the user last saw it"
+    );
     again.shutdown();
 }
 

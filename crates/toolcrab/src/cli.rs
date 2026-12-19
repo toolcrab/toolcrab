@@ -66,8 +66,7 @@ pub struct Invocation {
 /// Runs the CLI with `args` (without the program name) and returns the exit code.
 pub fn run(args: &[String]) -> i32 {
     if version_call(args) {
-        print!("{}", version_text());
-        return EXIT_OK;
+        return print_text(&version_text()).err().unwrap_or(EXIT_OK);
     }
     if let Some(call) = doctor_call(args) {
         return run_local(call, crate::doctor::run);
@@ -508,19 +507,40 @@ fn print_result(invocation: &Invocation, result: &Value, specs: &[CommandSpec]) 
         eprintln!("toolcrab: {message}");
         return EXIT_COMMAND_ERROR;
     }
-    if invocation.json {
-        println!(
-            "{}",
+    let text = if invocation.json {
+        format!(
+            "{}\n",
             serde_json::to_string_pretty(result).expect("plain JSON")
-        );
+        )
     } else if invocation.command.name == COMMANDS_COMMAND {
-        print!("{}", command_list(specs));
+        command_list(specs)
     } else if invocation.command.name == CAPABILITIES {
-        print!("{}", capabilities_text(result));
+        capabilities_text(result)
     } else {
-        println!("{}", render(result));
+        format!("{}\n", render(result))
+    };
+    print_text(&text).err().unwrap_or(EXIT_OK)
+}
+
+/// Writes `text` to stdout: `Err` with the exit code when that failed (said on stderr). A reader
+/// that left early (`| head -1`) is a normal end, not an error.
+pub(crate) fn print_text(text: &str) -> Result<(), i32> {
+    exit_of(write_text(&mut io::stdout().lock(), text))
+}
+
+fn write_text(out: &mut impl Write, text: &str) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    out.flush()
+}
+
+fn exit_of(written: io::Result<()>) -> Result<(), i32> {
+    match written {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            eprintln!("toolcrab: cannot write the output: {error}");
+            Err(EXIT_COMMAND_ERROR)
+        }
+        _ => Ok(()),
     }
-    EXIT_OK
 }
 
 /// `--out`: copy the file at `result.path`, or write `result.text`.
@@ -619,13 +639,12 @@ fn scalar(value: &Value) -> String {
 
 fn print_help(topic: &[String], specs: Option<&[CommandSpec]>) -> i32 {
     let Some(specs) = specs else {
-        print!("{}", general_help(None));
-        return EXIT_OK;
+        return print_text(&general_help(None)).err().unwrap_or(EXIT_OK);
     };
-    match topic {
-        [] => print!("{}", general_help(Some(specs))),
+    let text = match topic {
+        [] => general_help(Some(specs)),
         [feature] => match feature_help(feature, specs) {
-            Some(text) => print!("{text}"),
+            Some(text) => text,
             None => {
                 eprintln!("toolcrab: no commands for `{feature}` (unknown or disabled feature)");
                 return EXIT_USAGE;
@@ -634,7 +653,7 @@ fn print_help(topic: &[String], specs: Option<&[CommandSpec]>) -> i32 {
         [feature, command, ..] => {
             let name = format!("{feature}.{command}");
             match specs.iter().find(|spec| spec.name == name) {
-                Some(spec) => print!("{}", command_help(spec)),
+                Some(spec) => command_help(spec),
                 None => {
                     eprintln!(
                         "toolcrab: no command `{}` (unknown, or its feature is disabled)",
@@ -644,8 +663,8 @@ fn print_help(topic: &[String], specs: Option<&[CommandSpec]>) -> i32 {
                 }
             }
         }
-    }
-    EXIT_OK
+    };
+    print_text(&text).err().unwrap_or(EXIT_OK)
 }
 
 /// The general usage; `{tray}` is where the tray icon sits, as `usage` writes it.
@@ -2023,5 +2042,100 @@ mod tests {
             capabilities_text(&json!({})),
             "Toolcrab -\n\nModules:\n\nCommands:\n\nSettings (name = value; default; where to change it):\n"
         );
+    }
+
+    /// Takes `room` bytes, then fails every write with `kind`.
+    struct Closing {
+        taken: Vec<u8>,
+        room: usize,
+        kind: io::ErrorKind,
+    }
+
+    impl Closing {
+        fn new(room: usize, kind: io::ErrorKind) -> Self {
+            Self {
+                taken: Vec::new(),
+                room,
+                kind,
+            }
+        }
+    }
+
+    impl Write for Closing {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let free = self.room - self.taken.len();
+            if free == 0 {
+                return Err(self.kind.into());
+            }
+            let n = bytes.len().min(free);
+            self.taken.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_reader_that_left_before_the_first_byte_is_a_quiet_end() {
+        let mut out = Closing::new(0, io::ErrorKind::BrokenPipe);
+        assert_eq!(exit_of(write_text(&mut out, "line\n")), Ok(()));
+        assert!(out.taken.is_empty());
+    }
+
+    #[test]
+    fn a_reader_that_left_in_the_middle_of_a_long_text_is_a_quiet_end() {
+        let text = "a line of output\n".repeat(10_000);
+        let mut out = Closing::new(4096, io::ErrorKind::BrokenPipe);
+        assert_eq!(exit_of(write_text(&mut out, &text)), Ok(()));
+        assert_eq!(out.taken, text.as_bytes()[..4096]);
+    }
+
+    #[test]
+    fn another_write_error_is_a_command_error() {
+        for room in [0, 3] {
+            let mut out = Closing::new(room, io::ErrorKind::Other);
+            assert_eq!(
+                exit_of(write_text(&mut out, "line\n")),
+                Err(EXIT_COMMAND_ERROR),
+                "{room}"
+            );
+        }
+        let mut out = Closing::new(usize::MAX, io::ErrorKind::Other);
+        struct FailingFlush;
+        impl Write for FailingFlush {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::Other.into())
+            }
+        }
+        assert_eq!(
+            exit_of(write_text(&mut FailingFlush, "line")),
+            Err(EXIT_COMMAND_ERROR),
+            "a failed flush"
+        );
+        assert_eq!(
+            exit_of(write_text(&mut out, "")),
+            Ok(()),
+            "nothing to write"
+        );
+    }
+
+    #[test]
+    fn a_working_writer_gets_the_exact_bytes() {
+        for text in [
+            "",
+            "no newline",
+            "one line\n",
+            "two\nlines\n\n",
+            "ünïcode ✓\n",
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(exit_of(write_text(&mut out, text)), Ok(()), "{text:?}");
+            assert_eq!(out, text.as_bytes(), "{text:?}");
+        }
     }
 }

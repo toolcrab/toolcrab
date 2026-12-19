@@ -109,6 +109,30 @@ fn check(kind: ModelKind) {
     assert_eq!(cancelled, Err(Error::Cancelled));
     assert_eq!(pieces, 1);
 
+    let many_batches = format!("<text>\n{}</text>", "word ".repeat(CONTEXT / 2));
+    let cancel = AtomicBool::new(false);
+    let mut pieces = 0;
+    let in_prompt = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            cancel.store(true, Ordering::Relaxed);
+        });
+        Llama.generate(
+            &model,
+            SYSTEM,
+            &many_batches,
+            &Options::default(),
+            &mut |_| pieces += 1,
+            &cancel,
+        )
+    });
+    assert_eq!(
+        in_prompt,
+        Err(Error::Cancelled),
+        "cancelled while reading the prompt"
+    );
+    assert_eq!(pieces, 0);
+
     let long = format!("<text>\n{}</text>", "word ".repeat(CONTEXT));
     let too_long = Llama.generate(&model, SYSTEM, &long, &Options::default(), &mut |_| {}, &no);
     assert!(

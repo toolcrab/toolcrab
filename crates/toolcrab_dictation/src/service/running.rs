@@ -7,13 +7,14 @@
 
 use std::collections::VecDeque;
 
-use toolcrab_text_service::job::Job;
+use toolcrab_core::notice::{Glyph, Label, Notice};
+use toolcrab_text_service::job::{self, Job};
 
 use super::actions::{self, Action, SavedActions};
 use super::replacements;
 use super::review::{ReviewState, SEND_PREVIEW_MS};
 use super::rewrite::{self, RewriteError, RewriterState};
-use super::{Controller, Error, ID_TRIES, Msg, Refusal};
+use super::{ACTIONS_BUSY, Controller, Error, ID_TRIES, Msg, NOTICE, Refusal};
 
 /// The partial answer in `Snapshot::action` changes at most this often. Ours.
 pub const PARTIAL_EVERY_MS: u64 = 100;
@@ -50,7 +51,8 @@ pub(super) enum Then {
     /// In review (`ReviewState::Open`) while it runs, then pasted as a stop pastes and the
     /// review ends; after a failure or a cancel the review stays. A review closed meanwhile
     /// delivers nothing. Where the panel cannot show, no review opens and the text is pasted
-    /// when the chain ends, also after a failure; after a cancel nothing is.
+    /// when the chain ends, also after a failure (a cut answer counts as one there); after a
+    /// cancel nothing is.
     Paste,
     /// As `Paste`, with an Enter after; with `send_preview`, the review turns
     /// `ReviewState::Sending` first.
@@ -109,9 +111,12 @@ impl Rewriting {
         self.chain.clear();
     }
 
-    /// Cancels and waits for the thread.
+    /// Cancels and waits up to `job::QUIT_WAIT` for the thread, so a shutdown does not wait on
+    /// a long model step; a thread still running ends on its own.
     pub(super) fn end(self) {
-        self.job.end();
+        if !self.job.end_within(job::QUIT_WAIT) {
+            log::warn!("dictation: a text action still running at shutdown");
+        }
     }
 }
 
@@ -182,8 +187,10 @@ impl Controller {
     /// Starts the automatic actions on `id`, which was just transcribed, and then `extra` unless
     /// it is among them, opening its review unless `then` is `Stay` or the panel cannot show;
     /// false, and nothing runs, when none applies: the setting lists none the chosen model is
-    /// offered and `extra` is none such either, the language model is not ready, or another
-    /// action runs.
+    /// offered and `extra` is none such either, or the language model is not ready. While
+    /// another action runs, nothing runs either: `ACTIONS_BUSY` is shown and the text is
+    /// handled as after a failed chain, so it opens in review and is not pasted (false only
+    /// where no review can show, as a failure then delivers it).
     pub(super) fn auto_actions(&mut self, id: &str, then: Then, extra: Option<&str>) -> bool {
         let model = self.text_models.chosen;
         let listed = &self.settings.auto_actions;
@@ -196,12 +203,21 @@ impl Controller {
             .map(str::to_string)
             .collect();
         let ready = self.rewriter.ready() == RewriterState::Ready;
-        let Some(first) = chain
-            .pop_front()
-            .filter(|_| ready && self.rewriting.is_none())
-        else {
+        let Some(first) = chain.pop_front().filter(|_| ready) else {
             return false;
         };
+        if self.rewriting.is_some() {
+            let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ACTIONS_BUSY));
+            self.glances.notice(notice);
+            if then == Then::Stay {
+                return true;
+            }
+            if !self.outlet.panel_offered() {
+                return false;
+            }
+            self.open_review(id, ReviewState::Open, false);
+            return true;
+        }
         self.action_failure = None;
         if then != Then::Stay && self.outlet.panel_offered() {
             self.open_review(id, ReviewState::Open, false);
@@ -219,14 +235,19 @@ impl Controller {
         }
     }
 
+    /// Whether a chain ending with `then` hands its text over with no review shown first.
+    fn hands_over_unseen(&self, then: Option<Then>) -> bool {
+        matches!(then, Some(Then::Paste | Then::Send)) && !self.outlet.panel_offered()
+    }
+
     /// An automatic chain on `id` ended, `done` when every step gave its text.
     fn auto_ended(&mut self, id: &str, then: Option<Then>, done: bool) {
         let shown = self.review.as_ref().is_some_and(|r| r.id == id);
         match then {
-            None | Some(Then::Stay) => {}
             // No review could show it: delivered as a stop without actions delivers, also after
             // a failure, which stays in `action_failure`.
-            Some(then) if !self.outlet.panel_offered() => self.hand_over(id, then == Then::Send),
+            _ if self.hands_over_unseen(then) => self.hand_over(id, then == Some(Then::Send)),
+            None | Some(Then::Stay) => {}
             Some(Then::Paste | Then::Send) if !shown => {}
             Some(Then::Paste) if done => {
                 self.end_review();
@@ -299,9 +320,10 @@ impl Controller {
         self.rewrite_seq += 1;
         let seq = self.rewrite_seq;
         let (rewriter, tx) = (self.rewriter.clone(), self.tx.clone());
+        let opts = actions::options(&action);
         let started = Job::start(
             "toolcrab-dictation-rewrite",
-            move |on_piece, flag| rewriter.rewrite(&system, &user, on_piece, flag),
+            move |on_piece, flag| rewriter.rewrite(&system, &user, &opts, on_piece, flag),
             move |event| drop(tx.send(Msg::Rewrite { seq, event })),
         );
         match started {
@@ -368,7 +390,44 @@ impl Controller {
         }
     }
 
-    /// The step ended: its text becomes the dictation's and the chain goes on, or it stops.
+    /// Makes `text`, the answer of `action` (into `target`), the text of dictation `i` and saves
+    /// it, learning the names it corrected unless it is `cut`, which then stops the chain as
+    /// `RewriteError::Cut`.
+    fn take_answer(
+        &mut self,
+        i: usize,
+        (action, target): (&str, Option<&str>),
+        text: &str,
+        cut: bool,
+    ) -> Result<(), RewriteError> {
+        let at = self.clock.now_ms();
+        let before = self.list[i].text.clone();
+        let taken = match self.list[i].rewrite(text, action, target, at) {
+            Ok(_) if cut => Err(RewriteError::Cut(text.to_owned())),
+            Ok(changed) => {
+                if changed && target.is_none() {
+                    let after = self.list[i].text.clone();
+                    let taught = self.learn_names(&before, &after);
+                    let d = &mut self.list[i];
+                    d.learned.retain(|e| {
+                        let key = replacements::fold(&e.heard);
+                        !taught.iter().any(|t| replacements::fold(&t.heard) == key)
+                    });
+                    d.learned.extend(taught);
+                }
+                Ok(())
+            }
+            Err(Refusal::EmptyText) => return Err(RewriteError::Empty),
+            Err(refusal) => return Err(RewriteError::Failed(refusal.to_string())),
+        };
+        self.save(&self.list[i]);
+        taken
+    }
+
+    /// The step ended: its text becomes the dictation's and the chain goes on, or it stops. An
+    /// answer cut at its bound (`RewriteError::Cut`) becomes the text too, and the chain stops
+    /// on it as on a failure; where the chain hands its text over unseen (`hands_over_unseen`)
+    /// it is a plain failure instead, and the text stays as it was before the step.
     fn rewritten(&mut self, result: Result<String, RewriteError>) {
         let Some(r) = self.rewriting.take() else {
             return;
@@ -385,26 +444,12 @@ impl Controller {
                 return self.auto_ended(&r.id, cancelled_then, false);
             }
             Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, cancelled_then, false),
-            Ok(text) => {
-                let at = self.clock.now_ms();
-                let before = self.list[i].text.clone();
-                match self.list[i].rewrite(&text, &r.action, r.target.as_deref(), at) {
-                    Ok(changed) => {
-                        if changed && r.target.is_none() {
-                            let after = self.list[i].text.clone();
-                            let taught = self.learn_names(&before, &after);
-                            let d = &mut self.list[i];
-                            d.learned.retain(|e| {
-                                let key = replacements::fold(&e.heard);
-                                !taught.iter().any(|t| replacements::fold(&t.heard) == key)
-                            });
-                            d.learned.extend(taught);
-                        }
-                        Ok(())
-                    }
-                    Err(Refusal::EmptyText) => Err(RewriteError::Empty),
-                    Err(refusal) => Err(RewriteError::Failed(refusal.to_string())),
-                }
+            Ok(text) => self.take_answer(i, (&r.action, r.target.as_deref()), &text, false),
+            Err(cut @ RewriteError::Cut(_)) if self.hands_over_unseen(r.then) => {
+                Err(RewriteError::Failed(cut.to_string()))
+            }
+            Err(RewriteError::Cut(text)) => {
+                self.take_answer(i, (&r.action, r.target.as_deref()), &text, true)
             }
             Err(error) => Err(error),
         };
@@ -422,10 +467,7 @@ impl Controller {
             Err(error) => log::warn!("{step} failed after {ms} ms: {error}"),
         }
         match result {
-            Ok(()) => {
-                self.save(&self.list[i]);
-                self.chain_on(r.id, r.chain, r.then, r.to);
-            }
+            Ok(()) => self.chain_on(r.id, r.chain, r.then, r.to),
             Err(error) => {
                 self.auto_ended(&r.id, r.then, false);
                 self.action_failure = Some(ActionFailure {

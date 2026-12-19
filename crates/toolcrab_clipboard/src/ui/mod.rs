@@ -1290,16 +1290,13 @@ fn choose(
     );
 }
 
-fn ids(entries: &[Entry]) -> Vec<&str> {
-    entries.iter().map(|entry| entry.id.as_str()).collect()
-}
-
 /// The indexes of the `entries` that match `query`, in display order.
 fn shown_entries(entries: &[Entry], query: &str) -> Vec<usize> {
+    let matches = matches_shown(query);
     entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| matches_shown(entry, query))
+        .filter(|(_, entry)| matches(entry))
         .map(|(index, _)| index)
         .collect()
 }

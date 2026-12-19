@@ -10,8 +10,8 @@
 //!    on the output's left and right channels (whatever the layout), with the app's balance,
 //!    gliding each buffer from the previous buffer's gains (a `TAP_FADE` from silence when it
 //!    first hears sound, to silence when it closes), after the app's equalizer (`Equalizer`,
-//!    tuned whenever the meter's wanted gains change); a meter tap only measures the peak and
-//!    writes silence.
+//!    tuned whenever the meter's wanted gains or the device's sample rate change, the rate
+//!    through a HAL listener); a meter tap only measures the peak and writes silence.
 //!
 //! The IO block runs on the audio server's realtime thread: it reads the gain, the balance and
 //! the equalizer gains and writes the levels, and while the UI asks for them the latest mono
@@ -22,10 +22,11 @@
 //! device and the tap, in that order. If Toolcrab crashes, the audio server drops the private
 //! tap and device with the process, and the app is heard normally again.
 
+use std::ffi::c_void;
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -35,8 +36,9 @@ use objc2_core_audio::{
     AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID,
     AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
     AudioHardwareCreateProcessTap, AudioHardwareDestroyAggregateDevice,
-    AudioHardwareDestroyProcessTap, AudioObjectID, CATapDescription, CATapMuteBehavior,
-    kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceMainSubDeviceKey,
+    AudioHardwareDestroyProcessTap, AudioObjectAddPropertyListener, AudioObjectID,
+    AudioObjectPropertyAddress, AudioObjectRemovePropertyListener, CATapDescription,
+    CATapMuteBehavior, kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceMainSubDeviceKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
     kAudioAggregateDeviceUIDKey, kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyLatency,
@@ -48,7 +50,7 @@ use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 
-use super::audio::{default_output, process_object, read_scoped, read_value, write_value};
+use super::audio::{address, default_output, process_object, read_scoped, read_value, write_value};
 use super::tap_dump::{self, Cycle, TapDump};
 use crate::audio::{
     ChannelGains, Mixdown, TapCounters, TapError, TapMeter, VolumeTap, fade_frames, peak_of,
@@ -71,7 +73,8 @@ struct Parts {
     glide: Option<Arc<Glide>>,
     /// The output device, for the buffer size in the closing log line.
     output_device: AudioObjectID,
-    sample_rate: f64,
+    /// The sample-rate listener's client, listening on `aggregate` and `output_device`.
+    rate_watch: Option<&'static RateWatch>,
     /// When `MacVolumeTap` was dropped.
     closing: Option<Instant>,
     /// For the counters in the closing log line.
@@ -301,6 +304,9 @@ impl Drop for Parts {
         // for parts that were never created are skipped. The IO block's state is shared through
         // `Arc`s the block holds, released with the IO proc.
         unsafe {
+            if let Some(watch) = self.rate_watch {
+                watch.remove();
+            }
             if self.started {
                 if let Some(glide) = &self.glide {
                     glide.wait_faded(FADE_WAIT);
@@ -340,10 +346,11 @@ impl Drop for Parts {
              hot buffers, {} limited buffers, {} IO gaps, {} short cycles, {} starved buffers",
             closing.saturating_duration_since(glide.made).as_secs_f64(),
             shown_ms(Glide::moment(&glide.first_sound)),
-            if latency == u32::MAX || self.sample_rate <= 0.0 {
-                "unknown".to_string()
-            } else {
-                format!("{:.1} ms", f64::from(latency) / self.sample_rate * 1000.0)
+            match self.meter.sample_rate() {
+                Some(rate) if latency != u32::MAX => {
+                    format!("{:.1} ms", latency as f32 / rate * 1000.0)
+                }
+                _ => "unknown".to_string(),
             },
             faded.map_or("-".into(), |faded| format!("{faded:.1} ms")),
             stopped.map_or("-".into(), |stopped| format!("{stopped:.1} ms")),
@@ -355,6 +362,151 @@ impl Drop for Parts {
             counters.starved,
         );
     }
+}
+
+/// What a tap's sample-rate listener reaches: the aggregate, whose nominal rate the IO block
+/// runs at, and the tap's meter. Leaked on purpose, about 48 bytes per tap: the HAL may still
+/// run a queued callback after a remove. `remove` empties the meter, so the leak never keeps the
+/// meter's allocation alive.
+struct RateWatch {
+    aggregate: AudioObjectID,
+    output_device: AudioObjectID,
+    /// The last ticket handed to a refresh, taken before its read: a higher ticket reads later.
+    tickets: AtomicU64,
+    held: Mutex<Held>,
+}
+
+/// What a `RateWatch` stores under its lock.
+struct Held {
+    meter: Weak<TapMeter>,
+    /// The ticket of the read the meter's rate came from; 0 before any.
+    stored: u64,
+}
+
+impl RateWatch {
+    fn new(aggregate: AudioObjectID, output_device: AudioObjectID, meter: &Arc<TapMeter>) -> Self {
+        Self {
+            aggregate,
+            output_device,
+            tickets: AtomicU64::new(0),
+            held: Mutex::new(Held {
+                meter: Arc::downgrade(meter),
+                stored: 0,
+            }),
+        }
+    }
+
+    /// Listens for a change of the nominal sample rate of `parts`' aggregate and output device.
+    fn add(parts: &mut Parts, meter: &Arc<TapMeter>) {
+        let watch: &'static RateWatch = Box::leak(Box::new(RateWatch::new(
+            parts.aggregate,
+            parts.output_device,
+            meter,
+        )));
+        for object in watch.objects() {
+            // SAFETY: the address is valid for the call; `watch` is never freed.
+            let status = unsafe {
+                AudioObjectAddPropertyListener(
+                    object,
+                    NonNull::from(&address(kAudioDevicePropertyNominalSampleRate)),
+                    Some(on_rate_change),
+                    watch.client(),
+                )
+            };
+            if status != 0 {
+                log::debug!("tap: no sample rate listener on device {object} (error {status})");
+            }
+        }
+        parts.rate_watch = Some(watch);
+    }
+
+    /// Stops listening and lets go of the meter.
+    fn remove(&'static self) {
+        for object in self.objects() {
+            // SAFETY: the same arguments as in `add`; a listener that is not there returns an
+            // error.
+            unsafe {
+                AudioObjectRemovePropertyListener(
+                    object,
+                    NonNull::from(&address(kAudioDevicePropertyNominalSampleRate)),
+                    Some(on_rate_change),
+                    self.client(),
+                )
+            };
+        }
+        self.forget_meter();
+    }
+
+    /// Reads the aggregate's nominal rate and stores it in the meter: `(before, rate)` when the
+    /// stored rate changed.
+    fn refresh(&self) -> Option<(f32, f64)> {
+        self.refresh_with(|aggregate| {
+            read_value::<f64>(aggregate, kAudioDevicePropertyNominalSampleRate).ok()
+        })
+    }
+
+    /// `refresh` with `read` in place of the HAL read. The read runs outside the lock (a HAL
+    /// call under a lock the HAL's listener thread also takes could deadlock); a read that began
+    /// before one already stored is dropped, so the newest rate wins.
+    fn refresh_with(&self, read: impl FnOnce(AudioObjectID) -> Option<f64>) -> Option<(f32, f64)> {
+        if self.held().meter.strong_count() == 0 {
+            return None;
+        }
+        let ticket = self.tickets.fetch_add(1, Ordering::SeqCst) + 1;
+        let rate = read(self.aggregate)?;
+        let mut held = self.held();
+        let meter = held.meter.upgrade()?;
+        if ticket < held.stored {
+            return None;
+        }
+        held.stored = ticket;
+        let before = meter.sample_rate().unwrap_or(0.0);
+        follow_rate(&meter, rate).then_some((before, rate))
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn forget_meter(&self) {
+        self.held().meter = Weak::new();
+    }
+
+    fn objects(&self) -> [AudioObjectID; 2] {
+        [self.aggregate, self.output_device]
+    }
+
+    fn client(&'static self) -> *mut c_void {
+        std::ptr::from_ref(self).cast_mut().cast()
+    }
+}
+
+/// Called by the HAL on its own thread when the aggregate's or the output device's nominal
+/// sample rate changes: the aggregate's new rate goes to the meter, where the IO block and the
+/// audio service read it.
+unsafe extern "C-unwind" fn on_rate_change(
+    _object: AudioObjectID,
+    _count: u32,
+    _addresses: NonNull<AudioObjectPropertyAddress>,
+    client: *mut c_void,
+) -> i32 {
+    // SAFETY: `client` is a `RateWatch` leaked in `RateWatch::add`, so it is never freed.
+    let watch = unsafe { &*client.cast::<RateWatch>() };
+    if let Some((before, rate)) = watch.refresh() {
+        log::debug!("tap: the sample rate changed from {before} Hz to {rate} Hz");
+    }
+    0
+}
+
+/// Stores `rate` (Hz) in `meter` when it is a valid rate other than the stored one; true when
+/// it did.
+fn follow_rate(meter: &TapMeter, rate: f64) -> bool {
+    let rate = rate as f32;
+    if !(rate.is_finite() && rate > 0.0) || meter.sample_rate() == Some(rate) {
+        return false;
+    }
+    meter.set_sample_rate(rate);
+    true
 }
 
 /// A moment after the tap was made, for the log.
@@ -421,7 +573,7 @@ pub(crate) fn start(
             started: false,
             glide: (kind == Kind::Volume).then(|| glide.clone()),
             output_device,
-            sample_rate: 0.0,
+            rate_watch: None,
             closing: None,
             meter: meter.clone(),
             dump: None,
@@ -465,10 +617,10 @@ pub(crate) fn start(
             return Err(refused("create the aggregate device", status));
         }
         let aggregated = glide.made.elapsed();
-        if let Ok(rate) = read_value::<f64>(parts.aggregate, kAudioDevicePropertyNominalSampleRate)
-        {
-            meter.set_sample_rate(rate as f32);
-            parts.sample_rate = rate;
+        // Listening first, so a change right after the read below is not missed.
+        RateWatch::add(&mut parts, &meter);
+        if let Some(watch) = parts.rate_watch {
+            watch.refresh();
         }
         // Tuned before the first buffer, so it starts filtered; and this first take of the
         // lock, which may allocate, stays off the realtime thread.
@@ -500,7 +652,7 @@ pub(crate) fn start(
                 let facts = format!(
                     "sample rate: {}\nkind: {kind:?}\ndrift compensation: {drift_label}\n\
                      aggregate buffer frames: {:?}\n",
-                    parts.sample_rate,
+                    meter.sample_rate().unwrap_or(0.0),
                     frames_of(parts.aggregate),
                 );
                 let label = format!("pid{}", pids.first().map_or(0, |pid| pid.0));
@@ -1383,9 +1535,14 @@ mod tests {
 
     /// `frames` stereo frames of a 1 kHz sine at 48 kHz, the same on both sides.
     fn stereo_sine(frames: usize) -> Vec<f32> {
+        stereo_sine_at(frames, 48_000.0)
+    }
+
+    /// `frames` stereo frames of a 1 kHz sine at `rate` Hz, the same on both sides.
+    fn stereo_sine_at(frames: usize, rate: f32) -> Vec<f32> {
         (0..frames)
             .flat_map(|n| {
-                let s = 0.5 * (std::f32::consts::TAU * 1000.0 * n as f32 / 48_000.0).sin();
+                let s = 0.5 * (std::f32::consts::TAU * 1000.0 * n as f32 / rate).sin();
                 [s, s]
             })
             .collect()
@@ -1456,6 +1613,193 @@ mod tests {
         let mut expected = vec![0.0; app.len()];
         Equalizer::tuned(rock, 48_000.0).process(&app, 2, &mut expected);
         assert_eq!(play(&app, &meter, &glide, 1), expected);
+    }
+
+    #[test]
+    fn a_removed_rate_watch_lets_the_meter_go() {
+        let meter = Arc::new(TapMeter::new(1.0));
+        let watch = RateWatch::new(0, 0, &meter);
+        assert_eq!(Arc::weak_count(&meter), 1);
+        assert_eq!(
+            watch.refresh_with(|_| Some(48_000.0)),
+            Some((0.0, 48_000.0))
+        );
+        watch.forget_meter();
+        assert_eq!(Arc::weak_count(&meter), 0, "nothing keeps the allocation");
+        let late = || watch.refresh_with(|_| panic!("a late callback reads nothing"));
+        assert_eq!(late(), None, "a late callback finds no meter");
+        watch.forget_meter();
+        assert_eq!(late(), None, "twice is harmless");
+    }
+
+    #[test]
+    fn a_rate_watch_refresh_stores_a_valid_new_rate_while_the_meter_lives() {
+        let meter = Arc::new(TapMeter::new(1.0));
+        let watch = RateWatch::new(7, 0, &meter);
+        assert_eq!(watch.refresh_with(|_| None), None, "a failed read");
+        assert_eq!(meter.sample_rate(), None);
+        assert_eq!(
+            watch.refresh_with(|object| {
+                assert_eq!(object, 7, "the aggregate is read");
+                Some(48_000.0)
+            }),
+            Some((0.0, 48_000.0))
+        );
+        assert_eq!(watch.refresh_with(|_| Some(48_000.0)), None, "unchanged");
+        assert_eq!(
+            watch.refresh_with(|_| Some(96_000.0)),
+            Some((48_000.0, 96_000.0))
+        );
+        assert_eq!(meter.sample_rate(), Some(96_000.0));
+    }
+
+    /// A refresh on its own thread, paused in its read.
+    struct Paused {
+        /// Lets the read tell its rate.
+        go: std::sync::mpsc::Sender<()>,
+        thread: std::thread::JoinHandle<Option<(f32, f64)>>,
+    }
+
+    impl Paused {
+        /// Returns once the read began.
+        fn new(watch: &Arc<RateWatch>, rate: f64) -> Self {
+            let (entered, begun) = std::sync::mpsc::channel();
+            let (go, may_tell) = std::sync::mpsc::channel::<()>();
+            let watch = watch.clone();
+            let thread = std::thread::spawn(move || {
+                watch.refresh_with(|_| {
+                    entered.send(()).unwrap();
+                    may_tell.recv().unwrap();
+                    Some(rate)
+                })
+            });
+            begun.recv_timeout(Duration::from_secs(5)).unwrap();
+            Self { go, thread }
+        }
+
+        /// Lets the read tell its rate; what the refresh came to.
+        fn finish(self) -> Option<(f32, f64)> {
+            self.go.send(()).unwrap();
+            self.thread.join().unwrap()
+        }
+    }
+
+    fn watched_meter() -> (Arc<TapMeter>, Arc<RateWatch>) {
+        let meter = Arc::new(TapMeter::new(1.0));
+        let watch = Arc::new(RateWatch::new(0, 0, &meter));
+        (meter, watch)
+    }
+
+    #[test]
+    fn a_rate_read_before_a_change_cannot_overwrite_the_newer_rate() {
+        let (meter, watch) = watched_meter();
+        let start = Paused::new(&watch, 48_000.0);
+        // The device has switched to 96 kHz; its listener reads while the start is in its read
+        // (`Paused::new` returns only once the read began).
+        let listener = Paused::new(&watch, 96_000.0);
+        assert_eq!(start.finish(), Some((0.0, 48_000.0)));
+        assert_eq!(listener.finish(), Some((48_000.0, 96_000.0)));
+        assert_eq!(meter.sample_rate(), Some(96_000.0), "the newest rate wins");
+    }
+
+    #[test]
+    fn a_listener_done_inside_the_start_read_keeps_its_rate() {
+        let (meter, watch) = watched_meter();
+        let start = Paused::new(&watch, 48_000.0);
+        assert_eq!(
+            watch.refresh_with(|_| Some(96_000.0)),
+            Some((0.0, 96_000.0)),
+            "stored while the start is still in its read"
+        );
+        assert_eq!(start.finish(), None, "the older read is dropped");
+        assert_eq!(meter.sample_rate(), Some(96_000.0));
+    }
+
+    #[test]
+    fn a_start_done_before_the_listener_is_overwritten_by_it() {
+        let (meter, watch) = watched_meter();
+        assert_eq!(
+            watch.refresh_with(|_| Some(48_000.0)),
+            Some((0.0, 48_000.0))
+        );
+        assert_eq!(
+            watch.refresh_with(|_| Some(96_000.0)),
+            Some((48_000.0, 96_000.0))
+        );
+        assert_eq!(meter.sample_rate(), Some(96_000.0));
+    }
+
+    #[test]
+    fn of_two_listeners_the_later_read_wins_whichever_stores_last() {
+        let (meter, watch) = watched_meter();
+        let first = Paused::new(&watch, 48_000.0);
+        assert_eq!(
+            watch.refresh_with(|_| Some(96_000.0)),
+            Some((0.0, 96_000.0))
+        );
+        assert_eq!(first.finish(), None);
+        assert_eq!(meter.sample_rate(), Some(96_000.0));
+    }
+
+    #[test]
+    fn a_failed_later_read_lets_an_earlier_one_store() {
+        let (meter, watch) = watched_meter();
+        let first = Paused::new(&watch, 48_000.0);
+        assert_eq!(watch.refresh_with(|_| None), None);
+        assert_eq!(first.finish(), Some((0.0, 48_000.0)));
+        assert_eq!(meter.sample_rate(), Some(48_000.0));
+    }
+
+    #[test]
+    fn a_rate_is_stored_only_when_valid_and_new() {
+        let meter = TapMeter::new(1.0);
+        let invalid = [0.0, -0.0, -48_000.0, f64::NAN, f64::INFINITY];
+        for rate in invalid {
+            assert!(!follow_rate(&meter, rate), "{rate}");
+            assert_eq!(meter.sample_rate(), None, "{rate}");
+        }
+        assert!(follow_rate(&meter, 48_000.0));
+        assert!(!follow_rate(&meter, 48_000.0), "the same rate again");
+        assert!(follow_rate(&meter, 44_100.0));
+        for rate in invalid {
+            assert!(!follow_rate(&meter, rate), "{rate}");
+            assert_eq!(
+                meter.sample_rate(),
+                Some(44_100.0),
+                "{rate}: a bad read keeps the last rate"
+            );
+        }
+        assert!(follow_rate(&meter, 96_000.0));
+        assert_eq!(meter.sample_rate(), Some(96_000.0));
+    }
+
+    #[test]
+    fn a_new_rate_retunes_the_equalizer_while_the_tap_plays() {
+        let meter = TapMeter::new(1.0);
+        let mut cut = EqGains::flat();
+        cut.0[5] = -12.0;
+        meter.set_equalizer(cut);
+        let glide = steady();
+        // 1 kHz in whole periods at each rate, so the buffers join into one sine.
+        for (rate, frames) in [(48_000.0, 960), (96_000.0, 960), (44_100.0, 882)] {
+            assert!(follow_rate(&meter, f64::from(rate)));
+            let app = stereo_sine_at(frames, rate);
+            play(&app, &meter, &glide, 9);
+            let out = play(&app, &meter, &glide, 1);
+            let db = 20.0 * (rms(&out) / rms(&app)).log10();
+            assert!(
+                (db + 12.0).abs() < 1.0,
+                "the 1 kHz cut at {rate} Hz: {db} dB"
+            );
+        }
+        let app = stereo_sine_at(96_000, 96_000.0);
+        let mut stale = vec![0.0; app.len()];
+        Equalizer::tuned(cut, 48_000.0).process(&app, 2, &mut stale);
+        let db = 20.0 * (rms(&stale[96_000..]) / rms(&app[96_000..])).log10();
+        assert!(
+            db > -9.0,
+            "tuned for 48 kHz the cut would miss 1 kHz: {db} dB"
+        );
     }
 
     #[test]

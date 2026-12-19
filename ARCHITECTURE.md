@@ -21,8 +21,9 @@ Toolcrab is one binary built from a Cargo workspace.
 - **OS calls live in one crate.** `toolcrab_platform` wraps macOS, Linux and Windows behind one
   portable API. Nearly all `unsafe` code and FFI is there (exceptions in section 7).
 - **Dictation runs on the machine.** `toolcrab_speech` (whisper.cpp) and `toolcrab_llm`
-  (llama.cpp) are engines without UI. Their only network access is a model download the user
-  asked for.
+  (llama.cpp) are engines without UI. So is `toolcrab_tts` (text to speech), which drives the
+  `toolcrab-tts` helper process over omnivoice.cpp. Their only network access is a model
+  download the user asked for.
 
 ## 2. Crate dependencies
 
@@ -74,6 +75,7 @@ flowchart TD
     app --> fetch
     app --> update
     ipc --> core
+    ipc -- Unix --> platform
     ui --> core
     ui --> platform
     ui --> fetch
@@ -126,7 +128,7 @@ Rules the diagram encodes:
 | --- | --- |
 | `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`) |
-| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
+| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the pure `equalizer` (10 bands, the presets, a peaking biquad cascade), played by a macOS tap and used by `toolcrab_audio`; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
 | `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
@@ -182,7 +184,7 @@ start.
 | `params` | A small JSON Schema subset (`string`, `integer`, `boolean`, `enum`, ranges, `required`) |
 | `effect` | `ReadOnly`, `Idempotent`, `Changes`, `Destructive`; MCP derives tool annotations from it |
 | `x-positional` | Parameters the CLI takes as plain words |
-| `x-open-world` | May reach outside the machine (MCP `openWorldHint`): the two Homebrew reads, `text.model_download`, `dictation.model_download`, `dictation.text_model_download`, `update.check`, `update.install` and `report.open` |
+| `x-open-world` | May reach outside the machine (MCP `openWorldHint`): the two Homebrew reads, `text.model_download`, `dictation.model_download`, `dictation.text_model_download`, `read_aloud.model_download`, `update.check`, `update.install` and `report.open` |
 | `x-private-flag` | A read that is private when that boolean argument is true (`clipboard.get --reveal`) |
 | `Rules` (never serialized) | `logs(LogArgs)` what the agent log shows; `gated(Gate)` a switch an agent's call needs; `reads_content` / `reads_content_with(param)`; `user_only`; `clears_screen(delay)` |
 
@@ -665,7 +667,9 @@ OS.
 
 **`unsafe` and FFI** live in `toolcrab_platform`. Exceptions in non-test code: `toolcrab_ipc`
 (`src/transport.rs`: peer credentials via `libc`; `src/transport/pipe.rs`: the named pipe),
-`toolcrab_speech` (`src/whisper.rs`: a whisper.cpp callback), and the binding crates
+`toolcrab_speech` (`src/whisper.rs`: a whisper.cpp callback), `toolcrab_tts_helper`
+(`src/engine.rs`: the omnivoice.cpp calls), `toolcrab_homebrew` (`src/service/brew.rs`:
+`libc::kill` to end a read's process group), and the binding crates
 `whisper-rs` and `llama-cpp-2`. Only the platform crate depends on `objc2`. Other OS
 interaction outside it: `brew` children in `toolcrab_homebrew` (no shell, stdin closed,
 `HOMEBREW_NO_AUTO_UPDATE=1`, `HOMEBREW_NO_ANALYTICS=1`, package names checked; a check runs
@@ -710,7 +714,7 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Media keys / per-app play | HID system event, needs Accessibility (`media.rs`); no per-app | MPRIS (`media.rs`) | media sessions, else `SendInput` (`media.rs`, `media_names.rs`) |
 | Devices, volume, mute | Core Audio HAL (`devices.rs`, `volume.rs`, `mute.rs`, `balance.rs`) | `pulse-native` (`audio.rs`, `audio/`) | COM worker thread (`audio.rs`) |
 | Per-app volume / meter taps | process taps, macOS 14.4+ (`tap.rs`) | `pulse-native`; changes given back at the end (`audio/restore.rs`) | session volume ≤ 100 %, boost above via process loopback (`audio_boost.rs`) |
-| Per-app equalizer (`app_equalizer`) | the volume tap plays through `equalizer.rs` (`tap.rs`) | absent | absent |
+| Per-app equalizer (`app_equalizer`) | the volume tap plays through the portable `../equalizer.rs` (`tap.rs`) | absent | absent |
 | Colour pick | `NSColorSampler` (`color.rs`) | portal `PickColor` (`color.rs`) | own loupe with hooks (`color.rs`, rules in `loupe.rs`) |
 | Keep awake | `caffeinate -di -w <pid>` child (`awake.rs`) | portal Inhibit, else ScreenSaver (`awake.rs`) | power request (`awake.rs`) |
 | Machine load | mach, sysctl, IOKit (`monitor.rs`) | `/proc`, sysfs, `nvidia-smi` (`monitor.rs`, `gpu.rs`) | `GetSystemTimes`, PDH GPU counter (`load.rs`, `sampler.rs`) |
@@ -1264,6 +1268,11 @@ activity. Agents never record and never run text actions (section 5, step 3).
     then SIGKILL after 3 s. Timed checks run on wall-clock time, sleep included.
   - Windows island: the pointer watch polls on `toolcrab-pointer` (16 ms while moving, 100 ms
     at rest; no system-wide hook), the screen watch every 500 ms.
+  - Read aloud: a reading runs on `toolcrab-read-aloud`. Pause, resume and the jumps run on
+    `toolcrab-read-aloud-control`; a stop drops the player on `toolcrab-read-aloud-stop`. The
+    voice model's holder unloads on `toolcrab-voice-model`. Its first use starts the
+    `toolcrab-tts` helper process; `tts-helper-stdout` reads its frames and `tts-helper-stderr`
+    drains its errors. Stop kills the helper; an unload ends it.
 - **Update worker** (`toolcrab_update::service`, thread `toolcrab-update`). Every decision is
   `machine::step`; the world comes in only through `toolcrab_fetch::Http` and the service's
   `System` (clock, files, detached start), both faked in tests. Rules:
@@ -1296,7 +1305,7 @@ activity. Agents never record and never run text actions (section 5, step 3).
   lease runs out; a visibility change redraws at once.
 - **Real-time audio.** A tap's IO block runs on the audio server's real-time thread. It reads
   gain and balance and writes levels through atomics only, and never allocates or waits for a
-  lock. A macOS volume tap also plays through its 10-band equalizer (`equalizer.rs`, `biquad` filters): the IO
+  lock. A macOS volume tap also plays through its 10-band equalizer (`crates/toolcrab_platform/src/equalizer.rs`, `biquad` filters): the IO
   block owns the filter state and its scratch buffer (a lock it only tries), and the wanted band
   gains come through `TapMeter`'s atomics with a generation; every change glides over
   `TAP_FADE`. A volume tap notes input buffers that end in exact zeros after sound
@@ -1316,7 +1325,7 @@ activity. Agents never record and never run text actions (section 5, step 3).
 | Kind | macOS | Linux | Windows | Holds |
 | --- | --- | --- | --- | --- |
 | config | `~/Library/Application Support/toolcrab` | `$XDG_CONFIG_HOME/toolcrab` | `%APPDATA%\toolcrab` | `config.toml`, a broken config's copy (`config.toml.broken`) and the copies kept by a migration (`config.toml.v<n>`) |
-| data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/`, `color/`, `dictation/`, `models/` (`models/text/`) |
+| data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/`, `color/`, `dictation/`, `models/` (`models/text/`, `models/voice/`) |
 | state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `timer/timers.json`, `agents-log.jsonl` |
 | cache | same | `$XDG_CACHE_HOME/toolcrab` | `…\toolcrab\cache` | `updates/`: the downloaded Windows installer (see Update worker) |
 | runtime | same | `$XDG_RUNTIME_DIR/toolcrab` (else data) | none (named pipe) | `toolcrab.sock` |
@@ -1332,6 +1341,7 @@ History and logs are data or state, never config.
 | `timer/timers.json` | Timers, written after every change |
 | `dictation/` | One folder per dictation, plus language, tags, replacements, voice phrases, text actions |
 | `models/`, `models/text/` | Downloaded speech and text models |
+| `models/voice/` | The read-aloud voice model and its codec; `voices/` in it holds the reference voices' `.rvq` files written for the helper |
 | `update.json` (state) | Last check, ETag, cached release, skipped and snoozed versions, pending install (`toolcrab_update::service::Saved`) |
 | `updates/` (cache) | The downloaded Windows installer and its `install.log` |
 | `crashes/` (state) | Error reports `<unix>-<pid>.txt`, the newest 10 kept |
@@ -1344,7 +1354,8 @@ Invariants:
   the profile ACL makes them private. Files are not encrypted.
 - **Out of backups.** `clipboard/` and `models/` get `NSURLIsExcludedFromBackupKey` at every
   start, because a remade folder loses the flag. A failure is one stderr line; the service runs.
-- **Versioned files.** The four JSON stores and `update.json` use `toolcrab_core::VersionedFile`: missing means
+- **Versioned files.** The clipboard history, `audio/volumes.json`, the colour history,
+  `timer/timers.json`, the dictation's JSON files and `update.json` use `toolcrab_core::VersionedFile`: missing means
   empty; a broken file or another version is moved to `<name>.broken` (`.broken.1`, …, never
   replaced) and the feature starts empty. `VersionedFile` has no migration yet: a store's
   version is not bumped without a migration path, and the fixture tests fail when it is.
@@ -1474,3 +1485,5 @@ MCP tools, the agent log, settings pages).
 - Every Rust file starts with a `//!` header. Public items document their contract (units,
   defaults, thread). Inline comments are rare and explain why.
 - Plain, short English in comments, docs and UI text.
+- Performance rules for new code, how to measure, and the techniques used or rejected are in
+  [docs/practices/](docs/practices/README.md).

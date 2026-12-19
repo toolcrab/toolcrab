@@ -25,9 +25,9 @@ use super::cards_logic::{
     CardContent, FileChecks, FilePreview, Glide, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer,
     THUMBNAIL_CAP, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, built_cards, can_page,
     card_content, card_picture_box, card_picture_size, card_under, click_hint, edge_fades,
-    file_key, file_preview, island_height, max_scroll, notch_step, open_target, open_tooltip,
-    page_size, pinned_first, pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show,
-    step_target, thumbnail_file,
+    file_key, file_preview, has_stale_index, island_height, max_scroll, notch_step, open_target,
+    open_tooltip, page_size, pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show,
+    shown_cards, step_target, thumbnail_file,
 };
 use super::paste::{plain_tooltip, shows_plain_button};
 use super::row::relative_time;
@@ -36,11 +36,11 @@ use super::selection::{self, Selection};
 use super::{
     Choice, ClipboardModel, CopyNth, CopySelected, CopySelectedPlain, DeleteSelected, Dismiss,
     Dispatch, SelectNext, SelectPrevious, TogglePinSelected, app_badge, banner_bar, choose,
-    command, delete_tooltip, entry_look, ids, likely_buttons, likely_label, pin_tooltip,
+    command, delete_tooltip, entry_look, likely_buttons, likely_label, pin_tooltip,
     placeholder_bar, privacy_button, reveal_button, rule_button, set_placeholder, unix_now,
 };
 use crate::service::formatting::{Span, Style, spans_from_html};
-use crate::service::{AppRule, Entry, EntryKind, matches_shown};
+use crate::service::{AppRule, Entry, EntryKind};
 
 /// The text a formatted entry shows (and pastes as plain text).
 fn plain_text(entry: &Entry) -> Option<&str> {
@@ -122,6 +122,9 @@ pub struct ClipboardCards {
     /// The search field's placeholder as last set, set again when the language changes.
     placeholder: String,
     query: String,
+    /// The model's indexes of the cards, left to right (`shown_cards`); made again when the
+    /// entries or the query change.
+    shown: Vec<usize>,
     selection: Selection,
     scroll: ScrollHandle,
     /// The row's eased move to a card edge, while one runs.
@@ -162,10 +165,14 @@ impl ClipboardCards {
         let placeholder = t!("clipboard.section.search");
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let subscriptions = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, _, cx| {
+                this.refresh(cx);
+                cx.notify();
+            }),
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = search.read(cx).value().to_string();
+                    this.refresh(cx);
                     this.selection.reset();
                     this.glide = None;
                     this.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -185,6 +192,7 @@ impl ClipboardCards {
             }),
         ];
         let clear = cx.new(|cx| super::ClearButton::new(model.clone(), dispatch.clone(), cx));
+        let shown = shown_cards(&model.read(cx).entries, "");
         Self {
             model,
             dispatch,
@@ -193,6 +201,7 @@ impl ClipboardCards {
             search,
             placeholder,
             query: String::new(),
+            shown,
             selection: Selection::default(),
             scroll: ScrollHandle::new(),
             glide: None,
@@ -212,16 +221,24 @@ impl ClipboardCards {
         }
     }
 
-    fn visible(&self, cx: &App) -> Vec<Entry> {
-        let entries: Vec<Entry> = self
-            .model
-            .read(cx)
-            .entries
+    /// Makes the cards' indexes again from the model's entries and the query.
+    fn refresh(&mut self, cx: &App) {
+        self.shown = shown_cards(&self.model.read(cx).entries, &self.query);
+    }
+
+    /// The entries of the cards, left to right, borrowed from the model.
+    fn visible<'a>(&self, cx: &'a App) -> Vec<&'a Entry> {
+        let entries = &self.model.read(cx).entries;
+        self.shown
             .iter()
-            .filter(|entry| matches_shown(entry, &self.query))
-            .cloned()
-            .collect();
-        pinned_first(entries)
+            .filter_map(|&index| entries.get(index))
+            .collect()
+    }
+
+    /// The entry of card `ix`.
+    fn card<'a>(&self, ix: usize, cx: &'a App) -> Option<&'a Entry> {
+        let index = *self.shown.get(ix)?;
+        self.model.read(cx).entries.get(index)
     }
 
     /// The large preview's size while it shows.
@@ -249,17 +266,23 @@ impl ClipboardCards {
         self.thumbnails.get(key)
     }
 
-    /// Asks Quick Look (off the main thread) for the previews of the `built` file entries not
+    /// Asks Quick Look (off the main thread) for the previews of the `built` cards' files not
     /// yet asked, and forgets those of entries no longer visible.
-    fn request_thumbnails(
-        &mut self,
-        visible: &[Entry],
-        built: Range<usize>,
-        cx: &mut Context<Self>,
-    ) {
-        let ids: BTreeSet<&str> = visible.iter().map(|entry| entry.id.as_str()).collect();
+    fn request_thumbnails(&mut self, built: Range<usize>, cx: &mut Context<Self>) {
+        let entries = &self.model.read(cx).entries;
+        let ids: BTreeSet<&str> = self
+            .shown
+            .iter()
+            .filter_map(|&index| entries.get(index))
+            .map(|entry| entry.id.as_str())
+            .collect();
         self.keys.retain(|id, _| ids.contains(id.as_str()));
-        for entry in &visible[built] {
+        let mut reads = Vec::new();
+        let mut previews = Vec::new();
+        for entry in self.shown[built]
+            .iter()
+            .filter_map(|&index| entries.get(index))
+        {
             let Some((path, _)) = thumbnail_file(entry) else {
                 continue;
             };
@@ -267,24 +290,10 @@ impl ClipboardCards {
                 Some(Some(key)) => key.clone(),
                 Some(None) => continue,
                 None => {
-                    // A hung network mount must not freeze the app: the file is looked at off
-                    // the main thread, once per entry and opening.
                     if self.reading_keys.insert(entry.id.clone()) {
-                        let id = entry.id.clone();
                         // The same look tells the Open button whether the file is there.
                         self.files.ask(&path, Instant::now());
-                        let looked = path.clone();
-                        let found = super::file_look::look(path.clone());
-                        cx.spawn(async move |this, cx| {
-                            let key = file_key(path, found.await.ok().flatten());
-                            let _ = this.update(cx, |this, cx| {
-                                this.reading_keys.remove(&id);
-                                this.files.found(looked, key.is_some(), Instant::now());
-                                this.keys.insert(id, key);
-                                cx.notify();
-                            });
-                        })
-                        .detach();
+                        reads.push((entry.id.clone(), path));
                     }
                     continue;
                 }
@@ -293,6 +302,27 @@ impl ClipboardCards {
                 continue;
             }
             self.thumbnails.insert(key.clone(), Thumbnail::Loading);
+            previews.push(key);
+        }
+        let wanted: BTreeSet<&ThumbnailKey> = self.keys.values().flatten().collect();
+        self.thumbnails.retain(|key, _| wanted.contains(key));
+        // A hung network mount must not freeze the app: the file is looked at off the main
+        // thread, once per entry and opening.
+        for (id, path) in reads {
+            let looked = path.clone();
+            let found = super::file_look::look(path.clone());
+            cx.spawn(async move |this, cx| {
+                let key = file_key(path, found.await.ok().flatten());
+                let _ = this.update(cx, |this, cx| {
+                    this.reading_keys.remove(&id);
+                    this.files.found(looked, key.is_some(), Instant::now());
+                    this.keys.insert(id, key);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        for key in previews {
             cx.spawn(async move |this, cx| {
                 let path = key.path.clone();
                 let png = cx
@@ -320,21 +350,18 @@ impl ClipboardCards {
             })
             .detach();
         }
-        let wanted: BTreeSet<&ThumbnailKey> = self.keys.values().flatten().collect();
-        self.thumbnails.retain(|key, _| wanted.contains(key));
     }
 
-    /// Reads the stored HTML of the `built` formatted entries and computes their spans, off the
+    /// Reads the stored HTML of the `built` formatted cards and computes their spans, off the
     /// main thread, once per file and opening; spans of entries no longer visible go.
-    fn request_formatting(
-        &mut self,
-        visible: &[Entry],
-        built: Range<usize>,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = self.model.read(cx).handle.clone();
+    fn request_formatting(&mut self, built: Range<usize>, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
         let mut wanted = BTreeSet::new();
-        for (index, entry) in visible.iter().enumerate() {
+        let mut reads = Vec::new();
+        for (index, &entry_index) in self.shown.iter().enumerate() {
+            let Some(entry) = model.entries.get(entry_index) else {
+                continue;
+            };
             if self.masked(entry) {
                 continue;
             }
@@ -348,11 +375,14 @@ impl ClipboardCards {
             if !built.contains(&index) || self.formatting.contains_key(&name) {
                 continue;
             }
-            let Some(path) = handle.rich_html_path(entry) else {
+            let Some(path) = model.handle.rich_html_path(entry) else {
                 continue;
             };
             self.formatting.insert(name.clone(), None);
-            let text = text.to_string();
+            reads.push((name, path, text.to_string()));
+        }
+        self.formatting.retain(|name, _| wanted.contains(name));
+        for (name, path, text) in reads {
             cx.spawn(async move |this, cx| {
                 let spans = cx
                     .background_executor()
@@ -372,7 +402,6 @@ impl ClipboardCards {
             })
             .detach();
         }
-        self.formatting.retain(|name, _| wanted.contains(name));
     }
 
     /// True while this opening hides `entry`'s text.
@@ -390,7 +419,7 @@ impl ClipboardCards {
     }
 
     pub fn height(&self, cx: &App) -> f32 {
-        let has_cards = !self.visible(cx).is_empty();
+        let has_cards = !self.shown.is_empty();
         let banner = banner_height(self.model.read(cx).banner(), tokens::GAP);
         island_height(self.preview_box(cx), has_cards) + banner
     }
@@ -432,10 +461,9 @@ impl ClipboardCards {
         cx.notify();
     }
 
-    fn selected(&mut self, cx: &App) -> Option<Entry> {
-        let visible = self.visible(cx);
-        let index = self.selection.sync(&ids(&visible))?;
-        visible.into_iter().nth(index)
+    fn selected<'a>(&mut self, cx: &'a App) -> Option<&'a Entry> {
+        let index = self.selection.sync(&ids(&self.visible(cx)))?;
+        self.card(index, cx)
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
@@ -460,23 +488,23 @@ impl ClipboardCards {
     }
 
     fn choose_selected(&mut self, plain: bool, cx: &mut Context<Self>) {
-        if let Some(entry) = self.selected(cx) {
-            let choice = Choice::new(&entry.id, plain);
+        if let Some(id) = self.selected(cx).map(|entry| entry.id.clone()) {
+            let choice = Choice::new(&id, plain);
             choose(&self.model, &self.dispatch, true, choice, cx);
         }
     }
 
     fn copy_nth(&mut self, action: &CopyNth, _: &mut Window, cx: &mut Context<Self>) {
-        let visible = self.visible(cx);
-        if let Some(id) = selection::nth(&ids(&visible), action.n) {
-            let choice = Choice::new(id, action.plain);
+        let id = selection::nth(&ids(&self.visible(cx)), action.n).map(str::to_string);
+        if let Some(id) = id {
+            let choice = Choice::new(&id, action.plain);
             choose(&self.model, &self.dispatch, true, choice, cx);
         }
     }
 
     fn delete_selected(&mut self, _: &DeleteSelected, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.selected(cx) {
-            (self.dispatch)(command(crate::DELETE, &entry.id), cx);
+        if let Some(id) = self.selected(cx).map(|entry| entry.id.clone()) {
+            (self.dispatch)(command(crate::DELETE, &id), cx);
         }
     }
 
@@ -486,13 +514,12 @@ impl ClipboardCards {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(entry) = self.selected(cx) {
-            let name = if entry.pinned {
-                crate::UNPIN
-            } else {
-                crate::PIN
-            };
-            (self.dispatch)(command(name, &entry.id), cx);
+        if let Some((id, pinned)) = self
+            .selected(cx)
+            .map(|entry| (entry.id.clone(), entry.pinned))
+        {
+            let name = if pinned { crate::UNPIN } else { crate::PIN };
+            (self.dispatch)(command(name, &id), cx);
         }
     }
 
@@ -504,6 +531,7 @@ impl ClipboardCards {
         self.search
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.query.clear();
+        self.refresh(cx);
         self.selection.reset();
         cx.notify();
     }
@@ -520,7 +548,7 @@ impl ClipboardCards {
         let x = (event.position.x - bounds.origin.x).as_f32();
         let y = (event.position.y - bounds.origin.y).as_f32();
         let offset = -self.scroll.offset().x.as_f32();
-        let count = self.visible(cx).len();
+        let count = self.shown.len();
         let before = card_under(self.pointer, offset, count);
         self.pointer = Some((x, y));
         // Privacy mode shows the card under the pointer, whatever its kind.
@@ -576,7 +604,7 @@ impl ClipboardCards {
         if steps == 0 {
             return;
         }
-        let count = self.visible(cx).len();
+        let count = self.shown.len();
         let to = step_target(self.destination(), steps, count, self.viewport());
         if toolcrab_platform::reduce_motion() {
             self.glide = None;
@@ -600,13 +628,12 @@ impl ClipboardCards {
     /// The previewable card (image or files) under the last pointer position, now.
     fn card_under_pointer(&self, cx: &App) -> Option<String> {
         let offset = -self.scroll.offset().x.as_f32();
-        let visible = self.visible(cx);
-        card_under(self.pointer, offset, visible.len())
-            .map(|index| &visible[index])
+        card_under(self.pointer, offset, self.shown.len())
+            .and_then(|index| self.card(index, cx))
             .filter(|entry| {
                 matches!(
-                    card_content(entry, false),
-                    CardContent::Image { .. } | CardContent::Files { .. }
+                    entry.kind,
+                    EntryKind::Image { .. } | EntryKind::Files { .. }
                 )
             })
             .map(|entry| entry.id.clone())
@@ -629,13 +656,22 @@ impl ClipboardCards {
     }
 }
 
+/// The ids of `entries`, in order.
+fn ids<'a>(entries: &[&'a Entry]) -> Vec<&'a str> {
+    entries.iter().map(|entry| entry.id.as_str()).collect()
+}
+
 impl Render for ClipboardCards {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         set_placeholder(&self.search, &mut self.placeholder, window, cx);
-        let visible = self.visible(cx);
+        // The cards below index both the list and the model: they must agree.
+        if has_stale_index(&self.shown, self.model.read(cx).entries.len()) {
+            self.refresh(cx);
+        }
+        let count = self.shown.len();
         if let Some(glide) = self.glide {
             let now = Instant::now();
-            let max = max_scroll(visible.len(), self.viewport());
+            let max = max_scroll(count, self.viewport());
             self.set_position(glide.at(now).clamp(0.0, max));
             if glide.done(now) {
                 self.glide = None;
@@ -647,11 +683,12 @@ impl Render for ClipboardCards {
         let viewport = Some(self.viewport())
             .filter(|width| *width > 0.0)
             .unwrap_or(ISLAND_WIDTH);
-        let built = built_cards(self.position(), viewport, visible.len());
-        self.request_thumbnails(&visible, built.clone(), cx);
-        self.request_formatting(&visible, built.clone(), cx);
+        let built = built_cards(self.position(), viewport, count);
+        self.request_thumbnails(built.clone(), cx);
+        self.request_formatting(built.clone(), cx);
         // A scroll or a change of the cards moves another card under a still pointer.
         self.follow_still_pointer(cx);
+        let visible = self.visible(cx);
         let selected = self.selection.sync(&ids(&visible));
         let hovered = card_under(
             self.pointer,
@@ -673,7 +710,6 @@ impl Render for ClipboardCards {
             .filter_map(|(entry, image)| open_target(entry, image.clone()))
             .flat_map(|target| self.files.to_look_at(&target, Instant::now()))
             .collect();
-        super::look_at_files(looks, |this: &mut Self| &mut this.files, cx);
 
         let (can_back, can_on) = can_page(self.destination(), visible.len(), self.viewport());
         // The same "Clear all" as the popover's list, on the edge away from the paging arrows
@@ -711,7 +747,7 @@ impl Render for ClipboardCards {
             );
         let preview = self.preview.shown().and_then(|id| {
             let index = visible.iter().position(|entry| entry.id == id)?;
-            let source: ImageSource = match self.thumbnail_of(&visible[index]) {
+            let source: ImageSource = match self.thumbnail_of(visible[index]) {
                 Some(Thumbnail::Ready(image, _)) => image.clone().into(),
                 _ => image_paths[index].clone()?.into(),
             };
@@ -846,6 +882,7 @@ impl Render for ClipboardCards {
             }
         };
 
+        super::look_at_files(looks, |this: &mut Self| &mut this.files, cx);
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::select_previous))
@@ -984,11 +1021,16 @@ impl ClipboardCards {
 
     /// Privacy mode's stand-in for a card's preview: a flat tile where a picture would be, at
     /// its size, else muted bars for the lines.
-    fn render_hidden(&self, entry: &Entry, cx: &Context<Self>) -> gpui::AnyElement {
+    fn render_hidden(
+        &self,
+        entry: &Entry,
+        content: &CardContent,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
         let theme = cx.theme();
         let tile = |size| tile(size, theme.muted, theme.muted_foreground.opacity(0.2));
-        match card_content(entry, false) {
-            CardContent::Image { size } => tile(card_picture_size(size)).into_any_element(),
+        match content {
+            CardContent::Image { size } => tile(card_picture_size(*size)).into_any_element(),
             CardContent::Files { .. } if self.file_ready(entry).is_some() => {
                 let size = match self.thumbnail_of(entry) {
                     Some(Thumbnail::Ready(_, size)) => card_picture_size(Some(*size)),
@@ -1058,14 +1100,14 @@ impl ClipboardCards {
         let open = open_target(entry, image_path.clone());
 
         let preview = match content {
-            _ if look == ContentLook::Hidden => self.render_hidden(entry, cx),
+            _ if look == ContentLook::Hidden => self.render_hidden(entry, &content, cx),
             CardContent::Files { .. }
                 if self.file_ready(entry).is_some() || self.file_missing(entry) =>
             {
                 self.render_file_preview(entry, muted, cx)
             }
             CardContent::Text { lines, more } | CardContent::Files { names: lines, more } => {
-                let files = matches!(card_content(entry, false), CardContent::Files { .. });
+                let files = matches!(entry.kind, EntryKind::Files { .. });
                 let max_lines = if matches!(entry.kind, EntryKind::Link { .. }) {
                     1
                 } else {
@@ -1129,7 +1171,7 @@ impl ClipboardCards {
                     })
                     .into_any_element()
             }
-            CardContent::Image { .. } => {
+            CardContent::Image { size } => {
                 let placeholder = move || {
                     div()
                         .size_full()
@@ -1140,10 +1182,7 @@ impl ClipboardCards {
                         .child(t!("clipboard.entry.image_missing"))
                         .into_any_element()
                 };
-                let size = match card_content(entry, false) {
-                    CardContent::Image { size } => card_picture_size(size),
-                    _ => None,
-                };
+                let size = card_picture_size(size);
                 match image_path {
                     Some(path) => picture(path.into(), size, theme.muted).into_any_element(),
                     None => placeholder(),

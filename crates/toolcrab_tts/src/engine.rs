@@ -36,7 +36,7 @@ pub struct Voice {
 /// One unit to speak in one engine pass (about two sentences, already cleaned).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unit {
-    /// Not blank, at most [`MAX_TEXT_CHARS`] characters.
+    /// Not blank, no NUL, at most [`MAX_TEXT_CHARS`] characters.
     pub text: String,
     pub voice: Voice,
     /// The caller's time budget in seconds, in (0, [`MAX_DURATION_SECS`]]; the audio is this long
@@ -63,6 +63,9 @@ impl Unit {
     pub fn check(&self) -> Result<()> {
         if self.text.trim().is_empty() {
             return Err(Error::BadRequest("empty text".into()));
+        }
+        if self.text.contains('\0') {
+            return Err(Error::BadRequest("NUL in text".into()));
         }
         let chars = self.text.chars().count();
         if chars > MAX_TEXT_CHARS {
@@ -208,6 +211,12 @@ mod tests {
         assert!(with(String::new()).is_err());
         assert!(with(" \n".into()).is_err());
         assert!(with("ї".repeat(MAX_TEXT_CHARS)).is_ok());
+        for nul in ["\0", "a\0", "\0a", "a\0b"] {
+            assert!(
+                matches!(with(nul.into()), Err(Error::BadRequest(_))),
+                "{nul:?}"
+            );
+        }
         assert!(matches!(
             with("ї".repeat(MAX_TEXT_CHARS + 1)),
             Err(Error::BadRequest(_))

@@ -1,6 +1,6 @@
-//! A local language model for text actions on dictated text: load a GGUF model, generate the
-//! answer to a system instruction and a user text, stream it, cancel, unload (drop). Portable: no
-//! UI, no settings, no per-OS code.
+//! A local language model for text actions (on dictated text and on text selections): load a
+//! GGUF model, generate the answer to a system instruction and a user text, stream it, cancel,
+//! unload (drop). Portable: no UI, no settings, no per-OS code.
 
 pub mod clean;
 pub mod engine;

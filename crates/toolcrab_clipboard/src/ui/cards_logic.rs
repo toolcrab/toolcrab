@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use toolcrab_ui::{i18n, t, tokens};
 
+use crate::commands::PREVIEW_CHARS;
 use crate::service::formatting::{self, Span};
 use crate::service::{Entry, EntryKind};
 
@@ -40,15 +41,16 @@ pub fn card_content(entry: &Entry, revealed: bool) -> CardContent {
             CardContent::Text { lines, more }
         }
         EntryKind::Link { .. } => CardContent::Text {
-            lines: vec![shown().to_string()],
+            lines: vec![shown().chars().take(PREVIEW_CHARS).collect()],
             more: false,
         },
         EntryKind::Image { width, height, .. } => CardContent::Image {
             size: width.zip(*height),
         },
         EntryKind::Files { paths } => {
-            let names: Vec<String> = paths
+            let names = paths
                 .iter()
+                .take(tokens::CARD_TEXT_LINES)
                 .map(|path| {
                     path.file_name().map_or_else(
                         || path.display().to_string(),
@@ -56,18 +58,17 @@ pub fn card_content(entry: &Entry, revealed: bool) -> CardContent {
                     )
                 })
                 .collect();
-            let more = names.len() > tokens::CARD_TEXT_LINES;
             CardContent::Files {
-                names: names.into_iter().take(tokens::CARD_TEXT_LINES).collect(),
-                more,
+                names,
+                more: paths.len() > tokens::CARD_TEXT_LINES,
             }
         }
     }
 }
 
-/// The first `max` lines of `text` with tabs as spaces and trailing spaces removed (leading
-/// spaces stay, for code), and whether more followed. Leading and trailing blank lines are
-/// skipped.
+/// The first `max` lines of `text`, each cut to its first `PREVIEW_CHARS` characters, with tabs
+/// as spaces and trailing spaces removed (leading spaces stay, for code), and whether more lines
+/// followed. Leading and trailing blank lines are skipped.
 pub fn card_lines(text: &str, max: usize) -> (Vec<String>, bool) {
     let (lines, more) = card_lines_styled(text, max, &[]);
     (lines.into_iter().map(|(line, _)| line).collect(), more)
@@ -88,10 +89,15 @@ pub fn card_lines_styled(
     let mut offset = text.len() - text.trim_start_matches(edge).len();
     let mut lines = Vec::new();
     let mut count = 0;
-    for raw in body.split('\n') {
+    for raw in body.split('\n').take(max + 1) {
         count += 1;
         if lines.len() < max {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
+            // A card shows a few dozen characters: the rest of a long line is never drawn.
+            let cut = (line.len() > PREVIEW_CHARS)
+                .then(|| line.char_indices().nth(PREVIEW_CHARS))
+                .flatten();
+            let line = cut.map_or(line, |(at, _)| &line[..at]);
             // (source offset, shown offset) at every character start, and at the end.
             let mut map: Vec<(usize, usize)> = Vec::with_capacity(line.len() + 1);
             let mut shown = String::with_capacity(line.len());
@@ -594,10 +600,17 @@ pub fn island_height(preview: Option<(f32, f32)>, has_cards: bool) -> f32 {
     tokens::SEARCH_HEIGHT + tokens::GAP + row + preview
 }
 
-/// `entries` with pinned ones first, each group in its order.
-pub fn pinned_first(mut entries: Vec<Entry>) -> Vec<Entry> {
-    entries.sort_by_key(|entry| !entry.pinned);
-    entries
+/// The indexes of the `entries` that match `query`, pinned ones first, each group in its order:
+/// the cards, left to right.
+pub fn shown_cards(entries: &[Entry], query: &str) -> Vec<usize> {
+    let mut shown = super::shown_entries(entries, query);
+    shown.sort_by_key(|&index| !entries[index].pinned);
+    shown
+}
+
+/// True when some index in `shown` is past the end of a list of `len` entries.
+pub fn has_stale_index(shown: &[usize], len: usize) -> bool {
+    shown.iter().any(|&index| index >= len)
 }
 
 const BAR_WIDTHS: [f32; 4] = [0.92, 0.7, 0.84, 0.56];
@@ -881,6 +894,92 @@ mod tests {
             "Пр",
             "a span over a line break is split"
         );
+    }
+
+    #[test]
+    fn a_long_line_is_cut_to_the_character_budget() {
+        let shown = |line: &str| card_lines(line, 7).0.remove(0).chars().count();
+        for (chars, expected) in [
+            (PREVIEW_CHARS - 1, PREVIEW_CHARS - 1),
+            (PREVIEW_CHARS, PREVIEW_CHARS),
+            (PREVIEW_CHARS + 1, PREVIEW_CHARS),
+            (1_000_000, PREVIEW_CHARS),
+        ] {
+            assert_eq!(shown(&"x".repeat(chars)), expected, "{chars} chars");
+        }
+        for wide in ["я", "👋", "é"] {
+            let (lines, _) = card_lines(&wide.repeat(PREVIEW_CHARS + 3), 7);
+            assert_eq!(lines, [wide.repeat(PREVIEW_CHARS)], "cut on a char edge");
+        }
+        let (lines, _) = card_lines(&format!("\t{}", "a".repeat(PREVIEW_CHARS)), 7);
+        assert_eq!(lines, [format!("{TAB}{}", "a".repeat(PREVIEW_CHARS - 1))]);
+        let (lines, _) = card_lines(&format!("{}   tail", "a".repeat(PREVIEW_CHARS - 2)), 7);
+        assert_eq!(
+            lines,
+            ["a".repeat(PREVIEW_CHARS - 2)],
+            "spaces at the cut go"
+        );
+    }
+
+    #[test]
+    fn spans_stay_on_their_characters_after_a_cut() {
+        let first = format!("{}При", "a".repeat(PREVIEW_CHARS - 2));
+        let text = format!("{first}вет\nnext");
+        let at = PREVIEW_CHARS - 3;
+        let next = text.find("next").unwrap();
+        let spans = [
+            bold(at..first.len() + 2),
+            bold(first.len() + 2..first.len() + 6),
+            bold(next..next + 2),
+        ];
+        let (lines, more) = card_lines_styled(&text, 7, &spans);
+        assert!(!more);
+        assert_eq!(lines[0].0, first[..first.len() - 2]);
+        let cut: Vec<&str> = lines[0]
+            .1
+            .iter()
+            .map(|span| &lines[0].0[span.range.clone()])
+            .collect();
+        assert_eq!(
+            cut,
+            ["aПр"],
+            "a span over the cut is clipped, one past it goes"
+        );
+        assert_eq!(lines[1].0, "next");
+        assert_eq!(
+            &lines[1].0[lines[1].1[0].range.clone()],
+            "ne",
+            "the next line is not shifted by the cut"
+        );
+    }
+
+    #[test]
+    fn the_more_flag_at_max_lines_one_over_and_many_over() {
+        let lines = |count: usize| vec!["line"; count].join("\n");
+        assert_eq!(
+            card_lines(&lines(7), 7),
+            (vec!["line".to_string(); 7], false)
+        );
+        assert_eq!(
+            card_lines(&lines(8), 7),
+            (vec!["line".to_string(); 7], true)
+        );
+        assert!(card_lines(&lines(100_000), 7).1);
+        assert!(!card_lines(&format!("{}\n\n\n", lines(7)), 7).1);
+        assert_eq!(card_lines("a\nb", 0), (Vec::new(), true));
+    }
+
+    #[test]
+    fn a_long_link_is_cut_to_the_character_budget() {
+        let url = format!("https://example.com/{}", "й".repeat(PREVIEW_CHARS));
+        let CardContent::Text { lines, more } = card_content(
+            &entry("l", EntryKind::Link { url: url.clone() }, false),
+            false,
+        ) else {
+            panic!()
+        };
+        assert!(!more);
+        assert_eq!(lines, [url.chars().take(PREVIEW_CHARS).collect::<String>()]);
     }
 
     #[test]
@@ -1542,17 +1641,62 @@ mod tests {
 
     #[test]
     fn pinned_cards_come_first_in_their_order() {
+        assert!(shown_cards(&[], "").is_empty());
         let entries = vec![
             text("a", "a"),
             entry("p1", EntryKind::Text { text: "p".into() }, true),
             text("b", "b"),
             entry("p2", EntryKind::Text { text: "p".into() }, true),
         ];
-        let ids: Vec<String> = pinned_first(entries)
-            .into_iter()
-            .map(|entry| entry.id)
-            .collect();
-        assert_eq!(ids, ["p1", "p2", "a", "b"]);
+        assert_eq!(shown_cards(&entries, ""), [1, 3, 0, 2]);
+    }
+
+    #[test]
+    fn stale_indexes_are_found() {
+        assert!(!has_stale_index(&[], 0));
+        assert!(!has_stale_index(&[], 3));
+        assert!(!has_stale_index(&[2, 0, 1], 3));
+        assert!(
+            !has_stale_index(&[1, 2], 3),
+            "the last index one below the length"
+        );
+        assert!(has_stale_index(&[0, 3], 3), "the last index at the length");
+        assert!(
+            has_stale_index(&[0, 7, 1], 3),
+            "a stale index in the middle"
+        );
+        assert!(has_stale_index(&[0], 0));
+    }
+
+    #[test]
+    fn shown_cards_follow_the_entries_and_the_query() {
+        let ids = |entries: &[Entry], query: &str| -> Vec<String> {
+            shown_cards(entries, query)
+                .into_iter()
+                .map(|index| entries[index].id.clone())
+                .collect()
+        };
+        let mut entries = vec![text("1", "apple pie"), text("2", "banana")];
+        assert_eq!(ids(&entries, ""), ["1", "2"]);
+        // Added at the front, as a new copy is.
+        entries.insert(0, text("3", "apple tart"));
+        assert_eq!(ids(&entries, ""), ["3", "1", "2"]);
+        assert_eq!(ids(&entries, "apple"), ["3", "1"]);
+        // Pinned: it moves first, also within a query.
+        entries[1].pinned = true;
+        assert_eq!(ids(&entries, ""), ["1", "3", "2"]);
+        assert_eq!(ids(&entries, "apple"), ["1", "3"]);
+        // Removed: the indexes after it shift and still name the right entries.
+        entries.remove(0);
+        assert_eq!(shown_cards(&entries, ""), [0, 1]);
+        assert_eq!(ids(&entries, ""), ["1", "2"]);
+        // The query changes: a narrower one, one that matches nothing, none.
+        assert_eq!(ids(&entries, "banana"), ["2"]);
+        assert!(ids(&entries, "cherry").is_empty());
+        assert_eq!(ids(&entries, "  "), ["1", "2"]);
+        // The last entry removed.
+        entries.clear();
+        assert!(shown_cards(&entries, "apple").is_empty());
     }
 
     #[test]

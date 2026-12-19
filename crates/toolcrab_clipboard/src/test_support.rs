@@ -46,6 +46,8 @@ struct Log {
     snapshot_writes: Vec<(PasteboardSnapshot, bool)>,
     /// How the next `write` fails (see `fail_next_write`).
     fail_write: Option<bool>,
+    /// How far each write raises the change count beyond one (see `raise_writes_by`).
+    write_extra: i64,
 }
 
 impl FakePasteboard {
@@ -92,6 +94,12 @@ impl FakePasteboard {
     /// whose formatting failed); else before it touched the pasteboard.
     pub(crate) fn fail_next_write(&self, changed: bool) {
         self.1.lock().unwrap().fail_write = Some(changed);
+    }
+
+    /// Each later `write` raises the change count by `rise` (at least one), as a Windows write
+    /// does with its several formats.
+    pub(crate) fn raise_writes_by(&self, rise: i64) {
+        self.1.lock().unwrap().write_extra = rise.max(1) - 1;
     }
 
     pub(crate) fn copy_text(&self, text: &str) {
@@ -203,7 +211,8 @@ impl Pasteboard for FakePasteboard {
         log.front.clone()
     }
 
-    /// Like a real write: the content is replaced and the change count goes up, and the
+    /// Like a real write: the content is replaced and the change count goes up (by one unless
+    /// `raise_writes_by` says otherwise), and the
     /// written content carries no source app (and formatting only with text). A concealed
     /// write reads back as `Concealed`, as the real pasteboard's does.
     fn write(&self, written: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
@@ -219,19 +228,21 @@ impl Pasteboard for FakePasteboard {
             }
             anyhow::bail!("the write failed");
         }
-        if concealed {
-            self.copy(PasteboardRead::Concealed);
-            return Ok(());
-        }
-        let rich = match written {
-            PasteboardContent::Text(_) => rich.clone(),
-            _ => RichText::default(),
+        let read = if concealed {
+            PasteboardRead::Concealed
+        } else {
+            PasteboardRead::Content {
+                content: written.clone(),
+                source_app: None,
+                rich: match written {
+                    PasteboardContent::Text(_) => rich.clone(),
+                    _ => RichText::default(),
+                },
+            }
         };
-        self.copy(PasteboardRead::Content {
-            content: written.clone(),
-            source_app: None,
-            rich,
-        });
+        self.copy(read);
+        let extra = self.1.lock().unwrap().write_extra;
+        self.0.lock().unwrap().0 += extra;
         Ok(())
     }
 

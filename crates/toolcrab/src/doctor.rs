@@ -62,17 +62,19 @@ pub fn run(as_json: bool) -> i32 {
         || "unknown".to_string(),
         |path| crate::crash::scrub(&path.to_string_lossy(), &home.to_string_lossy()),
     );
-    if as_json {
+    let output = if as_json {
         let mut report = json(&facts);
         report["log"] = Value::String(log);
-        println!(
-            "{}",
+        format!(
+            "{}\n",
             serde_json::to_string_pretty(&report).expect("plain JSON")
-        );
+        )
     } else {
-        print!("{}\nLog file: {log}\n", text(&facts));
-    }
-    crate::cli::EXIT_OK
+        format!("{}\nLog file: {log}\n", text(&facts))
+    };
+    crate::cli::print_text(&output)
+        .err()
+        .unwrap_or(crate::cli::EXIT_OK)
 }
 
 /// Asks the app for its command list, which changes nothing in it.

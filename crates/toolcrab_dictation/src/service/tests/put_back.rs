@@ -992,3 +992,121 @@ fn an_enter_that_fails_after_the_paste_leaves_the_text_pasted_and_offers_no_seco
         }
     }
 }
+
+/// Where the paste and send of a first dictation stands when a second one is transcribed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstAt {
+    /// Copied, its paste keys not yet due.
+    Paste,
+    /// Pasted, its Enter not yet due.
+    Enter,
+    /// Its paste keys sent, their answer not yet come.
+    Answer,
+}
+
+/// Records piece `piece` and waits for the controller to have handed it over or queued it.
+fn transcribed(rig: &Rig, h: &Handle, piece: u32) -> String {
+    let id = rig.dictate(&h.handle, &one(piece));
+    wait_state(&h.handle, &id, State::Done);
+    h.tick(rig, 0);
+    id
+}
+
+#[test]
+fn a_second_dictation_waits_for_the_paste_and_send_under_way_and_both_go_whole() {
+    for at in [FirstAt::Paste, FirstAt::Enter, FirstAt::Answer] {
+        let (rig, h) = started(
+            &format!("queued-{at:?}"),
+            with(AfterStop::PasteAndSend),
+            text("Mine."),
+        );
+        let later = at == FirstAt::Answer;
+        *lock(&rig.outlet.answer_later) = later;
+        let first = delivered(&rig, &h, 1);
+        if at != FirstAt::Paste {
+            h.tick(&rig, PASTE_DELAY_MS);
+            wait_for("the first paste", || {
+                rig.outlet.calls().last() == Some(&Out::Paste)
+            });
+        }
+        let second = transcribed(&rig, &h, 2);
+        let first_copy = [Out::CopyKeeping("w1.".into())];
+        let so_far = rig.outlet.calls();
+        assert_eq!(
+            so_far[..1],
+            first_copy,
+            "{at:?}: the second is not copied over the first"
+        );
+        assert!(!so_far.contains(&Out::CopyKeeping("w2.".into())), "{at:?}");
+        if at == FirstAt::Paste {
+            h.tick(&rig, PASTE_DELAY_MS);
+        }
+        if later {
+            answer(&rig, &h, Out::Paste, Ok(()));
+        }
+        h.tick(&rig, SEND_DELAY_MS);
+        if later {
+            answer(&rig, &h, Out::Enter, Ok(()));
+        }
+        wait_for("the second copy", || {
+            rig.outlet.calls().contains(&Out::CopyKeeping("w2.".into()))
+        });
+        h.tick(&rig, PASTE_DELAY_MS);
+        if later {
+            answer(&rig, &h, Out::Paste, Ok(()));
+        }
+        h.tick(&rig, SEND_DELAY_MS);
+        if later {
+            answer(&rig, &h, Out::Enter, Ok(()));
+        }
+        h.tick(&rig, RESTORE_AFTER_SEND_MS);
+        assert_eq!(
+            rig.outlet.calls(),
+            [
+                Out::CopyKeeping("w1.".into()),
+                Out::Paste,
+                Out::Enter,
+                Out::CopyKeeping("w2.".into()),
+                Out::Paste,
+                Out::Enter,
+                Out::PutBack(Some(text("Mine."))),
+            ],
+            "{at:?}: each sent on its own, then the clipboard back once"
+        );
+        assert!(prompt(&h, &first), "{at:?}: the first is stamped too");
+        assert!(prompt(&h, &second), "{at:?}");
+        assert!(rig.glances.notices().is_empty(), "{at:?}: nothing failed");
+        h.handle.shutdown();
+    }
+}
+
+#[test]
+fn a_second_dictation_waits_for_a_first_paste_that_turns_out_not_to_go() {
+    let (rig, h) = started("queued-turned-away", with(AfterStop::Paste), text("Mine."));
+    delivered(&rig, &h, 1);
+    transcribed(&rig, &h, 2);
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::CopyKeeping("w1.".into())],
+        "the second waits"
+    );
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.example.Other"));
+    h.tick(&rig, PASTE_DELAY_MS);
+    assert_eq!(
+        rig.glances.notices(),
+        [COPIED, COPIED],
+        "each says it was only copied"
+    );
+    let calls = rig.outlet.calls();
+    assert_eq!(calls[0], Out::CopyKeeping("w1.".into()));
+    assert!(
+        !calls.contains(&Out::Paste),
+        "nothing goes to the other app"
+    );
+    assert_eq!(
+        calls.last(),
+        Some(&Out::Copy("w2.".into())),
+        "the second is handed over once the first ended: {calls:?}"
+    );
+    h.handle.shutdown();
+}

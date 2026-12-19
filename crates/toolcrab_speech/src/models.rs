@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::download::set::present;
+use toolcrab_fetch::set::present;
 
 /// A downloadable model file.
 pub use toolcrab_fetch::Model;
@@ -214,5 +214,46 @@ mod tests {
         assert!(installed(&dir).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(installed(&dir).is_empty());
+    }
+
+    #[test]
+    #[ignore = "downloads the Silero model from Hugging Face"]
+    fn download_vad_real() {
+        use std::cell::RefCell;
+        use std::io::Read;
+        use std::sync::atomic::AtomicBool;
+
+        use toolcrab_fetch::{Http, UreqHttp};
+
+        use crate::wav::tests::TempDir;
+
+        let http = UreqHttp::new();
+        let tail = 800_000;
+        let mut response = http.get(VAD.url, Some(tail)).unwrap();
+        assert_eq!(response.status, 206);
+        assert_eq!(response.range_start, Some(tail));
+        assert_eq!(response.total, Some(VAD.bytes));
+        let mut rest = Vec::new();
+        response.body.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest.len() as u64, VAD.bytes - tail);
+
+        let dir = TempDir::new("dl-real");
+        let seen = RefCell::new(Vec::new());
+        let path = toolcrab_fetch::download(
+            &VAD.fetch_file(),
+            &dir.0,
+            &http,
+            &AtomicBool::new(false),
+            &|done, total| seen.borrow_mut().push((done, total)),
+        )
+        .unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), VAD.bytes);
+        assert_eq!(installed(&dir.0), [&VAD]);
+        println!(
+            "installed {} ({} bytes), progress {:?}",
+            path.display(),
+            VAD.bytes,
+            seen.borrow()
+        );
     }
 }

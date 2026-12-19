@@ -16,3 +16,10 @@ wsola.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { workspace = true, features = ["metal"] }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "resample"
+harness = false

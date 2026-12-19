@@ -99,8 +99,8 @@ impl TreeFlag {
     }
 }
 
-/// The tree flags while a holder (a watch or a hold) is alive: each app asked once, and those
-/// we switched it on in (it was off), switched off again when the last holder stops.
+/// The tree flags while a holder (a watch or a hold) is alive: each app asked once (again when
+/// it did not tell its flag), and those we switched it on in (it was off), switched off again when the last holder stops.
 #[derive(Default)]
 struct Trees {
     holders: usize,
@@ -146,6 +146,12 @@ impl Trees {
 
     /// The flag of `pid` was on already or the app refused it.
     fn not_switched(&mut self, pid: i32) {
+        self.since.remove(&pid);
+    }
+
+    /// `pid` did not tell its flag (busy), so it is asked again at the next ask.
+    fn untold(&mut self, pid: i32) {
+        self.asked.remove(&pid);
         self.since.remove(&pid);
     }
 
@@ -358,20 +364,30 @@ impl SelectionSource for MacSelection {
             let at = top_left(NSEvent::mouseLocation(), primary_height(mtm));
             let input = match event.r#type() {
                 NSEventType::LeftMouseDown => {
-                    if log::log_enabled!(log::Level::Debug) {
-                        let press = read_cursor();
-                        *lock(&GESTURE_CURSOR) = Some(GestureCursor {
-                            from: at,
-                            press,
-                            release: None,
-                        });
-                    }
-                    GestureInput::Down {
-                        at,
-                        shift: event.modifierFlags().contains(NSEventModifierFlags::Shift),
-                    }
+                    let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
+                    // A plain single press is read at its first drag: most presses are clicks,
+                    // which never need the cursor, and a reading asks the window server.
+                    let read_now =
+                        shift || event.clickCount() >= 2 || log::log_enabled!(log::Level::Debug);
+                    *lock(&GESTURE_CURSOR) = Some(GestureCursor {
+                        from: at,
+                        press: if read_now {
+                            read_cursor()
+                        } else {
+                            CursorReading::NOT_READ
+                        },
+                        release: None,
+                    });
+                    GestureInput::Down { at, shift }
                 }
-                NSEventType::LeftMouseDragged => GestureInput::Drag { at },
+                NSEventType::LeftMouseDragged => {
+                    if let Some(cell) = &mut *lock(&GESTURE_CURSOR)
+                        && cell.press.kind == CursorKind::NotRead
+                    {
+                        cell.press = read_cursor();
+                    }
+                    GestureInput::Drag { at }
+                }
                 NSEventType::LeftMouseUp => {
                     if log::log_enabled!(log::Level::Debug) {
                         let release = read_cursor();
@@ -478,11 +494,12 @@ impl SelectionSource for MacSelection {
 
 impl MacSelection {
     /// [`SelectionSource::read`] asking `asked`: the system-wide element, or one app's element.
-    /// Logs the gesture's cursor and what the read gave at debug.
+    /// Nothing, without asking, after a press with a hand cursor (`selected_after`). Logs the
+    /// gesture's cursor and what the read gave at debug.
     fn read_in(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
-        let read = self.read_unlogged(asked, end);
+        let (press, release) = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from);
+        let read = selected_after(press.kind, || self.read_unlogged(asked, end));
         if log::log_enabled!(log::Level::Debug) {
-            let (press, release) = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from);
             let gave = match &read {
                 Ok(Some(Selected::Text(read))) => {
                     format!("a text of {} chars", read.text.chars().count())
@@ -498,8 +515,8 @@ impl MacSelection {
     }
 
     /// The selection the focused element gives, else the element under the release point, else
-    /// the app's Copy (`copy_offer`). A text `held_back` (a drag's too-short text while the
-    /// focus lies away from the pointer: a page that draws its own text, Google Docs) counts as
+    /// the app's Copy (`copy_offer`). A text `held_back` (a drag's too-short text while the focus
+    /// lies away from the pointer: a page that draws its own text, Google Docs) counts as
     /// nothing; the first one held comes back only when no Copy is offered.
     fn read_unlogged(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
         let deadline = Instant::now() + READ_BUDGET;
@@ -1125,6 +1142,21 @@ fn held_back(kind: GestureKind, text: &str, inside: impl FnOnce() -> Option<(boo
     kind == GestureKind::Drag && too_short(text) && inside() == Some((false, false))
 }
 
+/// What a gesture whose press had the cursor `press` selected: what `read` gives, but nothing
+/// after an open or closed hand, which drags a map or a page rather than selects, and `read`
+/// is not called. A selection made earlier stays on the page through such a drag; its text and
+/// the app's Copy would come back.
+fn selected_after(
+    press: CursorKind,
+    read: impl FnOnce() -> Result<Option<Selected>>,
+) -> Result<Option<Selected>> {
+    if press == CursorKind::Hand {
+        log::debug!("selection read: not read, the press had a hand cursor");
+        return Ok(None);
+    }
+    read()
+}
+
 /// Why a drag's too-short text was not `held_back`, for the log: whether there is a focused
 /// element (`focused`) and what its frame holds of the press and the release (`inside`).
 fn kept_why(focused: bool, inside: Option<(bool, bool)>) -> &'static str {
@@ -1261,49 +1293,130 @@ fn click_line(seen: &ClickSeen) -> String {
 }
 
 /// Switches `flag` on in `pid` unless it is on already (set by VoiceOver or another tool,
-/// then never switched off by us); whether we switched it on.
+/// then never switched off by us) or the app did not tell (then asked again at the next ask);
+/// whether we switched it on.
 fn switch_on(trees: &Mutex<Trees>, pid: i32, flag: TreeFlag) -> bool {
-    let switched = set_on(trees, pid, flag);
-    if switched {
-        log::info!(
+    let taken = match ax::application(pid) {
+        Some(app) => set_on(
+            trees,
+            pid,
+            flag,
+            || ax::flag(&app, flag.name()),
+            |on| ax::set_flag(&app, flag.name(), on),
+        ),
+        None => Taken::No,
+    };
+    match taken {
+        Taken::Yes => log::info!(
             "copy on select: {} switched on in {}",
             flag.name(),
             app_name(pid)
-        );
-    } else {
+        ),
+        Taken::Unsure => log::warn!(
+            "copy on select: {} may be on in {}, which did not answer; switched off at the end",
+            flag.name(),
+            app_name(pid)
+        ),
+        Taken::Untold => log::debug!(
+            "copy on select: {} not told by {}, asked again later",
+            flag.name(),
+            app_name(pid)
+        ),
+        Taken::No => {}
+    }
+    if taken != Taken::Yes {
         lock(trees).not_switched(pid);
     }
-    switched
+    taken == Taken::Yes
 }
 
-fn set_on(trees: &Mutex<Trees>, pid: i32, flag: TreeFlag) -> bool {
-    let Some(app) = ax::application(pid) else {
-        return false;
-    };
-    let is_on = || ax::attribute(&app, flag.name()).is_some_and(|on| ax::is_true(&on));
-    if is_on() {
-        return false;
+/// What setting a tree flag on in an app came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// It was on already, the app refused it, or the last holder stopped meanwhile.
+    No,
+    /// The app did not tell the flag (busy): nothing set, and the app is no longer counted as
+    /// asked.
+    Untold,
+    /// It is on now, and ours.
+    Yes,
+    /// It was off and the app answered neither the set nor the check after it: it may still
+    /// take the set, so it counts as ours and is switched off at the end.
+    Unsure,
+}
+
+/// Switches `flag` on in `pid` and records it in `trees`, only when `read` first tells it off:
+/// a flag the app did not tell (`None`) may be another tool's, and a set it answers late would
+/// leave it on with nobody to switch it off; such an app is left to be asked again. `set` sets
+/// the flag and tells whether the app took it.
+fn set_on(
+    trees: &Mutex<Trees>,
+    pid: i32,
+    flag: TreeFlag,
+    read: impl Fn() -> Option<bool>,
+    set: impl Fn(bool) -> bool,
+) -> Taken {
+    match read() {
+        Some(false) => {}
+        Some(true) => return Taken::No,
+        None => {
+            lock(trees).untold(pid);
+            return Taken::Untold;
+        }
     }
     // Chrome answers "not implemented" to the set yet takes it.
-    if !ax::set_flag(&app, flag.name(), true) && !is_on() {
-        return false;
+    let taken = if set(true) {
+        Taken::Yes
+    } else {
+        match read() {
+            Some(true) => Taken::Yes,
+            None => Taken::Unsure,
+            Some(false) => Taken::No,
+        }
+    };
+    if taken != Taken::No && !lock(trees).switched_on(pid, flag) {
+        set_off(&read, &set, || std::thread::sleep(OFF_RETRY));
+        return Taken::No;
     }
-    if !lock(trees).switched_on(pid, flag) {
-        ax::set_flag(&app, flag.name(), false);
-        return false;
-    }
-    true
+    taken
 }
+
+/// How long `switch_off` waits before it asks a busy app a second time.
+const OFF_RETRY: Duration = Duration::from_millis(300);
 
 /// Switches `flag` back off in `pid`; nothing when the process has exited.
 fn switch_off(pid: i32, flag: TreeFlag) {
-    if let Some(app) = ax::application(pid) {
-        ax::set_flag(&app, flag.name(), false);
+    let Some(app) = ax::application(pid) else {
+        return;
+    };
+    let read = || ax::flag(&app, flag.name());
+    let set = |on| ax::set_flag(&app, flag.name(), on);
+    if set_off(read, set, || std::thread::sleep(OFF_RETRY)) {
         log::info!(
             "copy on select: {} switched off again in {}",
             flag.name(),
             app_name(pid)
         );
+    } else {
+        log::warn!(
+            "copy on select: {} may stay on in {}, which did not answer",
+            flag.name(),
+            app_name(pid)
+        );
+    }
+}
+
+/// Sets the flag off through `set`, a second time after `wait` when the app neither took it
+/// nor reads off (`read`); whether it is off.
+fn set_off(
+    read: impl Fn() -> Option<bool>,
+    set: impl Fn(bool) -> bool,
+    wait: impl FnOnce(),
+) -> bool {
+    let off = || set(false) || read() == Some(false);
+    off() || {
+        wait();
+        off()
     }
 }
 
@@ -1971,7 +2084,8 @@ fn editability(traits: Traits) -> Editability {
     }
 }
 
-/// What the system cursor looked like, as the debug log tells it.
+/// What the system cursor looked like: `Hand` at a press selects nothing (`selected_after`);
+/// the debug log tells every kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CursorKind {
     IBeam,
@@ -1983,7 +2097,8 @@ enum CursorKind {
     Other,
     /// The system gave no cursor.
     NoneReturned,
-    /// Not read for this gesture: debug logging was off at its press, or a newer press came.
+    /// Not read for this gesture: a single press without debug logging that was not dragged,
+    /// a release without debug logging, or a newer press came.
     NotRead,
 }
 
@@ -2024,7 +2139,9 @@ impl CursorReading {
 }
 
 /// The cursor at the last gesture's press (`from`, the same point as its `SelectionEnd::from`)
-/// and at its release; for the debug log only.
+/// and at its release. The press is read at the press itself for a shift or a double press or
+/// while debug logging is on, else at the gesture's first drag; the release only for the debug
+/// log.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GestureCursor {
     from: (f64, f64),
@@ -2032,7 +2149,8 @@ struct GestureCursor {
     release: Option<CursorReading>,
 }
 
-/// Filled by the mouse monitor only while debug logging is on.
+/// Filled by the mouse monitor at each press; read by `read_in` for `selected_after` and by the
+/// debug log.
 static GESTURE_CURSOR: Mutex<Option<GestureCursor>> = Mutex::new(None);
 
 /// How far a hot spot or size may be from a standard cursor's and still be it, in points.
@@ -2760,6 +2878,242 @@ mod tests {
         assert_eq!(lock(&trees).since(5), None);
     }
 
+    /// An app's tree flag for `set_on` and `set_off`: `answers` false makes every read and set
+    /// time out (`None` / refused); `takes` whether a set it answers changes the flag.
+    struct FakeApp {
+        on: Cell<bool>,
+        answers: Cell<bool>,
+        takes: bool,
+        sets: Cell<usize>,
+    }
+
+    impl FakeApp {
+        fn new(on: bool, answers: bool, takes: bool) -> Self {
+            Self {
+                on: Cell::new(on),
+                answers: Cell::new(answers),
+                takes,
+                sets: Cell::new(0),
+            }
+        }
+
+        fn read(&self) -> Option<bool> {
+            self.answers.get().then(|| self.on.get())
+        }
+
+        fn set(&self, on: bool) -> bool {
+            self.sets.set(self.sets.get() + 1);
+            if !self.answers.get() || !self.takes {
+                return false;
+            }
+            self.on.set(on);
+            true
+        }
+
+        fn set_on(&self, trees: &Mutex<Trees>, pid: i32) -> Taken {
+            set_on(
+                trees,
+                pid,
+                TreeFlag::Manual,
+                || self.read(),
+                |on| self.set(on),
+            )
+        }
+    }
+
+    #[test]
+    fn a_flag_set_on_is_ours_and_switched_off_at_the_end() {
+        let trees = watched();
+        let app = FakeApp::new(false, true, true);
+        assert_eq!(app.set_on(&trees, 1), Taken::Yes);
+        assert_eq!(app.sets.get(), 1);
+        assert!(app.on.get());
+        assert_eq!(lock(&trees).stop(), vec![(1, TreeFlag::Manual)]);
+    }
+
+    #[test]
+    fn a_set_and_a_check_that_time_out_on_a_flag_seen_off_are_switched_off_at_the_end() {
+        let trees = watched();
+        let app = FakeApp::new(false, true, true);
+        let read = || {
+            let told = app.read();
+            app.answers.set(false);
+            told
+        };
+        let taken = set_on(&trees, 2, TreeFlag::Enhanced, read, |on| app.set(on));
+        assert_eq!(taken, Taken::Unsure);
+        assert_eq!(lock(&trees).stop(), vec![(2, TreeFlag::Enhanced)]);
+    }
+
+    #[test]
+    fn a_flag_on_before_us_is_never_set_nor_recorded() {
+        let trees = watched();
+        let app = FakeApp::new(true, true, true);
+        assert_eq!(app.set_on(&trees, 3), Taken::No);
+        assert_eq!(app.sets.get(), 0, "not set");
+        assert!(lock(&trees).stop().is_empty(), "nothing to switch off");
+        assert!(app.on.get(), "left on");
+    }
+
+    #[test]
+    fn a_set_answered_with_an_error_counts_by_the_flag_read_after_it() {
+        let trees = watched();
+        let refuses = FakeApp::new(false, true, false);
+        assert_eq!(refuses.set_on(&trees, 4), Taken::No, "refused, reads off");
+        let chrome = FakeApp::new(false, true, false);
+        let set = |on: bool| {
+            chrome.on.set(on);
+            false
+        };
+        let taken = set_on(&trees, 5, TreeFlag::Enhanced, || chrome.read(), set);
+        assert_eq!(taken, Taken::Yes, "\"not implemented\", yet on");
+        assert_eq!(lock(&trees).stop(), vec![(5, TreeFlag::Enhanced)]);
+    }
+
+    #[test]
+    fn a_flag_not_seen_off_before_a_set_that_times_out_is_not_recorded() {
+        let trees = watched();
+        let app = FakeApp::new(false, false, true);
+        assert_eq!(app.set_on(&trees, 6), Taken::Untold);
+        assert_eq!(app.sets.get(), 0, "not set, so no late set can leave it on");
+        assert!(lock(&trees).stop().is_empty());
+    }
+
+    #[test]
+    fn a_flag_not_told_before_is_not_set_even_when_the_app_would_take_it() {
+        let trees = watched();
+        let app = FakeApp::new(true, true, true);
+        let taken = set_on(&trees, 8, TreeFlag::Manual, || None, |on| app.set(on));
+        assert_eq!(taken, Taken::Untold);
+        assert_eq!(app.sets.get(), 0, "not set");
+        assert!(lock(&trees).stop().is_empty(), "never switched off by us");
+        assert!(app.on.get(), "another tool's flag stays on");
+    }
+
+    /// Asks `app` (pid 9) as an ask point does: `None` when `trees` does not let it be asked.
+    fn ask_point(trees: &Mutex<Trees>, app: &FakeApp, reads: &Cell<usize>) -> Option<Taken> {
+        if !lock(trees).ask(9, now()) {
+            return None;
+        }
+        let read = || {
+            reads.set(reads.get() + 1);
+            app.read()
+        };
+        Some(set_on(trees, 9, TreeFlag::Manual, read, |on| app.set(on)))
+    }
+
+    #[test]
+    fn an_app_busy_at_the_first_ask_is_asked_again_and_set_later() {
+        let trees = watched();
+        let app = FakeApp::new(false, false, true);
+        let reads = Cell::new(0);
+        assert_eq!(ask_point(&trees, &app, &reads), Some(Taken::Untold));
+        assert_eq!(lock(&trees).since(9), None, "not being switched on");
+        assert!(lock(&trees).can_ask(9), "asked again at the next ask point");
+        app.answers.set(true);
+        assert_eq!(ask_point(&trees, &app, &reads), Some(Taken::Yes));
+        assert!(app.on.get());
+        assert_eq!(
+            ask_point(&trees, &app, &reads),
+            None,
+            "set: not asked again"
+        );
+        assert_eq!(lock(&trees).stop(), vec![(9, TreeFlag::Manual)]);
+    }
+
+    #[test]
+    fn an_app_that_never_tells_is_read_once_per_ask_and_never_set() {
+        let trees = watched();
+        let app = FakeApp::new(false, false, true);
+        let reads = Cell::new(0);
+        for ask in 1..=3 {
+            assert_eq!(ask_point(&trees, &app, &reads), Some(Taken::Untold));
+            assert_eq!(reads.get(), ask, "one read per ask");
+        }
+        assert_eq!(app.sets.get(), 0, "never set");
+        assert!(lock(&trees).stop().is_empty(), "never recorded");
+    }
+
+    #[test]
+    fn an_app_with_the_flag_on_is_not_asked_again() {
+        let trees = watched();
+        let app = FakeApp::new(true, true, true);
+        let reads = Cell::new(0);
+        assert_eq!(ask_point(&trees, &app, &reads), Some(Taken::No));
+        lock(&trees).not_switched(9);
+        assert_eq!(ask_point(&trees, &app, &reads), None);
+        assert_eq!(reads.get(), 1);
+        assert_eq!(app.sets.get(), 0);
+    }
+
+    #[test]
+    fn an_app_that_refuses_the_set_is_not_asked_again() {
+        let trees = watched();
+        let app = FakeApp::new(false, true, false);
+        let reads = Cell::new(0);
+        assert_eq!(ask_point(&trees, &app, &reads), Some(Taken::No));
+        lock(&trees).not_switched(9);
+        assert_eq!(ask_point(&trees, &app, &reads), None);
+        assert_eq!(app.sets.get(), 1, "set once");
+        assert!(lock(&trees).stop().is_empty());
+    }
+
+    #[test]
+    fn a_flag_set_on_after_the_last_holder_stopped_is_set_off_at_once() {
+        let trees = watched();
+        let app = FakeApp::new(false, true, true);
+        let set = |on: bool| {
+            if on {
+                lock(&trees).stop();
+            }
+            app.set(on)
+        };
+        assert_eq!(
+            set_on(&trees, 7, TreeFlag::Manual, || app.read(), set),
+            Taken::No
+        );
+        assert!(!app.on.get(), "off again");
+    }
+
+    #[test]
+    fn a_switch_off_the_app_takes_or_reads_off_is_not_retried() {
+        let app = FakeApp::new(true, true, true);
+        assert!(set_off(
+            || app.read(),
+            |on| app.set(on),
+            || panic!("retried")
+        ));
+        assert!(!app.on.get());
+        let refuses = FakeApp::new(false, true, false);
+        assert!(set_off(
+            || refuses.read(),
+            |on| refuses.set(on),
+            || panic!("retried")
+        ));
+    }
+
+    #[test]
+    fn a_switch_off_that_times_out_once_is_retried_after_the_wait() {
+        let app = FakeApp::new(true, false, true);
+        let waited = Cell::new(0);
+        let wait = || {
+            waited.set(waited.get() + 1);
+            app.answers.set(true);
+        };
+        assert!(set_off(|| app.read(), |on| app.set(on), wait));
+        assert_eq!((waited.get(), app.sets.get()), (1, 2));
+        assert!(!app.on.get());
+    }
+
+    #[test]
+    fn a_switch_off_that_times_out_twice_tells_it_failed() {
+        let app = FakeApp::new(true, false, true);
+        let waited = Cell::new(0);
+        let wait = || waited.set(waited.get() + 1);
+        assert!(!set_off(|| app.read(), |on| app.set(on), wait));
+        assert_eq!((waited.get(), app.sets.get()), (1, 2), "tried twice");
+    }
+
     #[test]
     fn only_a_non_empty_range_inside_the_text_is_read() {
         assert_eq!(readable_range((0, 5), Some(10)), Some((0, 5)), "inside");
@@ -3149,6 +3503,112 @@ mod tests {
             cursor_of(Some(&unreleased), Some((100.0, 200.5))),
             (ibeam, CursorReading::NOT_READ)
         );
+    }
+
+    fn selected_text() -> Selected {
+        Selected::Text(SelectionRead {
+            text: "a text still selected in a side panel".into(),
+            app: None,
+            editability: ReadOnly,
+            blocks: Vec::new(),
+        })
+    }
+
+    fn apps_copy() -> Selected {
+        Selected::CanCopy(CopyOffer {
+            app: None,
+            pid: Pid(4242),
+            focus: CopyFocus::None,
+        })
+    }
+
+    /// What `selected_after` gives for `press` when the read would give `would`, and whether
+    /// the read was asked.
+    fn after(press: CursorKind, would: Result<Option<Selected>>) -> (Option<Selected>, bool) {
+        let asked = Cell::new(false);
+        let got = selected_after(press, || {
+            asked.set(true);
+            would
+        });
+        (
+            got.expect("a read that is not asked does not fail"),
+            asked.get(),
+        )
+    }
+
+    #[test]
+    fn only_a_hand_at_the_press_selects_nothing() {
+        for kind in [
+            CursorKind::IBeam,
+            CursorKind::VerticalIBeam,
+            CursorKind::Arrow,
+            CursorKind::PointingHand,
+            CursorKind::Hand,
+            CursorKind::Other,
+            CursorKind::NoneReturned,
+            CursorKind::NotRead,
+        ] {
+            let pan = kind == CursorKind::Hand;
+            for would in [selected_text(), apps_copy()] {
+                let want = (!pan).then(|| would.clone());
+                assert_eq!(after(kind, Ok(Some(would))), (want, !pan), "{kind:?}");
+            }
+            assert_eq!(after(kind, Ok(None)), (None, !pan), "{kind:?} with nothing");
+        }
+    }
+
+    #[test]
+    fn a_hand_press_selects_neither_a_still_selected_text_nor_the_apps_copy() {
+        assert_eq!(
+            after(CursorKind::Hand, Ok(Some(selected_text()))),
+            (None, false)
+        );
+        assert_eq!(
+            after(CursorKind::Hand, Ok(Some(apps_copy()))),
+            (None, false)
+        );
+        assert_eq!(
+            after(CursorKind::IBeam, Ok(Some(selected_text()))),
+            (Some(selected_text()), true)
+        );
+        assert_eq!(
+            after(CursorKind::NotRead, Ok(Some(selected_text()))),
+            (Some(selected_text()), true),
+            "a press whose cursor is not known reads as before"
+        );
+        assert_eq!(
+            after(CursorKind::PointingHand, Ok(Some(apps_copy()))),
+            (Some(apps_copy()), true),
+            "a link's pointing hand is not a pan"
+        );
+    }
+
+    #[test]
+    fn a_failing_read_fails_only_when_it_is_asked() {
+        let fails = || Err(anyhow::anyhow!("no Accessibility answer"));
+        assert!(selected_after(CursorKind::Arrow, fails).is_err());
+        assert!(matches!(selected_after(CursorKind::Hand, fails), Ok(None)));
+    }
+
+    #[test]
+    fn a_hand_read_at_another_gestures_press_does_not_blank_this_gesture() {
+        let hand = CursorReading {
+            kind: CursorKind::Hand,
+            shape: Some(shape((15.0, 16.0), (32.0, 32.0))),
+        };
+        let cell = GestureCursor {
+            from: (100.0, 200.5),
+            press: hand,
+            release: None,
+        };
+        let read = |press| after(press, Ok(Some(selected_text())));
+        let press = |from| cursor_of(Some(&cell), from).0.kind;
+        assert_eq!(read(press(Some((100.0, 200.5)))), (None, false));
+        let text = (Some(selected_text()), true);
+        assert_eq!(read(press(Some((100.0, 201.0)))), text, "a newer press");
+        assert_eq!(read(press(None)), text, "no press point");
+        let empty = cursor_of(None, Some((100.0, 200.5))).0.kind;
+        assert_eq!(read(empty), text, "no gesture recorded");
     }
 
     #[test]

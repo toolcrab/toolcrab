@@ -1578,6 +1578,7 @@ dictation:
     nothing_to_undo: "Geri alınacak bir şey yok."
     too_long: "Metin, metin modeli için çok uzun."
     empty_result: "Metin modeli metin vermedi."
+    cut: "Yanıt çok uzundu ve kesildi: metin yazılan kısmı gösteriyor. Geri al önceki metni geri getirir."
     failed: "Metin eylemi başarısız oldu: %{reason}"
     no_room: "Yeterli bellek yok: metin modeli %{needs} MB gerektiriyor, kullanımdaki diğer modeller %{busy} MB tutuyor. Bitirdiklerinde yeniden deneyin."
   notice:
@@ -1587,12 +1588,14 @@ dictation:
     failed: "Dikte başarısız oldu"
     copy_failed: "Dikte kopyalanamadı"
     paste_failed: "Dikte yapıştırılamadı"
+    save_failed: "Dikte kaydedilemedi"
     not_pasted_access: "Yapıştırılmadı: yapıştırmaya henüz izin verilmedi"
     not_pasted_app: "Yapıştırılmadı: önde başka bir uygulama var"
     not_pasted_elevated: "Yapıştırılmadı: öndeki uygulama yönetici olarak çalışıyor"
     not_pasted_gone: "Yapıştırılmadı: uygulama artık açık değil"
     not_sent: "Yapıştırıldı, gönderilmedi: önde başka bir uygulama var"
     enter_failed: "Yapıştırıldı, gönderilmedi: Enter'a basılamadı"
+    actions_busy: "Metin eylemleri atlandı: başka bir metin eylemi çalışıyor"
     still_paused: "Dikte hâlâ duraklatılmış durumda"
   island:
     paused: "Duraklatıldı"

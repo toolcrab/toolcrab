@@ -7,7 +7,7 @@
 //! | `config` | `config.toml` and the copy of a config that failed to load |
 //! | `data` | what the user would miss: the clipboard history (`clipboard/`), the colour history (`color/`) |
 //! | `state` | what the app remembers between runs: app volumes (`audio/`), timers (`timer/`), the paste permission (`paste/`) |
-//! | `cache` | what can be made again (nothing yet) |
+//! | `cache` | what can be made again: the updater's downloads (`updates/`) |
 //! | `runtime` | files that live only while the app runs: the IPC socket; `None` where IPC is no file (Windows: a named pipe) |
 
 use std::path::{Path, PathBuf};

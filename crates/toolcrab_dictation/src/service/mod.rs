@@ -46,10 +46,8 @@ pub use running::{ActionFailure, PARTIAL_EVERY_MS, Running};
 pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
 pub use text_model::Keep;
+pub use toolcrab_fetch::set::{DownloadFailure, FailureCause, Fetch, HttpFetch, ModelState};
 pub use toolcrab_llm::ModelKind;
-pub use toolcrab_speech::download::set::{
-    DownloadFailure, FailureCause, Fetch, HttpFetch, ModelState,
-};
 pub use toolcrab_text_service::actions;
 pub use toolcrab_text_service::catalog as text_model;
 pub use toolcrab_text_service::holder;
@@ -73,12 +71,12 @@ use toolcrab_core::duck::{DuckHold, Ducking};
 use toolcrab_core::notice::{
     Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Tone,
 };
+use toolcrab_fetch::DownloadError;
+use toolcrab_fetch::set::Downloads;
 use toolcrab_platform::Sounder;
 use toolcrab_speech::arbiter::{Arbiter, Floor, RecordingOn, Refused, Voice};
 use toolcrab_speech::capture::Capture;
 use toolcrab_speech::capture_cpal::{CaptureError, CpalCapture};
-use toolcrab_speech::download::DownloadError;
-use toolcrab_speech::download::set::Downloads;
 use toolcrab_speech::engine::{Recognizer, Vad};
 use toolcrab_speech::filter::replaces;
 use toolcrab_speech::language::MIN_CONFIDENCE;
@@ -144,6 +142,8 @@ pub const EMPTY: &str = "dictation.notice.empty";
 pub const FAILED: &str = "dictation.notice.failed";
 pub const COPY_FAILED: &str = "dictation.notice.copy_failed";
 pub const PASTE_FAILED: &str = "dictation.notice.paste_failed";
+/// The notice when an edit in review cannot be saved; the review stays open with it.
+pub const SAVE_FAILED: &str = "dictation.notice.save_failed";
 /// The details of `COPIED` when a paste was wanted but did not happen.
 pub const NOT_PASTED_ACCESS: &str = "dictation.notice.not_pasted_access";
 pub const NOT_PASTED_APP: &str = "dictation.notice.not_pasted_app";
@@ -154,6 +154,8 @@ pub const NOT_PASTED_GONE: &str = "dictation.notice.not_pasted_gone";
 pub const NOT_SENT: &str = "dictation.notice.not_sent";
 /// The notice when a paste-and-send pasted but its Enter could not be pressed.
 pub const ENTER_FAILED: &str = "dictation.notice.enter_failed";
+/// The notice when automatic text actions were due but another action was running.
+pub const ACTIONS_BUSY: &str = "dictation.notice.actions_busy";
 /// The notice every `DictationSettings::pause_reminder_ms` while a recording is paused.
 pub const STILL_PAUSED: &str = "dictation.notice.still_paused";
 /// The system sound played when speech is heard while paused (`DictationSettings::pause_sound`).
@@ -1024,6 +1026,7 @@ impl DictationHandle {
             play_seq: 0,
             speaker_problem: None,
             pending: None,
+            handovers: VecDeque::new(),
             answer: None,
             answer_asked: 0,
             kept: None,
@@ -1190,9 +1193,10 @@ impl DictationHandle {
         self.call(|reply| Call::ReviewCopy(id.into(), text.map(Into::into), reply))
     }
 
-    /// Ends the review without pasting, also one whose paste is under way; `text`, when given,
-    /// is saved first. The dictation stays; automatic actions at work on it are cancelled and
-    /// it is not delivered.
+    /// Ends the review without pasting, also one whose paste is under way; `text`, when given
+    /// and not the same, is saved first, and a text that cannot be written (`Error::Failed`,
+    /// with `SAVE_FAILED` shown) keeps the review open. The dictation stays; automatic actions at work on it are
+    /// cancelled and it is not delivered.
     pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
         self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))
     }
@@ -1530,7 +1534,8 @@ impl DictationHandle {
 
     /// Ends the service: a recording stops and stays on disk as recording, a job is aborted
     /// and stays transcribing, so the next start recovers both; a download stops. Waits for
-    /// the threads; later calls give `Error::Stopped`.
+    /// the threads, for a text action at most `job::QUIT_WAIT`; later calls give
+    /// `Error::Stopped`.
     pub fn shutdown(&self) {
         let (reply, done) = mpsc::channel();
         if self.calls.send(Msg::Shutdown(reply)).is_ok() {
@@ -1721,6 +1726,9 @@ struct Controller {
     speaker_problem: Option<SpeakerProblem>,
     /// The paste under way, from a stop, the paste command or review.
     pending: Option<Pending>,
+    /// Hand-overs (dictation id, `send`) that came while a paste not from review was under
+    /// way; `due` starts them in order, each once no such paste is.
+    handovers: VecDeque<(String, bool)>,
     /// Where the answer to the keys of `Phase::Answer` comes, from the thread that sent them.
     answer: Option<Receiver<anyhow::Result<()>>>,
     /// `Clock::monotonic_ms` when those keys were asked for.
@@ -1979,14 +1987,33 @@ impl Controller {
         self.list.iter().position(|d| d.id == id)
     }
 
-    /// Applies `change` to dictation `id` and saves it.
+    /// Applies `change` to a copy of dictation `id`, writes the copy and only then takes it as
+    /// the live item: a refusal or a failed write leaves the item as it was and is the error.
     fn change(
         &mut self,
         id: &str,
         change: impl FnOnce(&mut Dictation) -> Result<(), Refusal>,
     ) -> Result<(), Error> {
         let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
-        change(&mut self.list[i])?;
+        let mut next = self.list[i].clone();
+        change(&mut next)?;
+        self.store
+            .save(&next)
+            .map_err(|error| Error::Failed(format!("cannot save dictation {id}: {error:#}")))?;
+        self.list[i] = next;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Applies a recording or decoding step to dictation `id` and saves it. The live item keeps
+    /// the step when the write fails, which is only logged: the next save writes it.
+    fn step(
+        &mut self,
+        id: &str,
+        step: impl FnOnce(&mut Dictation) -> Result<(), Refusal>,
+    ) -> Result<(), Error> {
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        step(&mut self.list[i])?;
         self.save(&self.list[i]);
         self.dirty = true;
         Ok(())
@@ -2117,12 +2144,19 @@ impl Controller {
                 answer(reply, result.map(drop))
             }
             Call::ReviewClose(id, text, reply) => {
-                let result = self.in_review(&id, true);
+                let mut result = self.in_review(&id, true);
                 if result.is_ok() {
-                    // A close always closes: a text not saved (empty, still transcribing) is dropped.
-                    if let Err(error) = self.review_edit(&id, text.as_deref()) {
-                        log::warn!("dictation {id}: the edit in review is dropped: {error}");
+                    // A text that may not be saved (empty, still transcribing) is dropped; one
+                    // whose save failed keeps the review open (`review_edit`).
+                    match self.review_edit(&id, text.as_deref()) {
+                        Err(error @ Error::Failed(_)) => result = Err(error),
+                        Err(error) => {
+                            log::warn!("dictation {id}: the edit in review is dropped: {error}");
+                        }
+                        Ok(()) => {}
                     }
+                }
+                if result.is_ok() {
                     self.end_review();
                     let done = self
                         .index(&id)
@@ -2558,7 +2592,7 @@ impl Controller {
         let live = current.is_some();
         let mut continued = false;
         let after = with.ending.after(self.settings.after_stop());
-        self.change(&id, |d| {
+        self.step(&id, |d| {
             continued = d.continued.is_some();
             d.stop(duration_ms, waiting)?;
             // A continuation is delivered as its own stop says, not as the first one did.
@@ -3442,7 +3476,7 @@ impl Controller {
         }
         match event {
             RecEvent::Gap { at, ms } => {
-                if let Err(error) = self.change(id, |d| d.gap(Gap { at, ms })) {
+                if let Err(error) = self.step(id, |d| d.gap(Gap { at, ms })) {
                     log::error!("dictation {id}: {error}");
                 }
             }
@@ -3525,7 +3559,7 @@ impl Controller {
         for id in pending {
             let i = self.index(&id).expect("listed above");
             if self.list[i].waiting != waiting {
-                let _ = self.change(&id, |d| d.wait(waiting));
+                let _ = self.step(&id, |d| d.wait(waiting));
             }
             if waiting.is_none() && !self.queue.contains(&id) {
                 self.queue.push_back(id);
@@ -3619,7 +3653,7 @@ impl Controller {
             let Some(i) = self.index(&id) else { continue };
             match self.list[i].state {
                 State::Pending => {
-                    if let Err(error) = self.change(&id, |d| d.take(model)) {
+                    if let Err(error) = self.step(&id, |d| d.take(model)) {
                         log::error!("dictation {id}: {error}");
                         continue;
                     }
@@ -3787,7 +3821,7 @@ impl Controller {
                 }
             }
             Report::Consumed { id, to } => {
-                if let Err(error) = self.change(&id, |d| d.advance(to)) {
+                if let Err(error) = self.step(&id, |d| d.advance(to)) {
                     log::error!("dictation {id}: {error}");
                 }
             }
@@ -3808,7 +3842,7 @@ impl Controller {
                             .index(&id)
                             .is_some_and(|i| self.list[i].continued.is_some());
                         let at = self.clock.now_ms();
-                        let done = self.change(&id, |d| d.done(at));
+                        let done = self.step(&id, |d| d.done(at));
                         if done.is_ok()
                             && let Some(i) = self.index(&id)
                         {
@@ -3897,10 +3931,10 @@ impl Controller {
             chunk.text = phrase;
         }
         match does {
-            Ok(command) => self.change(id, |d| d.command(chunk.into(), command))?,
+            Ok(command) => self.step(id, |d| d.command(chunk.into(), command))?,
             Err(text) => {
                 chunk.text = text;
-                self.change(id, |d| d.append(chunk.into()))?;
+                self.step(id, |d| d.append(chunk.into()))?;
             }
         }
         Ok(stops)
@@ -3912,9 +3946,9 @@ impl Controller {
         // A chunk whose words are all removed leaves only its audio decoded.
         if chunk.text.trim().is_empty() {
             let end = chunk.span.end;
-            self.change(id, |d| d.advance(end))
+            self.step(id, |d| d.advance(end))
         } else {
-            self.change(id, |d| d.append(chunk.into()))
+            self.step(id, |d| d.append(chunk.into()))
         }
     }
 
@@ -3931,7 +3965,7 @@ impl Controller {
             self.end_review();
         }
         let why = error.clone();
-        if self.change(id, |d| d.fail(why)).is_ok() {
+        if self.step(id, |d| d.fail(why)).is_ok() {
             self.trouble(id, Why::Decode(failure));
             // No error tone: the attention item marks the island for this failure.
             let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED));
@@ -4022,9 +4056,19 @@ impl Controller {
         }
     }
 
+    /// Whether a paste not from review is under way.
+    fn pasting(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| !p.review)
+    }
+
     /// Copies the text of `id` and pastes it, with an Enter after when `send`, as `deliver`
-    /// decides, or says why not.
+    /// decides, or says why not. While another paste not from review is under way, its copy
+    /// would take that paste's place on the pasteboard: it waits in `handovers` instead.
     pub(super) fn hand_over(&mut self, id: &str, send: bool) {
+        if self.pasting() {
+            self.handovers.push_back((id.into(), send));
+            return;
+        }
         let Some(d) = self.index(id).map(|i| &self.list[i]) else {
             return;
         };
@@ -4074,6 +4118,12 @@ impl Controller {
         self.rewrite_due(now);
         if self.pending.as_ref().is_some_and(|p| p.at <= now) {
             self.delivery_due(now);
+        }
+        while !self.pasting() {
+            let Some((id, send)) = self.handovers.pop_front() else {
+                break;
+            };
+            self.hand_over(&id, send);
         }
         if self.put_back_due().is_some_and(|at| at <= now) {
             self.put_back();
@@ -4153,7 +4203,7 @@ impl Controller {
                     continue;
                 }
             }
-            let _ = self.change(&id, |d| {
+            let _ = self.step(&id, |d| {
                 d.audio = Audio::Expired;
                 Ok(())
             });

@@ -828,6 +828,28 @@ pub fn close_on_switch(
     .then(|| review_args(&review.id, text, None))
 }
 
+/// The close of a review that a switch of apps asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closing {
+    /// Taken: no switch asks again for this review.
+    Asked(String),
+    /// Refused (an edit that could not be saved) while `front` was in front.
+    Failed { id: String, front: AppId },
+}
+
+/// What still holds of `closing` for review `id` with `front` in front: a failed close only
+/// while that app stays in front, so the next switch asks once more and an app that just stays
+/// there does not ask on every read; `None` lets a switch ask.
+pub fn closing_holds(closing: Option<Closing>, id: &str, front: Option<&AppId>) -> Option<Closing> {
+    closing.filter(|closing| match closing {
+        Closing::Asked(asked) => asked == id,
+        Closing::Failed {
+            id: failed,
+            front: then,
+        } => failed == id && front == Some(then),
+    })
+}
+
 /// The `tail` of `text` and `preview` joined by a space, and the byte index in it where the
 /// preview's part starts (its length when none of the preview is in it).
 pub fn joined(text: &str, preview: &str, max: usize) -> (String, usize) {
@@ -1119,8 +1141,8 @@ struct Panel {
     watch: Option<Task<()>>,
     /// The review field shows `REVIEW_TALL_LINES`; until the panel closes.
     tall: bool,
-    /// The review whose close a switch of apps asked for, so it is asked once.
-    closing: Option<String>,
+    /// The close a switch of apps asked for, so it is asked once per switch (`closing_holds`).
+    closing: Option<Closing>,
     /// The caret anchor, read once as the panel's dictation starts; `None` places it at the
     /// bottom centre.
     caret: Option<Anchor>,
@@ -1316,11 +1338,13 @@ fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut
     let Some(reviewed) = model.read(cx).review.clone() else {
         return;
     };
-    let panel = cx.global::<Panel>();
     let id = &reviewed.review.id;
-    if panel.closing.as_ref() == Some(id) {
+    let panel = cx.global_mut::<Panel>();
+    panel.closing = closing_holds(panel.closing.take(), id, front);
+    if panel.closing.is_some() {
         return;
     }
+    let panel = cx.global::<Panel>();
     let text = panel
         .view
         .as_ref()
@@ -1331,10 +1355,17 @@ fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut
         panel.aside.is_some(),
     );
     if close_on_switch(&reviewed.review, front, active, hidden, text.as_deref()).is_some() {
-        cx.global_mut::<Panel>().closing = Some(id.clone());
+        cx.global_mut::<Panel>().closing = Some(Closing::Asked(id.clone()));
         let acting = reviewed.actions.acting();
+        let mut closed = true;
         for command in panel_actions::close_commands(id, text.as_deref(), acting) {
-            host::dispatch(command, cx);
+            closed = host::dispatch(command, cx);
+        }
+        if let (false, Some(front)) = (closed, front) {
+            cx.global_mut::<Panel>().closing = Some(Closing::Failed {
+                id: id.clone(),
+                front: front.clone(),
+            });
         }
     }
 }
@@ -5557,6 +5588,46 @@ mod tests {
             assert!(placed(cx));
             assert_eq!(told(cx), Some(true), "back");
         });
+    }
+
+    #[test]
+    fn a_failed_close_on_switch_is_asked_again_by_the_next_switch_only() {
+        let (chat, mail) = (AppId::bundle("chat"), AppId::bundle("mail"));
+        let asked = || Some(Closing::Asked("a".into()));
+        let failed = || {
+            Some(Closing::Failed {
+                id: "a".into(),
+                front: chat.clone(),
+            })
+        };
+        assert_eq!(closing_holds(None, "a", Some(&chat)), None, "never asked");
+        assert_eq!(
+            closing_holds(asked(), "a", Some(&mail)),
+            asked(),
+            "taken: once"
+        );
+        assert_eq!(closing_holds(asked(), "a", None), asked());
+        assert_eq!(
+            closing_holds(asked(), "b", Some(&chat)),
+            None,
+            "another review asks"
+        );
+        assert_eq!(
+            closing_holds(failed(), "a", Some(&chat)),
+            failed(),
+            "the same app still in front: no ask on every read"
+        );
+        assert_eq!(
+            closing_holds(failed(), "a", Some(&mail)),
+            None,
+            "the next switch asks"
+        );
+        assert_eq!(
+            closing_holds(failed(), "a", None),
+            None,
+            "an unknown front is no longer that app"
+        );
+        assert_eq!(closing_holds(failed(), "b", Some(&chat)), None);
     }
 
     #[test]

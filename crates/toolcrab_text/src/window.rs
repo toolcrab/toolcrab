@@ -28,6 +28,7 @@ use gpui::{App, Context, Entity, Global, Point, ScrollHandle, SharedString, Wind
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use serde_json::json;
+use toolcrab_llm::Options;
 use toolcrab_platform::{
     AppId, CaretSide, Display, Editability, HotkeyRegistration, Pasteboard, PointerEvent,
     ScreenRect,
@@ -417,11 +418,12 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
 
 /// Plans the built-in `action` on the text `view` shows (`run::plan`), Translate writing in
 /// `picked` or else by the rule under the languages the view holds, puts it at work there and
-/// starts it; `id` names the run in the log. `None` when nothing runs (no language to translate
-/// into, which sets the view's `choose`, or a run at work), or when the job's thread cannot
-/// start.
+/// starts it with `action`'s engine options; `label` only names the run in the log (a selection
+/// action's id, which is not a model action). `None` when nothing runs (no language to
+/// translate into, which sets the view's `choose`, or a run at work), or when the job's thread
+/// cannot start.
 fn run(
-    id: &'static str,
+    label: &'static str,
     action: &'static str,
     picked: Option<&'static str>,
     view: &Entity<TextView>,
@@ -446,7 +448,7 @@ fn run(
             target,
         } => {
             log::debug!(
-                "text window: {id} runs: {chars} chars, detected {}, candidates [{}], target {}",
+                "text window: {label} runs: {chars} chars, detected {}, candidates [{}], target {}",
                 code(detected),
                 candidates.join(", "),
                 code(target)
@@ -458,7 +460,7 @@ fn run(
             candidates,
         } => {
             log::debug!(
-                "text window: {id} no language to translate into: detected {}, candidates [{}]",
+                "text window: {label} no language to translate into: detected {}, candidates [{}]",
                 code(detected),
                 candidates.join(", ")
             );
@@ -475,16 +477,25 @@ fn run(
     }) {
         return None;
     }
-    start(id, system, user, service, view, cx)
+    start(
+        label,
+        system,
+        user,
+        actions::options(action),
+        service,
+        view,
+        cx,
+    )
 }
 
-/// Starts the model call of `id` on a job whose events reach `view` through a cell and a
-/// follower of their own, so no event of this run reaches another view. `None`, with the
-/// failure in `view`, when the job's thread cannot start.
+/// Starts the model call, with `opts`, on a job whose events reach `view` through a cell and a
+/// follower of their own, so no event of this run reaches another view; `label` names it in the
+/// log. `None`, with the failure in `view`, when the job's thread cannot start.
 fn start(
-    id: &'static str,
+    label: &'static str,
     system: String,
     user: String,
+    opts: Options,
     service: TextService,
     view: &Entity<TextView>,
     cx: &mut App,
@@ -498,12 +509,12 @@ fn start(
             if let job::Event::End(result) = &event {
                 match result {
                     Ok(answer) => log::debug!(
-                        "text window: {id} ended: {} chars in {} ms",
+                        "text window: {label} ended: {} chars in {} ms",
                         answer.chars().count(),
                         started.elapsed().as_millis()
                     ),
                     Err(RewriteError::Cancelled) => {}
-                    Err(error) => log::debug!("text window: {id} failed: {error}"),
+                    Err(error) => log::debug!("text window: {label} failed: {error}"),
                 }
             }
             lock(&events).push(event);
@@ -512,7 +523,7 @@ fn start(
     };
     let started_job = Job::start(
         "toolcrab-text-window",
-        move |on_piece, cancel| service.run(&system, &user, on_piece, cancel),
+        move |on_piece, cancel| service.run(&system, &user, &opts, on_piece, cancel),
         on_event,
     );
     match started_job {
@@ -526,7 +537,7 @@ fn start(
         }
         Err(error) => {
             let failure = RewriteError::Failed(error.to_string());
-            log::debug!("text window: {id} failed: {failure}");
+            log::debug!("text window: {label} failed: {failure}");
             view.update(cx, |view, cx| {
                 view.take(vec![job::Event::End(Err(failure))]);
                 cx.notify();
@@ -692,7 +703,8 @@ fn read_shown(cx: &mut App) {
     });
 }
 
-/// Ends the run in flight and waits for it, so none is mid-answer when the app exits.
+/// Cancels the run in flight and waits up to `job::QUIT_WAIT` for it, so none is mid-answer
+/// when the app exits unless one model step outlasts that wait; the app then exits without it.
 fn quit(cx: &mut App) {
     if !installed(cx) {
         return;
@@ -706,7 +718,12 @@ fn quit(cx: &mut App) {
     if view.read(cx).work.at_work.is_some() {
         log::debug!("text window: {id} cancelled by quit");
     }
-    job.end();
+    if !job.end_within(job::QUIT_WAIT) {
+        log::warn!(
+            "text window: {id} still running at quit after {:?}",
+            job::QUIT_WAIT
+        );
+    }
 }
 
 /// Closes the window when `event` closes it (`closes`), cancelling its run; an event while it
@@ -1600,6 +1617,35 @@ mod tests {
     fn shown_text(view: &TextView) -> String {
         let text: Vec<_> = view.paragraphs.iter().map(|p| p.text.to_string()).collect();
         text.join("\n")
+    }
+
+    /// Shows "Hello there" for the selection action `id` and returns whether its model call
+    /// restated the text (`Options::restates`).
+    fn restates_from_selection(id: &'static str, cx: &mut TestAppContext) -> bool {
+        let (rig, starts, _pass) = gated(&format!("window-restates-{id}"));
+        let engine = rig.holder.engine();
+        engine.reply(Reply::text("Hola"));
+        installed_over(
+            desk,
+            english_then_russian,
+            rig.feature.service().clone(),
+            cx,
+        );
+        show_text(id, "Hello there", Some("com.example.a"), cx);
+        starts.recv_timeout(WAIT).unwrap();
+        let calls = engine.calls();
+        assert_eq!(calls.len(), 1, "one run");
+        calls[0].restates
+    }
+
+    #[gpui::test]
+    fn translate_from_a_selection_restates_the_text(cx: &mut TestAppContext) {
+        assert!(restates_from_selection(translate::ID, cx));
+    }
+
+    #[gpui::test]
+    fn summarize_from_a_selection_does_not_restate_the_text(cx: &mut TestAppContext) {
+        assert!(!restates_from_selection(summarize::ID, cx));
     }
 
     #[gpui::test]

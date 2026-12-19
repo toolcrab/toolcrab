@@ -50,6 +50,24 @@ impl OwnWrites {
         self.last.filter(|own| own.count == count)
     }
 
+    /// Writes `text` as plain text, concealed when asked, and marks the change count the write
+    /// left (`Pasteboard::write_counted`) as Toolcrab's own, recorded by the caller: a copy after
+    /// it moves the count on and stays the watcher's to record. A failed write marks nothing.
+    pub fn write_recorded(
+        &mut self,
+        pasteboard: &dyn Pasteboard,
+        text: &str,
+        concealed: bool,
+    ) -> Result<()> {
+        let content = PasteboardContent::Text(text.to_owned());
+        let count = pasteboard.write_counted(&content, &RichText::default(), concealed)?;
+        self.last = Some(OwnWrite {
+            count,
+            recorded: true,
+        });
+        Ok(())
+    }
+
     /// Whether a press is still awaited at `now`: its mark is set and its time not up.
     pub fn press_awaited(&self, now: Instant) -> bool {
         self.press_until.is_some_and(|until| now < until)
@@ -605,14 +623,7 @@ impl PressEngine {
                     recorded: true,
                 });
                 if concealed {
-                    let text = PasteboardContent::Text(text.to_owned());
-                    pasteboard.write(&text, &RichText::default(), true)?;
-                    if pasteboard.change_count() == copied + 1 {
-                        own.last = Some(OwnWrite {
-                            count: copied + 1,
-                            recorded: true,
-                        });
-                    }
+                    own.write_recorded(pasteboard, text, true)?;
                 }
             }
         }
@@ -843,7 +854,9 @@ mod tests {
 
     /// A pasteboard holding text, whose snapshot is that text; it counts its writes and
     /// restores. Its flags make a read fail, a snapshot inexact, the app's Copy copy nothing,
-    /// and its press find the app not in front or fail; `on_press` runs once after a press.
+    /// and its press find the app not in front or fail; `on_press` runs once after a press. A
+    /// write raises the count by one plus `write_extra`, or fails at `write_fails`; the user
+    /// copies `after_write` right after it.
     #[derive(Clone, Default)]
     struct Board(Arc<Mutex<BoardState>>);
 
@@ -860,6 +873,9 @@ mod tests {
         press_fails: bool,
         presses: usize,
         on_press: Option<Box<dyn FnOnce() + Send>>,
+        write_extra: i64,
+        write_fails: bool,
+        after_write: Option<&'static str>,
     }
 
     impl Board {
@@ -893,14 +909,32 @@ mod tests {
         fn write(
             &self,
             content: &PasteboardContent,
-            _rich: &RichText,
+            rich: &RichText,
             concealed: bool,
         ) -> Result<()> {
+            self.write_counted(content, rich, concealed).map(drop)
+        }
+
+        fn write_counted(
+            &self,
+            content: &PasteboardContent,
+            _rich: &RichText,
+            concealed: bool,
+        ) -> Result<i64> {
             let PasteboardContent::Text(text) = content else {
                 anyhow::bail!("text only");
             };
+            anyhow::ensure!(!self.state(|state| state.write_fails), "the write failed");
             self.copy(text, concealed);
-            Ok(())
+            let (count, after) = {
+                let mut state = self.0.lock().unwrap();
+                state.count += state.write_extra;
+                (state.count, state.after_write)
+            };
+            if let Some(after) = after {
+                self.copy(after, false);
+            }
+            Ok(count)
         }
 
         fn snapshot(&self, _cap: usize) -> Result<Option<PasteboardSnapshot>> {
@@ -1525,6 +1559,96 @@ mod tests {
         let again = fetch(&pill, &board, &inbox, false);
         assert_eq!(text_of(again), ("chat words".into(), true), "what it did");
         assert_eq!(presses(&board), 1, "no second press");
+    }
+
+    /// Keeps the app's copy as a likely password on a board whose writes raise the count by
+    /// `rise`, after `set` changed it; the outcome, the marks and the board.
+    fn kept_concealed(
+        rise: i64,
+        set: impl FnOnce(&mut BoardState),
+    ) -> (Judged<()>, OwnWrites, Board) {
+        let (engine, board, listener) = rig("chat words");
+        {
+            let mut state = board.0.lock().unwrap();
+            state.write_extra = rise - 1;
+            set(&mut state);
+        }
+        let inbox = listener.inbox();
+        let press = press(&engine, &board, &inbox);
+        let Waited::Changed(press) = engine.first_wait(&board, press) else {
+            panic!("the app copied");
+        };
+        let judged = engine.judge(
+            &board,
+            &inbox,
+            &press,
+            || true,
+            |_| PressVerdict::KeepConcealed(()),
+        );
+        let judged = match judged {
+            Ok(judged) => judged,
+            Err(error) => {
+                assert!(
+                    format!("{error:#}").contains("the write failed"),
+                    "{error:#}"
+                );
+                Judged::Overtaken
+            }
+        };
+        let own = std::mem::take(&mut *lock(&engine.marks));
+        (judged, own, board)
+    }
+
+    #[test]
+    fn a_concealed_write_again_is_ours_whatever_it_raises_the_count_by() {
+        for rise in [1, 2, 5, 7] {
+            let (outcome, own, board) = kept_concealed(rise, |_| {});
+            assert!(
+                matches!(outcome, Judged::Kept(())),
+                "rise {rise}: {outcome:?}"
+            );
+            // "earlier" at 1, the app's copy at 2, the concealed write after it.
+            let count = 2 + rise;
+            assert_eq!(board.change_count(), count, "rise {rise}");
+            let ours = OwnWrite {
+                count,
+                recorded: true,
+            };
+            assert_eq!(own.last, Some(ours), "rise {rise}");
+            board.state(|state| assert!(state.text == "chat words" && state.concealed));
+        }
+    }
+
+    #[test]
+    fn a_copy_right_after_the_concealed_write_is_not_ours() {
+        for rise in [1, 2, 5, 7] {
+            let (outcome, own, board) =
+                kept_concealed(rise, |state| state.after_write = Some("the user's copy"));
+            assert!(
+                matches!(outcome, Judged::Kept(())),
+                "rise {rise}: {outcome:?}"
+            );
+            assert_eq!(board.change_count(), 2 + rise + 1, "rise {rise}");
+            assert_eq!(own.last.map(|own| own.count), Some(2 + rise), "rise {rise}");
+            assert_eq!(
+                own.at(board.change_count()),
+                None,
+                "rise {rise}: the user's"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_concealed_write_leaves_only_the_apps_copy_marked() {
+        for rise in [1, 5] {
+            let (_, own, board) = kept_concealed(rise, |state| state.write_fails = true);
+            assert_eq!(board.change_count(), 2, "rise {rise}: nothing written");
+            let copied = OwnWrite {
+                count: 2,
+                recorded: true,
+            };
+            assert_eq!(own.last, Some(copied), "rise {rise}");
+        }
     }
 
     #[test]

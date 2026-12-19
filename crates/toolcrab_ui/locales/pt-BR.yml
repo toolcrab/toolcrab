@@ -1619,6 +1619,7 @@ dictation:
     nothing_to_undo: "Não há nada para desfazer."
     too_long: "O texto é longo demais para o modelo de texto."
     empty_result: "O modelo de texto não retornou texto."
+    cut: "A resposta ficou longa demais e foi cortada: o texto mostra a parte escrita. Desfazer traz de volta o texto anterior."
     failed: "A ação de texto falhou: %{reason}"
     no_room: "Memória insuficiente: o modelo de texto precisa de %{needs} MB, e outros modelos em uso ocupam %{busy} MB. Tente de novo quando terminarem."
   notice:
@@ -1628,12 +1629,14 @@ dictation:
     failed: "O ditado falhou"
     copy_failed: "Não foi possível copiar o ditado"
     paste_failed: "Não foi possível colar o ditado"
+    save_failed: "Não foi possível salvar o ditado"
     not_pasted_access: "Não colado: colar ainda não é permitido"
     not_pasted_app: "Não colado: outro app está na frente"
     not_pasted_elevated: "Não colado: o app na frente está rodando como administrador"
     not_pasted_gone: "Não colado: o app não está mais aberto"
     not_sent: "Colado, não enviado: outro app está na frente"
     enter_failed: "Colado, não enviado: não foi possível pressionar Enter"
+    actions_busy: "Ações de texto ignoradas: outra ação de texto está em andamento"
     still_paused: "O ditado continua pausado"
   island:
     paused: "Pausado"

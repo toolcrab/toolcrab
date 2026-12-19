@@ -355,8 +355,8 @@ the last log lines.
   with "(cut: the agent's text was longer)".
 - **One form per agent a minute.** A second call within the minute opens no tab, copies
   nothing and returns the same link. The agent log shows the call as `report.open`, without the text.
-- From a terminal: `toolcrab report.open "title" "details"`. `toolcrab report` stays as it
-  is.
+- No terminal command runs `report.open`: it is for agents. In a terminal, `toolcrab report`
+  opens the same form with the newest error report.
 
 ### Protocol
 

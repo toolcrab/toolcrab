@@ -4,7 +4,7 @@
 //! checked here, dictation's controller writes `actions.json`.
 
 use serde::{Deserialize, Serialize};
-use toolcrab_llm::ModelKind;
+use toolcrab_llm::{ModelKind, Options};
 
 pub const CLEAN_UP: &str = "clean_up";
 pub const AS_PROMPT: &str = "as_prompt";
@@ -157,6 +157,15 @@ fn builtin(id: &str) -> Option<&'static Builtin> {
 /// Whether `id` is a built-in action's.
 pub fn is_builtin(id: &str) -> bool {
     builtin(id).is_some()
+}
+
+/// The engine options of a run of action `id`: Clean up and Translate restate the whole text
+/// (`Options::restates`).
+pub fn options(id: &str) -> Options {
+    Options {
+        restates: matches!(id, CLEAN_UP | TRANSLATE),
+        ..Options::default()
+    }
 }
 
 /// The shipped instruction of built-in action `id`, trimmed.
@@ -703,5 +712,19 @@ mod tests {
                 own("a0004", &format!("{cut} 2"), "Four."),
             ]
         );
+    }
+
+    #[test]
+    fn only_the_actions_that_restate_the_text_take_the_room_of_the_window() {
+        for (id, restates) in [
+            (CLEAN_UP, true),
+            (TRANSLATE, true),
+            (SUMMARIZE, false),
+            (AS_PROMPT, false),
+            ("a0001", false),
+        ] {
+            assert_eq!(options(id).restates, restates, "{id}");
+            assert_eq!(options(id).max_tokens, None, "{id}");
+        }
     }
 }

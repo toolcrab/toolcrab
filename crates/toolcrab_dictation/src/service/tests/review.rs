@@ -88,6 +88,8 @@ fn without_the_panel_a_review_stop_pastes_as_paste_does() {
     wait_state(&handle, &id, State::Done);
     assert_eq!(review(&handle), None, "nothing could show it");
     assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(rig.outlet.calls().last(), Some(&Out::Paste));
 
     // Started with Toolcrab in front: no review either, only a copy.
     *lock(&rig.outlet.toolcrab_active) = true;
@@ -483,6 +485,123 @@ fn copy_and_close_end_the_review_and_keep_the_dictation() {
         "the close stopped it"
     );
     assert_eq!(handle.snapshot().dictations.len(), 3);
+    handle.shutdown();
+}
+
+/// Puts a folder in place of the saved file of `id`, so that no write of it succeeds; the path
+/// to clear to make it writable again.
+fn unwritable(rig: &Rig, id: &str) -> std::path::PathBuf {
+    let file = rig.store().session_dir(id).unwrap().join("dictation.json");
+    fs::remove_file(&file).unwrap();
+    // The atomic rename onto a folder fails on every system.
+    fs::create_dir_all(file.join("in-the-way")).unwrap();
+    file
+}
+
+#[test]
+fn an_edit_in_review_that_cannot_be_saved_keeps_the_review_open_and_says_so() {
+    let (rig, handle) = started("review-unsaved", AfterStop::Review);
+    let id = in_review(&rig, &handle, 1);
+    let file = unwritable(&rig, &id);
+    rig.clock.advance(1_000);
+    let failed = |result: Result<(), Error>| matches!(result, Err(Error::Failed(_)));
+
+    assert!(failed(handle.review_close(&id, Some("Mine."))), "close");
+    assert!(failed(handle.review_copy(&id, Some("Mine."))), "copy");
+    assert!(
+        failed(handle.review_paste(&id, Some("Mine."), false)),
+        "paste"
+    );
+    assert_eq!(
+        state(&handle),
+        Some(ReviewState::Open),
+        "the edit stays in the panel"
+    );
+    assert_eq!(
+        find(&handle, &id).text,
+        "w1.",
+        "nothing unsaved is taken as saved"
+    );
+    assert!(rig.outlet.calls().is_empty(), "nothing copied or pasted");
+    assert_eq!(rig.glances.notices(), [SAVE_FAILED; 3]);
+
+    handle.review_close(&id, Some("  ")).unwrap();
+    assert_eq!(
+        review(&handle),
+        None,
+        "an edit that is refused closes as before"
+    );
+
+    let again = in_review(&rig, &handle, 2);
+    let file_again = unwritable(&rig, &again);
+    assert!(failed(handle.review_close(&again, Some("Kept."))));
+    fs::remove_dir_all(&file_again).unwrap();
+    handle.review_close(&again, Some("Kept.")).unwrap();
+    assert_eq!(review(&handle), None, "once writable, the close goes");
+    assert_eq!(find(&handle, &again).text, "Kept.");
+    assert_eq!(
+        rig.store().load(&again).unwrap().map(|d| d.text),
+        Some("Kept.".into()),
+        "saved"
+    );
+    fs::remove_dir_all(&file).unwrap();
+    handle.shutdown();
+}
+
+#[test]
+fn an_unchanged_text_in_review_writes_nothing_so_an_unwritable_folder_blocks_no_way_out() {
+    let (rig, handle) = started("review-unchanged-unsaved", AfterStop::Review);
+    let closed = in_review(&rig, &handle, 1);
+    let file = unwritable(&rig, &closed);
+    rig.clock.advance(1_000);
+    handle.review_close(&closed, Some("w1.")).unwrap();
+    assert_eq!(review(&handle), None, "the same text closes");
+    assert!(rig.glances.notices().is_empty(), "nothing to say");
+    assert_eq!(find(&handle, &closed).edited_at, None, "no edit");
+    assert_eq!(
+        fs::read_dir(&file).unwrap().count(),
+        1,
+        "nothing written over the folder"
+    );
+
+    let spaced = in_review(&rig, &handle, 2);
+    let spaced_file = unwritable(&rig, &spaced);
+    handle.review_close(&spaced, Some(" \n w2.\t ")).unwrap();
+    assert_eq!(review(&handle), None, "spaces at the ends are no change");
+    assert!(rig.glances.notices().is_empty());
+
+    let copied = in_review(&rig, &handle, 3);
+    let copied_file = unwritable(&rig, &copied);
+    handle.review_copy(&copied, Some("  w3.")).unwrap();
+    assert_eq!(review(&handle), None);
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w3.".into())]);
+    assert_eq!(rig.glances.notices(), [COPIED], "copied, no save notice");
+
+    let pasted = in_review(&rig, &handle, 4);
+    let pasted_file = unwritable(&rig, &pasted);
+    handle.review_paste(&pasted, Some("w4.  "), false).unwrap();
+    assert_eq!(state(&handle), Some(ReviewState::Pasting { send: false }));
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(rig.outlet.calls().last(), Some(&Out::Paste), "pasted");
+    assert_eq!(review(&handle), None);
+    assert_eq!(rig.glances.notices(), [COPIED], "no save notice");
+
+    let changed = in_review(&rig, &handle, 5);
+    let changed_file = unwritable(&rig, &changed);
+    assert!(matches!(
+        handle.review_close(&changed, Some("w5 changed.")),
+        Err(Error::Failed(_))
+    ));
+    assert_eq!(
+        state(&handle),
+        Some(ReviewState::Open),
+        "a change still holds it"
+    );
+    assert_eq!(rig.glances.notices(), [COPIED, SAVE_FAILED]);
+    for path in [file, spaced_file, copied_file, pasted_file, changed_file] {
+        fs::remove_dir_all(path).unwrap();
+    }
     handle.shutdown();
 }
 

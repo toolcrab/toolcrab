@@ -13,7 +13,7 @@ use super::deliver::{self, Pending, Phase};
 use super::{
     COPIED, Controller, Dictation, ENTER_FAILED, Error, Msg, NOT_PASTED_ACCESS, NOT_PASTED_APP,
     NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal,
-    State,
+    SAVE_FAILED, State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
@@ -276,7 +276,7 @@ impl Controller {
         if let Err(error) = cut {
             log::warn!("dictation {id}: the cancelled part stays in the audio: {error}");
         }
-        self.change(id, Dictation::cancel)?;
+        self.step(id, Dictation::cancel)?;
         self.continued_done(id);
         Ok(())
     }
@@ -290,12 +290,23 @@ impl Controller {
     }
 
     /// Saves `text`, when given, as the edit of `id` through `Dictation::edit`, the main
-    /// window's path: the same text changes nothing.
+    /// window's path: the same text (trimmed) changes and writes nothing. A failed write
+    /// (`Error::Failed`) shows `SAVE_FAILED`; every review call that takes the field's text
+    /// keeps the review open then.
     pub(super) fn review_edit(&mut self, id: &str, text: Option<&str>) -> Result<(), Error> {
         let Some(text) = text else { return Ok(()) };
         self.not_rewriting(id)?;
         let at = self.clock.now_ms();
-        self.change(id, |d| d.edit(text, at).map(drop))
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        if !self.list[i].clone().edit(text, at)? {
+            return Ok(());
+        }
+        let edited = self.change(id, |d| d.edit(text, at).map(drop));
+        if let Err(Error::Failed(reason)) = &edited {
+            let notice = super::failure_notice(SAVE_FAILED, reason.clone());
+            self.glances.notice(notice);
+        }
+        edited
     }
 
     pub(super) fn review_paste(

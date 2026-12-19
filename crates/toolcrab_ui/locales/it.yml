@@ -1622,6 +1622,7 @@ dictation:
     nothing_to_undo: "Non c’è niente da annullare."
     too_long: "Il testo è troppo lungo per il modello di testo."
     empty_result: "Il modello di testo non ha restituito testo."
+    cut: "La risposta era troppo lunga ed è tagliata: il testo mostra la parte scritta. Annulla riporta il testo di prima."
     failed: "L’azione sul testo non è riuscita: %{reason}"
     no_room: "Memoria insufficiente: il modello di testo richiede %{needs} MB e altri modelli in uso occupano %{busy} MB. Riprova quando hanno finito."
   notice:
@@ -1631,12 +1632,14 @@ dictation:
     failed: "Dettatura non riuscita"
     copy_failed: "Impossibile copiare la dettatura"
     paste_failed: "Impossibile incollare la dettatura"
+    save_failed: "Impossibile salvare la dettatura"
     not_pasted_access: "Non incollato: incollare non è ancora consentito"
     not_pasted_app: "Non incollato: in primo piano c'è un'altra app"
     not_pasted_elevated: "Non incollato: l'app in primo piano è eseguita come amministratore"
     not_pasted_gone: "Non incollato: l’app non è più aperta"
     not_sent: "Incollato, non inviato: in primo piano c'è un'altra app"
     enter_failed: "Incollato, non inviato: impossibile premere Invio"
+    actions_busy: "Azioni sul testo saltate: è in corso un’altra azione sul testo"
     still_paused: "La dettatura è ancora in pausa"
   island:
     paused: "In pausa"

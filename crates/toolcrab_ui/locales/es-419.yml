@@ -1619,6 +1619,7 @@ dictation:
     nothing_to_undo: "No hay nada que deshacer."
     too_long: "El texto es demasiado largo para el modelo de texto."
     empty_result: "El modelo de texto no devolvió texto."
+    cut: "La respuesta era demasiado larga y está cortada: el texto muestra la parte escrita. Deshacer recupera el texto anterior."
     failed: "La acción de texto falló: %{reason}"
     no_room: "No hay memoria suficiente: el modelo de texto necesita %{needs} MB y otros modelos en uso ocupan %{busy} MB. Vuelve a intentarlo cuando terminen."
   notice:
@@ -1628,12 +1629,14 @@ dictation:
     failed: "El dictado falló"
     copy_failed: "No se pudo copiar el dictado"
     paste_failed: "No se pudo pegar el dictado"
+    save_failed: "No se pudo guardar el dictado"
     not_pasted_access: "No se pegó: pegar aún no está permitido"
     not_pasted_app: "No se pegó: hay otra app al frente"
     not_pasted_elevated: "No se pegó: la app al frente se ejecuta como administrador"
     not_pasted_gone: "No se pegó: la app ya no está abierta"
     not_sent: "Se pegó, no se envió: hay otra app al frente"
     enter_failed: "Se pegó, no se envió: no se pudo presionar Enter"
+    actions_busy: "Acciones de texto omitidas: hay otra acción de texto en curso"
     still_paused: "El dictado sigue en pausa"
   island:
     paused: "En pausa"

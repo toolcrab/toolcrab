@@ -132,8 +132,13 @@ impl Rig {
         if let Some(holder) = self.holder() {
             holder.engine().reply(Reply::text(text));
         }
-        self.service
-            .run("sys", "user", &mut |_| {}, &AtomicBool::new(false))
+        self.service.run(
+            "sys",
+            "user",
+            &Options::default(),
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
     }
 
     fn state(&self, kind: ModelKind) -> ModelState {
@@ -402,8 +407,13 @@ fn new_makes_no_holder_and_reads_no_disk() {
     assert!(text.models.iter().all(|m| m.state == ModelState::Missing));
     assert_eq!(text.loaded, None);
     assert_eq!(
-        rig.service
-            .run("s", "u", &mut |_| {}, &AtomicBool::new(false)),
+        rig.service.run(
+            "s",
+            "u",
+            &Options::default(),
+            &mut |_| {},
+            &AtomicBool::new(false)
+        ),
         Err(RewriteError::NoModel)
     );
     assert_eq!(rig.service.download(E2B), Err(Refused::Stopped));
@@ -670,7 +680,7 @@ fn answer(
     cancel: Arc<AtomicBool>,
 ) -> thread::JoinHandle<Result<String, RewriteError>> {
     let service = service.clone();
-    thread::spawn(move || service.run("s", "u", &mut |_| {}, &cancel))
+    thread::spawn(move || service.run("s", "u", &Options::default(), &mut |_| {}, &cancel))
 }
 
 #[test]

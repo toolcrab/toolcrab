@@ -7,6 +7,89 @@ pre-release.
 
 ## [Unreleased]
 
+### Changed
+
+- Read aloud: a paused reading no longer wakes Toolcrab 100 times a second. While paused it
+  checks once a second; resume, a move to another sentence and the end still act at once.
+- Clipboard island: the cards stay smooth while scrolling with very long copied texts. A card
+  now reads only the lines it shows, and the cards no longer copy the whole history on every
+  frame.
+
+### Fixed
+
+- Read aloud: a text with a NUL or another control character (copied from a terminal, a PDF or
+  a hex viewer) no longer stops the reading as refused. Terminal colour codes such as `\x1b[0m`
+  are skipped, and any other control character but a line break or a tab is read as a space.
+- Read aloud: words such as `Node.js/Vue.js`, `v1.2/1.3` or `1/2.5` are read again instead of
+  being dropped as file paths. A path such as `src/main.rs` or `~/notes/todo.md` is still left
+  out.
+- Read aloud (Russian, Ukrainian, English): an abbreviation spoken letter by letter, such as
+  ФСБ, США or FBI, no longer comes out rushed or cut off: its piece gets time for each letter
+  name. A word in capitals that reads as a word (NASA, НАТО) and a text written all in capitals
+  keep the time they had.
+- Dictation: an edit that cannot be written (a full disk, a folder that cannot be written)
+  is now reported as failed and the dictation keeps its old text; before, the edit showed as
+  saved and was gone after a restart. In the review panel, Close, Copy and Paste of a changed
+  text then say "Could not save the dictation" and leave the panel open with the edit; an
+  unchanged text writes nothing and never holds the panel.
+- Dictation: when Text actions after stopping were due while another text action was still
+  running, the text was pasted (and with Paste and Send also sent) without them. It now opens
+  in the review panel with a notice instead, as after a failed action; only where the panel
+  cannot show is it still pasted.
+- Dictation: a second dictation that finished while the first was still being pasted or sent
+  took its place: the first was not pasted, or its Enter was not pressed and both texts went
+  out as one message. The second now waits until the first is pasted and sent.
+- Clipboard history: when the history could not be saved (a full disk, a read-only folder) or
+  Toolcrab quit at the wrong moment, an image or the formatting of an older entry could be lost.
+  The files of a dropped or replaced entry are now deleted only after the history is saved, and
+  files no saved entry names are cleaned up at the next start.
+- Text actions: translating or cleaning up a long text no longer fails after the whole answer
+  has streamed in. The answer may now use all the room the text model has, a text too long for
+  that room is refused at once with "The text is too long", and an answer that still runs out of
+  room is kept as the result, with a line saying it is cut (Undo brings the text before back).
+  This holds in the text window and for dictation's text actions. An automatic action whose
+  result is pasted with no review panel shown never pastes a cut answer: it counts as failed,
+  and the text from before it is pasted.
+- Text actions (Linux, Windows): Cancel on a long text stops about four times sooner while the
+  model is still reading the text (on a slow processor about 4 seconds instead of 15), and
+  quitting Toolcrab while a text action runs no longer freezes the app: it waits at most two
+  seconds for the action to stop.
+- The buttons at a selection and copy on select (macOS): dragging a web map or a page that
+  pans with an open or closed hand cursor no longer brings the buttons back, nor copies, when
+  something was selected on the page before: neither a text still selected elsewhere on the
+  page nor the app's Copy. A double click on such a map no longer brings them either.
+- Copy on select (macOS): a browser or an Electron app that was busy while Toolcrab switched
+  its Accessibility tree on no longer keeps that switch on after copy on select stops or
+  Toolcrab quits. Toolcrab now switches it off at the end even when the app did not answer,
+  asks once more when switching it off fails, and logs a warning if it still did not work.
+- Copy on select (macOS): Toolcrab no longer switches on the Accessibility tree of a browser or
+  an Electron app that did not answer whether it was on. Such an app, when it answered late,
+  could keep the switch on after Toolcrab was done, or have it switched off under VoiceOver or
+  another tool that had it on. Toolcrab now switches it on only when the app says it is off.
+- Copy on select (Windows): a selected text was recorded twice, first as a selection and then
+  again as an ordinary copy, which took the selection mark off its entry and saved the history
+  a second time. Toolcrab now knows its own copy however far one write moves the Windows
+  clipboard's count; a copy you make right after it is still recorded as yours.
+- Per-app audio (macOS): when the output device changes its sample rate while an app plays
+  through Toolcrab (a Bluetooth headset switching to its call profile, a lossless track
+  switching to 96 kHz, a new rate in Audio MIDI Setup), the app's equalizer and the master
+  equalizer now follow it. Before, every band sat at the wrong frequency, and the fades, the
+  limiter and the spectrum kept the old rate, until the app's sound was rebuilt for another
+  reason.
+- Per-app audio (Windows): an app boosted above 100 % no longer crackles when it plays loud or
+  when its volume slider moves. Its gain now glides from one buffer to the next, a loud passage
+  is lowered smoothly and rises back slowly, and the boost fades in when it starts and after a
+  pause, as on macOS since 0.4.0.
+- Agents and the CLI (Linux, Windows): `audio.equalizer` and `audio.master_equalizer` are no
+  longer offered where there is no app equalizer, and `audio.set_output` and `audio.app_output`
+  no longer where the system does not let Toolcrab choose the output device. A call answers
+  that the command is not available on this system.
+- Command line: a command whose output goes to a program that stops reading early, such as
+  `toolcrab clipboard list | head -1`, no longer ends with an error and leaves an error report
+  that the app then offers to send. It now ends quietly.
+- Packages: THIRD-PARTY-LICENSES.txt now also holds the MIT licence texts of omnivoice.cpp and
+  its ggml, the speech engine of read aloud on macOS.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

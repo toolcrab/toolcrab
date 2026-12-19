@@ -15,6 +15,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use rtrb::{Producer, RingBuffer};
 use wsola::TimeStretch;
@@ -30,6 +31,9 @@ use crate::wav::{I16_FULL_SCALE, i16_to_f32};
 /// Slowest and fastest speed; [`SpeechPlayer::set_speed`] clamps to them.
 pub const MIN_SPEED: f32 = 0.5;
 pub const MAX_SPEED: f32 = 2.0;
+/// The feeder's wait while paused, instead of `TICK`: every change it must act on wakes it at
+/// once; an output error, which does not, is reported within this time.
+const PAUSED_TICK: Duration = Duration::from_secs(1);
 
 /// The silence trim looks at windows this long; which windows are speech is told by
 /// [`speech_windows`] (`TRIM_LEVEL`, `HIGH_PASS_HZ`). It keeps `KEEP_BEFORE_MS` before the first
@@ -200,7 +204,10 @@ impl SpeechPlayer {
             .spawn(move || {
                 let mut events = Vec::new();
                 while !stopped.load(Ordering::Acquire) {
-                    let over = lock(&state).tick(&mut events);
+                    let (over, paused) = {
+                        let mut inner = lock(&state);
+                        (inner.tick(&mut events), inner.paused)
+                    };
                     events
                         .drain(..)
                         .take_while(|_| !stopped.load(Ordering::Acquire))
@@ -208,7 +215,7 @@ impl SpeechPlayer {
                     if over {
                         return;
                     }
-                    thread::park_timeout(TICK);
+                    thread::park_timeout(if paused { PAUSED_TICK } else { TICK });
                 }
             });
         match spawned {

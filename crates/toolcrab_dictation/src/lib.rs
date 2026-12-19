@@ -1,7 +1,8 @@
 //! Dictation: speech recorded from the microphone, turned into text on this machine and copied
 //! or pasted into the app in front. Every dictation keeps its text; its audio is kept for
 //! `audio_days`. Stored under `<app data>/dictation/`, the speech models under
-//! `<app data>/models/` and the text models in its `text/`, which is kept out of backups. `service` holds the logic and must not
+//! `<app data>/models/`, which is kept out of backups; the text models in its `text/` belong to
+//! the text model service (`toolcrab_text_service`, run by the Text module). `service` holds the logic and must not
 //! import gpui; `ui` holds what the app shows: the section (popover, island, main window), the
 //! quick-strip button, the recording panel, the hotkey, the tray mark and the settings page.
 
@@ -20,10 +21,10 @@ use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, Ducking, MAX_DUCK_PERCENT};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_fetch::UreqHttp;
 use toolcrab_platform::{Capability, Permission};
 use toolcrab_speech::LangCode;
 use toolcrab_speech::arbiter::Arbiter;
-use toolcrab_speech::download::UreqHttp;
 use toolcrab_speech::languages::{self, LANGUAGES};
 use toolcrab_speech::models::{self, Facts, MODELS, Model, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_speech::recorder::BANDS;

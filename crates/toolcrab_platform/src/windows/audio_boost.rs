@@ -38,7 +38,7 @@ use ::windows::core::{HRESULT, HSTRING, IUnknown, Interface, Ref, w};
 
 use super::imaging::Com;
 use super::session_model as model;
-use crate::audio::{ChannelGains, Mixdown, TapError, TapMeter, peak_of};
+use crate::audio::{ChannelGains, TapError, TapMeter, peak_of};
 
 /// The format both streams use; Windows converts to and from the device's own.
 pub(super) const RATE: u32 = 48_000;
@@ -399,13 +399,15 @@ struct Capture {
     client: IAudioCaptureClient,
 }
 
-/// A link's playback, with the session volume its captured sound was taken at.
+/// A link's playback, with the session volume its captured sound was taken at and where its
+/// copy left off.
 struct Render {
     _running: Running,
     client: IAudioClient,
     render: IAudioRenderClient,
     frames: u32,
     level: Arc<Level>,
+    glide: model::ReplayGlide,
 }
 
 /// How long the link thread waits for a capture packet before it looks at its commands, in ms.
@@ -457,7 +459,7 @@ fn run(
                 }
             }
         }
-        if packet && pump(&capture, render.as_ref(), meter, &mut input).is_err() {
+        if packet && pump(&capture, render.as_mut(), meter, &mut input).is_err() {
             return;
         }
     }
@@ -557,6 +559,7 @@ fn open_render(output: &HSTRING, level: Arc<Level>) -> Result<Render, TapError> 
         render,
         frames,
         level,
+        glide: model::ReplayGlide::START,
     })
 }
 
@@ -568,7 +571,7 @@ fn frames_in(time: Duration) -> u32 {
 /// waiting. An error ends the link (the app or the device went).
 fn pump(
     capture: &Capture,
-    render: Option<&Render>,
+    mut render: Option<&mut Render>,
     meter: &TapMeter,
     input: &mut [f32],
 ) -> ::windows::core::Result<()> {
@@ -602,7 +605,7 @@ fn pump(
         }
         // SAFETY: releases the packet `GetBuffer` gave.
         unsafe { capture.client.ReleaseBuffer(frames) }?;
-        match render {
+        match render.as_deref_mut() {
             Some(render) => play(render, meter, block, captured)?,
             // Captured after the session volume (the gain up to 100 %): no gain again.
             None => meter.keep_samples(block, CHANNELS, 1.0, Instant::now()),
@@ -610,9 +613,11 @@ fn pump(
     }
 }
 
-/// Plays one block, captured at `captured` (`clock`).
+/// Plays one block, captured at `captured` (`clock`): as much of it as the playback has room
+/// for, gliding on from where the last block played left off (`ReplayGlide`); a block not
+/// played leaves the glide there. A hushed block is cut to silence at once.
 fn play(
-    render: &Render,
+    render: &mut Render,
     meter: &TapMeter,
     block: &[f32],
     captured: u64,
@@ -623,6 +628,7 @@ fn play(
     // SAFETY: a live render client.
     let queued = unsafe { render.client.GetCurrentPadding() }?;
     let hushed = hushed(captured);
+    let session = replay.session(captured);
     let factor = if hushed {
         0.0
     } else {
@@ -639,7 +645,16 @@ fn play(
         // SAFETY: the buffer holds `frames` frames of the float stereo format asked for.
         let target = unsafe { std::slice::from_raw_parts_mut(target, frames as usize * CHANNELS) };
         let gains = ChannelGains::new(factor, meter.balance(), CHANNELS);
-        let mix = Mixdown::new(block, CHANNELS, gains, CHANNELS, frames as usize);
+        let mix = render.glide.mix(
+            block,
+            CHANNELS,
+            gains,
+            session,
+            peak,
+            hushed,
+            frames as usize,
+            RATE as f32,
+        );
         peak_out = mix.render(block, target, 0, CHANNELS);
         // SAFETY: releases the frames `GetBuffer` gave.
         unsafe { render.render.ReleaseBuffer(frames, 0) }?;
@@ -652,7 +667,6 @@ fn play(
             );
         }
     }
-    let session = replay.session(captured);
     let peak_in = if session > 0.0 { peak / session } else { 0.0 };
     meter.record(peak_in, peak_out, now);
     meter.keep_samples(block, CHANNELS, factor, now);

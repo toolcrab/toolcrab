@@ -1,4 +1,6 @@
 //! A scripted engine for the tests of other crates: answers, failures and delays without a model.
+//! It measures texts in words, one token each, and bounds its answers as `engine::fit` does: each
+//! piece of a reply is one token.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -8,7 +10,7 @@ use std::time::Duration;
 
 use crate::ModelKind;
 use crate::clean::Stream;
-use crate::engine::{Engine, Error, Options, Result};
+use crate::engine::{CONTEXT, Engine, Error, Options, Result, fit};
 
 /// Waits for a duration; a test clock moves its time instead of sleeping.
 pub trait Clock: Send + Sync {
@@ -59,6 +61,8 @@ pub struct Call {
     pub kind: ModelKind,
     pub system: String,
     pub user: String,
+    /// The call's `Options::restates`.
+    pub restates: bool,
 }
 
 /// A model loaded by `FakeEngine`.
@@ -81,6 +85,7 @@ pub struct FakeEngine {
     clock: Arc<dyn Clock>,
     load_delay: Duration,
     token_delay: Duration,
+    window: usize,
     state: Mutex<State>,
 }
 
@@ -90,6 +95,7 @@ impl FakeEngine {
             clock,
             load_delay: Duration::ZERO,
             token_delay: Duration::ZERO,
+            window: CONTEXT,
             state: Mutex::default(),
         }
     }
@@ -103,6 +109,12 @@ impl FakeEngine {
     /// Each piece of a reply waits this long on the clock.
     pub fn with_token_delay(mut self, delay: Duration) -> Self {
         self.token_delay = delay;
+        self
+    }
+
+    /// The context window, in words; `CONTEXT` by default.
+    pub fn with_window(mut self, words: usize) -> Self {
+        self.window = words;
         self
     }
 
@@ -170,6 +182,7 @@ impl Engine for FakeEngine {
                 kind: model.kind,
                 system: system.to_owned(),
                 user: user.to_owned(),
+                restates: opts.restates,
             });
             state.replies.pop_front()
         };
@@ -178,9 +191,11 @@ impl Engine for FakeEngine {
             Some(Reply::Fail(error)) => return Err(error),
             None => return Err(Error::Engine("no scripted reply".into())),
         };
+        let words = |text: &str| text.split_whitespace().count();
+        let bound = fit(words(system) + words(user), words(user), self.window, opts)?;
         let mut stream = Stream::default();
         for (i, piece) in pieces.iter().enumerate() {
-            if opts.max_tokens.is_some_and(|max| i >= max) {
+            if i >= bound {
                 return Err(Error::Unfinished {
                     partial: stream.answer(),
                 });
@@ -282,6 +297,7 @@ mod tests {
                 kind: ModelKind::Gemma4E4b,
                 system: "sys".into(),
                 user: "user".into(),
+                restates: false,
             }
         );
     }
@@ -349,6 +365,54 @@ mod tests {
                 partial: "a b".into()
             })
         );
+    }
+
+    #[test]
+    fn a_restated_text_is_bounded_by_the_room_and_refused_past_it() {
+        let (_, engine) = setup();
+        let engine = engine.with_window(10);
+        let model = engine.load(Path::new("m"), ModelKind::Gemma4E2b).unwrap();
+        let opts = Options {
+            restates: true,
+            ..Options::default()
+        };
+        let generate = |user: &str, reply: &str| {
+            engine.reply(Reply::text(reply));
+            engine.generate(
+                &model,
+                "sys",
+                user,
+                &opts,
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+        };
+        assert_eq!(generate("a b c", "x y z"), Ok("x y z".into()));
+        assert_eq!(
+            generate("a b c", "v w x y z t u"),
+            Err(Error::Unfinished {
+                partial: "v w x y z t".into()
+            }),
+            "the room of 6 cuts it"
+        );
+        let mut shown = 0;
+        engine.reply(Reply::text("never"));
+        let refused = engine.generate(
+            &model,
+            "sys",
+            "a b c d e",
+            &opts,
+            &mut |_| shown += 1,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(
+            refused,
+            Err(Error::TooLong {
+                tokens: 11,
+                limit: 10
+            })
+        );
+        assert_eq!(shown, 0, "refused before any piece");
     }
 
     #[test]

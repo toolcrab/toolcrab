@@ -423,11 +423,12 @@ fn content_of(
 /// filtered list. A likely password matches only a blank query, so a query cannot probe it.
 fn list(entries: &[Entry], kind: Option<&str>, query: &str, limit: Option<i64>) -> Value {
     let limit = limit.map_or(usize::MAX, |limit| limit.max(0) as usize);
+    let matches = matches_shown(query);
     let items: Vec<Value> = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| kind.is_none_or(|kind| type_name(&entry.kind) == kind))
-        .filter(|(_, entry)| matches_shown(entry, query))
+        .filter(|(_, entry)| matches(entry))
         .take(limit)
         .map(|(position, entry)| {
             let mut item = json!({

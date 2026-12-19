@@ -7435,6 +7435,7 @@ name = "toolcrab_clipboard"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "criterion",
  "futures",
  "gpui-component",
  "gpui-pre",
@@ -7608,6 +7609,7 @@ dependencies = [
  "ashpd",
  "biquad",
  "block2 0.6.2",
+ "criterion",
  "ksni",
  "libc",
  "log",
@@ -7682,6 +7684,7 @@ name = "toolcrab_speech"
 version = "0.4.0"
 dependencies = [
  "cpal",
+ "criterion",
  "rtrb",
  "toolcrab_engine_kit",
  "toolcrab_fetch",

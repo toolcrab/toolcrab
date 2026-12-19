@@ -108,9 +108,20 @@ objc2-core-audio-types = { version = "0.3", default-features = false, features =
 # Build the vendored omnivoice.cpp for toolcrab_tts_helper; the versions already in the lock.
 cmake = "=0.1.58"
 cc = "=1.11.2"
+# Benches only (dev-dependency); the version gpui's bench metrics already put in the lock.
+criterion = "=0.8.2"
 
 [patch.crates-io]
 # whisper-rs-sys 0.15.0 with two changes: an encode of the input already encoded in the state is
 # skipped, and whisper.cpp builds against the ggml of llama-cpp-sys-2 (one ggml in the program).
 # The changes: vendor/whisper-rs-sys.patch.
 whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
+
+# Line tables only: panics and crash backtraces keep file and line, with far smaller binaries.
+[profile.dev]
+debug = "line-tables-only"
+
+# Optimized code with line info for Instruments, samply or perf: `cargo build --profile profiling`.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"

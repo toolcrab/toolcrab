@@ -1604,6 +1604,7 @@ dictation:
     nothing_to_undo: "There is nothing to undo."
     too_long: "The text is too long for the text model."
     empty_result: "The text model gave no text."
+    cut: "The answer was too long and is cut: the text shows the part written. Undo brings back the text before."
     failed: "The text action failed: %{reason}"
     no_room: "Not enough memory: the text model needs %{needs} MB, and other models in use take %{busy} MB. Try again once they are done."
   notice:
@@ -1613,12 +1614,14 @@ dictation:
     failed: "Dictation failed"
     copy_failed: "Could not copy the dictation"
     paste_failed: "Could not paste the dictation"
+    save_failed: "Could not save the dictation"
     not_pasted_access: "Not pasted: pasting is not allowed yet"
     not_pasted_app: "Not pasted: another app is in front"
     not_pasted_elevated: "Not pasted: the app in front runs as administrator"
     not_pasted_gone: "Not pasted: the app is no longer open"
     not_sent: "Pasted, not sent: another app is in front"
     enter_failed: "Pasted, not sent: Enter could not be pressed"
+    actions_busy: "Text actions skipped: another text action is running"
     still_paused: "Dictation is still paused"
   island:
     paused: "Paused"

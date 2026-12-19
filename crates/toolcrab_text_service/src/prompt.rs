@@ -6,7 +6,8 @@ use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
 pub use toolcrab_engine_kit::RewriteError;
 
-/// The rewrite error of an engine error.
+/// The rewrite error of an engine error; an answer cut at its bound keeps its text
+/// (`RewriteError::Cut`) unless it is blank.
 pub fn rewrite_error(error: toolcrab_llm::Error) -> RewriteError {
     use toolcrab_llm::Error as E;
     match error {
@@ -14,6 +15,7 @@ pub fn rewrite_error(error: toolcrab_llm::Error) -> RewriteError {
         E::TooLong { .. } => RewriteError::TooLong,
         E::Cancelled => RewriteError::Cancelled,
         E::NoRoom(refused) => RewriteError::NoRoom(refused),
+        E::Unfinished { partial } if !partial.trim().is_empty() => RewriteError::Cut(partial),
         error @ (E::Unfinished { .. } | E::OutOfMemory | E::Engine(_)) => {
             RewriteError::Failed(error.to_string())
         }

@@ -127,7 +127,7 @@
   "f.select": "Seçim",
   "f.select_d": "Herhangi bir uygulamada seçtiğiniz metnin yanında Sesli okuma, Çevir, Özetle, Kopyala ve Yapıştır düğmeleri ya da her seçimi hemen kopyalayan veya sesli okuyan bir hızlı eylem. Parola alanları asla okunmaz. macOS ve Windows’ta; sesli okuma için Apple silicon’lu bir Mac gerekir.",
   "f.audio": "Uygulama başına ses",
-  "f.audio_d": "Her uygulamanın sesi %200’e kadar (Windows’ta açmanız gerekir), sessize alma, denge, canlı seviye ve kendi çıkış aygıtı.",
+  "f.audio_d": "Her uygulamanın sesi %200’e kadar (Windows’ta açmanız gerekir), sessize alma, denge, canlı seviye ve kendi çıkış aygıtı. Her uygulama ve tümü için 10 bantlı ekolayzer (macOS) ve satırlar ya da dikey kanallar halinde bir mikser.",
   "f.awake": "Uyanık tut",
   "f.awake_d": "Açık olduğu sürece ekranı ve sistemi uyanık tutar.",
   "f.color": "Renk seçici",

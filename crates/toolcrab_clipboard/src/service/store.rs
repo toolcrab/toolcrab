@@ -73,8 +73,10 @@ impl Store {
         })
     }
 
-    /// Loads the saved entries. A missing file gives an empty history, and the files in
-    /// `images/` and `rich/` no entry owns are deleted, except those a kept
+    /// Loads the saved entries. A missing file gives an empty history, and the images and
+    /// formatting files in `images/` and `rich/` no entry owns are deleted (also those a crash
+    /// between a save and its deletes left behind, and the `.tmp` files of a write a crash cut
+    /// off), except those a kept
     /// `history.json.broken*` or `history.json.unread*` file may name; while one of them cannot
     /// be read as a history file of this version, nothing is deleted.
     ///
@@ -237,29 +239,39 @@ impl Store {
     /// Deletes these owned files (images, formatting); one already gone is not an error.
     pub fn delete_files(&self, files: &[String]) {
         for file in files {
-            let Some(path) = self.owned_path(file) else {
-                continue;
-            };
-            if let Err(error) = fs::remove_file(&path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                log::warn!("cannot delete {}: {error}", path.display());
+            if let Some(path) = self.owned_path(file) {
+                remove(&path);
             }
         }
     }
 
-    /// Deletes the files in `images/` and `rich/` that no entry owns and `used` does not hold.
+    /// Deletes the store's own files (`.png` in `images/`, `.rtf` / `.html` in `rich/`, and their
+    /// `.tmp` forms a crash during a write leaves) that no entry owns and `used` does not hold;
+    /// any other file there stays. Only safe while no payload write is under way.
     fn delete_orphan_files(&self, entries: &[Entry], mut used: HashSet<String>) {
         used.extend(entries.iter().flat_map(Entry::owned_files));
-        for dir in [self.images_dir(), self.rich_dir()] {
+        let own: [(PathBuf, &[&str]); 2] = [
+            (self.images_dir(), &[".png"]),
+            (self.rich_dir(), &[".rtf", ".html"]),
+        ];
+        for (dir, extensions) in own {
             let Ok(dir) = fs::read_dir(dir) else {
                 continue;
             };
-            let orphans: Vec<String> = dir
-                .filter_map(|item| item.ok()?.file_name().into_string().ok())
-                .filter(|name| !used.contains(name))
-                .collect();
-            self.delete_files(&orphans);
+            for item in dir.filter_map(Result::ok) {
+                let Ok(name) = item.file_name().into_string() else {
+                    continue;
+                };
+                let target = name.strip_suffix(TEMP_SUFFIX).unwrap_or(&name);
+                if is_plain_name(target)
+                    && extensions
+                        .iter()
+                        .any(|extension| target.ends_with(extension))
+                    && !used.contains(&name)
+                {
+                    remove(&item.path());
+                }
+            }
         }
     }
 
@@ -299,6 +311,18 @@ pub fn is_stored_image(images_dir: &Path, path: &Path) -> bool {
             (Ok(dir), Ok(file)) => file.parent() == Some(dir.as_path()) && file.is_file(),
             _ => false,
         }
+}
+
+/// The suffix `write_atomically` adds to the temp file it writes beside its target.
+const TEMP_SUFFIX: &str = ".tmp";
+
+/// Deletes the file at `path`; one already gone is not an error.
+fn remove(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("cannot delete {}: {error}", path.display());
+    }
 }
 
 /// A single file name that stays in its directory (no separator, not hidden, not `.`/`..`).

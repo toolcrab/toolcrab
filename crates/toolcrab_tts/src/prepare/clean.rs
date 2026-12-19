@@ -34,6 +34,27 @@ fn invisible(c: char) -> bool {
     )
 }
 
+/// A control character other than `\n` and `\t`: never reaches the engine, which refuses a NUL.
+fn control(c: char) -> bool {
+    c.is_control() && c != '\n' && c != '\t'
+}
+
+/// Characters of the terminal control sequence at the start of `chars` (`ESC [`, parameter bytes,
+/// a final byte, as in `\x1b[0m`); 0 when there is none.
+fn escape_len(chars: &[char]) -> usize {
+    if chars.first() != Some(&'\u{1B}') || chars.get(1) != Some(&'[') {
+        return 0;
+    }
+    let body = chars[2..]
+        .iter()
+        .take_while(|c| ('!'..='?').contains(*c))
+        .count();
+    match chars.get(2 + body) {
+        Some(c) if ('@'..='~').contains(c) => body + 3,
+        _ => 0,
+    }
+}
+
 const JOINER: char = '\u{200D}';
 
 /// Whether `c` is dropped between `before` and `after`: an [`invisible`] character anywhere, the
@@ -89,7 +110,8 @@ enum Block {
 /// not end with a comma, semicolon or hyphen (a heading or a title without a mark); a heading and
 /// a list item are paragraphs of their own. A line break after a soft hyphen between two letters
 /// joins the word; any other line break is a space. `\r\n`, `\r`,
-/// U+2028 and U+2029 break lines as `\n` does.
+/// U+2028 and U+2029 break lines as `\n` does. A terminal control sequence (`\x1b[0m`) is
+/// dropped; any other control character but `\n` and `\t` is a space.
 pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
     let lines = lines(text);
     let bodies: Vec<&str> = lines
@@ -149,16 +171,24 @@ pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
         }
         let at = start + skip;
         let all: Vec<char> = content.chars().collect();
+        let mut escape = 0;
         current.extend(
             content
                 .char_indices()
                 .enumerate()
                 .filter(|&(n, (_, c))| {
+                    if escape == 0 {
+                        escape = escape_len(&all[n..]);
+                    }
+                    if escape > 0 {
+                        escape -= 1;
+                        return false;
+                    }
                     let before = n.checked_sub(1).map(|n| all[n]);
                     !dropped(before, c, all.get(n + 1).copied())
                 })
                 .map(|(_, (i, c))| Ch {
-                    c,
+                    c: if control(c) { ' ' } else { c },
                     start: at + i,
                     end: at + i + c.len_utf8(),
                     escaped: false,
@@ -479,20 +509,26 @@ fn is_url(word: &str) -> bool {
         .any(|scheme| lower.starts_with(scheme) && lower.len() > scheme.len())
 }
 
-/// A path by its look: rooted (`/`, `~/`, `./`, `../`, `C:\`), with a backslash, or with a slash
-/// and a file extension at the end. `и/или` and `km/h` are not paths.
+/// A path by its look: rooted (`/`, `~/`, `./`, `../`, `C:\`), with a backslash, a domain then a
+/// slash (`example.com/setup.exe`, see [`is_domain`]), or a folder (a segment with no dot but a leading one) then a
+/// slash and a name with a file extension that has a letter (`src/main.rs`). `и/или`, `km/h`,
+/// `1/2.5` and `Node.js/Vue.js` are not paths.
 fn is_path(word: &str) -> bool {
     let bytes = word.as_bytes();
     let drive = bytes.len() > 2
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/');
-    let extension = word.rsplit_once('/').is_some_and(|(_, name)| {
-        name.rsplit_once('.').is_some_and(|(stem, ext)| {
-            !stem.is_empty()
-                && (1..=5).contains(&ext.len())
-                && ext.chars().all(char::is_alphanumeric)
-        })
+    let extension = word.rsplit_once('/').is_some_and(|(folders, name)| {
+        folders
+            .split('/')
+            .any(|folder| !folder.is_empty() && !folder.chars().skip(1).any(|c| c == '.'))
+            && name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                !stem.is_empty()
+                    && (1..=5).contains(&ext.len())
+                    && ext.chars().all(char::is_alphanumeric)
+                    && ext.chars().any(char::is_alphabetic)
+            })
     });
     ["/", "~/", "./", "../"]
         .iter()
@@ -500,6 +536,45 @@ fn is_path(word: &str) -> bool {
         || drive
         || word.contains('\\')
         || extension
+        || word
+            .split_once('/')
+            .is_some_and(|(host, _)| is_domain(host))
+}
+
+/// Top-level domains a host may end with. Ones that are also common file extensions or
+/// abbreviations (`md`, `rs`, `py`, `sh`, `js`, `ts`, `go`, `cc`, `so`, `zip`, `mov`) are left out:
+/// a word that looks like an address with one of them is read, not dropped.
+const TOP_DOMAINS: &[&str] = &[
+    "com", "org", "net", "io", "dev", "app", "ai", "co", "me", "info", "edu", "gov", "biz", "pro",
+    "xyz", "site", "online", "tech", "tv", "ru", "ua", "by", "kz", "uz", "ge", "am", "az", "lt",
+    "lv", "ee", "de", "uk", "us", "eu", "fr", "es", "it", "pl", "nl", "be", "ch", "at", "se", "fi",
+    "cz", "ca", "jp", "cn", "kr", "tr", "br", "il", "рф", "укр", "бел", "рус", "срб", "қаз",
+];
+
+/// Lower-case labels joined by dots, the last one a known top-level domain ([`TOP_DOMAINS`]),
+/// optionally followed by a port: `example.com`, `sub.example.co.uk`, `example.com:8080`. A capital
+/// (`Node.js`), a digit at the end (`v1.2`) or an unknown last label (`тыс.руб`, `file.txt`) make
+/// it a name, not a domain.
+fn is_domain(host: &str) -> bool {
+    let name = match host.split_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        Some(_) => return false,
+        None => host,
+    };
+    let labels: Vec<&str> = name.split('.').collect();
+    let Some((&top, rest)) = labels.split_last() else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.iter().all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|c| c == '-' || (c.is_alphanumeric() && !c.is_uppercase()))
+        })
+        && TOP_DOMAINS.contains(&top)
 }
 
 /// Emphasis, strike-through and code marks removed; `_` between letters becomes a space. Escaped
@@ -1009,7 +1084,7 @@ mod tests {
 
     #[test]
     fn urls_and_paths_removed() {
-        let cases: [(&str, &[&str]); 8] = [
+        let cases: [(&str, &[&str]); 27] = [
             (
                 "Сайт https://example.com/a?b=c тут.",
                 &["Сайт \u{E000} тут."],
@@ -1017,10 +1092,68 @@ mod tests {
             ("(см. www.example.com).", &["(см. \u{E000})."]),
             ("Открой /etc/hosts.", &["Открой."]),
             ("Файл src/main.rs и ~/notes тоже.", &["Файл и тоже."]),
+            ("Файл папка/отчёт.docx и ёлка/файл.txt", &["Файл и"]),
             (r"Путь C:\Users\me\a.txt есть", &["Путь есть"]),
             ("Дробь 1/2, и/или km/h.", &["Дробь 1/2, и/или km/h."]),
+            (
+                "Это and/or, 24/7 и TCP/IP.",
+                &["Это and/or, 24/7 и TCP/IP."],
+            ),
+            (
+                "Сравнили Node.js/Deno.js и Next.js/Vue.js.",
+                &["Сравнили Node.js/Deno.js и Next.js/Vue.js."],
+            ),
+            (
+                "Версии v1.2/1.3, доли 1/2.5 и 0.5/1.0.",
+                &["Версии v1.2/1.3, доли 1/2.5 и 0.5/1.0."],
+            ),
+            (
+                "Раз docs/v1.2/notes.md два .config/app.toml три data/2024.csv и a/b/c.txt.",
+                &["Раз два три и."],
+            ),
+            (
+                "Пути /usr/local/bin/tool.sh и ~/notes/todo.md.",
+                &["Пути и."],
+            ),
             ("Файл `./run.sh` готов", &["Файл готов"]),
             ("Это https: и http://", &["Это https: и http://"]),
+            (
+                "Скачай example.com/setup.exe или github.io/index.html.",
+                &["Скачай или."],
+            ),
+            (
+                "Там sub.example.co.uk/a/b и example.com/ тоже.",
+                &["Там и тоже."],
+            ),
+            ("Сайт пример.рф/файл.txt тут.", &["Сайт тут."]),
+            ("Сайт example.com тут.", &["Сайт example.com тут."]),
+            (
+                "Файлы README.md/LICENSE и node.js/vue.js.",
+                &["Файлы README.md/LICENSE и node.js/vue.js."],
+            ),
+            ("Доли 1.5/2.5 и т.е./т.к.", &["Доли 1.5/2.5 и т.е./т.к."]),
+            (
+                "Цена 5 тыс.руб/мес, 2 млн.руб/год, 10 тыс.шт/год и 3 тис.грн/міс.",
+                &["Цена 5 тыс.руб/мес, 2 млн.руб/год, 10 тыс.шт/год и 3 тис.грн/міс."],
+            ),
+            (
+                "Сравни file.txt/other.txt и config.yaml/config.json.",
+                &["Сравни file.txt/other.txt и config.yaml/config.json."],
+            ),
+            (
+                "Код main.rs/lib.rs, run.sh/app.py, notes.md/todo.md и index.js/index.ts.",
+                &["Код main.rs/lib.rs, run.sh/app.py, notes.md/todo.md и index.js/index.ts."],
+            ),
+            (
+                "Адрес example.COM/x, localhost/x и foo.bar/baz.",
+                &["Адрес example.COM/x, localhost/x и foo.bar/baz."],
+            ),
+            ("Сервер example.com:8080/x тут.", &["Сервер тут."]),
+            (
+                "Порт example.com:/x и example.com:80a/x.",
+                &["Порт example.com:/x и example.com:80a/x."],
+            ),
+            ("Сайты shop.example.de/a и мой.сайт.укр/б.", &["Сайты и."]),
         ];
         for (text, expected) in cases {
             assert_eq!(cleaned(text), expected, "{text:?}");
@@ -1062,6 +1195,33 @@ mod tests {
         assert_eq!(&text[prepared(text, &RU)[0].source.clone()], "Заголовок");
         let text = "Раз\u{2028}два.";
         assert_eq!(&text[prepared(text, &RU)[0].source.clone()], text);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_engine() {
+        let cases: [(&str, &[&str]); 14] = [
+            ("\0Привет", &["Привет"]),
+            ("При\0вет", &["При вет"]),
+            ("Раз\0два", &["Раз два"]),
+            ("Раз \0 два", &["Раз два"]),
+            ("Конец.\0", &["Конец."]),
+            ("Раз.\r\nДва.", &["Раз.", "Два."]),
+            ("Раз\r\nдва", &["Раз два"]),
+            ("\x1b[31mERROR\x1b[0m: диск", &["ERROR: диск"]),
+            ("\x1b[1;32mok\x1b[m готово", &["ok готово"]),
+            ("Раз\x1bдва \x1b[ три", &["Раз два [ три"]),
+            ("Раз\x07\x08\x7f\u{85}\u{9b}два", &["Раз два"]),
+            ("Раз\tдва", &["Раз два"]),
+            ("\0\x01\x1b\x7f", &[]),
+            ("\x1b[0m", &[]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+        let text = "\x1b[1mРаз\x1b[0m\0два.";
+        let piece = &prepared(text, &RU)[0];
+        assert_eq!(piece.text, "Раз два.");
+        assert_eq!(&text[piece.source.clone()], "Раз\x1b[0m\0два.");
     }
 
     #[test]

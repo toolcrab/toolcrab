@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use toolcrab_fetch::set::{self, Downloads, Fetch, ModelState, Report};
-use toolcrab_llm::ModelKind;
+use toolcrab_llm::{ModelKind, Options};
 
 use crate::catalog::{self, Keep, TEXT_DIR, TEXT_MODELS};
 use crate::holder::TextHolder;
@@ -413,19 +413,21 @@ impl TextService {
         result
     }
 
-    /// The answer of the chosen model to `user` under the instruction `system`, each piece to
-    /// `on_piece` as it grows; waits for an answer that runs. `RewriteError::NoModel` while
-    /// stopped, `RewriteError::Cancelled` soon after `cancel` is set, also while it waits.
+    /// The answer of the chosen model to `user` under the instruction `system`, generated with
+    /// `opts` (`actions::options`), each piece to `on_piece` as it grows; waits for an answer
+    /// that runs. `RewriteError::NoModel` while stopped, `RewriteError::Cancelled` soon after
+    /// `cancel` is set, also while it waits.
     pub fn run(
         &self,
         system: &str,
         user: &str,
+        opts: &Options,
         on_piece: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<String, RewriteError> {
         let (holder, _) = lock(&self.0.state).holder().ok_or(RewriteError::NoModel)?;
         holder
-            .run(system, user, on_piece, cancel)
+            .run(system, user, opts, on_piece, cancel)
             .map_err(rewrite_error)
     }
 }
