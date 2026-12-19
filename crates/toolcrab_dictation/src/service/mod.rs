@@ -46,10 +46,8 @@ pub use running::{ActionFailure, PARTIAL_EVERY_MS, Running};
 pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
 pub use text_model::Keep;
+pub use toolcrab_fetch::set::{DownloadFailure, FailureCause, Fetch, HttpFetch, ModelState};
 pub use toolcrab_llm::ModelKind;
-pub use toolcrab_speech::download::set::{
-    DownloadFailure, FailureCause, Fetch, HttpFetch, ModelState,
-};
 pub use toolcrab_text_service::actions;
 pub use toolcrab_text_service::catalog as text_model;
 pub use toolcrab_text_service::holder;
@@ -73,12 +71,12 @@ use toolcrab_core::duck::{DuckHold, Ducking};
 use toolcrab_core::notice::{
     Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Tone,
 };
+use toolcrab_fetch::DownloadError;
+use toolcrab_fetch::set::Downloads;
 use toolcrab_platform::Sounder;
 use toolcrab_speech::arbiter::{Arbiter, Floor, RecordingOn, Refused, Voice};
 use toolcrab_speech::capture::Capture;
 use toolcrab_speech::capture_cpal::{CaptureError, CpalCapture};
-use toolcrab_speech::download::DownloadError;
-use toolcrab_speech::download::set::Downloads;
 use toolcrab_speech::engine::{Recognizer, Vad};
 use toolcrab_speech::filter::replaces;
 use toolcrab_speech::language::MIN_CONFIDENCE;

@@ -5,8 +5,8 @@ use std::fmt;
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
-use toolcrab_speech::download::File;
-use toolcrab_speech::download::set::{self, Report};
+use toolcrab_fetch::File;
+use toolcrab_fetch::set::{self, Report};
 use toolcrab_speech::models::{MODELS, Model};
 
 use super::{Error, Msg};

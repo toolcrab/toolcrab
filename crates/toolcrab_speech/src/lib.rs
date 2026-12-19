@@ -8,7 +8,6 @@ pub mod capture;
 pub mod capture_cpal;
 pub mod cue;
 pub mod cut;
-pub mod download;
 pub mod engine;
 pub mod filter;
 pub mod heard;

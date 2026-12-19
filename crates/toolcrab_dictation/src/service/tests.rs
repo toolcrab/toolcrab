@@ -443,7 +443,7 @@ pub(crate) fn install(dir: &Path, model: &Model) {
 impl Fetch for FakeFetch {
     fn fetch(
         &self,
-        file: &toolcrab_speech::download::File,
+        file: &toolcrab_fetch::File,
         dir: &Path,
         cancel: &AtomicBool,
         progress: &dyn Fn(u64, u64),
