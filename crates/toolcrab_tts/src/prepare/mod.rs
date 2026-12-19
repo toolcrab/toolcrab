@@ -439,10 +439,42 @@ impl Item {
 struct Measure {
     chars: usize,
     units: usize,
+    /// Vowel letters.
     syllables: usize,
+    /// Syllables the letter names of the finished [`Word::spelled`] words add to their vowels.
+    spelled: usize,
+    /// The word being read, its letters so far.
+    word: Word,
+    /// A lower-case letter seen: without one the text is shouted and no word is spelled.
+    lowercase: bool,
     ends: usize,
     clauses: usize,
     last: char,
+}
+
+/// The letters of one word, as [`Measure`] reads them.
+#[derive(Default, Clone, Copy)]
+struct Word {
+    letters: usize,
+    vowels: usize,
+    last_vowel: bool,
+    /// A letter that is not a capital.
+    mixed: bool,
+    /// Two consonants or two vowels in a row.
+    clustered: bool,
+}
+
+impl Word {
+    /// Syllables added when the word is spoken as letter names, one per letter: all capitals, 2
+    /// to 5 letters, and two consonants or two vowels in a row (`ФСБ`, `США`, `FBI`, `CIA`); a
+    /// word that alternates them (`NASA`, `НАТО`, `ВУЗ`) reads as a word.
+    fn spelled(&self) -> usize {
+        if !self.mixed && (2..=5).contains(&self.letters) && self.clustered {
+            self.letters - self.vowels
+        } else {
+            0
+        }
+    }
 }
 
 impl Measure {
@@ -459,8 +491,21 @@ impl Measure {
         } else {
             1
         };
-        if c.to_lowercase().any(|c| VOWELS.contains(c)) {
+        let vowel = c.to_lowercase().any(|c| VOWELS.contains(c));
+        if vowel {
             self.syllables += 1;
+        }
+        if c.is_alphabetic() {
+            let word = &mut self.word;
+            word.clustered |= word.letters > 0 && vowel == word.last_vowel;
+            word.letters += 1;
+            word.vowels += usize::from(vowel);
+            word.last_vowel = vowel;
+            word.mixed |= !c.is_uppercase();
+            self.lowercase |= c.is_lowercase();
+        } else {
+            self.spelled += self.word.spelled();
+            self.word = Word::default();
         }
         if END_MARKS.contains(&c) && !END_MARKS.contains(&self.last) {
             self.ends += 1;
@@ -476,12 +521,21 @@ impl Measure {
     fn seconds(&self, language: Language, speed: f64) -> Option<f64> {
         let rate = syllables_per_second(language)?;
         Some(
-            (self.syllables as f64 / rate
+            (self.spoken_syllables() as f64 / rate
                 + END_PAUSE * self.ends as f64
                 + CLAUSE_PAUSE * self.clauses as f64)
                 / speed
                 + TAIL,
         )
+    }
+
+    /// The vowels and, unless the text is shouted, the letter names of spelled words.
+    fn spoken_syllables(&self) -> usize {
+        if self.lowercase {
+            self.syllables + self.spelled + self.word.spelled()
+        } else {
+            self.syllables
+        }
     }
 
     fn fits(&self, language: Language, speed: f64) -> bool {
@@ -1359,6 +1413,43 @@ pub(crate) mod tests {
         );
         let written = Measure::of(text).seconds(Language::Ru, 1.0).unwrap();
         assert!(pieces[0].duration.unwrap() > written + 1.0, "{pieces:?}");
+    }
+
+    #[test]
+    fn a_spelled_capital_word_gets_its_letter_names() {
+        let cases = [
+            ("ФСБ и МВД РФ сообщили", 13),
+            ("в США", 3),
+            ("The FBI said", 6),
+            ("вот FBI", 4),
+            ("МВД-шник", 4),
+            ("NASA said", 4),
+            ("НАТО и ВУЗ", 4),
+            ("Москва", 2),
+            ("Hello", 2),
+            ("STOP THE WAR", 3),
+            ("Press STOP now", 6),
+            ("Я", 1),
+            ("I am", 2),
+            ("ФСБшник", 1),
+            ("РФ и", 3),
+            ("БВГДЖ и", 6),
+            ("БВГДЖЗ и", 1),
+            ("ЮНЕСКО и", 4),
+        ];
+        for (text, syllables) in cases {
+            assert_eq!(Measure::of(text).spoken_syllables(), syllables, "{text:?}");
+            assert!(syllables >= Measure::of(text).syllables, "{text:?}");
+        }
+        let text = "ФСБ и МВД РФ сообщили.";
+        let pieces = prepared(text, &RU);
+        assert_eq!(texts(&pieces), [text]);
+        let vowels =
+            Measure::of(text).syllables as f64 / syllables_per_second(Language::Ru).unwrap();
+        assert!(
+            pieces[0].duration.unwrap() > vowels + END_PAUSE + TAIL + 1.0,
+            "{pieces:?}"
+        );
     }
 
     #[test]

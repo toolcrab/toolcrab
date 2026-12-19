@@ -17,6 +17,10 @@ pre-release.
 - Read aloud: words such as `Node.js/Vue.js`, `v1.2/1.3` or `1/2.5` are read again instead of
   being dropped as file paths. A path such as `src/main.rs` or `~/notes/todo.md` is still left
   out.
+- Read aloud (Russian, Ukrainian, English): an abbreviation spoken letter by letter, such as
+  ФСБ, США or FBI, no longer comes out rushed or cut off: its piece gets time for each letter
+  name. A word in capitals that reads as a word (NASA, НАТО) and a text written all in capitals
+  keep the time they had.
 
 ## [0.4.0] - 2026-12-19
 
