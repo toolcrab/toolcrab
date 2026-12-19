@@ -1,4 +1,5 @@
-//! Keep the Mac awake while it is switched on (a quick-strip button, a command, the CLI and MCP).
+//! Keep the computer awake (`toolcrab_platform::keep_awake`) while it is switched on (a
+//! quick-strip button, a command, the CLI and MCP).
 //! `service` holds the logic and must not import gpui; `ui` holds the quick-strip button.
 
 pub mod service;

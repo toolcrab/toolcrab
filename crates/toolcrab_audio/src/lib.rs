@@ -1,5 +1,8 @@
-//! Per-app audio feature: lists the apps that use audio and changes their volume with Core
-//! Audio process taps. `service` holds the logic (no gpui); `ui` is the popover's mixer.
+//! Per-app audio feature: lists the apps that use audio and sets their volume, mute and balance
+//! through `toolcrab_platform` on macOS, Linux and Windows; an app's output device and the
+//! per-app and master equalizers only where the system offers them (`app_output`,
+//! `app_equalizer`). `service` holds the logic (no gpui); `commands` the `audio.*` commands;
+//! `ui` the mixer as rows or strips (the tray panel always shows rows).
 
 mod commands;
 pub mod service;

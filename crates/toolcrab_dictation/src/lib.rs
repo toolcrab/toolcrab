@@ -1,7 +1,8 @@
 //! Dictation: speech recorded from the microphone, turned into text on this machine and copied
 //! or pasted into the app in front. Every dictation keeps its text; its audio is kept for
 //! `audio_days`. Stored under `<app data>/dictation/`, the speech models under
-//! `<app data>/models/` and the text models in its `text/`, which is kept out of backups. `service` holds the logic and must not
+//! `<app data>/models/`, which is kept out of backups; the text models in its `text/` belong to
+//! the text model service (`toolcrab_text_service`, run by the Text module). `service` holds the logic and must not
 //! import gpui; `ui` holds what the app shows: the section (popover, island, main window), the
 //! quick-strip button, the recording panel, the hotkey, the tray mark and the settings page.
 

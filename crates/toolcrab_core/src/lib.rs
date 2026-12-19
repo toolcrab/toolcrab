@@ -3,8 +3,9 @@
 //! registry that describes them, a safe file write, a kept or moved-aside copy of a broken file, the config migrations (`migrate`),
 //! a feature's versioned JSON file (`VersionedFile`), the watcher `lease` of a sampler thread and
 //! the `notice` channel from features to the closed island and the `duck` hold that lowers
-//! other apps while one records.
-//! Knows nothing about UI or the OS.
+//! other apps while one records, the shared watch and read of selections in other apps and the
+//! press of an app's own Copy (`selection`), and a stored choice of items from a list (`choice`).
+//! Knows nothing about UI, and reaches the OS only through `toolcrab_platform`.
 
 pub mod choice;
 mod commands;

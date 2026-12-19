@@ -2,7 +2,9 @@
 //! (`toolcrab_text_service::service::TextService`), which it starts and stops, and of its
 //! `[text]` settings (which model, how long it stays in memory) and of the text model's commands
 //! (its status, download, cancel and deletion). Dictation's text actions run on that service
-//! while this module runs.
+//! while this module runs. It also owns Translate (`text.translate`) and Summarize
+//! (`text.summarize`) at a selection, the window they open (`window`) and the remembered
+//! `translate_to` language.
 
 mod settings;
 #[cfg(test)]
