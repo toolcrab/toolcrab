@@ -44,8 +44,8 @@ far below it.
 
 ## Cargo profiles
 
-Today `Cargo.toml` has no `[profile.*]` section, so Cargo's defaults apply. CI sets
-`CARGO_PROFILE_DEV_DEBUG=0`. Planned for 0.4.1:
+`Cargo.toml` sets two profiles; everything else is Cargo's defaults. CI sets
+`CARGO_PROFILE_DEV_DEBUG=0`, which overrides the dev setting there.
 
 ```toml
 [profile.dev]

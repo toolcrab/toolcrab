@@ -23,8 +23,8 @@ new code are in [performance.md](performance.md); how to measure is in
 | Release builds for everything shipped | `packaging/`, `scripts/bundle.sh --release` | in the code |
 | Clipboard cards: cut the preview to what a card shows, compute the card content once, cache matching indexes as the popover list does | `card_lines_styled`, `card_content`, `ClipboardCards::visible` | planned for 0.4.1 |
 | Clipboard search: normalize the query once per search | `matches` in `toolcrab_clipboard/src/service/search.rs` | planned for 0.4.1 |
-| `[profile.dev] debug = "line-tables-only"` (smaller dev builds; panics keep file and line) | `Cargo.toml` | planned for 0.4.1 |
-| `[profile.profiling] inherits = "release"` with line tables, for profilers | `Cargo.toml` | planned for 0.4.1 |
+| `[profile.dev] debug = "line-tables-only"` (smaller dev builds; panics keep file and line) | `Cargo.toml` | in the code |
+| `[profile.profiling] inherits = "release"` with line tables, for profilers | `Cargo.toml` | in the code |
 | First criterion benches: `Equalizer::process`, `card_lines_styled`, clipboard search, `Resampler::push` | `benches/` in the owning crates | planned for 0.4.1 |
 | Paused read-aloud feeder parks without a timeout instead of waking every 10 ms | feeder loop in `speech_player.rs` | planned for 0.4.1 |
 | CI saves the Rust cache only from `main` (`save-if`), to stay under the 10 GB cache limit | `.github/workflows/ci.yml` | planned for 0.4.1 |
