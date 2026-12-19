@@ -14,6 +14,9 @@ pre-release.
 - Read aloud: a text with a NUL or another control character (copied from a terminal, a PDF or
   a hex viewer) no longer stops the reading as refused. Terminal colour codes such as `\x1b[0m`
   are skipped, and any other control character but a line break or a tab is read as a space.
+- Read aloud: words such as `Node.js/Vue.js`, `v1.2/1.3` or `1/2.5` are read again instead of
+  being dropped as file paths. A path such as `src/main.rs` or `~/notes/todo.md` is still left
+  out.
 
 ## [0.4.0] - 2026-12-19
 

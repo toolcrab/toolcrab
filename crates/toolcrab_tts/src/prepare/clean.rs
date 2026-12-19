@@ -509,20 +509,25 @@ fn is_url(word: &str) -> bool {
         .any(|scheme| lower.starts_with(scheme) && lower.len() > scheme.len())
 }
 
-/// A path by its look: rooted (`/`, `~/`, `./`, `../`, `C:\`), with a backslash, or with a slash
-/// and a file extension at the end. `и/или` and `km/h` are not paths.
+/// A path by its look: rooted (`/`, `~/`, `./`, `../`, `C:\`), with a backslash, or a folder
+/// (a segment with no dot but a leading one) then a slash and a name with a file extension that
+/// has a letter (`src/main.rs`). `и/или`, `km/h`, `1/2.5` and `Node.js/Vue.js` are not paths.
 fn is_path(word: &str) -> bool {
     let bytes = word.as_bytes();
     let drive = bytes.len() > 2
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/');
-    let extension = word.rsplit_once('/').is_some_and(|(_, name)| {
-        name.rsplit_once('.').is_some_and(|(stem, ext)| {
-            !stem.is_empty()
-                && (1..=5).contains(&ext.len())
-                && ext.chars().all(char::is_alphanumeric)
-        })
+    let extension = word.rsplit_once('/').is_some_and(|(folders, name)| {
+        folders
+            .split('/')
+            .any(|folder| !folder.is_empty() && !folder.chars().skip(1).any(|c| c == '.'))
+            && name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                !stem.is_empty()
+                    && (1..=5).contains(&ext.len())
+                    && ext.chars().all(char::is_alphanumeric)
+                    && ext.chars().any(char::is_alphabetic)
+            })
     });
     ["/", "~/", "./", "../"]
         .iter()
@@ -1039,7 +1044,7 @@ mod tests {
 
     #[test]
     fn urls_and_paths_removed() {
-        let cases: [(&str, &[&str]); 8] = [
+        let cases: [(&str, &[&str]); 14] = [
             (
                 "Сайт https://example.com/a?b=c тут.",
                 &["Сайт \u{E000} тут."],
@@ -1047,8 +1052,29 @@ mod tests {
             ("(см. www.example.com).", &["(см. \u{E000})."]),
             ("Открой /etc/hosts.", &["Открой."]),
             ("Файл src/main.rs и ~/notes тоже.", &["Файл и тоже."]),
+            ("Файл папка/отчёт.docx и ёлка/файл.txt", &["Файл и"]),
             (r"Путь C:\Users\me\a.txt есть", &["Путь есть"]),
             ("Дробь 1/2, и/или km/h.", &["Дробь 1/2, и/или km/h."]),
+            (
+                "Это and/or, 24/7 и TCP/IP.",
+                &["Это and/or, 24/7 и TCP/IP."],
+            ),
+            (
+                "Сравнили Node.js/Deno.js и Next.js/Vue.js.",
+                &["Сравнили Node.js/Deno.js и Next.js/Vue.js."],
+            ),
+            (
+                "Версии v1.2/1.3, доли 1/2.5 и 0.5/1.0.",
+                &["Версии v1.2/1.3, доли 1/2.5 и 0.5/1.0."],
+            ),
+            (
+                "Раз docs/v1.2/notes.md два .config/app.toml три data/2024.csv и a/b/c.txt.",
+                &["Раз два три и."],
+            ),
+            (
+                "Пути /usr/local/bin/tool.sh и ~/notes/todo.md.",
+                &["Пути и."],
+            ),
             ("Файл `./run.sh` готов", &["Файл готов"]),
             ("Это https: и http://", &["Это https: и http://"]),
         ];
