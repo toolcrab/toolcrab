@@ -63,9 +63,10 @@ shipped release profile stays as it is. Do not change `opt-level`, `strip` or `p
 
 ## Benchmarks
 
-Benches use criterion as a dev-dependency of the crate that owns the function; the first ones
-arrive in 0.4.1. A quick one-off timing can still be an `#[ignore]` test with
-`std::time::Instant` and `std::hint::black_box`, run with `cargo test --release -- --ignored`.
+Benches use criterion as a dev-dependency of the crate that owns the function; the first ones,
+clipboard card previews and search, run with `cargo bench -p toolcrab_clipboard`. A quick
+one-off timing can still be an `#[ignore]` test with `std::time::Instant` and
+`std::hint::black_box`, run with `cargo test --release -- --ignored`.
 
 A bench lives in the crate that owns the function. In that crate's `Cargo.toml`:
 

@@ -21,11 +21,12 @@ new code are in [performance.md](performance.md); how to measure is in
 | One write per record instead of many small writes | `WavSink`, app and agent logs, IPC responses | in the code |
 | Large enum variants rejected | `clippy::large_enum_variant` through `-D warnings` in CI | in the code |
 | Release builds for everything shipped | `packaging/`, `scripts/bundle.sh --release` | in the code |
-| Clipboard cards: cut the preview to what a card shows, compute the card content once, cache matching indexes as the popover list does | `card_lines_styled`, `card_content`, `ClipboardCards::visible` | planned for 0.4.1 |
-| Clipboard search: normalize the query once per search | `matches` in `toolcrab_clipboard/src/service/search.rs` | planned for 0.4.1 |
+| Clipboard cards: cut the preview to what a card shows, compute the card content once, cache matching indexes as the popover list does | `card_lines_styled`, `card_content` in `toolcrab_clipboard/src/ui/cards_logic.rs`; `ClipboardCards::shown`, made by `shown_cards` | in the code |
+| Clipboard search: normalize the query once per search | `matches` in `toolcrab_clipboard/src/service/search.rs` | in the code |
 | `[profile.dev] debug = "line-tables-only"` (smaller dev builds; panics keep file and line) | `Cargo.toml` | in the code |
 | `[profile.profiling] inherits = "release"` with line tables, for profilers | `Cargo.toml` | in the code |
-| First criterion benches: `Equalizer::process`, `card_lines_styled`, clipboard search, `Resampler::push` | `benches/` in the owning crates | planned for 0.4.1 |
+| First criterion benches: `card_lines_styled` and clipboard search | `toolcrab_clipboard/benches/previews.rs` (`cargo bench -p toolcrab_clipboard`) | in the code |
+| Criterion benches of `Equalizer::process` and `Resampler::push` | `benches/` in the owning crates | planned for 0.4.1 |
 | Paused read-aloud feeder waits up to 1 s instead of waking every 10 ms (each change wakes it; an output error is seen within the second) | `PAUSED_TICK`, feeder loop in `speech_player.rs` | in the code |
 | CI saves the Rust cache only from `main` (`save-if`), to stay under the 10 GB cache limit | `.github/workflows/ci.yml`, `release.yml` | in the code |
 
