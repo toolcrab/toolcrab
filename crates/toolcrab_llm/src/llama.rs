@@ -20,8 +20,9 @@ use crate::ModelKind;
 use crate::clean::Stream;
 use crate::engine::{CONTEXT, Engine, Error, Options, Result, fit};
 
-/// The prompt is decoded in batches of this many tokens.
-const BATCH: usize = 2048;
+/// The prompt is decoded in batches of this many tokens; cancel is checked between them. A CPU
+/// build (no Metal) takes seconds per batch, so its batches are small to keep cancel prompt.
+const BATCH: usize = if cfg!(target_os = "macos") { 2048 } else { 256 };
 /// Every layer on the GPU where there is one; ignored by a CPU-only build.
 const GPU_LAYERS: u32 = 999;
 

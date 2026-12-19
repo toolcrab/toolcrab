@@ -45,6 +45,9 @@ pre-release.
   that room is refused at once with "The text is too long", and an answer that still runs out of
   room is kept as the result, with a line saying it is cut (Undo brings the text before back).
   This holds in the text window and for dictation's text actions.
+- Text actions (Linux, Windows): Cancel on a long text stops within a few seconds instead of
+  after one long model step, and quitting Toolcrab while a text action runs no longer freezes
+  the app: it waits at most two seconds for the action to stop.
 
 ## [0.4.0] - 2026-12-19
 

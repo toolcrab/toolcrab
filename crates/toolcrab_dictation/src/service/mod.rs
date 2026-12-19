@@ -1533,7 +1533,8 @@ impl DictationHandle {
 
     /// Ends the service: a recording stops and stays on disk as recording, a job is aborted
     /// and stays transcribing, so the next start recovers both; a download stops. Waits for
-    /// the threads; later calls give `Error::Stopped`.
+    /// the threads, for a text action at most `job::QUIT_WAIT`; later calls give
+    /// `Error::Stopped`.
     pub fn shutdown(&self) {
         let (reply, done) = mpsc::channel();
         if self.calls.send(Msg::Shutdown(reply)).is_ok() {

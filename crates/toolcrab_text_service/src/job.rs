@@ -3,9 +3,14 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use crate::prompt::RewriteError;
+
+/// How long quitting waits for a run to stop after its cancel: one model step on a CPU build.
+pub const QUIT_WAIT: Duration = Duration::from_secs(2);
 
 /// What a run reports, from its own thread: every piece of the answer as it comes, then the end.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +26,8 @@ pub enum Event {
 pub struct Job {
     cancel: Arc<AtomicBool>,
     thread: JoinHandle<()>,
+    /// Disconnects when the thread's work is over.
+    done: Receiver<()>,
 }
 
 impl Job {
@@ -36,12 +43,18 @@ impl Job {
     ) -> std::io::Result<Job> {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
+        let (alive, done) = mpsc::channel::<()>();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
+            let _alive = alive;
             let mut on_piece = |piece: &str| on_event(Event::Piece(piece.into()));
             let result = run(&mut on_piece, &flag);
             on_event(Event::End(result));
         })?;
-        Ok(Job { cancel, thread })
+        Ok(Job {
+            cancel,
+            thread,
+            done,
+        })
     }
 
     /// Asks the run to stop; it ends soon with `RewriteError::Cancelled`.
@@ -59,13 +72,23 @@ impl Job {
         self.cancel();
         let _ = self.thread.join();
     }
+
+    /// Cancels and waits at most `within` for the thread (`QUIT_WAIT` when the app quits);
+    /// whether it ended. A thread still running then is left to end on its own.
+    pub fn end_within(self, within: Duration) -> bool {
+        self.cancel();
+        match self.done.recv_timeout(within) {
+            Err(RecvTimeoutError::Timeout) => false,
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                let _ = self.thread.join();
+                true
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{self, Receiver};
-    use std::time::Duration;
-
     use super::*;
 
     const WAIT: Duration = Duration::from_secs(5);
@@ -156,6 +179,27 @@ mod tests {
         });
         job.end();
         assert!(finished.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn end_gives_up_after_its_bound_and_the_run_still_ends() {
+        let (job, rx) = start(|_, cancel| {
+            thread::sleep(Duration::from_millis(300));
+            match cancel.load(Ordering::Relaxed) {
+                true => Err(RewriteError::Cancelled),
+                false => Ok("done".into()),
+            }
+        });
+        let asked = std::time::Instant::now();
+        assert!(
+            !job.end_within(Duration::from_millis(20)),
+            "still in its long step"
+        );
+        assert!(
+            asked.elapsed() < Duration::from_millis(250),
+            "did not wait for it"
+        );
+        assert_eq!(events(&rx), [Event::End(Err(RewriteError::Cancelled))]);
     }
 
     #[test]

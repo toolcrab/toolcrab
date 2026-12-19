@@ -694,7 +694,8 @@ fn read_shown(cx: &mut App) {
     });
 }
 
-/// Ends the run in flight and waits for it, so none is mid-answer when the app exits.
+/// Cancels the run in flight and waits up to `job::QUIT_WAIT` for it, so none is mid-answer
+/// when the app exits unless one model step outlasts that wait; the app then exits without it.
 fn quit(cx: &mut App) {
     if !installed(cx) {
         return;
@@ -708,7 +709,12 @@ fn quit(cx: &mut App) {
     if view.read(cx).work.at_work.is_some() {
         log::debug!("text window: {id} cancelled by quit");
     }
-    job.end();
+    if !job.end_within(job::QUIT_WAIT) {
+        log::warn!(
+            "text window: {id} still running at quit after {:?}",
+            job::QUIT_WAIT
+        );
+    }
 }
 
 /// Closes the window when `event` closes it (`closes`), cancelling its run; an event while it

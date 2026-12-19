@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 
 use toolcrab_core::notice::{Glyph, Label, Notice};
-use toolcrab_text_service::job::Job;
+use toolcrab_text_service::job::{self, Job};
 
 use super::actions::{self, Action, SavedActions};
 use super::replacements;
@@ -110,9 +110,12 @@ impl Rewriting {
         self.chain.clear();
     }
 
-    /// Cancels and waits for the thread.
+    /// Cancels and waits up to `job::QUIT_WAIT` for the thread, so a shutdown does not wait on
+    /// a long model step; a thread still running ends on its own.
     pub(super) fn end(self) {
-        self.job.end();
+        if !self.job.end_within(job::QUIT_WAIT) {
+            log::warn!("dictation: a text action still running at shutdown");
+        }
     }
 }
 
