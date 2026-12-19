@@ -51,6 +51,10 @@ pre-release.
 - The buttons at a selection (macOS): dragging a web map or a page that pans with an open or
   closed hand cursor no longer brings a bar with Copy only when something was selected on the
   page before; a double click on such a map no longer brings it either.
+- Copy on select (macOS): a browser or an Electron app that was busy while Toolcrab switched
+  its Accessibility tree on no longer keeps that switch on after copy on select stops or
+  Toolcrab quits. Toolcrab now switches it off at the end even when the app did not answer,
+  asks once more when switching it off fails, and logs a warning if it still did not work.
 
 ## [0.4.0] - 2026-12-19
 

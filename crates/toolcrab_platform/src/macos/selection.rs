@@ -1294,47 +1294,113 @@ fn click_line(seen: &ClickSeen) -> String {
 /// Switches `flag` on in `pid` unless it is on already (set by VoiceOver or another tool,
 /// then never switched off by us); whether we switched it on.
 fn switch_on(trees: &Mutex<Trees>, pid: i32, flag: TreeFlag) -> bool {
-    let switched = set_on(trees, pid, flag);
-    if switched {
-        log::info!(
+    let taken = match ax::application(pid) {
+        Some(app) => set_on(
+            trees,
+            pid,
+            flag,
+            || ax::flag(&app, flag.name()),
+            |on| ax::set_flag(&app, flag.name(), on),
+        ),
+        None => Taken::No,
+    };
+    match taken {
+        Taken::Yes => log::info!(
             "copy on select: {} switched on in {}",
             flag.name(),
             app_name(pid)
-        );
-    } else {
+        ),
+        Taken::Unsure => log::warn!(
+            "copy on select: {} may be on in {}, which did not answer; switched off at the end",
+            flag.name(),
+            app_name(pid)
+        ),
+        Taken::No => {}
+    }
+    if taken != Taken::Yes {
         lock(trees).not_switched(pid);
     }
-    switched
+    taken == Taken::Yes
 }
 
-fn set_on(trees: &Mutex<Trees>, pid: i32, flag: TreeFlag) -> bool {
-    let Some(app) = ax::application(pid) else {
-        return false;
-    };
-    let is_on = || ax::attribute(&app, flag.name()).is_some_and(|on| ax::is_true(&on));
-    if is_on() {
-        return false;
+/// What setting a tree flag on in an app came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// It was on already, the app refused it, or the last holder stopped meanwhile.
+    No,
+    /// It is on now, and ours.
+    Yes,
+    /// It was off and the app answered neither the set nor the check after it: it may still
+    /// take the set, so it counts as ours and is switched off at the end.
+    Unsure,
+}
+
+/// Switches `flag` on in `pid`, recorded in `trees` unless it was on before: `read` tells the
+/// app's flag (`None` when it did not answer), `set` sets it and tells whether the app took it.
+fn set_on(
+    trees: &Mutex<Trees>,
+    pid: i32,
+    flag: TreeFlag,
+    read: impl Fn() -> Option<bool>,
+    set: impl Fn(bool) -> bool,
+) -> Taken {
+    let before = read();
+    if before == Some(true) {
+        return Taken::No;
     }
     // Chrome answers "not implemented" to the set yet takes it.
-    if !ax::set_flag(&app, flag.name(), true) && !is_on() {
-        return false;
+    let taken = if set(true) {
+        Taken::Yes
+    } else {
+        match read() {
+            Some(true) => Taken::Yes,
+            None if before == Some(false) => Taken::Unsure,
+            _ => Taken::No,
+        }
+    };
+    if taken != Taken::No && !lock(trees).switched_on(pid, flag) {
+        set_off(&read, &set, || std::thread::sleep(OFF_RETRY));
+        return Taken::No;
     }
-    if !lock(trees).switched_on(pid, flag) {
-        ax::set_flag(&app, flag.name(), false);
-        return false;
-    }
-    true
+    taken
 }
+
+/// How long `switch_off` waits before it asks a busy app a second time.
+const OFF_RETRY: Duration = Duration::from_millis(300);
 
 /// Switches `flag` back off in `pid`; nothing when the process has exited.
 fn switch_off(pid: i32, flag: TreeFlag) {
-    if let Some(app) = ax::application(pid) {
-        ax::set_flag(&app, flag.name(), false);
+    let Some(app) = ax::application(pid) else {
+        return;
+    };
+    let read = || ax::flag(&app, flag.name());
+    let set = |on| ax::set_flag(&app, flag.name(), on);
+    if set_off(read, set, || std::thread::sleep(OFF_RETRY)) {
         log::info!(
             "copy on select: {} switched off again in {}",
             flag.name(),
             app_name(pid)
         );
+    } else {
+        log::warn!(
+            "copy on select: {} may stay on in {}, which did not answer",
+            flag.name(),
+            app_name(pid)
+        );
+    }
+}
+
+/// Sets the flag off through `set`, a second time after `wait` when the app neither took it
+/// nor reads off (`read`); whether it is off.
+fn set_off(
+    read: impl Fn() -> Option<bool>,
+    set: impl Fn(bool) -> bool,
+    wait: impl FnOnce(),
+) -> bool {
+    let off = || set(false) || read() == Some(false);
+    off() || {
+        wait();
+        off()
     }
 }
 
@@ -2794,6 +2860,161 @@ mod tests {
             "stopped"
         );
         assert_eq!(lock(&trees).since(5), None);
+    }
+
+    /// An app's tree flag for `set_on` and `set_off`: `answers` false makes every read and set
+    /// time out (`None` / refused); `takes` whether a set it answers changes the flag.
+    struct FakeApp {
+        on: Cell<bool>,
+        answers: Cell<bool>,
+        takes: bool,
+        sets: Cell<usize>,
+    }
+
+    impl FakeApp {
+        fn new(on: bool, answers: bool, takes: bool) -> Self {
+            Self {
+                on: Cell::new(on),
+                answers: Cell::new(answers),
+                takes,
+                sets: Cell::new(0),
+            }
+        }
+
+        fn read(&self) -> Option<bool> {
+            self.answers.get().then(|| self.on.get())
+        }
+
+        fn set(&self, on: bool) -> bool {
+            self.sets.set(self.sets.get() + 1);
+            if !self.answers.get() || !self.takes {
+                return false;
+            }
+            self.on.set(on);
+            true
+        }
+
+        fn set_on(&self, trees: &Mutex<Trees>, pid: i32) -> Taken {
+            set_on(
+                trees,
+                pid,
+                TreeFlag::Manual,
+                || self.read(),
+                |on| self.set(on),
+            )
+        }
+    }
+
+    #[test]
+    fn a_flag_set_on_is_ours_and_switched_off_at_the_end() {
+        let trees = watched();
+        let app = FakeApp::new(false, true, true);
+        assert_eq!(app.set_on(&trees, 1), Taken::Yes);
+        assert!(app.on.get());
+        assert_eq!(lock(&trees).stop(), vec![(1, TreeFlag::Manual)]);
+    }
+
+    #[test]
+    fn a_set_and_a_check_that_time_out_on_a_flag_seen_off_are_switched_off_at_the_end() {
+        let trees = watched();
+        let app = FakeApp::new(false, true, true);
+        let read = || {
+            let told = app.read();
+            app.answers.set(false);
+            told
+        };
+        let taken = set_on(&trees, 2, TreeFlag::Enhanced, read, |on| app.set(on));
+        assert_eq!(taken, Taken::Unsure);
+        assert_eq!(lock(&trees).stop(), vec![(2, TreeFlag::Enhanced)]);
+    }
+
+    #[test]
+    fn a_flag_on_before_us_is_never_set_nor_recorded() {
+        let trees = watched();
+        let app = FakeApp::new(true, true, true);
+        assert_eq!(app.set_on(&trees, 3), Taken::No);
+        assert_eq!(app.sets.get(), 0, "not set");
+        assert!(lock(&trees).stop().is_empty(), "nothing to switch off");
+        assert!(app.on.get(), "left on");
+    }
+
+    #[test]
+    fn a_set_answered_with_an_error_counts_by_the_flag_read_after_it() {
+        let trees = watched();
+        let refuses = FakeApp::new(false, true, false);
+        assert_eq!(refuses.set_on(&trees, 4), Taken::No, "refused, reads off");
+        let chrome = FakeApp::new(false, true, false);
+        let set = |on: bool| {
+            chrome.on.set(on);
+            false
+        };
+        let taken = set_on(&trees, 5, TreeFlag::Enhanced, || chrome.read(), set);
+        assert_eq!(taken, Taken::Yes, "\"not implemented\", yet on");
+        assert_eq!(lock(&trees).stop(), vec![(5, TreeFlag::Enhanced)]);
+    }
+
+    #[test]
+    fn a_flag_not_seen_off_before_a_set_that_times_out_is_not_recorded() {
+        let trees = watched();
+        let app = FakeApp::new(false, false, true);
+        assert_eq!(app.set_on(&trees, 6), Taken::No);
+        assert!(lock(&trees).stop().is_empty());
+    }
+
+    #[test]
+    fn a_flag_set_on_after_the_last_holder_stopped_is_set_off_at_once() {
+        let trees = watched();
+        let app = FakeApp::new(false, true, true);
+        let set = |on: bool| {
+            if on {
+                lock(&trees).stop();
+            }
+            app.set(on)
+        };
+        assert_eq!(
+            set_on(&trees, 7, TreeFlag::Manual, || app.read(), set),
+            Taken::No
+        );
+        assert!(!app.on.get(), "off again");
+    }
+
+    #[test]
+    fn a_switch_off_the_app_takes_or_reads_off_is_not_retried() {
+        let app = FakeApp::new(true, true, true);
+        assert!(set_off(
+            || app.read(),
+            |on| app.set(on),
+            || panic!("retried")
+        ));
+        assert!(!app.on.get());
+        let refuses = FakeApp::new(false, true, false);
+        assert!(set_off(
+            || refuses.read(),
+            |on| refuses.set(on),
+            || panic!("retried")
+        ));
+    }
+
+    #[test]
+    fn a_switch_off_that_times_out_once_is_retried_after_the_wait() {
+        let app = FakeApp::new(true, false, true);
+        let waited = Cell::new(0);
+        let wait = || {
+            waited.set(waited.get() + 1);
+            app.answers.set(true);
+        };
+        assert!(set_off(|| app.read(), |on| app.set(on), wait));
+        assert_eq!((waited.get(), app.sets.get()), (1, 2));
+        assert!(!app.on.get());
+    }
+
+    #[test]
+    fn a_switch_off_that_times_out_twice_tells_it_failed() {
+        let app = FakeApp::new(true, false, true);
+        let waited = Cell::new(0);
+        let wait = || waited.set(waited.get() + 1);
+        assert!(!set_off(|| app.read(), |on| app.set(on), wait));
+        assert_eq!((waited.get(), app.sets.get()), (1, 2), "tried twice");
     }
 
     #[test]

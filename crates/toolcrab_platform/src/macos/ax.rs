@@ -10,6 +10,8 @@ pub(super) type CFTypeRef = *const c_void;
 pub(super) type AXError = i32;
 
 pub(super) const AX_SUCCESS: AXError = 0;
+/// `kAXErrorCannotComplete`: the app did not answer in time (busy or hung).
+const AX_CANNOT_COMPLETE: AXError = -25204;
 /// How long one question to an app may take, so a hung app cannot hold us.
 pub(super) const TIMEOUT: f32 = 0.25;
 
@@ -204,6 +206,20 @@ pub(super) fn settable(element: &Owned, name: &'static NSString) -> Option<bool>
     // SAFETY: as in `attribute`; `out` is a live Boolean slot.
     let error = unsafe { AXUIElementIsAttributeSettable(element.0, key(name), &raw mut out) };
     (error == AX_SUCCESS).then_some(out != 0)
+}
+
+/// Boolean attribute `name` of `element`; `None` when the app did not answer, `Some(false)`
+/// when it has no such attribute or no value.
+pub(super) fn flag(element: &Owned, name: &'static NSString) -> Option<bool> {
+    let mut out: CFTypeRef = ptr::null();
+    // SAFETY: as in `attribute`.
+    let error = unsafe { AXUIElementCopyAttributeValue(element.0, key(name), &raw mut out) };
+    let value = Owned::new(out);
+    match error {
+        AX_SUCCESS => Some(value.is_some_and(|value| is_true(&value))),
+        AX_CANNOT_COMPLETE => None,
+        _ => Some(false),
+    }
 }
 
 /// Whether `value` is the CFBoolean true.
