@@ -7,6 +7,11 @@ pre-release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Packages: THIRD-PARTY-LICENSES.txt now also holds the MIT licence texts of omnivoice.cpp and
+  its ggml, the speech engine of read aloud on macOS.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

@@ -2,7 +2,8 @@
 # Writes the licences of the Rust crates in the packages (with the vendored C and C++ code they
 # build) to <out>, from the repository root: a copy of $TOOLCRAB_LICENSES when that is set (the
 # release workflow generates the file once for all packages), else generated with cargo-about
-# from about.toml and packaging/about.hbs, the notice of the vendored CLDR rules after it.
+# from about.toml and packaging/about.hbs, the notices of the vendored CLDR rules and of
+# omnivoice.cpp and its ggml after it.
 #
 #   packaging/licenses.sh target/release/THIRD-PARTY-LICENSES.txt
 #
@@ -30,4 +31,14 @@ cargo about generate --workspace --locked --fail -c about.toml packaging/about.h
     printf '\n================================================================================\n'
     printf 'Unicode CLDR number spellout rules (crates/toolcrab_tts/data/rbnf)\n\n'
     cat crates/toolcrab_tts/data/rbnf/LICENSE-UNICODE.txt
+} >>"$out"
+# The macOS speech helper links omnivoice.cpp and its ggml fork, C++ code cargo-about does not see.
+# The helper is macOS-only, so packaging/windows/build-installer.ps1 does not write these.
+{
+    printf '\n================================================================================\n'
+    printf 'omnivoice.cpp (vendor/omnivoice.cpp), in the macOS speech helper toolcrab-tts\n\n'
+    cat vendor/omnivoice.cpp/LICENSE
+    printf '\n================================================================================\n'
+    printf 'ggml fork of omnivoice.cpp (vendor/omnivoice.cpp/ggml), in the macOS speech helper toolcrab-tts\n\n'
+    cat vendor/omnivoice.cpp/ggml/LICENSE
 } >>"$out"
