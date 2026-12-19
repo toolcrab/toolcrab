@@ -42,10 +42,8 @@ fn search(c: &mut Criterion) {
         .collect();
     c.bench_function("search/50 x 200 KB, 2 words", |b| {
         b.iter(|| {
-            entries
-                .iter()
-                .filter(|entry| matches_shown(entry, black_box("consectetur elit")))
-                .count()
+            let matches = matches_shown(black_box("consectetur elit"));
+            entries.iter().filter(|entry| matches(entry)).count()
         })
     });
 }

@@ -10,9 +10,27 @@
 
 use super::history::{Entry, EntryKind};
 
-/// True when `entry` matches `query` (an empty or blank query matches everything).
-pub fn matches(entry: &Entry, query: &str) -> bool {
-    let words: Vec<String> = query.split_whitespace().map(normalize).collect();
+/// The test of whether an entry matches `query` (an empty or blank query matches everything).
+/// The query is normalized once, here, for all the entries the test is run on.
+pub fn matches(query: &str) -> impl Fn(&Entry) -> bool + use<> {
+    let words = words(query);
+    move |entry| matches_words(entry, &words)
+}
+
+/// `matches`, where an entry marked as a likely password matches only a blank query, so a
+/// search cannot probe its hidden text.
+pub fn matches_shown(query: &str) -> impl Fn(&Entry) -> bool + use<> {
+    let words = words(query);
+    move |entry| matches_words(entry, &words) && (!entry.is_likely_secret() || words.is_empty())
+}
+
+/// The normalized words of `query`.
+fn words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(normalize).collect()
+}
+
+/// True when every one of `words` is in `entry`'s text.
+fn matches_words(entry: &Entry, words: &[String]) -> bool {
     if words.is_empty() {
         return true;
     }
@@ -28,12 +46,6 @@ pub fn matches(entry: &Entry, query: &str) -> bool {
     words.iter().all(|word| haystack.contains(word.as_str()))
 }
 
-/// `matches`, where an entry marked as a likely password matches only a blank query, so a
-/// search cannot probe its hidden text.
-pub fn matches_shown(entry: &Entry, query: &str) -> bool {
-    matches(entry, query) && (!entry.is_likely_secret() || query.trim().is_empty())
-}
-
 /// Lowercase without the combining dot above (U+0307) that `İ` turns into.
 fn normalize(text: &str) -> String {
     text.to_lowercase().replace('\u{307}', "")
@@ -43,6 +55,14 @@ fn normalize(text: &str) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    fn matches(entry: &Entry, query: &str) -> bool {
+        super::matches(query)(entry)
+    }
+
+    fn matches_shown(entry: &Entry, query: &str) -> bool {
+        super::matches_shown(query)(entry)
+    }
 
     fn entry(kind: EntryKind) -> Entry {
         Entry {
