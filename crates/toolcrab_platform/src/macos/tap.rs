@@ -365,23 +365,44 @@ impl Drop for Parts {
 }
 
 /// What a tap's sample-rate listener reaches: the aggregate, whose nominal rate the IO block
-/// runs at, and the tap's meter. Leaked on purpose, about 32 bytes per tap: the HAL may still
-/// run a queued callback after a remove. `remove` empties `meter`, so the leak never keeps the
+/// runs at, and the tap's meter. Leaked on purpose, about 48 bytes per tap: the HAL may still
+/// run a queued callback after a remove. `remove` empties the meter, so the leak never keeps the
 /// meter's allocation alive.
 struct RateWatch {
     aggregate: AudioObjectID,
     output_device: AudioObjectID,
-    meter: Mutex<Weak<TapMeter>>,
+    /// The last ticket handed to a refresh, taken before its read: a higher ticket reads later.
+    tickets: AtomicU64,
+    held: Mutex<Held>,
+}
+
+/// What a `RateWatch` stores under its lock.
+struct Held {
+    meter: Weak<TapMeter>,
+    /// The ticket of the read the meter's rate came from; 0 before any.
+    stored: u64,
 }
 
 impl RateWatch {
+    fn new(aggregate: AudioObjectID, output_device: AudioObjectID, meter: &Arc<TapMeter>) -> Self {
+        Self {
+            aggregate,
+            output_device,
+            tickets: AtomicU64::new(0),
+            held: Mutex::new(Held {
+                meter: Arc::downgrade(meter),
+                stored: 0,
+            }),
+        }
+    }
+
     /// Listens for a change of the nominal sample rate of `parts`' aggregate and output device.
     fn add(parts: &mut Parts, meter: &Arc<TapMeter>) {
-        let watch: &'static RateWatch = Box::leak(Box::new(RateWatch {
-            aggregate: parts.aggregate,
-            output_device: parts.output_device,
-            meter: Mutex::new(Arc::downgrade(meter)),
-        }));
+        let watch: &'static RateWatch = Box::leak(Box::new(RateWatch::new(
+            parts.aggregate,
+            parts.output_device,
+            meter,
+        )));
         for object in watch.objects() {
             // SAFETY: the address is valid for the call; `watch` is never freed.
             let status = unsafe {
@@ -424,18 +445,31 @@ impl RateWatch {
         })
     }
 
-    /// `refresh` with `read` in place of the HAL read. The read and the store share one hold of
-    /// the lock, so of two refreshes the later one stores the later rate.
+    /// `refresh` with `read` in place of the HAL read. The read runs outside the lock (a HAL
+    /// call under a lock the HAL's listener thread also takes could deadlock); a read that began
+    /// before one already stored is dropped, so the newest rate wins.
     fn refresh_with(&self, read: impl FnOnce(AudioObjectID) -> Option<f64>) -> Option<(f32, f64)> {
-        let held = self.meter.lock().unwrap_or_else(PoisonError::into_inner);
-        let meter = held.upgrade()?;
+        if self.held().meter.strong_count() == 0 {
+            return None;
+        }
+        let ticket = self.tickets.fetch_add(1, Ordering::SeqCst) + 1;
         let rate = read(self.aggregate)?;
+        let mut held = self.held();
+        let meter = held.meter.upgrade()?;
+        if ticket < held.stored {
+            return None;
+        }
+        held.stored = ticket;
         let before = meter.sample_rate().unwrap_or(0.0);
         follow_rate(&meter, rate).then_some((before, rate))
     }
 
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn forget_meter(&self) {
-        *self.meter.lock().unwrap_or_else(PoisonError::into_inner) = Weak::new();
+        self.held().meter = Weak::new();
     }
 
     fn objects(&self) -> [AudioObjectID; 2] {
@@ -1584,11 +1618,7 @@ mod tests {
     #[test]
     fn a_removed_rate_watch_lets_the_meter_go() {
         let meter = Arc::new(TapMeter::new(1.0));
-        let watch = RateWatch {
-            aggregate: 0,
-            output_device: 0,
-            meter: Mutex::new(Arc::downgrade(&meter)),
-        };
+        let watch = RateWatch::new(0, 0, &meter);
         assert_eq!(Arc::weak_count(&meter), 1);
         assert_eq!(
             watch.refresh_with(|_| Some(48_000.0)),
@@ -1605,11 +1635,7 @@ mod tests {
     #[test]
     fn a_rate_watch_refresh_stores_a_valid_new_rate_while_the_meter_lives() {
         let meter = Arc::new(TapMeter::new(1.0));
-        let watch = RateWatch {
-            aggregate: 7,
-            output_device: 0,
-            meter: Mutex::new(Arc::downgrade(&meter)),
-        };
+        let watch = RateWatch::new(7, 0, &meter);
         assert_eq!(watch.refresh_with(|_| None), None, "a failed read");
         assert_eq!(meter.sample_rate(), None);
         assert_eq!(
@@ -1627,51 +1653,101 @@ mod tests {
         assert_eq!(meter.sample_rate(), Some(96_000.0));
     }
 
+    /// A refresh on its own thread, paused in its read.
+    struct Paused {
+        /// Lets the read tell its rate.
+        go: std::sync::mpsc::Sender<()>,
+        thread: std::thread::JoinHandle<Option<(f32, f64)>>,
+    }
+
+    impl Paused {
+        /// Returns once the read began.
+        fn new(watch: &Arc<RateWatch>, rate: f64) -> Self {
+            let (entered, begun) = std::sync::mpsc::channel();
+            let (go, may_tell) = std::sync::mpsc::channel::<()>();
+            let watch = watch.clone();
+            let thread = std::thread::spawn(move || {
+                watch.refresh_with(|_| {
+                    entered.send(()).unwrap();
+                    may_tell.recv().unwrap();
+                    Some(rate)
+                })
+            });
+            begun.recv_timeout(Duration::from_secs(5)).unwrap();
+            Self { go, thread }
+        }
+
+        /// Lets the read tell its rate; what the refresh came to.
+        fn finish(self) -> Option<(f32, f64)> {
+            self.go.send(()).unwrap();
+            self.thread.join().unwrap()
+        }
+    }
+
+    fn watched_meter() -> (Arc<TapMeter>, Arc<RateWatch>) {
+        let meter = Arc::new(TapMeter::new(1.0));
+        let watch = Arc::new(RateWatch::new(0, 0, &meter));
+        (meter, watch)
+    }
+
     #[test]
     fn a_rate_read_before_a_change_cannot_overwrite_the_newer_rate() {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::mpsc;
-
-        let meter = Arc::new(TapMeter::new(1.0));
-        let watch = Arc::new(RateWatch {
-            aggregate: 0,
-            output_device: 0,
-            meter: Mutex::new(Arc::downgrade(&meter)),
-        });
-        let (read_done, has_read) = mpsc::channel();
-        let (go, may_store) = mpsc::channel::<()>();
-        let start = std::thread::spawn({
-            let watch = watch.clone();
-            move || {
-                watch.refresh_with(|_| {
-                    read_done.send(()).unwrap();
-                    may_store.recv().unwrap();
-                    Some(48_000.0)
-                })
-            }
-        });
-        has_read.recv().unwrap();
-        // The device has switched to 96 kHz; its listener runs now.
-        let listener_read = Arc::new(AtomicBool::new(false));
-        let listener = std::thread::spawn({
-            let watch = watch.clone();
-            let listener_read = listener_read.clone();
-            move || {
-                watch.refresh_with(|_| {
-                    listener_read.store(true, Ordering::SeqCst);
-                    Some(96_000.0)
-                })
-            }
-        });
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(
-            !listener_read.load(Ordering::SeqCst),
-            "the listener waits for the start's store"
-        );
-        go.send(()).unwrap();
-        start.join().unwrap();
-        listener.join().unwrap();
+        let (meter, watch) = watched_meter();
+        let start = Paused::new(&watch, 48_000.0);
+        // The device has switched to 96 kHz; its listener reads while the start is in its read
+        // (`Paused::new` returns only once the read began).
+        let listener = Paused::new(&watch, 96_000.0);
+        assert_eq!(start.finish(), Some((0.0, 48_000.0)));
+        assert_eq!(listener.finish(), Some((48_000.0, 96_000.0)));
         assert_eq!(meter.sample_rate(), Some(96_000.0), "the newest rate wins");
+    }
+
+    #[test]
+    fn a_listener_done_inside_the_start_read_keeps_its_rate() {
+        let (meter, watch) = watched_meter();
+        let start = Paused::new(&watch, 48_000.0);
+        assert_eq!(
+            watch.refresh_with(|_| Some(96_000.0)),
+            Some((0.0, 96_000.0)),
+            "stored while the start is still in its read"
+        );
+        assert_eq!(start.finish(), None, "the older read is dropped");
+        assert_eq!(meter.sample_rate(), Some(96_000.0));
+    }
+
+    #[test]
+    fn a_start_done_before_the_listener_is_overwritten_by_it() {
+        let (meter, watch) = watched_meter();
+        assert_eq!(
+            watch.refresh_with(|_| Some(48_000.0)),
+            Some((0.0, 48_000.0))
+        );
+        assert_eq!(
+            watch.refresh_with(|_| Some(96_000.0)),
+            Some((48_000.0, 96_000.0))
+        );
+        assert_eq!(meter.sample_rate(), Some(96_000.0));
+    }
+
+    #[test]
+    fn of_two_listeners_the_later_read_wins_whichever_stores_last() {
+        let (meter, watch) = watched_meter();
+        let first = Paused::new(&watch, 48_000.0);
+        assert_eq!(
+            watch.refresh_with(|_| Some(96_000.0)),
+            Some((0.0, 96_000.0))
+        );
+        assert_eq!(first.finish(), None);
+        assert_eq!(meter.sample_rate(), Some(96_000.0));
+    }
+
+    #[test]
+    fn a_failed_later_read_lets_an_earlier_one_store() {
+        let (meter, watch) = watched_meter();
+        let first = Paused::new(&watch, 48_000.0);
+        assert_eq!(watch.refresh_with(|_| None), None);
+        assert_eq!(first.finish(), Some((0.0, 48_000.0)));
+        assert_eq!(meter.sample_rate(), Some(48_000.0));
     }
 
     #[test]
