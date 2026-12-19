@@ -512,7 +512,9 @@ fn start(
     };
     let started_job = Job::start(
         "toolcrab-text-window",
-        move |on_piece, cancel| service.run(&system, &user, on_piece, cancel),
+        move |on_piece, cancel| {
+            service.run(&system, &user, &actions::options(id), on_piece, cancel)
+        },
         on_event,
     );
     match started_job {

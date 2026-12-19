@@ -1578,6 +1578,7 @@ dictation:
     nothing_to_undo: "Geri alınacak bir şey yok."
     too_long: "Metin, metin modeli için çok uzun."
     empty_result: "Metin modeli metin vermedi."
+    cut: "Yanıt çok uzundu ve kesildi: metin yazılan kısmı gösteriyor. Geri al önceki metni geri getirir."
     failed: "Metin eylemi başarısız oldu: %{reason}"
     no_room: "Yeterli bellek yok: metin modeli %{needs} MB gerektiriyor, kullanımdaki diğer modeller %{busy} MB tutuyor. Bitirdiklerinde yeniden deneyin."
   notice:

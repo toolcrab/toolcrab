@@ -40,8 +40,13 @@ fn downloading(kind: ModelKind, done: u64) -> ModelState {
 
 fn ask(_handle: &DictationHandle, rig: &Rig, text: &str) -> Result<String, toolcrab_llm::Error> {
     rig.text.engine().reply(Reply::text(text));
-    rig.text
-        .run("sys", "user", &mut |_| {}, &AtomicBool::new(false))
+    rig.text.run(
+        "sys",
+        "user",
+        &toolcrab_llm::Options::default(),
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
 }
 
 #[test]

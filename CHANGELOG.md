@@ -40,6 +40,11 @@ pre-release.
 - Clipboard island: the cards scroll and search smoothly with very long copied texts. A card
   now reads only the lines it shows, and the cards no longer copy the whole history on every
   frame.
+- Text actions: translating or cleaning up a long text no longer fails after the whole answer
+  has streamed in. The answer may now use all the room the text model has, a text too long for
+  that room is refused at once with "The text is too long", and an answer that still runs out of
+  room is kept as the result, with a line saying it is cut (Undo brings the text before back).
+  This holds in the text window and for dictation's text actions.
 
 ## [0.4.0] - 2026-12-19
 

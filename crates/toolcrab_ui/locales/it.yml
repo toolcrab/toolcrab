@@ -1622,6 +1622,7 @@ dictation:
     nothing_to_undo: "Non c’è niente da annullare."
     too_long: "Il testo è troppo lungo per il modello di testo."
     empty_result: "Il modello di testo non ha restituito testo."
+    cut: "La risposta era troppo lunga ed è tagliata: il testo mostra la parte scritta. Annulla riporta il testo di prima."
     failed: "L’azione sul testo non è riuscita: %{reason}"
     no_room: "Memoria insufficiente: il modello di testo richiede %{needs} MB e altri modelli in uso occupano %{busy} MB. Riprova quando hanno finito."
   notice:

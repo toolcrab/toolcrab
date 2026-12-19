@@ -1619,6 +1619,7 @@ dictation:
     nothing_to_undo: "Não há nada para desfazer."
     too_long: "O texto é longo demais para o modelo de texto."
     empty_result: "O modelo de texto não retornou texto."
+    cut: "A resposta ficou longa demais e foi cortada: o texto mostra a parte escrita. Desfazer traz de volta o texto anterior."
     failed: "A ação de texto falhou: %{reason}"
     no_room: "Memória insuficiente: o modelo de texto precisa de %{needs} MB, e outros modelos em uso ocupam %{busy} MB. Tente de novo quando terminarem."
   notice:

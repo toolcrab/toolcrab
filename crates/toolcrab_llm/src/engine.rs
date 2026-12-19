@@ -14,16 +14,44 @@ pub const CONTEXT: usize = 8192;
 /// The answer may run this many tokens past twice the user text (a prompt action writes headings
 /// and lists around a short text).
 pub const ANSWER_BASE: usize = 256;
-/// The answer never runs longer, in tokens.
+/// An answer that does not restate the text (`Options::restates`) never runs longer, in tokens.
 pub const ANSWER_CAP: usize = 2048;
 const _: () = assert!(ANSWER_CAP * 2 < CONTEXT, "the cap leaves room for a prompt");
 
-/// The most tokens an answer to a user text of `user_tokens` may take.
+/// The most tokens an answer to a user text of `user_tokens` may take when it does not restate
+/// the text: twice the text plus `ANSWER_BASE`, at most `ANSWER_CAP`.
 pub fn answer_bound(user_tokens: usize) -> usize {
-    user_tokens
-        .saturating_mul(2)
-        .saturating_add(ANSWER_BASE)
-        .min(ANSWER_CAP)
+    grown(user_tokens).min(ANSWER_CAP)
+}
+
+fn grown(user_tokens: usize) -> usize {
+    user_tokens.saturating_mul(2).saturating_add(ANSWER_BASE)
+}
+
+/// The answer bound of a prompt of `prompt_tokens` holding a user text of `user_tokens`, in a
+/// context of `window` tokens; `Error::TooLong` when they do not fit. `opts.max_tokens` wins;
+/// else an answer that restates the text (`Options::restates`) may take twice the text plus
+/// `ANSWER_BASE`, at most the room the prompt leaves in the window, and the text is refused
+/// when that room is smaller than the text; any other answer takes `answer_bound`.
+pub fn fit(
+    prompt_tokens: usize,
+    user_tokens: usize,
+    window: usize,
+    opts: &Options,
+) -> Result<usize> {
+    let (bound, needs) = match opts.max_tokens {
+        Some(max) => (max, max),
+        None if opts.restates => {
+            let room = window.saturating_sub(prompt_tokens);
+            (grown(user_tokens).min(room), user_tokens)
+        }
+        None => {
+            let bound = answer_bound(user_tokens);
+            (bound, bound)
+        }
+    };
+    check_fits(prompt_tokens, needs, window)?;
+    Ok(bound)
 }
 
 /// `Error::TooLong` unless a prompt of `prompt_tokens` and an answer of `bound` fit in `window`.
@@ -46,8 +74,12 @@ pub struct Options {
     pub temperature: f32,
     /// The seed of the sampling; unused when greedy.
     pub seed: u32,
-    /// The answer bound in tokens; `None` takes `answer_bound` of the user text.
+    /// The answer bound in tokens; `None` takes the bound `fit` gives the user text.
     pub max_tokens: Option<usize>,
+    /// The answer restates the whole text (a translation, a clean-up), so it is about as long as
+    /// the text: its bound is the room the window has, not `ANSWER_CAP`, and a text longer than
+    /// that room is refused (`Error::TooLong`) before anything is generated.
+    pub restates: bool,
 }
 
 impl Default for Options {
@@ -56,6 +88,7 @@ impl Default for Options {
             temperature: 0.0,
             seed: 42,
             max_tokens: None,
+            restates: false,
         }
     }
 }
@@ -163,5 +196,68 @@ mod tests {
         let opts = Options::default();
         assert_eq!(opts.temperature, 0.0);
         assert_eq!(opts.max_tokens, None);
+        assert!(!opts.restates);
+    }
+
+    const RESTATES: Options = Options {
+        temperature: 0.0,
+        seed: 42,
+        max_tokens: None,
+        restates: true,
+    };
+
+    #[test]
+    fn a_restated_text_fits_while_the_room_holds_the_text() {
+        let system = 300;
+        // The prompt holds the instruction and the text, so the room is the window less both.
+        let at_limit = (CONTEXT - system) / 2;
+        let fits = |user: usize| fit(system + user, user, CONTEXT, &RESTATES);
+        let cases = [
+            ("empty", 0, Ok(ANSWER_BASE)),
+            ("middle", 1000, Ok(2 * 1000 + ANSWER_BASE)),
+            (
+                "one below",
+                at_limit - 1,
+                Ok(CONTEXT - system - at_limit + 1),
+            ),
+            ("at the limit", at_limit, Ok(at_limit)),
+            (
+                "one above",
+                at_limit + 1,
+                Err(Error::TooLong {
+                    tokens: system + 2 * (at_limit + 1),
+                    limit: CONTEXT,
+                }),
+            ),
+        ];
+        for (name, user, want) in cases {
+            assert_eq!(fits(user), want, "{name}");
+        }
+        assert!(
+            fits(1500 * 4 / 3).is_ok_and(|bound| bound > 1500 * 4 / 3 * 3 / 2),
+            "1,500 English words get room for a translation half as long again"
+        );
+        assert!(fit(CONTEXT + 1, 0, CONTEXT, &RESTATES).is_err(), "no room");
+    }
+
+    #[test]
+    fn an_answer_of_unknown_length_keeps_the_cap() {
+        let at_cap = (ANSWER_CAP - ANSWER_BASE) / 2;
+        let opts = Options::default();
+        assert_eq!(fit(100 + at_cap, at_cap, CONTEXT, &opts), Ok(ANSWER_CAP));
+        assert_eq!(fit(4000, 3900, CONTEXT, &opts), Ok(ANSWER_CAP));
+        assert_eq!(
+            fit(CONTEXT - ANSWER_CAP + 1, 3900, CONTEXT, &opts),
+            Err(Error::TooLong {
+                tokens: CONTEXT + 1,
+                limit: CONTEXT
+            })
+        );
+        let max = Options {
+            max_tokens: Some(5),
+            ..RESTATES
+        };
+        assert_eq!(fit(10, 1000, 15, &max), Ok(5), "max_tokens wins");
+        assert!(fit(11, 1000, 15, &max).is_err());
     }
 }

@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use toolcrab_llm::Options;
 use toolcrab_text_service::prompt;
 pub use toolcrab_text_service::prompt::{
     LANG, RewriteError, TARGET, UNKNOWN_LANGUAGE, english_name, language_name, message,
@@ -15,13 +16,14 @@ use super::dictation::{Chunk, Dictation};
 
 /// A local language model. Called on a thread of its own, one call at a time.
 pub trait Rewriter: Send + Sync {
-    /// Rewrites `user` as `system` instructs, blocking until done; each piece of the answer goes
-    /// to `on_piece` as it comes, the whole answer is returned. Gives
+    /// Rewrites `user` as `system` instructs, generated with `opts`, blocking until done; each
+    /// piece of the answer goes to `on_piece` as it comes, the whole answer is returned. Gives
     /// `RewriteError::Cancelled` soon after `cancel` is set.
     fn rewrite(
         &self,
         system: &str,
         user: &str,
+        opts: &Options,
         on_piece: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<String, RewriteError>;
@@ -50,6 +52,7 @@ impl Rewriter for NoRewriter {
         &self,
         _: &str,
         _: &str,
+        _: &Options,
         _: &mut dyn FnMut(&str),
         _: &AtomicBool,
     ) -> Result<String, RewriteError> {
@@ -83,10 +86,11 @@ impl Rewriter for ModelRewriter {
         &self,
         system: &str,
         user: &str,
+        opts: &Options,
         on_piece: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<String, RewriteError> {
-        self.service.run(system, user, on_piece, cancel)
+        self.service.run(system, user, opts, on_piece, cancel)
     }
 
     fn ready(&self) -> RewriterState {
@@ -198,6 +202,7 @@ pub(crate) mod fake {
             &self,
             system: &str,
             user: &str,
+            _: &Options,
             on_piece: &mut dyn FnMut(&str),
             cancel: &AtomicBool,
         ) -> Result<String, RewriteError> {
@@ -277,6 +282,7 @@ mod tests {
             &self,
             system: &str,
             user: &str,
+            _: &Options,
             on_token: &mut dyn FnMut(&str),
             cancel: &AtomicBool,
         ) -> Result<String, LlmError> {
@@ -326,6 +332,7 @@ mod tests {
         let result = rewriter.rewrite(
             "sys",
             "user",
+            &Options::default(),
             &mut |piece| pieces.push_str(piece),
             &AtomicBool::new(true),
         );
@@ -374,8 +381,18 @@ mod tests {
                 LlmError::Unfinished {
                     partial: "half".into(),
                 },
+                RewriteError::Cut("half".into()),
+            ),
+            (
+                LlmError::Unfinished { partial: "".into() },
+                failed(LlmError::Unfinished { partial: "".into() }),
+            ),
+            (
+                LlmError::Unfinished {
+                    partial: " \n".into(),
+                },
                 failed(LlmError::Unfinished {
-                    partial: "half".into(),
+                    partial: " \n".into(),
                 }),
             ),
             (LlmError::OutOfMemory, failed(LlmError::OutOfMemory)),

@@ -228,9 +228,11 @@ impl Work {
     }
 
     /// Takes an event of the run at work: a piece grows its answer; its end makes the whole
-    /// answer the text, keeping the text it replaced as a version, or, for a failure other than
-    /// a cancel, keeps the text and the failure. Any end of a cancelled run keeps the text and
-    /// leaves no failure. An event with no run at work changes nothing.
+    /// answer the text, keeping the text it replaced as a version; an answer cut at its bound
+    /// (`RewriteError::Cut`) becomes the text the same way and stays as the failure, so the
+    /// row says it is cut; any other failure but a cancel keeps the text and the failure. Any
+    /// end of a cancelled run keeps the text and leaves no failure. An event with no run at
+    /// work changes nothing.
     pub(super) fn apply(&mut self, event: Event) {
         match event {
             Event::Piece(piece) => {
@@ -242,19 +244,23 @@ impl Work {
                 let Some(running) = self.at_work.take() else {
                     return;
                 };
-                self.failure = match result {
-                    _ if running.cancelling => None,
-                    Ok(text) => {
-                        let text = std::mem::replace(&mut self.text, text);
-                        self.versions.push(Version {
-                            text,
-                            action: running.action,
-                        });
-                        None
+                let (answer, failure) = match result {
+                    _ if running.cancelling => (None, None),
+                    Ok(text) => (Some(text), None),
+                    Err(RewriteError::Cut(partial)) => {
+                        (Some(partial.clone()), Some(RewriteError::Cut(partial)))
                     }
-                    Err(RewriteError::Cancelled) => None,
-                    Err(error) => Some(error),
+                    Err(RewriteError::Cancelled) => (None, None),
+                    Err(error) => (None, Some(error)),
                 };
+                if let Some(answer) = answer {
+                    let text = std::mem::replace(&mut self.text, answer);
+                    self.versions.push(Version {
+                        text,
+                        action: running.action,
+                    });
+                }
+                self.failure = failure;
             }
         }
     }
@@ -489,6 +495,26 @@ mod tests {
         assert_eq!(work.text, "Selected");
         assert!(work.at_work.is_none() && work.failure.is_none());
         assert_eq!(shows(&work), (FieldShows::Field, None));
+    }
+
+    #[test]
+    fn a_cut_answer_becomes_the_text_and_says_it_is_cut_until_undone() {
+        let mut work = started();
+        work.apply(Event::Piece("Hola".into()));
+        let cut = RewriteError::Cut("Hola amigo".into());
+        work.apply(Event::End(Err(cut.clone())));
+        assert_eq!(work.text, "Hola amigo", "the part written is kept");
+        assert_eq!(work.versions(), 1);
+        assert_eq!(shows(&work), (FieldShows::Field, Some(Line::Failed(cut))));
+        assert!(work.undo());
+        assert_eq!(work.text, "Selected");
+        assert_eq!(shows(&work), (FieldShows::Field, None));
+
+        let mut work = started();
+        work.cancel();
+        work.apply(Event::End(Err(RewriteError::Cut("Hola".into()))));
+        assert_eq!(work.text, "Selected", "a cancelled run keeps nothing");
+        assert_eq!(work.versions(), 0);
     }
 
     #[test]

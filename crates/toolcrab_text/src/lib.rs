@@ -371,7 +371,15 @@ mod tests {
         rig.holder.engine().reply(Reply::text("a"));
         let running = std::thread::spawn({
             let service = service.clone();
-            move || service.run("s", "u", &mut |_| {}, &AtomicBool::new(false))
+            move || {
+                service.run(
+                    "s",
+                    "u",
+                    &toolcrab_llm::Options::default(),
+                    &mut |_| {},
+                    &AtomicBool::new(false),
+                )
+            }
         });
         starts.recv().unwrap();
         assert_eq!(

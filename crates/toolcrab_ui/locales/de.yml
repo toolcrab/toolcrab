@@ -1578,6 +1578,7 @@ dictation:
     nothing_to_undo: "Es gibt nichts rückgängig zu machen."
     too_long: "Der Text ist zu lang für das Textmodell."
     empty_result: "Das Textmodell hat keinen Text geliefert."
+    cut: "Die Antwort war zu lang und ist abgeschnitten: Der Text zeigt den geschriebenen Teil. Rückgängig holt den Text davor zurück."
     failed: "Die Textaktion ist fehlgeschlagen: %{reason}"
     no_room: "Nicht genug Arbeitsspeicher: Das Textmodell braucht %{needs} MB, andere Modelle in Gebrauch belegen %{busy} MB. Versuche es erneut, wenn sie fertig sind."
   notice:

@@ -311,9 +311,10 @@ impl Controller {
         self.rewrite_seq += 1;
         let seq = self.rewrite_seq;
         let (rewriter, tx) = (self.rewriter.clone(), self.tx.clone());
+        let opts = actions::options(&action);
         let started = Job::start(
             "toolcrab-dictation-rewrite",
-            move |on_piece, flag| rewriter.rewrite(&system, &user, on_piece, flag),
+            move |on_piece, flag| rewriter.rewrite(&system, &user, &opts, on_piece, flag),
             move |event| drop(tx.send(Msg::Rewrite { seq, event })),
         );
         match started {
@@ -380,7 +381,41 @@ impl Controller {
         }
     }
 
-    /// The step ended: its text becomes the dictation's and the chain goes on, or it stops.
+    /// Makes `text`, the answer of `action` (into `target`), the text of dictation `i`,
+    /// learning the names it corrected unless it is `cut`, which then stops the chain as
+    /// `RewriteError::Cut`.
+    fn take_answer(
+        &mut self,
+        i: usize,
+        (action, target): (&str, Option<&str>),
+        text: &str,
+        cut: bool,
+    ) -> Result<(), RewriteError> {
+        let at = self.clock.now_ms();
+        let before = self.list[i].text.clone();
+        match self.list[i].rewrite(text, action, target, at) {
+            Ok(_) if cut => Err(RewriteError::Cut(text.to_owned())),
+            Ok(changed) => {
+                if changed && target.is_none() {
+                    let after = self.list[i].text.clone();
+                    let taught = self.learn_names(&before, &after);
+                    let d = &mut self.list[i];
+                    d.learned.retain(|e| {
+                        let key = replacements::fold(&e.heard);
+                        !taught.iter().any(|t| replacements::fold(&t.heard) == key)
+                    });
+                    d.learned.extend(taught);
+                }
+                Ok(())
+            }
+            Err(Refusal::EmptyText) => Err(RewriteError::Empty),
+            Err(refusal) => Err(RewriteError::Failed(refusal.to_string())),
+        }
+    }
+
+    /// The step ended: its text becomes the dictation's and the chain goes on, or it stops. An
+    /// answer cut at its bound (`RewriteError::Cut`) becomes the text too, and the chain stops
+    /// on it as on a failure.
     fn rewritten(&mut self, result: Result<String, RewriteError>) {
         let Some(r) = self.rewriting.take() else {
             return;
@@ -397,26 +432,9 @@ impl Controller {
                 return self.auto_ended(&r.id, cancelled_then, false);
             }
             Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, cancelled_then, false),
-            Ok(text) => {
-                let at = self.clock.now_ms();
-                let before = self.list[i].text.clone();
-                match self.list[i].rewrite(&text, &r.action, r.target.as_deref(), at) {
-                    Ok(changed) => {
-                        if changed && r.target.is_none() {
-                            let after = self.list[i].text.clone();
-                            let taught = self.learn_names(&before, &after);
-                            let d = &mut self.list[i];
-                            d.learned.retain(|e| {
-                                let key = replacements::fold(&e.heard);
-                                !taught.iter().any(|t| replacements::fold(&t.heard) == key)
-                            });
-                            d.learned.extend(taught);
-                        }
-                        Ok(())
-                    }
-                    Err(Refusal::EmptyText) => Err(RewriteError::Empty),
-                    Err(refusal) => Err(RewriteError::Failed(refusal.to_string())),
-                }
+            Ok(text) => self.take_answer(i, (&r.action, r.target.as_deref()), &text, false),
+            Err(RewriteError::Cut(text)) => {
+                self.take_answer(i, (&r.action, r.target.as_deref()), &text, true)
             }
             Err(error) => Err(error),
         };
@@ -439,6 +457,9 @@ impl Controller {
                 self.chain_on(r.id, r.chain, r.then, r.to);
             }
             Err(error) => {
+                if matches!(error, RewriteError::Cut(_)) {
+                    self.save(&self.list[i]);
+                }
                 self.auto_ended(&r.id, r.then, false);
                 self.action_failure = Some(ActionFailure {
                     id: r.id,

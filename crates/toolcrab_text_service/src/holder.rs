@@ -22,14 +22,15 @@ pub struct Held {
 
 /// The holder as the service and the text actions use it.
 pub trait TextHolder: Send + Sync {
-    /// The answer to `user` under the instruction `system` from the chosen model, loading it
-    /// first when it is not in memory; waits for an answer that runs. Each piece of the answer
-    /// goes to `on_token` as it grows. `Error::Cancelled` soon after `cancel` is set, also
-    /// before the load.
+    /// The answer to `user` under the instruction `system` from the chosen model, generated
+    /// with `opts`, loading it first when it is not in memory; waits for an answer that runs.
+    /// Each piece of the answer goes to `on_token` as it grows. `Error::Cancelled` soon after
+    /// `cancel` is set, also before the load.
     fn run(
         &self,
         system: &str,
         user: &str,
+        opts: &Options,
         on_token: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<String, Error>;
@@ -121,12 +122,13 @@ impl<E: Engine + 'static> TextHolder for Holder<E> {
         &self,
         system: &str,
         user: &str,
+        opts: &Options,
         on_token: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<String, Error> {
         let engine = &self.held.loader().0;
         self.held.run(cancel, |model| {
-            engine.generate(model, system, user, &Options::default(), on_token, cancel)
+            engine.generate(model, system, user, opts, on_token, cancel)
         })
     }
 
@@ -212,8 +214,13 @@ mod tests {
 
         fn ask(&self, text: &str) -> Result<String, Error> {
             self.engine().reply(Reply::text(text));
-            self.holder
-                .run("sys", "user", &mut |_| {}, &AtomicBool::new(false))
+            self.holder.run(
+                "sys",
+                "user",
+                &Options::default(),
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
         }
 
         fn loaded(&self) -> Option<ModelKind> {
@@ -281,9 +288,13 @@ mod tests {
             reason: "bad magic".into(),
         };
         rig.engine().fail_next_load(unreadable.clone());
-        let failed = rig
-            .holder
-            .run("s", "u", &mut |_| {}, &AtomicBool::new(false));
+        let failed = rig.holder.run(
+            "s",
+            "u",
+            &Options::default(),
+            &mut |_| {},
+            &AtomicBool::new(false),
+        );
         assert_eq!(failed, Err(unreadable));
         assert_eq!(rig.holder.state(), Held::default());
         assert!(rig.engine().calls().is_empty(), "no answer without a model");
@@ -299,7 +310,13 @@ mod tests {
         let clock = Arc::new(HandClock::default());
         let bare = Holder::start(engine(), clock).unwrap();
         assert!(matches!(
-            bare.run("s", "u", &mut |_| {}, &AtomicBool::new(false)),
+            bare.run(
+                "s",
+                "u",
+                &Options::default(),
+                &mut |_| {},
+                &AtomicBool::new(false)
+            ),
             Err(Error::Engine(_))
         ));
         assert_eq!(rig.engine().loads(), 0);
@@ -310,15 +327,21 @@ mod tests {
         let rig = Rig::new("cancel", engine(), Keep::FiveMinutes);
         let set = AtomicBool::new(true);
         assert_eq!(
-            rig.holder.run("s", "u", &mut |_| {}, &set),
+            rig.holder
+                .run("s", "u", &Options::default(), &mut |_| {}, &set),
             Err(Error::Cancelled)
         );
         assert_eq!(rig.engine().loads(), 0);
         assert!(rig.engine().calls().is_empty());
         rig.engine().reply(Reply::Fail(Error::Cancelled));
         assert_eq!(
-            rig.holder
-                .run("s", "u", &mut |_| {}, &AtomicBool::new(false)),
+            rig.holder.run(
+                "s",
+                "u",
+                &Options::default(),
+                &mut |_| {},
+                &AtomicBool::new(false)
+            ),
             Err(Error::Cancelled),
             "the engine's cancel comes back as it is"
         );
@@ -333,6 +356,7 @@ mod tests {
         let answer = rig.holder.run(
             "s",
             "u",
+            &Options::default(),
             &mut |piece| seen.push(piece.to_owned()),
             &AtomicBool::new(false),
         );
@@ -364,8 +388,13 @@ mod tests {
         let answer = {
             let rig = rig.clone();
             thread::spawn(move || {
-                rig.holder
-                    .run("s", "u", &mut |_| {}, &AtomicBool::new(false))
+                rig.holder.run(
+                    "s",
+                    "u",
+                    &Options::default(),
+                    &mut |_| {},
+                    &AtomicBool::new(false),
+                )
             })
         };
         starts.recv().unwrap();
@@ -448,24 +477,37 @@ mod tests {
         let answer = {
             let busy = busy.clone();
             thread::spawn(move || {
-                busy.holder
-                    .run("s", "u", &mut |_| {}, &AtomicBool::new(false))
+                busy.holder.run(
+                    "s",
+                    "u",
+                    &Options::default(),
+                    &mut |_| {},
+                    &AtomicBool::new(false),
+                )
             })
         };
         starts.recv().unwrap();
         let refused = Error::NoRoom(kit::NoRoom { needs: 4, busy: 4 });
         assert_eq!(
-            other
-                .holder
-                .run("s", "u", &mut |_| {}, &AtomicBool::new(false)),
+            other.holder.run(
+                "s",
+                "u",
+                &Options::default(),
+                &mut |_| {},
+                &AtomicBool::new(false)
+            ),
             Err(refused),
             "no room beside the model in use"
         );
         std::fs::remove_file(other.path(E4B)).unwrap();
         assert_eq!(
-            other
-                .holder
-                .run("s", "u", &mut |_| {}, &AtomicBool::new(false)),
+            other.holder.run(
+                "s",
+                "u",
+                &Options::default(),
+                &mut |_| {},
+                &AtomicBool::new(false)
+            ),
             Err(Error::ModelMissing(other.path(E4B))),
             "a missing file takes no room, so it is reported as missing"
         );

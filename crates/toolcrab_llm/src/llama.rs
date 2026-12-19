@@ -18,7 +18,7 @@ use llama_cpp_2::sampling::LlamaSampler;
 
 use crate::ModelKind;
 use crate::clean::Stream;
-use crate::engine::{CONTEXT, Engine, Error, Options, Result, answer_bound, check_fits};
+use crate::engine::{CONTEXT, Engine, Error, Options, Result, fit};
 
 /// The prompt is decoded in batches of this many tokens.
 const BATCH: usize = 2048;
@@ -62,7 +62,7 @@ impl LlamaLoaded {
         self.kind
     }
 
-    /// The tokens of `text` as plain text, the measure of `answer_bound` and the window.
+    /// The tokens of `text` as plain text, the measure of the answer bound (`fit`) and the window.
     pub fn count_tokens(&self, text: &str) -> usize {
         self.model
             .vocab()
@@ -122,11 +122,8 @@ impl Engine for Llama {
             .iter()
             .flat_map(|part| vocab.tokenize(part.text.as_bytes(), false, part.markup))
             .collect();
-        let bound = opts
-            .max_tokens
-            .unwrap_or_else(|| answer_bound(loaded.count_tokens(user)));
         let window = loaded.window();
-        check_fits(prompt.len(), bound, window)?;
+        let bound = fit(prompt.len(), loaded.count_tokens(user), window, opts)?;
 
         let n_ctx = u32::try_from(window).ok().and_then(NonZeroU32::new);
         let params = LlamaContextParams::default()

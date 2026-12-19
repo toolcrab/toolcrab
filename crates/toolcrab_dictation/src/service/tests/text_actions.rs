@@ -134,6 +134,35 @@ fn the_text_given_is_saved_first_and_is_what_the_action_works_on() {
 }
 
 #[test]
+fn a_cut_answer_becomes_the_text_and_stops_the_chain_as_a_failure() {
+    let (rig, handle) = started("action-cut");
+    answer(
+        &rig,
+        Answer {
+            steps: vec![Step::Piece("Step")],
+            end: Err(RewriteError::Cut("Step one, cut".into())),
+        },
+    );
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), None, None)
+        .unwrap();
+    let d = finished(&handle);
+    assert_eq!(d.text, "Step one, cut", "the part written is kept");
+    assert_eq!(d.versions.len(), 1, "Undo brings the text back");
+    assert_eq!(calls(&rig).len(), 1, "the chain stops");
+    assert_eq!(
+        rig.store().load(ID).unwrap().unwrap().text,
+        "Step one, cut",
+        "saved"
+    );
+    let failure = handle.snapshot().action_failure.unwrap();
+    assert_eq!(
+        (failure.action.as_str(), failure.error),
+        (CLEAN_UP, RewriteError::Cut("Step one, cut".into()))
+    );
+}
+
+#[test]
 fn a_failure_in_a_chain_stops_it_and_keeps_the_steps_before() {
     let (rig, handle) = started("action-fails");
     answer(&rig, Answer::text("Step one."));

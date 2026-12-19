@@ -312,15 +312,17 @@ pub fn field_shows(row: &Row) -> FieldShows {
 pub const GET_MODEL: &str = key!("dictation.panel.get_model");
 pub const GET_MODEL_SETTINGS: &str = key!("dictation.panel.get_model_settings");
 
-/// The UI texts of a text action that gave no text (`failure_text`); `ACTION_NO_MODEL` is also
-/// the refusal of a run without the model.
+/// The UI texts of a text action that gave no text or a cut one (`failure_text`);
+/// `ACTION_NO_MODEL` is also the refusal of a run without the model.
 pub const ACTION_NO_MODEL: &str = key!("dictation.action.no_model");
 pub const ACTION_TOO_LONG: &str = key!("dictation.action.too_long");
 pub const ACTION_EMPTY_RESULT: &str = key!("dictation.action.empty_result");
+pub const ACTION_CUT: &str = key!("dictation.action.cut");
 pub const ACTION_FAILED: &str = key!("dictation.action.failed");
 pub const ACTION_NO_ROOM: &str = key!("dictation.action.no_room");
 
-/// The sentence for a text action that gave no text, in `locale`; `None` for a cancel.
+/// The sentence for a text action that gave no text or a cut one, in `locale`; `None` for a
+/// cancel.
 pub fn failure_text(locale: &str, error: &RewriteError) -> Option<String> {
     let text = |key, args: &[(&str, &dyn std::fmt::Display)]| text_in(locale, key, args);
     Some(match error {
@@ -328,6 +330,7 @@ pub fn failure_text(locale: &str, error: &RewriteError) -> Option<String> {
         RewriteError::NoModel => text(ACTION_NO_MODEL, &[]),
         RewriteError::TooLong => text(ACTION_TOO_LONG, &[]),
         RewriteError::Empty => text(ACTION_EMPTY_RESULT, &[]),
+        RewriteError::Cut(_) => text(ACTION_CUT, &[]),
         RewriteError::NoRoom(refused) => text(
             ACTION_NO_ROOM,
             &[("needs", &refused.needs_mb()), ("busy", &refused.busy_mb())],
@@ -836,6 +839,7 @@ mod tests {
             (RewriteError::NoModel, ACTION_NO_MODEL),
             (RewriteError::TooLong, ACTION_TOO_LONG),
             (RewriteError::Empty, ACTION_EMPTY_RESULT),
+            (RewriteError::Cut("half".into()), ACTION_CUT),
             (room, ACTION_NO_ROOM),
             (RewriteError::Failed("boom".into()), ACTION_FAILED),
         ] {
