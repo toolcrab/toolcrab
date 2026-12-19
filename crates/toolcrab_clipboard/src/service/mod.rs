@@ -19,6 +19,7 @@ pub use select_copy::{SelectAppRule, SelectAppRules, SelectSwitches};
 pub use select_worker::SelectionCopier;
 pub use store::{images_dir, is_stored_image};
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -218,11 +219,21 @@ pub struct Shared {
     agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
     load_damage: Mutex<Option<LoadDamage>>,
+    /// Payload files no live entry owns that wait for a successful save (see `save`).
+    superseded: Mutex<Superseded>,
     /// The watcher records no copy (see `set_paused`).
     paused: AtomicBool,
     /// The time `now` answers while a test holds it.
     #[cfg(test)]
     held_time: Mutex<Option<Instant>>,
+}
+
+/// Files to delete once the index on disk no longer names them.
+#[derive(Default)]
+struct Superseded {
+    /// The last save failed: the index on disk may still name files the live history dropped.
+    stale: bool,
+    files: Vec<String>,
 }
 
 /// The kind of the "Copied" notice on the closed island.
@@ -538,6 +549,17 @@ impl Shared {
         }
     }
 
+    /// Deletes `files` of entries no longer in the history, or, while the index on disk may
+    /// still name them (the last save failed), keeps them for the next successful save.
+    fn discard(&self, store: &Store, files: Vec<String>) {
+        let mut superseded = lock(&self.superseded);
+        if superseded.stale {
+            superseded.files.extend(files);
+        } else {
+            store.delete_files(&files);
+        }
+    }
+
     /// "Never save from this app": takes entry `id` out of the history (its files stay until
     /// `finish_never_save`, so `undo_never_save` can bring it back exactly) and sets the app's
     /// rule to `Never`. An earlier pending undo is finished first. The entry's app, or `None`
@@ -566,7 +588,7 @@ impl Shared {
             let Some(taken) = history.take(id) else {
                 return Ok(None);
             };
-            save(self, &store, &history)?;
+            save(self, &store, &history, Vec::new())?;
             let pending = Pending {
                 taken,
                 app: Some(app.clone()),
@@ -593,17 +615,11 @@ impl Shared {
         let taken = pending.into_taken(&store);
         let restored = {
             let mut history = lock(&self.history);
-            let restored = match history.put_back(taken) {
-                Ok(orphans) => {
-                    store.delete_files(&orphans);
-                    true
-                }
-                Err(entry) => {
-                    store.delete_files(&entry.owned_files());
-                    false
-                }
+            let (restored, superseded) = match history.put_back(taken) {
+                Ok(orphans) => (true, orphans),
+                Err(entry) => (false, entry.owned_files()),
             };
-            save(self, &store, &history)?;
+            save(self, &store, &history, superseded)?;
             restored
         };
         if rule && let Some(app) = app {
@@ -648,14 +664,14 @@ impl Shared {
         {
             let mut history = lock(&self.history);
             taken.entry.secret = Some(SecretMark::Kept);
-            match history.put_back(taken) {
-                Ok(orphans) => store.delete_files(&orphans),
+            let superseded = match history.put_back(taken) {
+                Ok(orphans) => orphans,
                 Err(entry) => {
-                    store.delete_files(&entry.owned_files());
                     history.keep_same(&entry.kind);
+                    entry.owned_files()
                 }
-            }
-            save(self, &store, &history)?;
+            };
+            save(self, &store, &history, superseded)?;
         }
         self.notify();
         Ok(true)
@@ -690,7 +706,7 @@ impl Shared {
             if history.keep_secret(id).is_none() {
                 return Ok(false);
             }
-            save(self, &store, &history)?;
+            save(self, &store, &history, Vec::new())?;
         }
         self.notify();
         Ok(true)
@@ -711,7 +727,7 @@ impl Shared {
                 hold.taken.retain(|taken| {
                     let expired = taken.entry.is_expired_secret(now);
                     if expired {
-                        store.delete_files(&taken.entry.owned_files());
+                        self.discard(&store, taken.entry.owned_files());
                     }
                     !expired
                 });
@@ -726,10 +742,7 @@ impl Shared {
                 .has_likely_secret()
                 .then(|| history.remove_expired_secrets(now))
                 .flatten();
-            orphans.map(|orphans| {
-                store.delete_files(&orphans);
-                save(self, &store, &history)
-            })
+            orphans.map(|orphans| save(self, &store, &history, orphans))
         };
         if held_went || saved.is_some() {
             self.notify();
@@ -753,7 +766,7 @@ impl Shared {
         if let Some(Pending { taken, .. }) = pending
             && let Ok(store) = self.store()
         {
-            store.delete_files(&taken.entry.owned_files());
+            self.discard(&store, taken.entry.owned_files());
         }
     }
 
@@ -777,8 +790,8 @@ impl Shared {
         let ids: Vec<String> = hold.taken.iter().map(|t| t.entry.id.clone()).collect();
         let restored = {
             let mut history = lock(&self.history);
-            store.delete_files(&history.put_back_all(hold.taken));
-            save(self, &store, &history)?;
+            let superseded = history.put_back_all(hold.taken);
+            save(self, &store, &history, superseded)?;
             let back = history.in_copy_order();
             ids.iter()
                 .filter(|id| back.iter().any(|entry| &entry.id == *id))
@@ -825,9 +838,8 @@ impl Shared {
         if let Some(hold) = hold
             && let Ok(store) = self.store()
         {
-            for taken in hold.taken {
-                store.delete_files(&taken.entry.owned_files());
-            }
+            let files = hold.taken.iter().flat_map(|t| t.entry.owned_files());
+            self.discard(&store, files.collect());
         }
     }
 }
@@ -953,7 +965,12 @@ impl ClipboardService {
         if removed.is_none() && self.store.has_unread() {
             // The load may have failed to resave `history.json`, which then still holds the
             // unread entries: they would come back without their kept copy.
-            save(&self.shared, &self.store, &lock(&self.shared.history))?;
+            save(
+                &self.shared,
+                &self.store,
+                &lock(&self.shared.history),
+                Vec::new(),
+            )?;
         }
         self.store.delete_unread();
         let gone = lock(&self.shared.load_damage).take_if(|damage| !damage.kept.exists());
@@ -975,7 +992,7 @@ impl ClipboardService {
             if taken.is_empty() {
                 return Ok(0);
             }
-            let saved = save(&self.shared, &self.store, &history);
+            let saved = save(&self.shared, &self.store, &history, Vec::new());
             (taken, saved)
         };
         let count = taken.len();
@@ -1008,8 +1025,8 @@ impl ClipboardService {
         Ok(())
     }
 
-    /// Applies `apply`; when it changed something (`Some((result, orphans))`), deletes the
-    /// orphan images, saves and notifies.
+    /// Applies `apply`; when it changed something (`Some((result, orphans))`), saves, then
+    /// deletes the orphan files (see `save`), and notifies.
     fn change<R>(
         &self,
         apply: impl FnOnce(&mut History) -> Option<(R, Vec<String>)>,
@@ -1019,8 +1036,7 @@ impl ClipboardService {
             let Some((result, orphans)) = apply(&mut history) else {
                 return Ok(None);
             };
-            self.store.delete_files(&orphans);
-            save(&self.shared, &self.store, &history)?;
+            save(&self.shared, &self.store, &history, orphans)?;
             result
         };
         self.shared.notify();
@@ -1042,6 +1058,7 @@ impl Drop for ClipboardService {
         self.shared.finish_never_save();
         self.shared.end_agent_delete();
         *lock(&self.shared.history) = History::default();
+        *lock(&self.shared.superseded) = Superseded::default();
         *lock(&self.shared.dir) = None;
         self.shared.notify();
     }
@@ -1055,10 +1072,29 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Saves while the caller holds the history lock, so two writers never interleave their
-/// writes (both use the same temp file).
-fn save(shared: &Shared, store: &Store, history: &History) -> Result<()> {
-    if shared.save_enabled.load(Ordering::SeqCst) {
-        store.save(history.in_copy_order())?;
+/// writes (both use the same temp file). Only after the save succeeded are `superseded` (the
+/// files of entries the change dropped or replaced) and those kept from earlier failed saves
+/// deleted, unless the saved history names them again; on failure they all stay, so the index
+/// on disk never names a deleted file. Files a crash leaves behind go at the next `load`.
+fn save(shared: &Shared, store: &Store, history: &History, superseded: Vec<String>) -> Result<()> {
+    let mut kept = lock(&shared.superseded);
+    kept.files.extend(superseded);
+    if shared.save_enabled.load(Ordering::SeqCst)
+        && let Err(error) = store.save(history.in_copy_order())
+    {
+        kept.stale = true;
+        return Err(error);
+    }
+    kept.stale = false;
+    let mut files = std::mem::take(&mut kept.files);
+    if !files.is_empty() {
+        let named: HashSet<String> = history
+            .in_copy_order()
+            .iter()
+            .flat_map(Entry::owned_files)
+            .collect();
+        files.retain(|file| !named.contains(file));
+        store.delete_files(&files);
     }
     Ok(())
 }
@@ -1115,7 +1151,7 @@ impl Worker {
             if damage
                 .as_ref()
                 .is_some_and(|damage| damage.dropped.is_some())
-                && let Err(error) = save(&self.shared, &self.store, &history)
+                && let Err(error) = save(&self.shared, &self.store, &history, Vec::new())
             {
                 log::error!("clipboard history not saved: {error:#}");
             }
@@ -1270,8 +1306,7 @@ impl Worker {
             // The user is told "not saved": an earlier plain copy of it goes too. Not on
             // Toolcrab's own write, which is the user choosing that entry.
             if !own && let Some(orphans) = history.remove_unmarked_same(&kind) {
-                self.store.delete_files(&orphans);
-                match save(&self.shared, &self.store, &history) {
+                match save(&self.shared, &self.store, &history, orphans) {
                     Ok(()) => log::info!("clipboard: an earlier copy of a held password removed"),
                     Err(error) => log::error!("clipboard history not saved: {error:#}"),
                 }
@@ -1311,8 +1346,7 @@ impl Worker {
         } else {
             history.add(entry)
         };
-        self.store.delete_files(&orphans);
-        save(&self.shared, &self.store, &history)?;
+        save(&self.shared, &self.store, &history, orphans)?;
         Ok(Some((kind, new_secret, repeat)))
     }
 }
@@ -3113,6 +3147,177 @@ mod tests {
         assert!(as_agent("claude", || service.delete(&b)).is_err());
         assert_eq!(held(&shared), Some(("claude".into(), 1)));
         assert_eq!(changes.load(Ordering::SeqCst), 1);
+    }
+
+    /// Makes every save of `history.json` fail and leaves the file itself alone: its temp file
+    /// is a folder.
+    fn block_saves(dir: &std::path::Path) {
+        fs::create_dir_all(dir.join("history.json.tmp").join("blocked")).unwrap();
+    }
+
+    fn unblock_saves(dir: &std::path::Path) {
+        fs::remove_dir_all(dir.join("history.json.tmp")).unwrap();
+    }
+
+    /// The files the entries of `history.json` on disk name.
+    fn saved_files(dir: &std::path::Path) -> Vec<String> {
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("history.json")).unwrap()).unwrap();
+        json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| {
+                serde_json::from_value::<Entry>(entry.clone())
+                    .unwrap()
+                    .owned_files()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn at_the_limit_nothing_goes_and_one_over_deletes_the_oldest_files_after_the_save() {
+        let (dir, pasteboard, _shared, service) = full_history("svc-evict-saved");
+        assert!(
+            rich_files(&dir, 1..=MAX_UNPINNED)
+                .into_iter()
+                .all(|kept| kept)
+        );
+        copy_from(&service, &pasteboard, "n1", None);
+        assert!(pasteboard.wait_poll(), "the copy handled");
+        assert!(rich_files(&dir, 1..=49).into_iter().all(|kept| kept));
+        assert_eq!(rich_files(&dir, [50]), [false]);
+        assert!(!saved_files(&dir).contains(&"u50.html".to_string()));
+    }
+
+    #[test]
+    fn an_eviction_whose_save_fails_deletes_nothing_until_a_save_succeeds() {
+        let (dir, pasteboard, _shared, service) = full_history("svc-evict-unsaved");
+        block_saves(&dir);
+        copy_from(&service, &pasteboard, "n1", None);
+        assert!(pasteboard.wait_poll(), "the copy handled");
+        assert_eq!(
+            service.entries().len(),
+            MAX_UNPINNED,
+            "the live history moved on"
+        );
+        assert!(
+            rich_files(&dir, 1..=MAX_UNPINNED)
+                .into_iter()
+                .all(|kept| kept)
+        );
+        assert_eq!(saved_texts(&dir).last().map(String::as_str), Some("u50"));
+        assert!(saved_files(&dir).contains(&"u50.html".to_string()));
+
+        unblock_saves(&dir);
+        copy_from(&service, &pasteboard, "n2", None);
+        assert!(pasteboard.wait_poll(), "the copy handled");
+        assert!(rich_files(&dir, 1..=48).into_iter().all(|kept| kept));
+        assert_eq!(rich_files(&dir, 49..=50), [false, false]);
+        assert_eq!(saved_texts(&dir)[..2], ["n2", "n1"]);
+    }
+
+    fn formatted_copy(text: &str, html: &str) -> PasteboardRead {
+        PasteboardRead::Content {
+            content: PasteboardContent::Text(text.into()),
+            source_app: None,
+            rich: RichText {
+                rtf: Some(format!("{{\\rtf1 {html}}}").into_bytes()),
+                html: Some(html.as_bytes().to_vec()),
+            },
+        }
+    }
+
+    #[test]
+    fn replaced_formatting_whose_save_fails_stays_until_a_save_succeeds() {
+        let dir = test_dir("svc-rich-unsaved");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        pasteboard.copy(formatted_copy("same", "<b>one</b>"));
+        let old = wait_for(&service, |e| e.len() == 1 && e[0].has_rich())[0].owned_files();
+        assert_eq!(old.len(), 2);
+        assert!(pasteboard.wait_poll(), "the copy handled");
+
+        block_saves(&dir);
+        pasteboard.copy(formatted_copy("same", "<b>two</b>"));
+        let new = wait_for(&service, |e| e[0].owned_files() != old)[0].owned_files();
+        assert!(pasteboard.wait_poll(), "the copy handled");
+        let rich = dir.join("rich");
+        assert!(old.iter().chain(&new).all(|name| rich.join(name).exists()));
+        assert_eq!(
+            saved_files(&dir),
+            old,
+            "the index on disk still names the old files"
+        );
+
+        unblock_saves(&dir);
+        copy_from(&service, &pasteboard, "other", None);
+        assert!(pasteboard.wait_poll(), "the copy handled");
+        assert!(old.iter().all(|name| !rich.join(name).exists()));
+        assert!(new.iter().all(|name| rich.join(name).exists()));
+        assert_eq!(saved_files(&dir), new);
+    }
+
+    #[test]
+    fn a_repeated_image_whose_save_fails_keeps_the_saved_file() {
+        let dir = test_dir("svc-image-unsaved");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        let png = content::tests::png_header(2, 2);
+        pasteboard.copy(content(PasteboardContent::Image(png.clone())));
+        wait_for(&service, |e| e.len() == 1);
+        copy_from(&service, &pasteboard, "between", None);
+        assert!(pasteboard.wait_poll(), "the copy handled");
+        let saved = saved_files(&dir);
+        assert_eq!(saved.len(), 1);
+
+        block_saves(&dir);
+        pasteboard.copy(content(PasteboardContent::Image(png)));
+        wait_for(&service, |e| matches!(e[0].kind, EntryKind::Image { .. }));
+        assert!(pasteboard.wait_poll(), "the copy handled");
+        assert!(dir.join("images").join(&saved[0]).exists());
+        assert_eq!(saved_files(&dir), saved);
+
+        unblock_saves(&dir);
+        copy_from(&service, &pasteboard, "after", None);
+        assert!(pasteboard.wait_poll(), "the copy handled");
+        assert_eq!(files_in(&dir, "images"), 1, "the new copy's file went");
+        assert!(dir.join("images").join(&saved[0]).exists());
+        assert_eq!(saved_files(&dir), saved);
+    }
+
+    #[test]
+    fn files_a_crash_left_after_the_save_go_at_the_next_start() {
+        for orphans in [0, 1, 5] {
+            let dir = test_dir(&format!("svc-crash-leftovers-{orphans}"));
+            fs::create_dir_all(dir.join("rich")).unwrap();
+            fs::create_dir_all(dir.join("images")).unwrap();
+            let mut pinned = saved_entry("p", "p", 10, true, None);
+            pinned["rich"] = serde_json::json!({ "html": "p.html" });
+            let mut kept = saved_entry("k", "k", 1, false, None);
+            kept["rich"] = serde_json::json!({ "rtf": "k.rtf" });
+            write_history(&dir, &[kept, pinned]);
+            for name in ["p.html", "k.rtf", "notes.txt"] {
+                fs::write(dir.join("rich").join(name), b"x").unwrap();
+            }
+            fs::write(dir.join("images").join("readme"), b"x").unwrap();
+            for i in 0..orphans {
+                fs::write(dir.join("rich").join(format!("gone{i}.html")), b"x").unwrap();
+                fs::write(dir.join("images").join(format!("gone{i}.png")), b"x").unwrap();
+            }
+            let pasteboard = FakePasteboard::new();
+            let service = start(&pasteboard, &dir);
+            wait_for(&service, |e| e.len() == 2);
+            assert!(pasteboard.wait_poll(), "{orphans}: loaded");
+            let mut rich: Vec<String> = fs::read_dir(dir.join("rich"))
+                .unwrap()
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect();
+            rich.sort();
+            assert_eq!(rich, ["k.rtf", "notes.txt", "p.html"], "{orphans}");
+            assert!(dir.join("images").join("readme").exists(), "{orphans}");
+            assert_eq!(files_in(&dir, "images"), 1, "{orphans}");
+        }
     }
 
     #[test]

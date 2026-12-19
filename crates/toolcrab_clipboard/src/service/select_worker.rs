@@ -388,8 +388,7 @@ fn record(
         }
         let repeat = history.is_latest(&kind);
         let orphans = history.add_selection(entry);
-        store.delete_files(&orphans);
-        save(shared, store, &history)?;
+        save(shared, store, &history, orphans)?;
         repeat
     };
     shared.notify();

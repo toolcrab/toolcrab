@@ -73,8 +73,9 @@ impl Store {
         })
     }
 
-    /// Loads the saved entries. A missing file gives an empty history, and the files in
-    /// `images/` and `rich/` no entry owns are deleted, except those a kept
+    /// Loads the saved entries. A missing file gives an empty history, and the images and
+    /// formatting files in `images/` and `rich/` no entry owns are deleted (also those a crash
+    /// between a save and its deletes left behind), except those a kept
     /// `history.json.broken*` or `history.json.unread*` file may name; while one of them cannot
     /// be read as a history file of this version, nothing is deleted.
     ///
@@ -248,15 +249,21 @@ impl Store {
         }
     }
 
-    /// Deletes the files in `images/` and `rich/` that no entry owns and `used` does not hold.
+    /// Deletes the store's own files (`.png` in `images/`, `.rtf` / `.html` in `rich/`) that no
+    /// entry owns and `used` does not hold; any other file there stays.
     fn delete_orphan_files(&self, entries: &[Entry], mut used: HashSet<String>) {
         used.extend(entries.iter().flat_map(Entry::owned_files));
-        for dir in [self.images_dir(), self.rich_dir()] {
+        let own: [(PathBuf, &[&str]); 2] = [
+            (self.images_dir(), &[".png"]),
+            (self.rich_dir(), &[".rtf", ".html"]),
+        ];
+        for (dir, extensions) in own {
             let Ok(dir) = fs::read_dir(dir) else {
                 continue;
             };
             let orphans: Vec<String> = dir
                 .filter_map(|item| item.ok()?.file_name().into_string().ok())
+                .filter(|name| extensions.iter().any(|extension| name.ends_with(extension)))
                 .filter(|name| !used.contains(name))
                 .collect();
             self.delete_files(&orphans);

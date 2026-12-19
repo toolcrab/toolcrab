@@ -31,6 +31,10 @@ pre-release.
 - Dictation: a second dictation that finished while the first was still being pasted or sent
   took its place: the first was not pasted, or its Enter was not pressed and both texts went
   out as one message. The second now waits until the first is pasted and sent.
+- Clipboard history: when the history could not be saved (a full disk, a read-only folder) or
+  Toolcrab quit at the wrong moment, an image or the formatting of an older entry could be lost.
+  The files of a dropped or replaced entry are now deleted only after the history is saved, and
+  files no saved entry names are cleaned up at the next start.
 
 ## [0.4.0] - 2026-12-19
 
