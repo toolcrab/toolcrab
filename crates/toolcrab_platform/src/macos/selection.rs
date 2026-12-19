@@ -1287,7 +1287,7 @@ fn click_line(seen: &ClickSeen) -> String {
 }
 
 /// Switches `flag` on in `pid` unless it is on already (set by VoiceOver or another tool,
-/// then never switched off by us); whether we switched it on.
+/// then never switched off by us) or the app did not tell; whether we switched it on.
 fn switch_on(trees: &Mutex<Trees>, pid: i32, flag: TreeFlag) -> bool {
     let taken = match ax::application(pid) {
         Some(app) => set_on(
@@ -1321,7 +1321,8 @@ fn switch_on(trees: &Mutex<Trees>, pid: i32, flag: TreeFlag) -> bool {
 /// What setting a tree flag on in an app came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Taken {
-    /// It was on already, the app refused it, or the last holder stopped meanwhile.
+    /// It was on already or the app did not tell, the app refused it, or the last holder
+    /// stopped meanwhile.
     No,
     /// It is on now, and ours.
     Yes,
@@ -1330,8 +1331,10 @@ enum Taken {
     Unsure,
 }
 
-/// Switches `flag` on in `pid`, recorded in `trees` unless it was on before: `read` tells the
-/// app's flag (`None` when it did not answer), `set` sets it and tells whether the app took it.
+/// Switches `flag` on in `pid` and records it in `trees`, only when `read` first tells it off:
+/// a flag the app did not tell (`None`) may be another tool's, and a set it answers late would
+/// leave it on with nobody to switch it off. `set` sets the flag and tells whether the app took
+/// it.
 fn set_on(
     trees: &Mutex<Trees>,
     pid: i32,
@@ -1339,8 +1342,7 @@ fn set_on(
     read: impl Fn() -> Option<bool>,
     set: impl Fn(bool) -> bool,
 ) -> Taken {
-    let before = read();
-    if before == Some(true) {
+    if read() != Some(false) {
         return Taken::No;
     }
     // Chrome answers "not implemented" to the set yet takes it.
@@ -1349,8 +1351,8 @@ fn set_on(
     } else {
         match read() {
             Some(true) => Taken::Yes,
-            None if before == Some(false) => Taken::Unsure,
-            _ => Taken::No,
+            None => Taken::Unsure,
+            Some(false) => Taken::No,
         }
     };
     if taken != Taken::No && !lock(trees).switched_on(pid, flag) {
@@ -2905,6 +2907,7 @@ mod tests {
         let trees = watched();
         let app = FakeApp::new(false, true, true);
         assert_eq!(app.set_on(&trees, 1), Taken::Yes);
+        assert_eq!(app.sets.get(), 1);
         assert!(app.on.get());
         assert_eq!(lock(&trees).stop(), vec![(1, TreeFlag::Manual)]);
     }
@@ -2953,7 +2956,19 @@ mod tests {
         let trees = watched();
         let app = FakeApp::new(false, false, true);
         assert_eq!(app.set_on(&trees, 6), Taken::No);
+        assert_eq!(app.sets.get(), 0, "not set, so no late set can leave it on");
         assert!(lock(&trees).stop().is_empty());
+    }
+
+    #[test]
+    fn a_flag_not_told_before_is_not_set_even_when_the_app_would_take_it() {
+        let trees = watched();
+        let app = FakeApp::new(true, true, true);
+        let taken = set_on(&trees, 8, TreeFlag::Manual, || None, |on| app.set(on));
+        assert_eq!(taken, Taken::No);
+        assert_eq!(app.sets.get(), 0, "not set");
+        assert!(lock(&trees).stop().is_empty(), "never switched off by us");
+        assert!(app.on.get(), "another tool's flag stays on");
     }
 
     #[test]
