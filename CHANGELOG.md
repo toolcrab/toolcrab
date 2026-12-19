@@ -21,6 +21,9 @@ pre-release.
   ФСБ, США or FBI, no longer comes out rushed or cut off: its piece gets time for each letter
   name. A word in capitals that reads as a word (NASA, НАТО) and a text written all in capitals
   keep the time they had.
+- Dictation: an edit that cannot be written (a full disk, a folder that cannot be written)
+  is now reported as failed and the dictation keeps its old text; before, the edit showed as
+  saved and was gone after a restart.
 
 ## [0.4.0] - 2026-12-19
 

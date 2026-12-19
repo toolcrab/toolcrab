@@ -1979,14 +1979,33 @@ impl Controller {
         self.list.iter().position(|d| d.id == id)
     }
 
-    /// Applies `change` to dictation `id` and saves it.
+    /// Applies `change` to a copy of dictation `id`, writes the copy and only then takes it as
+    /// the live item: a refusal or a failed write leaves the item as it was and is the error.
     fn change(
         &mut self,
         id: &str,
         change: impl FnOnce(&mut Dictation) -> Result<(), Refusal>,
     ) -> Result<(), Error> {
         let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
-        change(&mut self.list[i])?;
+        let mut next = self.list[i].clone();
+        change(&mut next)?;
+        self.store
+            .save(&next)
+            .map_err(|error| Error::Failed(format!("cannot save dictation {id}: {error:#}")))?;
+        self.list[i] = next;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Applies a recording or decoding step to dictation `id` and saves it. The live item keeps
+    /// the step when the write fails, which is only logged: the next save writes it.
+    fn step(
+        &mut self,
+        id: &str,
+        step: impl FnOnce(&mut Dictation) -> Result<(), Refusal>,
+    ) -> Result<(), Error> {
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        step(&mut self.list[i])?;
         self.save(&self.list[i]);
         self.dirty = true;
         Ok(())
@@ -2558,7 +2577,7 @@ impl Controller {
         let live = current.is_some();
         let mut continued = false;
         let after = with.ending.after(self.settings.after_stop());
-        self.change(&id, |d| {
+        self.step(&id, |d| {
             continued = d.continued.is_some();
             d.stop(duration_ms, waiting)?;
             // A continuation is delivered as its own stop says, not as the first one did.
@@ -3442,7 +3461,7 @@ impl Controller {
         }
         match event {
             RecEvent::Gap { at, ms } => {
-                if let Err(error) = self.change(id, |d| d.gap(Gap { at, ms })) {
+                if let Err(error) = self.step(id, |d| d.gap(Gap { at, ms })) {
                     log::error!("dictation {id}: {error}");
                 }
             }
@@ -3525,7 +3544,7 @@ impl Controller {
         for id in pending {
             let i = self.index(&id).expect("listed above");
             if self.list[i].waiting != waiting {
-                let _ = self.change(&id, |d| d.wait(waiting));
+                let _ = self.step(&id, |d| d.wait(waiting));
             }
             if waiting.is_none() && !self.queue.contains(&id) {
                 self.queue.push_back(id);
@@ -3619,7 +3638,7 @@ impl Controller {
             let Some(i) = self.index(&id) else { continue };
             match self.list[i].state {
                 State::Pending => {
-                    if let Err(error) = self.change(&id, |d| d.take(model)) {
+                    if let Err(error) = self.step(&id, |d| d.take(model)) {
                         log::error!("dictation {id}: {error}");
                         continue;
                     }
@@ -3787,7 +3806,7 @@ impl Controller {
                 }
             }
             Report::Consumed { id, to } => {
-                if let Err(error) = self.change(&id, |d| d.advance(to)) {
+                if let Err(error) = self.step(&id, |d| d.advance(to)) {
                     log::error!("dictation {id}: {error}");
                 }
             }
@@ -3808,7 +3827,7 @@ impl Controller {
                             .index(&id)
                             .is_some_and(|i| self.list[i].continued.is_some());
                         let at = self.clock.now_ms();
-                        let done = self.change(&id, |d| d.done(at));
+                        let done = self.step(&id, |d| d.done(at));
                         if done.is_ok()
                             && let Some(i) = self.index(&id)
                         {
@@ -3897,10 +3916,10 @@ impl Controller {
             chunk.text = phrase;
         }
         match does {
-            Ok(command) => self.change(id, |d| d.command(chunk.into(), command))?,
+            Ok(command) => self.step(id, |d| d.command(chunk.into(), command))?,
             Err(text) => {
                 chunk.text = text;
-                self.change(id, |d| d.append(chunk.into()))?;
+                self.step(id, |d| d.append(chunk.into()))?;
             }
         }
         Ok(stops)
@@ -3912,9 +3931,9 @@ impl Controller {
         // A chunk whose words are all removed leaves only its audio decoded.
         if chunk.text.trim().is_empty() {
             let end = chunk.span.end;
-            self.change(id, |d| d.advance(end))
+            self.step(id, |d| d.advance(end))
         } else {
-            self.change(id, |d| d.append(chunk.into()))
+            self.step(id, |d| d.append(chunk.into()))
         }
     }
 
@@ -3931,7 +3950,7 @@ impl Controller {
             self.end_review();
         }
         let why = error.clone();
-        if self.change(id, |d| d.fail(why)).is_ok() {
+        if self.step(id, |d| d.fail(why)).is_ok() {
             self.trouble(id, Why::Decode(failure));
             // No error tone: the attention item marks the island for this failure.
             let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED));
@@ -4153,7 +4172,7 @@ impl Controller {
                     continue;
                 }
             }
-            let _ = self.change(&id, |d| {
+            let _ = self.step(&id, |d| {
                 d.audio = Audio::Expired;
                 Ok(())
             });

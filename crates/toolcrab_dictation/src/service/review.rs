@@ -276,7 +276,7 @@ impl Controller {
         if let Err(error) = cut {
             log::warn!("dictation {id}: the cancelled part stays in the audio: {error}");
         }
-        self.change(id, Dictation::cancel)?;
+        self.step(id, Dictation::cancel)?;
         self.continued_done(id);
         Ok(())
     }
