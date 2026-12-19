@@ -488,11 +488,12 @@ impl SelectionSource for MacSelection {
 
 impl MacSelection {
     /// [`SelectionSource::read`] asking `asked`: the system-wide element, or one app's element.
-    /// Logs the gesture's cursor and what the read gave at debug.
+    /// Nothing, without asking, after a press with a hand cursor (`selected_after`). Logs the
+    /// gesture's cursor and what the read gave at debug.
     fn read_in(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
-        let read = self.read_unlogged(asked, end);
+        let (press, release) = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from);
+        let read = selected_after(press.kind, || self.read_unlogged(asked, end));
         if log::log_enabled!(log::Level::Debug) {
-            let (press, release) = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from);
             let gave = match &read {
                 Ok(Some(Selected::Text(read))) => {
                     format!("a text of {} chars", read.text.chars().count())
@@ -508,10 +509,9 @@ impl MacSelection {
     }
 
     /// The selection the focused element gives, else the element under the release point, else
-    /// the app's Copy (`copy_offer`, given the cursor read at `end`'s press). A text `held_back`
-    /// (a drag's too-short text while the focus lies away from the pointer: a page that draws
-    /// its own text, Google Docs) counts as nothing; the first one held comes back only when no
-    /// Copy is offered.
+    /// the app's Copy (`copy_offer`). A text `held_back` (a drag's too-short text while the focus
+    /// lies away from the pointer: a page that draws its own text, Google Docs) counts as
+    /// nothing; the first one held comes back only when no Copy is offered.
     fn read_unlogged(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
         let deadline = Instant::now() + READ_BUDGET;
         let mut focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
@@ -587,30 +587,21 @@ impl MacSelection {
             Some(Found::Secure) => return Ok(None),
             _ => {}
         }
-        let press = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from).0.kind;
         Ok(self
-            .copy_offer(
-                focused.as_ref(),
-                under.as_ref(),
-                pressed.as_ref(),
-                press,
-                deadline,
-            )
+            .copy_offer(focused.as_ref(), under.as_ref(), pressed.as_ref(), deadline)
             .map(Selected::CanCopy)
             .or_else(|| held.map(Selected::Text)))
     }
 
     /// The app in front's own Copy, when it is enabled and `under` (the element at the end of
     /// the gesture) is that app's: never Toolcrab's, nor when the gesture worked a control
-    /// (`pressed`: the element at its press) or panned a page (`press`: the cursor at its press,
-    /// `copy_after`). Asked when no text was read or the text read was held back
-    /// (`held_back`). Logs why not at debug.
+    /// (`pressed`: the element at its press). Asked when no text was read or the text read was
+    /// held back (`held_back`). Logs why not at debug.
     fn copy_offer(
         &self,
         focused: Option<&Owned>,
         under: Option<&Owned>,
         pressed: Option<&Owned>,
-        press: CursorKind,
         deadline: Instant,
     ) -> Option<CopyOffer> {
         let (pid, _) = frontmost()?;
@@ -620,10 +611,6 @@ impl MacSelection {
         let app = app_name(pid);
         if under.and_then(ax::pid) != Some(pid) {
             log::debug!("copy on select: menu not asked, the gesture ended outside {app}");
-            return None;
-        }
-        if !copy_after(press) {
-            log::debug!("copy on select: menu not asked, the press had a hand cursor in {app}");
             return None;
         }
         let debug = log::log_enabled!(log::Level::Debug);
@@ -1149,11 +1136,19 @@ fn held_back(kind: GestureKind, text: &str, inside: impl FnOnce() -> Option<(boo
     kind == GestureKind::Drag && too_short(text) && inside() == Some((false, false))
 }
 
-/// Whether the app's Copy may be offered after a gesture whose press had the cursor `press`:
-/// not after an open or closed hand, which drags a map or a page rather than selects, while a
-/// selection made earlier keeps Copy enabled.
-fn copy_after(press: CursorKind) -> bool {
-    press != CursorKind::Hand
+/// What a gesture whose press had the cursor `press` selected: what `read` gives, but nothing
+/// after an open or closed hand, which drags a map or a page rather than selects, and `read`
+/// is not called. A selection made earlier stays on the page through such a drag; its text and
+/// the app's Copy would come back.
+fn selected_after(
+    press: CursorKind,
+    read: impl FnOnce() -> Result<Option<Selected>>,
+) -> Result<Option<Selected>> {
+    if press == CursorKind::Hand {
+        log::debug!("selection read: not read, the press had a hand cursor");
+        return Ok(None);
+    }
+    read()
 }
 
 /// Why a drag's too-short text was not `held_back`, for the log: whether there is a focused
@@ -2068,8 +2063,8 @@ fn editability(traits: Traits) -> Editability {
     }
 }
 
-/// What the system cursor looked like: `Hand` at a press keeps the app's Copy back
-/// (`copy_after`); the debug log tells every kind.
+/// What the system cursor looked like: `Hand` at a press selects nothing (`selected_after`);
+/// the debug log tells every kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CursorKind {
     IBeam,
@@ -2133,8 +2128,8 @@ struct GestureCursor {
     release: Option<CursorReading>,
 }
 
-/// Filled by the mouse monitor at each press; read by `read_unlogged` for `copy_after` and by
-/// the debug log.
+/// Filled by the mouse monitor at each press; read by `read_in` for `selected_after` and by the
+/// debug log.
 static GESTURE_CURSOR: Mutex<Option<GestureCursor>> = Mutex::new(None);
 
 /// How far a hot spot or size may be from a standard cursor's and still be it, in points.
@@ -3408,24 +3403,93 @@ mod tests {
         );
     }
 
+    fn selected_text() -> Selected {
+        Selected::Text(SelectionRead {
+            text: "a text still selected in a side panel".into(),
+            app: None,
+            editability: ReadOnly,
+            blocks: Vec::new(),
+        })
+    }
+
+    fn apps_copy() -> Selected {
+        Selected::CanCopy(CopyOffer {
+            app: None,
+            pid: Pid(4242),
+            focus: CopyFocus::None,
+        })
+    }
+
+    /// What `selected_after` gives for `press` when the read would give `would`, and whether
+    /// the read was asked.
+    fn after(press: CursorKind, would: Result<Option<Selected>>) -> (Option<Selected>, bool) {
+        let asked = Cell::new(false);
+        let got = selected_after(press, || {
+            asked.set(true);
+            would
+        });
+        (
+            got.expect("a read that is not asked does not fail"),
+            asked.get(),
+        )
+    }
+
     #[test]
-    fn only_a_hand_at_the_press_keeps_the_apps_copy_back() {
-        assert!(!copy_after(CursorKind::Hand), "a pan of a map or a page");
+    fn only_a_hand_at_the_press_selects_nothing() {
         for kind in [
             CursorKind::IBeam,
             CursorKind::VerticalIBeam,
             CursorKind::Arrow,
             CursorKind::PointingHand,
+            CursorKind::Hand,
             CursorKind::Other,
             CursorKind::NoneReturned,
             CursorKind::NotRead,
         ] {
-            assert!(copy_after(kind), "{kind:?}");
+            let pan = kind == CursorKind::Hand;
+            for would in [selected_text(), apps_copy()] {
+                let want = (!pan).then(|| would.clone());
+                assert_eq!(after(kind, Ok(Some(would))), (want, !pan), "{kind:?}");
+            }
+            assert_eq!(after(kind, Ok(None)), (None, !pan), "{kind:?} with nothing");
         }
     }
 
     #[test]
-    fn a_hand_read_at_another_gestures_press_does_not_keep_copy_back() {
+    fn a_hand_press_selects_neither_a_still_selected_text_nor_the_apps_copy() {
+        assert_eq!(
+            after(CursorKind::Hand, Ok(Some(selected_text()))),
+            (None, false)
+        );
+        assert_eq!(
+            after(CursorKind::Hand, Ok(Some(apps_copy()))),
+            (None, false)
+        );
+        assert_eq!(
+            after(CursorKind::IBeam, Ok(Some(selected_text()))),
+            (Some(selected_text()), true)
+        );
+        assert_eq!(
+            after(CursorKind::NotRead, Ok(Some(selected_text()))),
+            (Some(selected_text()), true),
+            "a press whose cursor is not known reads as before"
+        );
+        assert_eq!(
+            after(CursorKind::PointingHand, Ok(Some(apps_copy()))),
+            (Some(apps_copy()), true),
+            "a link's pointing hand is not a pan"
+        );
+    }
+
+    #[test]
+    fn a_failing_read_fails_only_when_it_is_asked() {
+        let fails = || Err(anyhow::anyhow!("no Accessibility answer"));
+        assert!(selected_after(CursorKind::Arrow, fails).is_err());
+        assert!(matches!(selected_after(CursorKind::Hand, fails), Ok(None)));
+    }
+
+    #[test]
+    fn a_hand_read_at_another_gestures_press_does_not_blank_this_gesture() {
         let hand = CursorReading {
             kind: CursorKind::Hand,
             shape: Some(shape((15.0, 16.0), (32.0, 32.0))),
@@ -3435,11 +3499,14 @@ mod tests {
             press: hand,
             release: None,
         };
+        let read = |press| after(press, Ok(Some(selected_text())));
         let press = |from| cursor_of(Some(&cell), from).0.kind;
-        assert!(!copy_after(press(Some((100.0, 200.5)))));
-        assert!(copy_after(press(Some((100.0, 201.0)))), "a newer press");
-        assert!(copy_after(press(None)), "no press point");
-        assert!(copy_after(cursor_of(None, Some((100.0, 200.5))).0.kind));
+        assert_eq!(read(press(Some((100.0, 200.5)))), (None, false));
+        let text = (Some(selected_text()), true);
+        assert_eq!(read(press(Some((100.0, 201.0)))), text, "a newer press");
+        assert_eq!(read(press(None)), text, "no press point");
+        let empty = cursor_of(None, Some((100.0, 200.5))).0.kind;
+        assert_eq!(read(empty), text, "no gesture recorded");
     }
 
     #[test]
