@@ -64,7 +64,9 @@ shipped release profile stays as it is. Do not change `opt-level`, `strip` or `p
 ## Benchmarks
 
 Benches use criterion as a dev-dependency of the crate that owns the function; the first ones,
-clipboard card previews and search, run with `cargo bench -p toolcrab_clipboard`. A quick
+clipboard card previews and search, run with `cargo bench -p toolcrab_clipboard`; the equalizer
+with `cargo bench -p toolcrab_platform --bench equalizer` and the resampler with
+`cargo bench -p toolcrab_speech --bench resample`. A quick
 one-off timing can still be an `#[ignore]` test with `std::time::Instant` and
 `std::hint::black_box`, run with `cargo test --release -- --ignored`.
 

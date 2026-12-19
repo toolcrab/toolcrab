@@ -26,7 +26,7 @@ new code are in [performance.md](performance.md); how to measure is in
 | `[profile.dev] debug = "line-tables-only"` (smaller dev builds; panics keep file and line) | `Cargo.toml` | in the code |
 | `[profile.profiling] inherits = "release"` with line tables, for profilers | `Cargo.toml` | in the code |
 | First criterion benches: `card_lines_styled` and clipboard search | `toolcrab_clipboard/benches/previews.rs` (`cargo bench -p toolcrab_clipboard`) | in the code |
-| Criterion benches of `Equalizer::process` and `Resampler::push` | `benches/` in the owning crates | planned for 0.4.1 |
+| Criterion benches of `Equalizer::process` and `Resampler::push` | `toolcrab_platform/benches/equalizer.rs` (`cargo bench -p toolcrab_platform --bench equalizer`), `toolcrab_speech/benches/resample.rs` (`cargo bench -p toolcrab_speech --bench resample`) | in the code |
 | Paused read-aloud feeder waits up to 1 s instead of waking every 10 ms (each change wakes it; an output error is seen within the second) | `PAUSED_TICK`, feeder loop in `speech_player.rs` | in the code |
 | CI saves the Rust cache only from `main` (`save-if`), to stay under the 10 GB cache limit | `.github/workflows/ci.yml`, `release.yml` | in the code |
 
