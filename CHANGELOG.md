@@ -35,6 +35,11 @@ pre-release.
   Toolcrab quit at the wrong moment, an image or the formatting of an older entry could be lost.
   The files of a dropped or replaced entry are now deleted only after the history is saved, and
   files no saved entry names are cleaned up at the next start.
+### Changed
+
+- Clipboard island: the cards scroll and search smoothly with very long copied texts. A card
+  now reads only the lines it shows, and the cards no longer copy the whole history on every
+  frame.
 
 ## [0.4.0] - 2026-12-19
 
