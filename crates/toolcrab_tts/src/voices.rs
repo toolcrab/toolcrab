@@ -413,6 +413,21 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// `path`'s bytes, tried for up to about a second while the read fails: on Windows a file
+    /// is briefly unreadable while another writer's rename replaces it.
+    fn read_soon(path: &Path) -> io::Result<Vec<u8>> {
+        let mut tries = 0;
+        loop {
+            match fs::read(path) {
+                Err(_) if tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                read => return read,
+            }
+        }
+    }
+
     #[test]
     fn many_writers_at_once_all_succeed_and_leave_the_right_files() {
         const THREADS: usize = 8;
@@ -433,9 +448,12 @@ mod tests {
                             // folder each round, so every round races on a missing file.
                             let v = pair[t % 2];
                             barrier.wait();
-                            match v.write_to(&dir.join(round.to_string())) {
+                            match v
+                                .write_to(&dir.join(round.to_string()))
+                                .and_then(|w| read_soon(&w.path))
+                            {
                                 Err(e) => failures.push(format!("{} round {round}: {e}", v.id)),
-                                Ok(w) if fs::read(&w.path).ok().as_deref() != Some(v.rvq) => {
+                                Ok(bytes) if bytes != v.rvq => {
                                     failures.push(format!("{} round {round}: wrong bytes", v.id))
                                 }
                                 Ok(_) => {}
