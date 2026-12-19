@@ -11,11 +11,12 @@ pre-release.
 
 - Read aloud: a paused reading no longer wakes Toolcrab 100 times a second. While paused it
   checks once a second; resume, a move to another sentence and the end still act at once.
+- Clipboard island: the cards stay smooth while scrolling with very long copied texts. A card
+  now reads only the lines it shows, and the cards no longer copy the whole history on every
+  frame.
 
 ### Fixed
 
-- Packages: THIRD-PARTY-LICENSES.txt now also holds the MIT licence texts of omnivoice.cpp and
-  its ggml, the speech engine of read aloud on macOS.
 - Read aloud: a text with a NUL or another control character (copied from a terminal, a PDF or
   a hex viewer) no longer stops the reading as refused. Terminal colour codes such as `\x1b[0m`
   are skipped, and any other control character but a line break or a tab is read as a space.
@@ -40,11 +41,6 @@ pre-release.
   Toolcrab quit at the wrong moment, an image or the formatting of an older entry could be lost.
   The files of a dropped or replaced entry are now deleted only after the history is saved, and
   files no saved entry names are cleaned up at the next start.
-### Changed
-
-- Clipboard island: the cards scroll and search smoothly with very long copied texts. A card
-  now reads only the lines it shows, and the cards no longer copy the whole history on every
-  frame.
 - Text actions: translating or cleaning up a long text no longer fails after the whole answer
   has streamed in. The answer may now use all the room the text model has, a text too long for
   that room is refused at once with "The text is too long", and an answer that still runs out of
@@ -70,6 +66,8 @@ pre-release.
   longer offered where there is no app equalizer, and `audio.set_output` and `audio.app_output`
   no longer where the system does not let Toolcrab choose the output device. A call answers
   that the command is not available on this system.
+- Packages: THIRD-PARTY-LICENSES.txt now also holds the MIT licence texts of omnivoice.cpp and
+  its ggml, the speech engine of read aloud on macOS.
 
 ## [0.4.0] - 2026-12-19
 
