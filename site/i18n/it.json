@@ -127,7 +127,7 @@
   "f.select": "Selezione",
   "f.select_d": "Pulsanti Lettura ad alta voce, Traduci, Riassumi, Copia e Incolla accanto al testo che selezioni in qualsiasi app, oppure un’azione rapida che copia o legge ad alta voce ogni selezione subito. I campi password non vengono mai letti. Su macOS e Windows; la lettura ad alta voce richiede un Mac con Apple silicon.",
   "f.audio": "Audio per app",
-  "f.audio_d": "Il volume di ogni app fino al 200 % (su Windows, da attivare), muto, bilanciamento, livello in tempo reale e un proprio dispositivo di uscita.",
+  "f.audio_d": "Il volume di ogni app fino al 200 % (su Windows, da attivare), muto, bilanciamento, livello in tempo reale e un proprio dispositivo di uscita. Un equalizzatore a 10 bande per ogni app e per tutte (macOS) e un mixer a righe o a canali verticali.",
   "f.awake": "Mantieni attivo",
   "f.awake_d": "Tiene sveglio lo schermo e il sistema finché è attivo.",
   "f.color": "Selettore colore",

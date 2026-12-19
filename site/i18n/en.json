@@ -127,7 +127,7 @@
   "f.select": "Selection",
   "f.select_d": "Read aloud, Translate, Summarize, Copy and Paste buttons next to the text you select in any app, or a quick action that copies or reads aloud every selection at once. Password fields are never read. On macOS and Windows; reading aloud needs a Mac with Apple silicon.",
   "f.audio": "Per-app audio",
-  "f.audio_d": "Each app's volume up to 200 % (opt-in on Windows), mute, balance, a live level and its own output device.",
+  "f.audio_d": "Each app's volume up to 200 % (opt-in on Windows), mute, balance, a live level and its own output device. A 10-band equalizer for each app and for all of them (macOS), and a mixer of rows or channel strips.",
   "f.awake": "Keep awake",
   "f.awake_d": "Keeps the display and the system awake while it is on.",
   "f.color": "Colour picker",

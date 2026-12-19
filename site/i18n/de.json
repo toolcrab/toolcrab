@@ -127,7 +127,7 @@
   "f.select": "Auswahl",
   "f.select_d": "Schaltflächen „Vorlesen“, „Übersetzen“, „Zusammenfassen“, „Kopieren“ und „Einfügen“ an dem Text, den du in einer beliebigen App markierst, oder eine Schnellaktion, die jede Markierung sofort kopiert oder vorliest. Passwortfelder werden nie gelesen. Unter macOS und Windows; zum Vorlesen brauchst du einen Mac mit Apple silicon.",
   "f.audio": "Audio pro App",
-  "f.audio_d": "Lautstärke jeder App bis 200 % (unter Windows nach Aktivierung), Stummschalten, Balance, Live-Pegel und ein eigenes Ausgabegerät.",
+  "f.audio_d": "Lautstärke jeder App bis 200 % (unter Windows nach Aktivierung), Stummschalten, Balance, Live-Pegel und ein eigenes Ausgabegerät. Ein 10-Band-Equalizer für jede App und für alle zusammen (macOS) und ein Mixer aus Zeilen oder Kanalzügen.",
   "f.awake": "Wach halten",
   "f.awake_d": "Hält Bildschirm und System wach, solange es an ist.",
   "f.color": "Farbwähler",

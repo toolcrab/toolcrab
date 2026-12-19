@@ -127,7 +127,7 @@
   "f.select": "Selección",
   "f.select_d": "Botones Leer en voz alta, Traducir, Resumir, Copiar y Pegar junto al texto que seleccionas en cualquier app, o una acción rápida que copia o lee en voz alta cada selección al instante. Los campos de contraseña nunca se leen. En macOS y Windows; leer en voz alta necesita un Mac con Apple silicon.",
   "f.audio": "Audio por app",
-  "f.audio_d": "El volumen de cada app hasta el 200 % (en Windows, si lo activas), silencio, balance, nivel en directo y su propio dispositivo de salida.",
+  "f.audio_d": "El volumen de cada app hasta el 200 % (en Windows, si lo activas), silencio, balance, nivel en directo y su propio dispositivo de salida. Un ecualizador de 10 bandas para cada app y para todas (macOS), y un mezclador en filas o en canales verticales.",
   "f.awake": "Mantener activo",
   "f.awake_d": "Mantiene la pantalla y el sistema despiertos mientras está activado.",
   "f.color": "Selector de color",
