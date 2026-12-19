@@ -48,6 +48,9 @@ pre-release.
 - Text actions (Linux, Windows): Cancel on a long text stops within a few seconds instead of
   after one long model step, and quitting Toolcrab while a text action runs no longer freezes
   the app: it waits at most two seconds for the action to stop.
+- The buttons at a selection (macOS): dragging a web map or a page that pans with an open or
+  closed hand cursor no longer brings a bar with Copy only when something was selected on the
+  page before; a double click on such a map no longer brings it either.
 
 ## [0.4.0] - 2026-12-19
 

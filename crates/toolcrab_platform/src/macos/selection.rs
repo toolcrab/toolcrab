@@ -358,20 +358,30 @@ impl SelectionSource for MacSelection {
             let at = top_left(NSEvent::mouseLocation(), primary_height(mtm));
             let input = match event.r#type() {
                 NSEventType::LeftMouseDown => {
-                    if log::log_enabled!(log::Level::Debug) {
-                        let press = read_cursor();
-                        *lock(&GESTURE_CURSOR) = Some(GestureCursor {
-                            from: at,
-                            press,
-                            release: None,
-                        });
-                    }
-                    GestureInput::Down {
-                        at,
-                        shift: event.modifierFlags().contains(NSEventModifierFlags::Shift),
-                    }
+                    let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
+                    // A plain single press is read at its first drag: most presses are clicks,
+                    // which never need the cursor, and a reading asks the window server.
+                    let read_now =
+                        shift || event.clickCount() >= 2 || log::log_enabled!(log::Level::Debug);
+                    *lock(&GESTURE_CURSOR) = Some(GestureCursor {
+                        from: at,
+                        press: if read_now {
+                            read_cursor()
+                        } else {
+                            CursorReading::NOT_READ
+                        },
+                        release: None,
+                    });
+                    GestureInput::Down { at, shift }
                 }
-                NSEventType::LeftMouseDragged => GestureInput::Drag { at },
+                NSEventType::LeftMouseDragged => {
+                    if let Some(cell) = &mut *lock(&GESTURE_CURSOR)
+                        && cell.press.kind == CursorKind::NotRead
+                    {
+                        cell.press = read_cursor();
+                    }
+                    GestureInput::Drag { at }
+                }
                 NSEventType::LeftMouseUp => {
                     if log::log_enabled!(log::Level::Debug) {
                         let release = read_cursor();
@@ -498,9 +508,10 @@ impl MacSelection {
     }
 
     /// The selection the focused element gives, else the element under the release point, else
-    /// the app's Copy (`copy_offer`). A text `held_back` (a drag's too-short text while the
-    /// focus lies away from the pointer: a page that draws its own text, Google Docs) counts as
-    /// nothing; the first one held comes back only when no Copy is offered.
+    /// the app's Copy (`copy_offer`, given the cursor read at `end`'s press). A text `held_back`
+    /// (a drag's too-short text while the focus lies away from the pointer: a page that draws
+    /// its own text, Google Docs) counts as nothing; the first one held comes back only when no
+    /// Copy is offered.
     fn read_unlogged(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
         let deadline = Instant::now() + READ_BUDGET;
         let mut focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
@@ -576,21 +587,30 @@ impl MacSelection {
             Some(Found::Secure) => return Ok(None),
             _ => {}
         }
+        let press = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from).0.kind;
         Ok(self
-            .copy_offer(focused.as_ref(), under.as_ref(), pressed.as_ref(), deadline)
+            .copy_offer(
+                focused.as_ref(),
+                under.as_ref(),
+                pressed.as_ref(),
+                press,
+                deadline,
+            )
             .map(Selected::CanCopy)
             .or_else(|| held.map(Selected::Text)))
     }
 
     /// The app in front's own Copy, when it is enabled and `under` (the element at the end of
     /// the gesture) is that app's: never Toolcrab's, nor when the gesture worked a control
-    /// (`pressed`: the element at its press). Asked when no text was read or the text read was
-    /// held back (`held_back`). Logs why not at debug.
+    /// (`pressed`: the element at its press) or panned a page (`press`: the cursor at its press,
+    /// `copy_after`). Asked when no text was read or the text read was held back
+    /// (`held_back`). Logs why not at debug.
     fn copy_offer(
         &self,
         focused: Option<&Owned>,
         under: Option<&Owned>,
         pressed: Option<&Owned>,
+        press: CursorKind,
         deadline: Instant,
     ) -> Option<CopyOffer> {
         let (pid, _) = frontmost()?;
@@ -600,6 +620,10 @@ impl MacSelection {
         let app = app_name(pid);
         if under.and_then(ax::pid) != Some(pid) {
             log::debug!("copy on select: menu not asked, the gesture ended outside {app}");
+            return None;
+        }
+        if !copy_after(press) {
+            log::debug!("copy on select: menu not asked, the press had a hand cursor in {app}");
             return None;
         }
         let debug = log::log_enabled!(log::Level::Debug);
@@ -1123,6 +1147,13 @@ fn focus_holds(focused: &Owned, end: SelectionEnd, deadline: Instant) -> Option<
 /// release. A page that draws its own text keeps the focus on a hidden target of one character.
 fn held_back(kind: GestureKind, text: &str, inside: impl FnOnce() -> Option<(bool, bool)>) -> bool {
     kind == GestureKind::Drag && too_short(text) && inside() == Some((false, false))
+}
+
+/// Whether the app's Copy may be offered after a gesture whose press had the cursor `press`:
+/// not after an open or closed hand, which drags a map or a page rather than selects, while a
+/// selection made earlier keeps Copy enabled.
+fn copy_after(press: CursorKind) -> bool {
+    press != CursorKind::Hand
 }
 
 /// Why a drag's too-short text was not `held_back`, for the log: whether there is a focused
@@ -1971,7 +2002,8 @@ fn editability(traits: Traits) -> Editability {
     }
 }
 
-/// What the system cursor looked like, as the debug log tells it.
+/// What the system cursor looked like: `Hand` at a press keeps the app's Copy back
+/// (`copy_after`); the debug log tells every kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CursorKind {
     IBeam,
@@ -1983,7 +2015,8 @@ enum CursorKind {
     Other,
     /// The system gave no cursor.
     NoneReturned,
-    /// Not read for this gesture: debug logging was off at its press, or a newer press came.
+    /// Not read for this gesture: a single press without debug logging that was not dragged,
+    /// a release without debug logging, or a newer press came.
     NotRead,
 }
 
@@ -2024,7 +2057,9 @@ impl CursorReading {
 }
 
 /// The cursor at the last gesture's press (`from`, the same point as its `SelectionEnd::from`)
-/// and at its release; for the debug log only.
+/// and at its release. The press is read at the press itself for a shift or a double press or
+/// while debug logging is on, else at the gesture's first drag; the release only for the debug
+/// log.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GestureCursor {
     from: (f64, f64),
@@ -2032,7 +2067,8 @@ struct GestureCursor {
     release: Option<CursorReading>,
 }
 
-/// Filled by the mouse monitor only while debug logging is on.
+/// Filled by the mouse monitor at each press; read by `read_unlogged` for `copy_after` and by
+/// the debug log.
 static GESTURE_CURSOR: Mutex<Option<GestureCursor>> = Mutex::new(None);
 
 /// How far a hot spot or size may be from a standard cursor's and still be it, in points.
@@ -3149,6 +3185,40 @@ mod tests {
             cursor_of(Some(&unreleased), Some((100.0, 200.5))),
             (ibeam, CursorReading::NOT_READ)
         );
+    }
+
+    #[test]
+    fn only_a_hand_at_the_press_keeps_the_apps_copy_back() {
+        assert!(!copy_after(CursorKind::Hand), "a pan of a map or a page");
+        for kind in [
+            CursorKind::IBeam,
+            CursorKind::VerticalIBeam,
+            CursorKind::Arrow,
+            CursorKind::PointingHand,
+            CursorKind::Other,
+            CursorKind::NoneReturned,
+            CursorKind::NotRead,
+        ] {
+            assert!(copy_after(kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_hand_read_at_another_gestures_press_does_not_keep_copy_back() {
+        let hand = CursorReading {
+            kind: CursorKind::Hand,
+            shape: Some(shape((15.0, 16.0), (32.0, 32.0))),
+        };
+        let cell = GestureCursor {
+            from: (100.0, 200.5),
+            press: hand,
+            release: None,
+        };
+        let press = |from| cursor_of(Some(&cell), from).0.kind;
+        assert!(!copy_after(press(Some((100.0, 200.5)))));
+        assert!(copy_after(press(Some((100.0, 201.0)))), "a newer press");
+        assert!(copy_after(press(None)), "no press point");
+        assert!(copy_after(cursor_of(None, Some((100.0, 200.5))).0.kind));
     }
 
     #[test]
