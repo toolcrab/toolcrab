@@ -605,8 +605,8 @@ impl ClipboardCards {
             .map(|index| &visible[index])
             .filter(|entry| {
                 matches!(
-                    card_content(entry, false),
-                    CardContent::Image { .. } | CardContent::Files { .. }
+                    entry.kind,
+                    EntryKind::Image { .. } | EntryKind::Files { .. }
                 )
             })
             .map(|entry| entry.id.clone())
@@ -984,11 +984,16 @@ impl ClipboardCards {
 
     /// Privacy mode's stand-in for a card's preview: a flat tile where a picture would be, at
     /// its size, else muted bars for the lines.
-    fn render_hidden(&self, entry: &Entry, cx: &Context<Self>) -> gpui::AnyElement {
+    fn render_hidden(
+        &self,
+        entry: &Entry,
+        content: &CardContent,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
         let theme = cx.theme();
         let tile = |size| tile(size, theme.muted, theme.muted_foreground.opacity(0.2));
-        match card_content(entry, false) {
-            CardContent::Image { size } => tile(card_picture_size(size)).into_any_element(),
+        match content {
+            CardContent::Image { size } => tile(card_picture_size(*size)).into_any_element(),
             CardContent::Files { .. } if self.file_ready(entry).is_some() => {
                 let size = match self.thumbnail_of(entry) {
                     Some(Thumbnail::Ready(_, size)) => card_picture_size(Some(*size)),
@@ -1058,14 +1063,14 @@ impl ClipboardCards {
         let open = open_target(entry, image_path.clone());
 
         let preview = match content {
-            _ if look == ContentLook::Hidden => self.render_hidden(entry, cx),
+            _ if look == ContentLook::Hidden => self.render_hidden(entry, &content, cx),
             CardContent::Files { .. }
                 if self.file_ready(entry).is_some() || self.file_missing(entry) =>
             {
                 self.render_file_preview(entry, muted, cx)
             }
             CardContent::Text { lines, more } | CardContent::Files { names: lines, more } => {
-                let files = matches!(card_content(entry, false), CardContent::Files { .. });
+                let files = matches!(entry.kind, EntryKind::Files { .. });
                 let max_lines = if matches!(entry.kind, EntryKind::Link { .. }) {
                     1
                 } else {
@@ -1129,7 +1134,7 @@ impl ClipboardCards {
                     })
                     .into_any_element()
             }
-            CardContent::Image { .. } => {
+            CardContent::Image { size } => {
                 let placeholder = move || {
                     div()
                         .size_full()
@@ -1140,10 +1145,7 @@ impl ClipboardCards {
                         .child(t!("clipboard.entry.image_missing"))
                         .into_any_element()
                 };
-                let size = match card_content(entry, false) {
-                    CardContent::Image { size } => card_picture_size(size),
-                    _ => None,
-                };
+                let size = card_picture_size(size);
                 match image_path {
                     Some(path) => picture(path.into(), size, theme.muted).into_any_element(),
                     None => placeholder(),
