@@ -28,6 +28,9 @@ pre-release.
   running, the text was pasted (and with Paste and Send also sent) without them. It now opens
   in the review panel with a notice instead, as after a failed action; only where the panel
   cannot show is it still pasted.
+- Dictation: a second dictation that finished while the first was still being pasted or sent
+  took its place: the first was not pasted, or its Enter was not pressed and both texts went
+  out as one message. The second now waits until the first is pasted and sent.
 
 ## [0.4.0] - 2026-12-19
 

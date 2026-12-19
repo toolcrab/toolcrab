@@ -88,6 +88,8 @@ fn without_the_panel_a_review_stop_pastes_as_paste_does() {
     wait_state(&handle, &id, State::Done);
     assert_eq!(review(&handle), None, "nothing could show it");
     assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(rig.outlet.calls().last(), Some(&Out::Paste));
 
     // Started with Toolcrab in front: no review either, only a copy.
     *lock(&rig.outlet.toolcrab_active) = true;

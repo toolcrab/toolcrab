@@ -1026,6 +1026,7 @@ impl DictationHandle {
             play_seq: 0,
             speaker_problem: None,
             pending: None,
+            handovers: VecDeque::new(),
             answer: None,
             answer_asked: 0,
             kept: None,
@@ -1723,6 +1724,9 @@ struct Controller {
     speaker_problem: Option<SpeakerProblem>,
     /// The paste under way, from a stop, the paste command or review.
     pending: Option<Pending>,
+    /// Hand-overs (dictation id, `send`) that came while a paste not from review was under
+    /// way; `due` starts them in order, each once no such paste is.
+    handovers: VecDeque<(String, bool)>,
     /// Where the answer to the keys of `Phase::Answer` comes, from the thread that sent them.
     answer: Option<Receiver<anyhow::Result<()>>>,
     /// `Clock::monotonic_ms` when those keys were asked for.
@@ -4043,9 +4047,19 @@ impl Controller {
         }
     }
 
+    /// Whether a paste not from review is under way.
+    fn pasting(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| !p.review)
+    }
+
     /// Copies the text of `id` and pastes it, with an Enter after when `send`, as `deliver`
-    /// decides, or says why not.
+    /// decides, or says why not. While another paste not from review is under way, its copy
+    /// would take that paste's place on the pasteboard: it waits in `handovers` instead.
     pub(super) fn hand_over(&mut self, id: &str, send: bool) {
+        if self.pasting() {
+            self.handovers.push_back((id.into(), send));
+            return;
+        }
         let Some(d) = self.index(id).map(|i| &self.list[i]) else {
             return;
         };
@@ -4095,6 +4109,12 @@ impl Controller {
         self.rewrite_due(now);
         if self.pending.as_ref().is_some_and(|p| p.at <= now) {
             self.delivery_due(now);
+        }
+        while !self.pasting() {
+            let Some((id, send)) = self.handovers.pop_front() else {
+                break;
+            };
+            self.hand_over(&id, send);
         }
         if self.put_back_due().is_some_and(|at| at <= now) {
             self.put_back();
