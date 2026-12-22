@@ -27,8 +27,8 @@ pub struct Host {
     pub store: fn(&str, Value, &mut App),
     /// Runs a command through the feature registry; false (logged) when it fails.
     pub dispatch: fn(Command, &mut App) -> bool,
-    /// Whether command `name`, sent from the popover or the island, closes them: the user's
-    /// attention moves elsewhere (the app's one list).
+    /// Whether command `name`, sent from a panel (the popover, the island, the launcher window),
+    /// closes the panels: the user's attention moves elsewhere (the app's one list).
     pub leaves_panels: fn(&str) -> bool,
     pub is_running: fn(&App, &str) -> bool,
     /// Opens a tool (a feature id) in the main window.
@@ -38,7 +38,8 @@ pub struct Host {
     /// Whether the main window is the active window; false when it is not open. Asks nothing
     /// of the window, so it can be read from any poll.
     pub main_window_active: fn(&App) -> bool,
-    /// Closes the popover and collapses the island (before the screen is sampled).
+    /// Closes the popover and the launcher window and collapses the island (before the screen is
+    /// sampled).
     pub close_panels: fn(&mut App),
     /// Where the config file is; `None` when unknown.
     pub config_path: fn(&App) -> Option<PathBuf>,

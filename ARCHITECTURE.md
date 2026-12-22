@@ -128,14 +128,14 @@ Rules the diagram encodes:
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
+| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, launcher window, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`) |
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the pure `equalizer` (10 bands, the presets, a peaking biquad cascade), played by a macOS tap and used by `toolcrab_audio`; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
 | `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `phrase`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
-| `toolcrab_launcher` | The module "Apps": the installed apps with a search and the most used first, opened through the platform (`launch_app`). `service` (no gpui): `launcher` (`Launcher`, one thread that scans and opens, the OS behind its `System` trait), `score` (how well a query matches: prefix, initials, substring, letters in order, one typo), `rank` (the order: score, then usage, which loses half its weight every 30 days, then name) and `usage` (the opens per app). `ui`: the section (search field, the chips All / Apps / Actions, tiles of apps and actions), its hotkey, the attention item of an app that did not open and the Settings page |
+| `toolcrab_launcher` | The module "Apps": the installed apps with a search and the most used first, opened through the platform (`launch_app`). `service` (no gpui): `launcher` (`Launcher`, one thread that scans and opens, the OS behind its `System` trait), `score` (how well a query matches: prefix, initials, substring, letters in order, one typo), `rank` (the order: score, then usage, which loses half its weight every 30 days, then name) and `usage` (the opens per app). `ui`: the section (search field, the chips All / Apps / Actions, tiles of apps and actions), its hotkey, the attention items of an app that did not open and of an action that failed, and the Settings page. Its rules: section 6, "The launcher" |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute; the mixer section in two layouts (`[audio] layout`): rows, and vertical channel strips (`ui/strips.rs`, the default) in the island and the main window (the popover always shows rows, `ui::logic::shown_layout`) |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
@@ -243,12 +243,13 @@ that does not parse is "not asked".
 | Methods | What the app does with them |
 | --- | --- |
 | `init`, `install` | Key bindings; models and saved settings, before the features start |
-| `section`, `first_height`, `build_section` | Its tab in the popover and island, its tool in the main window (the launcher: its own window too, `hotkey_opens`) |
+| `section`, `first_height`, `build_section` | Its tab in the popover and island, its tool in the main window (the launcher: its own window too) |
 | `quick_items`, `quick_shape*`, `build_quick`, `automatic_quick` | Its quick items, with the commands that do the same for agents |
+| `actions`, `run_action` | What the user can do with one click now, listed by name in the launcher; how its own button runs that command (section 6, "Actions") |
 | `widgets`, `build_widget` | Its widgets |
 | `attention`, `attention_rank`, `needs_accessibility` | Its attention items |
-| `observe_attention`, `observe_quick`, `has_badge`, `badge` | When to rebuild; the sidebar count |
-| `hotkey` | A global hotkey that opens its section |
+| `observe_attention`, `observe_quick`, `has_badge`, `badge` | When to rebuild (`observe_quick` also tells of changed `actions`); the sidebar count |
+| `hotkey`, `hotkey_action`, `hotkey_opens` | A global hotkey that opens its section, unless the feature handles the press itself; where it opens: the popover, or `Presentation::Centre`, the launcher window, which only the launcher has |
 | `selection_actions` | Its actions on a selected text, shown by the popup at a selection after Copy and Paste by `rank` (equal ranks in registry order); each runs in process on the main thread on a `Given`: the text, its blocks and its `Origin` (the app in front, the app it was selected in, whether it takes text, the selection's rect, where the button went up), `None` for a text from no selection |
 | `settings`, `settings_page`, `live` | Its registry settings, its declared page, what applies a change at once |
 
@@ -318,9 +319,9 @@ sequenceDiagram
 `agent_log::dispatch` → `settings_commands::dispatch` (CLI) or `dispatch_agent` (agents) runs
 the app-level commands itself and sends the rest to `Registry::dispatch`. A spec with
 `clears_screen` first closes the popover, the island and the launcher window, so the colour
-loupe never samples a panel. If the main thread does not answer in 10 s, the error is `unavailable`: a command not
-yet started is dropped and never runs late; one already started finishes and its result is
-unknown, so a client must not blindly resend a changing command.
+loupe never samples a panel. If the main thread does not answer in 10 s, the error is
+`unavailable`: a command not yet started is dropped and never runs late; one already started
+finishes and its result is unknown, so a client must not blindly resend a changing command.
 
 The UI calls `Registry::dispatch` directly (`crate::dispatch`); the agent checks apply to socket
 callers only. A few fast paths (a volume slider) call the feature handle method the command uses.
@@ -352,7 +353,7 @@ a client whose file an update replaced) counts as an unnamed agent.
    `clipboard.get`, `dictation.get`; `reads_content_with`: `dictation.list` with `query`) is
    refused while the record's `clipboard_reads` is off. `clipboard.copy` and `clipboard.apps`
    return no history content. `launcher.list` gives an agent the apps by name, without how often
-   each was opened.
+   each was opened, and never the launcher's actions.
 3. **User-only.** A `user_only` command (`dictation.toggle`, `dictation.start`, the text-action
    and review commands, `launcher.open`, `launcher.open_status`, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
    `read_aloud.read_result`, `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,
@@ -477,21 +478,26 @@ flowchart LR
 | --- | --- | --- |
 | Popover | `popover.rs`, `popover/layout.rs` (pure placement) | Under the tray icon, on that display. Height fixed when it opens (tallest section, ≤ half the visible area) |
 | Island | `crates/toolcrab_island`, glue `island.rs` | One transparent, non-activating panel for the whole run; clicks pass through except over the shape. Knows no feature: the app hands it builders. Where the top centre belongs to other programs (X11, Windows) it is a thin strip (`TopOfScreen::over_foreign_content`) |
-| Launcher window | `launcher_window.rs` (pure placement in `place`) | The launcher's section alone, in the centre of the display under the pointer. Same kind of window as the popover (`panel_window.rs`, `panel_closing.rs`). Top edge at one place, height fixed when it opens |
+| Launcher window | `launcher_window.rs` (pure placement in `place`) | The launcher's section alone, in the centre of a display: the one under the pointer on macOS and in an X11 session, the primary one on Windows and in a Wayland session. Top edge at one place, height fixed when it opens |
 | Main window | `main_window.rs`, `home.rs`, `settings_window.rs` | Sidebar with Tools mode (Home first, then running features' sections) and Settings mode (General, Modules, Agents, then the declared pages by rank, Island and Selection among them, About last). Closing it keeps the app running |
 
 Invariants:
 
 - Only one of popover, island and launcher window shows at a time. Showing the main window
-  closes them.
-- The popover, island and launcher window are non-activating, so they never bring the main window forward.
+  closes them. The island does not open on hover while another of them is open.
+- The popover and the launcher window are the same kind of window: `panel_window.rs`
+  (`OpenPanel`) opens it, `panel_closing.rs` (`ClosingWatch`) closes it when it loses focus or a
+  press lands outside it.
+- The popover, island and launcher window are non-activating, so they never bring the main
+  window forward.
 - Home's user name is drawn, never stored.
 - On Windows the island is never activated by a click (`WM_MOUSEACTIVATE`), takes the
   foreground only when opened by click or hotkey, and hides while a full-screen window or a
   presentation is on the primary monitor.
 
 **Sections.** `popover::build_sections` builds each feature's `Section` for a `Presentation`
-(`Popover`, `Island`, `Window`, `Centre`: the launcher window). An id with no section is left out, never replaced by another.
+(`Popover`, `Island`, `Window`, `Centre`: the launcher window). An id with no section is left
+out, never replaced by another.
 `[general] tab_order` orders tabs everywhere; the island shows only `[island] sections`.
 
 **Quick strip** (`quick.rs`). `quick::decide` shows the user's chosen items
@@ -499,6 +505,51 @@ Invariants:
 the automatic items (`FeatureUi::automatic_quick`: a timer exists, media played in the last ten
 minutes). In the island an automatic item is skipped while its widget shows. `ShowSection` lets
 a quick item open a tab of its own panel.
+
+**Actions** (`toolcrab_ui::feature`). An `Action` is one click's work with a name: a stable id,
+a title in the user's language, an icon, a `Toggle` (on or off, and the state in a word) for what
+is one, and a `Run`: a command, never a destructive one, or `ShowTool`, which opens a section in
+the main window. `FeatureUi::actions` gives those that work now. `UiRegistry::actions` lists them
+for the running features, then one per section (`section.<feature>`), without the section of the
+feature that shows the list. `UiRegistry::run` hands a command to `FeatureUi::run_action` of the
+feature its id starts with, and `Done` hears once whether it succeeded, at once or later.
+
+- An action runs as the feature's own button does. By default it is dispatched as a command. A
+  feature whose button does more overrides `run_action` with the button's own way: the colour
+  picker and the dictation wait until the panels are gone, the mutes do not wait for the audio
+  server on the UI thread (`host::run_from` keeps the rule which commands close the panels).
+- Actions run only from the user's click or Enter. They are compiled-in declarations, never built
+  from config text or an agent's input. No command lists or runs one: `launcher.list` gives apps
+  only, and `launcher.open`, the user's alone, refuses an action's key like any key that is not in
+  the list of apps. An agent may open the launcher window, which starts nothing; a command an
+  action runs stays open to agents under its own rules (section 5).
+
+**Phrases** (`toolcrab_ui::phrase`). A field of any feature can be filled by one spoken phrase.
+The dictation installs the `PhraseSource`; a view keeps a `Phrase` beside its field and draws its
+microphone button from `Mic` (none while the dictation is off, the way to the setup while the
+speech model is not ready). Each start gets an owner of its own, and the text goes only to the
+view that started it; no other view shows or gets it. One phrase is heard at a time in the whole
+app; a start while another phrase or a dictation runs is refused with the reason.
+
+**The launcher** (`toolcrab_launcher::ui`, pure rules in `ui/logic.rs`). One section in every
+surface: a grid of tiles in the popover, the island and the main window (`Layout::Grid`), a row
+per tile in the launcher window (`Layout::List`). The hotkey toggles that window, and
+`launcher_window.open` / `.close` do it as commands.
+
+- **What it lists.** The chips All / Apps / Actions filter the list; each opening starts with All.
+  An empty field shows the most used (apps, and actions under All) and then every app, or every
+  action under Actions. A typed text shows the matches, the best first, then the most used, then
+  by title. Titles sort with their numbers by value ("5" before "10").
+- **Order.** Tiles keep their places until the text or the filter changes or the section opens
+  again; what the user runs meanwhile, a new state or a new title moves none. Only the first list
+  of apps, when it comes, is ordered anew.
+- **Running a tile.** An app or an action closes the panel; the main window stays. A toggle
+  leaves the section open and shows its new state. For 600 ms (`Guard`) the same toggle ignores a
+  second press; after an app or another action, or when the selected tile went by itself, every
+  tile does. A failure becomes an attention item.
+- **Microphone.** A heard phrase becomes the search text and opens nothing by itself. Typing ends
+  the phrase, and so does closing the section.
+- **Escape** ends the listening first, then clears the text, then closes.
 
 **Widget panels** (`widgets.rs`). One widget set and one view serve two places: the island
 (at most two rows; `[island] widgets`, `wide_widgets`) and Home (`[window] home_widgets`,
@@ -637,7 +688,9 @@ reading never silences a newer one.
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`
 (Homebrew updates or a failed check; clipboard likely-password count, never text; an agent's
-held deletes; a clipboard history that did not load whole; an app the launcher could not open), then the app's (missing Accessibility, a broken `config.toml`, a failed write of it, one question per
+held deletes; a clipboard history that did not load whole; an app the launcher
+could not open, `launcher.open_failed`, or an action that failed, `launcher.action_failed`), then
+the app's (missing Accessibility, a broken `config.toml`, a failed write of it, one question per
 agent not answered yet; the update: a new version or a downloaded one not put off, a failure
 whose notice the user has not seen, never a failed timed check; an error report whose newest the
 About page has not shown in this run). `attention.list` stays English. Severity is shown by icon and count as
@@ -766,6 +819,9 @@ macOS.
   Wayland the app's windows go through XWayland (`session::backend`), because GNOME lets no
   client place its windows or keep them on top. The clipboard watch and the island need an X
   server; `linux/wayland.rs` is a placeholder (a native Wayland backend is still open).
+- **Pointer position.** `pointer_position` answers on macOS and in an X11 session. XWayland knows
+  the pointer only over X windows, and on Windows GPUI opens a window meant for another monitor on
+  the primary one, so both give `None` and the launcher window opens on the primary display.
 - **Windows audio.** One COM thread (`toolcrab-audio-com`) owns every COM object; callers wait
   at most 5 s. The default-device pickers (`IPolicyConfig`) and one-app-on-another-output
   (`IAudioPolicyConfig`) are undocumented interfaces: offered only when a probe finds the
@@ -1349,7 +1405,7 @@ History and logs are data or state, never config.
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `clipboard/history.json`, `images/`, `rich/` | History, images as PNG, RTF / HTML formatting |
 | `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: the app's own preset id or `custom`, absent while it follows the master; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0) by `AppId` (defaults left out); at the top `master_equalizer` (absent when flat) and `master_equalizer_custom` (absent when all 0) |
-| `launcher/usage.json` (state) | How often and when last each app was opened from Toolcrab, by `AppId`; an app that is gone keeps its entry |
+| `launcher/usage.json` (state) | How often and when last each app was opened from Toolcrab and each action was run from the launcher, by `AppId` or `action:<id>`; an app or action that is gone keeps its entry |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 | `dictation/` | One folder per dictation, plus language, tags, replacements, voice phrases, text actions |
