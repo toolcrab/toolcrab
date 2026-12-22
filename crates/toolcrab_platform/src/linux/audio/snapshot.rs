@@ -566,9 +566,7 @@ mod tests {
             name: "Celluloid".into(),
             icon: Some(CELLULOID.into()),
             exec: vec!["celluloid".into()],
-            try_exec: None,
-            wm_class: None,
-            no_display: false,
+            ..DesktopEntry::default()
         })
     }
 

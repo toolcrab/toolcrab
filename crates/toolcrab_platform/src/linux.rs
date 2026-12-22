@@ -8,7 +8,7 @@
 //! procfs gives the machine load, sysfs or `nvidia-smi` the GPU's;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
-//! the desktop entries and their icons from the icon theme; the Wayland module is an empty
+//! the desktop entries (`gio launch` starts them) and their icons from the icon theme; the Wayland module is an empty
 //! placeholder for a native Wayland backend not written yet.
 //! The portal's Settings give reduce motion; the password database the user's names; sysfs and
 //! procfs the machine facts; programs on `PATH` the terminal and the system sounds. Audio
@@ -18,6 +18,7 @@
 use crate::PanelWindow;
 use session::Protocol;
 
+pub mod app_list;
 #[cfg(target_os = "linux")]
 pub(crate) mod app_system;
 pub mod apps;
@@ -106,13 +107,19 @@ pub fn with_session_display(
     command
 }
 
-/// Starts `command` in the desktop's session (see [`with_session_display`]) without waiting.
+/// `command` for the desktop's session (see [`with_session_display`]).
 #[cfg(target_os = "linux")]
-pub(crate) fn launch(command: std::process::Command) -> anyhow::Result<()> {
+fn in_session(command: std::process::Command) -> std::process::Command {
     let hidden = HIDDEN_WAYLAND_DISPLAY
         .get()
         .map(std::ffi::OsString::as_os_str);
-    crate::spawn_and_reap(with_session_display(command, hidden))
+    with_session_display(command, hidden)
+}
+
+/// Starts `command` in the desktop's session without waiting.
+#[cfg(target_os = "linux")]
+pub(crate) fn launch(command: std::process::Command) -> anyhow::Result<()> {
+    crate::spawn_and_reap(in_session(command))
 }
 
 /// How the popover's window is made where the app's windows use `backend`: X11 window managers

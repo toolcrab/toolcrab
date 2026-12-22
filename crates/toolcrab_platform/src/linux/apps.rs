@@ -109,6 +109,32 @@ pub fn unescape(value: &str) -> String {
     out
 }
 
+/// The items of a `;`-separated list value (a `;` in an item is written `\;`), their escapes
+/// read; blank items, such as the one after a trailing `;`, are left out.
+pub fn list(value: &str) -> Vec<String> {
+    let mut items = vec![String::new()];
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        let item = items.last_mut().expect("never empty");
+        match c {
+            ';' => items.push(String::new()),
+            '\\' => match chars.next() {
+                Some(';') => item.push(';'),
+                escaped => {
+                    item.push('\\');
+                    item.extend(escaped);
+                }
+            },
+            c => item.push(c),
+        }
+    }
+    items
+        .iter()
+        .map(|item| unescape(item))
+        .filter(|item| !item.trim().is_empty())
+        .collect()
+}
+
 /// A locale as POSIX names it, `lang_COUNTRY.ENCODING@MODIFIER` (the encoding is dropped).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Locale {
@@ -175,18 +201,27 @@ impl Locale {
 }
 
 /// An application's desktop entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DesktopEntry {
     /// The desktop file id without `.desktop`, e.g. `org.gnome.Terminal`.
     pub id: String,
     /// `Name`, localized.
     pub name: String,
+    /// The other names it may be found by: the unlocalized `Name`, then `GenericName` and each
+    /// of `Keywords`, localized. May repeat `name` or each other.
+    pub keywords: Vec<String>,
     pub icon: Option<String>,
     /// `Exec` split into arguments, field codes removed; empty when it is missing or malformed.
     pub exec: Vec<String>,
     pub try_exec: Option<String>,
     pub wm_class: Option<String>,
     pub no_display: bool,
+    /// `OnlyShowIn`: the only desktops that list it; empty for no such limit.
+    pub only_show_in: Vec<String>,
+    /// `NotShowIn`: the desktops that do not list it.
+    pub not_show_in: Vec<String>,
+    /// `Terminal`: it runs in a terminal window.
+    pub terminal: bool,
 }
 
 /// The application `text` describes as `id`; `None` for a hidden entry, another type, or one
@@ -196,25 +231,37 @@ pub fn parse_entry(id: &str, text: &str, locale: &Locale) -> Option<DesktopEntry
         .into_iter()
         .filter(|line| line.group == "Desktop Entry")
         .collect();
-    let value = |key: &str| ini_value(&lines, "Desktop Entry", key).map(unescape);
+    let raw = |key: &str| ini_value(&lines, "Desktop Entry", key);
+    let value = |key: &str| raw(key).map(unescape);
     let flag = |key: &str| value(key).as_deref() == Some("true");
     if value("Type").as_deref() != Some("Application") || flag("Hidden") {
         return None;
     }
-    let localized = lines
-        .iter()
-        .filter_map(|line| {
-            let locale_name = line.key.strip_prefix("Name[")?.strip_suffix(']')?;
-            Some((locale.rank(locale_name)?, line.value))
-        })
-        .min_by_key(|(rank, _)| *rank)
-        .map(|(_, name)| unescape(name));
-    let name = localized
-        .or_else(|| value("Name"))
+    let localized = |key: &str| {
+        lines
+            .iter()
+            .filter_map(|line| {
+                let suffix = line.key.strip_prefix(key)?;
+                let locale_name = suffix.strip_prefix('[')?.strip_suffix(']')?;
+                Some((locale.rank(locale_name)?, line.value))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, value)| value)
+            .or_else(|| raw(key))
+    };
+    let items = |value: Option<&str>| value.map(list).unwrap_or_default();
+    let name = localized("Name")
+        .map(unescape)
         .filter(|name| !name.trim().is_empty())?;
+    let keywords = value("Name")
+        .into_iter()
+        .chain(localized("GenericName").map(unescape))
+        .chain(items(localized("Keywords")))
+        .collect();
     Some(DesktopEntry {
         id: id.to_owned(),
         name,
+        keywords,
         icon: value("Icon").filter(|icon| !icon.is_empty()),
         exec: value("Exec")
             .and_then(|exec| exec_args(&exec))
@@ -222,6 +269,9 @@ pub fn parse_entry(id: &str, text: &str, locale: &Locale) -> Option<DesktopEntry
         try_exec: value("TryExec").filter(|program| !program.is_empty()),
         wm_class: value("StartupWMClass").filter(|class| !class.is_empty()),
         no_display: flag("NoDisplay"),
+        only_show_in: items(raw("OnlyShowIn")),
+        not_show_in: items(raw("NotShowIn")),
+        terminal: flag("Terminal"),
     })
 }
 
@@ -476,6 +526,15 @@ impl Index {
     /// The entries, in priority order.
     pub fn entries(&self) -> &[DesktopEntry] {
         &self.entries
+    }
+
+    /// The desktop file the entry `id` was read from.
+    pub fn file(&self, id: &str) -> Option<&Path> {
+        let slot = self.by_id.get(id)?;
+        self.by_file
+            .iter()
+            .find(|(_, of)| *of == slot)
+            .map(|(path, _)| path.as_path())
     }
 
     /// The entry a desktop file path names: the indexed file, else its file name as the id.
@@ -775,6 +834,37 @@ mod tests {
         let parsed = entry(&app("Icon=/data/x\\sy.png\nName[de]= Mein\\sProgramm \n")).unwrap();
         assert_eq!(parsed.icon.as_deref(), Some("/data/x y.png"));
         assert_eq!(parsed.name, "Mein Programm");
+    }
+
+    #[test]
+    fn a_list_splits_at_plain_semicolons_and_drops_blank_items() {
+        assert_eq!(list("web;browser;"), ["web", "browser"]);
+        assert_eq!(list("web"), ["web"]);
+        assert_eq!(list(r"a\;b;c\sd;"), ["a;b", "c d"]);
+        assert_eq!(list(r"back\\;next"), [r"back\", "next"]);
+        assert_eq!(list(r"open\"), [r"open\"]);
+        for blank in ["", ";", " ; ;;"] {
+            assert_eq!(list(blank), Vec::<String>::new(), "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn keywords_are_the_plain_name_the_generic_name_and_the_localized_keywords() {
+        let keywords = |body: &str| entry(&app(body)).unwrap().keywords;
+        assert_eq!(keywords(""), ["App"]);
+        assert_eq!(
+            keywords(
+                "Name[de]=Programm\nGenericName=Browser\nGenericName[de]=Netzbetrachter\n\
+                 Keywords=web;net;\nKeywords[de]=Netz;Seiten;\nKeywords[fr]=toile;"
+            ),
+            ["App", "Netzbetrachter", "Netz", "Seiten"]
+        );
+        assert_eq!(
+            keywords("GenericName=Browser\nKeywords=web;net\nKeywords[fr]=toile;"),
+            ["App", "Browser", "web", "net"],
+            "no translation: the plain values"
+        );
+        assert_eq!(keywords("Keywords="), ["App"]);
     }
 
     #[test]

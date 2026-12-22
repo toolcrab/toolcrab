@@ -715,7 +715,7 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Devices, volume, mute | Core Audio HAL (`devices.rs`, `volume.rs`, `mute.rs`, `balance.rs`) | `pulse-native` (`audio.rs`, `audio/`) | COM worker thread (`audio.rs`) |
 | Per-app volume / meter taps | process taps, macOS 14.4+ (`tap.rs`) | `pulse-native`; changes given back at the end (`audio/restore.rs`) | session volume ≤ 100 %, boost above via process loopback (`audio_boost.rs`) |
 | Per-app equalizer (`app_equalizer`) | the volume tap plays through the portable `../equalizer.rs` (`tap.rs`) | absent | absent |
-| App list and launch (`app_list`) | a scan of the application folders, `NSWorkspace` opens (`app_list.rs`, rules in `../app_list.rs`) | absent for now | absent for now |
+| App list and launch (`app_list`) | a scan of the application folders, `NSWorkspace` opens (`app_list.rs`, rules in `../app_list.rs`) | the desktop entries this desktop shows, `gio launch`, else the entry's `Exec` (`app_list.rs`, `apps.rs`) | absent for now |
 | Colour pick | `NSColorSampler` (`color.rs`) | portal `PickColor` (`color.rs`) | own loupe with hooks (`color.rs`, rules in `loupe.rs`) |
 | Keep awake | `caffeinate -di -w <pid>` child (`awake.rs`) | portal Inhibit, else ScreenSaver (`awake.rs`) | power request (`awake.rs`) |
 | Machine load | mach, sysctl, IOKit (`monitor.rs`) | `/proc`, sysfs, `nvidia-smi` (`monitor.rs`, `gpu.rs`) | `GetSystemTimes`, PDH GPU counter (`load.rs`, `sampler.rs`) |
@@ -730,7 +730,7 @@ Modules are under `crates/toolcrab_platform/src/`.
 
 macOS offers every function except per-app playback, the output level and `delayed_boost`
 (and `model_gpu` on an Intel Mac).
-Linux has no capture hiding, caret position, `delayed_boost`, `app_equalizer` or `app_list`.
+Linux has no capture hiding, caret position, `delayed_boost` or `app_equalizer`.
 Windows has no Homebrew, no terminal opening, no `app_equalizer` and no `app_list`. Reading selections in other apps (`selection_copy`: the quick actions and
 the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
 Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also

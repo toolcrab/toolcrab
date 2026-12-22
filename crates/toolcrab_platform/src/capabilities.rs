@@ -379,6 +379,7 @@ fn probe() -> Capabilities {
             homebrew: Support::Available,
             launch_at_login: crate::login_item::support(),
             app_activation: crate::linux::activation_support(),
+            app_list: Support::Available,
             system_sound: crate::linux::sound::system_sound_support(),
             ..Capabilities::NONE
         };
@@ -867,9 +868,9 @@ mod tests {
     }
 
     #[test]
-    fn the_app_list_is_offered_only_on_macos_and_refused_as_unsupported_elsewhere() {
+    fn the_app_list_is_offered_on_macos_and_linux_and_refused_as_unsupported_elsewhere() {
         let offered = capabilities().offers(Some(Capability::AppList));
-        assert_eq!(offered, cfg!(target_os = "macos"));
+        assert_eq!(offered, cfg!(any(target_os = "macos", target_os = "linux")));
         assert_eq!(Capability::AppList.requires(), None);
         if !offered {
             let app = crate::AppId::new(crate::AppIdKind::Desktop, "org.mozilla.firefox");

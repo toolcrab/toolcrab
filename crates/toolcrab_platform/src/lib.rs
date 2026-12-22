@@ -995,7 +995,10 @@ pub fn installed_apps() -> Result<Vec<AppListing>> {
     #[cfg(target_os = "macos")]
     return Ok(app_list::tidy(macos::installed_apps()));
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return Ok(app_list::tidy(linux::app_list::installed_apps()));
+
+    #[cfg(target_os = "windows")]
     Err(Unsupported("listing the installed apps").into())
 }
 
@@ -1010,7 +1013,10 @@ pub fn launch_app(app: &AppId) -> Result<()> {
         None => anyhow::bail!("{app} is not a macOS app"),
     };
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::app_list::launch_app(app);
+
+    #[cfg(target_os = "windows")]
     {
         let _ = app;
         Err(Unsupported("starting an app").into())
