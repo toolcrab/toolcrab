@@ -1,5 +1,5 @@
 //! The launcher's `FeatureUi`: its section, its hotkey, the attention item of an app that did
-//! not open, and its settings page.
+//! not open or an action that failed, and its settings page.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use toolcrab_ui::settings_page::{Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, Presentation, Section, host, key, t};
 
 use super::{Failure, LauncherModel};
+use crate::service::SourceId;
 use crate::service::launcher::Launcher;
 use crate::{ID, LauncherFeature, LauncherSettings};
 
@@ -38,20 +39,30 @@ fn model(cx: &App) -> &Entity<LauncherModel> {
     &cx.global::<LauncherUi>().0
 }
 
-/// The launcher's item while the last app the user opened did not open; `number` brings a
-/// dismissed item back at the next failure.
-pub fn failed_items(failed: Option<(&str, u64)>) -> Vec<Item> {
-    let Some((title, number)) = failed else {
+/// The launcher's item while the last app or action the user ran from it failed: its source and
+/// title; the number brings a dismissed item back at the next failure.
+pub fn failed_items(failed: Option<(SourceId, &str, u64)>) -> Vec<Item> {
+    let Some((source, title, number)) = failed else {
         return Vec::new();
+    };
+    let (id, text) = match source {
+        SourceId::Apps => (
+            "launcher.open_failed",
+            t!("attention.launcher.open_failed", file = title),
+        ),
+        SourceId::Actions => (
+            "launcher.action_failed",
+            t!("attention.launcher.action_failed", file = title),
+        ),
     };
     vec![Item {
         source: ID,
-        id: "launcher.open_failed",
+        id,
         count: None,
         file: Some(title.to_string()),
         agent: None,
         tone: Tone::Error,
-        text: t!("attention.launcher.open_failed", file = title),
+        text,
         target: Target::Tool(ID),
         activity: None,
         action: None,
@@ -88,7 +99,7 @@ impl FeatureUi for LauncherFeatureUi {
 
     fn first_height(&self, cx: &App) -> f32 {
         let width = host::expected_width(cx, Presentation::Popover, None);
-        model(cx).read(cx).first_height(width)
+        model(cx).read(cx).first_height(width, cx)
     }
 
     fn build_section(
@@ -119,7 +130,7 @@ impl FeatureUi for LauncherFeatureUi {
         failed_items(
             failed
                 .as_ref()
-                .map(|failure| (failure.title.as_str(), failure.number)),
+                .map(|failure| (failure.source, failure.title.as_str(), failure.number)),
         )
     }
 
@@ -186,12 +197,14 @@ mod tests {
     #[test]
     fn a_failure_is_one_dismissible_error_that_comes_back_when_it_happens_again() {
         assert!(failed_items(None).is_empty());
-        let first = &failed_items(Some(("Zed", 1)))[0];
-        let again = &failed_items(Some(("Zed", 2)))[0];
+        let first = &failed_items(Some((SourceId::Apps, "Zed", 1)))[0];
+        let again = &failed_items(Some((SourceId::Apps, "Zed", 2)))[0];
         assert_eq!((first.tone, first.dismissible), (Tone::Error, true));
         assert_eq!(first.text, "Zed could not be opened");
         assert_eq!(first.key(), again.key());
         assert_ne!(first.state(), again.state());
+        let action = &failed_items(Some((SourceId::Actions, "Next track", 3)))[0];
+        assert_eq!(action.text, "“Next track” did not work");
     }
 
     #[test]

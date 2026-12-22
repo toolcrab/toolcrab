@@ -16,6 +16,7 @@
 {"clipboard_damage":3,"items":[{"source":"clipboard","id":"clipboard.history_damaged","count":3,"file":"/tmp/clipboard/history.json.broken","severity":"Error","target":"Tool(\"clipboard\")","text":"3 clipboard entries could not be read and were left out; they are kept at /tmp/clipboard/history.json.broken","action":["attention.action.open",null],"dismissible":true}]}
 {"launcher_failed":null,"items":[]}
 {"launcher_failed":["Zed",1],"items":[{"source":"launcher","id":"launcher.open_failed","count":null,"file":"Zed","severity":"Error","target":"Tool(\"launcher\")","text":"Zed could not be opened","action":["attention.action.open",null],"dismissible":true}]}
+{"launcher_action_failed":["Next track",1],"items":[{"source":"launcher","id":"launcher.action_failed","count":null,"file":"Next track","severity":"Error","target":"Tool(\"launcher\")","text":"“Next track” did not work","action":["attention.action.open",null],"dismissible":true}]}
 {"accessibility":[true,true],"items":[]}
 {"accessibility":[false,false],"items":[]}
 {"accessibility":[false,true],"items":[{"source":"permissions","id":"accessibility.missing","count":null,"file":null,"severity":"Warning","target":"RequestAccessibility","text":"Accessibility permission is missing","action":["settings.permissions.open_settings",null],"dismissible":false}]}

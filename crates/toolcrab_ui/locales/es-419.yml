@@ -1181,6 +1181,7 @@ attention:
       other: "%{count} dictados no se pudieron copiar ni pegar"
   launcher:
     open_failed: "No se pudo abrir %{file}"
+    action_failed: "“%{file}” no funcionó"
   accessibility:
     missing:
       macos: "Falta el permiso de Accesibilidad"

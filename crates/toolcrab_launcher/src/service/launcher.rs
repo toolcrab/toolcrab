@@ -13,7 +13,7 @@ use toolcrab_platform::{AppId, AppListing};
 
 use super::rank::{self, Home};
 use super::usage::Usage;
-use super::{Item, SourceId};
+use super::{Item, SourceId, action_key};
 
 /// [`Launcher::refresh`] scans again only when the list is older than this.
 pub const FRESH: Duration = Duration::from_secs(30);
@@ -79,7 +79,7 @@ pub type Opening = oneshot::Receiver<Result<(), OpenError>>;
 /// The list and the usage at one moment. Empty while the feature is off.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
-    /// In no particular order; see [`Self::ranked`] and [`Self::home`].
+    /// The apps, in no particular order; see [`Self::ranked`] and [`Self::home`].
     pub items: Vec<Item>,
     pub usage: Usage,
     /// When `items` were listed; `None` while no scan has succeeded.
@@ -89,15 +89,16 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// The items that match `query`, best first (`rank::ranked`). `now` is
+    /// The items and `actions` that match `query`, best first (`rank::ranked`). `now` is
     /// [`Launcher::unix_now`].
-    pub fn ranked(&self, query: &str, now: u64) -> Vec<&Item> {
-        rank::ranked(query, &self.items, &self.usage, now)
+    pub fn ranked<'a>(&'a self, actions: &'a [Item], query: &str, now: u64) -> Vec<&'a Item> {
+        rank::ranked(query, self.items.iter().chain(actions), &self.usage, now)
     }
 
-    /// What the empty field shows (`rank::home`). `now` is [`Launcher::unix_now`].
-    pub fn home(&self, now: u64) -> Home<'_> {
-        rank::home(&self.items, &self.usage, now)
+    /// What the empty field shows of the items and `actions` (`rank::home`). `now` is
+    /// [`Launcher::unix_now`].
+    pub fn home<'a>(&'a self, actions: &'a [Item], now: u64) -> Home<'a> {
+        rank::home(self.items.iter().chain(actions), &self.usage, now)
     }
 }
 
@@ -106,6 +107,8 @@ type OnChange = Arc<dyn Fn() + Send + Sync>;
 enum Job {
     Scan,
     Open(Item, oneshot::Sender<Result<(), OpenError>>),
+    /// Counts one use of this key.
+    Count(String),
 }
 
 #[derive(Default)]
@@ -161,7 +164,7 @@ impl Launcher {
     }
 
     /// Sets the one callback that runs when the snapshot changed: after each scan and each
-    /// successful open (on the service thread), and at a stop (on the caller's).
+    /// successful open or counted action (on the service thread), and at a stop (on the caller's).
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *lock(&self.on_change) = Some(Arc::new(callback));
     }
@@ -210,6 +213,14 @@ impl Launcher {
             }
         }
         opening
+    }
+
+    /// Counts one run of the action `id` in the usage, under its [`action_key`]. Nothing while
+    /// the feature is off.
+    pub fn count_action(&self, id: &str) {
+        if let Some(jobs) = &lock(&self.inner).jobs {
+            let _ = jobs.send(Job::Count(action_key(id)));
+        }
     }
 
     /// Starts the service thread, which loads the usage from `usage_file` and scans.
@@ -267,6 +278,7 @@ impl Launcher {
                 Job::Open(item, done) => {
                     let _ = done.send(self.launch(run, usage_file, &item));
                 }
+                Job::Count(key) => self.count(run, usage_file, &key),
             }
         }
     }
@@ -300,23 +312,26 @@ impl Launcher {
             log::warn!("{error}");
             return Err(error);
         }
+        self.count(run, usage_file, &item.key);
+        Ok(())
+    }
+
+    /// Counts one use of `key` and saves the usage, unless `run` is over.
+    fn count(&self, run: u64, usage_file: &Path, key: &str) {
         let now = self.unix_now();
         {
             let _file = lock(&self.file);
             let usage = self.update(run, |inner| {
                 let usage = &mut Arc::make_mut(&mut inner.snapshot).usage;
-                usage.record(&item.key, now);
+                usage.record(key, now);
                 usage.clone()
             });
-            let Some(usage) = usage else {
-                return Ok(());
-            };
+            let Some(usage) = usage else { return };
             if let Err(error) = usage.save(usage_file) {
                 log::error!("cannot save the app usage: {error:#}");
             }
         }
         self.notify();
-        Ok(())
     }
 
     /// Applies `change`, unless `run` is over.
@@ -468,6 +483,10 @@ pub(crate) mod tests {
                     Job::Open(item, done) => {
                         let file = self.dir.path().join("usage.json");
                         let _ = done.send(self.launcher.launch(0, &file, &item));
+                    }
+                    Job::Count(key) => {
+                        let file = self.dir.path().join("usage.json");
+                        self.launcher.count(0, &file, &key);
                     }
                 }
             }
@@ -653,7 +672,7 @@ pub(crate) mod tests {
         assert_eq!(Usage::load(&rig.file()).unwrap(), snapshot.usage);
         assert_mode(&rig.file(), 0o600);
         assert_mode(rig.file().parent().unwrap(), 0o700);
-        let home = snapshot.home(rig.launcher.unix_now());
+        let home = snapshot.home(&[], rig.launcher.unix_now());
         assert_eq!(home.most_used[0].title, "Zed");
         assert_eq!(home.all.len(), 2);
     }
@@ -683,6 +702,29 @@ pub(crate) mod tests {
             assert_eq!(rig.open(key), Err(unlisted));
         }
         assert!(rig.system.get(|world| world.launched.is_empty()));
+    }
+
+    #[test]
+    fn an_action_is_counted_and_saved_but_never_reaches_the_system() {
+        let rig = Rig::ready("launcher-count-action");
+        // An id that looks like a bundle id, and one of an app in the list.
+        for id in ["color.pick", "com.apple.Safari", "org.a.mail"] {
+            let key = action_key(id);
+            for used in [1, 2] {
+                rig.launcher.count_action(id);
+                wait_for("the count", || rig.count(&key) == used);
+                let unlisted = OpenError::NotListed { key: key.clone() };
+                assert_eq!(rig.open(&key), Err(unlisted), "though it is in the usage");
+            }
+        }
+        assert_eq!(rig.count("org.a.mail"), 0, "the app of that id is another");
+        assert!(rig.system.get(|world| world.launched.is_empty()));
+        wait_for("the saved count", || {
+            Usage::load(&rig.file()).unwrap() == rig.launcher.snapshot().usage
+        });
+        rig.launcher.stop();
+        rig.launcher.count_action("color.pick");
+        assert_eq!(rig.count("action:color.pick"), 0, "nothing while off");
     }
 
     #[test]

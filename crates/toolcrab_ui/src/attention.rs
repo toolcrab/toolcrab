@@ -35,7 +35,7 @@ pub struct Item {
     pub id: &'static str,
     /// How many of the thing there are (updates, copies), for an item that counts.
     pub count: Option<u64>,
-    /// A file or an app the text names (`%{file}`).
+    /// A file, an app or an action the text names (`%{file}`).
     pub file: Option<String>,
     /// The key of the agent the text names (`%{agent}`); its name is resolved per language.
     pub agent: Option<String>,

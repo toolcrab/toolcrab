@@ -1181,6 +1181,7 @@ attention:
       other: "%{count} ditados não puderam ser copiados nem colados"
   launcher:
     open_failed: "Não foi possível abrir %{file}"
+    action_failed: "“%{file}” não funcionou"
   accessibility:
     missing:
       macos: "Falta a permissão de Acessibilidade"

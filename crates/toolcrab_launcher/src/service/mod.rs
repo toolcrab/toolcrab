@@ -12,14 +12,17 @@ pub mod usage;
 pub enum SourceId {
     /// The installed apps.
     Apps,
+    /// Toolcrab's own actions. They come from the UI and are run there: `Launcher` neither lists
+    /// nor opens them, it only counts them.
+    Actions,
 }
 
 /// One thing the launcher can open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub source: SourceId,
-    /// The stable identity inside `source` (for an app: the text form of its `AppId`). Opaque
-    /// here; the usage is stored under it.
+    /// The stable identity: for an app the text form of its `AppId`, for an action
+    /// [`action_key`]. Opaque here; the usage is stored under it.
     pub key: String,
     /// The name shown to the user.
     pub title: String,
@@ -27,9 +30,21 @@ pub struct Item {
     pub keywords: Vec<String>,
 }
 
+/// The `Item::key` of the action `id`.
+pub fn action_key(id: &str) -> String {
+    format!("action:{id}")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn action_item(id: &str, title: &str) -> Item {
+        Item {
+            source: SourceId::Actions,
+            ..item(&action_key(id), title, &[])
+        }
+    }
 
     pub(crate) fn item(key: &str, title: &str, keywords: &[&str]) -> Item {
         Item {

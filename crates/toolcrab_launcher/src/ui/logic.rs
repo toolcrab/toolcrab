@@ -3,15 +3,17 @@
 
 use std::ops::Range;
 
+use toolcrab_ui::feature::Action;
 use toolcrab_ui::tokens;
 
-use crate::service::Item;
 use crate::service::launcher::{OpenError, Snapshot};
+use crate::service::{Item, SourceId, action_key};
 
 /// The narrowest a tile gets; the tiles of a row share its width, so they are mostly wider.
 pub const TILE_MIN_WIDTH: f32 = 76.0;
-/// A tile's height: its icon and two lines of its name, with the padding and the outline.
-pub const TILE_HEIGHT: f32 = 92.0;
+/// A tile's height: its icon, two lines of its name and a toggle's state, with the padding and
+/// the outline.
+pub const TILE_HEIGHT: f32 = 102.0;
 /// The space between two tiles of a row and under a row.
 pub const TILE_GAP: f32 = tokens::GAP;
 pub const HEADING_HEIGHT: f32 = 24.0;
@@ -29,12 +31,27 @@ pub enum Group {
 
 /// One tile. An app of `MostUsed` has a second one in `All`, so a tile is told apart by its
 /// group and key, never by its title.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tile {
     pub group: Group,
     /// `Item::key`.
     pub key: String,
     pub title: String,
+    /// What it runs; `None` for an app, the only thing `Launcher::open` may get.
+    pub action: Option<Action>,
+}
+
+impl Tile {
+    /// The word under its title: a toggle's state.
+    pub fn state_word(&self) -> Option<&str> {
+        let toggle = self.action.as_ref()?.toggle.as_ref()?;
+        Some(&toggle.word)
+    }
+
+    /// Whether it leaves the section open as it is: a toggle does, to show its new state.
+    pub fn stays(&self) -> bool {
+        self.state_word().is_some()
+    }
 }
 
 /// A row of the list: a heading, or the tiles at these indexes.
@@ -64,33 +81,62 @@ pub enum StateLine {
 }
 
 /// The tiles for `query` at `now` (`Launcher::unix_now`), group after group: the matches in
-/// rank order, or for a blank query the most used apps and then every app.
-pub fn tiles(snapshot: &Snapshot, query: &str, now: u64) -> Vec<Tile> {
-    if !query.trim().is_empty() {
-        return in_group(Group::Matches, snapshot.ranked(query, now)).collect();
+/// rank order, or for a blank query the most used apps and `actions` and then every app. Before
+/// the first list of apps a blank query gives none, so the state line shows.
+pub fn tiles(snapshot: &Snapshot, actions: &[Action], query: &str, now: u64) -> Vec<Tile> {
+    let blank = query.trim().is_empty();
+    if blank && snapshot.scanned_at.is_none() {
+        return Vec::new();
     }
-    let home = snapshot.home(now);
-    in_group(Group::MostUsed, home.most_used)
-        .chain(in_group(Group::All, home.all))
-        .collect()
-}
-
-fn in_group(group: Group, items: Vec<&Item>) -> impl Iterator<Item = Tile> {
-    items.into_iter().map(move |item| Tile {
+    let items: Vec<Item> = actions.iter().map(action_item).collect();
+    let tile = |group, item: &Item| Tile {
         group,
         key: item.key.clone(),
         title: item.title.clone(),
-    })
+        action: match item.source {
+            SourceId::Apps => None,
+            SourceId::Actions => actions
+                .iter()
+                .find(|action| action_key(&action.id) == item.key)
+                .cloned(),
+        },
+    };
+    if !blank {
+        let matches = snapshot.ranked(&items, query, now);
+        return matches
+            .into_iter()
+            .map(|item| tile(Group::Matches, item))
+            .collect();
+    }
+    let home = snapshot.home(&items, now);
+    let most_used = home
+        .most_used
+        .into_iter()
+        .map(|item| tile(Group::MostUsed, item));
+    let all = home.all.into_iter().map(|item| tile(Group::All, item));
+    most_used.chain(all).collect()
 }
 
-/// The line shown for `snapshot` when it gives `tiles` tiles for what is typed; `None`: the tiles show.
+fn action_item(action: &Action) -> Item {
+    Item {
+        source: SourceId::Actions,
+        key: action_key(&action.id),
+        title: action.title.to_string(),
+        keywords: Vec::new(),
+    }
+}
+
+/// The line shown for `snapshot` when it gives `tiles` tiles for what is typed; `None`: the tiles
+/// show, also those of actions while there is no list of apps.
 pub fn state_line(snapshot: &Snapshot, tiles: usize) -> Option<StateLine> {
-    if snapshot.loading {
+    if tiles > 0 {
+        None
+    } else if snapshot.loading {
         Some(StateLine::Looking)
     } else if snapshot.scanned_at.is_none() {
         Some(StateLine::Failed)
     } else {
-        (tiles == 0).then_some(StateLine::NoMatch)
+        Some(StateLine::NoMatch)
     }
 }
 
@@ -186,18 +232,14 @@ pub fn kept_selection(old: &[Tile], selected: usize, new: &[Tile]) -> usize {
         .unwrap_or_else(|| selected.min(new.len().saturating_sub(1)))
 }
 
-/// The app the user should hear about after opening `title` ended with `result`, given the one
-/// they hear about now (`failed`): a success clears it, a feature turned off changes nothing.
-pub fn failed_after(
-    failed: Option<String>,
-    title: String,
-    result: Result<(), OpenError>,
-) -> Option<String> {
+/// Whether the user should hear that the opening which ended with `result` failed; `None`: what
+/// they hear about now stays (the feature was turned off).
+pub fn fails(result: &Result<(), OpenError>) -> Option<bool> {
     match result {
-        Ok(()) => None,
-        Err(OpenError::NotRunning) => failed,
+        Ok(()) => Some(false),
+        Err(OpenError::NotRunning) => None,
         Err(OpenError::Loading | OpenError::NotListed { .. } | OpenError::Failed { .. }) => {
-            Some(title)
+            Some(true)
         }
     }
 }
@@ -206,8 +248,24 @@ pub fn failed_after(
 mod tests {
     use std::time::UNIX_EPOCH;
 
+    use toolcrab_ui::Lucide;
+    use toolcrab_ui::feature::{Run, Toggle};
+
     use super::*;
     use crate::service::tests::item;
+
+    fn action(id: &'static str, title: &'static str, on: Option<bool>) -> Action {
+        Action {
+            id: id.into(),
+            title: title.into(),
+            icon: Lucide::Play,
+            toggle: on.map(|on| Toggle {
+                on,
+                word: if on { "On" } else { "Off" }.into(),
+            }),
+            run: Run::ShowTool("timer"),
+        }
+    }
 
     const STEPS: [Step; 4] = [Step::Left, Step::Right, Step::Up, Step::Down];
 
@@ -217,6 +275,7 @@ mod tests {
                 group,
                 key: key.to_string(),
                 title: "Siri".into(),
+                action: None,
             })
             .collect()
     }
@@ -273,7 +332,7 @@ mod tests {
         ];
         let mut snapshot = scanned(&items);
         let shown = |snapshot: &Snapshot, query| -> Vec<(Group, String)> {
-            tiles(snapshot, query, 100)
+            tiles(snapshot, &[], query, 100)
                 .into_iter()
                 .map(|tile| (tile.group, tile.key))
                 .collect()
@@ -299,6 +358,83 @@ mod tests {
             "two apps of one name are two tiles, the used one first"
         );
         assert!(shown(&snapshot, "qqqq").is_empty());
+    }
+
+    #[test]
+    fn an_action_and_an_app_of_one_title_are_two_tiles_that_know_what_they_run() {
+        let snapshot = scanned(&[item("color.pick", "Pick", &[])]);
+        let pick = action("color.pick", "Pick", None);
+        for actions in [
+            [pick.clone(), action("z", "Zed", None)],
+            [action("z", "Zed", None), pick.clone()],
+        ] {
+            let tiles = tiles(&snapshot, &actions, "pick", 100);
+            let shown: Vec<_> = tiles
+                .iter()
+                .map(|tile| (tile.key.as_str(), tile.action.as_ref()))
+                .collect();
+            assert_eq!(
+                shown,
+                [("action:color.pick", Some(&pick)), ("color.pick", None)]
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_used_action_that_is_offered_is_in_the_empty_field() {
+        let mut snapshot = scanned(&[item("zed", "Zed", &[])]);
+        for key in ["action:a", "action:gone", "a"] {
+            snapshot.usage.record(key, 100);
+        }
+        let actions = [action("a", "Alpha", None), action("b", "Beta", None)];
+        let keys = |query| -> Vec<String> {
+            let tiles = tiles(&snapshot, &actions, query, 100);
+            tiles.into_iter().map(|tile| tile.key).collect()
+        };
+        assert_eq!(keys(""), ["action:a", "zed"]);
+        assert_eq!(keys("beta"), ["action:b"], "an unused one by typing");
+        assert!(keys("gone").is_empty());
+    }
+
+    #[test]
+    fn without_a_list_of_apps_only_typing_finds_actions() {
+        let loading = Snapshot {
+            loading: true,
+            ..Snapshot::default()
+        };
+        for (mut snapshot, line) in [
+            (loading, StateLine::Looking),
+            (Snapshot::default(), StateLine::Failed),
+        ] {
+            snapshot.usage.record("action:a", 100);
+            let actions = [action("a", "Alpha", None)];
+            for (query, count) in [("", 0), (" ", 0), ("alp", 1), ("qqqq", 0)] {
+                let tiles = tiles(&snapshot, &actions, query, 100);
+                assert_eq!(tiles.len(), count, "{query:?}");
+                let shown = (count == 0).then_some(line);
+                assert_eq!(state_line(&snapshot, count), shown, "{query:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_toggle_has_a_state_word_and_stays() {
+        let tile = |action| Tile {
+            group: Group::Matches,
+            key: "a".into(),
+            title: "Alpha".into(),
+            action,
+        };
+        for (on, word) in [
+            (None, None),
+            (Some(true), Some("On")),
+            (Some(false), Some("Off")),
+        ] {
+            let tile = tile(Some(action("a", "Alpha", on)));
+            assert_eq!((tile.state_word(), tile.stays()), (word, on.is_some()));
+        }
+        let app = tile(None);
+        assert_eq!((app.state_word(), app.stays()), (None, false));
     }
 
     #[test]
@@ -426,24 +562,16 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_stays_until_an_app_opens() {
-        let failed = |title: &str| OpenError::Failed {
-            title: title.into(),
+    fn an_opening_fails_unless_it_opened_or_the_feature_is_off() {
+        let failed = OpenError::Failed {
+            title: "Zed".into(),
             reason: "damaged".into(),
         };
         let gone = OpenError::NotListed { key: "z".into() };
-        let after = |before: Option<&str>, result| {
-            failed_after(before.map(str::to_string), "Zed".into(), result)
-        };
-        assert_eq!(after(None, Ok(())), None);
-        assert_eq!(after(Some("Mail"), Ok(())), None);
-        assert_eq!(after(None, Err(failed("Zed"))), Some("Zed".into()));
-        assert_eq!(after(Some("Mail"), Err(gone)), Some("Zed".into()));
-        assert_eq!(after(None, Err(OpenError::Loading)), Some("Zed".into()));
-        assert_eq!(after(None, Err(OpenError::NotRunning)), None);
-        assert_eq!(
-            after(Some("Mail"), Err(OpenError::NotRunning)),
-            Some("Mail".into())
-        );
+        assert_eq!(fails(&Ok(())), Some(false));
+        for error in [failed, gone, OpenError::Loading] {
+            assert_eq!(fails(&Err(error)), Some(true));
+        }
+        assert_eq!(fails(&Err(OpenError::NotRunning)), None);
     }
 }

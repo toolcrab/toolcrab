@@ -1213,6 +1213,7 @@ attention:
       other: "%{count} диктування не вдалося скопіювати чи вставити"
   launcher:
     open_failed: "Не вдалося відкрити %{file}"
+    action_failed: "Не вдалося виконати: «%{file}»"
   accessibility:
     missing:
       macos: "Немає дозволу Доступності"

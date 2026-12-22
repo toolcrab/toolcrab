@@ -377,6 +377,27 @@ mod tests {
     }
 
     #[test]
+    fn the_list_holds_no_action_and_open_refuses_one() {
+        let mut rig = Rig::ready("launcher-list-actions", &APPS);
+        let id = "com.siri.one";
+        rig.launcher.count_action(id);
+        let key = service::action_key(id);
+        wait_for("the count", || {
+            rig.launcher.snapshot().usage.get(&key).is_some()
+        });
+        for query in ["", "siri", "action"] {
+            let args = json!({ "query": query });
+            let agents = toolcrab_core::as_agent("claude", || rig.ids(args.clone()));
+            for ids in [rig.ids(args), agents] {
+                assert_eq!(ids.len(), if query.is_empty() { 3 } else { 0 }, "{query}");
+                assert!(!ids.contains(&key));
+            }
+        }
+        assert_eq!(rig.open(&key).unwrap_err().code, ErrorCode::Failed);
+        assert!(rig.system.get(|world| world.launched.is_empty()));
+    }
+
+    #[test]
     fn limit_takes_one_to_five_hundred_and_is_fifty_when_absent() {
         let apps: Vec<(&str, &str)> = (0..501)
             .map(|n| (&*format!("id{n}").leak(), &*format!("App {n}").leak()))

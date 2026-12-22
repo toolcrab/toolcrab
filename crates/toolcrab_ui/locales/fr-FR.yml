@@ -1181,6 +1181,7 @@ attention:
       other: "%{count} dictées n’ont pu être ni copiées ni collées"
   launcher:
     open_failed: "Impossible d’ouvrir %{file}"
+    action_failed: "« %{file} » n’a pas fonctionné"
   accessibility:
     missing:
       macos: "L’autorisation d’Accessibilité manque"

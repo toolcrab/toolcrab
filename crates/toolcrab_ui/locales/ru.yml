@@ -1213,6 +1213,7 @@ attention:
       other: "%{count} диктовки не удалось скопировать или вставить"
   launcher:
     open_failed: "Не удалось открыть %{file}"
+    action_failed: "Не удалось выполнить: «%{file}»"
   accessibility:
     missing:
       macos: "Нет разрешения Универсального доступа"

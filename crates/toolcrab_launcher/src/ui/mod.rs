@@ -1,6 +1,7 @@
-//! The "Apps" section (gpui + gpui-component): a search field over a grid of app tiles, the same
-//! in the popover, the island and the main window. A click on a tile opens the app through
-//! `Launcher`; the keys are optional extras. Only the rows in view are built, and only their
+//! The "Apps" section (gpui + gpui-component): a search field over a grid of tiles, the same in
+//! the popover, the island and the main window. A click on an app's tile opens it through
+//! `Launcher`, one on a tile of Toolcrab's own actions runs it through the `UiRegistry`; the keys
+//! are optional extras. Only the rows in view are built, and only their
 //! icons are loaded.
 
 pub mod contract;
@@ -25,9 +26,11 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, h_flex, v_flex};
 use toolcrab_platform::AppId;
+use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, host, t, tokens};
 
+use crate::service::SourceId;
 use crate::service::launcher::{Launcher, Snapshot};
 use logic::{Group, Row, StateLine, Step, Tile};
 
@@ -37,7 +40,7 @@ const ICON_SIZE: f32 = 40.0;
 const ICON_PIXELS: u32 = 80;
 const NAME_SIZE: f32 = 12.0;
 const NAME_LINE: f32 = 15.0;
-/// How long after an open the section ignores the next one: the second click of a double click
+/// How long after an open or a run action the section ignores the next one: the second click of a double click
 /// lands on whatever tile the changed grid has there.
 const OPEN_GUARD: Duration = Duration::from_millis(600);
 /// Longer than the wait before a held key's first repeat (660 ms by default on X11), and short
@@ -76,9 +79,17 @@ pub fn init(cx: &mut App) {
     }
 }
 
-/// An app that did not open. `number` tells two failures of one app apart.
+/// The actions the section offers now; none without a registry.
+fn offered(cx: &App) -> Vec<Action> {
+    cx.try_global::<UiRegistry>()
+        .map(|uis| uis.actions(crate::ID, cx))
+        .unwrap_or_default()
+}
+
+/// An app that did not open or an action that failed. `number` tells two failures of one apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Failure {
+    source: SourceId,
     title: String,
     number: u64,
 }
@@ -119,30 +130,46 @@ impl LauncherModel {
     }
 
     /// The height a section `width` wide wants before its view exists.
-    fn first_height(&self, width: f32) -> f32 {
-        let tiles = logic::tiles(&self.launcher.snapshot(), "", self.launcher.unix_now());
+    fn first_height(&self, width: f32, cx: &App) -> f32 {
+        let now = self.launcher.unix_now();
+        let tiles = logic::tiles(&self.launcher.snapshot(), &offered(cx), "", now);
         logic::section_height(&logic::rows(&tiles, logic::columns(width)))
     }
 
-    /// Opens `tile`'s app and keeps its failure, if any, for the attention items; goes on when
-    /// the section is closed.
-    fn open(&mut self, tile: Tile, cx: &mut Context<Self>) {
-        let opening = self.launcher.open(&tile.key);
+    /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
+    /// items; goes on when the section is closed.
+    fn open(&mut self, key: &str, title: String, cx: &mut Context<Self>) {
+        let opening = self.launcher.open(key);
         cx.spawn(async move |model, cx| {
             // Cancelled: the feature was turned off.
             let Ok(result) = opening.await else { return };
             let _ = model.update(cx, |model, cx| {
-                let shown = model.failed.take().map(|failure| failure.title);
-                if result.is_err() {
-                    model.failures += 1;
+                if let Some(failed) = logic::fails(&result) {
+                    model.settle(SourceId::Apps, title, failed, cx);
                 }
-                let number = model.failures;
-                model.failed = logic::failed_after(shown, tile.title, result)
-                    .map(|title| Failure { title, number });
-                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Counts the action `id` when it `succeeded`, else keeps its failure.
+    fn ran(&mut self, id: &str, title: String, succeeded: bool, cx: &mut Context<Self>) {
+        if succeeded {
+            self.launcher.count_action(id);
+        }
+        self.settle(SourceId::Actions, title, !succeeded, cx);
+    }
+
+    /// Keeps the failure of what the user ran last, or forgets the earlier one after a success.
+    fn settle(&mut self, source: SourceId, title: String, failed: bool, cx: &mut Context<Self>) {
+        self.failures += u64::from(failed);
+        let number = self.failures;
+        self.failed = failed.then_some(Failure {
+            source,
+            title,
+            number,
+        });
+        cx.notify();
     }
 
     /// The icon of the app `key`, loaded the first time it is asked for.
@@ -209,8 +236,9 @@ pub struct LauncherSection {
     /// The search field's placeholder as last set, set again when the language changes.
     placeholder: String,
     query: String,
-    /// What `tiles` was made from.
+    /// What `tiles` was made from, with `actions`.
     snapshot: Arc<Snapshot>,
+    actions: Vec<Action>,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
     selected: usize,
@@ -220,7 +248,7 @@ pub struct LauncherSection {
     width: Rc<Cell<f32>>,
     /// It was drawn at least once.
     drawn: bool,
-    /// When the last open was accepted (see `OPEN_GUARD`).
+    /// When the last open or action was accepted (see `OPEN_GUARD`).
     opened_at: Option<Instant>,
     /// The last key-down of Enter, until its release.
     enter_down_at: Option<Instant>,
@@ -237,7 +265,7 @@ impl LauncherSection {
     ) -> Self {
         let placeholder = t!("launcher.section.search");
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe(&model, |this, model, cx| {
                 // An icon that came changes no tile.
                 let snapshot = model.read(cx).launcher.snapshot();
@@ -253,6 +281,18 @@ impl LauncherSection {
                 }
             }),
         ];
+        let this = cx.weak_entity();
+        let on_change: OnChange = Rc::new(move |cx| {
+            let _ = this.update(cx, |this, cx| {
+                if this.follow_actions(cx) {
+                    cx.notify();
+                }
+            });
+        });
+        let uis = cx.try_global::<UiRegistry>().cloned().unwrap_or_default();
+        for ui in uis.iter() {
+            subscriptions.extend(ui.observe_quick(on_change.clone(), cx));
+        }
         let width = host::expected_width(cx, presentation, None);
         let mut section = Self {
             model,
@@ -262,6 +302,7 @@ impl LauncherSection {
             placeholder,
             query: String::new(),
             snapshot: Arc::default(),
+            actions: offered(cx),
             tiles: Vec::new(),
             selected: 0,
             rows: Rows::new(px(logic::TILE_HEIGHT + logic::TILE_GAP)),
@@ -276,11 +317,28 @@ impl LauncherSection {
         section
     }
 
-    /// Makes the tiles again from the launcher's list and the query, and fits the selection.
+    /// Takes the actions offered now; true when they changed, and the tiles with them.
+    fn follow_actions(&mut self, cx: &App) -> bool {
+        let actions = offered(cx);
+        let changed = actions != self.actions;
+        if changed {
+            self.actions = actions;
+            self.list(cx);
+        }
+        changed
+    }
+
+    /// Makes the tiles again from the launcher's list, the actions and the query, and fits the
+    /// selection.
     fn list(&mut self, cx: &App) {
         let launcher = &self.model.read(cx).launcher;
         self.snapshot = launcher.snapshot();
-        let tiles = logic::tiles(&self.snapshot, &self.query, launcher.unix_now());
+        let tiles = logic::tiles(
+            &self.snapshot,
+            &self.actions,
+            &self.query,
+            launcher.unix_now(),
+        );
         self.selected = logic::kept_selection(&self.tiles, self.selected, &tiles);
         self.tiles = tiles;
         self.lay_out();
@@ -316,8 +374,9 @@ impl LauncherSection {
         cx.notify();
     }
 
-    /// Opens `tile`'s app, unless another open was accepted less than `OPEN_GUARD` ago: the
-    /// popover or the island closes first, the main window stays.
+    /// Opens `tile`'s app or runs its action, unless another was accepted less than `OPEN_GUARD`
+    /// ago. The popover or the island closes first, the main window stays; a toggle leaves
+    /// everything as it is.
     fn open(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         if self
@@ -327,9 +386,32 @@ impl LauncherSection {
             return;
         }
         self.opened_at = Some(now);
-        host::close_before(self.presentation, crate::OPEN, cx);
-        self.model.update(cx, |model, cx| model.open(tile, cx));
-        self.clear(window, cx);
+        let stays = tile.stays();
+        if !stays {
+            host::close_before(self.presentation, crate::OPEN, cx);
+        }
+        match tile.action {
+            Some(action) => self.run(action, cx),
+            None => self
+                .model
+                .update(cx, |model, cx| model.open(&tile.key, tile.title, cx)),
+        }
+        if !stays {
+            self.clear(window, cx);
+        } else if self.follow_actions(cx) {
+            cx.notify();
+        }
+    }
+
+    /// Runs `action` as the user. Its result goes to the model: the section may be gone by then.
+    fn run(&self, action: Action, cx: &mut Context<Self>) {
+        let uis = cx.try_global::<UiRegistry>().cloned().unwrap_or_default();
+        let model = self.model.clone();
+        let (id, title) = (action.id.clone(), action.title.to_string());
+        let done = Box::new(move |succeeded, cx: &mut App| {
+            model.update(cx, |model, cx| model.ran(&id, title, succeeded, cx));
+        });
+        uis.run(action, self.presentation, done, cx);
     }
 
     /// Notes a key-down of Enter; true when it begins a press, false when it repeats a held key.
@@ -370,28 +452,44 @@ impl LauncherSection {
 
     fn render_tile(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let tile = self.tiles[index].clone();
-        let icon = self.model.update(cx, |model, cx| model.icon(&tile.key, cx));
+        let image = match tile.action {
+            Some(_) => None,
+            None => self.model.update(cx, |model, cx| model.icon(&tile.key, cx)),
+        };
         let title = SharedString::from(tile.title.clone());
+        let word = tile.state_word().map(str::to_string);
+        let label = match &word {
+            Some(word) => format!("{title}, {word}").into(),
+            None => title.clone(),
+        };
         let id = format!("launcher-{:?}-{}", tile.group, tile.key);
         let theme = cx.theme();
         let (hover, outline) = (theme.list_hover, theme.foreground);
-        let icon = match icon {
-            Some(icon) => img(icon)
+        let toggle = tile
+            .action
+            .as_ref()
+            .and_then(|action| action.toggle.as_ref());
+        let state_color = match toggle {
+            Some(toggle) if toggle.on => theme.primary,
+            _ => theme.muted_foreground,
+        };
+        let icon = match image {
+            Some(image) => img(image)
                 .size(px(ICON_SIZE))
                 .flex_none()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
-            None => Icon::from(Lucide::AppWindow)
+            None => Icon::from(tile.action.as_ref().map_or(Lucide::AppWindow, |a| a.icon))
                 .size(px(ICON_SIZE))
                 .flex_none()
-                .text_color(theme.muted_foreground)
+                .text_color(state_color)
                 .into_any_element(),
         };
         tile_box()
             .debug_selector(|| id.clone())
             .id(SharedString::from(id))
             .role(Role::Button)
-            .aria_label(title.clone())
+            .aria_label(label)
             .gap_1()
             .items_center()
             .rounded(px(tokens::RADIUS_CONTROL))
@@ -409,7 +507,13 @@ impl LauncherSection {
                     .line_height(px(NAME_LINE))
                     .line_clamp(2)
                     .text_ellipsis()
-                    .child(title.clone()),
+                    .child(title.clone())
+                    .children(word.map(|word| {
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(state_color)
+                            .child(word)
+                    })),
             )
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&title)).build(window, cx)
@@ -496,6 +600,11 @@ impl Render for LauncherSection {
                 search.set_placeholder(placeholder, window, cx)
             });
         }
+        // What no signal tells: a feature turned on or off, or another language, only redraws.
+        if self.follow_actions(cx) {
+            // The next frame, for the island: it read this section's height before.
+            window.request_animation_frame();
+        }
         let columns = logic::columns(self.width.get());
         if columns != self.columns {
             self.columns = columns;
@@ -572,6 +681,9 @@ mod tests {
         Global, InputEvent as _, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
         Point, TestAppContext, VisualTestContext, point, size,
     };
+    use serde_json::json;
+    use toolcrab_core::Command;
+    use toolcrab_ui::feature::{Done, FeatureUi, Run, Toggle};
     use toolcrab_ui::host::Host;
     use toolcrab_ui::testing::quiet_host;
 
@@ -582,6 +694,82 @@ mod tests {
     struct PanelsClosed(usize);
 
     impl Global for PanelsClosed {}
+
+    /// The one feature with actions: those it offers, and what was asked of it.
+    #[derive(Default)]
+    struct Fake {
+        offered: Vec<Action>,
+        off: bool,
+        refuses: bool,
+        ran: Vec<String>,
+    }
+
+    impl Global for Fake {}
+
+    struct FakeUi;
+
+    /// How long `fake.late` waits before it runs.
+    const LATE: Duration = Duration::from_millis(200);
+
+    impl FeatureUi for FakeUi {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+
+        fn actions(&self, cx: &App) -> Vec<Action> {
+            cx.global::<Fake>().offered.clone()
+        }
+
+        fn observe_quick(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
+            Some(cx.observe_global::<Fake>(move |cx| on_change(cx)))
+        }
+
+        fn run_action(&self, command: Command, from: Presentation, done: Done, cx: &mut App) {
+            let late = command.name == "fake.late";
+            cx.spawn(async move |cx| {
+                if late {
+                    cx.background_executor().timer(LATE).await;
+                }
+                cx.update(|cx| {
+                    let succeeded = host::dispatch_from(from, command, cx);
+                    done(succeeded, cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Flips the toggle that ran, as a feature does.
+    fn fake_dispatch(command: Command, cx: &mut App) -> bool {
+        let fake = cx.global_mut::<Fake>();
+        fake.ran.push(command.name.clone());
+        if !fake.refuses {
+            for action in &mut fake.offered {
+                if action.id == command.name {
+                    let on = action.toggle.as_ref().map(|toggle| !toggle.on);
+                    action.toggle = toggle(on);
+                }
+            }
+        }
+        !fake.refuses
+    }
+
+    fn toggle(on: Option<bool>) -> Option<Toggle> {
+        on.map(|on| Toggle {
+            on,
+            word: if on { "On" } else { "Off" }.into(),
+        })
+    }
+
+    fn action(id: &'static str, title: &'static str, on: Option<bool>) -> Action {
+        Action {
+            id: id.into(),
+            title: title.into(),
+            icon: Lucide::Play,
+            toggle: toggle(on),
+            run: Run::Command(Command::new(id, json!({}))),
+        }
+    }
 
     struct Rig {
         system: FakeSystem,
@@ -605,9 +793,14 @@ mod tests {
                 gpui_component::init(cx);
                 init(cx);
                 cx.set_global(PanelsClosed::default());
+                cx.set_global(Fake::default());
+                cx.set_global(UiRegistry(vec![Rc::new(FakeUi)]));
                 cx.set_global(Host {
                     leaves_panels: |name| name == crate::OPEN,
                     close_panels: |cx| cx.global_mut::<PanelsClosed>().0 += 1,
+                    dispatch: fake_dispatch,
+                    is_running: |cx, _| !cx.global::<Fake>().off,
+                    show_tool: |id, cx| cx.global_mut::<Fake>().ran.push(id.into()),
                     expected_width: |_, _| 308.0,
                     ..quiet_host()
                 });
@@ -702,6 +895,34 @@ mod tests {
                 prefer_character_input: false,
             });
             self.work();
+        }
+
+        /// Changes the fake feature, which tells of it.
+        fn fake(&mut self, change: impl FnOnce(&mut Fake)) {
+            self.window
+                .update(|_, cx| cx.update_global(|fake: &mut Fake, _| change(fake)));
+            self.work();
+        }
+
+        fn ran(&mut self) -> Vec<String> {
+            self.window.read(|cx| cx.global::<Fake>().ran.clone())
+        }
+
+        fn failed(&mut self) -> Option<Failure> {
+            self.window.read(|cx| self.model.read(cx).failed.clone())
+        }
+
+        fn used(&self, key: &str) -> u32 {
+            let usage = &self.service.launcher.snapshot().usage;
+            usage.get(key).map_or(0, |used| used.count)
+        }
+
+        /// The state word of the tile at `index`.
+        fn word(&mut self, index: usize) -> Option<String> {
+            self.window.read(|cx| {
+                let tile = &self.view.read(cx).tiles[index];
+                tile.state_word().map(str::to_string)
+            })
         }
 
         fn launched(&self) -> Vec<String> {
@@ -960,18 +1181,20 @@ mod tests {
     #[gpui::test]
     fn an_app_that_did_not_open_is_kept_until_one_opens(cx: &mut TestAppContext) {
         let mut rig = Rig::ready("launcher-ui-failed", Presentation::Popover, cx);
-        let model = rig.model.clone();
         rig.system.set(|world| world.refusal = Some("damaged"));
         for number in [1, 2] {
             rig.keys("enter");
-            let failed = rig.window.read(|cx| model.read(cx).failed.clone());
-            let title = "Mail".to_string();
-            assert_eq!(failed, Some(Failure { title, number }));
+            let failure = Failure {
+                source: SourceId::Apps,
+                title: "Mail".into(),
+                number,
+            };
+            assert_eq!(rig.failed(), Some(failure));
             rig.advance(OPEN_GUARD);
         }
         rig.system.set(|world| world.refusal = None);
         rig.keys("enter");
-        assert_eq!(rig.window.read(|cx| model.read(cx).failed.clone()), None);
+        assert_eq!(rig.failed(), None);
     }
 
     #[gpui::test]
@@ -1007,5 +1230,215 @@ mod tests {
         rig.window.update(|window, _| window.refresh());
         rig.window.run_until_parked();
         assert_eq!(rows(&mut rig), 2);
+    }
+
+    #[gpui::test]
+    fn an_action_runs_closes_the_panel_and_is_counted_but_never_launched(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-action", Presentation::Popover, cx);
+        rig.fake(|fake| {
+            fake.offered = vec![
+                action("fake.go", "Pick a colour", None),
+                Action {
+                    run: Run::ShowTool("timer"),
+                    ..action("section.timer", "Timer", None)
+                },
+            ];
+        });
+        assert_eq!(rig.state().2, ALL, "an unused action is found by typing");
+        rig.window.simulate_input("pick");
+        assert_eq!(rig.state().2, ["action:fake.go"]);
+        rig.keys("enter");
+        assert_eq!(rig.ran(), ["fake.go"]);
+        assert_eq!(rig.panels_closed(), 1);
+        assert_eq!(rig.used("action:fake.go"), 1);
+        let (typed, _, keys) = rig.state();
+        assert_eq!(typed, "");
+        assert_eq!(keys[0], "action:fake.go", "the most used one");
+        assert_eq!(keys[1..], ALL, "all apps holds none");
+        rig.advance(OPEN_GUARD);
+        rig.window.simulate_input("timer");
+        let (x, y) = first_row(0, 0);
+        rig.click(x, y);
+        assert_eq!(rig.ran(), ["fake.go", "timer"], "its section");
+        assert_eq!(
+            (rig.panels_closed(), rig.used("action:section.timer")),
+            (2, 1)
+        );
+        assert!(rig.launched().is_empty());
+        let icons = rig.window.read(|cx| rig.model.read(cx).icons.len());
+        assert_eq!(icons, 4, "no app is asked for an action's icon");
+    }
+
+    #[gpui::test]
+    fn an_app_and_an_action_of_one_title_each_open_their_own(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-same-title", Presentation::Window, cx);
+        rig.fake(|fake| fake.offered = vec![action("fake.mail", "Mail", None)]);
+        rig.window.simulate_input("mail");
+        assert_eq!(rig.state().2, ["action:fake.mail", "org.a.mail"]);
+        let (x, y) = first_row(1, 0);
+        rig.click(x, y);
+        assert_eq!((rig.launched().len(), rig.ran().len()), (1, 0));
+        rig.advance(OPEN_GUARD);
+        rig.window.simulate_input("mail");
+        assert_eq!(
+            rig.state().2,
+            ["org.a.mail", "action:fake.mail"],
+            "by usage"
+        );
+        rig.click(x, y);
+        assert_eq!((rig.launched().len(), rig.ran().len()), (1, 1));
+        assert_eq!(
+            (rig.used("org.a.mail"), rig.used("action:fake.mail")),
+            (1, 1)
+        );
+    }
+
+    #[gpui::test]
+    fn a_toggle_keeps_the_panel_and_the_text_and_shows_its_new_state(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-toggle", Presentation::Popover, cx);
+        rig.fake(|fake| fake.offered = vec![action("fake.awake", "Keep awake", Some(false))]);
+        rig.window.simulate_input("awake");
+        assert_eq!(rig.word(0).as_deref(), Some("Off"));
+        let tile = "launcher-Matches-action:fake.awake";
+        let height = rig.window.debug_bounds(tile).expect("drawn").size.height;
+        assert_eq!(height, px(logic::TILE_HEIGHT));
+        rig.keys("enter");
+        assert_eq!(rig.word(0).as_deref(), Some("On"));
+        assert_eq!((rig.state().0.as_str(), rig.panels_closed()), ("awake", 0));
+        assert_eq!(rig.used("action:fake.awake"), 1);
+        rig.fake(|fake| fake.offered[0].toggle = toggle(Some(false)));
+        assert_eq!(rig.word(0).as_deref(), Some("Off"), "changed elsewhere");
+    }
+
+    #[gpui::test]
+    fn a_double_click_and_a_held_enter_toggle_once(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-toggle-once", Presentation::Window, cx);
+        rig.fake(|fake| fake.offered = vec![action("fake.awake", "Keep awake", Some(false))]);
+        rig.window.simulate_input("awake");
+        let (x, y) = first_row(0, 0);
+        rig.click_number(1, x, y);
+        rig.click_number(2, x, y);
+        rig.click_number(1, x, y);
+        assert_eq!(rig.ran().len(), 1, "guarded");
+        assert_eq!(
+            rig.used("action:fake.awake"),
+            1,
+            "a dropped click counts none"
+        );
+        rig.advance(OPEN_GUARD);
+        rig.click_number(2, x, y);
+        assert_eq!(rig.ran().len(), 1, "a slow double click");
+        rig.enter_down(false);
+        assert_eq!(rig.ran().len(), 2);
+        for _ in 0..3 {
+            rig.advance(OPEN_GUARD);
+            rig.enter_down(true);
+        }
+        assert_eq!(rig.ran().len(), 2, "held");
+        assert_eq!(rig.word(0).as_deref(), Some("Off"), "on and off again");
+    }
+
+    #[gpui::test]
+    fn a_failed_action_is_told_and_not_counted(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-action-failed", Presentation::Window, cx);
+        rig.fake(|fake| {
+            fake.offered = vec![action("fake.go", "Go", None)];
+            fake.refuses = true;
+        });
+        rig.window.simulate_input("go");
+        rig.keys("enter");
+        let failure = Failure {
+            source: SourceId::Actions,
+            title: "Go".into(),
+            number: 1,
+        };
+        assert_eq!(rig.failed(), Some(failure));
+        assert_eq!(rig.used("action:fake.go"), 0);
+        rig.fake(|fake| fake.refuses = false);
+        rig.advance(OPEN_GUARD);
+        rig.window.simulate_input("go");
+        rig.keys("enter");
+        assert_eq!((rig.failed(), rig.used("action:fake.go")), (None, 1));
+    }
+
+    #[gpui::test]
+    fn an_action_that_waits_for_the_panels_is_counted_when_it_ran(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-action-late", Presentation::Popover, cx);
+        rig.fake(|fake| fake.offered = vec![action("fake.late", "Late", None)]);
+        rig.window.simulate_input("late");
+        rig.keys("enter");
+        assert_eq!(rig.panels_closed(), 1);
+        assert_eq!((rig.ran().len(), rig.used("action:fake.late")), (0, 0));
+        rig.advance(LATE);
+        rig.window.run_until_parked();
+        rig.work();
+        assert_eq!((rig.ran().len(), rig.used("action:fake.late")), (1, 1));
+    }
+
+    #[gpui::test]
+    fn the_tiles_of_a_feature_turned_off_go_and_the_selection_stays_valid(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-feature-off", Presentation::Window, cx);
+        rig.fake(|fake| {
+            fake.offered = vec![
+                action("fake.one", "Mail one", None),
+                action("fake.two", "Mail two", None),
+            ];
+        });
+        rig.window.simulate_input("mail");
+        rig.keys("right right");
+        assert_eq!(rig.state().1, 2);
+        assert_eq!(rig.state().2[2], "action:fake.two");
+        rig.fake(|fake| fake.off = true);
+        assert_eq!(rig.state(), ("mail".into(), 0, vec!["org.a.mail".into()]));
+
+        rig.fake(|fake| fake.off = false);
+        rig.keys("escape");
+        rig.window.simulate_input("two");
+        assert_eq!(rig.state().2, ["action:fake.two"]);
+        // As the app does after a module was turned off: a redraw, no signal of the feature.
+        rig.window.update(|window, cx| {
+            cx.update_global(|fake: &mut Fake, _| fake.off = true);
+            window.refresh();
+        });
+        rig.work();
+        assert_eq!(rig.state(), ("two".into(), 0, vec![]));
+        rig.keys("enter");
+        assert!(rig.ran().is_empty() && rig.launched().is_empty());
+    }
+
+    #[gpui::test]
+    fn an_action_only_the_usage_knows_is_never_shown_nor_run(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-usage-only", Presentation::Window, cx);
+        for id in ["fake.gone", "com.apple.Safari"] {
+            rig.service.launcher.count_action(id);
+        }
+        rig.work();
+        assert_eq!(rig.used("action:fake.gone"), 1);
+        assert_eq!(rig.state().2, ALL);
+        rig.window.simulate_input("gone");
+        rig.keys("enter");
+        assert!(rig.state().2.is_empty());
+        assert!(rig.ran().is_empty() && rig.launched().is_empty());
+    }
+
+    #[gpui::test]
+    fn actions_are_found_while_the_apps_are_listed_and_after_that_failed(cx: &mut TestAppContext) {
+        let system = FakeSystem::default();
+        let mut rig = Rig::open("launcher-ui-no-apps", system, Presentation::Window, cx);
+        rig.window.update(|_, cx| {
+            cx.update_global(|fake: &mut Fake, _| {
+                fake.offered = vec![action("fake.awake", "Keep awake", Some(false))];
+            })
+        });
+        rig.window.run_until_parked();
+        rig.window.simulate_input("awake");
+        assert!(rig.service.launcher.snapshot().loading);
+        assert_eq!(rig.state().2, ["action:fake.awake"]);
+        rig.keys("enter");
+        assert!(!rig.service.launcher.snapshot().loading, "it failed");
+        assert_eq!(rig.ran(), ["fake.awake"]);
+        assert_eq!(rig.state().2, ["action:fake.awake"]);
+        rig.keys("escape");
+        assert!(rig.state().2.is_empty(), "Try again shows");
     }
 }

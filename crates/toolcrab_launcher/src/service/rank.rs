@@ -2,10 +2,10 @@
 
 use std::cmp::Reverse;
 
-use super::Item;
 use super::fold::fold;
 use super::score::{Query, score_prepared};
 use super::usage::Usage;
+use super::{Item, SourceId};
 
 /// The most items [`Home::most_used`] holds.
 pub const MAX_MOST_USED: usize = 8;
@@ -18,7 +18,7 @@ const HALF_LIFE: u64 = 30 * 24 * 60 * 60;
 pub struct Home<'a> {
     /// At most [`MAX_MOST_USED`] items with a [`weight`] above 0, the heaviest first.
     pub most_used: Vec<&'a Item>,
-    /// Every item by title, those of `most_used` too.
+    /// Every app by title, those of `most_used` too.
     pub all: Vec<&'a Item>,
 }
 
@@ -36,10 +36,15 @@ pub fn weight(count: u32, last_used: u64, now: u64) -> u64 {
 
 /// The items that match `query`, best first: by score, then usage weight at `now` (unix
 /// seconds), then folded title, then key. A blank query gives every item, by usage.
-pub fn ranked<'a>(query: &str, items: &'a [Item], usage: &Usage, now: u64) -> Vec<&'a Item> {
+pub fn ranked<'a>(
+    query: &str,
+    items: impl IntoIterator<Item = &'a Item>,
+    usage: &Usage,
+    now: u64,
+) -> Vec<&'a Item> {
     let query = Query::new(query);
     let mut matches: Vec<_> = items
-        .iter()
+        .into_iter()
         .filter_map(|item| Some((score_prepared(&query, item)?, item)))
         .collect();
     matches.sort_by_cached_key(|&(score, item)| {
@@ -50,8 +55,8 @@ pub fn ranked<'a>(query: &str, items: &'a [Item], usage: &Usage, now: u64) -> Ve
 }
 
 /// The empty field's groups at `now` (unix seconds).
-pub fn home<'a>(items: &'a [Item], usage: &Usage, now: u64) -> Home<'a> {
-    let mut all: Vec<&Item> = items.iter().collect();
+pub fn home<'a>(items: impl IntoIterator<Item = &'a Item>, usage: &Usage, now: u64) -> Home<'a> {
+    let mut all: Vec<&Item> = items.into_iter().collect();
     all.sort_by_cached_key(|&item| by_title(item));
     let mut used: Vec<_> = all
         .iter()
@@ -61,6 +66,7 @@ pub fn home<'a>(items: &'a [Item], usage: &Usage, now: u64) -> Home<'a> {
     // Stable, so equal weights stay in title order.
     used.sort_by_key(|&(weight, _)| Reverse(weight));
     used.truncate(MAX_MOST_USED);
+    all.retain(|item| item.source == SourceId::Apps);
     Home {
         most_used: used.into_iter().map(|(_, item)| item).collect(),
         all,
@@ -80,7 +86,7 @@ fn by_title(item: &Item) -> (String, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::tests::item;
+    use crate::service::tests::{action_item, item};
 
     const NOW: u64 = 1_800_000_000;
 
@@ -194,6 +200,47 @@ mod tests {
             expected.truncate(8);
             assert_eq!(keys(&home.most_used), expected, "{used} used");
             assert_eq!(keys(&home.all), all, "{used} used");
+        }
+    }
+
+    #[test]
+    fn an_action_goes_among_the_apps_by_score_then_usage_then_title() {
+        let items = [
+            item("app", "Timer", &[]),
+            action_item("a", "Timer"),
+            action_item("b", "Timer 5"),
+            item("other", "My Timer", &[]),
+        ];
+        let order = |usage: &[(&str, u32)]| keys(&ranked("timer", &items, &opened(usage), NOW));
+        let unused = ["action:a", "app", "action:b", "other"];
+        assert_eq!(order(&[]), unused, "one title: by key");
+        assert_eq!(order(&[("app", 1)])[..2], ["app", "action:a"]);
+        assert_eq!(
+            order(&[("app", 1), ("action:a", 2)])[..2],
+            ["action:a", "app"]
+        );
+        assert_eq!(
+            order(&[("other", 9)]),
+            unused,
+            "usage lifts no worse match, whatever its source"
+        );
+    }
+
+    #[test]
+    fn home_mixes_actions_into_the_most_used_only() {
+        let apps = (0..5).map(|n| item(&n.to_string(), &format!("App {n}"), &[]));
+        let actions = (0..5).map(|n| action_item(&n.to_string(), &format!("Action {n}")));
+        let items: Vec<Item> = apps.zip(actions).flat_map(|(a, b)| [a, b]).collect();
+        for used in [0, 1, 8, 9] {
+            let opens: Vec<(&str, u32)> = items[..used]
+                .iter()
+                .zip(1..)
+                .map(|(item, count)| (item.key.as_str(), count))
+                .collect();
+            let home = home(&items, &opened(&opens), NOW);
+            let expected: Vec<&Item> = items[..used].iter().rev().take(8).collect();
+            assert_eq!(home.most_used, expected, "{used} used");
+            assert_eq!(keys(&home.all), ["0", "1", "2", "3", "4"], "{used} used");
         }
     }
 
