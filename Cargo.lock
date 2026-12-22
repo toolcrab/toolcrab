@@ -7567,9 +7567,12 @@ name = "toolcrab_launcher"
 version = "0.4.1"
 dependencies = [
  "anyhow",
+ "futures",
+ "log",
  "serde",
  "serde_json",
  "toolcrab_core",
+ "toolcrab_platform",
 ]
 
 [[package]]

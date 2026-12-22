@@ -7,9 +7,12 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+futures.workspace = true
+log.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 toolcrab_core.workspace = true
+toolcrab_platform.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 toolcrab_core = { workspace = true, features = ["test-support"] }
