@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use toolcrab_ui::feature::Action;
 use toolcrab_ui::phrase::Mic;
-use toolcrab_ui::{Lucide, t, tokens};
+use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
 use crate::service::launcher::{OpenError, Snapshot};
 use crate::service::usage::Usage;
@@ -16,6 +16,8 @@ pub const TILE_MIN_WIDTH: f32 = 76.0;
 /// A tile's height: its icon, three lines of text (`Tile::title_lines`), the padding and the
 /// outline.
 pub const TILE_HEIGHT: f32 = 102.0;
+/// The height of a tile that has a row of its own (`Layout::List`).
+pub const LINE_HEIGHT: f32 = 56.0;
 /// The space between two tiles of a row and under a row.
 pub const TILE_GAP: f32 = tokens::GAP;
 pub const HEADING_HEIGHT: f32 = 24.0;
@@ -27,6 +29,40 @@ pub const CHIP_HEIGHT: f32 = 36.0;
 pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
 /// The most lines of that text; the tooltip has all of a longer one.
 pub const PHRASE_LINES: usize = 2;
+
+/// How the tiles stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Side by side, the title under the icon.
+    Grid,
+    /// One under another, the title beside the icon.
+    List,
+}
+
+impl Layout {
+    pub fn of(presentation: Presentation) -> Self {
+        match presentation {
+            Presentation::Popover | Presentation::Island | Presentation::Window => Self::Grid,
+            Presentation::Centre => Self::List,
+        }
+    }
+
+    /// How many tiles stand side by side in `width`; in a grid as many of at least
+    /// [`TILE_MIN_WIDTH`] as fit, and never none.
+    pub fn columns(self, width: f32) -> usize {
+        match self {
+            Self::Grid => (((width + TILE_GAP) / (TILE_MIN_WIDTH + TILE_GAP)) as usize).max(1),
+            Self::List => 1,
+        }
+    }
+
+    pub fn tile_height(self) -> f32 {
+        match self {
+            Self::Grid => TILE_HEIGHT,
+            Self::List => LINE_HEIGHT,
+        }
+    }
+}
 
 /// What the section lists; the chips under the search field choose it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,7 +113,7 @@ impl Tile {
         Some(&toggle.word)
     }
 
-    /// The most lines its title takes: a toggle's state has the last of a tile's three.
+    /// The most lines its title takes in a grid: a toggle's state has the last of a tile's three.
     pub fn title_lines(&self) -> usize {
         match self.state_word() {
             Some(_) => 2,
@@ -261,11 +297,6 @@ pub fn state_line(
     }
 }
 
-/// How many tiles of at least [`TILE_MIN_WIDTH`] fit side by side in `width`; at least one.
-pub fn columns(width: f32) -> usize {
-    (((width + TILE_GAP) / (TILE_MIN_WIDTH + TILE_GAP)) as usize).max(1)
-}
-
 /// `tiles` in rows of at most `columns`, then the `state` line; each group starts a new row,
 /// under its heading.
 pub fn rows(tiles: &[Tile], columns: usize, state: Option<StateLine>) -> Vec<Row> {
@@ -286,13 +317,13 @@ pub fn rows(tiles: &[Tile], columns: usize, state: Option<StateLine>) -> Vec<Row
     rows
 }
 
-/// The height of `rows` in the list, without the gap under a last row of tiles.
-pub fn rows_height(rows: &[Row]) -> f32 {
+/// The height of `rows` of `layout` in the list, without the gap under a last row of tiles.
+pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
     let height: f32 = rows
         .iter()
         .map(|row| match row {
             Row::Heading(_) => HEADING_HEIGHT,
-            Row::Tiles(_) => TILE_HEIGHT + TILE_GAP,
+            Row::Tiles(_) => layout.tile_height() + TILE_GAP,
             Row::State(_) => tokens::EMPTY_STATE_HEIGHT,
         })
         .sum();
@@ -302,14 +333,14 @@ pub fn rows_height(rows: &[Row]) -> f32 {
     }
 }
 
-/// The section's height with these `rows` under the search field and the chips, and with
+/// The section's height with these `rows` of `layout` under the search field and the chips, and with
 /// `phrase_lines` lines of the text of a spoken phrase (0: it does not show).
-pub fn section_height(rows: &[Row], phrase_lines: usize) -> f32 {
+pub fn section_height(rows: &[Row], layout: Layout, phrase_lines: usize) -> f32 {
     let phrase = match phrase_lines {
         0 => 0.0,
         lines => phrase_height(lines) + tokens::GAP,
     };
-    SEARCH_HEIGHT + tokens::GAP + phrase + CHIP_HEIGHT + tokens::GAP + rows_height(rows)
+    SEARCH_HEIGHT + tokens::GAP + phrase + CHIP_HEIGHT + tokens::GAP + rows_height(rows, layout)
 }
 
 /// The height of `lines` lines of the text of a spoken phrase.
@@ -461,14 +492,14 @@ mod tests {
             (2.0 * step + TILE_MIN_WIDTH, 3),
             (99.0 * step + TILE_MIN_WIDTH, 100),
         ] {
-            assert_eq!(columns(width), expected, "{width}");
+            assert_eq!(Layout::Grid.columns(width), expected, "{width}");
         }
     }
 
     #[test]
     fn a_tile_is_never_narrower_than_its_minimum() {
         for width in (76..2000).map(|width| width as f32) {
-            let columns = columns(width) as f32;
+            let columns = Layout::Grid.columns(width) as f32;
             let tile = (width - (columns - 1.0) * TILE_GAP) / columns;
             assert!(tile >= TILE_MIN_WIDTH, "{width}: {tile}");
             assert!(tile < 2.0 * TILE_MIN_WIDTH + TILE_GAP, "{width}: {tile}");
@@ -827,25 +858,58 @@ mod tests {
 
     #[test]
     fn heights_count_headings_and_rows_without_a_gap_at_the_end() {
-        assert_eq!(rows_height(&[]), 0.0);
-        assert_eq!(rows_height(&[Row::Tiles(0..2)]), TILE_HEIGHT);
+        assert_eq!(rows_height(&[], Layout::Grid), 0.0);
+        assert_eq!(rows_height(&[Row::Tiles(0..2)], Layout::Grid), TILE_HEIGHT);
         let home = rows(&home(), 4, None);
         assert_eq!(
-            rows_height(&home),
+            rows_height(&home, Layout::Grid),
             2.0 * HEADING_HEIGHT + 3.0 * TILE_HEIGHT + 2.0 * TILE_GAP
         );
         let state = Row::State(StateLine::Looking);
         let head = SEARCH_HEIGHT + CHIP_HEIGHT + 2.0 * tokens::GAP;
         assert_eq!(
-            section_height(std::slice::from_ref(&state), 0),
+            section_height(std::slice::from_ref(&state), Layout::Grid, 0),
             head + tokens::EMPTY_STATE_HEIGHT
         );
-        assert_eq!(section_height(&home, 0), head + rows_height(&home));
         assert_eq!(
-            rows_height(&[Row::Tiles(0..2), state]),
+            section_height(&home, Layout::Grid, 0),
+            head + rows_height(&home, Layout::Grid)
+        );
+        assert_eq!(
+            rows_height(&[Row::Tiles(0..2), state], Layout::Grid),
             TILE_HEIGHT + TILE_GAP + tokens::EMPTY_STATE_HEIGHT,
             "the gap stays above a state line"
         );
+    }
+
+    #[test]
+    fn a_list_has_one_tile_a_row_at_every_width_and_its_own_heights() {
+        for width in [0.0, 308.0, 616.0, 5000.0] {
+            assert_eq!(Layout::List.columns(width), 1, "{width}");
+        }
+        let home = rows(&home(), Layout::List.columns(616.0), None);
+        assert_eq!(home.len(), 2 + 12, "two headings and every tile");
+        assert_eq!(
+            rows_height(&home, Layout::List),
+            2.0 * HEADING_HEIGHT + 12.0 * LINE_HEIGHT + 11.0 * TILE_GAP
+        );
+        for presentation in [
+            Presentation::Popover,
+            Presentation::Island,
+            Presentation::Window,
+        ] {
+            assert_eq!(Layout::of(presentation), Layout::Grid);
+        }
+        assert_eq!(Layout::of(Presentation::Centre), Layout::List);
+    }
+
+    #[test]
+    fn in_a_list_up_and_down_go_by_one_tile_over_the_heading_and_stop_at_the_ends() {
+        let rows = rows(&home(), 1, None);
+        for (from, up, down) in [(0, 0, 1), (3, 2, 4), (4, 3, 5), (11, 10, 11)] {
+            assert_eq!(moved(&rows, from, Step::Up), up, "up from {from}");
+            assert_eq!(moved(&rows, from, Step::Down), down, "down from {from}");
+        }
     }
 
     #[test]
@@ -977,8 +1041,9 @@ mod tests {
     #[test]
     fn the_phrases_text_adds_its_lines_and_one_gap() {
         for rows in [vec![], vec![Row::Heading(Group::All), Row::Tiles(0..1)]] {
+            let height = |lines| section_height(&rows, Layout::Grid, lines);
             for lines in [1, PHRASE_LINES] {
-                let more = section_height(&rows, lines) - section_height(&rows, 0);
+                let more = height(lines) - height(0);
                 assert_eq!(more, lines as f32 * PHRASE_LINE_HEIGHT + tokens::GAP);
             }
         }

@@ -12,6 +12,7 @@ use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSp
 use toolcrab_ui::settings_page::{Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, Presentation, Section, host, key, t};
 
+use super::logic::Layout;
 use super::{Failure, LauncherModel};
 use crate::service::SourceId;
 use crate::service::launcher::Launcher;
@@ -47,7 +48,9 @@ pub fn centre_height(cx: &App) -> f32 {
 
 fn first_height(presentation: Presentation, cx: &App) -> f32 {
     let width = host::expected_width(cx, presentation, None);
-    model(cx).read(cx).first_height(width, cx)
+    model(cx)
+        .read(cx)
+        .first_height(Layout::of(presentation), width, cx)
 }
 
 /// The launcher's item while the last app or action the user ran from it failed: its source and

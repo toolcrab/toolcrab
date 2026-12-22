@@ -1,5 +1,6 @@
 //! The "Apps" section (gpui + gpui-component): a search field over a grid of tiles, the same in
-//! the popover, the island and the main window. A click on an app's tile opens it through
+//! the popover, the island and the main window; in the launcher window each tile has a row of its
+//! own (`Layout`). A click on an app's tile opens it through
 //! `Launcher`, one on a tile of Toolcrab's own actions runs it through the `UiRegistry`; the keys
 //! are optional extras. The microphone button in the field fills it with one spoken phrase
 //! (`Phrase`), which opens nothing by itself. Only the rows in view are built, and only their
@@ -37,13 +38,15 @@ use toolcrab_ui::{
 use crate::service::SourceId;
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
-use logic::{Filter, Group, Row, StateLine, Step, Tile};
+use logic::{Filter, Group, Layout, Row, StateLine, Step, Tile};
 
 const CONTEXT: &str = "LauncherSection";
 const ICON_SIZE: f32 = 40.0;
 /// Sharp at 2×.
 const ICON_PIXELS: u32 = 80;
 const NAME_SIZE: f32 = 12.0;
+/// The size of a title beside its icon (`Layout::List`).
+const LINE_NAME_SIZE: f32 = 17.0;
 const MIC_SIZE: f32 = 28.0;
 const CHIP_MIN_WIDTH: f32 = 64.0;
 const CHIP_MAX_WIDTH: f32 = 160.0;
@@ -137,14 +140,15 @@ impl LauncherModel {
         model
     }
 
-    /// The height a section `width` wide wants before its view exists.
-    fn first_height(&self, width: f32, cx: &App) -> f32 {
+    /// The height a section of `layout` wants at `width` before its view exists.
+    fn first_height(&self, layout: Layout, width: f32, cx: &App) -> f32 {
         let now = self.launcher.unix_now();
         let snapshot = self.launcher.snapshot();
         let (actions, filter) = (offered(cx), Filter::default());
         let tiles = logic::tiles(&snapshot, &actions, &snapshot.usage, filter, "", now);
         let state = logic::state_line(&snapshot, filter, "", tiles.len());
-        logic::section_height(&logic::rows(&tiles, logic::columns(width), state), 0)
+        let rows = logic::rows(&tiles, layout.columns(width), state);
+        logic::section_height(&rows, layout, 0)
     }
 
     /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
@@ -238,6 +242,7 @@ pub struct LauncherSection {
     model: Entity<LauncherModel>,
     close: CloseSection,
     presentation: Presentation,
+    layout: Layout,
     search: Entity<InputState>,
     /// The search field's placeholder as last set, set again when the filter or the language
     /// changes.
@@ -322,10 +327,12 @@ impl LauncherSection {
         }
         subscriptions.push(cx.on_release(|this, cx| this.phrase.cancel(cx)));
         let width = host::expected_width(cx, presentation, None);
+        let layout = Layout::of(presentation);
         let mut section = Self {
             model,
             close,
             presentation,
+            layout,
             search,
             placeholder,
             filter: Filter::default(),
@@ -335,8 +342,8 @@ impl LauncherSection {
             usage: Usage::default(),
             tiles: Vec::new(),
             selected: 0,
-            rows: Rows::new(px(logic::TILE_HEIGHT + logic::TILE_GAP)),
-            columns: logic::columns(width),
+            rows: Rows::new(px(layout.tile_height() + logic::TILE_GAP)),
+            columns: layout.columns(width),
             width: Rc::new(Cell::new(width)),
             shown: None,
             opened_at: None,
@@ -352,7 +359,7 @@ impl LauncherSection {
     }
 
     fn height(&self) -> f32 {
-        logic::section_height(self.rows.keys(), self.phrase_lines)
+        logic::section_height(self.rows.keys(), self.layout, self.phrase_lines)
     }
 
     fn phrase_line(&self, cx: &App) -> Option<String> {
@@ -508,8 +515,7 @@ impl LauncherSection {
     }
 
     /// Opens `tile`'s app or runs its action, unless another was accepted less than `OPEN_GUARD`
-    /// ago. The popover or the island closes first, the main window stays; a toggle leaves
-    /// everything as it is.
+    /// ago. A panel closes first, the main window stays; a toggle leaves everything as it is.
     fn open(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         if self
@@ -586,7 +592,7 @@ impl LauncherSection {
             .gap(px(logic::TILE_GAP))
             .when(!last, |this| this.pb(px(logic::TILE_GAP)))
             .children(tiles.map(|index| self.render_tile(index, cx)))
-            .children((0..empty).map(|_| tile_box().into_any_element()))
+            .children((0..empty).map(|_| tile_box(self.layout).into_any_element()))
             .into_any_element()
     }
 
@@ -597,7 +603,6 @@ impl LauncherSection {
             None => self.model.update(cx, |model, cx| model.icon(&tile.key, cx)),
         };
         let title = SharedString::from(tile.title.clone());
-        let word = tile.state_word().map(str::to_string);
         let id = format!("launcher-{:?}-{}", tile.group, tile.key);
         let theme = cx.theme();
         let (hover, outline) = (theme.list_hover, theme.foreground);
@@ -609,6 +614,13 @@ impl LauncherSection {
             Some(toggle) if toggle.on => theme.primary,
             _ => theme.muted_foreground,
         };
+        let word = tile.state_word().map(|word| {
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(state_color)
+                .child(word.to_string())
+        });
         let icon = match image {
             Some(image) => img(image)
                 .size(px(ICON_SIZE))
@@ -621,12 +633,29 @@ impl LauncherSection {
                 .text_color(state_color)
                 .into_any_element(),
         };
-        tile_box()
+        let text = match self.layout {
+            Layout::Grid => div()
+                .w_full()
+                .text_center()
+                .text_size(px(NAME_SIZE))
+                .line_height(px(NAME_LINE))
+                .line_clamp(tile.title_lines())
+                .text_ellipsis()
+                .child(title.clone())
+                .children(word),
+            Layout::List => h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_3()
+                .text_size(px(LINE_NAME_SIZE))
+                .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                .children(word),
+        };
+        tile_box(self.layout)
             .debug_selector(|| id.clone())
             .id(SharedString::from(id))
             .role(Role::Button)
             .aria_label(tile.label())
-            .gap_1()
             .items_center()
             .rounded(px(tokens::RADIUS_CONTROL))
             .cursor_pointer()
@@ -635,22 +664,7 @@ impl LauncherSection {
             })
             .hover(move |style| style.border_color(outline).bg(hover))
             .child(icon)
-            .child(
-                div()
-                    .w_full()
-                    .text_center()
-                    .text_size(px(NAME_SIZE))
-                    .line_height(px(NAME_LINE))
-                    .line_clamp(tile.title_lines())
-                    .text_ellipsis()
-                    .child(title.clone())
-                    .children(word.map(|word| {
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(state_color)
-                            .child(word)
-                    })),
-            )
+            .child(text)
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&title)).build(window, cx)
             })
@@ -810,14 +824,16 @@ fn is_repeat(is_held: bool, last: Option<Instant>, now: Instant) -> bool {
     is_held || last.is_some_and(|last| now.duration_since(last) < REPEAT_GAP)
 }
 
-/// The box of a tile, and of the empty places in a row that is not full: both take the same
-/// share of the row.
-fn tile_box() -> Div {
-    v_flex()
-        .flex_1()
+/// The box of a tile, which places its icon and its text, and of the empty places in a row that
+/// is not full: both take the same share of the row.
+fn tile_box(layout: Layout) -> Div {
+    let base = match layout {
+        Layout::Grid => v_flex().p_1().gap_1(),
+        Layout::List => h_flex().px_3().gap_3(),
+    };
+    base.flex_1()
         .min_w_0()
-        .h(px(logic::TILE_HEIGHT))
-        .p_1()
+        .h(px(layout.tile_height()))
         .border_2()
         .border_color(gpui::transparent_black())
 }
@@ -880,7 +896,7 @@ impl Render for LauncherSection {
             // The next frame, for the island: it read this section's height before.
             window.request_animation_frame();
         }
-        let columns = logic::columns(self.width.get());
+        let columns = self.layout.columns(self.width.get());
         if columns != self.columns {
             self.columns = columns;
             self.lay_out();
@@ -1961,6 +1977,88 @@ mod tests {
         rig.click(154.0, LIST_TOP + tiles + 0.7 * tokens::EMPTY_STATE_HEIGHT);
         assert_eq!(rig.line(), None);
         assert_eq!(rig.state().2[1..], ALL);
+    }
+
+    /// The middle of row `row` (from 0) of the list in the launcher window, under `headings`
+    /// headings.
+    fn list_row(row: usize, headings: usize) -> (f32, f32) {
+        let top = LIST_TOP + headings as f32 * logic::HEADING_HEIGHT;
+        let step = logic::LINE_HEIGHT + logic::TILE_GAP;
+        (154.0, top + row as f32 * step + logic::LINE_HEIGHT / 2.0)
+    }
+
+    #[gpui::test]
+    fn in_the_launcher_window_each_tile_has_a_row_across_the_width(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-list", Presentation::Centre, cx);
+        let mut top = LIST_TOP + logic::HEADING_HEIGHT;
+        for key in ALL {
+            let id: &'static str = format!("launcher-All-{key}").leak();
+            let row = rig.window.debug_bounds(id).expect("drawn");
+            assert_eq!(row.size, size(px(308.0), px(logic::LINE_HEIGHT)), "{key}");
+            assert_eq!(row.origin, point(px(0.0), px(top)), "{key}");
+            top += logic::LINE_HEIGHT + logic::TILE_GAP;
+        }
+        let height = rig.window.read(|cx| rig.view.read(cx).height());
+        assert_eq!(height, top - logic::TILE_GAP, "neither cut nor spare");
+        rig.window.simulate_resize(size(px(1200.0), px(400.0)));
+        rig.window.run_until_parked();
+        rig.window.update(|window, _| window.refresh());
+        rig.window.run_until_parked();
+        let rows = rig.window.read(|cx| rig.view.read(cx).rows.len());
+        assert_eq!(rows, 1 + ALL.len(), "still one a row");
+    }
+
+    #[gpui::test]
+    fn in_the_launcher_window_up_and_down_go_row_by_row_and_an_app_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = Rig::ready("launcher-ui-list-keys", Presentation::Centre, cx);
+        for (keys, selected) in [
+            ("up", 0),
+            ("down", 1),
+            ("down down", 3),
+            ("down", 3),
+            ("up", 2),
+        ] {
+            rig.keys(keys);
+            assert_eq!(rig.state().1, selected, "{keys}");
+        }
+        rig.keys("enter");
+        assert_eq!(rig.launched(), ["com.siri.two"]);
+        assert_eq!(rig.panels_closed(), 1);
+        rig.advance(OPEN_GUARD);
+        let (x, y) = list_row(3, 1);
+        rig.click(x, y);
+        assert_eq!(rig.launched(), ["com.siri.two", "z"], "the mouse");
+        assert_eq!(rig.panels_closed(), 2);
+    }
+
+    #[gpui::test]
+    fn in_the_launcher_window_a_toggle_stays_in_its_place_and_another_action_closes(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = Rig::ready("launcher-ui-list-toggle", Presentation::Centre, cx);
+        three_actions(&mut rig);
+        rig.click_chip(Filter::Actions);
+        assert_eq!(rig.state().2, DECLARED);
+        let (x, y) = list_row(2, 1);
+        rig.click(x, y);
+        assert_eq!(
+            (rig.ran(), rig.panels_closed()),
+            (vec!["fake.awake".into()], 0)
+        );
+        assert_eq!(rig.word(2).as_deref(), Some("On"));
+        assert_eq!(rig.state().2, DECLARED);
+        rig.click(x, y);
+        assert_eq!(rig.ran().len(), 1, "guarded");
+        rig.advance(OPEN_GUARD);
+        rig.window.simulate_input("mail");
+        assert_eq!(rig.state().2, ["action:fake.mail"], "the filter stays");
+        rig.keys("escape");
+        let (x, y) = list_row(0, 1);
+        rig.click(x, y);
+        assert_eq!(rig.ran(), ["fake.awake", "fake.zoom"]);
+        assert_eq!(rig.panels_closed(), 1);
     }
 
     /// Three actions, the second of an app's title.
