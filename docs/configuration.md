@@ -138,6 +138,9 @@ pinned = []                    # the ids of the text actions shown as buttons (t
                                # absent: this system's terminals as "everywhere"; a table
                                # you write replaces that list
 
+[launcher]
+hotkey = "ctrl+opt+cmd+a"      # opens the popover on the apps; none by default
+
 [popover]
 quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
 
@@ -337,7 +340,7 @@ one wins.
 
 | Used in | Ids |
 | --- | --- |
-| `[features]` | `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media`, `read_aloud`, `text` |
+| `[features]` | `clipboard`, `launcher`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media`, `read_aloud`, `text` |
 | `[popover] quick`, `[island] quick` | `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate`, `read_aloud.read_selection`, `read_aloud.read_clipboard` |
 | `[island] widgets`, `[window] home_widgets` | `cpu`, `gpu`, `memory`, `media`, `timer`, `output` |
 

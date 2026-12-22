@@ -7,6 +7,13 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Apps: a new tab with the installed apps, the most used first. Type a few letters (a small typo
+  is fine) and press Enter to open one. A hotkey can open it from any app (Settings → Apps; none
+  by default), and `toolcrab launcher list` and `toolcrab launcher open` do the same in a
+  terminal. Agents may list the apps but never open one.
+
 ## [0.4.1] - 2026-12-19
 
 ### Changed

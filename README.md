@@ -35,6 +35,7 @@ disconnects the agents itself.
 | Feature | What it does |
 | --- | --- |
 | Clipboard history | Text, links, images and files, newest first, with search and pinned entries. Choosing an entry can paste it into the active app. |
+| Apps | The installed apps as tiles, the most used first. A few letters find one, also with a small typo; a click or Enter opens it. |
 | Audio mixer | Each app that uses audio, with its own volume (0 to 200 %), mute, left/right balance and a live level. A 10-band equalizer with presets, one per app and a master one for every app without its own. Rows or vertical strips in the island and the main window (Settings → Audio); the tray panel always shows rows. |
 | Per-app output | Play one app on a chosen output device; switch the system output device and set its balance. |
 | Mute buttons | Mute all sound (the system output mute) and the microphone. |

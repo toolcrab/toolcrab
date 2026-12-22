@@ -34,6 +34,7 @@ flowchart TD
     app["toolcrab (binary)"]
     subgraph features["feature crates"]
         clipboard[toolcrab_clipboard]
+        launcher[toolcrab_launcher]
         audio[toolcrab_audio]
         awake[toolcrab_awake]
         color[toolcrab_color]
@@ -82,9 +83,9 @@ flowchart TD
     ui --> kit
     core --> platform
     platform -- Linux --> pulse
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> core
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> ui
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> platform
+    clipboard & launcher & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> core
+    clipboard & launcher & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> ui
+    clipboard & launcher & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> platform
     clipboard --> secret
     dictation & read_aloud --> speech
     dictation & text_module --> llm
@@ -133,6 +134,7 @@ Rules the diagram encodes:
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
 | `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
+| `toolcrab_launcher` | The module "Apps": the installed apps with a search and the most used first, opened through the platform (`launch_app`). `service` (no gpui): `launcher` (`Launcher`, one thread that scans and opens, the OS behind its `System` trait), `score` (how well a query matches: prefix, initials, substring, letters in order, one typo), `rank` (the order: score, then usage, which loses half its weight every 30 days, then name) and `usage` (the opens per app). `ui`: the section (search field and app tiles), its hotkey, the attention item of an app that did not open and the Settings page |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute; the mixer section in two layouts (`[audio] layout`): rows, and vertical channel strips (`ui/strips.rs`, the default) in the island and the main window (the popover always shows rows, `ui::logic::shown_layout`) |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
@@ -193,7 +195,7 @@ A `CommandError` has a stable `ErrorCode` (`unknown_feature`, `feature_not_runni
 `unknown_command`, `invalid_args`, `failed`, `unavailable`, `unsupported`,
 `agent_not_allowed`, `agent_denied`, `confirmation_needed`) and a message.
 
-A command that finishes later (a colour pick) answers `{"poll": {"command": …, "args": …}}`.
+A command that finishes later (a colour pick, an app being opened) answers `{"poll": {"command": …, "args": …}}`.
 The CLI and MCP ask again every 250 ms for at most 120 s (`crates/toolcrab/src/poll.rs`).
 
 **Settings.** `Settings` is the whole `config.toml`: `theme`, `[features]` (id → enabled; a
@@ -350,7 +352,7 @@ a client whose file an update replaced) counts as an unnamed agent.
    refused while the record's `clipboard_reads` is off. `clipboard.copy` and `clipboard.apps`
    return no history content.
 3. **User-only.** A `user_only` command (`dictation.toggle`, `dictation.start`, the text-action
-   and review commands, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
+   and review commands, `launcher.open`, `launcher.open_status`, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
    `read_aloud.read_result`, `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,
    `read_aloud.repeat`, `read_aloud.seek`, `read_aloud.play_sample`, `update.install`,
    `update.skip`, `update.later`, `update.restart`, `update.cancel`, `agents.permit`) is never
@@ -629,7 +631,7 @@ reading never silences a newer one.
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`
 (Homebrew updates or a failed check; clipboard likely-password count, never text; an agent's
-held deletes; a clipboard history that did not load whole), then the app's (missing Accessibility, a broken `config.toml`, a failed write of it, one question per
+held deletes; a clipboard history that did not load whole; an app the launcher could not open), then the app's (missing Accessibility, a broken `config.toml`, a failed write of it, one question per
 agent not answered yet; the update: a new version or a downloaded one not put off, a failure
 whose notice the user has not seen, never a failed timed check; an error report whose newest the
 About page has not shown in this run). `attention.list` stays English. Severity is shown by icon and count as
@@ -730,8 +732,8 @@ Modules are under `crates/toolcrab_platform/src/`.
 
 macOS offers every function except per-app playback, the output level and `delayed_boost`
 (and `model_gpu` on an Intel Mac).
-Linux has no capture hiding, caret position, `delayed_boost` or `app_equalizer`.
-Windows has no Homebrew, no terminal opening and no `app_equalizer`. Reading selections in other apps (`selection_copy`: the quick actions and
+Linux has no capture hiding, caret position, `delayed_boost` or `app_equalizer`. Windows has no
+Homebrew, no terminal opening and no `app_equalizer`. Reading selections in other apps (`selection_copy`: the quick actions and
 the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
 Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also
 needs `global_pointer`. Linux answers it absent until the selection features work well on
@@ -1264,6 +1266,9 @@ activity. Agents never record and never run text actions (section 5, step 3).
     before.
   - Audio: a controller thread for taps; the platform's HAL listeners only send a message, and
     one watcher thread merges bursts and does all HAL reads.
+  - App launcher: `toolcrab-launcher` lists the installed apps and opens them, one job at a time.
+    It scans at the feature's start, then when the section shows or `launcher.list` runs and the
+    list is older than 30 s; meanwhile the list at hand stays.
   - Timer: a waiter thread sleeps until the nearest end; no ticking.
   - Homebrew: one operation at a time; stop kills a read at once, gives an operation SIGTERM,
     then SIGKILL after 3 s. Timed checks run on wall-clock time, sleep included.
@@ -1327,7 +1332,7 @@ activity. Agents never record and never run text actions (section 5, step 3).
 | --- | --- | --- | --- | --- |
 | config | `~/Library/Application Support/toolcrab` | `$XDG_CONFIG_HOME/toolcrab` | `%APPDATA%\toolcrab` | `config.toml`, a broken config's copy (`config.toml.broken`) and the copies kept by a migration (`config.toml.v<n>`) |
 | data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/`, `color/`, `dictation/`, `models/` (`models/text/`, `models/voice/`) |
-| state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `timer/timers.json`, `agents-log.jsonl` |
+| state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `launcher/usage.json`, `timer/timers.json`, `agents-log.jsonl` |
 | cache | same | `$XDG_CACHE_HOME/toolcrab` | `…\toolcrab\cache` | `updates/`: the downloaded Windows installer (see Update worker) |
 | runtime | same | `$XDG_RUNTIME_DIR/toolcrab` (else data) | none (named pipe) | `toolcrab.sock` |
 
@@ -1338,6 +1343,7 @@ History and logs are data or state, never config.
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `clipboard/history.json`, `images/`, `rich/` | History, images as PNG, RTF / HTML formatting |
 | `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: the app's own preset id or `custom`, absent while it follows the master; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0) by `AppId` (defaults left out); at the top `master_equalizer` (absent when flat) and `master_equalizer_custom` (absent when all 0) |
+| `launcher/usage.json` (state) | How often and when last each app was opened from Toolcrab, by `AppId`; an app that is gone keeps its entry |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 | `dictation/` | One folder per dictation, plus language, tags, replacements, voice phrases, text actions |
@@ -1355,8 +1361,8 @@ Invariants:
   the profile ACL makes them private. Files are not encrypted.
 - **Out of backups.** `clipboard/` and `models/` get `NSURLIsExcludedFromBackupKey` at every
   start, because a remade folder loses the flag. A failure is one stderr line; the service runs.
-- **Versioned files.** The clipboard history, `audio/volumes.json`, the colour history,
-  `timer/timers.json`, the dictation's JSON files and `update.json` use `toolcrab_core::VersionedFile`: missing means
+- **Versioned files.** The clipboard history, `audio/volumes.json`, `launcher/usage.json`,
+  the colour history, `timer/timers.json`, the dictation's JSON files and `update.json` use `toolcrab_core::VersionedFile`: missing means
   empty; a broken file or another version is moved to `<name>.broken` (`.broken.1`, …, never
   replaced) and the feature starts empty. `VersionedFile` has no migration yet: a store's
   version is not bumped without a migration path, and the fixture tests fail when it is.
@@ -1405,7 +1411,7 @@ Invariants:
   not only the usual case.
 - **Fakes for the OS.** Services reach the OS through traits: `FakeSource`, `FakePasteboard`,
   `FakeClock`, `FakeRunner` (every Homebrew upgrade is tested only against it), `FakeBackend`
-  (MCP), `FakeHal`, `FakeSystem` (agents), fake speech engines, `toolcrab_llm::fake` and
+  (MCP), `FakeHal`, `FakeSystem` (agents, launcher), fake speech engines, `toolcrab_llm::fake` and
   `toolcrab_tts::fake`; `toolcrab_tts`'s process tests run a scripted `toolcrab-tts`.
   `toolcrab_core::testing` (feature `test-support`) gives a temporary directory guard and a
   logger that keeps the log lines of a test binary (`capture_logs`, `logged`).

@@ -46,7 +46,7 @@ toolcrab clipboard get <id> --reveal               # show a likely password (mas
 # Apps
 toolcrab launcher list                             # the installed apps, the most used first
 toolcrab launcher list saf --limit 5               # the five best matches for "saf", each with its id
-toolcrab launcher open com.apple.Safari            # start an app by its id, or bring it to the front
+toolcrab launcher open com.apple.Safari            # open an app by its id (on macOS a running one comes to the front)
 
 # Audio, timer, keep awake, dictation, read aloud, text, processes, Homebrew
 toolcrab audio set Music 50                        # play Music at half its volume
@@ -264,8 +264,8 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 | Stop a process (`processes.stop`); the app checks the switch again on each call | `[processes] agent_stop` |
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
-action; those commands are the user's only. Agents may list the installed apps
-(`launcher.list`) but never open one (`launcher.open`). The same goes for starting, pausing, resuming or
+action; those commands are the user's only. The same goes for opening an app (`launcher.open`;
+agents may list the installed ones with `launcher.list`), and for starting, pausing, resuming or
 moving a reading aloud and for its voice samples. Of a reading, an agent may only stop it. An
 agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
 the app in front. An agent's stop never presses Enter in any other way either: a stop with no
