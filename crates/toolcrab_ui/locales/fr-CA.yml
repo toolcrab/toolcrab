@@ -39,6 +39,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Activé"
+    "off": "Désactivé"
   sortable:
     with_drag_hint: "%{tooltip} (glisser pour réordonner)"
   tabs:
@@ -1358,6 +1361,8 @@ audio:
       title: "Couper tout le son"
     mic_mute:
       title: "Couper le micro"
+    muted: "Coupé"
+    not_muted: "Non coupé"
     mute_all: "Couper tout le son"
     unmute_all: "Rétablir tout le son"
     no_mute_control: "Ce appareil de sortie n’a pas de commande de sourdine"

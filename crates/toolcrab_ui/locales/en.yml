@@ -37,6 +37,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "On"
+    "off": "Off"
   sortable:
     with_drag_hint: "%{tooltip} (drag to reorder)"
   tabs:
@@ -1345,6 +1348,9 @@ audio:
       title: Mute all sound
     mic_mute:
       title: Mute the microphone
+    # Under the title of either mute, for its state: the sound or the microphone.
+    muted: "Muted"
+    not_muted: "Not muted"
     mute_all: Mute all sound
     unmute_all: Unmute all sound
     no_mute_control: This output device has no mute control

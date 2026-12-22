@@ -39,6 +39,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Activado"
+    "off": "Desactivado"
   sortable:
     with_drag_hint: "%{tooltip} (arrastrar para reordenar)"
   tabs:
@@ -1358,6 +1361,8 @@ audio:
       title: "Silenciar todo el sonido"
     mic_mute:
       title: "Silenciar el micrófono"
+    muted: "Silenciado"
+    not_muted: "Sin silenciar"
     mute_all: "Silenciar todo el sonido"
     unmute_all: "Activar todo el sonido"
     no_mute_control: "Este dispositivo de salida no tiene control de silencio"

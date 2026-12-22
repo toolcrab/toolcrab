@@ -12,7 +12,8 @@ use gpui_component::{Disableable, Sizable};
 use serde_json::json;
 use toolcrab_core::{Command, Settings};
 use toolcrab_ui::feature::{
-    Action, FeatureUi, HasUi, QuickSpec, Run, SectionContext, SectionSpec, WidgetSpec,
+    Action, FeatureUi, HasUi, OnChange, QuickSpec, Run, SectionContext, SectionSpec, Toggle,
+    WidgetSpec,
 };
 use toolcrab_ui::playback::{PlaybackSource, PlayingApp};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
@@ -314,8 +315,21 @@ impl FeatureUi for AudioFeatureUi {
         let Some(ui) = cx.try_global::<AudioUi>() else {
             return Vec::new();
         };
-        let model = ui.0.read(cx);
-        mute_actions(model.output_muted, model.input_muted)
+        let (output, input) = mutes(ui.0.read(cx));
+        mute_actions(output, input)
+    }
+
+    /// Only the mutes: no quick item shows by itself, and the model also changes with every app.
+    fn observe_quick(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
+        let model = cx.try_global::<AudioUi>()?.0.clone();
+        let mut told = mutes(model.read(cx));
+        Some(cx.observe(&model, move |model, cx| {
+            let now = mutes(model.read(cx));
+            if now != told {
+                told = now;
+                on_change(cx);
+            }
+        }))
     }
 
     fn build_quick(&self, ids: &[&str], _: &ShowSection, cx: &mut App) -> Vec<QuickItem> {
@@ -367,6 +381,11 @@ impl FeatureUi for AudioFeatureUi {
     }
 }
 
+/// Whether the output and the input are muted; `None` without a mute control.
+fn mutes(model: &AudioModel) -> (Option<bool>, Option<bool>) {
+    (model.output_muted, model.input_muted)
+}
+
 /// The mutes as toggles, on while muted; none for a device without a mute control (`None`).
 fn mute_actions(output_muted: Option<bool>, input_muted: Option<bool>) -> Vec<Action> {
     let output = output_muted.map(|muted| {
@@ -388,7 +407,16 @@ fn mute_actions(output_muted: Option<bool>, input_muted: Option<bool>) -> Vec<Ac
             id: command.into(),
             title: title.into(),
             icon,
-            on: Some(muted),
+            toggle: Some(Toggle {
+                on: muted,
+                // Not "On": under "Mute the microphone" it could be read as the microphone's.
+                word: if muted {
+                    t!("audio.quick.muted")
+                } else {
+                    t!("audio.quick.not_muted")
+                }
+                .into(),
+            }),
             run: Run::Command(Command::new(command, json!({}))),
         })
         .collect()
@@ -551,6 +579,35 @@ mod tests {
         AudioFeature::default().ui()
     }
 
+    #[gpui::test]
+    fn a_change_of_a_mute_is_told_and_no_other_change(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        let told = Rc::new(Cell::new(0));
+        let feature = AudioFeature::default();
+        let (model, _watch) = cx.update(|cx| {
+            let model = AudioModel::new(feature.audio_handle(), cx);
+            cx.set_global(AudioUi(model.clone()));
+            let count = told.clone();
+            let on_change: OnChange = Rc::new(move |_| count.set(count.get() + 1));
+            let watch = feature.ui().observe_quick(on_change, cx);
+            (model, watch.expect("a signal"))
+        });
+        let change = |change: fn(&mut AudioModel)| {
+            cx.update(|cx| {
+                model.update(cx, |model, cx| {
+                    change(model);
+                    cx.notify();
+                })
+            });
+            told.get()
+        };
+        assert_eq!(change(|_| {}), 0);
+        assert_eq!(change(|model| model.input_muted = Some(true)), 1);
+        assert_eq!(change(|_| {}), 1);
+        assert_eq!(change(|model| model.output_muted = Some(false)), 2);
+        assert_eq!(change(|model| model.input_muted = None), 3, "another input");
+    }
+
     #[test]
     fn a_mute_is_an_action_only_where_the_device_has_a_mute_control() {
         let commands = AudioFeature::default().commands();
@@ -558,14 +615,20 @@ mod tests {
             for input in [None, Some(false), Some(true)] {
                 let actions = mute_actions(output, input);
                 check_actions(&actions, &commands);
-                let on = |id: &str| {
+                let toggle = |id: &str| {
                     actions
                         .iter()
                         .find(|action| action.id == id)
-                        .and_then(|action| action.on)
+                        .and_then(|action| action.toggle.clone())
                 };
-                assert_eq!(on("audio.mute_all"), output);
-                assert_eq!(on("audio.mic_mute"), input);
+                let shown = |muted: Option<bool>| {
+                    muted.map(|on| Toggle {
+                        on,
+                        word: if on { "Muted" } else { "Not muted" }.into(),
+                    })
+                };
+                assert_eq!(toggle("audio.mute_all"), shown(output));
+                assert_eq!(toggle("audio.mic_mute"), shown(input));
                 let offered = output.iter().count() + input.iter().count();
                 assert_eq!(actions.len(), offered, "{output:?}, {input:?}");
             }

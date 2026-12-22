@@ -90,9 +90,18 @@ pub struct Action {
     /// In the user's language.
     pub title: SharedString,
     pub icon: Lucide,
-    /// A toggle's state now; `None` for what is no toggle.
-    pub on: Option<bool>,
+    /// `None` for what is no toggle.
+    pub toggle: Option<Toggle>,
     pub run: Run,
+}
+
+/// The state of a toggle `Action` now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toggle {
+    pub on: bool,
+    /// The state in a word or two, in the user's language, as read under the title ("On",
+    /// "Muted").
+    pub word: SharedString,
 }
 
 /// What an `Action` does.
@@ -103,6 +112,9 @@ pub enum Run {
     /// Opens the section of this feature id (`host::show_tool`).
     ShowTool(&'static str),
 }
+
+/// Told once whether an `Action` succeeded, at once or later (`FeatureUi::run_action`).
+pub type Done = Box<dyn FnOnce(bool, &mut App)>;
 
 /// Redraws or rebuilds what depends on a feature's state.
 pub type OnChange = Rc<dyn Fn(&mut App)>;
@@ -237,6 +249,14 @@ pub trait FeatureUi {
         Vec::new()
     }
 
+    /// Runs `command` of one of its `actions` as the user, sent from a section shown in `from`,
+    /// and tells `done`. A feature whose command must run without the panels (`host::close_before`)
+    /// overrides it with the way its own button waits for them.
+    fn run_action(&self, command: Command, from: Presentation, done: Done, cx: &mut App) {
+        let succeeded = host::dispatch_from(from, command, cx);
+        done(succeeded, cx);
+    }
+
     /// The actions it offers on a selected text, ready or not.
     fn selection_actions(&self) -> Vec<SelectionAction> {
         Vec::new()
@@ -297,8 +317,8 @@ pub trait FeatureUi {
         None
     }
 
-    /// Calls `on_change` when its automatic quick items, their shapes or its tray mark may have
-    /// changed.
+    /// Calls `on_change` when its automatic quick items, their shapes, its tray mark or its
+    /// `actions` may have changed.
     fn observe_quick(&self, _on_change: OnChange, _cx: &mut App) -> Option<Subscription> {
         None
     }
@@ -398,7 +418,7 @@ impl UiRegistry {
                 id: format!("section.{}", ui.id()).into(),
                 title: t!(section.title_key).into(),
                 icon: section.icon,
-                on: None,
+                toggle: None,
                 run: Run::ShowTool(ui.id()),
             })
         });
@@ -406,6 +426,28 @@ impl UiRegistry {
             .flat_map(|ui| ui.actions(cx))
             .chain(sections)
             .collect()
+    }
+
+    /// Runs `action` as the user, from a section shown in `from`, and tells `done`.
+    pub fn run(&self, action: Action, from: Presentation, done: Done, cx: &mut App) {
+        let command = match action.run {
+            Run::Command(command) => command,
+            // Deferred: the main window cannot be updated from its own click.
+            Run::ShowTool(id) => {
+                return cx.defer(move |cx| {
+                    host::show_tool(id, cx);
+                    done(true, cx);
+                });
+            }
+        };
+        let owner = action.id.split('.').next().unwrap_or_default();
+        match self.get(owner) {
+            Some(ui) => ui.run_action(command, from, done, cx),
+            None => {
+                log::error!("no feature runs the action {}", action.id);
+                done(false, cx);
+            }
+        }
     }
 
     /// Every selection action, by rank, equal ranks in registry order.
@@ -533,10 +575,65 @@ mod tests {
                 id: format!("{}.go", self.id).into(),
                 title: "Go".into(),
                 icon: Lucide::Play,
-                on: Some(true),
+                toggle: Some(Toggle {
+                    on: true,
+                    word: "On".into(),
+                }),
                 run: Run::Command(Command::new("x.go", json!({}))),
             }]
         }
+    }
+
+    /// What the host was asked to do.
+    #[derive(Default)]
+    struct Asked(Vec<String>);
+
+    impl Global for Asked {}
+
+    #[gpui::test]
+    fn run_gives_the_command_to_its_feature_and_shows_a_tool_after_the_click(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let action = |id: &'static str, run| Action {
+            id: id.into(),
+            title: "Go".into(),
+            icon: Lucide::Play,
+            toggle: None,
+            run,
+        };
+        let command = |name: &str| Run::Command(Command::new(name, json!({})));
+        cx.update(|cx| {
+            cx.set_global(Asked::default());
+            cx.set_global(host::Host {
+                dispatch: |command, cx| {
+                    let accepted = command.name == "timer.go";
+                    cx.global_mut::<Asked>().0.push(command.name);
+                    accepted
+                },
+                show_tool: |id, cx| cx.global_mut::<Asked>().0.push(id.into()),
+                ..quiet_host()
+            });
+            let uis = UiRegistry(vec![Rc::new(Acts {
+                id: "timer",
+                section: true,
+            })]);
+            for (action, now) in [
+                (action("timer.go", command("timer.go")), Some(true)),
+                (action("timer.no", command("timer.no")), Some(false)),
+                (action("gone.go", command("timer.go")), Some(false)),
+                (action("section.timer", Run::ShowTool("timer")), None),
+            ] {
+                let tell = told.clone();
+                let done: Done = Box::new(move |ok, _| tell.borrow_mut().push(ok));
+                uis.run(action, Presentation::Window, done, cx);
+                assert_eq!(told.borrow_mut().pop(), now);
+            }
+            assert_eq!(cx.global::<Asked>().0, ["timer.go", "timer.no"]);
+        });
+        assert_eq!(*told.borrow(), [true], "the tool");
+        cx.read(|cx| assert_eq!(cx.global::<Asked>().0[2..], ["timer"]));
     }
 
     #[gpui::test]
@@ -571,7 +668,7 @@ mod tests {
                     id: "section.timer".into(),
                     title: "Timer".into(),
                     icon: Lucide::Timer,
-                    on: None,
+                    toggle: None,
                     run: Run::ShowTool("timer"),
                 })
             );

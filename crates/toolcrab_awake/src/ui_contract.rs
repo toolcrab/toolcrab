@@ -6,7 +6,7 @@ use gpui::{App, Global, Subscription};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::TrayMark;
-use toolcrab_ui::feature::{Action, FeatureUi, HasUi, OnChange, QuickSpec, Run};
+use toolcrab_ui::feature::{Action, FeatureUi, HasUi, OnChange, QuickSpec, Run, Toggle};
 use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
 use crate::ui::{QUICK_ID, RECHECK};
@@ -108,7 +108,15 @@ fn action(on: bool) -> Action {
         id: "awake.toggle".into(),
         title: t!("awake.quick.title").into(),
         icon: Lucide::Coffee,
-        on: Some(on),
+        toggle: Some(Toggle {
+            on,
+            word: if on {
+                t!("ui.toggle.on")
+            } else {
+                t!("ui.toggle.off")
+            }
+            .into(),
+        }),
         run: Run::Command(Command::new(SET, json!({}))),
     }
 }
@@ -126,7 +134,8 @@ mod tests {
         let commands = AwakeFeature::with_spawner(Box::new(FakeSpawner::default())).commands();
         for on in [true, false] {
             let action = action(on);
-            assert_eq!(action.on, Some(on));
+            let word = if on { "On" } else { "Off" }.into();
+            assert_eq!(action.toggle, Some(Toggle { on, word }));
             check_actions(&[action], &commands);
         }
     }

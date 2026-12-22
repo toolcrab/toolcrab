@@ -45,6 +45,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Увімк."
+    "off": "Вимк."
   sortable:
     with_drag_hint: "%{tooltip} (перетягніть, щоб змінити порядок)"
   tabs:
@@ -1392,6 +1395,8 @@ audio:
       title: "Вимкнути весь звук"
     mic_mute:
       title: "Вимкнути мікрофон"
+    muted: "Вимкнений"
+    not_muted: "Увімкнений"
     mute_all: "Вимкнути весь звук"
     unmute_all: "Увімкнути весь звук"
     no_mute_control: "Цей пристрій виводу не дає вимкнути звук"

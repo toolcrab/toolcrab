@@ -77,7 +77,7 @@ fn start_actions(settings: &TimerSettings) -> Vec<Action> {
             id: format!("{START}.{}", minutes * 60).into(),
             title: tn!("timer.section.preset_tooltip", minutes).into(),
             icon: Lucide::Timer,
-            on: None,
+            toggle: None,
             run: Run::Command(Command::new(
                 START,
                 json!({ "duration": format!("{minutes}m") }),

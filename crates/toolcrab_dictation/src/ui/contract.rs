@@ -21,12 +21,15 @@ use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_ui::attention::{Action, Item, Target, Tone};
-use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
+use toolcrab_ui::feature::{
+    Done, FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec,
+};
 use toolcrab_ui::i18n::speech_language_name;
 use toolcrab_ui::panel::PanelPlace;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text, duck_rows};
 use toolcrab_ui::{
-    Lucide, QuickItem, Section, ShowSection, host, icon_button, key, model_block, t, tn,
+    Lucide, Presentation, QuickItem, Section, ShowSection, host, icon_button, key, model_block, t,
+    tn,
 };
 
 use super::language_picker::{self, applied_codes};
@@ -303,6 +306,14 @@ impl FeatureUi for DictationFeatureUi {
         cx.try_global::<DictationUi>()
             .map(|ui| quick::actions(&ui.0, cx))
             .unwrap_or_default()
+    }
+
+    fn run_action(&self, command: Command, from: Presentation, done: Done, cx: &mut App) {
+        debug_assert_eq!(command.name, TOGGLE);
+        match cx.try_global::<DictationUi>().map(|ui| ui.0.clone()) {
+            Some(model) => super::section::toggle_from(from, model, done, cx),
+            None => done(false, cx),
+        }
     }
 
     fn build_quick(

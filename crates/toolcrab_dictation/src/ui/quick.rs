@@ -58,7 +58,7 @@ fn action(button: QuickButton) -> Option<Action> {
         id: TOGGLE.into(),
         title: quick_tooltip(button, None).into(),
         icon: icon(button),
-        on: None,
+        toggle: None,
         run: Run::Command(Command::new(TOGGLE, json!({}))),
     })
 }
@@ -103,7 +103,8 @@ impl Render for QuickDictate {
                     host::show_tool(ID, cx);
                 }
             } else {
-                toggle_from(host::QUICK_STRIP, model.clone(), cx);
+                let done = Box::new(|_, _: &mut App| {});
+                toggle_from(host::QUICK_STRIP, model.clone(), done, cx);
             }
         });
         let warning = cx.theme().warning;
@@ -126,10 +127,76 @@ impl Render for QuickDictate {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui::{Global, TestAppContext};
     use toolcrab_core::Feature;
-    use toolcrab_ui::testing::check_actions;
+    use toolcrab_ui::Presentation;
+    use toolcrab_ui::feature::{FeatureUi, HasUi};
+    use toolcrab_ui::host::Host;
+    use toolcrab_ui::testing::{check_actions, quiet_host};
 
     use super::*;
+    use crate::ui::contract::DictationUi;
+
+    /// The commands sent, and how often the panels were closed.
+    #[derive(Default)]
+    struct Seen(Vec<String>, usize);
+
+    impl Global for Seen {}
+
+    #[gpui::test]
+    fn the_action_leaves_the_panels_before_it_toggles_and_tells_the_result(
+        cx: &mut TestAppContext,
+    ) {
+        for (from, closed, accepted) in [
+            (Presentation::Popover, 1, true),
+            (Presentation::Island, 1, false),
+            (Presentation::Window, 0, true),
+            (Presentation::Window, 0, false),
+        ] {
+            let told = Rc::new(Cell::new(None));
+            let model = cx.update(|cx| {
+                cx.set_global(Seen::default());
+                cx.set_global(Host {
+                    leaves_panels: |name| name == TOGGLE,
+                    close_panels: |cx| cx.global_mut::<Seen>().1 += 1,
+                    dispatch: if accepted {
+                        |command, cx| {
+                            cx.global_mut::<Seen>().0.push(command.name);
+                            true
+                        }
+                    } else {
+                        |command, cx| {
+                            cx.global_mut::<Seen>().0.push(command.name);
+                            false
+                        }
+                    },
+                    ..quiet_host()
+                });
+                let model = DictationModel::new(Default::default(), cx);
+                cx.set_global(DictationUi(model.clone()));
+                let ui: Rc<dyn FeatureUi> = crate::DictationFeature::default().ui();
+                let tell = told.clone();
+                let done = Box::new(move |ok, _: &mut App| tell.set(Some(ok)));
+                ui.run_action(Command::new(TOGGLE, json!({})), from, done, cx);
+                assert_eq!(cx.global::<Seen>().1, closed, "{from:?}");
+                if closed > 0 {
+                    assert!(cx.global::<Seen>().0.is_empty(), "still closing");
+                }
+                model
+            });
+            cx.executor().advance_clock(Duration::from_secs(5));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                assert_eq!(cx.global::<Seen>().0, [TOGGLE], "once, {from:?}");
+                assert_eq!(told.get(), Some(accepted));
+                assert_eq!(model.read(cx).refusal.is_some(), !accepted);
+            });
+        }
+    }
 
     #[test]
     fn the_action_is_there_only_while_a_click_starts_or_stops_a_dictation() {

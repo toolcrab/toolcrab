@@ -39,6 +39,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Attivato"
+    "off": "Disattivato"
   sortable:
     with_drag_hint: "%{tooltip} (trascina per riordinare)"
   tabs:
@@ -1358,6 +1361,8 @@ audio:
       title: Disattiva tutto l'audio
     mic_mute:
       title: Disattiva il microfono
+    muted: "Disattivato"
+    not_muted: "Attivo"
     mute_all: Disattiva tutto l'audio
     unmute_all: Riattiva tutto l'audio
     no_mute_control: Questo dispositivo di uscita non ha il controllo muto

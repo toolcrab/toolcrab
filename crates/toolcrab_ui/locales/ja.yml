@@ -27,6 +27,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "オン"
+    "off": "オフ"
   sortable:
     with_drag_hint: "%{tooltip}（ドラッグで並べ替え）"
   tabs:
@@ -1290,6 +1293,8 @@ audio:
       title: "すべてのサウンドを消音"
     mic_mute:
       title: "マイクを消音"
+    muted: "消音中"
+    not_muted: "消音なし"
     mute_all: "すべてのサウンドを消音"
     unmute_all: "すべてのサウンドの消音を解除"
     no_mute_control: "この出力装置には消音機能がありません"

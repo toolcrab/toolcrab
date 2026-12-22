@@ -205,7 +205,7 @@ pub(crate) fn actions(status: Option<&Status>) -> Vec<feature::Action> {
                 id: action.command().into(),
                 title: shown.tooltip.into(),
                 icon: action.icon(shown.command),
-                on: None,
+                toggle: None,
                 run: Run::Command(Command::new(shown.command, json!({}))),
             })
         })

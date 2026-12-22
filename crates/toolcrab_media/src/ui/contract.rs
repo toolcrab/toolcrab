@@ -62,7 +62,7 @@ fn actions(allowed: bool) -> Vec<Action> {
         id: command.into(),
         title: title.into(),
         icon,
-        on: None,
+        toggle: None,
         run: Run::Command(Command::new(command, json!({}))),
     })
     .collect()

@@ -33,6 +33,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Açık"
+    "off": "Kapalı"
   sortable:
     with_drag_hint: "%{tooltip} (yeniden sıralamak için sürükleyin)"
   tabs:
@@ -1324,6 +1327,8 @@ audio:
       title: "Tüm sesi kapat"
     mic_mute:
       title: "Mikrofonu kapat"
+    muted: "Kapalı"
+    not_muted: "Açık"
     mute_all: "Tüm sesi kapat"
     unmute_all: "Tüm sesi aç"
     no_mute_control: "Bu çıkış aygıtında sessize alma denetimi yok"

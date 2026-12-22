@@ -45,6 +45,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Вкл."
+    "off": "Выкл."
   sortable:
     with_drag_hint: "%{tooltip} (перетащите, чтобы изменить порядок)"
   tabs:
@@ -1392,6 +1395,8 @@ audio:
       title: "Выключить весь звук"
     mic_mute:
       title: "Выключить микрофон"
+    muted: "Выключен"
+    not_muted: "Включён"
     mute_all: "Выключить весь звук"
     unmute_all: "Включить весь звук"
     no_mute_control: "Это устройство вывода не позволяет выключить звук"
