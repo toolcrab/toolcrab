@@ -35,7 +35,7 @@ pub fn weight(count: u32, last_used: u64, now: u64) -> u64 {
 }
 
 /// The items that match `query`, best first: by score, then usage weight at `now` (unix
-/// seconds), then folded title, then key. A blank query gives every item, by usage.
+/// seconds), then folded title ([`title_order`]), then key. A blank query gives every item, by usage.
 pub fn ranked<'a>(
     query: &str,
     items: impl IntoIterator<Item = &'a Item>,
@@ -80,7 +80,30 @@ fn weight_of(item: &Item, usage: &Usage, now: u64) -> u64 {
 }
 
 fn by_title(item: &Item) -> (String, &str) {
-    (fold(&item.title), &item.key)
+    (title_order(&item.title), &item.key)
+}
+
+/// What titles are sorted by: the folded `title`, each run of ASCII digits in it by its number
+/// ("5" before "10"; "05" is the same as "5"). A digit run becomes a `0`, its length without
+/// leading zeros as one character, and its digits, so a run stays where a digit sorts and a
+/// longer number comes after a shorter one.
+fn title_order(title: &str) -> String {
+    let folded = fold(title);
+    let mut order = String::with_capacity(folded.len() + 2);
+    let mut rest = folded.as_str();
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (before, run) = rest.split_at(start);
+        let end = run.find(|c: char| !c.is_ascii_digit()).unwrap_or(run.len());
+        let number = run[..end].trim_start_matches('0');
+        let length = u32::try_from(number.len()).ok().and_then(char::from_u32);
+        order.push_str(before);
+        order.push('0');
+        order.push(length.unwrap_or(char::MAX));
+        order.push_str(number);
+        rest = &run[end..];
+    }
+    order.push_str(rest);
+    order
 }
 
 #[cfg(test)]
@@ -168,6 +191,80 @@ mod tests {
             expected,
             "whatever the order of the input"
         );
+    }
+
+    /// Sorts `titles`, given in the wrong order, as the empty field does.
+    fn sorted(titles: &[&str]) -> Vec<String> {
+        let items: Vec<Item> = titles
+            .iter()
+            .rev()
+            .zip(0..)
+            .map(|(title, n)| item(&format!("{n:03}"), title, &[]))
+            .collect();
+        let home = home(&items, &Usage::default(), NOW);
+        home.all.iter().map(|item| item.title.clone()).collect()
+    }
+
+    #[test]
+    fn titles_go_by_their_numbers() {
+        let long = "9".repeat(60_000);
+        let longer = format!("Run 1{long}");
+        let long = format!("Run {long}");
+        for titles in [
+            &[
+                "5 minute timer",
+                "10 minute timer",
+                "15 minute timer",
+                "25 minute timer",
+                "45 minute timer",
+            ][..],
+            &["Player", "Player 2", "Player 10", "player 11", "Player X"],
+            &["0", "1", "9", "10", "100"],
+            &["v1.2", "v1.10", "v2.1", "v10.0"],
+            &["Note 007", "NOTE 8", "note 0009", "Note 10"],
+            &["Alpha", "beta", "Gamma"],
+            &[
+                "2 Ёжика",
+                "10 ежей",
+                "App 1",
+                "Файл 2",
+                "файл 10",
+                "写真2",
+                "写真10",
+            ],
+            // Digits of other scripts are letters here.
+            &["A 9", "A 10", "A ٣"],
+            &["a!", "a5", "a10", "ab"],
+            &["Run 18446744073709551616", "Run 99999999999999999999"],
+            &["Run 7", &long, &longer],
+        ] {
+            assert!(sorted(titles) == titles, "{:.80}", titles.join(", "));
+        }
+    }
+
+    #[test]
+    fn equal_numbers_go_by_the_text_after_them_then_by_key() {
+        assert_eq!(title_order("Take 05"), title_order("take 5"));
+        assert_eq!(title_order("0"), title_order("000"));
+        assert_ne!(title_order("0"), title_order(""));
+        assert_ne!(title_order("1 0"), title_order("10"));
+        let items = [item("b", "Take 5", &[]), item("a", "Take 05", &[])];
+        let usage = Usage::default();
+        assert_eq!(keys(&home(&items, &usage, NOW).all), ["a", "b"]);
+        assert_eq!(keys(&ranked("take", &items, &usage, NOW)), ["a", "b"]);
+        assert_eq!(
+            sorted(&["Take 05 a", "Take 5 b"]),
+            ["Take 05 a", "Take 5 b"]
+        );
+    }
+
+    #[test]
+    fn matches_of_equal_score_go_by_their_numbers_too() {
+        let titles = ["10 minute timer", "15 minute timer", "5 minute timer"];
+        let items = titles.map(|title| action_item(title, title));
+        let ranked = ranked("minute", &items, &Usage::default(), NOW);
+        let ranked: Vec<_> = ranked.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(ranked, [titles[2], titles[0], titles[1]]);
     }
 
     #[test]
