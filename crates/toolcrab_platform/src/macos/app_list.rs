@@ -22,21 +22,26 @@ const ROOTS: [&str; 5] = [
     "/System/Cryptexes/App/System/Applications",
 ];
 
+/// Not found through `ROOTS`: its folder also holds many helper apps, so it is no root.
+const FINDER: &str = "/System/Library/CoreServices/Finder.app";
+
 /// How long a start may take before it goes on unwatched.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// The apps of the application folders, as found: an id may repeat.
+/// The apps of the application folders, then Finder, as found: an id may repeat.
 pub(crate) fn installed_apps() -> Vec<AppListing> {
     let mut roots: Vec<PathBuf> = ROOTS.iter().map(PathBuf::from).collect();
     if let Some(home) = std::env::var_os("HOME") {
         roots.push(Path::new(&home).join("Applications"));
     }
-    listings(&roots)
+    listings(&roots, &[PathBuf::from(FINDER)])
 }
 
-fn listings(roots: &[PathBuf]) -> Vec<AppListing> {
+/// The apps in `roots`, then the bundles `extra`; one that does not exist is skipped.
+fn listings(roots: &[PathBuf], extra: &[PathBuf]) -> Vec<AppListing> {
     bundles_in(roots)
         .iter()
+        .chain(extra)
         .filter_map(|bundle| listing(bundle))
         .collect()
 }
@@ -76,7 +81,7 @@ fn is_app(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
 }
 
-/// `None` for a bundle without an id.
+/// `None` for a bundle without an id and for a path that does not exist.
 fn listing(bundle: &Path) -> Option<AppListing> {
     let file_name = bundle.file_stem()?.to_str()?.to_string();
     autoreleasepool(|_| {
@@ -234,7 +239,7 @@ mod tests {
         root.bundle("Blank Id.app", Some(""));
         root.folder("No Plist.app");
         assert_eq!(
-            tidy(listings(std::slice::from_ref(&root.0))),
+            tidy(listings(std::slice::from_ref(&root.0), &[])),
             vec![AppListing {
                 id: AppId::bundle("org.toolcrab.test.good"),
                 name: "Good App".into(),
@@ -251,11 +256,31 @@ mod tests {
         folder.bundle("b/New.app", Some("org.toolcrab.test.twice"));
         folder.bundle("a/Old.app", Some("org.toolcrab.test.twice"));
         folder.bundle("a/Other.app", Some("org.toolcrab.test.other"));
-        let names: Vec<String> = tidy(listings(&roots))
+        let names: Vec<String> = tidy(listings(&roots, &[]))
             .into_iter()
             .map(|app| app.name)
             .collect();
         assert_eq!(names, ["New", "Other"]);
+    }
+
+    #[test]
+    fn an_extra_bundle_comes_after_the_roots_and_one_that_does_not_exist_is_skipped() {
+        let folder = Folder::new("extra");
+        let root = folder.folder("root");
+        folder.bundle("root/Zed.app", Some("org.toolcrab.test.zed"));
+        let extra = [
+            folder.0.join("other/Gone.app"),
+            folder.bundle("other/Finder.app", Some("org.toolcrab.test.finder")),
+        ];
+        folder.bundle("other/Helper.app", Some("org.toolcrab.test.helper"));
+        let names = |roots: &[PathBuf], extra: &[PathBuf]| -> Vec<String> {
+            let apps = tidy(listings(roots, extra));
+            apps.into_iter().map(|app| app.name).collect()
+        };
+        let roots = [root];
+        assert_eq!(names(&roots, &extra), ["Zed", "Finder"], "no neighbour");
+        assert_eq!(names(&roots, &extra[..1]), ["Zed"]);
+        assert!(names(&[], &extra[..1]).is_empty());
     }
 
     #[test]
@@ -302,11 +327,9 @@ mod tests {
         for app in &apps {
             println!("{} | {} | {:?}", app.id, app.name, app.keywords);
         }
-        assert!(apps.iter().any(|app| {
-            matches!(
-                app.id.as_bundle(),
-                Some("com.apple.finder" | "com.apple.Safari")
-            )
-        }));
+        for id in ["com.apple.finder", "com.apple.Safari"] {
+            let found = apps.iter().any(|app| app.id.as_bundle() == Some(id));
+            assert!(found, "{id}");
+        }
     }
 }
