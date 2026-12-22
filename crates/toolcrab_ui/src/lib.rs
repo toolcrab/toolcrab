@@ -42,6 +42,7 @@ pub mod model_block;
 pub mod panel;
 pub mod paste;
 pub mod permission;
+pub mod phrase;
 pub mod playback;
 pub mod popup_tip;
 pub mod rows;
