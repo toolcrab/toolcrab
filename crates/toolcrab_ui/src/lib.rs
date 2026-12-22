@@ -744,7 +744,8 @@ gpui_kit_assets::icon_assets!(
     ]
 );
 
-/// gpui-component's icons plus the app's own and the extra Lucide ones. Pass it to `Application::with_assets`.
+/// gpui-component's icons plus the app's own and the extra Lucide ones. Pass it to
+/// `Application::with_assets`.
 pub struct Assets;
 
 impl AssetSource for Assets {

@@ -252,8 +252,8 @@ fn action_of<'a>(key: &str, actions: &'a [Action]) -> Option<&'a Action> {
     actions.iter().find(|action| action_key(&action.id) == key)
 }
 
-/// `fresh`, the tiles of the same query and filter made again, with every tile of `old` that still exists
-/// in its old order and as it is now, also when its new title no longer matches. A tile only
+/// `fresh`, the tiles of the same query and filter made again, with every tile of `old` that still
+/// exists in its old order and as it is now, also when its new title no longer matches. A tile only
 /// `fresh` has goes behind the one before it there.
 pub fn in_place(
     old: &[Tile],
@@ -371,8 +371,8 @@ pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
     }
 }
 
-/// The section's height with these `rows` of `layout` under the search field and the chips, and with
-/// `phrase_lines` lines of the text of a spoken phrase (0: it does not show).
+/// The section's height with these `rows` of `layout` under the search field and the chips, and
+/// with `phrase_lines` lines of the text of a spoken phrase (0: it does not show).
 pub fn section_height(rows: &[Row], layout: Layout, phrase_lines: usize) -> f32 {
     let phrase = match phrase_lines {
         0 => 0.0,

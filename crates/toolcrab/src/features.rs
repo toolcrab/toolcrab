@@ -274,8 +274,8 @@ fn install_host(cx: &mut App) {
     });
 }
 
-/// A section's width before it is measured: the popover's or the launcher window's content width, the island's inner
-/// width (of `island`, else its usual width), the main window's tool width.
+/// A section's width before it is measured: the popover's or the launcher window's content width,
+/// the island's inner width (of `island`, else its usual width), the main window's tool width.
 pub(crate) fn expected_width(presentation: Presentation, island: Option<f32>) -> f32 {
     match presentation {
         Presentation::Popover => popover::CONTENT_WIDTH,
@@ -287,9 +287,9 @@ pub(crate) fn expected_width(presentation: Presentation, island: Option<f32>) ->
     }
 }
 
-/// Closes the popover, the island and the launcher window, so a screen sample (the colour loupe) does not see them.
-/// Deferred: a window cannot be updated from its own event handler (a quick item's click), so
-/// an immediate close of the surface that was clicked would do nothing.
+/// Closes the popover, the island and the launcher window, so a screen sample (the colour loupe)
+/// does not see them. Deferred: a window cannot be updated from its own event handler (a quick
+/// item's click), so an immediate close of the surface that was clicked would do nothing.
 pub fn close_panels(cx: &mut App) {
     cx.defer(|cx| {
         if popover::is_open(cx) {

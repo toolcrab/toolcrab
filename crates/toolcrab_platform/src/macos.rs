@@ -313,7 +313,8 @@ fn draw_ring(x: f64, left: f64) {
     }
 }
 
-/// The status item's glyph: the wrench, with the marks beside it; a title where a symbol is missing.
+/// The status item's glyph: the wrench, with the marks beside it; a title where a symbol is
+/// missing.
 fn show_icon(button: &NSStatusBarButton, marks: &[TrayMark]) {
     let image = if marks.is_empty() {
         wrench()

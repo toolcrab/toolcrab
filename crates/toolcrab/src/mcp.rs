@@ -8,8 +8,8 @@
 //! Choices:
 //! - Two protocol eras, chosen per request: one whose `params._meta` names
 //!   `io.modelcontextprotocol/protocolVersion` is served statelessly as MCP 2026-07-28
-//!   (`server/discover`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`); every other one as the `initialize`
-//!   handshake era ([`SUPPORTED_VERSIONS`]), which is unchanged.
+//!   (`server/discover`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`); every other
+//!   one as the `initialize` handshake era ([`SUPPORTED_VERSIONS`]), which is unchanged.
 //! - Legacy requests are served before `initialize` too (lenient: some clients probe
 //!   `tools/list`), as for the newest legacy protocol version.
 //! - Every `--full` tool carries `annotations` derived from its command's `Effect`, and a
@@ -318,9 +318,9 @@ fn module_phrase(id: &str) -> Option<&'static str> {
 const COPY_ON_SELECT: &str = " Clipboard history can also copy on select; only the user turns \
                               that on, in Settings → Selection.";
 
-/// The `instructions` of `initialize` and `server/discover`: a short map of the app for an agent (under 1500
-/// characters), for the tools of `mode`. The first 512 characters stand alone: what the app
-/// does with the modules that are on (`modules`: id, name and on / off) and how to start.
+/// The `instructions` of `initialize` and `server/discover`: a short map of the app for an agent
+/// (under 1500 characters), for the tools of `mode`. The first 512 characters stand alone: what the
+/// app does with the modules that are on (`modules`: id, name and on / off) and how to start.
 /// `capabilities` are this session's: a feature this OS lacks is not named.
 pub fn instructions(
     modules: &[(&str, &str, bool)],
@@ -591,7 +591,8 @@ fn respond_modern(
 }
 
 /// The ready-made requests of `prompts/list`: name, title, description and the text `prompts/get`
-/// sends as a user message; `{discover}` and `{settings}` in a text are the calls that list the commands and the settings in the session's mode.
+/// sends as a user message; `{discover}` and `{settings}` in a text are the calls that list the
+/// commands and the settings in the session's mode.
 const PROMPTS: [(&str, &str, &str, &str); 2] = [
     (
         "tour",
@@ -1071,8 +1072,9 @@ fn unknown_keys(arguments: &Value, valid: &[&str]) -> String {
 
 /// `run_readonly`, `run_change` and `run_action` (`run_tool`): run the command `arguments`
 /// name, as its own tool in [`Mode::Full`] would, when `run_tool` takes its effect (a refusal
-/// names [`run_tool_for`] it). Past that, every run tool sends the same request. An argument error, and a key beside `command` and `args`, get
-/// the command's input schema appended; for such a key nothing reaches the app.
+/// names [`run_tool_for`] it). Past that, every run tool sends the same request. An argument error,
+/// and a key beside `command` and `args`, get the command's input schema appended; for such a key
+/// nothing reaches the app.
 fn run_compact(
     run_tool: &str,
     arguments: &Value,

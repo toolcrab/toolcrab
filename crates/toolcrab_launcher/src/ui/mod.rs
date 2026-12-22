@@ -234,7 +234,8 @@ pub fn section(
     }
 }
 
-/// The section view: the search field and the filter chips, then the headings and tiles with one selected tile.
+/// The section view: the search field and the filter chips, then the headings and tiles with one
+/// selected tile.
 pub struct LauncherSection {
     model: Entity<LauncherModel>,
     close: CloseSection,

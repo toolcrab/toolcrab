@@ -1,9 +1,9 @@
 //! Commands for what the user does with the app's own windows: open and close the island,
-//! the menu-bar popover and the launcher window, show a tool or a settings page in the main window or close it, edit
-//! the widget panels by name and position, and list what the attention indicator shows. Each reuses the action the UI runs (the island
-//! hotkey, the tray click, the window's `show_*`, the panel's buttons); a widget change is
-//! stored through `settings_commands::change`, so it is checked and applied like
-//! `settings.set` of the same key.
+//! the menu-bar popover and the launcher window, show a tool or a settings page in the main window
+//! or close it, edit the widget panels by name and position, and list what the attention indicator
+//! shows. Each reuses the action the UI runs (the island hotkey, the tray click, the window's
+//! `show_*`, the panel's buttons); a widget change is stored through `settings_commands::change`,
+//! so it is checked and applied like `settings.set` of the same key.
 
 use gpui::App;
 use serde_json::{Value, json};

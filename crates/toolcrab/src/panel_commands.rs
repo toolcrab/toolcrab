@@ -1,7 +1,7 @@
 //! The one list of commands that close the panels (the popover, the island, the launcher
-//! window) when the user runs them there (`toolcrab_ui::host::dispatch_from`): after them the user's attention moves elsewhere.
-//! Every other command keeps them open; from the main window, the CLI or an agent no command
-//! closes anything.
+//! window) when the user runs them there (`toolcrab_ui::host::dispatch_from`): after them the
+//! user's attention moves elsewhere. Every other command keeps them open; from the main window, the
+//! CLI or an agent no command closes anything.
 
 /// Commands after which the panel they were sent from closes.
 const LEAVE: &[&str] = &[

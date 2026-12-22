@@ -290,7 +290,8 @@ fn show(request: Request, cx: &mut App) {
     }
 }
 
-/// Closes the popover, the island and the launcher window, which would otherwise stay on top of the window.
+/// Closes the popover, the island and the launcher window, which would otherwise stay on top of the
+/// window.
 fn close_overlays(cx: &mut App) {
     // Deferred: a click in the popover or the island calls in while that window is busy, and
     // closing it then would fail and forget it.

@@ -236,8 +236,8 @@ pub fn tray_reports_clicks() -> bool {
 
 /// Adds the app's icon to the menu bar. A right click shows `menu` (when it is not empty);
 /// `on_event` gets clicks and chosen menu items, on the main thread on macOS and on the tray's
-/// own thread on Linux and Windows, so it only hands them on (to a channel the main thread reads). Must
-/// be called on the main thread after the app has launched.
+/// own thread on Linux and Windows, so it only hands them on (to a channel the main thread reads).
+/// Must be called on the main thread after the app has launched.
 pub fn create_tray(
     menu: Vec<TrayMenuItem>,
     on_event: Box<dyn Fn(TrayEvent) + Send>,
