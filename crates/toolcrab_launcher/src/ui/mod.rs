@@ -11,12 +11,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Image, ImageFormat, KeyBinding, ObjectFit, Role,
-    SharedString, Subscription, Window, actions, canvas, div, img, px,
+    AnyElement, App, Context, Div, Entity, FontWeight, Image, ImageFormat, KeyBinding, ObjectFit,
+    Role, SharedString, Subscription, Window, actions, canvas, div, img, px,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -35,6 +36,9 @@ const ICON_SIZE: f32 = 40.0;
 const ICON_PIXELS: u32 = 80;
 const NAME_SIZE: f32 = 12.0;
 const NAME_LINE: f32 = 15.0;
+/// How long after an open the section ignores the next one: the second click of a double click
+/// lands on whatever tile the changed grid has there.
+const OPEN_GUARD: Duration = Duration::from_millis(600);
 
 actions!(
     launcher,
@@ -213,6 +217,8 @@ pub struct LauncherSection {
     width: Rc<Cell<f32>>,
     /// It was drawn at least once.
     drawn: bool,
+    /// When the last open was accepted (see `OPEN_GUARD`).
+    opened_at: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -257,6 +263,7 @@ impl LauncherSection {
             columns: logic::columns(width),
             width: Rc::new(Cell::new(width)),
             drawn: false,
+            opened_at: None,
             _subscriptions: subscriptions,
         };
         section.list(cx);
@@ -303,11 +310,17 @@ impl LauncherSection {
         cx.notify();
     }
 
-    /// Opens tile `index`: the popover or the island closes first, the main window stays.
-    fn open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tile) = self.tiles.get(index).cloned() else {
+    /// Opens `tile`'s app, unless another open was accepted less than `OPEN_GUARD` ago: the
+    /// popover or the island closes first, the main window stays.
+    fn open(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if self
+            .opened_at
+            .is_some_and(|at| now.duration_since(at) < OPEN_GUARD)
+        {
             return;
-        };
+        }
+        self.opened_at = Some(now);
         host::close_before(self.presentation, crate::OPEN, cx);
         self.model.update(cx, |model, cx| model.open(tile, cx));
         self.clear(window, cx);
@@ -338,14 +351,15 @@ impl LauncherSection {
             .gap(px(logic::TILE_GAP))
             .when(!last, |this| this.pb(px(logic::TILE_GAP)))
             .children(tiles.map(|index| self.render_tile(index, cx)))
-            .children((0..empty).map(|_| div().flex_1().into_any_element()))
+            .children((0..empty).map(|_| tile_box().into_any_element()))
             .into_any_element()
     }
 
     fn render_tile(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Tile { group, key, title } = self.tiles[index].clone();
-        let icon = self.model.update(cx, |model, cx| model.icon(&key, cx));
-        let title = SharedString::from(title);
+        let tile = self.tiles[index].clone();
+        let icon = self.model.update(cx, |model, cx| model.icon(&tile.key, cx));
+        let title = SharedString::from(tile.title.clone());
+        let id = format!("launcher-{:?}-{}", tile.group, tile.key);
         let theme = cx.theme();
         let (hover, outline) = (theme.list_hover, theme.foreground);
         let icon = match icon {
@@ -360,19 +374,14 @@ impl LauncherSection {
                 .text_color(theme.muted_foreground)
                 .into_any_element(),
         };
-        v_flex()
-            .id(SharedString::from(format!("launcher-{group:?}-{key}")))
+        tile_box()
+            .debug_selector(|| id.clone())
+            .id(SharedString::from(id))
             .role(Role::Button)
             .aria_label(title.clone())
-            .flex_1()
-            .min_w_0()
-            .h(px(logic::TILE_HEIGHT))
-            .p_1()
             .gap_1()
             .items_center()
             .rounded(px(tokens::RADIUS_CONTROL))
-            .border_2()
-            .border_color(gpui::transparent_black())
             .cursor_pointer()
             .when(index == self.selected, |this| {
                 this.border_color(theme.primary).bg(theme.accent)
@@ -392,7 +401,7 @@ impl LauncherSection {
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&title)).build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open(tile.clone(), window, cx)))
             .into_any_element()
     }
 
@@ -422,6 +431,18 @@ impl LauncherSection {
             })
             .into_any_element()
     }
+}
+
+/// The box of a tile, and of the empty places in a row that is not full: both take the same
+/// share of the row.
+fn tile_box() -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .h(px(logic::TILE_HEIGHT))
+        .p_1()
+        .border_2()
+        .border_color(gpui::transparent_black())
 }
 
 fn heading(group: Group) -> impl IntoElement {
@@ -486,7 +507,9 @@ impl Render for LauncherSection {
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(Step::Up, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(Step::Down, cx)))
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
-                this.open(this.selected, window, cx)
+                if let Some(tile) = this.tiles.get(this.selected).cloned() {
+                    this.open(tile, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
             .relative()
@@ -507,10 +530,14 @@ impl Render for LauncherSection {
 mod tests {
     use super::*;
 
-    use gpui::{Global, Modifiers, TestAppContext, VisualTestContext, point, size};
+    use gpui::{
+        Global, InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+        Point, TestAppContext, VisualTestContext, point, size,
+    };
     use toolcrab_ui::host::Host;
     use toolcrab_ui::testing::quiet_host;
 
+    use crate::service::launcher::FRESH;
     use crate::service::launcher::tests::{ByHand, FakeSystem};
 
     #[derive(Default)]
@@ -587,6 +614,10 @@ mod tests {
             self.work();
         }
 
+        fn advance(&mut self, time: Duration) {
+            self.window.executor().advance_clock(time);
+        }
+
         fn keys(&mut self, keys: &str) {
             self.window.simulate_keystrokes(keys);
             self.work();
@@ -652,6 +683,88 @@ mod tests {
         assert_eq!(rig.panels_closed(), 0);
     }
 
+    /// The middle of the first row of tiles in column `column` (from 0) of three, under
+    /// `headings` headings.
+    fn first_row(column: usize, headings: usize) -> (f32, f32) {
+        let top = logic::SEARCH_HEIGHT + tokens::GAP + headings as f32 * logic::HEADING_HEIGHT;
+        (50.0 + 104.0 * column as f32, top + 40.0)
+    }
+
+    #[gpui::test]
+    fn a_double_click_opens_only_the_app_it_began_on(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-double", Presentation::Window, cx);
+        rig.keys("enter");
+        assert_eq!(rig.launched(), ["org.a.mail"]);
+        rig.advance(OPEN_GUARD);
+        rig.window.simulate_input("zed");
+        let (x, y) = first_row(0, 0);
+        rig.click(x, y);
+        assert_eq!(rig.state().2[0], "org.a.mail", "another app is there now");
+        rig.click(x, y);
+        rig.keys("enter");
+        rig.advance(OPEN_GUARD - Duration::from_millis(1));
+        rig.click(x, y);
+        assert_eq!(rig.launched(), ["org.a.mail", "z"]);
+        rig.advance(Duration::from_millis(1));
+        rig.click(x, y);
+        assert_eq!(rig.launched(), ["org.a.mail", "z", "org.a.mail"]);
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_frame_older_than_the_list_opens_the_app_it_shows(cx: &mut TestAppContext) {
+        let shifted = [&[("a", "Alpha")], &APPS[..]].concat();
+        let gone = [APPS[1], APPS[2], APPS[3]].to_vec();
+        for (name, apps, expected) in [
+            ("launcher-ui-shifted", shifted, &["com.siri.one"][..]),
+            ("launcher-ui-gone", gone, &[]),
+        ] {
+            let mut rig = Rig::ready(name, Presentation::Window, cx);
+            rig.system.set(|world| {
+                world.apps = Some(apps);
+                world.clock += FRESH.as_secs() + 1;
+            });
+            rig.service.launcher.refresh();
+            rig.service.work();
+            let (x, y) = first_row(1, 1);
+            let position: Point<Pixels> = point(px(x), px(y));
+            let view = rig.view.clone();
+            // In one update, so no frame is drawn between the new list and the click.
+            rig.window.update(|window, cx| {
+                view.update(cx, |view, cx| view.list(cx));
+                assert_ne!(view.read(cx).tiles[1].key, "com.siri.one");
+                let down = MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                let up = MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                window.dispatch_event(down.to_platform_input(), cx);
+                window.dispatch_event(up.to_platform_input(), cx);
+                assert!(view.read(cx).opened_at.is_some(), "the click arrived");
+            });
+            rig.work();
+            assert_eq!(rig.launched(), expected, "{name}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_tile_alone_in_its_row_is_as_wide_as_one_in_a_full_row(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-tile-width", Presentation::Window, cx);
+        let mut bounds = |id| rig.window.debug_bounds(id).expect("drawn");
+        let full = bounds("launcher-All-org.a.mail");
+        let alone = bounds("launcher-All-z");
+        assert!(alone.origin.y > full.origin.y, "a row of its own");
+        assert_eq!(alone.origin.x, full.origin.x);
+        let differ = f32::from(alone.size.width) - f32::from(full.size.width);
+        assert!(differ.abs() < 0.5, "{alone:?} {full:?}");
+    }
+
     #[gpui::test]
     fn the_clear_button_and_escape_empty_the_field(cx: &mut TestAppContext) {
         let mut rig = Rig::ready("launcher-ui-clear", Presentation::Window, cx);
@@ -697,6 +810,7 @@ mod tests {
             let failed = rig.window.read(|cx| model.read(cx).failed.clone());
             let title = "Mail".to_string();
             assert_eq!(failed, Some(Failure { title, number }));
+            rig.advance(OPEN_GUARD);
         }
         rig.system.set(|world| world.refusal = None);
         rig.keys("enter");
