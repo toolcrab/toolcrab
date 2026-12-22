@@ -23,6 +23,10 @@ pre-release.
   (Settings → Apps; none by default), and closes it again; `toolcrab launcher_window open` and
   `close` do it from a terminal. With several displays it opens on the one under the pointer on a
   Mac and in an X11 session, and on the primary one on Windows and in a Wayland session.
+### Fixed
+
+- The buttons at a selection and copy on select (macOS): dragging a video's seek bar or another
+  slider in a browser no longer shows the buttons when no text was selected.
 
 ## [0.4.1] - 2026-12-19
 
