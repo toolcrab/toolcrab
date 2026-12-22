@@ -649,6 +649,10 @@ settings:
     voice_phrase_busy: "Nicht, während ein Diktat aufnimmt oder transkribiert wird."
     voice_phrase_no_model: "Das Sprachmodell ist noch nicht heruntergeladen."
     voice_phrase_failed: "Die Phrase konnte nicht erkannt werden: %{reason}"
+    voice_phrase_mic_asked: "Erlaube Toolcrab den Mikrofonzugriff und sprich die Phrase dann erneut."
+    voice_phrase_mic_blocked:
+      macos: "Mikrofonzugriff ist aus. In Systemeinstellungen → Datenschutz & Sicherheit erlauben."
+      others: "Mikrofonzugriff ist aus. In %{settings_app} erlauben."
     voice_command_add: "Befehl hinzufügen"
     voice_command_name: "Name des Befehls"
     voice_command_text: "Einzufügender Text; Zeilenumbrüche bleiben"

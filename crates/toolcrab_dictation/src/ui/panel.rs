@@ -1495,30 +1495,8 @@ pub fn answer_pinned(lines: usize, room: usize) -> bool {
 
 /// The lines `text` takes in the panel's font wrapped at `width` points.
 fn wrapped_lines(text: &str, width: f32, window: &Window) -> usize {
-    let run = gpui::TextRun {
-        len: text.len(),
-        font: window.text_style().font(),
-        color: gpui::white(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
     let size = gpui::rems(0.875).to_pixels(window.rem_size());
-    window
-        .text_system()
-        .shape_text(
-            SharedString::from(text.to_string()),
-            size,
-            &[run],
-            Some(px(width.max(1.0))),
-            None,
-        )
-        .map_or(usize::MAX, |lines| {
-            lines
-                .iter()
-                .map(|line| line.wrap_boundaries().len() + 1)
-                .sum()
-        })
+    toolcrab_ui::wrapped_lines(text, size, width, window)
 }
 
 fn dispatch(name: &'static str, cx: &mut App) {

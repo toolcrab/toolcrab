@@ -9,8 +9,9 @@ use toolcrab_ui::host;
 use toolcrab_ui::phrase::{Hearing, Offer, PhraseSource, Phrases};
 
 use super::DictationModel;
-use super::logic::{phrase_hearing, phrase_offer};
+use super::logic::{phrase_hearing, phrase_mic_refusal, phrase_offer};
 use super::section::refusal_text;
+use crate::commands::mic_access;
 use crate::service::DictationHandle;
 use crate::{ID, MicGate, Shared};
 
@@ -49,7 +50,8 @@ impl PhraseSource for ProbeSource {
         if self.gate.check().is_ok() && self.shared.run(start) {
             Ok(owner)
         } else {
-            Err(refusal_text(self.offer(cx) != Offer::Absent))
+            Err(phrase_mic_refusal(mic_access((self.gate.permission)()))
+                .unwrap_or_else(|| refusal_text(self.offer(cx) != Offer::Absent)))
         }
     }
 
@@ -260,7 +262,8 @@ mod tests {
             let blocked = || Permission::Missing { can_request: false };
             let service = Service::start(&rig, blocked, cx);
             let mut phrase = Phrase::default();
-            assert!(phrase.click(cx).is_err_and(|why| !why.is_empty()));
+            let why = phrase.click(cx).unwrap_err();
+            assert_eq!(why, t!("settings.dictation.voice_phrase_mic_blocked"));
             service.settle(cx);
             assert_eq!(phrase.mic(cx), Mic::Idle);
             assert_eq!(service.handle.snapshot().probe_asked, None);

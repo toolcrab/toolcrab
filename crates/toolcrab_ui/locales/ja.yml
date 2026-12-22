@@ -642,6 +642,10 @@ settings:
     voice_phrase_busy: "音声入力の録音中や文字起こし中は使えません。"
     voice_phrase_no_model: "音声モデルがまだダウンロードされていません。"
     voice_phrase_failed: "フレーズを認識できませんでした: %{reason}"
+    voice_phrase_mic_asked: "Toolcrabにマイクへのアクセスを許可してから、もう一度話してください。"
+    voice_phrase_mic_blocked:
+      macos: "マイクへのアクセスがオフです。「システム設定」→「プライバシーとセキュリティ」で許可してください。"
+      others: "マイクへのアクセスがオフです。%{settings_app}で許可してください。"
     voice_command_add: "コマンドを追加"
     voice_command_name: "コマンド名"
     voice_command_text: "挿入するテキスト（改行もそのまま）"

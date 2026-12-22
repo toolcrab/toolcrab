@@ -658,6 +658,10 @@ settings:
     voice_phrase_busy: "Not while a dictation records or is being transcribed."
     voice_phrase_no_model: "The speech model is not downloaded yet."
     voice_phrase_failed: "The phrase could not be recognized: %{reason}"
+    voice_phrase_mic_asked: "Allow microphone access for Toolcrab, then say the phrase again."
+    voice_phrase_mic_blocked:
+      macos: "Microphone access is off. Allow it in System Settings → Privacy & Security."
+      others: "Microphone access is off. Allow it in %{settings_app}."
     voice_command_add: "Add command"
     voice_command_name: "Command name"
     voice_command_text: "Text to insert; line breaks stay"

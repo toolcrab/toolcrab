@@ -656,6 +656,10 @@ settings:
     voice_phrase_busy: "Não enquanto um ditado grava ou está sendo transcrito."
     voice_phrase_no_model: "O modelo de voz ainda não foi baixado."
     voice_phrase_failed: "Não foi possível reconhecer a frase: %{reason}"
+    voice_phrase_mic_asked: "Permita o acesso ao microfone para o Toolcrab e diga a frase de novo."
+    voice_phrase_mic_blocked:
+      macos: "Sem acesso ao microfone. Permita em Ajustes do Sistema → Privacidade e Segurança."
+      others: "Sem acesso ao microfone. Permita em %{settings_app}."
     voice_command_add: "Adicionar comando"
     voice_command_name: "Nome do comando"
     voice_command_text: "Texto a inserir; as quebras de linha ficam"

@@ -23,8 +23,10 @@ pub const HEADING_HEIGHT: f32 = 24.0;
 pub const SEARCH_HEIGHT: f32 = 32.0;
 /// The height of the filter chips, which fit in one row at every width the section gets.
 pub const CHIP_HEIGHT: f32 = 36.0;
-/// The height of the line under the search field that tells of a spoken phrase.
+/// The height of one line of the text under the search field that tells of a spoken phrase.
 pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
+/// The most lines of that text; the tooltip has all of a longer one.
+pub const PHRASE_LINES: usize = 2;
 
 /// What the section lists; the chips under the search field choose it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -300,14 +302,19 @@ pub fn rows_height(rows: &[Row]) -> f32 {
     }
 }
 
-/// The section's height with these `rows` under the search field and the chips, and with the
-/// line of a spoken phrase when it shows (`phrase_line`).
-pub fn section_height(rows: &[Row], phrase_line: bool) -> f32 {
-    let line = match phrase_line {
-        true => PHRASE_LINE_HEIGHT + tokens::GAP,
-        false => 0.0,
+/// The section's height with these `rows` under the search field and the chips, and with
+/// `phrase_lines` lines of the text of a spoken phrase (0: it does not show).
+pub fn section_height(rows: &[Row], phrase_lines: usize) -> f32 {
+    let phrase = match phrase_lines {
+        0 => 0.0,
+        lines => phrase_height(lines) + tokens::GAP,
     };
-    SEARCH_HEIGHT + tokens::GAP + line + CHIP_HEIGHT + tokens::GAP + rows_height(rows)
+    SEARCH_HEIGHT + tokens::GAP + phrase + CHIP_HEIGHT + tokens::GAP + rows_height(rows)
+}
+
+/// The height of `lines` lines of the text of a spoken phrase.
+pub fn phrase_height(lines: usize) -> f32 {
+    lines as f32 * PHRASE_LINE_HEIGHT
 }
 
 /// The microphone button's icon and what a click on it does, its tooltip and its name for
@@ -322,7 +329,7 @@ pub fn mic_button(mic: Mic) -> Option<(Lucide, String)> {
     })
 }
 
-/// The line under the search field: what the microphone does, else the `reason` why the last
+/// The text under the search field: what the microphone does, else the `reason` why the last
 /// phrase gave no text.
 pub fn phrase_line(mic: Mic, reason: Option<&str>) -> Option<String> {
     match mic {
@@ -830,10 +837,10 @@ mod tests {
         let state = Row::State(StateLine::Looking);
         let head = SEARCH_HEIGHT + CHIP_HEIGHT + 2.0 * tokens::GAP;
         assert_eq!(
-            section_height(std::slice::from_ref(&state), false),
+            section_height(std::slice::from_ref(&state), 0),
             head + tokens::EMPTY_STATE_HEIGHT
         );
-        assert_eq!(section_height(&home, false), head + rows_height(&home));
+        assert_eq!(section_height(&home, 0), head + rows_height(&home));
         assert_eq!(
             rows_height(&[Row::Tiles(0..2), state]),
             TILE_HEIGHT + TILE_GAP + tokens::EMPTY_STATE_HEIGHT,
@@ -968,10 +975,12 @@ mod tests {
     }
 
     #[test]
-    fn the_phrase_line_adds_its_height_and_one_gap() {
+    fn the_phrases_text_adds_its_lines_and_one_gap() {
         for rows in [vec![], vec![Row::Heading(Group::All), Row::Tiles(0..1)]] {
-            let more = section_height(&rows, true) - section_height(&rows, false);
-            assert_eq!(more, PHRASE_LINE_HEIGHT + tokens::GAP);
+            for lines in [1, PHRASE_LINES] {
+                let more = section_height(&rows, lines) - section_height(&rows, 0);
+                assert_eq!(more, lines as f32 * PHRASE_LINE_HEIGHT + tokens::GAP);
+            }
         }
     }
 }

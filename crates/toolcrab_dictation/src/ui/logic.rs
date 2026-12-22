@@ -20,7 +20,7 @@ use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
 use super::panel_actions::{self, FieldShows, Left, ReviewActions};
 use crate::commands::{
-    DISMISS_LANGUAGE_HINT, replacement_refusal, voice_command_name, voice_phrase_refusal,
+    DISMISS_LANGUAGE_HINT, MicAccess, replacement_refusal, voice_command_name, voice_phrase_refusal,
 };
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
@@ -363,9 +363,7 @@ pub fn mic_problem_text(problem: &MicProblem) -> String {
 /// `mic_problem_text` for `permission`: a microphone that did not open or stays silent while
 /// the permission reads blocked says so, not the device's raw error.
 pub fn mic_problem_text_with(problem: &MicProblem, permission: Permission) -> String {
-    if matches!(problem, MicProblem::Failed(_) | MicProblem::Silent)
-        && permission == (Permission::Missing { can_request: false })
-    {
+    if is_blocked(problem, permission) {
         return t!(crate::commands::MIC_BLOCKED);
     }
     match problem {
@@ -375,6 +373,30 @@ pub fn mic_problem_text_with(problem: &MicProblem, permission: Permission) -> St
         MicProblem::DiskFull => t!("dictation.section.mic_disk_full"),
     }
 }
+
+fn is_blocked(problem: &MicProblem, permission: Permission) -> bool {
+    matches!(problem, MicProblem::Failed(_) | MicProblem::Silent)
+        && permission == (Permission::Missing { can_request: false })
+}
+
+/// `mic_problem_text_with` for a phrase said for a field: short, and without the dictation.
+pub fn phrase_mic_text(problem: &MicProblem, permission: Permission) -> String {
+    if is_blocked(problem, permission) {
+        return t!(PHRASE_MIC_BLOCKED);
+    }
+    mic_problem_text_with(problem, permission)
+}
+
+/// Why the microphone does not start for a phrase; `None` when it could.
+pub fn phrase_mic_refusal(access: MicAccess) -> Option<String> {
+    match access {
+        MicAccess::Go => None,
+        MicAccess::Ask => Some(t!("settings.dictation.voice_phrase_mic_asked")),
+        MicAccess::Blocked => Some(t!(PHRASE_MIC_BLOCKED)),
+    }
+}
+
+const PHRASE_MIC_BLOCKED: &str = key!("settings.dictation.voice_phrase_mic_blocked");
 
 /// Whether a phrase can be heard with the service's `model` (`None`: it does not run).
 pub fn phrase_offer(model: Option<&ModelState>) -> Offer {
@@ -411,7 +433,9 @@ fn probe_hearing(state: &ProbeState) -> Hearing {
         ProbeState::Failed(ProbeFailure::NoModel) => {
             Err(t!("settings.dictation.voice_phrase_no_model"))
         }
-        ProbeState::Failed(ProbeFailure::Mic(problem)) => Err(mic_problem_text(problem)),
+        ProbeState::Failed(ProbeFailure::Mic(problem)) => {
+            Err(phrase_mic_text(problem, toolcrab_platform::microphone()))
+        }
         ProbeState::Failed(ProbeFailure::Error(why)) => {
             Err(t!("settings.dictation.voice_phrase_failed", reason = why))
         }
@@ -1941,7 +1965,7 @@ mod tests {
         ] {
             assert_eq!(
                 why(ProbeState::Failed(ProbeFailure::Mic(problem.clone()))),
-                mic_problem_text(&problem)
+                phrase_mic_text(&problem, toolcrab_platform::microphone())
             );
         }
         let failed = why(ProbeState::Failed(ProbeFailure::Error("disk gone".into())));
@@ -4019,5 +4043,28 @@ mod tests {
             blocked,
             "no device is said as it is"
         );
+    }
+
+    #[test]
+    fn a_microphone_blocked_for_a_phrase_says_so_without_the_dictation() {
+        const BLOCKED: Permission = Permission::Missing { can_request: false };
+        let failed = MicProblem::Failed("access denied".into());
+        let blocked = phrase_mic_refusal(MicAccess::Blocked).unwrap();
+        for problem in [&failed, &MicProblem::Silent] {
+            assert_eq!(phrase_mic_text(problem, BLOCKED), blocked);
+        }
+        for (problem, permission) in [
+            (&failed, Permission::NotNeeded),
+            (&MicProblem::NoDevice, BLOCKED),
+            (&MicProblem::DiskFull, BLOCKED),
+        ] {
+            let same = mic_problem_text_with(problem, permission);
+            assert_eq!(phrase_mic_text(problem, permission), same);
+        }
+        let asked = phrase_mic_refusal(MicAccess::Ask).unwrap();
+        for text in [blocked, asked] {
+            assert!(!text.contains("dictation"), "{text}");
+        }
+        assert_eq!(phrase_mic_refusal(MicAccess::Go), None);
     }
 }

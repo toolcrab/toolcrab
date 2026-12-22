@@ -649,6 +649,10 @@ settings:
     voice_phrase_busy: "Bir dikte kaydedilirken veya yazıya dökülürken olmaz."
     voice_phrase_no_model: "Konuşma modeli henüz indirilmedi."
     voice_phrase_failed: "İfade tanınamadı: %{reason}"
+    voice_phrase_mic_asked: "Toolcrab için mikrofon erişimine izin verin, sonra ifadeyi yeniden söyleyin."
+    voice_phrase_mic_blocked:
+      macos: "Mikrofon erişimi kapalı. Sistem Ayarları → Gizlilik ve Güvenlik bölümünde izin verin."
+      others: "Mikrofon erişimi kapalı. %{settings_app} uygulamasında izin verin."
     voice_command_add: "Komut ekle"
     voice_command_name: "Komut adı"
     voice_command_text: "Eklenecek metin; satır sonları korunur"

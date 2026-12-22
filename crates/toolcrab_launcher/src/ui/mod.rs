@@ -144,7 +144,7 @@ impl LauncherModel {
         let (actions, filter) = (offered(cx), Filter::default());
         let tiles = logic::tiles(&snapshot, &actions, &snapshot.usage, filter, "", now);
         let state = logic::state_line(&snapshot, filter, "", tiles.len());
-        logic::section_height(&logic::rows(&tiles, logic::columns(width), state), false)
+        logic::section_height(&logic::rows(&tiles, logic::columns(width), state), 0)
     }
 
     /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
@@ -225,7 +225,7 @@ pub fn section(
         title_key: toolcrab_ui::key!("launcher.section.title"),
         icon: Lucide::LayoutGrid.into(),
         view: view.into(),
-        height: Rc::new(move |cx| height_view.read(cx).height(cx)),
+        height: Rc::new(move |cx| height_view.read(cx).height()),
         focus: Rc::new(move |window, cx| {
             focus_view.update(cx, |section, cx| section.focus_field(window, cx));
         }),
@@ -268,6 +268,8 @@ pub struct LauncherSection {
     /// Why the last phrase gave no text, until the next typing, click on the microphone or
     /// opening.
     phrase_reason: Option<String>,
+    /// The lines the phrase's text took when last drawn; 0 without one.
+    phrase_lines: usize,
     /// Ends the listening once the section is no longer drawn (`shown` goes).
     _hidden: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -341,6 +343,7 @@ impl LauncherSection {
             enter_down_at: None,
             phrase: Phrase::default(),
             phrase_reason: None,
+            phrase_lines: 0,
             _hidden: None,
             _subscriptions: subscriptions,
         };
@@ -348,12 +351,26 @@ impl LauncherSection {
         section
     }
 
-    fn height(&self, cx: &App) -> f32 {
-        logic::section_height(self.rows.keys(), self.phrase_line(cx).is_some())
+    fn height(&self) -> f32 {
+        logic::section_height(self.rows.keys(), self.phrase_lines)
     }
 
     fn phrase_line(&self, cx: &App) -> Option<String> {
         logic::phrase_line(self.phrase.mic(cx), self.phrase_reason.as_deref())
+    }
+
+    /// Counts the lines of the phrase's text at the section's width.
+    fn measure_phrase(&mut self, window: &mut Window, cx: &App) {
+        let lines = self.phrase_line(cx).map_or(0, |text| {
+            let size = px(tokens::TEXT_BODY);
+            let lines = toolcrab_ui::wrapped_lines(&text, size, self.width.get(), window);
+            lines.clamp(1, logic::PHRASE_LINES)
+        });
+        if lines != self.phrase_lines {
+            self.phrase_lines = lines;
+            // For the island, which read this section's height before.
+            window.request_animation_frame();
+        }
     }
 
     /// Drops the phrase, also one that is heard now, and the reason of the last failure.
@@ -672,8 +689,8 @@ impl LauncherSection {
         )
     }
 
-    /// What the microphone does or why the last phrase gave no text, cut to one line; the
-    /// tooltip has all of it.
+    /// What the microphone does or why the last phrase gave no text, cut to `PHRASE_LINES`
+    /// lines; the tooltip has all of it.
     fn render_phrase_line(&self, mic: Mic, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let text = SharedString::from(self.phrase_line(cx)?);
         let theme = cx.theme();
@@ -688,11 +705,13 @@ impl LauncherSection {
                 .role(Role::Status)
                 .aria_label(text.clone())
                 .flex_none()
-                .h(px(logic::PHRASE_LINE_HEIGHT))
+                .h(px(logic::phrase_height(self.phrase_lines)))
                 .line_height(px(logic::PHRASE_LINE_HEIGHT))
                 .text_size(px(tokens::TEXT_BODY))
                 .text_color(color)
-                .truncate()
+                .overflow_hidden()
+                .line_clamp(logic::PHRASE_LINES)
+                .text_ellipsis()
                 .child(text.clone())
                 .tooltip(move |window, cx| {
                     Tooltip::new(toolcrab_ui::tooltip::text(&text)).build(window, cx)
@@ -847,6 +866,7 @@ impl Render for LauncherSection {
             window.request_animation_frame();
         }
         self.take_phrase(window, cx);
+        self.measure_phrase(window, cx);
         let mic = self.phrase.mic(cx);
         let placeholder = placeholder(self.filter);
         if placeholder != self.placeholder {
@@ -2103,7 +2123,7 @@ mod tests {
             let view = rig.view.clone();
             // Twice: the columns follow the width one frame later.
             for _ in 0..2 {
-                let height = rig.window.read(|cx| view.read(cx).height(cx));
+                let height = rig.window.read(|cx| view.read(cx).height());
                 rig.window.simulate_resize(size(px(width), px(height)));
                 rig.window.run_until_parked();
                 rig.window.update(|window, _| window.refresh());
@@ -2121,7 +2141,7 @@ mod tests {
             let first = bounds("launcher-All-org.a.mail");
             assert_eq!(first.origin.y, px(LIST_TOP + logic::HEADING_HEIGHT));
             let last = bounds("launcher-All-z");
-            let height = rig.window.read(|cx| view.read(cx).height(cx));
+            let height = rig.window.read(|cx| view.read(cx).height());
             assert_eq!(last.bottom(), px(height), "{width}: neither cut nor spare");
         }
     }
@@ -2356,12 +2376,33 @@ mod tests {
     #[gpui::test]
     fn the_phrase_line_moves_the_list_down_by_its_height(cx: &mut TestAppContext) {
         let (mut rig, _fake) = with_phrases("launcher-ui-mic-height", cx);
-        let height = |rig: &mut Rig| rig.window.read(|cx| rig.view.read(cx).height(cx));
+        let height = |rig: &mut Rig| rig.window.read(|cx| rig.view.read(cx).height());
         let before = (rig.chip(Filter::All).top(), height(&mut rig));
         rig.click_mic();
         let more = logic::PHRASE_LINE_HEIGHT + tokens::GAP;
         let after = (rig.chip(Filter::All).top(), height(&mut rig));
         assert_eq!(after, (before.0 + px(more), before.1 + more));
+    }
+
+    #[gpui::test]
+    fn a_long_reason_takes_two_lines_and_a_longer_one_no_more(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-wrap", cx);
+        let height = |rig: &mut Rig| rig.window.read(|cx| rig.view.read(cx).height());
+        let before = (rig.chip(Filter::All).top(), height(&mut rig));
+        let long = "Nothing heard. Say the phrase again, a little closer.".to_string();
+        for (why, lines) in [("busy", 1), (&long, 2), (&long.repeat(9), 2), ("busy", 1)] {
+            rig.click_mic();
+            rig.hears(&fake, not_heard(why));
+            let line = rig.window.debug_bounds("launcher-phrase-line").unwrap();
+            let text = logic::phrase_height(lines);
+            assert_eq!(line.size.height, px(text), "{why}");
+            let more = text + tokens::GAP;
+            let after = (rig.chip(Filter::All).top(), height(&mut rig));
+            assert_eq!(after, (before.0 + px(more), before.1 + more), "{why}");
+        }
+        rig.window.simulate_input("z");
+        assert_eq!(rig.chip(Filter::All).top(), before.0);
+        assert_eq!(rig.window.read(|cx| rig.view.read(cx).phrase_lines), 0);
     }
 
     #[test]

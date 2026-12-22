@@ -257,6 +257,29 @@ pub fn line_width(text: &str, font: gpui::Font, size: Pixels, window: &Window) -
     f32::from(line.width()).ceil()
 }
 
+/// The lines `text` takes in the font `window` draws with now at `size`, wrapped at `width`
+/// points; `usize::MAX` when it cannot be shaped.
+pub fn wrapped_lines(text: &str, size: Pixels, width: f32, window: &Window) -> usize {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color: gpui::white(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = SharedString::from(text.to_string());
+    window
+        .text_system()
+        .shape_text(text, size, &[run], Some(px(width.max(1.0))), None)
+        .map_or(usize::MAX, |lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum()
+        })
+}
+
 /// The row at the top of a floating panel, over its text, `tokens::PANEL_TOP_ROW` tall: its
 /// icon buttons in a line. The caller adds a spacer, then [`panel_close_button`] at the right
 /// end.
