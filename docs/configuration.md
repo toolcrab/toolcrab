@@ -139,7 +139,8 @@ pinned = []                    # the ids of the text actions shown as buttons (t
                                # you write replaces that list
 
 [launcher]
-hotkey = "ctrl+opt+cmd+a"      # opens or closes the launcher window; none by default
+hotkey = "ctrl+opt+cmd+a"      # opens or closes the launcher window in the centre
+                               # of the screen; none by default
 
 [popover]
 quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
@@ -281,7 +282,8 @@ history_limit = 50             # 1 to 500: colours the history keeps; older ones
 [timer]
 sound = true                   # a system sound when a timer ends
 default_minutes = 25           # 1 to 1440: what the quick-strip button starts
-presets = [5, 10, 15, 25, 45]  # minutes of the preset buttons, at most 8
+presets = [5, 10, 15, 25, 45]  # minutes of the preset buttons, at most 8; each
+                               # is an action in the launcher too
 keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or "7d" after
                                # it ended (or after its end was announced, when that was
                                # later: sleep, app closed); "forever" keeps it until you

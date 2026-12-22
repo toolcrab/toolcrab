@@ -44,7 +44,7 @@ toolcrab clipboard app-rule com.apple.Notes never  # stop saving what is copied 
 toolcrab clipboard get <id> --reveal               # show a likely password (masked in list and get)
 
 # Apps
-toolcrab launcher list                             # the installed apps, the most used first
+toolcrab launcher list                             # the installed apps, the most used first (never Toolcrab's actions)
 toolcrab launcher list saf --limit 5               # the five best matches for "saf", each with its id
 toolcrab launcher open com.apple.Safari            # open an app by its id (on macOS a running one comes to the front)
 
@@ -270,6 +270,8 @@ action; those commands are the user's only. The same goes for opening an app
 (`launcher.open`) and for starting, pausing, resuming or moving a reading aloud and for its voice
 samples. Over MCP, `launcher.list` gives an agent the installed apps without how often you open
 them, but an agent that runs `toolcrab launcher list` in a shell counts as you and sees it.
+An agent may open the launcher window, but only your click or Enter there opens an app or runs
+one of the listed actions.
 Of a reading, an agent may only stop it. An agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
 the app in front. An agent's stop never presses Enter in any other way either: a stop with no
 `ending` that `dictation.after_stop` (`paste_and_send`) would send, and an agent's
