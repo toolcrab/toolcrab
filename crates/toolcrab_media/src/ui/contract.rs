@@ -55,7 +55,7 @@ fn actions(allowed: bool) -> Vec<Action> {
     }
     [
         (PLAY_PAUSE, t!("media.button.play_pause"), Lucide::Play),
-        (NEXT, t!("media.button.next"), Lucide::SkipForward),
+        (NEXT, t!("media.action.next"), Lucide::SkipForward),
     ]
     .into_iter()
     .map(|(command, title, icon)| Action {
@@ -237,6 +237,7 @@ mod tests {
         let offered = actions(true);
         let ids: Vec<&str> = offered.iter().map(|action| action.id.as_ref()).collect();
         assert_eq!(ids, ["media.play_pause", "media.next"]);
+        assert_eq!(offered[1].title, "Next track");
         check_actions(&offered, &crate::MediaFeature::default().commands());
         assert!(actions(false).is_empty());
     }

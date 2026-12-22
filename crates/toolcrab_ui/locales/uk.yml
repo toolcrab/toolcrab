@@ -1244,6 +1244,8 @@ attention:
 media:
   quick:
     title: "Керування медіа"
+  action:
+    next: "Наступний трек"
   button:
     previous: "Назад"
     play_pause: "Відтворити / Пауза"

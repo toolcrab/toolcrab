@@ -1176,6 +1176,8 @@ attention:
 media:
   quick:
     title: "Medya denetimleri"
+  action:
+    next: "Sonraki parça"
   button:
     previous: "Önceki"
     play_pause: "Oynat / Duraklat"

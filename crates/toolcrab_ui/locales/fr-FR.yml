@@ -1210,6 +1210,8 @@ attention:
 media:
   quick:
     title: "Commandes multimédias"
+  action:
+    next: "Piste suivante"
   button:
     previous: "Précédent"
     play_pause: "Lecture / Pause"

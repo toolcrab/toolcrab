@@ -1197,6 +1197,8 @@ attention:
 media:
   quick:
     title: Media controls
+  action:
+    next: "Next track"
   button:
     previous: Previous
     play_pause: Play / Pause

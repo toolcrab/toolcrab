@@ -1176,6 +1176,8 @@ attention:
 media:
   quick:
     title: "Mediensteuerung"
+  action:
+    next: "Nächster Titel"
   button:
     previous: "Zurück"
     play_pause: "Wiedergabe / Pause"

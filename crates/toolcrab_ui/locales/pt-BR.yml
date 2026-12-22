@@ -1210,6 +1210,8 @@ attention:
 media:
   quick:
     title: "Controles de mídia"
+  action:
+    next: "Próxima faixa"
   button:
     previous: "Anterior"
     play_pause: "Reproduzir/Pausar"

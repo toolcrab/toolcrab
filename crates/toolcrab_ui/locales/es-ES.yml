@@ -1210,6 +1210,8 @@ attention:
 media:
   quick:
     title: "Controles multimedia"
+  action:
+    next: "Pista siguiente"
   button:
     previous: "Anterior"
     play_pause: "Reproducir / Pausa"

@@ -1142,6 +1142,8 @@ attention:
 media:
   quick:
     title: "メディアコントロール"
+  action:
+    next: "次の曲"
   button:
     previous: "前へ"
     play_pause: "再生／一時停止"
