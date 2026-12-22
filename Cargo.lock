@@ -7563,6 +7563,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "toolcrab_launcher"
+version = "0.4.1"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+]
+
+[[package]]
 name = "toolcrab_llm"
 version = "0.4.1"
 dependencies = [

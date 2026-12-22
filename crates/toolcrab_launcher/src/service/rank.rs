@@ -1,0 +1,213 @@
+//! The order of the items: for a typed query, and for the empty field.
+
+use std::cmp::Reverse;
+
+use super::Item;
+use super::fold::fold;
+use super::score::score;
+use super::usage::Usage;
+
+/// The most items [`Home::most_used`] holds.
+pub const MAX_MOST_USED: usize = 8;
+
+/// The time in which an open loses half its weight: 30 days, in seconds.
+const HALF_LIFE: u64 = 30 * 24 * 60 * 60;
+
+/// What the empty field shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Home<'a> {
+    /// At most [`MAX_MOST_USED`] items with a [`weight`] above 0, the heaviest first.
+    pub most_used: Vec<&'a Item>,
+    /// Every item by title, those of `most_used` too.
+    pub all: Vec<&'a Item>,
+}
+
+/// How much `count` opens, the last at `last_used`, weigh at `now` (both unix seconds):
+/// `count × 2³¹`, halved for every full 30 days since then and falling in a straight line
+/// between two halvings. 0 only for `count` 0 or opens long past (a single one after 32 half
+/// lives, about 2.6 years). A `last_used` in the future counts as now.
+pub fn weight(count: u32, last_used: u64, now: u64) -> u64 {
+    let age = now.saturating_sub(last_used);
+    let halvings = (age / HALF_LIFE).min(63);
+    let weight = (u64::from(count) << 31) >> halvings;
+    let fall = u128::from(weight / 2) * u128::from(age % HALF_LIFE) / u128::from(HALF_LIFE);
+    weight - fall as u64
+}
+
+/// The items that match `query`, best first: by score, then usage weight at `now` (unix
+/// seconds), then folded title, then key. A blank query gives every item, by usage.
+pub fn ranked<'a>(query: &str, items: &'a [Item], usage: &Usage, now: u64) -> Vec<&'a Item> {
+    let mut matches: Vec<_> = items
+        .iter()
+        .filter_map(|item| Some((score(query, item)?, item)))
+        .collect();
+    matches.sort_by_cached_key(|&(score, item)| {
+        let weight = weight_of(item, usage, now);
+        (Reverse((score, weight)), by_title(item))
+    });
+    matches.into_iter().map(|(_, item)| item).collect()
+}
+
+/// The empty field's groups at `now` (unix seconds).
+pub fn home<'a>(items: &'a [Item], usage: &Usage, now: u64) -> Home<'a> {
+    let mut all: Vec<&Item> = items.iter().collect();
+    all.sort_by_cached_key(|&item| by_title(item));
+    let mut used: Vec<_> = all
+        .iter()
+        .map(|&item| (weight_of(item, usage, now), item))
+        .filter(|&(weight, _)| weight > 0)
+        .collect();
+    // Stable, so equal weights stay in title order.
+    used.sort_by_key(|&(weight, _)| Reverse(weight));
+    used.truncate(MAX_MOST_USED);
+    Home {
+        most_used: used.into_iter().map(|(_, item)| item).collect(),
+        all,
+    }
+}
+
+fn weight_of(item: &Item, usage: &Usage, now: u64) -> u64 {
+    usage
+        .get(&item.key)
+        .map_or(0, |used| weight(used.count, used.last_used, now))
+}
+
+fn by_title(item: &Item) -> (String, &str) {
+    (fold(&item.title), &item.key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::tests::item;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn keys(items: &[&Item]) -> Vec<String> {
+        items.iter().map(|item| item.key.clone()).collect()
+    }
+
+    fn opened(opens: &[(&str, u32)]) -> Usage {
+        let mut usage = Usage::default();
+        for &(key, count) in opens {
+            for _ in 0..count {
+                usage.record(key, NOW);
+            }
+        }
+        usage
+    }
+
+    #[test]
+    fn the_weight_halves_every_thirty_days_and_never_rises_with_age() {
+        let fresh = weight(4, NOW, NOW);
+        assert_eq!(weight(4, NOW - HALF_LIFE, NOW), fresh / 2);
+        assert_eq!(weight(4, NOW - 2 * HALF_LIFE, NOW), fresh / 4);
+        assert_eq!(weight(4, NOW - HALF_LIFE / 2, NOW), fresh / 4 * 3);
+        assert_eq!(weight(2, NOW, NOW), weight(4, NOW - HALF_LIFE, NOW));
+        let mut last = fresh;
+        for age in (0..40 * HALF_LIFE).step_by(HALF_LIFE as usize / 7) {
+            let weight = weight(4, NOW - age, NOW);
+            assert!(weight <= last, "at {age}");
+            last = weight;
+        }
+        assert_eq!(last, 0);
+    }
+
+    #[test]
+    fn the_weight_at_its_limits() {
+        assert_eq!(weight(0, NOW, NOW), 0);
+        assert!(weight(1, NOW - 32 * HALF_LIFE + 1, NOW) > 0);
+        assert_eq!(weight(1, NOW - 32 * HALF_LIFE, NOW), 0);
+        assert_eq!(weight(u32::MAX, 0, u64::MAX), 0);
+        assert!(weight(u32::MAX, NOW, NOW) > weight(u32::MAX - 1, NOW, NOW));
+        assert!(weight(u32::MAX, NOW - 1, NOW) < weight(u32::MAX, NOW, NOW));
+        assert_eq!(weight(3, u64::MAX, 0), weight(3, NOW, NOW), "clock back");
+    }
+
+    #[test]
+    fn a_better_match_comes_before_a_more_used_one() {
+        let items = [
+            item("xcode", "Xcode", &[]),
+            item("slack", "Slack", &[]),
+            item("code", "Code", &[]),
+        ];
+        let usage = opened(&[("xcode", 9), ("slack", 9)]);
+        assert_eq!(
+            keys(&ranked("code", &items, &usage, NOW)),
+            ["code", "xcode"]
+        );
+        assert!(ranked("nothing", &items, &usage, NOW).is_empty());
+        assert!(ranked("code", &[], &usage, NOW).is_empty());
+    }
+
+    #[test]
+    fn equal_scores_go_by_usage_then_title_then_key() {
+        let items = [
+            item("4", "note Ёлка", &[]),
+            item("3", "Note Жук", &[]),
+            item("6", "NOTE дом", &[]),
+            item("5", "Note Дом", &[]),
+            item("2", "Note Яма", &[]),
+            item("1", "Note Яма 2", &[]),
+        ];
+        let usage = opened(&[("2", 1), ("1", 2)]);
+        let expected = ["1", "2", "5", "6", "4", "3"];
+        assert_eq!(keys(&ranked("note", &items, &usage, NOW)), expected);
+        assert_eq!(keys(&ranked(" ", &items, &usage, NOW)), expected);
+        let mut reversed = items;
+        reversed.reverse();
+        assert_eq!(
+            keys(&ranked("note", &reversed, &usage, NOW)),
+            expected,
+            "whatever the order of the input"
+        );
+    }
+
+    #[test]
+    fn a_recent_open_outweighs_more_but_older_ones() {
+        let items = [item("old", "Note A", &[]), item("new", "Note B", &[])];
+        let mut usage = opened(&[("new", 2)]);
+        for _ in 0..3 {
+            usage.record("old", NOW - HALF_LIFE);
+        }
+        assert_eq!(keys(&ranked("note", &items, &usage, NOW)), ["new", "old"]);
+        assert_eq!(keys(&home(&items, &usage, NOW).most_used), ["new", "old"]);
+    }
+
+    #[test]
+    fn home_shows_up_to_eight_used_items_and_always_all() {
+        let items: Vec<Item> = (0..10)
+            .rev()
+            .map(|n| item(&n.to_string(), &format!("App {n}"), &[]))
+            .collect();
+        let all: Vec<String> = (0..10).map(|n| n.to_string()).collect();
+        for used in [0, 1, 8, 9] {
+            let opens: Vec<(&str, u32)> = all[..used]
+                .iter()
+                .zip(1..)
+                .map(|(key, count)| (key.as_str(), count))
+                .collect();
+            let home = home(&items, &opened(&opens), NOW);
+            let mut expected = all[..used].to_vec();
+            expected.reverse();
+            expected.truncate(8);
+            assert_eq!(keys(&home.most_used), expected, "{used} used");
+            assert_eq!(keys(&home.all), all, "{used} used");
+        }
+    }
+
+    #[test]
+    fn home_breaks_ties_by_title_and_leaves_out_what_is_gone_or_long_past() {
+        let items = [
+            item("b", "beta", &[]),
+            item("a", "Alpha", &[]),
+            item("past", "Past", &[]),
+        ];
+        let mut usage = opened(&[("a", 1), ("b", 1), ("gone", 5)]);
+        usage.record("past", 0);
+        let home = home(&items, &usage, NOW);
+        assert_eq!(keys(&home.most_used), ["a", "b"]);
+        assert_eq!(keys(&home.all), ["a", "b", "past"]);
+        assert!(ranked("gone", &items, &usage, NOW).is_empty());
+    }
+}

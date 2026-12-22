@@ -1,0 +1,15 @@
+[package]
+name = "toolcrab_launcher"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+toolcrab_core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+toolcrab_core = { workspace = true, features = ["test-support"] }

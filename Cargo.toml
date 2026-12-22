@@ -21,6 +21,7 @@ toolcrab_engine_kit = { path = "crates/toolcrab_engine_kit" }
 toolcrab_fetch = { path = "crates/toolcrab_fetch" }
 toolcrab_homebrew = { path = "crates/toolcrab_homebrew" }
 toolcrab_ipc = { path = "crates/toolcrab_ipc" }
+toolcrab_launcher = { path = "crates/toolcrab_launcher" }
 toolcrab_llm = { path = "crates/toolcrab_llm" }
 toolcrab_monitor = { path = "crates/toolcrab_monitor" }
 toolcrab_platform = { path = "crates/toolcrab_platform" }
