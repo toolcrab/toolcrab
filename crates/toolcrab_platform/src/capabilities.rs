@@ -3,7 +3,7 @@
 //! a UI part asks the capabilities before it offers something, so a missing function is
 //! hidden or said, never a silent no-op or an empty list that looks normal.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// How far this session offers each function. A function whose capability is `Absent` returns
@@ -84,6 +84,8 @@ pub struct Capabilities {
     pub caret_position: Support,
     /// Bringing another app to the front (`activate_app`).
     pub app_activation: Support,
+    /// Listing the installed apps (`installed_apps`) and starting one (`launch_app`).
+    pub app_list: Support,
     /// Playing a named system sound (`play_system_sound`).
     pub system_sound: Support,
     /// Noticing a finished text selection in another app and reading its text
@@ -128,6 +130,7 @@ pub enum Capability {
     AppEqualizer,
     CaretPosition,
     AppActivation,
+    AppList,
     SystemSound,
     SelectionCopy,
     ModelGpu,
@@ -135,7 +138,7 @@ pub enum Capability {
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 32] = [
+    pub const ALL: [Capability; 33] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -165,6 +168,7 @@ impl Capability {
         Capability::AppEqualizer,
         Capability::CaretPosition,
         Capability::AppActivation,
+        Capability::AppList,
         Capability::SystemSound,
         Capability::SelectionCopy,
         Capability::ModelGpu,
@@ -202,6 +206,7 @@ impl Capability {
             Capability::AppEqualizer => "app_equalizer",
             Capability::CaretPosition => "caret_position",
             Capability::AppActivation => "app_activation",
+            Capability::AppList => "app_list",
             Capability::SystemSound => "system_sound",
             Capability::SelectionCopy => "selection_copy",
             Capability::ModelGpu => "model_gpu",
@@ -298,8 +303,8 @@ pub(crate) fn update_capabilities(change: impl FnOnce(Capabilities) -> Capabilit
 }
 
 /// The capabilities withdrawn while running, one bit per position in `Capability::ALL`.
-static WITHDRAWN: AtomicU32 = AtomicU32::new(0);
-const _: () = assert!(Capability::ALL.len() <= 32);
+static WITHDRAWN: AtomicU64 = AtomicU64::new(0);
+const _: () = assert!(Capability::ALL.len() <= u64::BITS as usize);
 
 /// Takes `capability` away for the rest of this run: a function that turned out not to work
 /// here (an undocumented system interface that changed) is hidden from then on, like one the
@@ -309,7 +314,7 @@ pub(crate) fn withdraw(capability: Capability) {
     WITHDRAWN.fetch_or(bit(capability), Ordering::SeqCst);
 }
 
-fn bit(capability: Capability) -> u32 {
+fn bit(capability: Capability) -> u64 {
     let position = Capability::ALL
         .iter()
         .position(|listed| *listed == capability)
@@ -318,7 +323,7 @@ fn bit(capability: Capability) -> u32 {
 }
 
 /// `capabilities` with every capability in the `withdrawn` bits absent.
-fn without(capabilities: Capabilities, withdrawn: u32) -> Capabilities {
+fn without(capabilities: Capabilities, withdrawn: u64) -> Capabilities {
     Capability::ALL
         .into_iter()
         .filter(|capability| withdrawn & bit(*capability) != 0)
@@ -454,6 +459,7 @@ impl Capabilities {
             app_equalizer: support,
             caret_position: support,
             app_activation: support,
+            app_list: support,
             system_sound: support,
             selection_copy: support,
             model_gpu: support,
@@ -492,6 +498,7 @@ impl Capabilities {
             Capability::AppEqualizer => self.app_equalizer,
             Capability::CaretPosition => self.caret_position,
             Capability::AppActivation => self.app_activation,
+            Capability::AppList => self.app_list,
             Capability::SystemSound => self.system_sound,
             Capability::SelectionCopy => self.selection_copy,
             Capability::ModelGpu => self.model_gpu,
@@ -539,6 +546,7 @@ impl Capabilities {
             Capability::AppEqualizer => &mut self.app_equalizer,
             Capability::CaretPosition => &mut self.caret_position,
             Capability::AppActivation => &mut self.app_activation,
+            Capability::AppList => &mut self.app_list,
             Capability::SystemSound => &mut self.system_sound,
             Capability::SelectionCopy => &mut self.selection_copy,
             Capability::ModelGpu => &mut self.model_gpu,
@@ -548,7 +556,7 @@ impl Capabilities {
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 32] {
+    pub fn entries(&self) -> [(&'static str, Support); 33] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -580,6 +588,7 @@ impl Capabilities {
             app_equalizer,
             caret_position,
             app_activation,
+            app_list,
             system_sound,
             selection_copy,
             model_gpu,
@@ -614,6 +623,7 @@ impl Capabilities {
             ("app_equalizer", app_equalizer),
             ("caret_position", caret_position),
             ("app_activation", app_activation),
+            ("app_list", app_list),
             ("system_sound", system_sound),
             ("selection_copy", selection_copy),
             ("model_gpu", model_gpu),
@@ -796,7 +806,7 @@ mod tests {
         assert!(!left.offers(Some(Capability::OutputChoice)));
         assert!(left.offers(Some(Capability::PerAppVolume)));
         assert_eq!(without(Capabilities::ALL, 0), Capabilities::ALL);
-        let bits: Vec<u32> = Capability::ALL.into_iter().map(bit).collect();
+        let bits: Vec<u64> = Capability::ALL.into_iter().map(bit).collect();
         assert!(
             bits.iter()
                 .enumerate()
@@ -854,6 +864,18 @@ mod tests {
         );
         let no_mixer = capabilities().with(Capability::PerAppVolume, Support::Absent);
         assert!(!no_mixer.offers(Some(Capability::AppEqualizer)));
+    }
+
+    #[test]
+    fn the_app_list_is_offered_only_on_macos_and_refused_as_unsupported_elsewhere() {
+        let offered = capabilities().offers(Some(Capability::AppList));
+        assert_eq!(offered, cfg!(target_os = "macos"));
+        assert_eq!(Capability::AppList.requires(), None);
+        if !offered {
+            let app = crate::AppId::new(crate::AppIdKind::Desktop, "org.mozilla.firefox");
+            assert!(is_unsupported(&crate::installed_apps().unwrap_err()));
+            assert!(is_unsupported(&crate::launch_app(&app).unwrap_err()));
+        }
     }
 
     #[test]

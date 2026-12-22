@@ -27,6 +27,7 @@ use crate::{
 
 mod about;
 pub(crate) mod app_bundle;
+mod app_list;
 mod audio;
 mod awake;
 mod ax;
@@ -59,6 +60,7 @@ mod thumbnail;
 mod volume;
 
 pub(crate) use about::{machine_facts, user_full_name, user_name};
+pub(crate) use app_list::{installed_apps, launch_app};
 pub(crate) use audio::MacAudioSource;
 pub(crate) use awake::keep_awake;
 pub(crate) use backup::exclude_from_backup;

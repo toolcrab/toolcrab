@@ -416,6 +416,7 @@ Capabilities:
   app_equalizer     available
   caret_position    available
   app_activation    available
+  app_list          available
   system_sound      available
   selection_copy    available
   model_gpu         available
@@ -440,6 +441,42 @@ Directories:
 
     #[test]
     fn the_json_of_fixed_facts_has_the_same_words() {
+        // Apart from the rest: one `json!` with every field reaches the macro recursion limit.
+        let capabilities = json!({
+            "tray": "available",
+            "pasteboard_watch": "available",
+            "source_app": "limited (platform.limited.xwayland)",
+            "capture_hiding": "available",
+            "synthetic_paste": "available",
+            "global_hotkeys": "available",
+            "media_keys": "absent",
+            "per_app_volume": "available",
+            "per_app_playback": "available",
+            "color_pick": "available",
+            "keep_awake": "available",
+            "system_sample": "available",
+            "gpu_sample": "available",
+            "processes": "available",
+            "overlay_windows": "available",
+            "global_pointer": "available",
+            "terminal": "available",
+            "output_level": "available",
+            "input_level": "available",
+            "input_choice": "available",
+            "homebrew": "available",
+            "launch_at_login": "available",
+            "app_boost": "available",
+            "delayed_boost": "available",
+            "app_output": "available",
+            "output_choice": "available",
+            "app_equalizer": "available",
+            "caret_position": "available",
+            "app_activation": "available",
+            "app_list": "available",
+            "system_sound": "available",
+            "selection_copy": "available",
+            "model_gpu": "available",
+        });
         assert_eq!(
             json(&fixed()),
             json!({
@@ -450,40 +487,7 @@ Directories:
                 "arch": "aarch64",
                 "app": "not running",
                 "launch_at_login": "on",
-                "capabilities": {
-                    "tray": "available",
-                    "pasteboard_watch": "available",
-                    "source_app": "limited (platform.limited.xwayland)",
-                    "capture_hiding": "available",
-                    "synthetic_paste": "available",
-                    "global_hotkeys": "available",
-                    "media_keys": "absent",
-                    "per_app_volume": "available",
-                    "per_app_playback": "available",
-                    "color_pick": "available",
-                    "keep_awake": "available",
-                    "system_sample": "available",
-                    "gpu_sample": "available",
-                    "processes": "available",
-                    "overlay_windows": "available",
-                    "global_pointer": "available",
-                    "terminal": "available",
-                    "output_level": "available",
-                    "input_level": "available",
-                    "input_choice": "available",
-                    "homebrew": "available",
-                    "launch_at_login": "available",
-                    "app_boost": "available",
-                    "delayed_boost": "available",
-                    "app_output": "available",
-                    "output_choice": "available",
-                    "app_equalizer": "available",
-                    "caret_position": "available",
-                    "app_activation": "available",
-                    "system_sound": "available",
-                    "selection_copy": "available",
-                    "model_gpu": "available",
-                },
+                "capabilities": capabilities,
                 "permissions": {
                     "accessibility": "missing",
                     "microphone": "granted",

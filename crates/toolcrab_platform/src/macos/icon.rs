@@ -1,11 +1,11 @@
 //! App icons as PNG bytes, apps by bundle id, and opening URLs.
 
-use objc2::rc::autoreleasepool;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{
     NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSRunningApplication,
     NSWorkspace,
 };
-use objc2_foundation::{NSDictionary, NSString};
+use objc2_foundation::{NSDictionary, NSString, NSURL};
 
 use crate::AppId;
 use crate::InstalledApp;
@@ -28,10 +28,7 @@ pub(crate) fn app_icon_png(pid: Pid, pixels: u32) -> Option<Vec<u8>> {
 pub(crate) fn installed_app(bundle_id: &str, pixels: u32) -> Option<InstalledApp> {
     autoreleasepool(|_| {
         let id = NSString::from_str(bundle_id);
-        let path = NSWorkspace::sharedWorkspace()
-            .URLForApplicationWithBundleIdentifier(&id)?
-            .path()?
-            .to_string();
+        let path = app_url(bundle_id)?.path()?.to_string();
         let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
         let name = running
             .iter()
@@ -44,6 +41,12 @@ pub(crate) fn installed_app(bundle_id: &str, pixels: u32) -> Option<InstalledApp
             icon_png: image_png(&icon, pixels),
         })
     })
+}
+
+/// Where the app with `bundle_id` is installed.
+pub(super) fn app_url(bundle_id: &str) -> Option<Retained<NSURL>> {
+    NSWorkspace::sharedWorkspace()
+        .URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))
 }
 
 /// `Safari` for `/Applications/Safari.app`.

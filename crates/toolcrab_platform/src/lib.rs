@@ -17,6 +17,7 @@ pub const APP_ID: &str = if cfg!(debug_assertions) {
 mod app_bundle;
 mod app_group;
 mod app_id;
+mod app_list;
 mod audio;
 mod capabilities;
 mod dirs;
@@ -54,6 +55,7 @@ pub use app_bundle::{
 };
 pub use app_group::{AppGroup, app_group_of, macos_app_group};
 pub use app_id::{AppId, AppIdKind};
+pub use app_list::AppListing;
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
     BoostProblem, ChannelGains, DeviceFacts, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX,
@@ -983,6 +985,35 @@ pub fn installed_app(app: &AppId, pixels: u32) -> Option<InstalledApp> {
     {
         let _ = (app, pixels);
         None
+    }
+}
+
+/// Every app the OS would list for the user, one entry per `AppId`, in no particular order.
+/// Offered where `app_list` is, `Unsupported` elsewhere. Reads many files: never call it on the
+/// UI thread.
+pub fn installed_apps() -> Result<Vec<AppListing>> {
+    #[cfg(target_os = "macos")]
+    return Ok(app_list::tidy(macos::installed_apps()));
+
+    #[cfg(not(target_os = "macos"))]
+    Err(Unsupported("listing the installed apps").into())
+}
+
+/// Starts `app`, or brings it to the front when it runs. An error when it is not installed or
+/// the system refused; a start that takes longer than 10 s goes on and counts as started.
+/// Offered where `app_list` is, `Unsupported` elsewhere. Blocks until the system answers: never
+/// call it on the UI thread.
+pub fn launch_app(app: &AppId) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return match app.as_bundle() {
+        Some(bundle) => macos::launch_app(bundle),
+        None => anyhow::bail!("{app} is not a macOS app"),
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err(Unsupported("starting an app").into())
     }
 }
 
