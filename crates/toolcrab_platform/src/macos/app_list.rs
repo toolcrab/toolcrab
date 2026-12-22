@@ -1,6 +1,7 @@
 //! The installed apps, found by scanning the application folders (macOS has no public call that
 //! lists them), and starting one through `NSWorkspace`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -28,22 +29,67 @@ const FINDER: &str = "/System/Library/CoreServices/Finder.app";
 /// How long a start may take before it goes on unwatched.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// The apps of the application folders, then Finder, as found: an id may repeat.
+/// The apps of the application folders, then Finder: one per bundle id, because the id is all
+/// that names an app here. Of several copies (Xcode and a beta of it) only the one macOS opens
+/// for the id is listed; the others cannot be opened from the list.
 pub(crate) fn installed_apps() -> Vec<AppListing> {
     let mut roots: Vec<PathBuf> = ROOTS.iter().map(PathBuf::from).collect();
     if let Some(home) = std::env::var_os("HOME") {
         roots.push(Path::new(&home).join("Applications"));
     }
-    listings(&roots, &[PathBuf::from(FINDER)])
+    listings(&roots, &[PathBuf::from(FINDER)], |bundle_id| {
+        autoreleasepool(|_| Some(app_url(bundle_id)?.path()?.to_string().into()))
+    })
 }
 
-/// The apps in `roots`, then the bundles `extra`; one that does not exist is skipped.
-fn listings(roots: &[PathBuf], extra: &[PathBuf]) -> Vec<AppListing> {
-    bundles_in(roots)
-        .iter()
-        .chain(extra)
-        .filter_map(|bundle| listing(bundle))
+/// The apps in `roots`, then the bundles `extra`; one that does not exist is skipped. An id
+/// found more than once is listed once, where it was first met, as the copy `opened` gives (the
+/// path of the app that a bundle id opens).
+fn listings(
+    roots: &[PathBuf],
+    extra: &[PathBuf],
+    opened: impl Fn(&str) -> Option<PathBuf>,
+) -> Vec<AppListing> {
+    let mut places = HashMap::new();
+    let mut apps: Vec<Vec<(PathBuf, AppListing)>> = Vec::new();
+    for bundle in bundles_in(roots).into_iter().chain(extra.iter().cloned()) {
+        let Some(app) = listing(&bundle) else {
+            continue;
+        };
+        let place = *places.entry(app.id.clone()).or_insert(apps.len());
+        if place == apps.len() {
+            apps.push(Vec::new());
+        }
+        apps[place].push((bundle, app));
+    }
+    apps.into_iter()
+        .map(|mut copies| {
+            let mut chosen = 0;
+            if let [(_, app), _, ..] = &copies[..] {
+                let preferred = opened(&app.id.value).map(real_path);
+                let paths: Vec<PathBuf> = copies
+                    .iter()
+                    .map(|(path, _)| real_path(path.clone()))
+                    .collect();
+                chosen = copy_to_list(&paths, preferred.as_deref());
+            }
+            copies.swap_remove(chosen).1
+        })
         .collect()
+}
+
+/// Which of the copies of one app at `candidates` to list: the one at `preferred`, the path
+/// macOS opens, else the first.
+fn copy_to_list(candidates: &[PathBuf], preferred: Option<&Path>) -> usize {
+    candidates
+        .iter()
+        .position(|path| Some(path.as_path()) == preferred)
+        .unwrap_or(0)
+}
+
+/// `path` with its links resolved, or as it is when that fails.
+fn real_path(path: PathBuf) -> PathBuf {
+    path.canonicalize().unwrap_or(path)
 }
 
 /// The `.app` folders in each of `roots` and in its plain sub-folders, one level down. Per root
@@ -239,7 +285,7 @@ mod tests {
         root.bundle("Blank Id.app", Some(""));
         root.folder("No Plist.app");
         assert_eq!(
-            tidy(listings(std::slice::from_ref(&root.0), &[])),
+            tidy(listings(std::slice::from_ref(&root.0), &[], |_| None)),
             vec![AppListing {
                 id: AppId::bundle("org.toolcrab.test.good"),
                 name: "Good App".into(),
@@ -250,17 +296,42 @@ mod tests {
     }
 
     #[test]
-    fn of_one_id_in_two_roots_the_first_root_wins() {
+    fn the_copy_to_list_is_the_preferred_one_else_the_first() {
+        let paths = ["/a/X.app", "/b/X.app", "/b/X.app/y"].map(PathBuf::from);
+        for (preferred, expected) in [
+            (Some("/a/X.app"), 0),
+            (Some("/b/X.app"), 1),
+            (Some("/b/X.app/"), 1),
+            (Some("/b"), 0),
+            (Some("/c/X.app"), 0),
+            (None, 0),
+        ] {
+            let chosen = copy_to_list(&paths, preferred.map(Path::new));
+            assert_eq!(chosen, expected, "{preferred:?}");
+        }
+    }
+
+    #[test]
+    fn of_one_id_in_two_places_the_copy_macos_opens_is_listed_where_the_first_was() {
         let folder = Folder::new("twice");
         let roots = [folder.folder("b"), folder.folder("a")];
         folder.bundle("b/New.app", Some("org.toolcrab.test.twice"));
         folder.bundle("a/Old.app", Some("org.toolcrab.test.twice"));
         folder.bundle("a/Other.app", Some("org.toolcrab.test.other"));
-        let names: Vec<String> = tidy(listings(&roots, &[]))
-            .into_iter()
-            .map(|app| app.name)
-            .collect();
-        assert_eq!(names, ["New", "Other"]);
+        let link = folder.0.join("Link.app");
+        std::os::unix::fs::symlink(folder.0.join("a/Old.app"), &link).unwrap();
+        let names = |opened: Option<PathBuf>| -> Vec<String> {
+            let apps = listings(&roots, &[], |id| {
+                assert_eq!(id, "org.toolcrab.test.twice", "asked only for a repeat");
+                opened.clone()
+            });
+            apps.into_iter().map(|app| app.name).collect()
+        };
+        assert_eq!(names(None), ["New", "Other"]);
+        assert_eq!(names(Some(folder.0.join("b/New.app"))), ["New", "Other"]);
+        assert_eq!(names(Some(folder.0.join("a/Old.app"))), ["Old", "Other"]);
+        assert_eq!(names(Some(link)), ["Old", "Other"], "through a link");
+        assert_eq!(names(Some(folder.0.join("c/Gone.app"))), ["New", "Other"]);
     }
 
     #[test]
@@ -274,7 +345,7 @@ mod tests {
         ];
         folder.bundle("other/Helper.app", Some("org.toolcrab.test.helper"));
         let names = |roots: &[PathBuf], extra: &[PathBuf]| -> Vec<String> {
-            let apps = tidy(listings(roots, extra));
+            let apps = tidy(listings(roots, extra, |_| None));
             apps.into_iter().map(|app| app.name).collect()
         };
         let roots = [root];
