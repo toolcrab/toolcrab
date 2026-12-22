@@ -17,8 +17,8 @@ use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Image, ImageFormat, KeyBinding,
-    KeyDownEvent, NoAction, ObjectFit, Role, SharedString, Subscription, Window, actions, canvas,
-    div, img, px,
+    KeyDownEvent, KeyUpEvent, NoAction, ObjectFit, Role, SharedString, Subscription, Window,
+    actions, canvas, div, img, px,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -40,6 +40,9 @@ const NAME_LINE: f32 = 15.0;
 /// How long after an open the section ignores the next one: the second click of a double click
 /// lands on whatever tile the changed grid has there.
 const OPEN_GUARD: Duration = Duration::from_millis(600);
+/// Longer than the wait before a held key's first repeat (660 ms by default on X11), and short
+/// enough that a release the section never saw does not block Enter for long.
+const REPEAT_GAP: Duration = Duration::from_secs(1);
 
 actions!(
     launcher,
@@ -219,6 +222,8 @@ pub struct LauncherSection {
     drawn: bool,
     /// When the last open was accepted (see `OPEN_GUARD`).
     opened_at: Option<Instant>,
+    /// The last key-down of Enter, until its release.
+    enter_down_at: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -264,6 +269,7 @@ impl LauncherSection {
             width: Rc::new(Cell::new(width)),
             drawn: false,
             opened_at: None,
+            enter_down_at: None,
             _subscriptions: subscriptions,
         };
         section.list(cx);
@@ -324,6 +330,13 @@ impl LauncherSection {
         host::close_before(self.presentation, crate::OPEN, cx);
         self.model.update(cx, |model, cx| model.open(tile, cx));
         self.clear(window, cx);
+    }
+
+    /// Notes a key-down of Enter; true when it begins a press, false when it repeats a held key.
+    fn enter_pressed(&mut self, is_held: bool, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let last = self.enter_down_at.replace(now);
+        !is_repeat(is_held, last, now)
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -439,6 +452,12 @@ impl LauncherSection {
     }
 }
 
+/// Whether a key-down at `now` repeats a held key whose last key-down, not released since, was at
+/// `last`. gpui's X11 client never sets `is_held`, so the time decides too.
+fn is_repeat(is_held: bool, last: Option<Instant>, now: Instant) -> bool {
+    is_held || last.is_some_and(|last| now.duration_since(last) < REPEAT_GAP)
+}
+
 /// The box of a tile, and of the empty places in a row that is not full: both take the same
 /// share of the row.
 fn tile_box() -> Div {
@@ -519,10 +538,15 @@ impl Render for LauncherSection {
                 }
                 // Unhandled, macOS may hand a held Enter to the field as text.
                 cx.stop_propagation();
-                if !event.is_held
+                if this.enter_pressed(event.is_held, cx)
                     && let Some(tile) = this.tiles.get(this.selected).cloned()
                 {
                     this.open(tile, window, cx)
+                }
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    this.enter_down_at = None;
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
@@ -653,8 +677,30 @@ mod tests {
             self.window.executor().advance_clock(time);
         }
 
+        /// Presses and releases each of `keys`.
         fn keys(&mut self, keys: &str) {
-            self.window.simulate_keystrokes(keys);
+            for key in keys.split(' ') {
+                self.window.simulate_keystrokes(key);
+                self.release(key);
+            }
+            self.work();
+        }
+
+        fn release(&mut self, key: &str) {
+            let keystroke = Keystroke {
+                key: key.to_string(),
+                ..Default::default()
+            };
+            self.window.simulate_event(KeyUpEvent { keystroke });
+        }
+
+        /// One key-down of Enter, without its release.
+        fn enter_down(&mut self, is_held: bool) {
+            self.window.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse("enter").unwrap().with_simulated_ime(),
+                is_held,
+                prefer_character_input: false,
+            });
             self.work();
         }
 
@@ -774,23 +820,51 @@ mod tests {
     #[gpui::test]
     fn a_held_enter_opens_one_app(cx: &mut TestAppContext) {
         let mut rig = Rig::ready("launcher-ui-held-enter", Presentation::Window, cx);
-        let enter = |rig: &mut Rig, is_held| {
-            rig.window.simulate_event(KeyDownEvent {
-                keystroke: Keystroke::parse("enter").unwrap().with_simulated_ime(),
-                is_held,
-                prefer_character_input: false,
-            });
-            rig.work();
-        };
-        enter(&mut rig, false);
+        rig.enter_down(false);
         assert_eq!(rig.launched(), ["org.a.mail"]);
         for _ in 0..2 {
             rig.advance(OPEN_GUARD);
-            enter(&mut rig, true);
+            rig.enter_down(true);
             assert_eq!(rig.launched(), ["org.a.mail"]);
         }
-        enter(&mut rig, false);
+        rig.release("enter");
+        rig.enter_down(false);
         assert_eq!(rig.launched().len(), 2, "a new press");
+    }
+
+    #[gpui::test]
+    fn a_held_enter_the_system_does_not_mark_opens_one_app(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-unmarked-enter", Presentation::Window, cx);
+        rig.enter_down(false);
+        rig.advance(Duration::from_millis(660));
+        for _ in 0..100 {
+            rig.enter_down(false);
+            assert_eq!(rig.launched(), ["org.a.mail"]);
+            rig.advance(Duration::from_millis(30));
+        }
+        rig.release("enter");
+        rig.enter_down(false);
+        assert_eq!(rig.launched().len(), 2, "a new press");
+        rig.release("enter");
+        rig.advance(OPEN_GUARD - Duration::from_millis(1));
+        rig.enter_down(false);
+        assert_eq!(rig.launched().len(), 2, "still guarded");
+        rig.release("enter");
+        rig.advance(Duration::from_millis(1));
+        rig.enter_down(false);
+        assert_eq!(rig.launched().len(), 3, "the guard is over");
+    }
+
+    #[gpui::test]
+    fn an_enter_whose_release_was_missed_opens_again_after_the_repeat_gap(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-missed-release", Presentation::Window, cx);
+        rig.enter_down(false);
+        rig.advance(REPEAT_GAP - Duration::from_millis(1));
+        rig.enter_down(false);
+        assert_eq!(rig.launched().len(), 1, "999 ms: a repeat");
+        rig.advance(REPEAT_GAP);
+        rig.enter_down(false);
+        assert_eq!(rig.launched().len(), 2, "1000 ms: a new press");
     }
 
     #[gpui::test]
