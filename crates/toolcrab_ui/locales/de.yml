@@ -72,6 +72,9 @@ features:
     description:
       macos: "macOS lässt Apps keine Titelinfos lesen. Toolcrab kann Wiedergabe/Pause, Weiter und Zurück wie die Medientasten senden."
       others: "Toolcrab kann Wiedergabe/Pause, Weiter und Zurück wie die Medientasten senden."
+  launcher:
+    name: "Apps"
+    description: "Eine installierte App über ein paar Buchstaben finden und öffnen; die meistgenutzten stehen zuerst."
   monitor:
     name: "Systemmonitor"
     description: "Auslastung von GPU, CPU, Speicher und Swap sowie die Modelle, die Ollama oder LM Studio geladen haben."
@@ -184,6 +187,9 @@ settings:
         label: "Privatmodus"
       apps:
         label: "App-Regeln"
+    launcher:
+      hotkey:
+        label: "Globaler Tastaturkurzbefehl"
     selection:
       quick_action:
         label: "Schnellaktion"
@@ -383,6 +389,7 @@ settings:
     agents: "Agenten"
     clipboard: "Zwischenablage"
     selection: "Auswahl"
+    launcher: "Apps"
     audio: "Audio"
     island: "Island"
     color: "Farbe"
@@ -746,6 +753,8 @@ settings:
     keep_day: "1 Tag"
     keep_week: "7 Tage"
     keep_forever: "Immer"
+  launcher:
+    hotkey_description: "Öffnet die App-Liste aus jeder App."
   processes:
     agents: "Agenten und Prozesse"
     agents_description: "Ob MCP-Agenten Prozesse beenden dürfen, wird auf der Seite „Agenten“ festgelegt. Die CLI darf immer beenden."
@@ -1135,6 +1144,8 @@ attention:
     copy_failed:
       one: "%{count} Diktat ließ sich weder kopieren noch einfügen"
       other: "%{count} Diktate ließen sich weder kopieren noch einfügen"
+  launcher:
+    open_failed: "%{file} konnte nicht geöffnet werden"
   accessibility:
     missing:
       macos: "Berechtigung für Bedienungshilfen fehlt"
@@ -1769,6 +1780,17 @@ island:
     empty: "Für die Island ist noch nichts gewählt."
     choose: "Inhalt der Island wählen …"
     open_in_window: "In Fenster öffnen"
+
+launcher:
+  section:
+    title: "Apps"
+    search: "Apps durchsuchen"
+    most_used: "Meistgenutzt"
+    all: "Alle Apps"
+    no_matches: "Keine App passt"
+    loading: "Apps werden gesucht …"
+    failed: "Die installierten Apps konnten nicht aufgelistet werden."
+    try_again: "Erneut versuchen"
 
 monitor:
   section:

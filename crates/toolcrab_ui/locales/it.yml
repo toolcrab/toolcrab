@@ -78,6 +78,9 @@ features:
     description:
       macos: macOS non permette alle app di leggere i dettagli dei brani. Toolcrab può inviare riproduci / pausa, successivo e precedente come i tasti multimediali.
       others: "Toolcrab può inviare riproduci / pausa, successivo e precedente come i tasti multimediali."
+  launcher:
+    name: "App"
+    description: "Trova un’app installata con poche lettere e aprila; le più usate vengono per prime."
   monitor:
     name: Monitoraggio sistema
     description: Carico di GPU, CPU, memoria e swap, e i modelli caricati da Ollama o LM Studio.
@@ -190,6 +193,9 @@ settings:
         label: "Modalità privacy"
       apps:
         label: "Regole per app"
+    launcher:
+      hotkey:
+        label: "Abbreviazione globale"
     selection:
       quick_action:
         label: "Azione rapida"
@@ -389,6 +395,7 @@ settings:
     agents: Agenti
     clipboard: Appunti
     selection: "Selezione"
+    launcher: "App"
     audio: Audio
     island: Isola
     color: Colore
@@ -753,6 +760,8 @@ settings:
     keep_day: "1 giorno"
     keep_week: "7 giorni"
     keep_forever: "Per sempre"
+  launcher:
+    hotkey_description: "Apre l’elenco delle app da qualsiasi app."
   processes:
     agents: Agenti e processi
     agents_description: Se gli agenti MCP possono arrestare processi si imposta nella pagina Agenti. La CLI può sempre arrestarli.
@@ -1167,6 +1176,8 @@ attention:
       one: "%{count} dettatura non è stata né copiata né incollata"
       many: "%{count} dettature non sono state né copiate né incollate"
       other: "%{count} dettature non sono state né copiate né incollate"
+  launcher:
+    open_failed: "Impossibile aprire %{file}"
   accessibility:
     missing:
       macos: Manca il permesso di Accessibilità
@@ -1816,6 +1827,17 @@ island:
     empty: Non è ancora stato scelto nulla per l'isola.
     choose: Scegli cosa mostra l'isola…
     open_in_window: Apri in finestra
+
+launcher:
+  section:
+    title: "App"
+    search: "Cerca app"
+    most_used: "Più usate"
+    all: "Tutte le app"
+    no_matches: "Nessuna app corrisponde"
+    loading: "Ricerca delle app…"
+    failed: "Impossibile ottenere l’elenco delle app installate."
+    try_again: "Riprova"
 
 monitor:
   section:

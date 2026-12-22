@@ -66,6 +66,9 @@ features:
     description:
       macos: "macOSではアプリが曲の詳細を読み取れません。Toolcrabはメディアキーと同様に、再生／一時停止、次へ、前へを送信できます。"
       others: "Toolcrabはメディアキーと同様に、再生／一時停止、次へ、前へを送信できます。"
+  launcher:
+    name: "アプリ"
+    description: "インストール済みのアプリを数文字で検索して開きます。よく使うアプリが先頭に表示されます。"
   monitor:
     name: "システムモニタ"
     description: "GPU、CPU、メモリ、スワップの負荷と、OllamaやLM Studioが読み込んでいるモデル。"
@@ -178,6 +181,9 @@ settings:
         label: "プライバシーモード"
       apps:
         label: "アプリのルール"
+    launcher:
+      hotkey:
+        label: "グローバルホットキー"
     selection:
       quick_action:
         label: "クイックアクション"
@@ -377,6 +383,7 @@ settings:
     agents: "エージェント"
     clipboard: "クリップボード"
     selection: "選択"
+    launcher: "アプリ"
     audio: "オーディオ"
     island: "アイランド"
     color: "カラー"
@@ -739,6 +746,8 @@ settings:
     keep_day: "1日"
     keep_week: "7日"
     keep_forever: "無期限"
+  launcher:
+    hotkey_description: "どのアプリからでもアプリの一覧を開きます。"
   processes:
     agents: "エージェントとプロセス"
     agents_description: "MCPエージェントがプロセスを停止できるかどうかは、「エージェント」ページで設定します。CLIは常に停止できます。"
@@ -1103,6 +1112,8 @@ attention:
       other: "音声入力%{count}件を文字起こしできませんでした: 音声認識でエラーが発生しました"
     copy_failed:
       other: "音声入力%{count}件をコピーもペーストもできませんでした"
+  launcher:
+    open_failed: "%{file}を開けませんでした"
   accessibility:
     missing:
       macos: "アクセシビリティの許可がありません"
@@ -1725,6 +1736,17 @@ island:
     empty: "アイランドに表示する項目がまだ選ばれていません。"
     choose: "アイランドに表示する項目を選択…"
     open_in_window: "ウインドウで開く"
+
+launcher:
+  section:
+    title: "アプリ"
+    search: "アプリを検索"
+    most_used: "よく使うアプリ"
+    all: "すべてのアプリ"
+    no_matches: "一致するアプリはありません"
+    loading: "アプリを探しています…"
+    failed: "インストール済みアプリの一覧を取得できませんでした。"
+    try_again: "再試行"
 
 monitor:
   section:

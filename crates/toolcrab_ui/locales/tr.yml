@@ -72,6 +72,9 @@ features:
     description:
       macos: "macOS, uygulamaların parça bilgilerini okumasına izin vermez. Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
       others: "Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
+  launcher:
+    name: "Uygulamalar"
+    description: "Yüklü bir uygulamayı birkaç harfle bulun ve açın; en çok kullanılanlar önce gelir."
   monitor:
     name: "Sistem monitörü"
     description: "GPU, CPU, bellek ve takas yükü ile Ollama veya LM Studio'nun yüklediği modeller."
@@ -184,6 +187,9 @@ settings:
         label: "Gizlilik modu"
       apps:
         label: "Uygulama kuralları"
+    launcher:
+      hotkey:
+        label: "Genel kısayol tuşu"
     selection:
       quick_action:
         label: "Hızlı eylem"
@@ -383,6 +389,7 @@ settings:
     agents: "Ajanlar"
     clipboard: "Pano"
     selection: "Seçim"
+    launcher: "Uygulamalar"
     audio: "Ses"
     island: "Ada"
     color: "Renk"
@@ -746,6 +753,8 @@ settings:
     keep_day: "1 gün"
     keep_week: "7 gün"
     keep_forever: "Süresiz"
+  launcher:
+    hotkey_description: "Uygulama listesini herhangi bir uygulamadan açar."
   processes:
     agents: "Ajanlar ve işlemler"
     agents_description: "MCP ajanlarının işlemleri durdurup durduramayacağı Ajanlar sayfasında ayarlanır. CLI her zaman durdurabilir."
@@ -1135,6 +1144,8 @@ attention:
     copy_failed:
       one: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
       other: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
+  launcher:
+    open_failed: "%{file} açılamadı"
   accessibility:
     missing:
       macos: "Erişilebilirlik izni eksik"
@@ -1769,6 +1780,17 @@ island:
     empty: "Ada için henüz bir şey seçilmedi."
     choose: "Adanın ne göstereceğini seçin…"
     open_in_window: "Pencerede aç"
+
+launcher:
+  section:
+    title: "Uygulamalar"
+    search: "Uygulama ara"
+    most_used: "En çok kullanılanlar"
+    all: "Tüm uygulamalar"
+    no_matches: "Eşleşen uygulama yok"
+    loading: "Uygulamalar aranıyor…"
+    failed: "Yüklü uygulamalar listelenemedi."
+    try_again: "Yeniden dene"
 
 monitor:
   section:

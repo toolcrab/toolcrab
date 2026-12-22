@@ -78,6 +78,9 @@ features:
     description:
       macos: "macOS no permite que las apps lean los datos de la pista. Toolcrab puede enviar reproducir / pausa, siguiente y anterior como las teclas multimedia."
       others: "Toolcrab puede enviar reproducir / pausa, siguiente y anterior como las teclas multimedia."
+  launcher:
+    name: "Apps"
+    description: "Encuentra una app instalada con unas pocas letras y la abre; las más usadas aparecen primero."
   monitor:
     name: "Monitor del sistema"
     description: "Carga de GPU, CPU, memoria y swap, y los modelos que Ollama o LM Studio tienen cargados."
@@ -190,6 +193,9 @@ settings:
         label: "Modo privado"
       apps:
         label: "Reglas por app"
+    launcher:
+      hotkey:
+        label: "Atajo de teclado global"
     selection:
       quick_action:
         label: "Acción rápida"
@@ -389,6 +395,7 @@ settings:
     agents: "Agentes"
     clipboard: "Portapapeles"
     selection: "Selección"
+    launcher: "Apps"
     audio: "Audio"
     island: "Isla"
     color: "Color"
@@ -753,6 +760,8 @@ settings:
     keep_day: "1 día"
     keep_week: "7 días"
     keep_forever: "Siempre"
+  launcher:
+    hotkey_description: "Abre la lista de apps desde cualquier app."
   processes:
     agents: "Agentes y procesos"
     agents_description: "Si los agentes MCP pueden detener procesos se define en la página Agentes. La CLI siempre puede detenerlos."
@@ -1167,6 +1176,8 @@ attention:
       one: "%{count} dictado no se pudo copiar ni pegar"
       many: "%{count} dictados no se pudieron copiar ni pegar"
       other: "%{count} dictados no se pudieron copiar ni pegar"
+  launcher:
+    open_failed: "No se pudo abrir %{file}"
   accessibility:
     missing:
       macos: "Falta el permiso de Accesibilidad"
@@ -1813,6 +1824,17 @@ island:
     empty: "Aún no se eligió nada para la isla."
     choose: "Elegir qué muestra la isla…"
     open_in_window: "Abrir en ventana"
+
+launcher:
+  section:
+    title: "Apps"
+    search: "Buscar apps"
+    most_used: "Más usadas"
+    all: "Todas las apps"
+    no_matches: "Ninguna app coincide"
+    loading: "Buscando apps…"
+    failed: "No se pudo obtener la lista de apps instaladas."
+    try_again: "Reintentar"
 
 monitor:
   section:

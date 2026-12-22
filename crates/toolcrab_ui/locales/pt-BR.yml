@@ -78,6 +78,9 @@ features:
     description:
       macos: "O macOS não permite que apps leiam os dados da faixa. O Toolcrab pode enviar reproduzir/pausar, próxima e anterior como as teclas de mídia."
       others: "O Toolcrab pode enviar reproduzir/pausar, próxima e anterior como as teclas de mídia."
+  launcher:
+    name: "Apps"
+    description: "Encontra um app instalado com poucas letras e o abre; os mais usados aparecem primeiro."
   monitor:
     name: "Monitor do sistema"
     description: "Carga de GPU, CPU, memória e swap, e os modelos que o Ollama ou o LM Studio carregaram."
@@ -190,6 +193,9 @@ settings:
         label: "Modo de privacidade"
       apps:
         label: "Regras por app"
+    launcher:
+      hotkey:
+        label: "Atalho global"
     selection:
       quick_action:
         label: "Ação rápida"
@@ -389,6 +395,7 @@ settings:
     agents: "Agentes"
     clipboard: "Área de Transferência"
     selection: "Seleção"
+    launcher: "Apps"
     audio: "Áudio"
     island: "Ilha"
     color: "Cor"
@@ -753,6 +760,8 @@ settings:
     keep_day: "1 dia"
     keep_week: "7 dias"
     keep_forever: "Para sempre"
+  launcher:
+    hotkey_description: "Abre a lista de apps em qualquer app."
   processes:
     agents: "Agentes e processos"
     agents_description: "Se os agentes MCP podem encerrar processos é definido na página Agentes. A CLI sempre pode encerrar."
@@ -1167,6 +1176,8 @@ attention:
       one: "%{count} ditado não pôde ser copiado nem colado"
       many: "%{count} ditados não puderam ser copiados nem colados"
       other: "%{count} ditados não puderam ser copiados nem colados"
+  launcher:
+    open_failed: "Não foi possível abrir %{file}"
   accessibility:
     missing:
       macos: "Falta a permissão de Acessibilidade"
@@ -1813,6 +1824,17 @@ island:
     empty: "Nada foi escolhido para a ilha ainda."
     choose: "Escolher o que a ilha mostra…"
     open_in_window: "Abrir em janela"
+
+launcher:
+  section:
+    title: "Apps"
+    search: "Buscar apps"
+    most_used: "Mais usados"
+    all: "Todos os apps"
+    no_matches: "Nenhum app corresponde"
+    loading: "Procurando apps…"
+    failed: "Não foi possível obter a lista de apps instalados."
+    try_again: "Tentar de novo"
 
 monitor:
   section:
