@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, Focusable, FontWeight, Image,
-    ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, NoAction, ObjectFit, Role,
-    SharedString, Subscription, Window, actions, canvas, div, img, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, Focusable,
+    FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, NoAction,
+    ObjectFit, Role, SharedString, Subscription, Window, actions, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -386,12 +386,18 @@ impl LauncherSection {
         self.phrase_reason = None;
     }
 
-    /// Searches for the phrase this section's microphone heard, or keeps why nothing came.
+    /// Searches for the phrase this section's microphone heard, or keeps why nothing came. Drops
+    /// either while an input method composes text in the field: that is typing too, but the field
+    /// emits no change until the text is committed.
     fn take_phrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(result) = self.phrase.take(cx) else {
             return;
         };
+        let composing = self.search.update(cx, |search, cx| {
+            search.marked_text_range(window, cx).is_some()
+        });
         match result {
+            _ if composing => {}
             Ok(text) => {
                 // `set_value` emits no change event.
                 self.search
@@ -2633,6 +2639,46 @@ mod tests {
             ("", Mic::Idle),
             "clear"
         );
+    }
+
+    #[gpui::test]
+    fn a_phrase_leaves_the_text_an_input_method_composes(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-composing", cx);
+        let field = rig.window.read(|cx| rig.view.read(cx).search.clone());
+        let compose = |rig: &mut Rig, text: &str| {
+            rig.window.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    field.replace_and_mark_text_in_range(None, text, None, window, cx);
+                });
+            });
+            rig.work();
+        };
+        let value = |rig: &mut Rig| rig.window.read(|cx| field.read(cx).value().to_string());
+        for late in [heard("zed"), not_heard("nothing heard")] {
+            rig.window.simulate_input("ma");
+            rig.click_mic();
+            compose(&mut rig, "i");
+            assert_eq!(rig.mic(), Mic::Listening, "nothing is committed yet");
+            rig.hears(&fake, late);
+            assert_eq!(value(&mut rig), "mai");
+            assert_eq!((rig.mic(), rig.phrase_line()), (Mic::Idle, None));
+            assert!(fake.slot.borrow().is_none(), "the source keeps no text");
+            // What the input method commits takes the place of what it composed.
+            rig.window.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "il", window, cx);
+                });
+            });
+            rig.work();
+            assert_eq!(rig.state(), ("mail".into(), 0, vec!["org.a.mail".into()]));
+            rig.keys("escape");
+        }
+        // Given up, a composition holds no phrase back.
+        rig.click_mic();
+        compose(&mut rig, "i");
+        compose(&mut rig, "");
+        rig.hears(&fake, heard("zed"));
+        assert_eq!(rig.state(), ("zed".into(), 0, vec!["z".into()]));
     }
 
     #[gpui::test]
