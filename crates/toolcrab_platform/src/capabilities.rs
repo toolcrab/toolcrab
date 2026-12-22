@@ -919,6 +919,7 @@ mod tests {
             Capability::OverlayWindows,
             Capability::GlobalPointer,
             Capability::CaretPosition,
+            Capability::AppList,
         ];
         #[cfg(target_os = "windows")]
         assert_eq!(
