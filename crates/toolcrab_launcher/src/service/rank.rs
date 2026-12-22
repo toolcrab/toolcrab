@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 
 use super::Item;
 use super::fold::fold;
-use super::score::score;
+use super::score::{Query, score_prepared};
 use super::usage::Usage;
 
 /// The most items [`Home::most_used`] holds.
@@ -37,9 +37,10 @@ pub fn weight(count: u32, last_used: u64, now: u64) -> u64 {
 /// The items that match `query`, best first: by score, then usage weight at `now` (unix
 /// seconds), then folded title, then key. A blank query gives every item, by usage.
 pub fn ranked<'a>(query: &str, items: &'a [Item], usage: &Usage, now: u64) -> Vec<&'a Item> {
+    let query = Query::new(query);
     let mut matches: Vec<_> = items
         .iter()
-        .filter_map(|item| Some((score(query, item)?, item)))
+        .filter_map(|item| Some((score_prepared(&query, item)?, item)))
         .collect();
     matches.sort_by_cached_key(|&(score, item)| {
         let weight = weight_of(item, usage, now);

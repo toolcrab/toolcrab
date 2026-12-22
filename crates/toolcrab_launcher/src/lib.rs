@@ -11,9 +11,11 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs, acting_agent};
 
 use service::launcher::{Launcher, Opening, RealSystem, System};
+use service::rank;
+use service::usage::Usage;
 
 pub const ID: &str = "launcher";
 pub const LIST: &str = "launcher.list";
@@ -94,13 +96,23 @@ impl LauncherFeature {
         }
         let query = args["query"].as_str().unwrap_or_default();
         let limit = args["limit"].as_u64().unwrap_or(DEFAULT_LIMIT) as usize;
-        let apps: Vec<Value> = snapshot
-            .ranked(query, self.launcher.unix_now())
+        // How often the user opens each app is not for an agent, nor is the order it gives.
+        let usage = match acting_agent() {
+            Some(_) => None,
+            None => Some(&snapshot.usage),
+        };
+        let unused = Usage::default();
+        let order = usage.unwrap_or(&unused);
+        let now = self.launcher.unix_now();
+        let apps: Vec<Value> = rank::ranked(query, &snapshot.items, order, now)
             .into_iter()
             .take(limit)
             .map(|item| {
-                let used = snapshot.usage.get(&item.key).map_or(0, |used| used.count);
-                json!({ "app": item.key, "name": item.title, "used": used })
+                let mut app = json!({ "app": item.key, "name": item.title });
+                if let Some(usage) = usage {
+                    app["used"] = json!(usage.get(&item.key).map_or(0, |used| used.count));
+                }
+                app
             })
             .collect();
         let mut answer = json!({ "apps": apps });
@@ -145,10 +157,10 @@ fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: LIST.into(),
-            description: "List the installed apps, the most used first, or the matches for \
-                          `query`. The best match comes first. `used` counts the times an app was \
-                          opened from Toolcrab. `loading` is true while the first list is still \
-                          being made."
+            description: "List the installed apps, or the matches for `query`, the best first. \
+                          The user gets the most used first, and `used` counts the times an app \
+                          was opened from Toolcrab; an agent gets them by name, without `used`. \
+                          `loading` is true while the first list is still being made."
                 .into(),
             params: json!({
                 "type": "object",
@@ -335,6 +347,33 @@ mod tests {
         );
         assert_eq!(rig.ids(json!({ "query": "ma", "limit": 1 })).len(), 1);
         assert!(rig.ids(json!({ "query": "nothing" })).is_empty());
+    }
+
+    #[test]
+    fn an_agent_gets_neither_the_usage_nor_its_order() {
+        let mut rig = Rig::ready("launcher-list-agent", &APPS);
+        for _ in 0..2 {
+            rig.open("z").unwrap();
+        }
+        rig.open("desktop:maps").unwrap();
+        let mut agents = |args: Value| toolcrab_core::as_agent("claude", || rig.run(LIST, args));
+        assert_eq!(
+            agents(json!({})).unwrap(),
+            json!({ "apps": [
+                { "app": "org.a.mail", "name": "Mail" },
+                { "app": "desktop:maps", "name": "Maps" },
+                { "app": "z", "name": "Zed" },
+            ] })
+        );
+        assert_eq!(
+            agents(json!({ "query": "ma" })).unwrap(),
+            json!({ "apps": [
+                { "app": "org.a.mail", "name": "Mail" },
+                { "app": "desktop:maps", "name": "Maps" },
+            ] })
+        );
+        assert_eq!(rig.ids(json!({})), ["z", "desktop:maps", "org.a.mail"]);
+        assert_eq!(rig.ids(json!({ "query": "ma" }))[0], "desktop:maps");
     }
 
     #[test]

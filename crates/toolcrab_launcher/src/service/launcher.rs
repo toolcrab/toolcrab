@@ -187,8 +187,9 @@ impl Launcher {
 
     /// Opens the item with `key` (`Item::key`), or brings it to the front when it runs. A key
     /// that is not in the current list is refused at once. The result comes when the system
-    /// answered, for an app after at most about 10 s; by then a success is counted in the usage.
-    /// Several openings run one after the other.
+    /// answered; by then a success is counted in the usage. Scans and openings share one queue:
+    /// this one begins after those asked for before it, however long they take, and then takes at
+    /// most about 10 s for an app.
     pub fn open(&self, key: &str) -> Opening {
         let (done, opening) = oneshot::channel();
         let inner = lock(&self.inner);

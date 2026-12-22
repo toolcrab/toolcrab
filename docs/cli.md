@@ -265,7 +265,7 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
 action; those commands are the user's only. The same goes for opening an app (`launcher.open`;
-agents may list the installed ones with `launcher.list`), and for starting, pausing, resuming or
+agents may list the installed ones with `launcher.list`, but not see how often you open them), and for starting, pausing, resuming or
 moving a reading aloud and for its voice samples. Of a reading, an agent may only stop it. An
 agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
 the app in front. An agent's stop never presses Enter in any other way either: a stop with no

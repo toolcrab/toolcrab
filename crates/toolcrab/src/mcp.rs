@@ -3116,7 +3116,7 @@ mod tests {
         );
         assert_eq!(
             list[1]["commands"][0],
-            "launcher.list: List the installed apps, the most used first, or the matches for `query`."
+            "launcher.list: List the installed apps, or the matches for `query`, the best first."
         );
         assert_eq!(
             list[2]["commands"][0],

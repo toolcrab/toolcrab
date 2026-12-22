@@ -14,6 +14,8 @@ const MIN_TYPO_LETTERS: usize = 4;
 const MAX_TYPO_LETTERS: usize = 32;
 /// Letters a query word needs to be read as initials.
 const MIN_INITIALS: usize = 2;
+/// The characters of a query that count; the rest is cut.
+pub const MAX_QUERY_CHARS: usize = 256;
 
 /// How well a query matches an item: larger is better. The query's worst word decides, then
 /// the sum over its words. Only scores of the same query compare meaningfully.
@@ -42,19 +44,37 @@ enum Class {
     Whole,
 }
 
+/// A typed text made ready to be matched with many items: the folded words of its first
+/// [`MAX_QUERY_CHARS`] characters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Query {
+    words: Vec<String>,
+}
+
+impl Query {
+    pub fn new(text: &str) -> Self {
+        let text = fold(&text.chars().take(MAX_QUERY_CHARS).collect::<String>());
+        let mut words: Vec<String> = words(&text).map(str::to_string).collect();
+        if words.is_empty() {
+            // Only punctuation, such as "++": taken as typed, not as a blank query.
+            words = text.split_whitespace().map(str::to_string).collect();
+        }
+        Self { words }
+    }
+}
+
+/// [`score_prepared`] for one item.
+pub fn score(query: &str, item: &Item) -> Option<Score> {
+    score_prepared(&Query::new(query), item)
+}
+
 /// The score of `item` for `query`, or `None` when a word of the query matches nothing. A
 /// blank query matches every item with the same score, below that of any real match.
-pub fn score(query: &str, item: &Item) -> Option<Score> {
-    let query = fold(query);
-    let mut query_words: Vec<&str> = words(&query).collect();
-    if query_words.is_empty() {
-        // Only punctuation, such as "++": taken as typed, not as a blank query.
-        query_words = query.split_whitespace().collect();
-    }
+pub fn score_prepared(query: &Query, item: &Item) -> Option<Score> {
     let title = fold(&item.title);
     let keywords: Vec<String> = item.keywords.iter().map(|word| fold(word)).collect();
     let mut total: Option<Score> = None;
-    for word in query_words {
+    for word in &query.words {
         let on_title = classify(word, &title).map(|class| level(class, true));
         let on_keyword = keywords
             .iter()
@@ -330,6 +350,25 @@ mod tests {
         assert_eq!(titled("++", "Slack"), None);
         assert!(titled("++", "Notepad++").is_some());
         assert!(titled("notepad++", "Notepad++").is_some());
+    }
+
+    #[test]
+    fn only_the_first_256_characters_of_a_query_count() {
+        // Two bytes each, so a cut in bytes would differ.
+        let kept = "ж".repeat(MAX_QUERY_CHARS);
+        assert!(titled(&kept, &kept).is_some());
+        assert_eq!(Query::new(&format!("{kept}x")), Query::new(&kept));
+        assert_eq!(titled(&format!("{kept}x"), &kept), titled(&kept, &kept));
+        let last = format!("{}x", "ж".repeat(MAX_QUERY_CHARS - 1));
+        assert_eq!(titled(&last, &kept), None, "the 256th counts");
+        for huge in ["ё".repeat(500_000), "ab ".repeat(350_000)] {
+            let letters: usize = Query::new(&huge)
+                .words
+                .iter()
+                .map(|word| word.chars().count())
+                .sum();
+            assert!((1..=MAX_QUERY_CHARS).contains(&letters), "{letters}");
+        }
     }
 
     #[test]

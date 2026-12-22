@@ -350,7 +350,8 @@ a client whose file an update replaced) counts as an unnamed agent.
 2. **Content reads.** A call that reads content (`reads_content`: `clipboard.list`,
    `clipboard.get`, `dictation.get`; `reads_content_with`: `dictation.list` with `query`) is
    refused while the record's `clipboard_reads` is off. `clipboard.copy` and `clipboard.apps`
-   return no history content.
+   return no history content. `launcher.list` gives an agent the apps by name, without how often
+   each was opened.
 3. **User-only.** A `user_only` command (`dictation.toggle`, `dictation.start`, the text-action
    and review commands, `launcher.open`, `launcher.open_status`, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
    `read_aloud.read_result`, `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,
