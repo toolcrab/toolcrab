@@ -11,8 +11,9 @@ use gpui_component::button::Button;
 use gpui_component::{Disableable, Sizable};
 use serde_json::json;
 use toolcrab_core::{Command, Settings};
+use toolcrab_platform::AudioSide;
 use toolcrab_ui::feature::{
-    Action, FeatureUi, HasUi, OnChange, QuickSpec, Run, SectionContext, SectionSpec, Toggle,
+    Action, Done, FeatureUi, HasUi, OnChange, QuickSpec, Run, SectionContext, SectionSpec, Toggle,
     WidgetSpec,
 };
 use toolcrab_ui::playback::{PlaybackSource, PlayingApp};
@@ -317,6 +318,24 @@ impl FeatureUi for AudioFeatureUi {
         };
         let (output, input) = mutes(ui.0.read(cx));
         mute_actions(output, input)
+    }
+
+    /// As the mute buttons do: the commands would wait for the audio server on the UI thread.
+    fn run_action(&self, command: Command, from: Presentation, done: Done, cx: &mut App) {
+        let side = match command.name.as_str() {
+            MUTE_ALL => AudioSide::Output,
+            MIC_MUTE => AudioSide::Input,
+            name => {
+                debug_assert!(false, "{name} is no action");
+                return done(false, cx);
+            }
+        };
+        let Some(model) = cx.try_global::<AudioUi>().map(|ui| ui.0.clone()) else {
+            return done(false, cx);
+        };
+        let toggle = |cx: &mut App| super::master::toggle_device_mute(&model, side, cx);
+        let succeeded = host::run_from(from, &command.name, toggle, cx);
+        done(succeeded, cx);
     }
 
     /// Only the mutes: no quick item shows by itself, and the model also changes with every app.

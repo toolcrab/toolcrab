@@ -124,8 +124,20 @@ pub fn dispatch(command: Command, cx: &mut App) -> bool {
 /// Runs `command` sent from a section shown in `from`: from a panel, not the main window, a
 /// command of `Host::leaves_panels` that succeeds closes them. True on success.
 pub fn dispatch_from(from: Presentation, command: Command, cx: &mut App) -> bool {
-    let leaves = leaves_panel(from, &command.name, cx);
-    let succeeded = dispatch(command, cx);
+    let name = command.name.clone();
+    run_from(from, &name, |cx| dispatch(command, cx), cx)
+}
+
+/// `dispatch_from` for a feature that does what command `name` does in its own way: `run` tells
+/// whether it succeeded.
+pub fn run_from(
+    from: Presentation,
+    name: &str,
+    run: impl FnOnce(&mut App) -> bool,
+    cx: &mut App,
+) -> bool {
+    let leaves = leaves_panel(from, name, cx);
+    let succeeded = run(cx);
     if closes_after(leaves, succeeded) {
         close_panels(cx);
     }

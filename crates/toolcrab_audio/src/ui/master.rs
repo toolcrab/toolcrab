@@ -231,7 +231,9 @@ impl MixerSection {
             .flex_none()
             .when(muted, |this| this.danger())
             .disabled(no_control)
-            .on_click(move |_, _, cx| toggle_device_mute(&model, side, cx));
+            .on_click(move |_, _, cx| {
+                toggle_device_mute(&model, side, cx);
+            });
         (mute, label)
     }
 
@@ -405,17 +407,22 @@ impl MixerSection {
 }
 
 /// Mutes or unmutes `side`'s device (the speakers' button mutes every app), as its mute button
-/// does.
-pub(super) fn toggle_device_mute(model: &Entity<AudioModel>, side: AudioSide, cx: &mut App) {
+/// does, without waiting for the audio server; true when the change was accepted.
+pub(super) fn toggle_device_mute(
+    model: &Entity<AudioModel>,
+    side: AudioSide,
+    cx: &mut App,
+) -> bool {
     let handle = model.read(cx).handle.clone();
     let result = match side {
         AudioSide::Output => handle.mute_all(None),
         AudioSide::Input => handle.mic_mute(None),
     };
-    if let Err(error) = result {
+    if let Err(error) = &result {
         log::error!("{error}");
     }
     model.update(cx, |model, cx| model.refresh(cx));
+    result.is_ok()
 }
 
 /// The width of an app row's grip, icon and name, so a master slider starts where theirs do.
