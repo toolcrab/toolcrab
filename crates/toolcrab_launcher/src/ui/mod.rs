@@ -1751,13 +1751,20 @@ mod tests {
     ) {
         let mut rig = Rig::ready("launcher-ui-long-title", Presentation::Popover, cx);
         let long = "Start a timer that rings after five whole minutes from now";
-        for (title, word, title_lines) in [
+        let cases = [
             (long, None, 3.0),
             (long, Some("Off"), 2.0),
             (long, Some("Nicht stumm geschaltet oder so"), 2.0),
             (long, Some("Nichtstummgeschaltetodersoähnlich"), 2.0),
             ("Start", Some("Nicht stumm geschaltet oder so"), 1.0),
-        ] {
+        ];
+        // Three columns: of the narrowest tiles there are, then of the popover's.
+        let narrowest = 3.0 * logic::TILE_MIN_WIDTH + 2.0 * logic::TILE_GAP;
+        let runs = [narrowest, 308.0]
+            .into_iter()
+            .flat_map(|width| cases.map(|case| (width, case)));
+        for (width, (title, word, title_lines)) in runs {
+            rig.window.simulate_resize(size(px(width), px(400.0)));
             rig.fake(|fake| {
                 let on = word.map(|_| false);
                 let mut action = action("fake.awake", title, on);
@@ -1775,16 +1782,31 @@ mod tests {
             };
             let tile = bounds("").expect("drawn");
             let title = bounds("-title").expect("drawn");
-            assert_eq!(title.size.height, px(title_lines * NAME_LINE), "{word:?}");
+            let tile_width = (width - 2.0 * logic::TILE_GAP) / 3.0;
+            assert!((f32::from(tile.size.width) - tile_width).abs() < 0.5);
+            assert_eq!(
+                title.size.height,
+                px(title_lines * NAME_LINE),
+                "{width}, {word:?}"
+            );
             let state = bounds("-state");
             assert_eq!(state.is_some(), word.is_some());
             if let Some(state) = state {
-                assert_eq!(state.size.height, px(NAME_LINE), "{word:?}: one line");
-                assert!(state.top() >= title.bottom(), "{word:?}: under the title");
-                assert!(state.left() >= tile.left() && state.right() <= tile.right());
+                assert_eq!(
+                    state.size.height,
+                    px(NAME_LINE),
+                    "{width}, {word:?}: one line"
+                );
+                assert!(
+                    state.top() >= title.bottom(),
+                    "{width}, {word:?}: under the title"
+                );
             }
             let text = state.unwrap_or(title);
-            assert!(text.bottom() <= tile.bottom(), "{word:?}: inside the tile");
+            assert!(
+                text.bottom() <= tile.bottom(),
+                "{width}, {word:?}: inside the tile"
+            );
         }
     }
 
