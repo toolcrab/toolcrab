@@ -403,7 +403,8 @@ impl LauncherSection {
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 // A slow double click outlasts `OPEN_GUARD`, and another tile may be here by then.
-                if event.click_count() == 1 {
+                // 0 is a first click too: macOS counts so the release of a long press.
+                if event.click_count() <= 1 {
                     this.open(tile.clone(), window, cx);
                 }
             }))
@@ -627,17 +628,22 @@ mod tests {
 
         /// The click `click_count` of a series, as the system counts them (from 1).
         fn click_number(&mut self, click_count: usize, x: f32, y: f32) {
+            self.press_and_release(click_count, click_count, x, y);
+        }
+
+        /// A click whose press and release the system counts apart.
+        fn press_and_release(&mut self, down_count: usize, up_count: usize, x: f32, y: f32) {
             let position = point(px(x), px(y));
             self.window.simulate_event(MouseDownEvent {
                 position,
                 button: MouseButton::Left,
-                click_count,
+                click_count: down_count,
                 ..Default::default()
             });
             self.window.simulate_event(MouseUpEvent {
                 position,
                 button: MouseButton::Left,
-                click_count,
+                click_count: up_count,
                 ..Default::default()
             });
             self.work();
@@ -755,6 +761,14 @@ mod tests {
         }
         rig.click_number(1, x, y);
         assert_eq!(rig.launched(), ["org.a.mail", "z", "org.a.mail"]);
+    }
+
+    #[gpui::test]
+    fn a_slow_press_opens_the_tile(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-slow-press", Presentation::Window, cx);
+        let (x, y) = first_row(1, 1);
+        rig.press_and_release(1, 0, x, y);
+        assert_eq!(rig.launched(), ["com.siri.one"]);
     }
 
     #[gpui::test]
