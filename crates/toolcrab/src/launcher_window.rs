@@ -1,7 +1,8 @@
-//! The launcher window: the launcher's section alone, in the centre of the display under the
-//! pointer, opened and closed by the launcher's hotkey. Its top edge is at the same place for
-//! every height, and the height is decided when it opens (`place`): a search shows fewer rows in
-//! the same window, and a longer list scrolls.
+//! The launcher window: the launcher's section alone, opened and closed by the launcher's hotkey
+//! in the centre of the display under the pointer, or of the primary one where
+//! `toolcrab_platform::pointer_position` tells none. Its top edge is at the same place for every
+//! height, and the height is decided when it opens (`place`): a search shows fewer rows in the
+//! same window, and a longer list scrolls.
 
 use std::rc::Rc;
 

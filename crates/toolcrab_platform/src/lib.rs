@@ -1563,8 +1563,10 @@ pub fn displays() -> Vec<Display> {
     Vec::new()
 }
 
-/// Where the pointer is now, in the global points of `displays`; `None` where the backend cannot
-/// tell. Main thread only.
+/// Where the pointer is now, in the global points of `displays`, for a window to open on its
+/// display. `None` in a Wayland session, whose X server knows the pointer only over X windows,
+/// and on Windows, where GPUI opens no window on a display other than the primary one. Main
+/// thread only.
 pub fn pointer_position() -> Option<(f64, f64)> {
     #[cfg(target_os = "macos")]
     return macos::pointer_position();
@@ -1572,10 +1574,7 @@ pub fn pointer_position() -> Option<(f64, f64)> {
     #[cfg(target_os = "linux")]
     return linux::pointer_position();
 
-    #[cfg(target_os = "windows")]
-    return windows::overlay::pointer_position();
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     None
 }
 

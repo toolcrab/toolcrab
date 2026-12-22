@@ -148,8 +148,8 @@ pub(crate) fn displays() -> Vec<Display> {
     }
 }
 
-/// The pointer in the points of `displays`. XWayland knows it only while it is over an X window,
-/// and else gives the last place it had there.
+/// The pointer in the points of `displays`. Right only in an X11 session (`x11_knows_pointer`):
+/// XWayland gives the last place it had over an X window.
 pub(crate) fn pointer_position() -> Option<(f64, f64)> {
     let screen = connect().ok()?;
     let pointer = screen.conn.query_pointer(screen.root).ok()?.reply().ok()?;

@@ -107,13 +107,19 @@ pub fn with_session_display(
     command
 }
 
+/// The `WAYLAND_DISPLAY` hidden from GPUI; `None` where the app's windows use the session's own
+/// protocol.
+#[cfg(target_os = "linux")]
+fn hidden_wayland_display() -> Option<&'static std::ffi::OsStr> {
+    HIDDEN_WAYLAND_DISPLAY
+        .get()
+        .map(std::ffi::OsString::as_os_str)
+}
+
 /// `command` for the desktop's session (see [`with_session_display`]).
 #[cfg(target_os = "linux")]
 fn in_session(command: std::process::Command) -> std::process::Command {
-    let hidden = HIDDEN_WAYLAND_DISPLAY
-        .get()
-        .map(std::ffi::OsString::as_os_str);
-    with_session_display(command, hidden)
+    with_session_display(command, hidden_wayland_display())
 }
 
 /// Starts `command` in the desktop's session without waiting.
@@ -421,12 +427,17 @@ pub(crate) fn displays() -> Vec<crate::Display> {
     }
 }
 
+/// Whether the X server knows where the pointer is, where the app's windows use `backend` and
+/// `hidden` is the `WAYLAND_DISPLAY` hidden from GPUI: only in an X11 session, not under XWayland.
+pub fn x11_knows_pointer(backend: Protocol, hidden: Option<&std::ffi::OsStr>) -> bool {
+    backend == Protocol::X11 && hidden.is_none()
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn pointer_position() -> Option<(f64, f64)> {
-    match window_protocol() {
-        Protocol::X11 => x11::pointer_position(),
-        Protocol::Wayland | Protocol::Unknown => None,
-    }
+    x11_knows_pointer(window_protocol(), hidden_wayland_display())
+        .then(x11::pointer_position)
+        .flatten()
 }
 
 #[cfg(test)]
@@ -618,6 +629,20 @@ mod tests {
             crate::Support::Available,
             "GPUI runs on XWayland there"
         );
+    }
+
+    #[test]
+    fn the_pointer_is_known_only_in_an_x11_session() {
+        let hidden = Some(std::ffi::OsStr::new("wayland-0"));
+        assert!(x11_knows_pointer(Protocol::X11, None));
+        assert!(
+            !x11_knows_pointer(Protocol::X11, hidden),
+            "XWayland in a Wayland session"
+        );
+        for backend in [Protocol::Wayland, Protocol::Unknown] {
+            assert!(!x11_knows_pointer(backend, None), "{backend:?}");
+            assert!(!x11_knows_pointer(backend, hidden), "{backend:?}");
+        }
     }
 
     #[test]
