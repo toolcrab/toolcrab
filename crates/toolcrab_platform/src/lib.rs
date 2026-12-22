@@ -87,7 +87,7 @@ pub use hotkey::{
 pub use launch::no_console_window;
 pub use launch::{
     ChildGuard, RevealTarget, files_by_folder, output_within, reveal_target, spawn_and_reap,
-    spawn_detached,
+    spawn_detached, spawn_detached_and_check,
 };
 pub use login_item::{
     LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
@@ -1006,7 +1006,8 @@ pub fn installed_apps() -> Result<Vec<AppListing>> {
 }
 
 /// Starts `app`, or brings it to the front when it runs. An error when it is not installed or
-/// the system refused; a start that takes longer than 10 s goes on and counts as started.
+/// the system refused; a start that takes longer than 10 s (5 s on Linux) goes on and counts as
+/// started. On Linux without `gio`, an app that fails right after its start counts as started.
 /// Offered where `app_list` is, `Unsupported` elsewhere. Blocks until the system answers: never
 /// call it on the UI thread.
 pub fn launch_app(app: &AppId) -> Result<()> {

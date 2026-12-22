@@ -74,12 +74,22 @@ pub(crate) fn installed_apps() -> Vec<AppListing> {
     listings(&super::app_system::index(), current.as_deref())
 }
 
-/// Starts `app` detached, without waiting for its start: a later failure is only logged.
+/// How long `gio launch` may take to end before the app counts as started.
+#[cfg(target_os = "linux")]
+const GIO_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Starts `app` detached. An error when `gio launch` failed; without `gio` the app's own
+/// program runs, and its later failure is only logged.
 #[cfg(target_os = "linux")]
 pub(crate) fn launch_app(app: &AppId) -> Result<()> {
     let gio = super::programs::find(&["gio"]);
     let command = launch_command(&super::app_system::index(), app, gio.as_deref())?;
-    crate::spawn_detached(super::in_session(command)).with_context(|| format!("cannot start {app}"))
+    let command = super::in_session(command);
+    match gio {
+        Some(_) => crate::spawn_detached_and_check(command, GIO_WAIT),
+        None => crate::spawn_detached(command),
+    }
+    .with_context(|| format!("cannot start {app}"))
 }
 
 #[cfg(test)]
