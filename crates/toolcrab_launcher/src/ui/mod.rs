@@ -38,7 +38,7 @@ use toolcrab_ui::{
 use crate::service::SourceId;
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
-use logic::{Filter, Group, Layout, Row, StateLine, Step, Tile};
+use logic::{Filter, Group, Guard, Layout, Row, StateLine, Step, Tile};
 
 const CONTEXT: &str = "LauncherSection";
 const ICON_SIZE: f32 = 40.0;
@@ -51,9 +51,6 @@ const MIC_SIZE: f32 = 28.0;
 const CHIP_MIN_WIDTH: f32 = 64.0;
 const CHIP_MAX_WIDTH: f32 = 160.0;
 const NAME_LINE: f32 = 15.0;
-/// How long after an open or a run action the section ignores the next one: the second click of a double click
-/// lands on whatever tile the changed grid has there.
-const OPEN_GUARD: Duration = Duration::from_millis(600);
 /// Longer than the wait before a held key's first repeat (660 ms by default on X11), and short
 /// enough that a release the section never saw does not block Enter for long.
 const REPEAT_GAP: Duration = Duration::from_secs(1);
@@ -265,8 +262,8 @@ pub struct LauncherSection {
     /// The state gpui keeps while the section is drawn frame after frame; another one tells
     /// that the section was opened, also by the pointer or by going back to its tab.
     shown: Option<EntityId>,
-    /// When the last open or action was accepted (see `OPEN_GUARD`).
-    opened_at: Option<Instant>,
+    /// The tiles held after the last open or action, or after one took the selected one's place.
+    guard: Guard,
     /// The last key-down of Enter, until its release.
     enter_down_at: Option<Instant>,
     phrase: Phrase,
@@ -348,7 +345,7 @@ impl LauncherSection {
             columns: layout.columns(width),
             width: Rc::new(Cell::new(width)),
             shown: None,
-            opened_at: None,
+            guard: Guard::default(),
             enter_down_at: None,
             phrase: Phrase::default(),
             phrase_reason: None,
@@ -437,6 +434,9 @@ impl LauncherSection {
         if !ended || !self.query.trim().is_empty() {
             tiles = logic::in_place(&self.tiles, tiles, &self.snapshot, &self.actions);
         }
+        if logic::selection_replaced(&self.tiles, self.selected, &tiles) {
+            self.guard.hold_every(cx.background_executor().now());
+        }
         self.selected = logic::kept_selection(&self.tiles, self.selected, &tiles);
         self.tiles = tiles;
         self.lay_out();
@@ -516,19 +516,18 @@ impl LauncherSection {
         cx.notify();
     }
 
-    /// Opens `tile`'s app or runs its action, unless another was accepted less than `OPEN_GUARD`
-    /// ago. A panel closes first, the main window stays; a toggle leaves everything as it is.
+    /// Opens `tile`'s app or runs its action, unless the guard holds it. A panel closes first, the
+    /// main window stays; a toggle leaves everything as it is, so it holds only itself.
     fn open(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        if self
-            .opened_at
-            .is_some_and(|at| now.duration_since(at) < OPEN_GUARD)
-        {
+        if self.guard.holds(&tile.key, now) {
             return;
         }
-        self.opened_at = Some(now);
         let stays = tile.stays();
-        if !stays {
+        if stays {
+            self.guard.hold(&tile.key, now);
+        } else {
+            self.guard.hold_every(now);
             host::close_before(self.presentation, crate::OPEN, cx);
         }
         match tile.action {
@@ -675,7 +674,7 @@ impl LauncherSection {
                 Tooltip::new(toolcrab_ui::tooltip::text(&title)).build(window, cx)
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                // A slow double click outlasts `OPEN_GUARD`, and another tile may be here by then.
+                // A slow double click outlasts the guard, and another tile may be here by then.
                 // 0 is a first click too: macOS counts so the release of a long press.
                 if event.click_count() <= 1 {
                     this.open(tile.clone(), window, cx);
@@ -1000,6 +999,7 @@ mod tests {
 
     use crate::service::launcher::FRESH;
     use crate::service::launcher::tests::{ByHand, FakeSystem};
+    use logic::OPEN_GUARD;
 
     #[derive(Default)]
     struct PanelsClosed(usize);
@@ -1549,7 +1549,8 @@ mod tests {
                 };
                 window.dispatch_event(down.to_platform_input(), cx);
                 window.dispatch_event(up.to_platform_input(), cx);
-                assert!(view.read(cx).opened_at.is_some(), "the click arrived");
+                let now = cx.background_executor().now();
+                assert!(view.read(cx).guard.holds("any", now), "the click arrived");
             });
             rig.work();
             assert_eq!(rig.launched(), expected, "{name}");
@@ -1781,6 +1782,8 @@ mod tests {
                 .insert(0, action("fake.all", "Mute all", Some(false)))
         });
         assert_eq!(rig.state().2, before, "and came back");
+        // The selected tile went, so every tile is guarded.
+        rig.advance(OPEN_GUARD);
         rig.keys("backspace");
         assert_eq!(
             rig.state(),
@@ -1868,6 +1871,88 @@ mod tests {
         }
         assert_eq!(rig.ran().len(), 2, "held");
         assert_eq!(rig.word(0).as_deref(), Some("Off"), "on and off again");
+    }
+
+    /// Three toggles found by "mute", in this order.
+    fn three_toggles(rig: &mut Rig) {
+        rig.fake(|fake| {
+            fake.offered = vec![
+                action("fake.a", "Mute a", Some(false)),
+                action("fake.b", "Mute b", Some(false)),
+                action("fake.c", "Mute c", Some(false)),
+            ];
+        });
+        rig.window.simulate_input("mute");
+    }
+
+    #[gpui::test]
+    fn after_a_toggle_only_that_toggle_is_guarded(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-two-toggles", Presentation::Window, cx);
+        three_toggles(&mut rig);
+        let click = |rig: &mut Rig, column| {
+            let (x, y) = first_row(column, 0);
+            rig.click(x, y);
+        };
+        click(&mut rig, 0);
+        rig.advance(Duration::from_millis(400));
+        click(&mut rig, 1);
+        assert_eq!(rig.ran(), ["fake.a", "fake.b"], "400 ms apart");
+        rig.advance(Duration::from_millis(199));
+        click(&mut rig, 0);
+        click(&mut rig, 1);
+        assert_eq!(rig.ran().len(), 2, "599 and 199 ms after their own run");
+        rig.advance(Duration::from_millis(1));
+        click(&mut rig, 0);
+        click(&mut rig, 1);
+        assert_eq!(rig.ran(), ["fake.a", "fake.b", "fake.a"]);
+    }
+
+    #[gpui::test]
+    fn after_an_app_every_tile_is_guarded(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-app-guard", Presentation::Window, cx);
+        rig.keys("enter");
+        assert_eq!(rig.launched().len(), 1);
+        three_toggles(&mut rig);
+        let (x, y) = first_row(1, 0);
+        rig.click(x, y);
+        rig.advance(OPEN_GUARD - Duration::from_millis(1));
+        rig.click(x, y);
+        rig.keys("enter");
+        assert!(rig.ran().is_empty());
+        rig.advance(Duration::from_millis(1));
+        rig.click(x, y);
+        assert_eq!(rig.ran(), ["fake.b"]);
+    }
+
+    #[gpui::test]
+    fn the_neighbour_of_a_selected_tile_that_went_by_itself_runs_only_later(
+        cx: &mut TestAppContext,
+    ) {
+        for (name, selected, left, neighbour) in [
+            ("launcher-ui-gone-first", 0, 0, "fake.b"),
+            ("launcher-ui-gone-middle", 1, 1, "fake.c"),
+            ("launcher-ui-gone-last", 2, 1, "fake.b"),
+        ] {
+            let mut rig = Rig::ready(name, Presentation::Window, cx);
+            three_toggles(&mut rig);
+            for _ in 0..selected {
+                rig.keys("right");
+            }
+            rig.fake(|fake| drop(fake.offered.remove(selected)));
+            assert_eq!(rig.state().1, left);
+            let (x, y) = first_row(left, 0);
+            rig.keys("enter");
+            rig.click(x, y);
+            assert!(rig.ran().is_empty(), "{name}");
+            rig.advance(OPEN_GUARD);
+            rig.keys("enter");
+            assert_eq!(rig.ran(), [neighbour], "{name}");
+        }
+        let mut rig = Rig::ready("launcher-ui-gone-other", Presentation::Window, cx);
+        three_toggles(&mut rig);
+        rig.fake(|fake| drop(fake.offered.remove(2)));
+        rig.keys("enter");
+        assert_eq!(rig.ran(), ["fake.a"], "the selected one is still there");
     }
 
     #[gpui::test]

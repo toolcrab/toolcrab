@@ -2,6 +2,7 @@
 //! keyboard selection moves, and the line shown instead of tiles.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use toolcrab_ui::feature::Action;
 use toolcrab_ui::phrase::Mic;
@@ -29,6 +30,8 @@ pub const CHIP_HEIGHT: f32 = 36.0;
 pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
 /// The most lines of that text; the tooltip has all of a longer one.
 pub const PHRASE_LINES: usize = 2;
+/// How long a [`Guard`] holds a tile.
+pub const OPEN_GUARD: Duration = Duration::from_millis(600);
 
 /// How the tiles stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +136,41 @@ impl Tile {
     pub fn stays(&self) -> bool {
         self.state_word().is_some()
     }
+}
+
+/// The tiles that ignore a click or Enter for [`OPEN_GUARD`], so a double click or a late press
+/// runs nothing twice and nothing that took the place of another tile.
+#[derive(Debug, Default)]
+pub struct Guard {
+    every: Option<Instant>,
+    /// By `Tile::key`, so a tile and its second one under another heading are held together.
+    tiles: Vec<(String, Instant)>,
+}
+
+impl Guard {
+    /// Holds every tile from `now`: other tiles may stand under the pointer.
+    pub fn hold_every(&mut self, now: Instant) {
+        self.every = Some(now);
+    }
+
+    /// Holds only the tiles of `key` from `now`: the others kept their places.
+    pub fn hold(&mut self, key: &str, now: Instant) {
+        self.tiles
+            .retain(|(other, at)| other != key && in_guard(*at, now));
+        self.tiles.push((key.to_string(), now));
+    }
+
+    pub fn holds(&self, key: &str, now: Instant) -> bool {
+        let own = self.tiles.iter().find(|(other, _)| other == key);
+        self.every
+            .into_iter()
+            .chain(own.map(|(_, at)| *at))
+            .any(|at| in_guard(at, now))
+    }
+}
+
+fn in_guard(at: Instant, now: Instant) -> bool {
+    now.duration_since(at) < OPEN_GUARD
 }
 
 /// A row of the list: a heading, the tiles at these indexes, or the state line.
@@ -414,6 +452,13 @@ pub fn kept_selection(old: &[Tile], selected: usize, new: &[Tile]) -> usize {
     old.get(selected)
         .and_then(|tile| new.iter().position(|other| other.is(tile)))
         .unwrap_or_else(|| selected.min(new.len().saturating_sub(1)))
+}
+
+/// Whether the tile at `selected` of `old` is gone from `new` and another one is selected in its
+/// place, which the user did not choose.
+pub fn selection_replaced(old: &[Tile], selected: usize, new: &[Tile]) -> bool {
+    let gone = |tile: &Tile| !new.iter().any(|other| other.is(tile));
+    !new.is_empty() && old.get(selected).is_some_and(gone)
 }
 
 /// Whether the user should hear that the opening which ended with `result` failed; `None`: what
@@ -983,6 +1028,50 @@ mod tests {
         assert_eq!(kept_selection(&old, 11, &new), 4, "gone: the last tile");
         assert_eq!(kept_selection(&old, 11, &[]), 0);
         assert_eq!(kept_selection(&[], 3, &new), 3);
+    }
+
+    #[test]
+    fn the_selection_is_replaced_only_when_its_tile_went_and_another_is_there() {
+        let old = home();
+        let mut new = group(Group::MostUsed, &["b", "a"]);
+        new.extend(group(Group::All, &["a", "b", "c"]));
+        for (selected, replaced) in [
+            (0, false),
+            (1, false),
+            (2, true),
+            (5, false),
+            (6, false),
+            (11, true),
+            (12, false),
+        ] {
+            assert_eq!(
+                selection_replaced(&old, selected, &new),
+                replaced,
+                "{selected}"
+            );
+        }
+        assert!(selection_replaced(&old, 0, &old[1..]), "the first tile too");
+        assert!(!selection_replaced(&old, 2, &[]), "nothing to run");
+        assert!(!selection_replaced(&[], 0, &new), "nothing was selected");
+    }
+
+    #[test]
+    fn a_guard_holds_one_key_or_every_tile_until_its_time_is_over() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut guard = Guard::default();
+        assert!(!guard.holds("a", start));
+        guard.hold("a", start);
+        assert!(guard.holds("a", start) && guard.holds("a", at(599)));
+        assert!(!guard.holds("b", start) && !guard.holds("a", at(600)));
+        guard.hold("b", at(400));
+        assert!(guard.holds("a", at(500)), "b does not free a");
+        assert!(guard.holds("b", at(999)) && !guard.holds("a", at(999)));
+        guard.hold("a", at(700));
+        assert!(guard.holds("a", at(1299)), "held again from the later time");
+        guard.hold_every(at(1300));
+        assert!(guard.holds("a", at(1899)) && guard.holds("c", at(1899)));
+        assert!(!guard.holds("a", at(1900)) && !guard.holds("c", at(1900)));
     }
 
     #[test]
