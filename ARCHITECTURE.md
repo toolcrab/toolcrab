@@ -545,8 +545,10 @@ per tile in the launcher window (`Layout::List`). The hotkey toggles that window
   of apps, when it comes, is ordered anew.
 - **Running a tile.** An app or an action closes the panel; the main window stays. A toggle
   leaves the section open and shows its new state. For 600 ms (`Guard`) the same toggle ignores a
-  second press; after an app or another action, or when the selected tile went by itself, every
-  tile does. A failure becomes an attention item.
+  second press; after an app or another action every tile does. So does every tile when, by
+  itself, another tile became the selected one: the selected tile went, or one came before the
+  selected first tile. A new text or filter ends that hold at once, but never the one after a run.
+  A failure becomes an attention item.
 - **Microphone.** A heard phrase becomes the search text and opens nothing by itself. Typing ends
   the phrase, and so does closing the section.
 - **Escape** ends the listening first, then clears the text, then closes.

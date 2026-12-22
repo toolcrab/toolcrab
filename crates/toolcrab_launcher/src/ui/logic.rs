@@ -143,6 +143,8 @@ impl Tile {
 #[derive(Debug, Default)]
 pub struct Guard {
     every: Option<Instant>,
+    /// Like `every`, until the user changes the list.
+    replaced: Option<Instant>,
     /// By `Tile::key`, so a tile and its second one under another heading are held together.
     tiles: Vec<(String, Instant)>,
 }
@@ -151,6 +153,16 @@ impl Guard {
     /// Holds every tile from `now`: other tiles may stand under the pointer.
     pub fn hold_every(&mut self, now: Instant) {
         self.every = Some(now);
+    }
+
+    /// Holds every tile from `now`: by itself, another tile became the selected one.
+    pub fn hold_replaced(&mut self, now: Instant) {
+        self.replaced = Some(now);
+    }
+
+    /// Ends what `hold_replaced` began: the user made a new list. What ran stays held.
+    pub fn release_replaced(&mut self) {
+        self.replaced = None;
     }
 
     /// Holds only the tiles of `key` from `now`: the others kept their places.
@@ -164,6 +176,7 @@ impl Guard {
         let own = self.tiles.iter().find(|(other, _)| other == key);
         self.every
             .into_iter()
+            .chain(self.replaced)
             .chain(own.map(|(_, at)| *at))
             .any(|at| in_guard(at, now))
     }
@@ -454,11 +467,13 @@ pub fn kept_selection(old: &[Tile], selected: usize, new: &[Tile]) -> usize {
         .unwrap_or_else(|| selected.min(new.len().saturating_sub(1)))
 }
 
-/// Whether the tile at `selected` of `old` is gone from `new` and another one is selected in its
-/// place, which the user did not choose.
+/// Whether [`kept_selection`] selects another tile than the one at `selected` of `old`: that one
+/// is gone, or it was the first and another tile now stands before it.
 pub fn selection_replaced(old: &[Tile], selected: usize, new: &[Tile]) -> bool {
-    let gone = |tile: &Tile| !new.iter().any(|other| other.is(tile));
-    !new.is_empty() && old.get(selected).is_some_and(gone)
+    let now = new.get(kept_selection(old, selected, new));
+    old.get(selected)
+        .zip(now)
+        .is_some_and(|(before, now)| !now.is(before))
 }
 
 /// Whether the user should hear that the opening which ended with `result` failed; `None`: what
@@ -1031,12 +1046,12 @@ mod tests {
     }
 
     #[test]
-    fn the_selection_is_replaced_only_when_its_tile_went_and_another_is_there() {
+    fn the_selection_is_replaced_when_another_tile_is_selected_than_before() {
         let old = home();
         let mut new = group(Group::MostUsed, &["b", "a"]);
         new.extend(group(Group::All, &["a", "b", "c"]));
         for (selected, replaced) in [
-            (0, false),
+            (0, true),
             (1, false),
             (2, true),
             (5, false),
@@ -1050,9 +1065,19 @@ mod tests {
                 "{selected}"
             );
         }
-        assert!(selection_replaced(&old, 0, &old[1..]), "the first tile too");
-        assert!(!selection_replaced(&old, 2, &[]), "nothing to run");
+        assert!(selection_replaced(&old, 0, &old[1..]), "the first one went");
+        let mut joined = group(Group::MostUsed, &["z"]);
+        joined.extend(old.clone());
+        assert!(selection_replaced(&old, 0, &joined), "z before the first");
+        for selected in 1..old.len() {
+            assert!(!selection_replaced(&old, selected, &joined), "one further");
+        }
+        for selected in 0..old.len() {
+            assert!(!selection_replaced(&old, selected, &old), "as it was");
+            assert!(!selection_replaced(&old, selected, &[]), "nothing to run");
+        }
         assert!(!selection_replaced(&[], 0, &new), "nothing was selected");
+        assert!(!selection_replaced(&[], 0, &[]));
     }
 
     #[test]
@@ -1072,6 +1097,30 @@ mod tests {
         guard.hold_every(at(1300));
         assert!(guard.holds("a", at(1899)) && guard.holds("c", at(1899)));
         assert!(!guard.holds("a", at(1900)) && !guard.holds("c", at(1900)));
+    }
+
+    #[test]
+    fn a_new_list_ends_only_the_hold_of_a_replaced_selection() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut guard = Guard::default();
+        guard.release_replaced();
+        guard.hold_replaced(start);
+        assert!(guard.holds("a", at(599)) && !guard.holds("a", at(600)));
+        guard.release_replaced();
+        assert!(!guard.holds("a", start));
+
+        guard.hold("a", start);
+        guard.hold_replaced(at(100));
+        assert!(guard.holds("b", at(100)));
+        guard.release_replaced();
+        assert!(guard.holds("a", at(100)) && !guard.holds("b", at(100)));
+
+        guard.hold_every(at(200));
+        guard.hold_replaced(at(300));
+        assert!(guard.holds("b", at(899)), "the later of the two");
+        guard.release_replaced();
+        assert!(guard.holds("b", at(799)) && !guard.holds("b", at(800)));
     }
 
     #[test]
