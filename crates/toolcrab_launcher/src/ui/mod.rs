@@ -619,9 +619,10 @@ impl LauncherSection {
             Some(toggle) if toggle.on => theme.primary,
             _ => theme.muted_foreground,
         };
+        let (title_id, word_id) = (format!("{id}-title"), format!("{id}-state"));
         let word = tile.state_word().map(|word| {
             div()
-                .flex_none()
+                .debug_selector(|| word_id)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(state_color)
                 .child(word.to_string())
@@ -644,17 +645,22 @@ impl LauncherSection {
                 .text_center()
                 .text_size(px(NAME_SIZE))
                 .line_height(px(NAME_LINE))
-                .line_clamp(tile.title_lines())
-                .text_ellipsis()
-                .child(title.clone())
-                .children(word),
+                .child(
+                    div()
+                        .debug_selector(|| title_id)
+                        .line_clamp(tile.title_lines())
+                        .text_ellipsis()
+                        .child(title.clone()),
+                )
+                // Outside the title's clamp, which would let it take as many lines.
+                .children(word.map(|word| word.truncate())),
             Layout::List => h_flex()
                 .flex_1()
                 .min_w_0()
                 .gap_3()
                 .text_size(px(LINE_NAME_SIZE))
                 .child(div().flex_1().min_w_0().truncate().child(title.clone()))
-                .children(word),
+                .children(word.map(|word| word.flex_none())),
         };
         tile_box(self.layout)
             .debug_selector(|| id.clone())
@@ -1720,9 +1726,6 @@ mod tests {
         rig.fake(|fake| fake.offered = vec![action("fake.awake", "Keep awake", Some(false))]);
         rig.window.simulate_input("awake");
         assert_eq!(rig.word(0).as_deref(), Some("Off"));
-        let tile = "launcher-Matches-action:fake.awake";
-        let height = rig.window.debug_bounds(tile).expect("drawn").size.height;
-        assert_eq!(height, px(logic::TILE_HEIGHT));
         rig.keys("enter");
         assert_eq!(rig.word(0).as_deref(), Some("On"));
         assert_eq!((rig.state().0.as_str(), rig.panels_closed()), ("awake", 0));
@@ -1732,22 +1735,45 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_title_changes_no_tiles_height(cx: &mut TestAppContext) {
+    fn a_long_title_and_a_long_state_word_stay_in_their_lines_inside_the_tile(
+        cx: &mut TestAppContext,
+    ) {
         let mut rig = Rig::ready("launcher-ui-long-title", Presentation::Popover, cx);
         let long = "Start a timer that rings after five whole minutes from now";
-        rig.fake(|fake| {
-            fake.offered = vec![
-                action("fake.go", long, None),
-                action("fake.awake", long, Some(true)),
-            ];
-        });
-        rig.window.simulate_input("start");
-        for id in [
-            "launcher-Matches-action:fake.go",
-            "launcher-Matches-action:fake.awake",
+        for (title, word, title_lines) in [
+            (long, None, 3.0),
+            (long, Some("Off"), 2.0),
+            (long, Some("Nicht stumm geschaltet oder so"), 2.0),
+            (long, Some("Nichtstummgeschaltetodersoähnlich"), 2.0),
+            ("Start", Some("Nicht stumm geschaltet oder so"), 1.0),
         ] {
-            let tile = rig.window.debug_bounds(id).expect("drawn");
-            assert_eq!(tile.size.height, px(logic::TILE_HEIGHT), "{id}");
+            rig.fake(|fake| {
+                let on = word.map(|_| false);
+                let mut action = action("fake.awake", title, on);
+                if let (Some(toggle), Some(word)) = (&mut action.toggle, word) {
+                    toggle.word = word.into();
+                }
+                fake.offered = vec![action];
+            });
+            if rig.state().0.is_empty() {
+                rig.window.simulate_input("start");
+            }
+            let mut bounds = |part: &str| {
+                let id = format!("launcher-Matches-action:fake.awake{part}");
+                rig.window.debug_bounds(id.leak())
+            };
+            let tile = bounds("").expect("drawn");
+            let title = bounds("-title").expect("drawn");
+            assert_eq!(title.size.height, px(title_lines * NAME_LINE), "{word:?}");
+            let state = bounds("-state");
+            assert_eq!(state.is_some(), word.is_some());
+            if let Some(state) = state {
+                assert_eq!(state.size.height, px(NAME_LINE), "{word:?}: one line");
+                assert!(state.top() >= title.bottom(), "{word:?}: under the title");
+                assert!(state.left() >= tile.left() && state.right() <= tile.right());
+            }
+            let text = state.unwrap_or(title);
+            assert!(text.bottom() <= tile.bottom(), "{word:?}: inside the tile");
         }
     }
 
