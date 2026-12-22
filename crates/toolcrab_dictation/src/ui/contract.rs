@@ -40,7 +40,7 @@ use crate::commands::{MODEL_DELETE, TOGGLE};
 use crate::service::{
     AfterStop, AudioDays, Failure, ModelState, ReviewHotkey, RewriterState, Trouble, Why,
 };
-use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
+use crate::{AUTO, DictationFeature, DictationSettings, ID, MicGate, Shared};
 
 /// The texts of the service's notices and of its island activity; the service names them by
 /// these keys.
@@ -77,12 +77,14 @@ pub fn dictation_settings(cx: &App) -> DictationSettings {
 
 pub struct DictationFeatureUi {
     shared: Arc<Shared>,
+    gate: MicGate,
 }
 
 impl HasUi for DictationFeature {
     fn ui(&self) -> Rc<dyn FeatureUi> {
         Rc::new(DictationFeatureUi {
             shared: self.shared(),
+            gate: self.gate,
         })
     }
 }
@@ -252,7 +254,8 @@ impl FeatureUi for DictationFeatureUi {
     fn install(&self, cx: &mut App) {
         let model = DictationModel::new(self.shared.clone(), cx);
         super::panel::install(model.clone(), self.shared.clone(), cx);
-        cx.set_global(DictationUi(model));
+        cx.set_global(DictationUi(model.clone()));
+        super::phrase::install(model, self.shared.clone(), self.gate, cx);
         cx.set_global(SharedGlobal(self.shared.clone()));
         apply(cx);
     }

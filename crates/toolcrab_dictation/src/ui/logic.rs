@@ -13,6 +13,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::Permission;
 use toolcrab_ui::action_row::Line;
 use toolcrab_ui::calendar::{self, Day};
+use toolcrab_ui::phrase::{Hearing, Offer};
 use toolcrab_ui::{key, t, tokens};
 
 use super::language_picker::static_code;
@@ -27,8 +28,8 @@ use crate::service::replacements::{self, Replacement};
 use crate::service::tags::{self, NameError, Tag, TagUse};
 use crate::service::voice::{self, UserPhrase};
 use crate::service::{
-    Audio, Delivery, Dictation, MicProblem, ModelState, Playing, Probe, ProbeFailure, ProbeState,
-    State,
+    Audio, Delivery, Dictation, MicProblem, ModelState, Playing, Probe, ProbeAsked, ProbeFailure,
+    ProbeState, State,
 };
 use toolcrab_speech::models::Suggestion;
 use toolcrab_ui::i18n::speech_language_name;
@@ -375,35 +376,35 @@ pub fn mic_problem_text_with(problem: &MicProblem, permission: Permission) -> St
     }
 }
 
-/// The microphone button of the phrase form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MicButton {
-    /// No model to decode with, or the service does not run.
-    Hidden,
-    Idle,
-    /// Its click stops the listening.
-    Listening,
-    Decoding,
-}
-
-/// The button for the service's `model` (`None`: it does not run) and its `probe`.
-pub fn mic_button(model: Option<&ModelState>, probe: Option<&Probe>) -> MicButton {
-    if model != Some(&ModelState::Ready) {
-        return MicButton::Hidden;
-    }
-    match probe.map(|p| &p.state) {
-        Some(ProbeState::Listening) => MicButton::Listening,
-        Some(ProbeState::Decoding) => MicButton::Decoding,
-        _ => MicButton::Idle,
+/// Whether a phrase can be heard with the service's `model` (`None`: it does not run).
+pub fn phrase_offer(model: Option<&ModelState>) -> Offer {
+    match model {
+        None => Offer::Absent,
+        Some(ModelState::Ready) => Offer::Ready,
+        Some(_) => Offer::NeedsSetup,
     }
 }
 
-/// The end of `probe` once, when it is newer than the one `taken`: its seq with the text heard
-/// for the field, or why there is none, in words.
-pub fn probe_result(probe: Option<&Probe>, taken: u64) -> Option<(u64, Result<String, String>)> {
-    let probe = probe.filter(|p| p.seq > taken)?;
-    let result = match &probe.state {
-        ProbeState::Listening | ProbeState::Decoding => return None,
+/// Where `owner`'s phrase is, from the service's last `probe` and the last start it was `asked`
+/// for. Owners count up and starts reach the service in their order, so an owner past `asked`
+/// still waits for its start.
+pub fn phrase_hearing(owner: u64, probe: Option<&Probe>, asked: Option<ProbeAsked>) -> Hearing {
+    if let Some(probe) = probe.filter(|p| p.owner == Some(owner)) {
+        return probe_hearing(&probe.state);
+    }
+    match asked {
+        Some(asked) if asked.owner == owner && asked.refused => {
+            probe_hearing(&ProbeState::Failed(ProbeFailure::Busy))
+        }
+        Some(asked) if asked.owner >= owner => Hearing::Dropped,
+        _ => Hearing::Listening,
+    }
+}
+
+fn probe_hearing(state: &ProbeState) -> Hearing {
+    Hearing::Done(match state {
+        ProbeState::Listening => return Hearing::Listening,
+        ProbeState::Decoding => return Hearing::Decoding,
         ProbeState::Heard(text) => Ok(text.clone()),
         ProbeState::Nothing => Err(t!("settings.dictation.voice_phrase_nothing")),
         ProbeState::Failed(ProbeFailure::Busy) => Err(t!("settings.dictation.voice_phrase_busy")),
@@ -414,8 +415,7 @@ pub fn probe_result(probe: Option<&Probe>, taken: u64) -> Option<(u64, Result<St
         ProbeState::Failed(ProbeFailure::Error(why)) => {
             Err(t!("settings.dictation.voice_phrase_failed", reason = why))
         }
-    };
-    Some((probe.seq, result))
+    })
 }
 
 /// What a row of the list needs of a dictation, kept by the model between changes.
@@ -1852,56 +1852,73 @@ mod tests {
         }
     }
 
-    fn probe(seq: u64, state: ProbeState) -> Probe {
-        Probe { seq, state }
+    fn probe(owner: Option<u64>, state: ProbeState) -> Probe {
+        Probe {
+            seq: 1,
+            owner,
+            state,
+        }
+    }
+
+    fn asked(owner: u64, refused: bool) -> Option<ProbeAsked> {
+        Some(ProbeAsked { owner, refused })
     }
 
     #[test]
-    fn the_mic_button_shows_only_with_the_model_and_follows_the_probe() {
-        let listening = probe(1, ProbeState::Listening);
+    fn a_phrase_is_offered_with_the_model_and_needs_setup_without_it() {
         let failed = ModelState::Failed(crate::service::DownloadFailure {
             cause: crate::service::FailureCause::Network,
             detail: "offline".into(),
         });
-        for model in [None, Some(&MISSING), Some(&failed)] {
-            assert_eq!(mic_button(model, None), MicButton::Hidden, "{model:?}");
-            assert_eq!(mic_button(model, Some(&listening)), MicButton::Hidden);
-        }
         let downloading = ModelState::Downloading { done: 1, total: 2 };
-        assert_eq!(mic_button(Some(&downloading), None), MicButton::Hidden);
-        let ready = Some(&READY);
-        assert_eq!(mic_button(ready, None), MicButton::Idle);
-        assert_eq!(mic_button(ready, Some(&listening)), MicButton::Listening);
-        let decoding = probe(1, ProbeState::Decoding);
-        assert_eq!(mic_button(ready, Some(&decoding)), MicButton::Decoding);
-        for ended in [
-            ProbeState::Heard("stop now".into()),
-            ProbeState::Nothing,
-            ProbeState::Failed(ProbeFailure::Busy),
+        assert_eq!(phrase_offer(None), Offer::Absent);
+        for model in [&MISSING, &failed, &downloading] {
+            assert_eq!(phrase_offer(Some(model)), Offer::NeedsSetup, "{model:?}");
+        }
+        assert_eq!(phrase_offer(Some(&READY)), Offer::Ready);
+    }
+
+    #[test]
+    fn a_probe_is_only_its_owner_s() {
+        let heard = probe(Some(2), ProbeState::Heard("that will do".into()));
+        let done = Hearing::Done(Ok("that will do".into()));
+        let at = |owner| phrase_hearing(owner, Some(&heard), asked(2, false));
+        assert_eq!(at(2), done);
+        assert_eq!(at(1), Hearing::Dropped, "the older one was replaced");
+        assert_eq!(at(3), Hearing::Listening, "its start is on its way");
+        let nobodys = probe(None, ProbeState::Heard("from the terminal".into()));
+        assert_eq!(
+            phrase_hearing(2, Some(&nobodys), asked(2, false)),
+            Hearing::Dropped
+        );
+        for (state, hearing) in [
+            (ProbeState::Listening, Hearing::Listening),
+            (ProbeState::Decoding, Hearing::Decoding),
         ] {
-            assert_eq!(mic_button(ready, Some(&probe(1, ended))), MicButton::Idle);
+            let running = probe(Some(2), state);
+            assert_eq!(phrase_hearing(2, Some(&running), asked(2, false)), hearing);
         }
     }
 
     #[test]
-    fn a_probe_result_is_taken_once_and_only_when_it_ended() {
-        assert_eq!(probe_result(None, 0), None);
-        let heard = probe(2, ProbeState::Heard("that will do".into()));
+    fn a_start_is_awaited_then_refused_or_dropped() {
+        assert_eq!(phrase_hearing(1, None, None), Hearing::Listening);
+        assert_eq!(phrase_hearing(1, None, asked(1, false)), Hearing::Dropped);
+        let others = probe(Some(1), ProbeState::Listening);
+        let busy = Hearing::Done(Err(t!("settings.dictation.voice_phrase_busy")));
+        assert_eq!(phrase_hearing(2, Some(&others), asked(2, true)), busy);
         assert_eq!(
-            probe_result(Some(&heard), 1),
-            Some((2, Ok("that will do".into())))
+            phrase_hearing(1, Some(&others), asked(2, true)),
+            Hearing::Listening,
+            "the running one is untouched"
         );
-        assert_eq!(probe_result(Some(&heard), 2), None, "taken already");
-        assert_eq!(probe_result(Some(&heard), 3), None);
-        for running in [ProbeState::Listening, ProbeState::Decoding] {
-            assert_eq!(probe_result(Some(&probe(5, running)), 0), None);
-        }
+        assert_eq!(phrase_hearing(2, None, asked(2, true)), busy);
     }
 
     #[test]
     fn a_probe_without_text_says_why_in_words() {
-        let why = |state| match probe_result(Some(&probe(1, state)), 0) {
-            Some((1, Err(text))) => text,
+        let why = |state| match phrase_hearing(1, Some(&probe(Some(1), state)), asked(1, false)) {
+            Hearing::Done(Err(text)) => text,
             other => panic!("{other:?}"),
         };
         assert_eq!(
@@ -1916,10 +1933,17 @@ mod tests {
             why(ProbeState::Failed(ProbeFailure::NoModel)),
             t!("settings.dictation.voice_phrase_no_model")
         );
-        assert_eq!(
-            why(ProbeState::Failed(ProbeFailure::Mic(MicProblem::Silent))),
-            mic_problem_text(&MicProblem::Silent)
-        );
+        for problem in [
+            MicProblem::Silent,
+            MicProblem::NoDevice,
+            MicProblem::Failed("gone".into()),
+            MicProblem::DiskFull,
+        ] {
+            assert_eq!(
+                why(ProbeState::Failed(ProbeFailure::Mic(problem.clone()))),
+                mic_problem_text(&problem)
+            );
+        }
         let failed = why(ProbeState::Failed(ProbeFailure::Error("disk gone".into())));
         assert!(failed.contains("disk gone"), "{failed}");
     }
