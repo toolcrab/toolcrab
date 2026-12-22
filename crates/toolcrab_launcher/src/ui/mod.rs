@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Image, ImageFormat, KeyBinding, ObjectFit,
-    Role, SharedString, Subscription, Window, actions, canvas, div, img, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Image, ImageFormat, KeyBinding,
+    ObjectFit, Role, SharedString, Subscription, Window, actions, canvas, div, img, px,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -401,7 +401,12 @@ impl LauncherSection {
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&title)).build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.open(tile.clone(), window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // A slow double click outlasts `OPEN_GUARD`, and another tile may be here by then.
+                if event.click_count() == 1 {
+                    this.open(tile.clone(), window, cx);
+                }
+            }))
             .into_any_element()
     }
 
@@ -531,8 +536,8 @@ mod tests {
     use super::*;
 
     use gpui::{
-        Global, InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-        Point, TestAppContext, VisualTestContext, point, size,
+        Global, InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+        TestAppContext, VisualTestContext, point, size,
     };
     use toolcrab_ui::host::Host;
     use toolcrab_ui::testing::quiet_host;
@@ -609,8 +614,24 @@ mod tests {
         }
 
         fn click(&mut self, x: f32, y: f32) {
-            self.window
-                .simulate_click(point(px(x), px(y)), Modifiers::none());
+            self.click_number(1, x, y);
+        }
+
+        /// The click `click_count` of a series, as the system counts them (from 1).
+        fn click_number(&mut self, click_count: usize, x: f32, y: f32) {
+            let position = point(px(x), px(y));
+            self.window.simulate_event(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            self.window.simulate_event(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
             self.work();
         }
 
@@ -707,6 +728,24 @@ mod tests {
         assert_eq!(rig.launched(), ["org.a.mail", "z"]);
         rig.advance(Duration::from_millis(1));
         rig.click(x, y);
+        assert_eq!(rig.launched(), ["org.a.mail", "z", "org.a.mail"]);
+    }
+
+    #[gpui::test]
+    fn the_later_clicks_of_a_slow_double_click_open_nothing(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-slow-double", Presentation::Window, cx);
+        rig.keys("enter");
+        rig.advance(OPEN_GUARD);
+        rig.window.simulate_input("zed");
+        let (x, y) = first_row(0, 0);
+        rig.click_number(1, x, y);
+        assert_eq!(rig.state().2[0], "org.a.mail", "another app is there now");
+        for later in [2, 3] {
+            rig.advance(OPEN_GUARD);
+            rig.click_number(later, x, y);
+            assert_eq!(rig.launched(), ["org.a.mail", "z"], "click {later}");
+        }
+        rig.click_number(1, x, y);
         assert_eq!(rig.launched(), ["org.a.mail", "z", "org.a.mail"]);
     }
 
