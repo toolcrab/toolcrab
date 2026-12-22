@@ -264,10 +264,11 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 | Stop a process (`processes.stop`); the app checks the switch again on each call | `[processes] agent_stop` |
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
-action; those commands are the user's only. The same goes for opening an app (`launcher.open`;
-agents may list the installed ones with `launcher.list`, but not see how often you open them), and for starting, pausing, resuming or
-moving a reading aloud and for its voice samples. Of a reading, an agent may only stop it. An
-agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
+action; those commands are the user's only. The same goes for opening an app
+(`launcher.open`) and for starting, pausing, resuming or moving a reading aloud and for its voice
+samples. Over MCP, `launcher.list` gives an agent the installed apps without how often you open
+them, but an agent that runs `toolcrab launcher list` in a shell counts as you and sees it.
+Of a reading, an agent may only stop it. An agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
 the app in front. An agent's stop never presses Enter in any other way either: a stop with no
 `ending` that `dictation.after_stop` (`paste_and_send`) would send, and an agent's
 `dictation.retry` of a dictation stopped to be sent, only paste. The ending is fixed when the
