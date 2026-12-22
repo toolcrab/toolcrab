@@ -69,7 +69,7 @@ actions!(
         SelectUp,
         /// Select the tile below.
         SelectDown,
-        /// Clear the search, or close when it is empty.
+        /// End the listening, else clear the search, or close when it is empty.
         Dismiss,
     ]
 );
@@ -300,7 +300,9 @@ impl LauncherSection {
                 cx.notify();
             }),
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
+                // Only the user's change comes here: `set_value` emits none.
                 if matches!(event, InputEvent::Change) {
+                    this.end_phrase(cx);
                     let query = search.read(cx).value().to_string();
                     this.search_for(query, cx);
                 }
@@ -561,8 +563,12 @@ impl LauncherSection {
         !is_repeat(is_held, last, now)
     }
 
+    /// Ends the listening, else clears the search, else closes.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.query.is_empty() {
+        if matches!(self.phrase.mic(cx), Mic::Listening | Mic::Decoding) {
+            self.end_phrase(cx);
+            cx.notify();
+        } else if self.query.is_empty() {
             (self.close)(window, cx);
         } else {
             self.clear(window, cx);
@@ -1100,6 +1106,8 @@ mod tests {
         model: Entity<LauncherModel>,
         view: Entity<LauncherSection>,
         surface: Entity<Surface>,
+        /// How often the section asked to close.
+        closed: Rc<Cell<usize>>,
         window: VisualTestContext,
     }
 
@@ -1132,10 +1140,12 @@ mod tests {
             });
             let shown = model.clone();
             let mut shown_in = None;
+            let closed = Rc::new(Cell::new(0));
+            let count = closed.clone();
+            let close: CloseSection = Rc::new(move |_, _| count.set(count.get() + 1));
             let handle = cx.open_window(size(px(308.0), px(400.0)), |window, cx| {
-                let section = cx.new(|cx| {
-                    LauncherSection::new(shown, Rc::new(|_, _| {}), presentation, window, cx)
-                });
+                let section =
+                    cx.new(|cx| LauncherSection::new(shown, close, presentation, window, cx));
                 let surface = cx.new(|cx| Surface {
                     focus: cx.focus_handle(),
                     section,
@@ -1159,6 +1169,7 @@ mod tests {
                 model,
                 view,
                 surface,
+                closed,
                 window,
             }
         }
@@ -2319,17 +2330,15 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (mut rig, fake) = with_phrases("launcher-ui-mic-heard", cx);
-        rig.window.simulate_input("zed");
+        rig.window.simulate_input("i");
         rig.click_mic();
         assert_eq!(
             (rig.mic(), rig.phrase_line()),
             (Mic::Listening, Some(LISTENING.into()))
         );
-        rig.window.simulate_input("s");
-        assert_eq!(rig.state().0, "zeds", "typed while it listens");
-        assert_eq!(rig.mic(), Mic::Listening);
-        rig.keys("backspace backspace backspace backspace right right");
-        assert_eq!(rig.state().1, 2);
+        rig.keys("right right");
+        assert_eq!((rig.state().0.as_str(), rig.state().1), ("i", 2));
+        assert_eq!(rig.mic(), Mic::Listening, "a step types nothing");
         rig.hears(&fake, heard("Siri."));
         let siri = vec!["com.siri.one".into(), "com.siri.two".into()];
         assert_eq!(rig.state(), ("Siri.".into(), 0, siri));
@@ -2392,6 +2401,74 @@ mod tests {
         rig.click_mic();
         rig.keys("escape");
         assert_eq!((rig.state().0, rig.phrase_line()), ("".into(), None));
+    }
+
+    #[gpui::test]
+    fn typing_ends_the_phrase_and_a_late_result_leaves_the_text(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-typed", cx);
+        let mail = || ("mail".to_string(), 0, vec!["org.a.mail".to_string()]);
+        for (owner, decoding, late) in [
+            (1, false, heard("zed")),
+            (2, true, heard("zed")),
+            (3, true, not_heard("nothing heard")),
+        ] {
+            rig.click_mic();
+            if decoding {
+                rig.hears(&fake, Hearing::Decoding);
+            }
+            rig.window.simulate_input("mail");
+            assert_eq!((rig.mic(), rig.phrase_line()), (Mic::Idle, None));
+            let calls = [format!("start {owner}"), format!("cancel {owner}")];
+            assert_eq!(fake.calls(), calls);
+            *fake.slot.borrow_mut() = Some((owner, late));
+            rig.tell(&fake);
+            assert_eq!((rig.state(), rig.phrase_line()), (mail(), None));
+            rig.keys("escape");
+        }
+        rig.window.simulate_input("mail");
+        rig.click_mic();
+        rig.keys("backspace");
+        assert_eq!((rig.state().0.as_str(), rig.mic()), ("mai", Mic::Idle));
+        rig.click_mic();
+        let mic = rig.window.debug_bounds("launcher-mic").expect("drawn");
+        rig.click(f32::from(mic.left()) - 14.0, logic::SEARCH_HEIGHT / 2.0);
+        assert_eq!(
+            (rig.state().0.as_str(), rig.mic()),
+            ("", Mic::Idle),
+            "clear"
+        );
+    }
+
+    #[gpui::test]
+    fn escape_ends_the_listening_first_and_then_clears(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-escape", cx);
+        for (owner, text, decoding) in [
+            (1, "", false),
+            (2, "", true),
+            (3, "zed", false),
+            (4, "zed", true),
+        ] {
+            rig.window.simulate_input(text);
+            rig.click_mic();
+            if decoding {
+                rig.hears(&fake, Hearing::Decoding);
+            }
+            rig.keys("escape");
+            assert_eq!((rig.mic(), rig.phrase_line()), (Mic::Idle, None));
+            assert_eq!(rig.state().0, text, "that Escape does nothing else");
+            assert_eq!(rig.closed.get(), 0);
+            let calls = [format!("start {owner}"), format!("cancel {owner}")];
+            assert_eq!(fake.calls(), calls);
+            *fake.slot.borrow_mut() = Some((owner, heard("mail")));
+            rig.tell(&fake);
+            assert_eq!(rig.state().0, text, "a late text");
+            if !text.is_empty() {
+                rig.keys("escape");
+                assert_eq!((rig.state().0.as_str(), rig.closed.get()), ("", 0));
+            }
+        }
+        rig.keys("escape");
+        assert_eq!(rig.closed.get(), 1, "nothing left to end or clear");
     }
 
     #[gpui::test]
