@@ -47,7 +47,11 @@ impl PhraseSource for ProbeSource {
         self.owner.set(owner);
         // A refusal of the service stands in its snapshot.
         let start = move |handle: &DictationHandle| drop(handle.probe_start(Some(owner)));
-        if self.gate.check().is_ok() && self.shared.run(start) {
+        let access = self.gate.check();
+        if let Err(error) = &access {
+            log::warn!("a phrase cannot listen: {error:#}");
+        }
+        if access.is_ok() && self.shared.run(start) {
             Ok(owner)
         } else {
             Err(phrase_mic_refusal(mic_access((self.gate.permission)()))
