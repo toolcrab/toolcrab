@@ -81,6 +81,7 @@ impl FeatureUi for LauncherFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("launcher.section.title"),
+            icon: Lucide::LayoutGrid,
             shows_clipboard: false,
         })
     }

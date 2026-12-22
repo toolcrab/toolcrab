@@ -6,13 +6,15 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyView, App, Global, Subscription, Window};
+use gpui::{AnyView, App, Global, SharedString, Subscription, Window};
+use toolcrab_core::Command;
 use toolcrab_core::setting::SettingSpec;
 
 use crate::attention::Item;
 use crate::settings_page::PageSpec;
 use crate::{
     CloseSection, DebugLog, Lucide, Presentation, QuickItem, QuickShape, Section, ShowSection,
+    host, t,
 };
 
 /// A feature's section: its tab in the popover and the island, its tool in the main window.
@@ -20,6 +22,8 @@ use crate::{
 pub struct SectionSpec {
     /// The key of its title (`key!(…)`).
     pub title_key: &'static str,
+    /// The icon of its built `Section`.
+    pub icon: Lucide,
     /// Whether it shows clipboard content (windows that draw it may hide from screen capture).
     pub shows_clipboard: bool,
 }
@@ -75,6 +79,29 @@ pub struct WidgetSpec {
     pub home_default: bool,
     /// A capability it needs besides its feature's (`None`: only that one).
     pub needs: Option<toolcrab_platform::Capability>,
+}
+
+/// Something the user can do with one click, listed by name (`FeatureUi::actions`). Compiled-in
+/// declarations only: never built from config text or an agent's input.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action {
+    /// Stable and unique, `<feature>.<what>`, or `section.<feature>` for opening a section.
+    pub id: SharedString,
+    /// In the user's language.
+    pub title: SharedString,
+    pub icon: Lucide,
+    /// A toggle's state now; `None` for what is no toggle.
+    pub on: Option<bool>,
+    pub run: Run,
+}
+
+/// What an `Action` does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Run {
+    /// Runs a command (`host::dispatch`), never a destructive one.
+    Command(Command),
+    /// Opens the section of this feature id (`host::show_tool`).
+    ShowTool(&'static str),
 }
 
 /// Redraws or rebuilds what depends on a feature's state.
@@ -201,6 +228,12 @@ pub trait FeatureUi {
     }
 
     fn quick_items(&self) -> Vec<QuickSpec> {
+        Vec::new()
+    }
+
+    /// The actions that work now, on this system and in the feature's present state; asked only
+    /// while the feature runs.
+    fn actions(&self, _cx: &App) -> Vec<Action> {
         Vec::new()
     }
 
@@ -355,6 +388,26 @@ impl UiRegistry {
         items
     }
 
+    /// The running features' actions, then one that opens each running feature's section, both
+    /// in registry order; the section of `shown_in`, the feature that lists them, is left out.
+    pub fn actions(&self, shown_in: &str, cx: &App) -> Vec<Action> {
+        let running = || self.0.iter().filter(|ui| host::is_running(cx, ui.id()));
+        let sections = running().filter(|ui| ui.id() != shown_in).filter_map(|ui| {
+            let section = ui.section()?;
+            Some(Action {
+                id: format!("section.{}", ui.id()).into(),
+                title: t!(section.title_key).into(),
+                icon: section.icon,
+                on: None,
+                run: Run::ShowTool(ui.id()),
+            })
+        });
+        running()
+            .flat_map(|ui| ui.actions(cx))
+            .chain(sections)
+            .collect()
+    }
+
     /// Every selection action, by rank, equal ranks in registry order.
     pub fn selection_actions(&self) -> Vec<SelectionAction> {
         let mut actions: Vec<SelectionAction> = self
@@ -422,8 +475,10 @@ pub fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) -> boo
 mod tests {
     use gpui::TestAppContext;
 
+    use serde_json::json;
+
     use super::*;
-    use crate::testing::register;
+    use crate::testing::{quiet_host, register};
 
     fn action(id: &'static str, ready: bool) -> SelectionAction {
         SelectionAction {
@@ -451,6 +506,83 @@ mod tests {
             assert_eq!(found, Some("a.ready"));
             assert!(ready_action("b.waiting", cx).is_none(), "not ready");
             assert!(ready_action("c.missing", cx).is_none(), "not registered");
+        });
+    }
+
+    /// A feature with one action, and a section when `section`.
+    struct Acts {
+        id: &'static str,
+        section: bool,
+    }
+
+    impl FeatureUi for Acts {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn section(&self) -> Option<SectionSpec> {
+            self.section.then_some(SectionSpec {
+                title_key: crate::key!("timer.section.title"),
+                icon: Lucide::Timer,
+                shows_clipboard: false,
+            })
+        }
+
+        fn actions(&self, _: &App) -> Vec<Action> {
+            vec![Action {
+                id: format!("{}.go", self.id).into(),
+                title: "Go".into(),
+                icon: Lucide::Play,
+                on: Some(true),
+                run: Run::Command(Command::new("x.go", json!({}))),
+            }]
+        }
+    }
+
+    #[gpui::test]
+    fn actions_are_the_running_features_then_their_sections_but_the_listing_one(
+        cx: &mut TestAppContext,
+    ) {
+        let acts = |id, section| Rc::new(Acts { id, section }) as Rc<dyn FeatureUi>;
+        let uis = UiRegistry(vec![
+            acts("lister", true),
+            acts("stopped", true),
+            acts("bare", false),
+            acts("timer", true),
+        ]);
+        let ids = |uis: &UiRegistry, shown_in: &str, cx: &App| -> Vec<String> {
+            uis.actions(shown_in, cx)
+                .iter()
+                .map(|action| action.id.to_string())
+                .collect()
+        };
+        cx.update(|cx| {
+            cx.set_global(host::Host {
+                is_running: |_, id| id != "stopped",
+                ..quiet_host()
+            });
+            assert_eq!(
+                ids(&uis, "lister", cx),
+                ["lister.go", "bare.go", "timer.go", "section.timer"]
+            );
+            assert_eq!(
+                uis.actions("lister", cx).last(),
+                Some(&Action {
+                    id: "section.timer".into(),
+                    title: "Timer".into(),
+                    icon: Lucide::Timer,
+                    on: None,
+                    run: Run::ShowTool("timer"),
+                })
+            );
+            assert!(ids(&uis, "timer", cx).contains(&"section.lister".to_string()));
+            assert!(ids(&UiRegistry::default(), "lister", cx).is_empty());
+
+            cx.set_global(host::Host {
+                is_running: |_, _| false,
+                ..quiet_host()
+            });
+            assert!(ids(&uis, "lister", cx).is_empty(), "nothing runs");
         });
     }
 }

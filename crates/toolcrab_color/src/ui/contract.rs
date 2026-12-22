@@ -5,16 +5,16 @@ use std::rc::Rc;
 
 use gpui::{App, Entity, Global, SharedString, Window};
 use serde_json::json;
-use toolcrab_core::Settings;
 use toolcrab_core::choice::toggled;
-use toolcrab_ui::feature::{FeatureUi, HasUi, QuickSpec, SectionContext, SectionSpec};
+use toolcrab_core::{Command, Settings};
+use toolcrab_ui::feature::{Action, FeatureUi, HasUi, QuickSpec, Run, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
-use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key};
+use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t};
 
 use super::ColorModel;
 use crate::service::format::Format;
 use crate::service::settings::{DEFAULT_FORMATS, HISTORY_LIMIT_CHOICES};
-use crate::{ColorFeature, ColorHandle, ColorSettings, ID};
+use crate::{ColorFeature, ColorHandle, ColorSettings, ID, PICK};
 
 /// The colour state as a GPUI entity, for the section and the quick strip.
 pub struct ColorUi(pub Entity<ColorModel>);
@@ -89,6 +89,7 @@ impl FeatureUi for ColorFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("color.section.title"),
+            icon: Lucide::Pipette,
             shows_clipboard: false,
         })
     }
@@ -122,6 +123,16 @@ impl FeatureUi for ColorFeatureUi {
             actions: &["color.pick", "color.pick_status"],
             needs: None,
             automatic_only: false,
+        }]
+    }
+
+    fn actions(&self, _: &App) -> Vec<Action> {
+        vec![Action {
+            id: PICK.into(),
+            title: t!("color.quick.pick.title").into(),
+            icon: Lucide::Pipette,
+            on: None,
+            run: Run::Command(Command::new(PICK, json!({}))),
         }]
     }
 
@@ -231,7 +242,8 @@ fn history_limit_control(settings: &Settings) -> Control {
 
 #[cfg(test)]
 mod tests {
-    use toolcrab_ui::testing::{TestSettings, quiet_host};
+    use toolcrab_core::Feature;
+    use toolcrab_ui::testing::{TestSettings, check_actions, quiet_host};
 
     use super::*;
 
@@ -240,6 +252,18 @@ mod tests {
             formats: formats.map(|list| list.iter().map(|name| name.to_string()).collect()),
             ..ColorSettings::default()
         }
+    }
+
+    #[gpui::test]
+    fn its_one_action_picks_a_colour(cx: &mut gpui::TestAppContext) {
+        let feature = ColorFeature::default();
+        let actions = cx.update(|cx| feature.ui().actions(cx));
+        assert_eq!(actions.len(), 1);
+        assert_eq!(
+            (actions[0].id.as_ref(), actions[0].on),
+            ("color.pick", None)
+        );
+        check_actions(&actions, &feature.commands());
     }
 
     #[test]

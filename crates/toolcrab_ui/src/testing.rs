@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Global};
-use toolcrab_core::Settings;
+use toolcrab_core::{CommandSpec, Effect, Settings, validate_args};
 use toolcrab_platform::keeper::{Board, Earlier};
 use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 use crate::copy::OpenBoard;
-use crate::feature::{FeatureUi, SelectionAction, UiRegistry};
+use crate::feature::{Action, FeatureUi, Run, SelectionAction, UiRegistry};
 use crate::host::Host;
 
 /// The settings the quiet host gives; set it as a global next to the host.
@@ -59,6 +59,25 @@ impl FeatureUi for Offers {
 /// Registers one feature that offers `actions` on a selection.
 pub fn register(actions: Vec<SelectionAction>, cx: &mut App) {
     cx.set_global(UiRegistry(vec![Rc::new(Offers(actions))]));
+}
+
+/// Panics unless each of `actions` has an id of its own and a title, and each command it runs
+/// is one of `commands`, takes its arguments and is not destructive.
+pub fn check_actions(actions: &[Action], commands: &[CommandSpec]) {
+    let mut ids = std::collections::BTreeSet::new();
+    for Action { id, title, run, .. } in actions {
+        assert!(ids.insert(id), "{id} is there twice");
+        assert!(!title.is_empty(), "{id} has no title");
+        let Run::Command(command) = run else {
+            continue;
+        };
+        let spec = commands
+            .iter()
+            .find(|spec| spec.name == command.name)
+            .unwrap_or_else(|| panic!("{id}: no command {}", command.name));
+        assert_eq!(validate_args(spec, &command.args), Ok(()), "{id}");
+        assert_ne!(spec.effect, Effect::Destructive, "{id}");
+    }
 }
 
 /// A fake pasteboard (`keeper::Board`) that every board `open` gives shares.

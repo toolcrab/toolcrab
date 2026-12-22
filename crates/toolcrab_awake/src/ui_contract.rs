@@ -3,12 +3,14 @@
 use std::rc::Rc;
 
 use gpui::{App, Global, Subscription};
+use serde_json::json;
+use toolcrab_core::Command;
 use toolcrab_platform::TrayMark;
-use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec};
-use toolcrab_ui::{QuickItem, ShowSection, host, key};
+use toolcrab_ui::feature::{Action, FeatureUi, HasUi, OnChange, QuickSpec, Run};
+use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
 use crate::ui::{QUICK_ID, RECHECK};
-use crate::{AwakeFeature, AwakeHandle};
+use crate::{AwakeFeature, AwakeHandle, SET};
 
 /// The keep-awake state, for its quick-strip button.
 pub struct AwakeUi(pub AwakeHandle);
@@ -78,6 +80,10 @@ impl FeatureUi for AwakeFeatureUi {
         }]
     }
 
+    fn actions(&self, _: &App) -> Vec<Action> {
+        vec![action(self.handle.is_on())]
+    }
+
     fn build_quick(
         &self,
         ids: &[&str],
@@ -96,12 +102,34 @@ impl FeatureUi for AwakeFeatureUi {
     }
 }
 
+/// Keep awake as a toggle that is `on` or off now.
+fn action(on: bool) -> Action {
+    Action {
+        id: "awake.toggle".into(),
+        title: t!("awake.quick.title").into(),
+        icon: Lucide::Coffee,
+        on: Some(on),
+        run: Run::Command(Command::new(SET, json!({}))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use toolcrab_core::Feature;
+    use toolcrab_ui::testing::check_actions;
 
     use super::*;
     use crate::service::tests::FakeSpawner;
+
+    #[test]
+    fn the_action_toggles_and_tells_the_state() {
+        let commands = AwakeFeature::with_spawner(Box::new(FakeSpawner::default())).commands();
+        for on in [true, false] {
+            let action = action(on);
+            assert_eq!(action.on, Some(on));
+            check_actions(&[action], &commands);
+        }
+    }
 
     #[test]
     fn the_ui_is_the_feature_s_and_declares_only_its_default_quick_button() {

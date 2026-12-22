@@ -85,6 +85,7 @@ impl FeatureUi for ProcessesFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("processes.section.title"),
+            icon: Lucide::Cpu,
             shows_clipboard: false,
         })
     }

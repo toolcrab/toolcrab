@@ -190,6 +190,10 @@ impl FeatureUi for ReadAloudUi {
         quick::specs()
     }
 
+    fn actions(&self, _: &App) -> Vec<toolcrab_ui::feature::Action> {
+        quick::actions(self.shared.status().as_ref())
+    }
+
     fn selection_actions(&self) -> Vec<SelectionAction> {
         vec![read_given_action(self.shared.clone())]
     }

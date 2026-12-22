@@ -396,6 +396,7 @@ fn every_registered_feature_ui_declares_what_it_shows() {
                 "feature": ui.id(),
                 "section": ui.section().map(|section| json!({
                     "title_key": section.title_key,
+                    "icon": format!("{:?}", section.icon),
                     "shows_clipboard": section.shows_clipboard,
                 })),
                 "quick": ui.quick_items().iter().map(|item| json!({
@@ -418,4 +419,54 @@ fn every_registered_feature_ui_declares_what_it_shows() {
         })
         .collect();
     check("ui_features.jsonl", &lines(&items));
+}
+
+#[gpui::test]
+fn the_actions_run_commands_of_the_app_and_open_every_section_but_the_launchers(
+    cx: &mut gpui::TestAppContext,
+) {
+    use toolcrab_ui::feature::Run;
+    use toolcrab_ui::testing::{TestSettings, check_actions, quiet_host};
+    let commands: Vec<_> = crate::all_features()
+        .features
+        .iter()
+        .flat_map(|feature| feature.commands())
+        .collect();
+    let uis = crate::features::uis();
+    let launcher = toolcrab_launcher::ID;
+    cx.update(|cx| {
+        cx.set_global(quiet_host());
+        cx.set_global(TestSettings(Default::default()));
+        let actions = uis.actions(launcher, cx);
+        check_actions(&actions, &commands);
+        let mut opened = Vec::new();
+        for action in &actions {
+            match &action.run {
+                Run::ShowTool(id) => {
+                    assert_eq!(action.id, format!("section.{id}"));
+                    opened.push(*id);
+                }
+                Run::Command(command) => assert_eq!(
+                    action.id.split('.').next(),
+                    command.name.split('.').next(),
+                    "an id starts with its feature"
+                ),
+            }
+        }
+        let sections: Vec<&str> = uis
+            .section_ids()
+            .into_iter()
+            .filter(|id| *id != launcher)
+            .collect();
+        assert_eq!(opened, sections);
+        for id in ["awake.toggle", "color.pick", "timer.start.300"] {
+            assert!(actions.iter().any(|action| action.id == id), "{id}");
+        }
+
+        cx.set_global(toolcrab_ui::host::Host {
+            is_running: |_, _| false,
+            ..quiet_host()
+        });
+        assert!(uis.actions(launcher, cx).is_empty(), "nothing runs");
+    });
 }

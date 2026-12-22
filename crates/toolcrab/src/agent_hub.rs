@@ -150,6 +150,7 @@ impl FeatureUi for AgentHubUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("agent_hub.section.title"),
+            icon: Lucide::Bot,
             shows_clipboard: false,
         })
     }

@@ -142,6 +142,7 @@ impl FeatureUi for HomebrewFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("homebrew.section.title"),
+            icon: Lucide::Package,
             shows_clipboard: false,
         })
     }

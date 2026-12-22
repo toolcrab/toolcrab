@@ -10,14 +10,16 @@ use gpui::{AnyView, App, Entity, Global, SharedString, Subscription, Window};
 use gpui_component::button::Button;
 use gpui_component::{Disableable, Sizable};
 use serde_json::json;
-use toolcrab_core::Settings;
-use toolcrab_ui::feature::{FeatureUi, HasUi, QuickSpec, SectionContext, SectionSpec, WidgetSpec};
+use toolcrab_core::{Command, Settings};
+use toolcrab_ui::feature::{
+    Action, FeatureUi, HasUi, QuickSpec, Run, SectionContext, SectionSpec, WidgetSpec,
+};
 use toolcrab_ui::playback::{PlaybackSource, PlayingApp};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, Presentation, QuickItem, Section, ShowSection, host, key, t};
 
 use super::{AudioModel, MIC_MUTE_ID, OUTPUT_ID, OUTPUT_MUTE_ID, logic};
-use crate::{AudioFeature, AudioHandle, AudioSettings, MixerLayout, SortMode};
+use crate::{AudioFeature, AudioHandle, AudioSettings, MIC_MUTE, MUTE_ALL, MixerLayout, SortMode};
 
 const ID: &str = "audio";
 const OUTPUT_WIDGET: &str = "output";
@@ -248,6 +250,7 @@ impl FeatureUi for AudioFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("audio.section.title"),
+            icon: Lucide::SlidersHorizontal,
             shows_clipboard: false,
         })
     }
@@ -307,6 +310,14 @@ impl FeatureUi for AudioFeatureUi {
         ]
     }
 
+    fn actions(&self, cx: &App) -> Vec<Action> {
+        let Some(ui) = cx.try_global::<AudioUi>() else {
+            return Vec::new();
+        };
+        let model = ui.0.read(cx);
+        mute_actions(model.output_muted, model.input_muted)
+    }
+
     fn build_quick(&self, ids: &[&str], _: &ShowSection, cx: &mut App) -> Vec<QuickItem> {
         let mut items = Vec::new();
         if asks_audio(ids) {
@@ -354,6 +365,33 @@ impl FeatureUi for AudioFeatureUi {
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         live(key)
     }
+}
+
+/// The mutes as toggles, on while muted; none for a device without a mute control (`None`).
+fn mute_actions(output_muted: Option<bool>, input_muted: Option<bool>) -> Vec<Action> {
+    let output = output_muted.map(|muted| {
+        let icon = if muted {
+            Lucide::VolumeX
+        } else {
+            Lucide::Volume2
+        };
+        (MUTE_ALL, t!("audio.quick.output_mute.title"), icon, muted)
+    });
+    let input = input_muted.map(|muted| {
+        let icon = if muted { Lucide::MicOff } else { Lucide::Mic };
+        (MIC_MUTE, t!("audio.quick.mic_mute.title"), icon, muted)
+    });
+    [output, input]
+        .into_iter()
+        .flatten()
+        .map(|(command, title, icon, muted)| Action {
+            id: command.into(),
+            title: title.into(),
+            icon,
+            on: Some(muted),
+            run: Run::Command(Command::new(command, json!({}))),
+        })
+        .collect()
 }
 
 /// Whether any of `ids` is an audio quick item (or the feature id itself).
@@ -506,10 +544,32 @@ fn audio_group(settings: &Settings) -> Group {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use toolcrab_core::Settings;
+    use toolcrab_core::{Feature, Settings};
+    use toolcrab_ui::testing::check_actions;
 
     fn ui() -> Rc<dyn FeatureUi> {
         AudioFeature::default().ui()
+    }
+
+    #[test]
+    fn a_mute_is_an_action_only_where_the_device_has_a_mute_control() {
+        let commands = AudioFeature::default().commands();
+        for output in [None, Some(false), Some(true)] {
+            for input in [None, Some(false), Some(true)] {
+                let actions = mute_actions(output, input);
+                check_actions(&actions, &commands);
+                let on = |id: &str| {
+                    actions
+                        .iter()
+                        .find(|action| action.id == id)
+                        .and_then(|action| action.on)
+                };
+                assert_eq!(on("audio.mute_all"), output);
+                assert_eq!(on("audio.mic_mute"), input);
+                let offered = output.iter().count() + input.iter().count();
+                assert_eq!(actions.len(), offered, "{output:?}, {input:?}");
+            }
+        }
     }
 
     #[test]

@@ -31,7 +31,7 @@ use toolcrab_ui::{
 
 use super::language_picker::{self, applied_codes};
 use super::logic::{Advice, LanguageHint, advice, removable};
-use super::quick::{QUICK_ID, quick_item};
+use super::quick::{self, QUICK_ID, quick_item};
 use super::replacements;
 use super::text_actions;
 use super::voice_phrases;
@@ -260,6 +260,7 @@ impl FeatureUi for DictationFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("dictation.section.title"),
+            icon: Lucide::MicAudioLines,
             shows_clipboard: false,
         })
     }
@@ -293,6 +294,12 @@ impl FeatureUi for DictationFeatureUi {
             needs: None,
             automatic_only: false,
         }]
+    }
+
+    fn actions(&self, cx: &App) -> Vec<toolcrab_ui::feature::Action> {
+        cx.try_global::<DictationUi>()
+            .map(|ui| quick::actions(&ui.0, cx))
+            .unwrap_or_default()
     }
 
     fn build_quick(

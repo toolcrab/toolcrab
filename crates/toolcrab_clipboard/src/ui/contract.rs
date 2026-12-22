@@ -301,6 +301,7 @@ impl FeatureUi for ClipboardFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("clipboard.section.title"),
+            icon: Lucide::Clipboard,
             shows_clipboard: true,
         })
     }
