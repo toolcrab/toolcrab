@@ -4,7 +4,8 @@
 use std::ops::Range;
 
 use toolcrab_ui::feature::Action;
-use toolcrab_ui::tokens;
+use toolcrab_ui::phrase::Mic;
+use toolcrab_ui::{Lucide, t, tokens};
 
 use crate::service::launcher::{OpenError, Snapshot};
 use crate::service::usage::Usage;
@@ -22,6 +23,8 @@ pub const HEADING_HEIGHT: f32 = 24.0;
 pub const SEARCH_HEIGHT: f32 = 32.0;
 /// The height of the filter chips, which fit in one row at every width the section gets.
 pub const CHIP_HEIGHT: f32 = 36.0;
+/// The height of the line under the search field that tells of a spoken phrase.
+pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
 
 /// What the section lists; the chips under the search field choose it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -289,9 +292,37 @@ pub fn rows_height(rows: &[Row]) -> f32 {
     }
 }
 
-/// The section's height with these `rows` under the search field and the chips.
-pub fn section_height(rows: &[Row]) -> f32 {
-    SEARCH_HEIGHT + tokens::GAP + CHIP_HEIGHT + tokens::GAP + rows_height(rows)
+/// The section's height with these `rows` under the search field and the chips, and with the
+/// line of a spoken phrase when it shows (`phrase_line`).
+pub fn section_height(rows: &[Row], phrase_line: bool) -> f32 {
+    let line = match phrase_line {
+        true => PHRASE_LINE_HEIGHT + tokens::GAP,
+        false => 0.0,
+    };
+    SEARCH_HEIGHT + tokens::GAP + line + CHIP_HEIGHT + tokens::GAP + rows_height(rows)
+}
+
+/// The microphone button's icon and what a click on it does, its tooltip and its name for
+/// assistive technology; `None`: no button.
+pub fn mic_button(mic: Mic) -> Option<(Lucide, String)> {
+    Some(match mic {
+        Mic::Absent => return None,
+        Mic::NeedsSetup => (Lucide::Mic, t!("launcher.section.mic_set_up")),
+        Mic::Idle => (Lucide::Mic, t!("launcher.section.mic_say")),
+        Mic::Listening => (Lucide::CircleStop, t!("launcher.section.mic_stop")),
+        Mic::Decoding => (Lucide::Mic, t!("settings.dictation.voice_phrase_decoding")),
+    })
+}
+
+/// The line under the search field: what the microphone does, else the `reason` why the last
+/// phrase gave no text.
+pub fn phrase_line(mic: Mic, reason: Option<&str>) -> Option<String> {
+    match mic {
+        Mic::Absent => None,
+        Mic::Listening => Some(t!("settings.dictation.voice_phrase_listening")),
+        Mic::Decoding => Some(t!("settings.dictation.voice_phrase_decoding")),
+        Mic::NeedsSetup | Mic::Idle => reason.map(str::to_string),
+    }
 }
 
 /// The index in `rows` of the row that holds tile `tile`.
@@ -355,7 +386,6 @@ pub fn fails(result: &Result<(), OpenError>) -> Option<bool> {
 mod tests {
     use std::time::UNIX_EPOCH;
 
-    use toolcrab_ui::Lucide;
     use toolcrab_ui::feature::{Run, Toggle};
 
     use super::*;
@@ -777,10 +807,10 @@ mod tests {
         let state = Row::State(StateLine::Looking);
         let head = SEARCH_HEIGHT + CHIP_HEIGHT + 2.0 * tokens::GAP;
         assert_eq!(
-            section_height(std::slice::from_ref(&state)),
+            section_height(std::slice::from_ref(&state), false),
             head + tokens::EMPTY_STATE_HEIGHT
         );
-        assert_eq!(section_height(&home), head + rows_height(&home));
+        assert_eq!(section_height(&home, false), head + rows_height(&home));
         assert_eq!(
             rows_height(&[Row::Tiles(0..2), state]),
             TILE_HEIGHT + TILE_GAP + tokens::EMPTY_STATE_HEIGHT,
@@ -873,5 +903,52 @@ mod tests {
             assert_eq!(fails(&Err(error)), Some(true));
         }
         assert_eq!(fails(&Err(OpenError::NotRunning)), None);
+    }
+
+    #[test]
+    fn each_microphone_state_has_its_button_and_its_line() {
+        let listening = Some("Listening… Click to stop");
+        let decoding = "Recognizing the phrase…";
+        for (mic, button, line, line_after_failure) in [
+            (Mic::Absent, None, None, None),
+            (
+                Mic::NeedsSetup,
+                Some((Lucide::Mic, "Set up dictation")),
+                None,
+                Some("why"),
+            ),
+            (
+                Mic::Idle,
+                Some((Lucide::Mic, "Say what to find")),
+                None,
+                Some("why"),
+            ),
+            (
+                Mic::Listening,
+                Some((Lucide::CircleStop, "Stop listening")),
+                listening,
+                listening,
+            ),
+            (
+                Mic::Decoding,
+                Some((Lucide::Mic, decoding)),
+                Some(decoding),
+                Some(decoding),
+            ),
+        ] {
+            let button = button.map(|(icon, label)| (icon, label.to_string()));
+            assert_eq!(mic_button(mic), button, "{mic:?}");
+            assert_eq!(phrase_line(mic, None).as_deref(), line, "{mic:?}");
+            let after = phrase_line(mic, Some("why"));
+            assert_eq!(after.as_deref(), line_after_failure, "{mic:?}");
+        }
+    }
+
+    #[test]
+    fn the_phrase_line_adds_its_height_and_one_gap() {
+        for rows in [vec![], vec![Row::Heading(Group::All), Row::Tiles(0..1)]] {
+            let more = section_height(&rows, true) - section_height(&rows, false);
+            assert_eq!(more, PHRASE_LINE_HEIGHT + tokens::GAP);
+        }
     }
 }

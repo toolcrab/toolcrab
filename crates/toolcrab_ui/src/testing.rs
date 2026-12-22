@@ -1,18 +1,20 @@
-//! A quiet `Host`, a registry of fake selection actions and a shared fake pasteboard for UI
-//! tests (feature `test-support`; not part of the app).
+//! A quiet `Host`, a registry of fake selection actions, a shared fake pasteboard and a fake
+//! phrase source for UI tests (feature `test-support`; not part of the app).
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, Global};
+use gpui::{App, Global, Subscription};
 use toolcrab_core::{CommandSpec, Effect, Settings, validate_args};
 use toolcrab_platform::keeper::{Board, Earlier};
 use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 use crate::copy::OpenBoard;
-use crate::feature::{Action, FeatureUi, Run, SelectionAction, UiRegistry};
+use crate::feature::{Action, FeatureUi, OnChange, Run, SelectionAction, UiRegistry};
 use crate::host::Host;
+use crate::phrase::{Hearing, Offer, PhraseSource, Phrases};
 
 /// The settings the quiet host gives; set it as a global next to the host.
 pub struct TestSettings(pub Settings);
@@ -144,5 +146,93 @@ impl Pasteboard for SharedBoard {
 
     fn kept_earlier(&self, count: i64) -> Option<Earlier> {
         self.0.kept_earlier(count)
+    }
+}
+
+/// A phrase source that hears what the test says, with one slot as the real one has.
+pub struct FakePhrases {
+    pub offer: Cell<Offer>,
+    /// Whether the next starts are refused at once, with "blocked".
+    pub refuse: Cell<bool>,
+    next: Cell<u64>,
+    /// The owner of the phrase and where it is.
+    pub slot: RefCell<Option<(u64, Hearing)>>,
+    calls: RefCell<Vec<String>>,
+    observers: RefCell<Vec<OnChange>>,
+}
+
+impl FakePhrases {
+    /// Installs one that is ready to hear.
+    pub fn install(cx: &mut App) -> Rc<Self> {
+        let fake = Rc::new(Self {
+            offer: Cell::new(Offer::Ready),
+            refuse: Cell::new(false),
+            next: Cell::new(0),
+            slot: RefCell::new(None),
+            calls: RefCell::default(),
+            observers: RefCell::default(),
+        });
+        cx.set_global(Phrases(fake.clone()));
+        fake
+    }
+
+    /// Moves the phrase in the slot on.
+    pub fn now(&self, hearing: Hearing) {
+        self.slot.borrow_mut().as_mut().expect("a phrase").1 = hearing;
+    }
+
+    /// Tells the observers, as after a change.
+    pub fn tell(&self, cx: &mut App) {
+        let observers = self.observers.borrow().clone();
+        for on_change in observers {
+            on_change(cx);
+        }
+    }
+
+    /// What was asked since the last look.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.take()
+    }
+}
+
+impl PhraseSource for FakePhrases {
+    fn offer(&self, _: &App) -> Offer {
+        self.offer.get()
+    }
+
+    fn set_up(&self, _: &mut App) {
+        self.calls.borrow_mut().push("set up".into());
+    }
+
+    fn start(&self, _: &mut App) -> Result<u64, String> {
+        if self.refuse.get() {
+            return Err("blocked".into());
+        }
+        self.next.set(self.next.get() + 1);
+        let owner = self.next.get();
+        *self.slot.borrow_mut() = Some((owner, Hearing::Listening));
+        self.calls.borrow_mut().push(format!("start {owner}"));
+        Ok(owner)
+    }
+
+    fn hearing(&self, owner: u64, _: &App) -> Hearing {
+        match &*self.slot.borrow() {
+            Some((of, hearing)) if *of == owner => hearing.clone(),
+            _ => Hearing::Dropped,
+        }
+    }
+
+    fn stop(&self, owner: u64, _: &mut App) {
+        self.calls.borrow_mut().push(format!("stop {owner}"));
+    }
+
+    fn cancel(&self, owner: u64, _: &mut App) {
+        self.calls.borrow_mut().push(format!("cancel {owner}"));
+        self.slot.borrow_mut().take_if(|(of, _)| *of == owner);
+    }
+
+    fn observe(&self, on_change: OnChange, _: &mut App) -> Option<Subscription> {
+        self.observers.borrow_mut().push(on_change);
+        None
     }
 }

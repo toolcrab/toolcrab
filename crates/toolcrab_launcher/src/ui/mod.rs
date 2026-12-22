@@ -1,7 +1,8 @@
 //! The "Apps" section (gpui + gpui-component): a search field over a grid of tiles, the same in
 //! the popover, the island and the main window. A click on an app's tile opens it through
 //! `Launcher`, one on a tile of Toolcrab's own actions runs it through the `UiRegistry`; the keys
-//! are optional extras. Only the rows in view are built, and only their
+//! are optional extras. The microphone button in the field fills it with one spoken phrase
+//! (`Phrase`), which opens nothing by itself. Only the rows in view are built, and only their
 //! icons are loaded.
 
 pub mod contract;
@@ -27,8 +28,11 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_platform::AppId;
 use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
+use toolcrab_ui::phrase::{self, Mic, Phrase};
 use toolcrab_ui::rows::Rows;
-use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, host, t, tokens};
+use toolcrab_ui::{
+    CloseSection, Lucide, Presentation, Section, host, labelled_icon_button, t, tokens,
+};
 
 use crate::service::SourceId;
 use crate::service::launcher::{Launcher, Snapshot};
@@ -40,6 +44,7 @@ const ICON_SIZE: f32 = 40.0;
 /// Sharp at 2×.
 const ICON_PIXELS: u32 = 80;
 const NAME_SIZE: f32 = 12.0;
+const MIC_SIZE: f32 = 28.0;
 const CHIP_MIN_WIDTH: f32 = 64.0;
 const CHIP_MAX_WIDTH: f32 = 160.0;
 const NAME_LINE: f32 = 15.0;
@@ -139,7 +144,7 @@ impl LauncherModel {
         let (actions, filter) = (offered(cx), Filter::default());
         let tiles = logic::tiles(&snapshot, &actions, &snapshot.usage, filter, "", now);
         let state = logic::state_line(&snapshot, filter, "", tiles.len());
-        logic::section_height(&logic::rows(&tiles, logic::columns(width), state))
+        logic::section_height(&logic::rows(&tiles, logic::columns(width), state), false)
     }
 
     /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
@@ -220,7 +225,7 @@ pub fn section(
         title_key: toolcrab_ui::key!("launcher.section.title"),
         icon: Lucide::LayoutGrid.into(),
         view: view.into(),
-        height: Rc::new(move |cx| logic::section_height(height_view.read(cx).rows.keys())),
+        height: Rc::new(move |cx| height_view.read(cx).height(cx)),
         focus: Rc::new(move |window, cx| {
             focus_view.update(cx, |section, cx| section.focus_field(window, cx));
         }),
@@ -259,6 +264,12 @@ pub struct LauncherSection {
     opened_at: Option<Instant>,
     /// The last key-down of Enter, until its release.
     enter_down_at: Option<Instant>,
+    phrase: Phrase,
+    /// Why the last phrase gave no text, until the next typing, click on the microphone or
+    /// opening.
+    phrase_reason: Option<String>,
+    /// Ends the listening once the section is no longer drawn (`shown` goes).
+    _hidden: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -300,6 +311,14 @@ impl LauncherSection {
         for ui in uis.iter() {
             subscriptions.extend(ui.observe_quick(on_change.clone(), cx));
         }
+        if let Some(source) = phrase::source(cx) {
+            let this = cx.weak_entity();
+            let on_change = Rc::new(move |cx: &mut App| {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            });
+            subscriptions.extend(source.observe(on_change, cx));
+        }
+        subscriptions.push(cx.on_release(|this, cx| this.phrase.cancel(cx)));
         let width = host::expected_width(cx, presentation, None);
         let mut section = Self {
             model,
@@ -320,10 +339,52 @@ impl LauncherSection {
             shown: None,
             opened_at: None,
             enter_down_at: None,
+            phrase: Phrase::default(),
+            phrase_reason: None,
+            _hidden: None,
             _subscriptions: subscriptions,
         };
         section.sort(cx);
         section
+    }
+
+    fn height(&self, cx: &App) -> f32 {
+        logic::section_height(self.rows.keys(), self.phrase_line(cx).is_some())
+    }
+
+    fn phrase_line(&self, cx: &App) -> Option<String> {
+        logic::phrase_line(self.phrase.mic(cx), self.phrase_reason.as_deref())
+    }
+
+    /// Drops the phrase, also one that is heard now, and the reason of the last failure.
+    fn end_phrase(&mut self, cx: &mut App) {
+        self.phrase.cancel(cx);
+        self.phrase_reason = None;
+    }
+
+    /// Searches for the phrase this section's microphone heard, or keeps why nothing came.
+    fn take_phrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(result) = self.phrase.take(cx) else {
+            return;
+        };
+        match result {
+            Ok(text) => {
+                // `set_value` emits no change event.
+                self.search
+                    .update(cx, |search, cx| search.set_value(text, window, cx));
+                let query = self.search.read(cx).value().to_string();
+                self.search_for(query, cx);
+            }
+            Err(reason) => self.phrase_reason = Some(reason),
+        }
+        // For the island, which read this section's height before.
+        window.request_animation_frame();
+    }
+
+    fn click_mic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_field(window, cx);
+        self.phrase_reason = self.phrase.click(cx).err();
+        cx.notify();
     }
 
     /// Takes the actions offered now; true when they changed, and the tiles with them.
@@ -386,6 +447,7 @@ impl LauncherSection {
 
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
         self.query = query;
+        self.phrase_reason = None;
         self.sort(cx);
         cx.notify();
     }
@@ -451,6 +513,7 @@ impl LauncherSection {
                 .update(cx, |model, cx| model.open(&tile.key, tile.title, cx)),
         }
         if !stays {
+            self.end_phrase(cx);
             self.clear(window, cx);
         } else if self.follow_actions(cx) {
             cx.notify();
@@ -582,6 +645,59 @@ impl LauncherSection {
                 }
             }))
             .into_any_element()
+    }
+
+    /// The microphone button at the right end of the search field.
+    fn render_mic(&self, mic: Mic, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (icon, label) = logic::mic_button(mic)?;
+        let button = labelled_icon_button("launcher-mic", icon, label.clone())
+            .debug_selector(|| "launcher-mic".into())
+            .small()
+            .size(px(MIC_SIZE))
+            .tooltip(toolcrab_ui::tooltip::text(label))
+            .tab_stop(true)
+            .loading(mic == Mic::Decoding)
+            .when(mic == Mic::Listening, |button| button.danger())
+            .on_click(cx.listener(|this, _, window, cx| this.click_mic(window, cx)));
+        // A press on a loading button never reaches the section, and would take the keyboard.
+        let press = cx.listener(|this, _, window, cx| {
+            this.focus_field(window, cx);
+            window.prevent_default();
+        });
+        Some(
+            div()
+                .flex_none()
+                .capture_any_mouse_down(press)
+                .child(button),
+        )
+    }
+
+    /// What the microphone does or why the last phrase gave no text, cut to one line; the
+    /// tooltip has all of it.
+    fn render_phrase_line(&self, mic: Mic, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let text = SharedString::from(self.phrase_line(cx)?);
+        let theme = cx.theme();
+        let color = match mic {
+            Mic::Listening | Mic::Decoding => theme.foreground,
+            _ => theme.danger,
+        };
+        Some(
+            div()
+                .debug_selector(|| "launcher-phrase-line".into())
+                .id("launcher-phrase-line")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .flex_none()
+                .h(px(logic::PHRASE_LINE_HEIGHT))
+                .line_height(px(logic::PHRASE_LINE_HEIGHT))
+                .text_size(px(tokens::TEXT_BODY))
+                .text_color(color)
+                .truncate()
+                .child(text.clone())
+                .tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(&text)).build(window, cx)
+                }),
+        )
     }
 
     /// One row of equal height that wraps should more chips not fit; the chosen one is filled and
@@ -724,10 +840,14 @@ impl Render for LauncherSection {
         if self.shown.replace(shown.entity_id()) != Some(shown.entity_id()) {
             self.model.read(cx).launcher.refresh();
             self.filter = Filter::default();
+            self.end_phrase(cx);
+            self._hidden = Some(cx.observe_release(&shown, |this, _, cx| this.end_phrase(cx)));
             self.sort(cx);
             // For the island, as below.
             window.request_animation_frame();
         }
+        self.take_phrase(window, cx);
+        let mic = self.phrase.mic(cx);
         let placeholder = placeholder(self.filter);
         if placeholder != self.placeholder {
             self.placeholder = placeholder.clone();
@@ -808,11 +928,13 @@ impl Render for LauncherSection {
             .gap(px(tokens::GAP))
             .child(measure)
             .child(
-                div()
-                    .flex_none()
-                    .h(px(logic::SEARCH_HEIGHT))
-                    .child(Input::new(&self.search).cleanable(true)),
+                div().flex_none().h(px(logic::SEARCH_HEIGHT)).child(
+                    Input::new(&self.search)
+                        .cleanable(true)
+                        .when_some(self.render_mic(mic, cx), Input::suffix),
+                ),
             )
+            .children(self.render_phrase_line(mic, cx))
             .child(self.render_chips(cx))
             .child(body)
     }
@@ -831,7 +953,8 @@ mod tests {
     use toolcrab_core::Command;
     use toolcrab_ui::feature::{Done, FeatureUi, Run, Toggle};
     use toolcrab_ui::host::Host;
-    use toolcrab_ui::testing::quiet_host;
+    use toolcrab_ui::phrase::{Hearing, Offer};
+    use toolcrab_ui::testing::{FakePhrases, quiet_host};
 
     use crate::service::launcher::FRESH;
     use crate::service::launcher::tests::{ByHand, FakeSystem};
@@ -1960,9 +2083,7 @@ mod tests {
             let view = rig.view.clone();
             // Twice: the columns follow the width one frame later.
             for _ in 0..2 {
-                let height = rig
-                    .window
-                    .read(|cx| logic::section_height(view.read(cx).rows.keys()));
+                let height = rig.window.read(|cx| view.read(cx).height(cx));
                 rig.window.simulate_resize(size(px(width), px(height)));
                 rig.window.run_until_parked();
                 rig.window.update(|window, _| window.refresh());
@@ -1980,11 +2101,247 @@ mod tests {
             let first = bounds("launcher-All-org.a.mail");
             assert_eq!(first.origin.y, px(LIST_TOP + logic::HEADING_HEIGHT));
             let last = bounds("launcher-All-z");
-            let height = rig
-                .window
-                .read(|cx| logic::section_height(view.read(cx).rows.keys()));
+            let height = rig.window.read(|cx| view.read(cx).height(cx));
             assert_eq!(last.bottom(), px(height), "{width}: neither cut nor spare");
         }
+    }
+
+    /// A ready section with a source of phrases.
+    fn with_phrases(name: &str, cx: &mut TestAppContext) -> (Rig, Rc<FakePhrases>) {
+        let fake = cx.update(FakePhrases::install);
+        (Rig::ready(name, Presentation::Window, cx), fake)
+    }
+
+    impl Rig {
+        fn mic(&mut self) -> Mic {
+            self.window.read(|cx| self.view.read(cx).phrase.mic(cx))
+        }
+
+        fn click_mic(&mut self) {
+            let center = self.window.debug_bounds("launcher-mic").expect("drawn");
+            self.click(center.center().x.into(), center.center().y.into());
+        }
+
+        /// Moves the phrase heard now on, as the source does.
+        fn hears(&mut self, fake: &FakePhrases, hearing: Hearing) {
+            fake.now(hearing);
+            self.tell(fake);
+        }
+
+        fn tell(&mut self, fake: &FakePhrases) {
+            self.window.update(|_, cx| fake.tell(cx));
+            self.work();
+        }
+
+        /// The line under the field, which is drawn when there is one.
+        fn phrase_line(&mut self) -> Option<String> {
+            let line = self.window.read(|cx| self.view.read(cx).phrase_line(cx));
+            let drawn = self.window.debug_bounds("launcher-phrase-line").is_some();
+            assert_eq!(drawn, line.is_some());
+            line
+        }
+    }
+
+    fn heard(text: &str) -> Hearing {
+        Hearing::Done(Ok(text.into()))
+    }
+
+    fn not_heard(why: &str) -> Hearing {
+        Hearing::Done(Err(why.into()))
+    }
+
+    const LISTENING: &str = "Listening… Click to stop";
+
+    #[gpui::test]
+    fn the_microphone_stands_at_the_edge_and_only_while_phrases_are_offered(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-place", cx);
+        let place = rig.window.debug_bounds("launcher-mic").expect("drawn");
+        assert_eq!(place.size, size(px(MIC_SIZE), px(MIC_SIZE)));
+        assert!(place.top() >= px(0.0) && place.bottom() <= px(logic::SEARCH_HEIGHT));
+        rig.window.simulate_input("zed");
+        assert_eq!(rig.window.debug_bounds("launcher-mic"), Some(place));
+        rig.click(f32::from(place.left()) - 14.0, logic::SEARCH_HEIGHT / 2.0);
+        assert_eq!(rig.state().0, "", "Clear is before it");
+        assert_eq!(fake.calls(), [] as [&str; 0]);
+        fake.offer.set(Offer::Absent);
+        rig.tell(&fake);
+        assert_eq!(rig.window.debug_bounds("launcher-mic"), None);
+        fake.offer.set(Offer::NeedsSetup);
+        rig.tell(&fake);
+        assert_eq!(rig.window.debug_bounds("launcher-mic"), Some(place));
+        rig.click_mic();
+        assert_eq!(fake.calls(), ["set up"]);
+        assert_eq!(rig.phrase_line(), None);
+    }
+
+    #[gpui::test]
+    fn a_phrase_replaces_the_text_selects_the_first_tile_and_opens_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-heard", cx);
+        rig.window.simulate_input("zed");
+        rig.click_mic();
+        assert_eq!(
+            (rig.mic(), rig.phrase_line()),
+            (Mic::Listening, Some(LISTENING.into()))
+        );
+        rig.window.simulate_input("s");
+        assert_eq!(rig.state().0, "zeds", "typed while it listens");
+        assert_eq!(rig.mic(), Mic::Listening);
+        rig.keys("backspace backspace backspace backspace right right");
+        assert_eq!(rig.state().1, 2);
+        rig.hears(&fake, heard("Siri."));
+        let siri = vec!["com.siri.one".into(), "com.siri.two".into()];
+        assert_eq!(rig.state(), ("Siri.".into(), 0, siri));
+        assert_eq!((rig.mic(), rig.phrase_line()), (Mic::Idle, None));
+        assert!(rig.launched().is_empty() && rig.ran().is_empty());
+        assert!(fake.slot.borrow().is_none(), "the source keeps no text");
+        rig.keys("enter");
+        assert_eq!(rig.launched(), ["com.siri.one"]);
+    }
+
+    #[gpui::test]
+    fn a_second_click_stops_and_one_while_decoding_does_nothing(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-stop", cx);
+        rig.click_mic();
+        assert!(rig.field_focused(), "start");
+        rig.click_mic();
+        assert!(rig.field_focused(), "stop");
+        assert_eq!(fake.calls(), ["start 1", "stop 1"]);
+        rig.hears(&fake, Hearing::Decoding);
+        let decoding = Some("Recognizing the phrase…".to_string());
+        assert_eq!(
+            (rig.mic(), rig.phrase_line()),
+            (Mic::Decoding, decoding.clone())
+        );
+        rig.window.update(|window, cx| window.blur(cx));
+        rig.click_mic();
+        assert!(rig.field_focused(), "decoding");
+        assert_eq!(fake.calls(), [] as [&str; 0]);
+        assert_eq!((rig.mic(), rig.phrase_line()), (Mic::Decoding, decoding));
+        rig.hears(&fake, heard("mail"));
+        rig.window.simulate_input("s");
+        assert_eq!(rig.state().0, "mails", "typed on after the phrase");
+    }
+
+    #[gpui::test]
+    fn no_text_keeps_the_typed_one_and_says_why_until_the_next_step(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-nothing", cx);
+        rig.window.simulate_input("ze");
+        for why in ["nothing heard", "busy", "no microphone"] {
+            rig.click_mic();
+            assert_eq!(
+                rig.phrase_line(),
+                Some(LISTENING.into()),
+                "a click ends the reason"
+            );
+            rig.hears(&fake, not_heard(why));
+            assert_eq!(rig.phrase_line(), Some(why.into()));
+            assert_eq!(rig.state(), ("ze".into(), 0, vec!["z".into()]));
+        }
+        rig.window.simulate_input("d");
+        assert_eq!(rig.phrase_line(), None, "typing ends it");
+        fake.refuse.set(true);
+        rig.click_mic();
+        assert_eq!(
+            (rig.mic(), rig.phrase_line()),
+            (Mic::Idle, Some("blocked".into()))
+        );
+        rig.reopen();
+        assert_eq!((rig.state().0, rig.phrase_line()), ("zed".into(), None));
+        rig.click_mic();
+        rig.keys("escape");
+        assert_eq!((rig.state().0, rig.phrase_line()), ("".into(), None));
+    }
+
+    #[gpui::test]
+    fn hiding_the_section_ends_the_listening_and_drops_a_late_text(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-hidden", cx);
+        rig.window.simulate_input("zed");
+        rig.click_mic();
+        rig.surface.update(&mut rig.window, |surface, cx| {
+            surface.shown = false;
+            cx.notify();
+        });
+        rig.window.run_until_parked();
+        assert_eq!(
+            fake.calls(),
+            ["start 1", "cancel 1"],
+            "at once, not at the next opening"
+        );
+        *fake.slot.borrow_mut() = Some((1, heard("mail")));
+        rig.tell(&fake);
+        rig.reopen();
+        assert_eq!((rig.mic(), rig.phrase_line()), (Mic::Idle, None));
+        assert_eq!(rig.state(), ("zed".into(), 0, vec!["z".into()]));
+        rig.click_mic();
+        rig.window.update(|window, _| window.remove_window());
+        rig.window.run_until_parked();
+        assert_eq!(fake.calls(), ["start 2", "cancel 2"], "the window closed");
+    }
+
+    #[gpui::test]
+    fn a_released_section_ends_its_listening(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-released", cx);
+        let model = rig.model.clone();
+        rig.window.update(|window, cx| {
+            let close: CloseSection = Rc::new(|_, _| {});
+            let never_drawn =
+                cx.new(|cx| LauncherSection::new(model, close, Presentation::Island, window, cx));
+            never_drawn.update(cx, |section, cx| section.click_mic(window, cx));
+            assert_eq!(fake.calls(), ["start 1"]);
+        });
+        assert_eq!(fake.calls(), ["cancel 1"]);
+    }
+
+    #[gpui::test]
+    fn opening_an_app_ends_the_listening(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-open", cx);
+        rig.click_mic();
+        rig.keys("enter");
+        assert_eq!(rig.launched(), ["org.a.mail"]);
+        assert_eq!(fake.calls(), ["start 1", "cancel 1"]);
+        assert_eq!((rig.mic(), rig.phrase_line()), (Mic::Idle, None));
+    }
+
+    #[gpui::test]
+    fn of_two_fields_only_the_one_clicked_gets_the_text(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-two", cx);
+        let mut other = Phrase::default();
+        rig.window.update(|_, cx| other.click(cx)).unwrap();
+        rig.hears(&fake, heard("other"));
+        assert_eq!((rig.state().0, rig.mic()), ("".into(), Mic::Idle));
+        let taken = rig.window.update(|_, cx| other.take(cx));
+        assert_eq!(taken, Some(Ok("other".into())));
+        rig.click_mic();
+        fake.now(heard("zed"));
+        assert_eq!(rig.window.update(|_, cx| other.take(cx)), None);
+        rig.tell(&fake);
+        assert_eq!(rig.state().0, "zed");
+    }
+
+    #[gpui::test]
+    fn a_phrase_keeps_the_chosen_filter(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-filter", cx);
+        rig.fake(|fake| fake.offered = vec![action("fake.mail", "Mail awake", None)]);
+        rig.click_chip(Filter::Actions);
+        rig.click_mic();
+        rig.hears(&fake, heard("Mail."));
+        assert_eq!(rig.filter(), Filter::Actions);
+        assert_eq!(rig.state().2, ["action:fake.mail"]);
+    }
+
+    #[gpui::test]
+    fn the_phrase_line_moves_the_list_down_by_its_height(cx: &mut TestAppContext) {
+        let (mut rig, _fake) = with_phrases("launcher-ui-mic-height", cx);
+        let height = |rig: &mut Rig| rig.window.read(|cx| rig.view.read(cx).height(cx));
+        let before = (rig.chip(Filter::All).top(), height(&mut rig));
+        rig.click_mic();
+        let more = logic::PHRASE_LINE_HEIGHT + tokens::GAP;
+        let after = (rig.chip(Filter::All).top(), height(&mut rig));
+        assert_eq!(after, (before.0 + px(more), before.1 + more));
     }
 
     #[test]
