@@ -2521,7 +2521,7 @@ fn device_id(device: &IMMDevice) -> Option<String> {
 }
 
 /// The text of a string the COM allocator gave; it is freed.
-fn take(text: PWSTR) -> Option<String> {
+pub(super) fn take(text: PWSTR) -> Option<String> {
     // SAFETY: a NUL-terminated string from the COM allocator, read once and then freed once.
     unsafe {
         let read = text.to_string().ok();

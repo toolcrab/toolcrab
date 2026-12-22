@@ -18,7 +18,6 @@ pub struct AppListing {
 
 /// `apps` in their order, with trimmed texts, without the ones that have no name, and with one
 /// entry per id: the first.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn tidy(apps: Vec<AppListing>) -> Vec<AppListing> {
     let mut ids = HashSet::new();
     apps.into_iter()

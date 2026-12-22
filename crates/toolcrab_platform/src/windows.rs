@@ -3,14 +3,18 @@
 //! hotkeys live on their own thread, a paste is a synthetic Ctrl+V, keep awake is a power
 //! request and the island is GPUI's pop-up window made a layered, never-activated overlay. The
 //! screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers, the clipboard's
-//! formats, the naming of apps, the machine load's arithmetic, the process table's rules, the
-//! colour loupe's rules, the settings pages, the media sessions' names, the sound model, the
-//! per-app volume's rules, the overlay's rules, the selection reader's rules and the key and app
-//! watches' rules are plain Rust, so they build and are tested on every OS; `shell`,
-//! `monitors`, `hotkeys`, `paste`, `caret`, `clipboard`, `apps`, `imaging`, `awake`, `sampler`,
-//! `processes`, `autostart`, `color`, `audio`, `audio_boost`, `overlay`, `selection` (with UI
-//! Automation), `watches` and `console` (its Win32 half) talk to Win32, `media` to WinRT.
+//! formats, the naming of apps, the app list's rules, the machine load's arithmetic, the
+//! process table's rules, the colour loupe's rules, the settings pages, the media sessions'
+//! names, the sound model, the per-app volume's rules, the overlay's rules, the selection
+//! reader's rules and the key and app watches' rules are plain Rust, so they build and are
+//! tested on every OS; `shell`, `monitors`, `hotkeys`, `paste`, `caret`, `clipboard`, `apps`,
+//! `app_list`, `imaging`, `awake`, `sampler`, `processes`, `autostart`, `color`, `audio`,
+//! `audio_boost`, `overlay`, `selection` (with UI Automation), `watches` and `console` (its
+//! Win32 half) talk to Win32, `media` to WinRT.
 
+#[cfg(target_os = "windows")]
+pub(crate) mod app_list;
+pub mod app_list_model;
 pub mod app_names;
 #[cfg(target_os = "windows")]
 pub(crate) mod apps;
@@ -194,11 +198,21 @@ fn on_shell_thread(
     what: &str,
     call: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
 ) -> anyhow::Result<()> {
+    on_shell_thread_within(what, std::time::Duration::from_secs(2), call).map(|_| ())
+}
+
+/// Runs `call` like [`on_shell_thread`] and gives its value; `None` when it is still at it
+/// after `wait`.
+#[cfg(target_os = "windows")]
+fn on_shell_thread_within<T: Send + 'static>(
+    what: &str,
+    wait: std::time::Duration,
+    call: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<Option<T>> {
     use ::windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
     use std::sync::mpsc;
-    use std::time::Duration;
     let (sender, receiver) = mpsc::channel();
     // Shell calls pump window messages, which on the UI thread re-enter GPUI's window procedure
     // while it is borrowed (a panic there aborts the app), so they run on their own thread.
@@ -215,9 +229,12 @@ fn on_shell_thread(
             }
         })
         .map_err(|error| anyhow::anyhow!("could not start opening {what}: {error}"))?;
-    match receiver.recv_timeout(Duration::from_secs(2)) {
-        Ok(result) => result,
-        Err(_) => Ok(()),
+    match receiver.recv_timeout(wait) {
+        Ok(result) => result.map(Some),
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            anyhow::bail!("the shell gave no answer about {what}")
+        }
     }
 }
 

@@ -414,6 +414,7 @@ fn probe() -> Capabilities {
         capture_hiding: crate::windows::overlay::capture_support(),
         caret_position: Support::Available,
         app_activation: crate::windows::clipboard_support(),
+        app_list: Support::Available,
         system_sound: crate::windows::sound_support(),
         selection_copy: crate::windows::selection::support(),
         ..Capabilities::NONE
@@ -868,9 +869,16 @@ mod tests {
     }
 
     #[test]
-    fn the_app_list_is_offered_on_macos_and_linux_and_refused_as_unsupported_elsewhere() {
+    fn the_app_list_is_offered_on_macos_linux_and_windows_and_refused_as_unsupported_elsewhere() {
         let offered = capabilities().offers(Some(Capability::AppList));
-        assert_eq!(offered, cfg!(any(target_os = "macos", target_os = "linux")));
+        assert_eq!(
+            offered,
+            cfg!(any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
+            ))
+        );
         assert_eq!(Capability::AppList.requires(), None);
         if !offered {
             let app = crate::AppId::new(crate::AppIdKind::Desktop, "org.mozilla.firefox");
@@ -1111,6 +1119,7 @@ mod tests {
                 homebrew: Support::Absent,
                 caret_position: Support::Absent,
                 app_activation: Support::Absent,
+                app_list: Support::Absent,
                 system_sound: Support::Absent,
                 ..capabilities()
             };

@@ -999,6 +999,9 @@ pub fn installed_apps() -> Result<Vec<AppListing>> {
     return Ok(app_list::tidy(linux::app_list::installed_apps()));
 
     #[cfg(target_os = "windows")]
+    return Ok(app_list::tidy(windows::app_list::installed_apps()?));
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Err(Unsupported("listing the installed apps").into())
 }
 
@@ -1017,6 +1020,9 @@ pub fn launch_app(app: &AppId) -> Result<()> {
     return linux::app_list::launch_app(app);
 
     #[cfg(target_os = "windows")]
+    return windows::app_list::launch_app(app);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = app;
         Err(Unsupported("starting an app").into())
