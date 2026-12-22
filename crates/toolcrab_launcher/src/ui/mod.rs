@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Image, ImageFormat, KeyBinding,
-    KeyDownEvent, KeyUpEvent, NoAction, ObjectFit, Role, SharedString, Subscription, Window,
-    actions, canvas, div, img, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, Focusable, FontWeight, Image, ImageFormat,
+    KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, NoAction, ObjectFit, Role, SharedString,
+    Subscription, Window, actions, canvas, div, img, px,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -218,9 +218,7 @@ pub fn section(
         focus: Rc::new(move |window, cx| {
             focus_view.update(cx, |section, cx| {
                 section.model.read(cx).launcher.refresh();
-                section
-                    .search
-                    .update(cx, |search, cx| search.focus(window, cx));
+                section.focus_field(window, cx);
             });
         }),
         preferred_width: None,
@@ -361,6 +359,13 @@ impl LauncherSection {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.search_for(String::new(), cx);
+    }
+
+    fn focus_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search.focus_handle(cx).is_focused(window) {
+            self.search
+                .update(cx, |search, cx| search.focus(window, cx));
+        }
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
@@ -655,6 +660,15 @@ impl Render for LauncherSection {
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
+            // A press anywhere in the section leaves the keyboard with the field; without this
+            // the surface around the section, focusable too, takes it.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus_field(window, cx);
+                    window.prevent_default();
+                }),
+            )
             .relative()
             .size_full()
             .gap(px(tokens::GAP))
@@ -674,9 +688,10 @@ mod tests {
     use super::*;
 
     use gpui::{
-        Global, InputEvent as _, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+        FocusHandle, Global, InputEvent as _, Keystroke, MouseDownEvent, MouseUpEvent, Pixels,
         Point, TestAppContext, VisualTestContext, point, size,
     };
+    use gpui_component::Root;
     use serde_json::json;
     use toolcrab_core::Command;
     use toolcrab_ui::feature::{Done, FeatureUi, Run, Toggle};
@@ -767,6 +782,22 @@ mod tests {
         }
     }
 
+    /// The section as a surface shows it: in a window's `Root`, under an element that takes the
+    /// focus of a press nobody else took.
+    struct Surface {
+        focus: FocusHandle,
+        section: Entity<LauncherSection>,
+    }
+
+    impl Render for Surface {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .child(self.section.clone())
+        }
+    }
+
     struct Rig {
         system: FakeSystem,
         service: ByHand,
@@ -803,10 +834,17 @@ mod tests {
                 LauncherModel::new(service.launcher.clone(), cx)
             });
             let shown = model.clone();
+            let mut view = None;
             let handle = cx.open_window(size(px(308.0), px(400.0)), |window, cx| {
-                LauncherSection::new(shown, Rc::new(|_, _| {}), presentation, window, cx)
+                let section = cx.new(|cx| {
+                    LauncherSection::new(shown, Rc::new(|_, _| {}), presentation, window, cx)
+                });
+                view = Some(section.clone());
+                let focus = cx.focus_handle();
+                let surface = cx.new(|_| Surface { focus, section });
+                Root::new(surface, window, cx)
             });
-            let view = handle.root(cx).unwrap();
+            let view = view.unwrap();
             let mut window = VisualTestContext::from_window(handle.into(), cx);
             window.update(|window, cx| {
                 window.activate_window();
@@ -929,6 +967,13 @@ mod tests {
             self.window.read(|cx| cx.global::<PanelsClosed>().0)
         }
 
+        fn field_focused(&mut self) -> bool {
+            self.window.update(|window, cx| {
+                let field = self.view.read(cx).search.focus_handle(cx);
+                field.is_focused(window)
+            })
+        }
+
         /// The typed text, the selected tile and the tiles' keys.
         fn state(&mut self) -> (String, usize, Vec<String>) {
             self.window.read(|cx| {
@@ -986,6 +1031,35 @@ mod tests {
     fn first_row(column: usize, headings: usize) -> (f32, f32) {
         let top = logic::SEARCH_HEIGHT + tokens::GAP + headings as f32 * logic::HEADING_HEIGHT;
         (50.0 + 104.0 * column as f32, top + 40.0)
+    }
+
+    #[gpui::test]
+    fn the_field_keeps_the_keyboard_after_any_click_in_the_section(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-focus", Presentation::Window, cx);
+        rig.fake(|fake| fake.offered = vec![action("fake.awake", "Mail awake", Some(false))]);
+        rig.window.simulate_input("mail");
+        let (app, toggle) = (first_row(0, 0), first_row(1, 0));
+        rig.click(toggle.0, toggle.1);
+        assert_eq!(rig.ran(), ["fake.awake"]);
+        assert!(rig.field_focused(), "a toggle");
+        rig.click_number(2, toggle.0, toggle.1);
+        assert!(rig.field_focused(), "a click that does nothing");
+        rig.click(300.0, 390.0);
+        assert!(rig.field_focused(), "an empty place");
+        rig.window.simulate_input("l");
+        assert_eq!(rig.state().0, "maill", "typed after the clicks");
+        rig.keys("backspace");
+        rig.advance(OPEN_GUARD);
+        rig.click(app.0, app.1);
+        assert_eq!(rig.launched(), ["org.a.mail"]);
+        assert!(rig.field_focused(), "an app");
+        rig.window.simulate_input("zed");
+        assert_eq!(rig.state().0, "zed");
+        // The focus left the section, as when the island opened by the pointer.
+        rig.window.update(|window, cx| window.blur(cx));
+        assert!(!rig.field_focused());
+        rig.click(toggle.0, toggle.1);
+        assert!(rig.field_focused());
     }
 
     #[gpui::test]
