@@ -1563,6 +1563,22 @@ pub fn displays() -> Vec<Display> {
     Vec::new()
 }
 
+/// Where the pointer is now, in the global points of `displays`; `None` where the backend cannot
+/// tell. Main thread only.
+pub fn pointer_position() -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    return macos::pointer_position();
+
+    #[cfg(target_os = "linux")]
+    return linux::pointer_position();
+
+    #[cfg(target_os = "windows")]
+    return windows::overlay::pointer_position();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    None
+}
+
 /// How the window of a panel opened from the tray (the popover) is created on this backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelWindow {

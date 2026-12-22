@@ -421,6 +421,14 @@ pub(crate) fn displays() -> Vec<crate::Display> {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn pointer_position() -> Option<(f64, f64)> {
+    match window_protocol() {
+        Protocol::X11 => x11::pointer_position(),
+        Protocol::Wayland | Protocol::Unknown => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

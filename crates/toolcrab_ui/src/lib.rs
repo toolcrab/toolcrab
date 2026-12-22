@@ -350,6 +350,8 @@ pub enum Presentation {
     Island,
     /// The main window: the popover's view, at the window's width.
     Window,
+    /// The launcher window in the centre of the screen: the launcher's section alone.
+    Centre,
 }
 
 /// What a quick item is, which decides the container it is drawn in: consecutive toggles

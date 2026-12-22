@@ -78,9 +78,9 @@ pub(crate) use monitor::system_sample;
 pub(crate) use mute::{Side as MuteSide, current_mute};
 pub(crate) use notifications::{notifications, notifications_within, request_notifications};
 pub(crate) use overlay::{
-    displays, focus_overlay, modifier_held, overlay_debug, reduce_motion, set_capture_hidden,
-    set_ignores_mouse, set_panel_frame, set_window_frame, top_of_screen, unfocus_overlay,
-    watch_activations, watch_pointer, watch_screens,
+    displays, focus_overlay, modifier_held, overlay_debug, pointer_position, reduce_motion,
+    set_capture_hidden, set_ignores_mouse, set_panel_frame, set_window_frame, top_of_screen,
+    unfocus_overlay, watch_activations, watch_pointer, watch_screens,
 };
 pub(crate) use owner::owning_app;
 pub(crate) use paste::{

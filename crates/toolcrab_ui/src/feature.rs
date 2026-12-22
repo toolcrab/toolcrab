@@ -193,17 +193,23 @@ pub trait FeatureUi {
     /// the feature's win), before any window.
     fn init(&self, _cx: &mut App) {}
 
-    /// The global hotkey that opens the menu-bar panel on this feature's section, as its
-    /// settings say: `None` when the feature has none; an empty text is one without a key,
+    /// The global hotkey that opens this feature's section (`hotkey_opens`), as its settings
+    /// say: `None` when the feature has none; an empty text is one without a key,
     /// which a desktop that assigns the keys still lists for the user to set.
     fn hotkey(&self, _cx: &App) -> Option<String> {
         None
     }
 
     /// Called when that hotkey is pressed: `true` when the feature handled the press itself, so
-    /// the panel is not opened; `false` opens it on the feature's section.
+    /// nothing is opened; `false` opens the feature's section where `hotkey_opens` says.
     fn hotkey_action(&self, _cx: &mut App) -> bool {
         false
+    }
+
+    /// Where the hotkey shows the section: a tab of the menu-bar panel, or `Centre`, a window of
+    /// its own in the centre of the screen, which only the launcher has.
+    fn hotkey_opens(&self) -> Presentation {
+        Presentation::Popover
     }
 
     /// The mark the feature wants on the tray icon now (`None`: none); `observe_quick` tells

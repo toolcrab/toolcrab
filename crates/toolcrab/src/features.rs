@@ -22,7 +22,7 @@ use toolcrab_ui::host::Host;
 use toolcrab_ui::{Presentation, t};
 
 use crate::settings_window::SettingsPage;
-use crate::{island, main_window, pill, popover, settings};
+use crate::{island, launcher_window, main_window, pill, popover, settings};
 
 /// Features registered without a UI of their own: the island is the app's own surface
 /// (`island.rs`, its page in `settings_window`).
@@ -274,7 +274,7 @@ fn install_host(cx: &mut App) {
     });
 }
 
-/// A section's width before it is measured: the popover's content width, the island's inner
+/// A section's width before it is measured: the popover's or the launcher window's content width, the island's inner
 /// width (of `island`, else its usual width), the main window's tool width.
 pub(crate) fn expected_width(presentation: Presentation, island: Option<f32>) -> f32 {
     match presentation {
@@ -283,10 +283,11 @@ pub(crate) fn expected_width(presentation: Presentation, island: Option<f32>) ->
             island.unwrap_or(toolcrab_island::service::tuning::EXPANDED_WIDTH),
         ),
         Presentation::Window => main_window::TOOL_WIDTH,
+        Presentation::Centre => launcher_window::CONTENT_WIDTH,
     }
 }
 
-/// Closes the popover and the island, so a screen sample (the colour loupe) does not see them.
+/// Closes the popover, the island and the launcher window, so a screen sample (the colour loupe) does not see them.
 /// Deferred: a window cannot be updated from its own event handler (a quick item's click), so
 /// an immediate close of the surface that was clicked would do nothing.
 pub fn close_panels(cx: &mut App) {
@@ -295,6 +296,7 @@ pub fn close_panels(cx: &mut App) {
             popover::close(cx);
         }
         island::collapse(cx);
+        launcher_window::close(cx);
     });
 }
 

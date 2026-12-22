@@ -927,12 +927,6 @@ fn without_an_icon_or_a_display_it_goes_to_the_origin() {
     );
 }
 
-#[test]
-fn each_panel_window_is_created_as_its_gpui_kind() {
-    assert_eq!(window_kind(PanelWindow::PopUp), WindowKind::PopUp);
-    assert_eq!(window_kind(PanelWindow::Managed), WindowKind::Normal);
-}
-
 /// A display at `frame` whose taskbar leaves `visible`, at scale 1.25.
 fn taskbar_display(frame: ScreenRect, visible: ScreenRect) -> toolcrab_platform::Display {
     toolcrab_platform::Display {

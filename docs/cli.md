@@ -84,6 +84,8 @@ toolcrab island close                              # like Esc
 toolcrab island status                             # closed, peek or open; the tab shown; its tabs
 toolcrab popover open timer                        # the menu-bar panel on the timer tab
 toolcrab popover close
+toolcrab launcher_window open                      # the launcher in the centre of the screen, as its hotkey does
+toolcrab launcher_window close
 toolcrab window open homebrew                      # the main window on a tool (or `home`)
 toolcrab window open --page island                 # the main window on a settings page
 toolcrab window close                              # Toolcrab keeps running

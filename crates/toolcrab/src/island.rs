@@ -15,7 +15,7 @@ use toolcrab_ui::feature::UiRegistry;
 
 use crate::capture::{self, CaptureMode};
 use crate::settings_window::SettingsPage;
-use crate::{Features, main_window, popover, quick, settings, theme, widgets};
+use crate::{Features, launcher_window, main_window, popover, quick, settings, theme, widgets};
 
 /// The open island window, if the feature runs, and what keeps its quick strip current.
 struct IslandUi(Option<Island>, Vec<Subscription>);
@@ -129,11 +129,12 @@ pub fn sync(cx: &mut App) {
                     }) {
                         follow.push(appearance);
                     }
-                    // Only one of popover and island shows: hover waits while the popover is
-                    // open, and an island that opens (click, hotkey) closes the popover.
+                    // Only one of the popover, the launcher window and the island shows: hover
+                    // waits while another is open, and an island that opens (click, hotkey)
+                    // closes it.
                     island.set_popover_hooks(
-                        Rc::new(|cx| !popover::is_open(cx)),
-                        Rc::new(|cx| cx.defer(popover::close)),
+                        Rc::new(|cx| !popover::is_open(cx) && !launcher_window::is_open(cx)),
+                        Rc::new(|cx| cx.defer(close_other_panels)),
                         cx,
                     );
                     island.set_show_activities(
@@ -172,6 +173,12 @@ pub fn sync(cx: &mut App) {
         }
         _ => {}
     }
+}
+
+/// Closes the popover and the launcher window (the island or the tray menu is opening).
+pub(crate) fn close_other_panels(cx: &mut App) {
+    popover::close(cx);
+    launcher_window::close(cx);
 }
 
 /// The island's quick-strip ids: the shown quick items, then the "+" that adds a widget while

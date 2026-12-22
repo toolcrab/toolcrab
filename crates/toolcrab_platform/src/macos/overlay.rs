@@ -360,6 +360,16 @@ fn mouse_reports(
     }
 }
 
+pub(crate) fn pointer_position() -> Option<(f64, f64)> {
+    Some(pointer_at(MainThreadMarker::new()?))
+}
+
+/// The pointer in top-left screen points.
+fn pointer_at(mtm: MainThreadMarker) -> (f64, f64) {
+    let location = NSEvent::mouseLocation();
+    (location.x, primary_height(mtm) - location.y)
+}
+
 /// Reports pointer moves and button presses anywhere on screen (other apps' windows through a
 /// global monitor, ours through a local one), on the main thread. Mouse monitors need no
 /// permission. Dropping the result stops them.
@@ -385,10 +395,8 @@ pub(crate) fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<d
             NSEventType::RightMouseDragged => MouseKind::Dragged(RIGHT_BUTTON),
             _ => MouseKind::Moved,
         };
-        let location = NSEvent::mouseLocation();
-        let point = (location.x, primary_height(mtm) - location.y);
-        let (events, still_held) =
-            mouse_reports(kind, held.get(), NSEvent::pressedMouseButtons(), point);
+        let pressed = NSEvent::pressedMouseButtons();
+        let (events, still_held) = mouse_reports(kind, held.get(), pressed, pointer_at(mtm));
         held.set(still_held);
         for event in events {
             on_event(event);

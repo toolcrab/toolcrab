@@ -754,7 +754,7 @@ settings:
     keep_week: "7日"
     keep_forever: "無期限"
   launcher:
-    hotkey_description: "どのアプリからでもアプリの一覧を開きます。"
+    hotkey_description: "どのアプリからでも、アプリと操作のランチャーウィンドウを開閉します。"
   processes:
     agents: "エージェントとプロセス"
     agents_description: "MCPエージェントがプロセスを停止できるかどうかは、「エージェント」ページで設定します。CLIは常に停止できます。"

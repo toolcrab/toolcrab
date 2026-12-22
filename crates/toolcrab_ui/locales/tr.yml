@@ -761,7 +761,7 @@ settings:
     keep_week: "7 gün"
     keep_forever: "Süresiz"
   launcher:
-    hotkey_description: "Uygulama listesini herhangi bir uygulamadan açar."
+    hotkey_description: "Uygulama ve eylem başlatıcı penceresini herhangi bir uygulamadan açar veya kapatır."
   processes:
     agents: "Ajanlar ve işlemler"
     agents_description: "MCP ajanlarının işlemleri durdurup durduramayacağı Ajanlar sayfasında ayarlanır. CLI her zaman durdurabilir."

@@ -30,7 +30,7 @@ const MAX_OPENINGS: usize = 32;
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 pub struct LauncherSettings {
-    /// System-wide hotkey that opens the popover on the apps, e.g. `"ctrl+opt+cmd+a"`; empty
+    /// System-wide hotkey that opens or closes the launcher window, e.g. `"ctrl+opt+cmd+a"`; empty
     /// (the default) for none.
     pub hotkey: String,
 }
@@ -48,7 +48,7 @@ pub fn settings() -> Vec<SettingSpec> {
             },
             json!(defaults.hotkey),
             toolcrab_ui::hotkey_setting_description!(
-                "Opens the apps from any app, such as \"ctrl+opt+cmd+a\"; empty for none."
+                "Opens or closes the launcher window from any app, such as \"ctrl+opt+cmd+a\"; empty for none."
             ),
         )
         .page("Apps"),

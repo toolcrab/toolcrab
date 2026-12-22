@@ -39,6 +39,17 @@ fn model(cx: &App) -> &Entity<LauncherModel> {
     &cx.global::<LauncherUi>().0
 }
 
+/// The height the section wants in the launcher window (`Presentation::Centre`) before its view
+/// exists.
+pub fn centre_height(cx: &App) -> f32 {
+    first_height(Presentation::Centre, cx)
+}
+
+fn first_height(presentation: Presentation, cx: &App) -> f32 {
+    let width = host::expected_width(cx, presentation, None);
+    model(cx).read(cx).first_height(width, cx)
+}
+
 /// The launcher's item while the last app or action the user ran from it failed: its source and
 /// title; the number brings a dismissed item back at the next failure.
 pub fn failed_items(failed: Option<(SourceId, &str, u64)>) -> Vec<Item> {
@@ -97,9 +108,12 @@ impl FeatureUi for LauncherFeatureUi {
         })
     }
 
+    fn hotkey_opens(&self) -> Presentation {
+        Presentation::Centre
+    }
+
     fn first_height(&self, cx: &App) -> f32 {
-        let width = host::expected_width(cx, Presentation::Popover, None);
-        model(cx).read(cx).first_height(width, cx)
+        first_height(Presentation::Popover, cx)
     }
 
     fn build_section(

@@ -1219,7 +1219,7 @@ pub fn input_name(name: Option<&str>) -> String {
 pub fn shown_layout(chosen: MixerLayout, presentation: Presentation) -> MixerLayout {
     match presentation {
         Presentation::Popover => MixerLayout::Rows,
-        Presentation::Island | Presentation::Window => chosen,
+        Presentation::Island | Presentation::Window | Presentation::Centre => chosen,
     }
 }
 

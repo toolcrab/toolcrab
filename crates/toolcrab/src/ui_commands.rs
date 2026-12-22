@@ -1,5 +1,5 @@
-//! Commands for what the user does with the app's own windows: open and close the island and
-//! the menu-bar popover, show a tool or a settings page in the main window or close it, edit
+//! Commands for what the user does with the app's own windows: open and close the island,
+//! the menu-bar popover and the launcher window, show a tool or a settings page in the main window or close it, edit
 //! the widget panels by name and position, and list what the attention indicator shows. Each reuses the action the UI runs (the island
 //! hotkey, the tray click, the window's `show_*`, the panel's buttons); a widget change is
 //! stored through `settings_commands::change`, so it is checked and applied like
@@ -17,13 +17,15 @@ use toolcrab_ui::sortable::merge_shown;
 
 use crate::settings_window::SettingsPage;
 use crate::widgets::{self, Edit, Place, Widget};
-use crate::{island, main_window, popover, settings_commands};
+use crate::{island, launcher_window, main_window, popover, settings_commands};
 
 pub const ISLAND_OPEN: &str = "island.open";
 pub const ISLAND_CLOSE: &str = "island.close";
 pub const ISLAND_STATUS: &str = "island.status";
 pub const POPOVER_OPEN: &str = "popover.open";
 pub const POPOVER_CLOSE: &str = "popover.close";
+pub const LAUNCHER_WINDOW_OPEN: &str = "launcher_window.open";
+pub const LAUNCHER_WINDOW_CLOSE: &str = "launcher_window.close";
 pub const WINDOW_OPEN: &str = "window.open";
 pub const WINDOW_CLOSE: &str = "window.close";
 pub const ATTENTION_LIST: &str = "attention.list";
@@ -151,6 +153,20 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
             Effect::Idempotent,
         )
         .logs(LogArgs::All),
+        CommandSpec::without_params(
+            LAUNCHER_WINDOW_OPEN,
+            "Open the launcher window, as its hotkey does. It shows in the centre of the screen, \
+             where the user finds an app or an action; opening it starts neither. Fails while \
+             the Apps module is off.",
+            Effect::Idempotent,
+        )
+        .logs(LogArgs::All),
+        CommandSpec::without_params(
+            LAUNCHER_WINDOW_CLOSE,
+            "Close the launcher window.",
+            Effect::Idempotent,
+        )
+        .logs(LogArgs::All),
         CommandSpec {
             name: WINDOW_OPEN.into(),
             description:
@@ -263,6 +279,9 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
             let needs = match spec.name.as_str() {
                 ISLAND_OPEN | ISLAND_CLOSE | ISLAND_STATUS => island_needs,
                 POPOVER_OPEN | POPOVER_CLOSE => Some(Capability::Tray),
+                LAUNCHER_WINDOW_OPEN | LAUNCHER_WINDOW_CLOSE => {
+                    crate::features::needs(toolcrab_launcher::ID)
+                }
                 _ => None,
             };
             spec.needs(needs)
@@ -321,6 +340,21 @@ pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, Comm
         POPOVER_CLOSE => {
             popover::close(cx);
             Ok(json!({ "open": popover::is_open(cx) }))
+        }
+        LAUNCHER_WINDOW_OPEN => {
+            if !toolcrab_ui::host::is_running(cx, toolcrab_launcher::ID) {
+                return Err(failed(
+                    "the launcher is off. Turn it on with `settings.set features.launcher true`, \
+                     or ask the user to turn it on in Settings → Modules."
+                        .into(),
+                ));
+            }
+            launcher_window::open(cx);
+            Ok(json!({ "open": launcher_window::is_open(cx) }))
+        }
+        LAUNCHER_WINDOW_CLOSE => {
+            launcher_window::close(cx);
+            Ok(json!({ "open": launcher_window::is_open(cx) }))
         }
         WINDOW_OPEN => window_open(text("tool"), text("page"), cx),
         WINDOW_CLOSE => Ok(closed(
@@ -834,7 +868,15 @@ mod tests {
             assert!(handles(&spec.name), "{}", spec.name);
             let prefix = spec.name.split('.').next().unwrap();
             assert!(
-                ["island", "popover", "window", "widgets", "attention"].contains(&prefix),
+                [
+                    "island",
+                    "popover",
+                    "launcher_window",
+                    "window",
+                    "widgets",
+                    "attention"
+                ]
+                .contains(&prefix),
                 "{}",
                 spec.name
             );
@@ -857,6 +899,11 @@ mod tests {
         assert!(check(ISLAND_CLOSE, json!({ "x": 1 })).is_err());
         assert_eq!(check(POPOVER_OPEN, json!({ "section": "timer" })), Ok(()));
         assert!(check(POPOVER_OPEN, json!({ "section": "Timer" })).is_err());
+        for name in [LAUNCHER_WINDOW_OPEN, LAUNCHER_WINDOW_CLOSE] {
+            assert_eq!(check(name, json!({})), Ok(()));
+            assert!(check(name, json!({ "query": "zed" })).is_err(), "{name}");
+            assert_eq!(spec(name).effect, spec(POPOVER_OPEN).effect);
+        }
         assert_eq!(check(WINDOW_OPEN, json!({})), Ok(()));
         assert_eq!(check(WINDOW_OPEN, json!({ "tool": "home" })), Ok(()));
         assert_eq!(check(WINDOW_OPEN, json!({ "page": "modules" })), Ok(()));

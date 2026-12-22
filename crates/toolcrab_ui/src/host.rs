@@ -121,7 +121,7 @@ pub fn dispatch(command: Command, cx: &mut App) -> bool {
     (host(cx).dispatch)(command, cx)
 }
 
-/// Runs `command` sent from a section shown in `from`: from the popover or the island, a
+/// Runs `command` sent from a section shown in `from`: from a panel, not the main window, a
 /// command of `Host::leaves_panels` that succeeds closes them. True on success.
 pub fn dispatch_from(from: Presentation, command: Command, cx: &mut App) -> bool {
     let leaves = leaves_panel(from, &command.name, cx);
@@ -220,6 +220,7 @@ mod tests {
     fn a_listed_command_that_succeeds_closes_the_popover_and_the_island() {
         assert!(closes(Presentation::Popover, "dictation.toggle", true));
         assert!(closes(Presentation::Island, "dictation.toggle", true));
+        assert!(closes(Presentation::Centre, "dictation.toggle", true));
     }
 
     #[test]

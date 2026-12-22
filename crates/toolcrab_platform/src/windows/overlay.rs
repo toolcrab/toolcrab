@@ -491,6 +491,10 @@ impl Drop for Poller {
 
 impl ScreenWatch for Poller {}
 
+pub(crate) fn pointer_position() -> Option<(f64, f64)> {
+    sample().map(|sample| (sample.x, sample.y))
+}
+
 /// The cursor (global points) and whether a mouse button is down; `None` while Windows does
 /// not say (a secure desktop).
 fn sample() -> Option<Sample> {

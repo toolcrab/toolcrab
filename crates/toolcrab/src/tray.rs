@@ -22,10 +22,10 @@ use toolcrab_platform::{
     HotkeysStatus, ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
 };
 use toolcrab_ui::feature::UiRegistry;
-use toolcrab_ui::t;
+use toolcrab_ui::{Presentation, t};
 
 use crate::settings_window::SettingsPage;
-use crate::{island, main_window, popover, settings};
+use crate::{island, launcher_window, main_window, popover, settings};
 
 /// What happened on the tray icon or the hotkeys.
 enum AppEvent {
@@ -174,8 +174,8 @@ fn open_unless_icon(wait: Duration, icon: fn(&App) -> bool, open: fn(&mut App), 
 
 /// Registers the hotkeys, creates the tray icon (with its menu) where the session has one and
 /// starts a foreground task that toggles the popover on a left click or the "open" hotkey
-/// (last section shown) or a feature's hotkey press (its section, unless the feature handles
-/// the press itself: `FeatureUi::hotkey_action`). A tray that cannot be created is reported in
+/// (last section shown) or a feature's hotkey press (its section, unless `feature_hotkey` handles
+/// the press). A tray that cannot be created is reported in
 /// one line and the app runs with its main window. `seen`: the capabilities read before the
 /// features started; a change since is caught up with.
 pub fn start(seen: Capabilities, cx: &mut App) {
@@ -208,7 +208,7 @@ pub fn start(seen: Capabilities, cx: &mut App) {
                 }
                 AppEvent::Tray(TrayEvent::Click(_)) => continue,
                 AppEvent::Tray(TrayEvent::MenuOpened) => {
-                    cx.update(popover::close);
+                    cx.update(island::close_other_panels);
                     continue;
                 }
                 AppEvent::Hotkeys(HotkeyEvent::Pressed(id))
@@ -447,11 +447,20 @@ fn click_frame(click: TrayClick) -> Option<ScreenRect> {
     })
 }
 
-/// Lets the feature of hotkey `id` handle its press (`FeatureUi::hotkey_action`); `false` when
-/// it did not, or no feature has that id.
-fn feature_hotkey(id: &str, cx: &mut App) -> bool {
+/// Lets the feature of hotkey `id` handle its press (`FeatureUi::hotkey_action`), or toggles the
+/// launcher window for one that opens there (`FeatureUi::hotkey_opens`); `false` when the popover
+/// is to open, or no feature has that id.
+pub(crate) fn feature_hotkey(id: &str, cx: &mut App) -> bool {
     let ui = cx.global::<UiRegistry>().get(id).cloned();
-    ui.is_some_and(|ui| ui.hotkey_action(cx))
+    let Some(ui) = ui else { return false };
+    if ui.hotkey_action(cx) {
+        return true;
+    }
+    let centre = ui.hotkey_opens() == Presentation::Centre;
+    if centre {
+        launcher_window::toggle(cx);
+    }
+    centre
 }
 
 /// The tray icon, for placing the popover under it without a click, with the marks it shows.

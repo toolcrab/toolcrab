@@ -1926,6 +1926,10 @@ popover.open: changed | popover.open section=clipboard
 popover.open odd: popover.open section=<section> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 popover.close: changed | popover.close
 popover.close odd: popover.close x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+launcher_window.open: changed | launcher_window.open
+launcher_window.open odd: launcher_window.open x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+launcher_window.close: changed | launcher_window.close
+launcher_window.close odd: launcher_window.close x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 window.open: changed | window.open tool=home page=general
 window.open odd: window.open tool=<tool> page=<page> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 window.close: changed | window.close window=main

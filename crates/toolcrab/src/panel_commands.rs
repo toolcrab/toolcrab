@@ -1,5 +1,5 @@
-//! The one list of commands that close the popover and the island when the user runs them
-//! there (`toolcrab_ui::host::dispatch_from`): after them the user's attention moves elsewhere.
+//! The one list of commands that close the panels (the popover, the island, the launcher
+//! window) when the user runs them there (`toolcrab_ui::host::dispatch_from`): after them the user's attention moves elsewhere.
 //! Every other command keeps them open; from the main window, the CLI or an agent no command
 //! closes anything.
 
@@ -18,7 +18,7 @@ const LEAVE: &[&str] = &[
     "window.open",
 ];
 
-/// Whether command `name` sent from the popover or the island closes them (`LEAVE`).
+/// Whether command `name` sent from a panel closes them (`LEAVE`).
 pub fn leaves_panels(name: &str) -> bool {
     LEAVE.contains(&name)
 }
@@ -40,6 +40,8 @@ mod tests {
         "island.close",
         "island.open",
         "island.status",
+        "launcher_window.close",
+        "launcher_window.open",
         "popover.close",
         "popover.open",
         "window.close",

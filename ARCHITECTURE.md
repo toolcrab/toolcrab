@@ -243,7 +243,7 @@ that does not parse is "not asked".
 | Methods | What the app does with them |
 | --- | --- |
 | `init`, `install` | Key bindings; models and saved settings, before the features start |
-| `section`, `first_height`, `build_section` | Its tab in the popover and island, its tool in the main window |
+| `section`, `first_height`, `build_section` | Its tab in the popover and island, its tool in the main window (the launcher: its own window too, `hotkey_opens`) |
 | `quick_items`, `quick_shape*`, `build_quick`, `automatic_quick` | Its quick items, with the commands that do the same for agents |
 | `widgets`, `build_widget` | Its widgets |
 | `attention`, `attention_rank`, `needs_accessibility` | Its attention items |
@@ -317,8 +317,8 @@ sequenceDiagram
 `crates/toolcrab/src/ipc.rs` sends each command to the main thread, where
 `agent_log::dispatch` → `settings_commands::dispatch` (CLI) or `dispatch_agent` (agents) runs
 the app-level commands itself and sends the rest to `Registry::dispatch`. A spec with
-`clears_screen` first closes the popover and the island, so the colour loupe never samples a
-panel. If the main thread does not answer in 10 s, the error is `unavailable`: a command not
+`clears_screen` first closes the popover, the island and the launcher window, so the colour
+loupe never samples a panel. If the main thread does not answer in 10 s, the error is `unavailable`: a command not
 yet started is dropped and never runs late; one already started finishes and its result is
 unknown, so a client must not blindly resend a changing command.
 
@@ -393,7 +393,7 @@ rule (both need `privacy_write`).
 | Commands | File | Notes |
 | --- | --- | --- |
 | `settings.list / get / set / reset` | `settings_commands.rs` | Parse, validate, `check_write`, store inside `settings::update`, apply (`live`), redraw. The Settings window uses the same path without the guard (`change_by_user`), so no control has its own setter. A table setting refuses `set` and names its command |
-| `island.*`, `popover.*`, `window.*`, `widgets.*`, `attention.list` | `ui_commands.rs` | Reuse the UI's own actions; `widgets.*` store through the `settings.set` path. A test checks every section, page, widget, quick item and feature is reachable by a command or setting |
+| `island.*`, `popover.*`, `launcher_window.*`, `window.*`, `widgets.*`, `attention.list` | `ui_commands.rs` | Reuse the UI's own actions; `widgets.*` store through the `settings.set` path. A test checks every section, page, widget, quick item and feature is reachable by a command or setting |
 | `toolcrab.capabilities` | `settings_commands.rs` | Version, features, commands, settings; only registry keys are read, so no content or unknown config key |
 | `agents.log` | `agent_log.rs` | The newest 50 rows |
 | `events.list` | `events.rs` | Polled; see below |
@@ -448,6 +448,7 @@ the volume before Toolcrab took it to 0 (memory only). Outside changes never tri
 ```mermaid
 flowchart LR
     tray["Tray icon (tray.rs)"] -->|left click or a feature's hotkey| popover
+    tray -->|the launcher's hotkey| launcherWin["Launcher window (launcher_window.rs)"]
     tray -->|right click menu| mainWin
     subgraph popover["Popover (popover.rs)"]
         pq["Quick strip (quick.rs)"]
@@ -467,6 +468,7 @@ flowchart LR
     build["popover::build_sections (FeatureUi::build_section)"] --> pt
     build --> it
     build --> mt
+    build --> launcherWin
     pf --> mainWin
     islandWin -->|open settings or open in window| mainWin
 ```
@@ -475,19 +477,21 @@ flowchart LR
 | --- | --- | --- |
 | Popover | `popover.rs`, `popover/layout.rs` (pure placement) | Under the tray icon, on that display. Height fixed when it opens (tallest section, ≤ half the visible area) |
 | Island | `crates/toolcrab_island`, glue `island.rs` | One transparent, non-activating panel for the whole run; clicks pass through except over the shape. Knows no feature: the app hands it builders. Where the top centre belongs to other programs (X11, Windows) it is a thin strip (`TopOfScreen::over_foreign_content`) |
+| Launcher window | `launcher_window.rs` (pure placement in `place`) | The launcher's section alone, in the centre of the display under the pointer. Same kind of window as the popover (`panel_window.rs`, `panel_closing.rs`). Top edge at one place, height fixed when it opens |
 | Main window | `main_window.rs`, `home.rs`, `settings_window.rs` | Sidebar with Tools mode (Home first, then running features' sections) and Settings mode (General, Modules, Agents, then the declared pages by rank, Island and Selection among them, About last). Closing it keeps the app running |
 
 Invariants:
 
-- Only one of popover and island shows at a time. Showing the main window closes both.
-- The popover and island are non-activating, so they never bring the main window forward.
+- Only one of popover, island and launcher window shows at a time. Showing the main window
+  closes them.
+- The popover, island and launcher window are non-activating, so they never bring the main window forward.
 - Home's user name is drawn, never stored.
 - On Windows the island is never activated by a click (`WM_MOUSEACTIVATE`), takes the
   foreground only when opened by click or hotkey, and hides while a full-screen window or a
   presentation is on the primary monitor.
 
 **Sections.** `popover::build_sections` builds each feature's `Section` for a `Presentation`
-(`Popover`, `Island`, `Window`). An id with no section is left out, never replaced by another.
+(`Popover`, `Island`, `Window`, `Centre`: the launcher window). An id with no section is left out, never replaced by another.
 `[general] tab_order` orders tabs everywhere; the island shows only `[island] sections`.
 
 **Quick strip** (`quick.rs`). `quick::decide` shows the user's chosen items

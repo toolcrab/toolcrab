@@ -768,7 +768,7 @@ settings:
     keep_week: "7 jours"
     keep_forever: "Toujours"
   launcher:
-    hotkey_description: "Ouvre la liste des apps depuis n’importe quelle app."
+    hotkey_description: "Ouvre ou ferme la fenêtre du lanceur d’apps et d’actions depuis n’importe quelle app."
   processes:
     agents: "Agents et processus"
     agents_description: "La page Agents détermine si les agents MCP peuvent arrêter des processus. La CLI peut toujours arrêter."

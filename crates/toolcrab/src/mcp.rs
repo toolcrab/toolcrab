@@ -1657,7 +1657,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (125, 126));
+        assert_eq!((off.len(), on.len()), (127, 128));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1750,7 +1750,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            125
+            127
         );
     }
 
@@ -2039,6 +2039,8 @@ mod tests {
                 "island_status",
                 "popover_open",
                 "popover_close",
+                "launcher_window_open",
+                "launcher_window_close",
                 "window_open",
                 "window_close",
                 "attention_list",
@@ -2542,7 +2544,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 126] = {
+    const EFFECTS: [(&str, Effect); 128] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2658,6 +2660,8 @@ mod tests {
             ("island_status", ReadOnly),
             ("popover_open", Idempotent),
             ("popover_close", Idempotent),
+            ("launcher_window_open", Idempotent),
+            ("launcher_window_close", Idempotent),
             ("window_open", Idempotent),
             ("window_close", Idempotent),
             ("attention_list", ReadOnly),
