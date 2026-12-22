@@ -37,7 +37,8 @@ impl PhraseSource for ProbeSource {
     }
 
     fn set_up(&self, cx: &mut App) {
-        host::show_tool(ID, cx);
+        // Deferred: the main window cannot be updated from its own click.
+        cx.defer(|cx| host::show_tool(ID, cx));
     }
 
     fn start(&self, cx: &mut App) -> Result<u64, String> {
@@ -172,12 +173,16 @@ mod tests {
 
     #[gpui::test]
     fn no_model_opens_the_dictation_and_off_is_absent(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let rig = rig("phrase-setup");
+        let rig = rig("phrase-setup");
+        let mut phrase = Phrase::default();
+        let service = cx.update(|cx| {
             let service = Service::start(&rig, granted, cx);
-            let mut phrase = Phrase::default();
             assert_eq!(phrase.mic(cx), Mic::NeedsSetup);
             phrase.click(cx).unwrap();
+            assert!(!cx.has_global::<Opened>(), "not within the click");
+            service
+        });
+        cx.update(|cx| {
             assert_eq!(cx.global::<Opened>().0, [ID]);
             service.settle(cx);
             assert_eq!(service.handle.snapshot().probe_asked, None);
