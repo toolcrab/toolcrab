@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, Focusable, FontWeight, Image, ImageFormat,
-    KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, NoAction, ObjectFit, Role, SharedString,
-    Subscription, Window, actions, canvas, div, img, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, Focusable, FontWeight, Image,
+    ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, NoAction, ObjectFit, Role,
+    SharedString, Subscription, Window, actions, canvas, div, img, px,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -32,6 +32,7 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, host, t, tokens};
 
 use crate::service::SourceId;
 use crate::service::launcher::{Launcher, Snapshot};
+use crate::service::usage::Usage;
 use logic::{Group, Row, StateLine, Step, Tile};
 
 const CONTEXT: &str = "LauncherSection";
@@ -132,7 +133,8 @@ impl LauncherModel {
     /// The height a section `width` wide wants before its view exists.
     fn first_height(&self, width: f32, cx: &App) -> f32 {
         let now = self.launcher.unix_now();
-        let tiles = logic::tiles(&self.launcher.snapshot(), &offered(cx), "", now);
+        let snapshot = self.launcher.snapshot();
+        let tiles = logic::tiles(&snapshot, &offered(cx), &snapshot.usage, "", now);
         logic::section_height(&logic::rows(&tiles, logic::columns(width)))
     }
 
@@ -216,10 +218,7 @@ pub fn section(
         view: view.into(),
         height: Rc::new(move |cx| logic::section_height(height_view.read(cx).rows.keys())),
         focus: Rc::new(move |window, cx| {
-            focus_view.update(cx, |section, cx| {
-                section.model.read(cx).launcher.refresh();
-                section.focus_field(window, cx);
-            });
+            focus_view.update(cx, |section, cx| section.focus_field(window, cx));
         }),
         preferred_width: None,
     }
@@ -237,6 +236,9 @@ pub struct LauncherSection {
     /// What `tiles` was made from, with `actions`.
     snapshot: Arc<Snapshot>,
     actions: Vec<Action>,
+    /// The usage the tiles are ordered by, as it was when the section opened or the query last
+    /// changed: what the user runs since then moves no tile.
+    usage: Usage,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
     selected: usize,
@@ -244,8 +246,9 @@ pub struct LauncherSection {
     columns: usize,
     /// The section's width, measured at paint.
     width: Rc<Cell<f32>>,
-    /// It was drawn at least once.
-    drawn: bool,
+    /// The state gpui keeps while the section is drawn frame after frame; another one tells
+    /// that the section was opened, also by the pointer or by going back to its tab.
+    shown: Option<EntityId>,
     /// When the last open or action was accepted (see `OPEN_GUARD`).
     opened_at: Option<Instant>,
     /// The last key-down of Enter, until its release.
@@ -268,7 +271,7 @@ impl LauncherSection {
                 // An icon that came changes no tile.
                 let snapshot = model.read(cx).launcher.snapshot();
                 if !Arc::ptr_eq(&snapshot, &this.snapshot) {
-                    this.list(cx);
+                    this.follow_list(cx);
                 }
                 cx.notify();
             }),
@@ -301,17 +304,18 @@ impl LauncherSection {
             query: String::new(),
             snapshot: Arc::default(),
             actions: offered(cx),
+            usage: Usage::default(),
             tiles: Vec::new(),
             selected: 0,
             rows: Rows::new(px(logic::TILE_HEIGHT + logic::TILE_GAP)),
             columns: logic::columns(width),
             width: Rc::new(Cell::new(width)),
-            drawn: false,
+            shown: None,
             opened_at: None,
             enter_down_at: None,
             _subscriptions: subscriptions,
         };
-        section.list(cx);
+        section.sort(cx);
         section
     }
 
@@ -321,25 +325,42 @@ impl LauncherSection {
         let changed = actions != self.actions;
         if changed {
             self.actions = actions;
-            self.list(cx);
+            self.follow_list(cx);
         }
         changed
     }
 
-    /// Makes the tiles again from the launcher's list, the actions and the query, and fits the
-    /// selection.
-    fn list(&mut self, cx: &App) {
-        let launcher = &self.model.read(cx).launcher;
-        self.snapshot = launcher.snapshot();
-        let tiles = logic::tiles(
-            &self.snapshot,
-            &self.actions,
-            &self.query,
-            launcher.unix_now(),
-        );
+    /// Makes the tiles again from the launcher's list and the actions, each where it was, and
+    /// fits the selection. The first list of apps is ordered anew.
+    fn follow_list(&mut self, cx: &App) {
+        let snapshot = self.model.read(cx).launcher.snapshot();
+        let ended = logic::first_scan_ended(&self.snapshot, &snapshot);
+        self.snapshot = snapshot;
+        if ended {
+            self.usage = self.snapshot.usage.clone();
+        }
+        let mut tiles = self.fresh_tiles(cx);
+        if !ended || !self.query.trim().is_empty() {
+            tiles = logic::in_place(&self.tiles, tiles, &self.snapshot, &self.actions);
+        }
         self.selected = logic::kept_selection(&self.tiles, self.selected, &tiles);
         self.tiles = tiles;
         self.lay_out();
+    }
+
+    /// Orders the tiles anew, by the usage so far, and selects the first.
+    fn sort(&mut self, cx: &App) {
+        self.snapshot = self.model.read(cx).launcher.snapshot();
+        self.usage = self.snapshot.usage.clone();
+        self.tiles = self.fresh_tiles(cx);
+        self.selected = 0;
+        self.lay_out();
+        self.rows.to_top();
+    }
+
+    fn fresh_tiles(&self, cx: &App) -> Vec<Tile> {
+        let now = self.model.read(cx).launcher.unix_now();
+        logic::tiles(&self.snapshot, &self.actions, &self.usage, &self.query, now)
     }
 
     fn lay_out(&mut self) {
@@ -348,13 +369,14 @@ impl LauncherSection {
 
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
         self.query = query;
-        self.selected = 0;
-        self.list(cx);
-        self.rows.to_top();
+        self.sort(cx);
         cx.notify();
     }
 
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query.is_empty() {
+            return;
+        }
         // `set_value` emits no change event.
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
@@ -590,9 +612,12 @@ fn heading(group: Group) -> impl IntoElement {
 
 impl Render for LauncherSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // An island opened by the pointer shows the section without giving it the focus.
-        if !std::mem::replace(&mut self.drawn, true) {
+        let shown = window.use_keyed_state("launcher-shown", cx, |_, _| ());
+        if self.shown.replace(shown.entity_id()) != Some(shown.entity_id()) {
             self.model.read(cx).launcher.refresh();
+            self.sort(cx);
+            // For the island, as below.
+            window.request_animation_frame();
         }
         let placeholder = t!("launcher.section.search");
         if placeholder != self.placeholder {
@@ -787,6 +812,8 @@ mod tests {
     struct Surface {
         focus: FocusHandle,
         section: Entity<LauncherSection>,
+        /// False while it shows another section.
+        shown: bool,
     }
 
     impl Render for Surface {
@@ -794,7 +821,7 @@ mod tests {
             div()
                 .size_full()
                 .track_focus(&self.focus)
-                .child(self.section.clone())
+                .children(self.shown.then(|| self.section.clone()))
         }
     }
 
@@ -803,6 +830,7 @@ mod tests {
         service: ByHand,
         model: Entity<LauncherModel>,
         view: Entity<LauncherSection>,
+        surface: Entity<Surface>,
         window: VisualTestContext,
     }
 
@@ -834,17 +862,21 @@ mod tests {
                 LauncherModel::new(service.launcher.clone(), cx)
             });
             let shown = model.clone();
-            let mut view = None;
+            let mut shown_in = None;
             let handle = cx.open_window(size(px(308.0), px(400.0)), |window, cx| {
                 let section = cx.new(|cx| {
                     LauncherSection::new(shown, Rc::new(|_, _| {}), presentation, window, cx)
                 });
-                view = Some(section.clone());
-                let focus = cx.focus_handle();
-                let surface = cx.new(|_| Surface { focus, section });
+                let surface = cx.new(|cx| Surface {
+                    focus: cx.focus_handle(),
+                    section,
+                    shown: true,
+                });
+                shown_in = Some(surface.clone());
                 Root::new(surface, window, cx)
             });
-            let view = view.unwrap();
+            let surface = shown_in.unwrap();
+            let view = cx.read(|cx| surface.read(cx).section.clone());
             let mut window = VisualTestContext::from_window(handle.into(), cx);
             window.update(|window, cx| {
                 window.activate_window();
@@ -857,8 +889,25 @@ mod tests {
                 service,
                 model,
                 view,
+                surface,
                 window,
             }
+        }
+
+        /// Shows another section of the same surface, then this one again.
+        fn reopen(&mut self) {
+            for shown in [false, true] {
+                self.surface.update(&mut self.window, |surface, cx| {
+                    surface.shown = shown;
+                    cx.notify();
+                });
+                self.window.run_until_parked();
+            }
+            self.window.update(|window, cx| {
+                self.view
+                    .update(cx, |view, cx| view.focus_field(window, cx))
+            });
+            self.work();
         }
 
         fn ready(name: &str, presentation: Presentation, cx: &mut TestAppContext) -> Self {
@@ -1010,8 +1059,9 @@ mod tests {
         rig.keys("right enter");
         assert_eq!(rig.launched(), ["com.siri.two"], "by key, not by name");
         assert_eq!(rig.panels_closed(), 1);
-        let (typed, selected, keys) = rig.state();
-        assert_eq!((typed.as_str(), selected), ("", 0));
+        assert_eq!(rig.state(), ("".into(), 0, ALL.map(String::from).to_vec()));
+        rig.reopen();
+        let keys = rig.state().2;
         assert_eq!(keys[0], "com.siri.two", "the most used one");
         assert_eq!(keys[1..], ALL);
     }
@@ -1178,7 +1228,7 @@ mod tests {
             let view = rig.view.clone();
             // In one update, so no frame is drawn between the new list and the click.
             rig.window.update(|window, cx| {
-                view.update(cx, |view, cx| view.list(cx));
+                view.update(cx, |view, cx| view.follow_list(cx));
                 assert_ne!(view.read(cx).tiles[1].key, "com.siri.one");
                 let down = MouseDownEvent {
                     position,
@@ -1321,8 +1371,9 @@ mod tests {
         assert_eq!(rig.ran(), ["fake.go"]);
         assert_eq!(rig.panels_closed(), 1);
         assert_eq!(rig.used("action:fake.go"), 1);
-        let (typed, _, keys) = rig.state();
-        assert_eq!(typed, "");
+        assert_eq!(rig.state().0, "");
+        rig.reopen();
+        let keys = rig.state().2;
         assert_eq!(keys[0], "action:fake.go", "the most used one");
         assert_eq!(keys[1..], ALL, "all apps holds none");
         rig.advance(OPEN_GUARD);
@@ -1378,6 +1429,98 @@ mod tests {
         assert_eq!(rig.used("action:fake.awake"), 1);
         rig.fake(|fake| fake.offered[0].toggle = toggle(Some(false)));
         assert_eq!(rig.word(0).as_deref(), Some("Off"), "changed elsewhere");
+    }
+
+    #[gpui::test]
+    fn what_ran_keeps_its_place_until_the_query_changes_or_the_section_opens(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = Rig::ready("launcher-ui-in-place", Presentation::Window, cx);
+        rig.fake(|fake| {
+            fake.offered = vec![
+                action("fake.all", "Mute all", Some(false)),
+                action("fake.mic", "Mute mic", Some(false)),
+                action("fake.zoom", "Mute zoom", Some(false)),
+            ];
+        });
+        let before = ["action:fake.all", "action:fake.mic", "action:fake.zoom"];
+        let after = ["action:fake.zoom", "action:fake.all", "action:fake.mic"];
+        rig.window.simulate_input("mute");
+        assert_eq!(rig.state().2, before);
+        let (x, y) = first_row(2, 0);
+        for on in ["On", "Off"] {
+            rig.click(x, y);
+            assert_eq!(rig.state().2, before);
+            assert_eq!(rig.word(2).as_deref(), Some(on));
+            rig.advance(OPEN_GUARD);
+        }
+        assert_eq!(rig.used("action:fake.zoom"), 2);
+        rig.fake(|fake| drop(fake.offered.remove(0)));
+        assert_eq!(rig.state().2, before[1..], "one of them went");
+        rig.fake(|fake| {
+            fake.offered
+                .insert(0, action("fake.all", "Mute all", Some(false)))
+        });
+        assert_eq!(rig.state().2, before, "and came back");
+        rig.keys("backspace");
+        assert_eq!(
+            rig.state(),
+            ("mut".into(), 0, after.map(String::from).to_vec())
+        );
+        rig.click(first_row(1, 0).0, y);
+        rig.advance(OPEN_GUARD);
+        rig.click(first_row(1, 0).0, y);
+        rig.advance(OPEN_GUARD);
+        rig.click(first_row(1, 0).0, y);
+        assert_eq!(rig.used("action:fake.all"), 3);
+        assert_eq!(rig.state().2, after);
+        rig.reopen();
+        assert_eq!(rig.state().0, "mut", "the text stays");
+        assert_eq!(rig.state().2, [before[0], before[2], before[1]]);
+    }
+
+    #[gpui::test]
+    fn the_most_used_keep_their_places_while_the_field_is_empty(cx: &mut TestAppContext) {
+        let mut rig = Rig::open(
+            "launcher-ui-most-used",
+            FakeSystem::new(&APPS),
+            Presentation::Window,
+            cx,
+        );
+        rig.fake(|fake| {
+            fake.offered = vec![
+                action("fake.a", "Awake", Some(false)),
+                action("fake.b", "Bright", Some(false)),
+            ];
+        });
+        for id in ["fake.a", "fake.a", "fake.b"] {
+            rig.service.launcher.count_action(id);
+        }
+        rig.work();
+        rig.reopen();
+        let most_used = ["action:fake.a", "action:fake.b"];
+        assert_eq!(rig.state().2[..2], most_used);
+        let (x, y) = first_row(1, 1);
+        for _ in 0..3 {
+            rig.click(x, y);
+            rig.advance(OPEN_GUARD);
+            assert_eq!(rig.state().2[..2], most_used);
+        }
+        // An app under the most used ones: it joins them at the next opening only.
+        rig.click(
+            x,
+            y + logic::TILE_HEIGHT + logic::TILE_GAP + logic::HEADING_HEIGHT,
+        );
+        assert_eq!(rig.launched(), ["com.siri.one"]);
+        assert_eq!(rig.state().2[..2], most_used);
+        assert_eq!(rig.state().2[2..], ALL);
+        rig.reopen();
+        let keys = rig.state().2;
+        assert_eq!(
+            keys[..3],
+            ["action:fake.b", "action:fake.a", "com.siri.one"]
+        );
+        assert_eq!(keys[3..], ALL);
     }
 
     #[gpui::test]

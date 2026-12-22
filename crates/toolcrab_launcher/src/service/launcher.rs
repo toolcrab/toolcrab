@@ -11,7 +11,6 @@ use anyhow::Result;
 use futures::channel::oneshot;
 use toolcrab_platform::{AppId, AppListing};
 
-use super::rank::{self, Home};
 use super::usage::Usage;
 use super::{Item, SourceId, action_key};
 
@@ -79,27 +78,13 @@ pub type Opening = oneshot::Receiver<Result<(), OpenError>>;
 /// The list and the usage at one moment. Empty while the feature is off.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
-    /// The apps, in no particular order; see [`Self::ranked`] and [`Self::home`].
+    /// The apps, in no particular order; `rank` orders them.
     pub items: Vec<Item>,
     pub usage: Usage,
     /// When `items` were listed; `None` while no scan has succeeded.
     pub scanned_at: Option<SystemTime>,
     /// The first scan has not ended yet. False with `scanned_at` `None`: it failed.
     pub loading: bool,
-}
-
-impl Snapshot {
-    /// The items and `actions` that match `query`, best first (`rank::ranked`). `now` is
-    /// [`Launcher::unix_now`].
-    pub fn ranked<'a>(&'a self, actions: &'a [Item], query: &str, now: u64) -> Vec<&'a Item> {
-        rank::ranked(query, self.items.iter().chain(actions), &self.usage, now)
-    }
-
-    /// What the empty field shows of the items and `actions` (`rank::home`). `now` is
-    /// [`Launcher::unix_now`].
-    pub fn home<'a>(&'a self, actions: &'a [Item], now: u64) -> Home<'a> {
-        rank::home(self.items.iter().chain(actions), &self.usage, now)
-    }
 }
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
@@ -155,7 +140,7 @@ impl Launcher {
         lock(&self.inner).snapshot.clone()
     }
 
-    /// The time for `Snapshot::ranked` and `Snapshot::home`, in unix seconds.
+    /// The time for `rank`, in unix seconds.
     pub fn unix_now(&self) -> u64 {
         self.system
             .now()
@@ -360,6 +345,7 @@ fn item(app: AppListing) -> Item {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::service::rank;
     use std::sync::Condvar;
     use std::time::Instant;
     use toolcrab_core::testing::{TempDir, assert_mode};
@@ -672,7 +658,7 @@ pub(crate) mod tests {
         assert_eq!(Usage::load(&rig.file()).unwrap(), snapshot.usage);
         assert_mode(&rig.file(), 0o600);
         assert_mode(rig.file().parent().unwrap(), 0o700);
-        let home = snapshot.home(&[], rig.launcher.unix_now());
+        let home = rank::home(&snapshot.items, &snapshot.usage, rig.launcher.unix_now());
         assert_eq!(home.most_used[0].title, "Zed");
         assert_eq!(home.all.len(), 2);
     }

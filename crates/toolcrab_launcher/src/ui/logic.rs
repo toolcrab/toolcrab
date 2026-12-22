@@ -7,7 +7,8 @@ use toolcrab_ui::feature::Action;
 use toolcrab_ui::tokens;
 
 use crate::service::launcher::{OpenError, Snapshot};
-use crate::service::{Item, SourceId, action_key};
+use crate::service::usage::Usage;
+use crate::service::{Item, SourceId, action_key, rank};
 
 /// The narrowest a tile gets; the tiles of a row share its width, so they are mostly wider.
 pub const TILE_MIN_WIDTH: f32 = 76.0;
@@ -20,8 +21,8 @@ pub const HEADING_HEIGHT: f32 = 24.0;
 /// The search field's height (gpui-component's medium input).
 pub const SEARCH_HEIGHT: f32 = 32.0;
 
-/// The tiles under one heading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The tiles under one heading, in the order the groups are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     MostUsed,
     All,
@@ -42,6 +43,11 @@ pub struct Tile {
 }
 
 impl Tile {
+    /// Whether `other` is this tile, perhaps with another title or state.
+    fn is(&self, other: &Self) -> bool {
+        self.group == other.group && self.key == other.key
+    }
+
     /// The word under its title: a toggle's state.
     pub fn state_word(&self) -> Option<&str> {
         let toggle = self.action.as_ref()?.toggle.as_ref()?;
@@ -88,41 +94,101 @@ pub enum StateLine {
     NoMatch,
 }
 
-/// The tiles for `query` at `now` (`Launcher::unix_now`), group after group: the matches in
-/// rank order, or for a blank query the most used apps and `actions` and then every app. Before
+/// The tiles for `query` by `usage` at `now` (`Launcher::unix_now`), group after group: the
+/// matches in rank order, or for a blank query the most used apps and `actions` and then every app. Before
 /// the first list of apps a blank query gives none, so the state line shows.
-pub fn tiles(snapshot: &Snapshot, actions: &[Action], query: &str, now: u64) -> Vec<Tile> {
+pub fn tiles(
+    snapshot: &Snapshot,
+    actions: &[Action],
+    usage: &Usage,
+    query: &str,
+    now: u64,
+) -> Vec<Tile> {
     let blank = query.trim().is_empty();
     if blank && snapshot.scanned_at.is_none() {
         return Vec::new();
     }
-    let items: Vec<Item> = actions.iter().map(action_item).collect();
+    let action_items: Vec<Item> = actions.iter().map(action_item).collect();
+    let items = snapshot.items.iter().chain(&action_items);
     let tile = |group, item: &Item| Tile {
         group,
         key: item.key.clone(),
         title: item.title.clone(),
         action: match item.source {
             SourceId::Apps => None,
-            SourceId::Actions => actions
-                .iter()
-                .find(|action| action_key(&action.id) == item.key)
-                .cloned(),
+            SourceId::Actions => action_of(&item.key, actions).cloned(),
         },
     };
     if !blank {
-        let matches = snapshot.ranked(&items, query, now);
+        let matches = rank::ranked(query, items, usage, now);
         return matches
             .into_iter()
             .map(|item| tile(Group::Matches, item))
             .collect();
     }
-    let home = snapshot.home(&items, now);
+    let home = rank::home(items, usage, now);
     let most_used = home
         .most_used
         .into_iter()
         .map(|item| tile(Group::MostUsed, item));
     let all = home.all.into_iter().map(|item| tile(Group::All, item));
     most_used.chain(all).collect()
+}
+
+fn action_of<'a>(key: &str, actions: &'a [Action]) -> Option<&'a Action> {
+    actions.iter().find(|action| action_key(&action.id) == key)
+}
+
+/// `fresh`, the tiles of the same query made again, with every tile of `old` that still exists
+/// in its old order and as it is now, also when its new title no longer matches. A tile only
+/// `fresh` has goes behind the one before it there.
+pub fn in_place(
+    old: &[Tile],
+    fresh: Vec<Tile>,
+    snapshot: &Snapshot,
+    actions: &[Action],
+) -> Vec<Tile> {
+    let again = |tile: &Tile| {
+        let action = match tile.action {
+            Some(_) => Some(action_of(&tile.key, actions)?.clone()),
+            None => None,
+        };
+        let title = match &action {
+            Some(action) => action.title.to_string(),
+            None => {
+                let item = snapshot.items.iter().find(|item| item.key == tile.key)?;
+                item.title.clone()
+            }
+        };
+        Some(Tile {
+            title,
+            action,
+            ..tile.clone()
+        })
+    };
+    let mut tiles: Vec<Tile> = old.iter().filter_map(again).collect();
+    let mut next = 0;
+    for tile in fresh {
+        let place = tiles.iter().position(|other| other.is(&tile));
+        let place = place.unwrap_or_else(|| {
+            let follows = next > 0 && tiles[next - 1].group == tile.group;
+            let place = if follows {
+                next
+            } else {
+                let first = tiles.iter().position(|other| other.group >= tile.group);
+                first.unwrap_or(tiles.len())
+            };
+            tiles.insert(place, tile);
+            place
+        });
+        next = place + 1;
+    }
+    tiles
+}
+
+/// Whether the first scan ended between `old` and `new`, or the first one that worked did.
+pub fn first_scan_ended(old: &Snapshot, new: &Snapshot) -> bool {
+    old.loading && !new.loading || old.scanned_at.is_none() && new.scanned_at.is_some()
 }
 
 fn action_item(action: &Action) -> Item {
@@ -233,10 +299,7 @@ pub fn kept_selection(old: &[Tile], selected: usize, new: &[Tile]) -> usize {
         return 0;
     }
     old.get(selected)
-        .and_then(|tile| {
-            new.iter()
-                .position(|other| other.group == tile.group && other.key == tile.key)
-        })
+        .and_then(|tile| new.iter().position(|other| other.is(tile)))
         .unwrap_or_else(|| selected.min(new.len().saturating_sub(1)))
 }
 
@@ -340,7 +403,7 @@ mod tests {
         ];
         let mut snapshot = scanned(&items);
         let shown = |snapshot: &Snapshot, query| -> Vec<(Group, String)> {
-            tiles(snapshot, &[], query, 100)
+            tiles(snapshot, &[], &snapshot.usage, query, 100)
                 .into_iter()
                 .map(|tile| (tile.group, tile.key))
                 .collect()
@@ -376,7 +439,7 @@ mod tests {
             [pick.clone(), action("z", "Zed", None)],
             [action("z", "Zed", None), pick.clone()],
         ] {
-            let tiles = tiles(&snapshot, &actions, "pick", 100);
+            let tiles = tiles(&snapshot, &actions, &snapshot.usage, "pick", 100);
             let shown: Vec<_> = tiles
                 .iter()
                 .map(|tile| (tile.key.as_str(), tile.action.as_ref()))
@@ -396,7 +459,7 @@ mod tests {
         }
         let actions = [action("a", "Alpha", None), action("b", "Beta", None)];
         let keys = |query| -> Vec<String> {
-            let tiles = tiles(&snapshot, &actions, query, 100);
+            let tiles = tiles(&snapshot, &actions, &snapshot.usage, query, 100);
             tiles.into_iter().map(|tile| tile.key).collect()
         };
         assert_eq!(keys(""), ["action:a", "zed"]);
@@ -417,11 +480,97 @@ mod tests {
             snapshot.usage.record("action:a", 100);
             let actions = [action("a", "Alpha", None)];
             for (query, count) in [("", 0), (" ", 0), ("alp", 1), ("qqqq", 0)] {
-                let tiles = tiles(&snapshot, &actions, query, 100);
+                let tiles = tiles(&snapshot, &actions, &snapshot.usage, query, 100);
                 assert_eq!(tiles.len(), count, "{query:?}");
                 let shown = (count == 0).then_some(line);
                 assert_eq!(state_line(&snapshot, count), shown, "{query:?}");
             }
+        }
+    }
+
+    fn keys(tiles: &[Tile]) -> Vec<&str> {
+        tiles.iter().map(|tile| tile.key.as_str()).collect()
+    }
+
+    #[test]
+    fn made_again_the_tiles_keep_their_places_and_take_their_new_state() {
+        let mut snapshot = scanned(&[item("mute", "Mute app", &[])]);
+        let mut actions = vec![
+            action("all", "Mute all", Some(false)),
+            action("mic", "Mute mic", Some(false)),
+        ];
+        let made = |snapshot: &Snapshot, actions: &[Action]| {
+            tiles(snapshot, actions, &snapshot.usage, "mute", 100)
+        };
+        let old = made(&snapshot, &actions);
+        assert_eq!(keys(&old), ["action:all", "mute", "action:mic"]);
+        snapshot.usage.record("action:mic", 100);
+        // The new title no longer matches the query.
+        actions[1] = action("mic", "Hear me", Some(true));
+        let anew = made(&snapshot, &actions);
+        assert_eq!(keys(&anew), ["action:all", "mute"]);
+        let kept = in_place(&old, anew, &snapshot, &actions);
+        assert_eq!(keys(&kept), keys(&old));
+        assert_eq!(kept[2].label(), "Hear me, On");
+        actions[1] = action("mic", "Mute mic", Some(true));
+        let anew = made(&snapshot, &actions);
+        assert_eq!(keys(&anew)[0], "action:mic", "ordered anew it is first");
+        let kept = in_place(&old, anew, &snapshot, &actions);
+        assert_eq!(keys(&kept), keys(&old));
+    }
+
+    #[test]
+    fn a_tile_that_goes_or_comes_leaves_the_others_in_their_order() {
+        let old = home();
+        let left: Vec<Item> = ["a", "c", "d", "f", "g", "h"]
+            .map(|key| item(key, "Siri", &[]))
+            .to_vec();
+        let kept = in_place(&old, Vec::new(), &scanned(&left), &[]);
+        let expected = ["a", "c", "d", "a", "c", "d", "f", "g", "h"];
+        assert_eq!(keys(&kept), expected, "b and e are gone");
+
+        let old = group(Group::All, &["c", "a", "b"]);
+        let items = ["0", "a", "b", "b2", "c", "z"].map(|key| item(key, "Siri", &[]));
+        let snapshot = scanned(&items);
+        let fresh = group(Group::All, &["0", "a", "b", "b2", "c", "z"]);
+        let joined = in_place(&old, fresh.clone(), &snapshot, &[]);
+        assert_eq!(keys(&joined), ["0", "c", "z", "a", "b", "b2"]);
+
+        // A group that comes goes before a later one, and never splits one.
+        let mut both = group(Group::MostUsed, &["b"]);
+        both.extend(fresh);
+        let joined = in_place(&old, both, &snapshot, &[]);
+        let expected = ["b", "0", "c", "z", "a", "b", "b2"];
+        assert_eq!(keys(&joined), expected);
+        assert!(joined.is_sorted_by_key(|tile| tile.group));
+        let mut old = group(Group::MostUsed, &["a", "c"]);
+        old.extend(group(Group::All, &["a"]));
+        let mut fresh = group(Group::MostUsed, &["a"]);
+        fresh.extend(group(Group::All, &["0", "a"]));
+        let joined = in_place(&old, fresh, &snapshot, &[]);
+        assert_eq!(keys(&joined), ["a", "c", "0", "a"]);
+        assert!(joined.is_sorted_by_key(|tile| tile.group));
+
+        assert!(in_place(&[], Vec::new(), &snapshot, &[]).is_empty());
+    }
+
+    #[test]
+    fn the_first_scan_ends_once_and_a_retry_that_works_counts_too() {
+        let loading = Snapshot {
+            loading: true,
+            ..Snapshot::default()
+        };
+        let (failed, listed) = (Snapshot::default(), scanned(&[]));
+        for (old, new, ended) in [
+            (&loading, &loading, false),
+            (&loading, &failed, true),
+            (&loading, &listed, true),
+            (&failed, &failed, false),
+            (&failed, &listed, true),
+            (&listed, &listed, false),
+            (&listed, &loading, false),
+        ] {
+            assert_eq!(first_scan_ended(old, new), ended, "{old:?} {new:?}");
         }
     }
 
