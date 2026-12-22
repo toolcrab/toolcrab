@@ -21,10 +21,10 @@ use gpui::{
     ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, NoAction, ObjectFit, Role,
     SharedString, Subscription, Window, actions, canvas, div, img, px,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_platform::AppId;
 use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
 use toolcrab_ui::rows::Rows;
@@ -33,13 +33,15 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, host, t, tokens};
 use crate::service::SourceId;
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
-use logic::{Group, Row, StateLine, Step, Tile};
+use logic::{Filter, Group, Row, StateLine, Step, Tile};
 
 const CONTEXT: &str = "LauncherSection";
 const ICON_SIZE: f32 = 40.0;
 /// Sharp at 2×.
 const ICON_PIXELS: u32 = 80;
 const NAME_SIZE: f32 = 12.0;
+const CHIP_MIN_WIDTH: f32 = 64.0;
+const CHIP_MAX_WIDTH: f32 = 160.0;
 const NAME_LINE: f32 = 15.0;
 /// How long after an open or a run action the section ignores the next one: the second click of a double click
 /// lands on whatever tile the changed grid has there.
@@ -134,8 +136,10 @@ impl LauncherModel {
     fn first_height(&self, width: f32, cx: &App) -> f32 {
         let now = self.launcher.unix_now();
         let snapshot = self.launcher.snapshot();
-        let tiles = logic::tiles(&snapshot, &offered(cx), &snapshot.usage, "", now);
-        logic::section_height(&logic::rows(&tiles, logic::columns(width)))
+        let (actions, filter) = (offered(cx), Filter::default());
+        let tiles = logic::tiles(&snapshot, &actions, &snapshot.usage, filter, "", now);
+        let state = logic::state_line(&snapshot, filter, "", tiles.len());
+        logic::section_height(&logic::rows(&tiles, logic::columns(width), state))
     }
 
     /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
@@ -224,20 +228,22 @@ pub fn section(
     }
 }
 
-/// The section view: the search field, then the headings and tiles with one selected tile.
+/// The section view: the search field and the filter chips, then the headings and tiles with one selected tile.
 pub struct LauncherSection {
     model: Entity<LauncherModel>,
     close: CloseSection,
     presentation: Presentation,
     search: Entity<InputState>,
-    /// The search field's placeholder as last set, set again when the language changes.
+    /// The search field's placeholder as last set, set again when the filter or the language
+    /// changes.
     placeholder: String,
+    filter: Filter,
     query: String,
     /// What `tiles` was made from, with `actions`.
     snapshot: Arc<Snapshot>,
     actions: Vec<Action>,
-    /// The usage the tiles are ordered by, as it was when the section opened or the query last
-    /// changed: what the user runs since then moves no tile.
+    /// The usage the tiles are ordered by, as it was when the section opened or the query or
+    /// the filter last changed: what the user runs since then moves no tile.
     usage: Usage,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
@@ -264,7 +270,7 @@ impl LauncherSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let placeholder = t!("launcher.section.search");
+        let placeholder = placeholder(Filter::default());
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let mut subscriptions = vec![
             cx.observe(&model, |this, model, cx| {
@@ -301,6 +307,7 @@ impl LauncherSection {
             presentation,
             search,
             placeholder,
+            filter: Filter::default(),
             query: String::new(),
             snapshot: Arc::default(),
             actions: offered(cx),
@@ -360,17 +367,37 @@ impl LauncherSection {
 
     fn fresh_tiles(&self, cx: &App) -> Vec<Tile> {
         let now = self.model.read(cx).launcher.unix_now();
-        logic::tiles(&self.snapshot, &self.actions, &self.usage, &self.query, now)
+        logic::tiles(
+            &self.snapshot,
+            &self.actions,
+            &self.usage,
+            self.filter,
+            &self.query,
+            now,
+        )
     }
 
     fn lay_out(&mut self) {
-        self.rows.sync(logic::rows(&self.tiles, self.columns));
+        let count = self.tiles.len();
+        let state = logic::state_line(&self.snapshot, self.filter, &self.query, count);
+        self.rows
+            .sync(logic::rows(&self.tiles, self.columns, state));
     }
 
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
         self.query = query;
         self.sort(cx);
         cx.notify();
+    }
+
+    /// Lists what `filter` lets through, for the same query, and gives the field the keyboard.
+    fn choose(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_field(window, cx);
+        if filter != self.filter {
+            self.filter = filter;
+            self.sort(cx);
+            cx.notify();
+        }
     }
 
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -459,15 +486,21 @@ impl LauncherSection {
     fn render_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.rows.keys().get(row).cloned() {
             Some(Row::Heading(group)) => heading(group).into_any_element(),
-            Some(Row::Tiles(tiles)) => self.render_tiles(tiles, cx),
+            Some(Row::Tiles(tiles)) => self.render_tiles(tiles, row + 1 == self.rows.len(), cx),
+            Some(Row::State(line)) => self.render_state(line, cx),
             None => div().into_any_element(),
         }
     }
 
-    fn render_tiles(&mut self, tiles: Range<usize>, cx: &mut Context<Self>) -> AnyElement {
+    /// `last`: no row follows.
+    fn render_tiles(
+        &mut self,
+        tiles: Range<usize>,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // A last row that is not full keeps its tiles as wide as the others.
         let empty = self.columns.saturating_sub(tiles.len());
-        let last = tiles.end == self.tiles.len();
         h_flex()
             .w_full()
             .gap(px(logic::TILE_GAP))
@@ -551,12 +584,69 @@ impl LauncherSection {
             .into_any_element()
     }
 
-    /// The one line shown instead of tiles, with "Try again" after a failed scan.
+    /// One row of equal height that wraps should more chips not fit; the chosen one is filled and
+    /// bold.
+    fn render_chips(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let chips = Filter::ALL.map(|filter| {
+            let chosen = filter == self.filter;
+            let id = format!("launcher-filter-{filter:?}");
+            let selector = id.clone();
+            let name = SharedString::from(filter_name(filter));
+            let weight = match chosen {
+                true => FontWeight::BOLD,
+                false => FontWeight::NORMAL,
+            };
+            // As wide as the bold name in both states, so a choice moves no chip.
+            let text = div()
+                .relative()
+                .child(
+                    div()
+                        .invisible()
+                        .font_weight(FontWeight::BOLD)
+                        .child(name.clone()),
+                )
+                .child(
+                    h_flex()
+                        .absolute()
+                        .inset_0()
+                        .justify_center()
+                        .font_weight(weight)
+                        .child(name.clone()),
+                );
+            let chip = Button::new(SharedString::from(id))
+                .debug_selector(|| selector)
+                .accessibility_label(name)
+                .child(text)
+                .large()
+                .h(px(logic::CHIP_HEIGHT))
+                .px_2()
+                .flex_auto()
+                .min_w(px(CHIP_MIN_WIDTH))
+                .max_w(px(CHIP_MAX_WIDTH))
+                .toggled(chosen)
+                .tab_stop(true)
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(filter, window, cx)));
+            match chosen {
+                true => chip.primary(),
+                false => chip.outline(),
+            }
+        });
+        h_flex()
+            .flex_none()
+            .flex_wrap()
+            .gap(px(tokens::GAP))
+            .children(chips)
+    }
+
+    /// The state line, with "Try again" after a failed scan.
     fn render_state(&self, line: StateLine, cx: &Context<Self>) -> AnyElement {
         let text = match line {
             StateLine::Looking => t!("launcher.section.loading"),
             StateLine::Failed => t!("launcher.section.failed"),
-            StateLine::NoMatch => t!("launcher.section.no_matches"),
+            StateLine::NoMatch(Filter::All) => t!("launcher.section.no_matches_all"),
+            StateLine::NoMatch(Filter::Apps) => t!("launcher.section.no_matches"),
+            StateLine::NoMatch(Filter::Actions) => t!("launcher.section.no_matches_actions"),
+            StateLine::NoActions => t!("launcher.section.no_actions"),
         };
         v_flex()
             .h(px(tokens::EMPTY_STATE_HEIGHT))
@@ -597,10 +687,28 @@ fn tile_box() -> Div {
         .border_color(gpui::transparent_black())
 }
 
+fn filter_name(filter: Filter) -> String {
+    match filter {
+        Filter::All => t!("launcher.section.filter_all"),
+        Filter::Apps => t!("launcher.section.filter_apps"),
+        Filter::Actions => t!("launcher.section.filter_actions"),
+    }
+}
+
+/// The search field's text while it is empty.
+fn placeholder(filter: Filter) -> String {
+    match filter {
+        Filter::All => t!("launcher.section.search_all"),
+        Filter::Apps => t!("launcher.section.search"),
+        Filter::Actions => t!("launcher.section.search_actions"),
+    }
+}
+
 fn heading(group: Group) -> impl IntoElement {
     let text = match group {
         Group::MostUsed => t!("launcher.section.most_used"),
         Group::All => t!("launcher.section.all"),
+        Group::Actions => t!("launcher.section.all_actions"),
         Group::Matches => String::new(),
     };
     div()
@@ -615,11 +723,12 @@ impl Render for LauncherSection {
         let shown = window.use_keyed_state("launcher-shown", cx, |_, _| ());
         if self.shown.replace(shown.entity_id()) != Some(shown.entity_id()) {
             self.model.read(cx).launcher.refresh();
+            self.filter = Filter::default();
             self.sort(cx);
             // For the island, as below.
             window.request_animation_frame();
         }
-        let placeholder = t!("launcher.section.search");
+        let placeholder = placeholder(self.filter);
         if placeholder != self.placeholder {
             self.placeholder = placeholder.clone();
             self.search.update(cx, |search, cx| {
@@ -650,16 +759,12 @@ impl Render for LauncherSection {
         )
         .absolute()
         .size_full();
-        let body = match logic::state_line(&self.snapshot, self.tiles.len()) {
-            Some(line) => self.render_state(line, cx),
-            None => self
-                .rows
-                .list(cx.processor(|this, row, _, cx| this.render_row(row, cx)))
-                .scrollbar()
-                .flex_1()
-                .min_h_0()
-                .into_any_element(),
-        };
+        let body = self
+            .rows
+            .list(cx.processor(|this, row, _, cx| this.render_row(row, cx)))
+            .scrollbar()
+            .flex_1()
+            .min_h_0();
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.step(Step::Left, cx)))
@@ -669,6 +774,10 @@ impl Render for LauncherSection {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keystroke = &event.keystroke;
                 if keystroke.key != "enter" || keystroke.modifiers.modified() {
+                    return;
+                }
+                // On a chip or on "Try again" Enter presses that.
+                if !this.search.focus_handle(cx).is_focused(window) {
                     return;
                 }
                 // Unhandled, macOS may hand a held Enter to the field as text.
@@ -704,6 +813,7 @@ impl Render for LauncherSection {
                     .h(px(logic::SEARCH_HEIGHT))
                     .child(Input::new(&self.search).cleanable(true)),
             )
+            .child(self.render_chips(cx))
             .child(body)
     }
 }
@@ -713,8 +823,8 @@ mod tests {
     use super::*;
 
     use gpui::{
-        FocusHandle, Global, InputEvent as _, Keystroke, MouseDownEvent, MouseUpEvent, Pixels,
-        Point, TestAppContext, VisualTestContext, point, size,
+        Bounds, FocusHandle, Global, InputEvent as _, Keystroke, MouseDownEvent, MouseUpEvent,
+        Pixels, Point, TestAppContext, VisualTestContext, point, size,
     };
     use gpui_component::Root;
     use serde_json::json;
@@ -1008,6 +1118,28 @@ mod tests {
             })
         }
 
+        fn line(&mut self) -> Option<StateLine> {
+            self.window
+                .read(|cx| match self.view.read(cx).rows.keys().last() {
+                    Some(Row::State(line)) => Some(*line),
+                    _ => None,
+                })
+        }
+
+        fn filter(&mut self) -> Filter {
+            self.window.read(|cx| self.view.read(cx).filter)
+        }
+
+        fn chip(&mut self, filter: Filter) -> Bounds<Pixels> {
+            let id: &'static str = format!("launcher-filter-{filter:?}").leak();
+            self.window.debug_bounds(id).expect("drawn")
+        }
+
+        fn click_chip(&mut self, filter: Filter) {
+            let center = self.chip(filter).center();
+            self.click(center.x.into(), center.y.into());
+        }
+
         fn launched(&self) -> Vec<String> {
             self.system.get(|world| world.launched.clone())
         }
@@ -1034,6 +1166,9 @@ mod tests {
             })
         }
     }
+
+    /// Where the list begins, under the field and the chips.
+    const LIST_TOP: f32 = logic::SEARCH_HEIGHT + logic::CHIP_HEIGHT + 2.0 * tokens::GAP;
 
     const APPS: [(&str, &str); 4] = [
         ("com.siri.one", "Siri"),
@@ -1070,7 +1205,7 @@ mod tests {
     fn a_click_opens_the_tile_and_the_main_window_stays(cx: &mut TestAppContext) {
         let mut rig = Rig::ready("launcher-ui-click", Presentation::Window, cx);
         // Under the field and the heading, the second of three columns.
-        let y = logic::SEARCH_HEIGHT + tokens::GAP + logic::HEADING_HEIGHT + 40.0;
+        let y = LIST_TOP + logic::HEADING_HEIGHT + 40.0;
         rig.click(154.0, y);
         assert_eq!(rig.launched(), ["com.siri.one"]);
         assert_eq!(rig.panels_closed(), 0);
@@ -1079,7 +1214,7 @@ mod tests {
     /// The middle of the first row of tiles in column `column` (from 0) of three, under
     /// `headings` headings.
     fn first_row(column: usize, headings: usize) -> (f32, f32) {
-        let top = logic::SEARCH_HEIGHT + tokens::GAP + headings as f32 * logic::HEADING_HEIGHT;
+        let top = LIST_TOP + headings as f32 * logic::HEADING_HEIGHT;
         (50.0 + 104.0 * column as f32, top + 40.0)
     }
 
@@ -1321,21 +1456,15 @@ mod tests {
     fn the_tiles_come_with_the_first_scan_or_with_try_again(cx: &mut TestAppContext) {
         let system = FakeSystem::default();
         let mut rig = Rig::open("launcher-ui-retry", system, Presentation::Popover, cx);
-        let line = |rig: &mut Rig| {
-            rig.window.read(|cx| {
-                let view = rig.view.read(cx);
-                logic::state_line(&view.snapshot, view.tiles.len())
-            })
-        };
-        assert_eq!(line(&mut rig), Some(StateLine::Looking));
+        assert_eq!(rig.line(), Some(StateLine::Looking));
         rig.work();
-        assert_eq!(line(&mut rig), Some(StateLine::Failed));
+        assert_eq!(rig.line(), Some(StateLine::Failed));
         assert_eq!(rig.system.get(|world| world.scans), 1, "no scan by itself");
         rig.system.set(|world| world.apps = Some(APPS.to_vec()));
-        // The button is the lower half of the block under the field.
-        let y = logic::SEARCH_HEIGHT + tokens::GAP + 0.7 * tokens::EMPTY_STATE_HEIGHT;
+        // The button is the lower half of the state line.
+        let y = LIST_TOP + 0.7 * tokens::EMPTY_STATE_HEIGHT;
         rig.click(154.0, y);
-        assert_eq!(line(&mut rig), None);
+        assert_eq!(rig.line(), None);
         assert_eq!(rig.state().2, ALL);
     }
 
@@ -1651,7 +1780,221 @@ mod tests {
         assert!(!rig.service.launcher.snapshot().loading, "it failed");
         assert_eq!(rig.ran(), ["fake.awake"]);
         assert_eq!(rig.state().2, ["action:fake.awake"]);
+        assert_eq!(rig.line(), Some(StateLine::Failed), "under it");
         rig.keys("escape");
-        assert!(rig.state().2.is_empty(), "Try again shows");
+        assert_eq!(rig.state().2, ["action:fake.awake"], "it was used");
+        assert_eq!(rig.line(), Some(StateLine::Failed));
+        rig.click_chip(Filter::Apps);
+        assert_eq!(
+            (rig.state().2.len(), rig.line()),
+            (0, Some(StateLine::Failed))
+        );
+        rig.click_chip(Filter::Actions);
+        assert_eq!((rig.state().2.len(), rig.line()), (1, None));
+        rig.click_chip(Filter::All);
+        rig.system.set(|world| world.apps = Some(APPS.to_vec()));
+        // "Try again", under the heading and the row of the one action.
+        let tiles = logic::HEADING_HEIGHT + logic::TILE_HEIGHT + logic::TILE_GAP;
+        rig.click(154.0, LIST_TOP + tiles + 0.7 * tokens::EMPTY_STATE_HEIGHT);
+        assert_eq!(rig.line(), None);
+        assert_eq!(rig.state().2[1..], ALL);
+    }
+
+    /// Three actions, the second of an app's title.
+    fn three_actions(rig: &mut Rig) {
+        rig.fake(|fake| {
+            fake.offered = vec![
+                action("fake.zoom", "Zoom", None),
+                action("fake.mail", "Mail", Some(false)),
+                action("fake.awake", "Awake", Some(false)),
+            ];
+        });
+    }
+
+    const DECLARED: [&str; 3] = ["action:fake.zoom", "action:fake.mail", "action:fake.awake"];
+
+    #[gpui::test]
+    fn a_chip_filters_keeps_the_text_and_selects_the_first_tile(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-chips", Presentation::Window, cx);
+        three_actions(&mut rig);
+        assert_eq!(
+            (rig.filter(), rig.state().2),
+            (Filter::All, ALL.map(String::from).to_vec())
+        );
+        rig.keys("right right");
+        rig.click_chip(Filter::Actions);
+        let declared = DECLARED.map(String::from).to_vec();
+        assert_eq!(rig.state(), ("".into(), 0, declared.clone()));
+        rig.keys("right");
+        rig.click_chip(Filter::Actions);
+        assert_eq!(rig.state().1, 1, "the chosen one again changes nothing");
+        assert!(rig.field_focused());
+        rig.window.simulate_input("mail");
+        assert_eq!(rig.state().2, ["action:fake.mail"]);
+        for (filter, keys) in [
+            (Filter::Apps, &["org.a.mail"][..]),
+            (Filter::All, &["action:fake.mail", "org.a.mail"]),
+            (Filter::Actions, &["action:fake.mail"]),
+        ] {
+            rig.keys("right");
+            rig.click_chip(filter);
+            assert_eq!(rig.filter(), filter);
+            let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
+            assert_eq!(rig.state(), ("mail".into(), 0, keys), "{filter:?}");
+            assert!(rig.field_focused(), "{filter:?}");
+        }
+        rig.window.simulate_input("qqqq");
+        for filter in Filter::ALL {
+            rig.click_chip(filter);
+            assert_eq!(rig.line(), Some(StateLine::NoMatch(filter)));
+        }
+        rig.keys("escape");
+        assert_eq!(rig.filter(), Filter::Actions, "Escape clears the text only");
+        assert_eq!(rig.state().2, declared);
+        assert!(rig.ran().is_empty() && rig.launched().is_empty());
+    }
+
+    #[gpui::test]
+    fn enter_opens_the_selected_tile_of_the_filter(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-chip-enter", Presentation::Window, cx);
+        three_actions(&mut rig);
+        rig.window.simulate_input("mail");
+        rig.click_chip(Filter::Apps);
+        rig.keys("enter");
+        assert_eq!((rig.launched().len(), rig.ran().len()), (1, 0));
+        assert_eq!((rig.filter(), rig.state().0.as_str()), (Filter::Apps, ""));
+        rig.advance(OPEN_GUARD);
+        rig.window.simulate_input("mail");
+        rig.click_chip(Filter::Actions);
+        rig.keys("enter");
+        assert_eq!((rig.launched().len(), rig.ran().len()), (1, 1));
+    }
+
+    #[gpui::test]
+    fn a_new_opening_starts_with_all_and_keeps_the_text(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-chip-reopen", Presentation::Popover, cx);
+        three_actions(&mut rig);
+        rig.window.simulate_input("mail");
+        rig.click_chip(Filter::Actions);
+        rig.keys("backspace");
+        assert_eq!(rig.filter(), Filter::Actions, "typing changes no filter");
+        rig.reopen();
+        assert_eq!(rig.filter(), Filter::All);
+        let keys = ["action:fake.mail", "org.a.mail"].map(String::from);
+        assert_eq!(rig.state(), ("mai".into(), 0, keys.to_vec()));
+    }
+
+    #[gpui::test]
+    fn a_used_action_moves_when_the_filter_changes_but_never_in_the_list_of_all_actions(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = Rig::ready("launcher-ui-chip-order", Presentation::Window, cx);
+        three_actions(&mut rig);
+        rig.click_chip(Filter::Actions);
+        let (x, y) = first_row(2, 1);
+        rig.click(x, y);
+        assert_eq!(rig.ran(), ["fake.awake"]);
+        assert_eq!(rig.state().2, DECLARED);
+        rig.click_chip(Filter::All);
+        assert_eq!(rig.state().2[0], "action:fake.awake", "the most used one");
+        rig.click_chip(Filter::Apps);
+        assert_eq!(rig.state().2, ALL, "no action among the most used apps");
+        rig.click_chip(Filter::Actions);
+        assert_eq!(rig.state().2, DECLARED);
+    }
+
+    #[gpui::test]
+    fn without_any_action_the_list_of_actions_says_so(cx: &mut TestAppContext) {
+        let system = FakeSystem::new(&APPS);
+        let mut rig = Rig::open("launcher-ui-no-actions", system, Presentation::Popover, cx);
+        rig.window.update(|window, cx| {
+            let view = rig.view.clone();
+            view.update(cx, |view, cx| view.choose(Filter::Actions, window, cx));
+        });
+        rig.window.run_until_parked();
+        assert!(rig.service.launcher.snapshot().loading);
+        assert_eq!(
+            rig.line(),
+            Some(StateLine::NoActions),
+            "not \"Looking for apps\""
+        );
+        rig.work();
+        assert_eq!(rig.line(), Some(StateLine::NoActions));
+        three_actions(&mut rig);
+        assert_eq!((rig.state().2.len(), rig.line()), (3, None));
+        rig.fake(|fake| fake.off = true);
+        assert_eq!(
+            rig.line(),
+            Some(StateLine::NoActions),
+            "every feature is off"
+        );
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_chips_and_space_or_enter_choose(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-chip-keys", Presentation::Window, cx);
+        three_actions(&mut rig);
+        for (keys, filter) in [
+            ("tab tab space", Filter::Apps),
+            ("tab tab tab enter", Filter::Actions),
+            ("tab space", Filter::All),
+            ("tab tab tab shift-tab enter", Filter::Apps),
+        ] {
+            rig.keys(keys);
+            assert_eq!(rig.filter(), filter, "{keys}");
+            assert!(rig.field_focused(), "{keys}");
+        }
+        assert!(rig.launched().is_empty() && rig.ran().is_empty());
+        rig.keys("tab");
+        assert!(!rig.field_focused());
+        rig.keys("right down");
+        assert_eq!(rig.state().1, 3, "the arrows stay with the tiles");
+        rig.keys("shift-tab enter");
+        assert_eq!(rig.launched(), ["z"], "Enter in the field opens");
+    }
+
+    #[gpui::test]
+    fn the_chips_are_one_row_and_the_list_fits_under_it_at_every_width(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-chip-row", Presentation::Window, cx);
+        for width in [308.0, 356.0, 420.0, 1200.0] {
+            let view = rig.view.clone();
+            // Twice: the columns follow the width one frame later.
+            for _ in 0..2 {
+                let height = rig
+                    .window
+                    .read(|cx| logic::section_height(view.read(cx).rows.keys()));
+                rig.window.simulate_resize(size(px(width), px(height)));
+                rig.window.run_until_parked();
+                rig.window.update(|window, _| window.refresh());
+                rig.window.run_until_parked();
+            }
+            let chips = Filter::ALL.map(|filter| rig.chip(filter));
+            for chip in &chips {
+                assert_eq!(chip.size.height, px(logic::CHIP_HEIGHT), "{width}");
+                assert!(chip.size.width >= px(CHIP_MIN_WIDTH), "{width}: {chip:?}");
+                assert_eq!(chip.origin.y, px(logic::SEARCH_HEIGHT + tokens::GAP));
+                assert!(chip.right() <= px(width), "{width}: {chip:?}");
+            }
+            assert!(chips.is_sorted_by(|a, b| a.right() < b.left()));
+            let mut bounds = |id| rig.window.debug_bounds(id).expect("drawn");
+            let first = bounds("launcher-All-org.a.mail");
+            assert_eq!(first.origin.y, px(LIST_TOP + logic::HEADING_HEIGHT));
+            let last = bounds("launcher-All-z");
+            let height = rig
+                .window
+                .read(|cx| logic::section_height(view.read(cx).rows.keys()));
+            assert_eq!(last.bottom(), px(height), "{width}: neither cut nor spare");
+        }
+    }
+
+    #[test]
+    fn the_texts_follow_the_filter() {
+        let texts = Filter::ALL.map(|filter| (filter_name(filter), placeholder(filter)));
+        let expected = [
+            ("All", "Search apps and actions"),
+            ("Apps", "Search apps"),
+            ("Actions", "Search actions"),
+        ];
+        assert_eq!(texts, expected.map(|(a, b)| (a.to_string(), b.to_string())));
     }
 }

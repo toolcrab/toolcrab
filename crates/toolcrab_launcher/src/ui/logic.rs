@@ -20,12 +20,30 @@ pub const TILE_GAP: f32 = tokens::GAP;
 pub const HEADING_HEIGHT: f32 = 24.0;
 /// The search field's height (gpui-component's medium input).
 pub const SEARCH_HEIGHT: f32 = 32.0;
+/// The height of the filter chips, which fit in one row at every width the section gets.
+pub const CHIP_HEIGHT: f32 = 36.0;
+
+/// What the section lists; the chips under the search field choose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    Apps,
+    Actions,
+}
+
+impl Filter {
+    /// In the order of the chips.
+    pub const ALL: [Self; 3] = [Self::All, Self::Apps, Self::Actions];
+}
 
 /// The tiles under one heading, in the order the groups are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     MostUsed,
     All,
+    /// Every action, while only actions are listed.
+    Actions,
     /// What matches the typed text; it has no heading.
     Matches,
 }
@@ -68,11 +86,12 @@ impl Tile {
     }
 }
 
-/// A row of the list: a heading, or the tiles at these indexes.
+/// A row of the list: a heading, the tiles at these indexes, or the state line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Heading(Group),
     Tiles(Range<usize>),
+    State(StateLine),
 }
 
 /// What an arrow key does to the selection.
@@ -84,32 +103,37 @@ pub enum Step {
     Down,
 }
 
-/// The line shown instead of tiles.
+/// The line shown instead of tiles, or under them in place of the apps that are missing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateLine {
     /// The first scan has not ended.
     Looking,
     /// No scan has worked.
     Failed,
-    NoMatch,
+    /// Nothing under this filter.
+    NoMatch(Filter),
+    /// Only actions are listed, and no running feature has any.
+    NoActions,
 }
 
-/// The tiles for `query` by `usage` at `now` (`Launcher::unix_now`), group after group: the
-/// matches in rank order, or for a blank query the most used apps and `actions` and then every app. Before
-/// the first list of apps a blank query gives none, so the state line shows.
+/// The tiles `filter` lets through for `query` by `usage` at `now` (`Launcher::unix_now`), group
+/// after group: the matches in rank order; for a blank query the most used and then every app,
+/// or every action in the order of `actions`.
 pub fn tiles(
     snapshot: &Snapshot,
     actions: &[Action],
     usage: &Usage,
+    filter: Filter,
     query: &str,
     now: u64,
 ) -> Vec<Tile> {
-    let blank = query.trim().is_empty();
-    if blank && snapshot.scanned_at.is_none() {
-        return Vec::new();
-    }
     let action_items: Vec<Item> = actions.iter().map(action_item).collect();
-    let items = snapshot.items.iter().chain(&action_items);
+    let (apps, action_items) = match filter {
+        Filter::All => (&snapshot.items[..], &action_items[..]),
+        Filter::Apps => (&snapshot.items[..], &[][..]),
+        Filter::Actions => (&[][..], &action_items[..]),
+    };
+    let items = apps.iter().chain(action_items);
     let tile = |group, item: &Item| Tile {
         group,
         key: item.key.clone(),
@@ -119,12 +143,14 @@ pub fn tiles(
             SourceId::Actions => action_of(&item.key, actions).cloned(),
         },
     };
-    if !blank {
-        let matches = rank::ranked(query, items, usage, now);
-        return matches
+    if !query.trim().is_empty() {
+        return rank::ranked(query, items, usage, now)
             .into_iter()
             .map(|item| tile(Group::Matches, item))
             .collect();
+    }
+    if filter == Filter::Actions {
+        return items.map(|item| tile(Group::Actions, item)).collect();
     }
     let home = rank::home(items, usage, now);
     let most_used = home
@@ -139,7 +165,7 @@ fn action_of<'a>(key: &str, actions: &'a [Action]) -> Option<&'a Action> {
     actions.iter().find(|action| action_key(&action.id) == key)
 }
 
-/// `fresh`, the tiles of the same query made again, with every tile of `old` that still exists
+/// `fresh`, the tiles of the same query and filter made again, with every tile of `old` that still exists
 /// in its old order and as it is now, also when its new title no longer matches. A tile only
 /// `fresh` has goes behind the one before it there.
 pub fn in_place(
@@ -200,17 +226,25 @@ fn action_item(action: &Action) -> Item {
     }
 }
 
-/// The line shown for `snapshot` when it gives `tiles` tiles for what is typed; `None`: the tiles
-/// show, also those of actions while there is no list of apps.
-pub fn state_line(snapshot: &Snapshot, tiles: usize) -> Option<StateLine> {
-    if tiles > 0 {
+/// The line shown for `snapshot` when `filter` and `query` give `tiles` tiles; `None`: only the
+/// tiles show. While there is no list of apps it shows under the tiles of actions too.
+pub fn state_line(
+    snapshot: &Snapshot,
+    filter: Filter,
+    query: &str,
+    tiles: usize,
+) -> Option<StateLine> {
+    if filter != Filter::Actions && snapshot.scanned_at.is_none() {
+        Some(match snapshot.loading {
+            true => StateLine::Looking,
+            false => StateLine::Failed,
+        })
+    } else if tiles > 0 {
         None
-    } else if snapshot.loading {
-        Some(StateLine::Looking)
-    } else if snapshot.scanned_at.is_none() {
-        Some(StateLine::Failed)
+    } else if filter == Filter::Actions && query.trim().is_empty() {
+        Some(StateLine::NoActions)
     } else {
-        Some(StateLine::NoMatch)
+        Some(StateLine::NoMatch(filter))
     }
 }
 
@@ -219,8 +253,9 @@ pub fn columns(width: f32) -> usize {
     (((width + TILE_GAP) / (TILE_MIN_WIDTH + TILE_GAP)) as usize).max(1)
 }
 
-/// `tiles` in rows of at most `columns`; each group starts a new row, under its heading.
-pub fn rows(tiles: &[Tile], columns: usize) -> Vec<Row> {
+/// `tiles` in rows of at most `columns`, then the `state` line; each group starts a new row,
+/// under its heading.
+pub fn rows(tiles: &[Tile], columns: usize, state: Option<StateLine>) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut start = 0;
     for group in tiles.chunk_by(|a, b| a.group == b.group) {
@@ -234,28 +269,29 @@ pub fn rows(tiles: &[Tile], columns: usize) -> Vec<Row> {
             start = next;
         }
     }
+    rows.extend(state.map(Row::State));
     rows
 }
 
-/// The height of `rows` in the list, without the gap under the last one.
+/// The height of `rows` in the list, without the gap under a last row of tiles.
 pub fn rows_height(rows: &[Row]) -> f32 {
     let height: f32 = rows
         .iter()
         .map(|row| match row {
             Row::Heading(_) => HEADING_HEIGHT,
             Row::Tiles(_) => TILE_HEIGHT + TILE_GAP,
+            Row::State(_) => tokens::EMPTY_STATE_HEIGHT,
         })
         .sum();
-    (height - TILE_GAP).max(0.0)
+    match rows.last() {
+        Some(Row::Tiles(_)) => height - TILE_GAP,
+        _ => height,
+    }
 }
 
-/// The section's height with these `rows`, or with a state line when there are none.
+/// The section's height with these `rows` under the search field and the chips.
 pub fn section_height(rows: &[Row]) -> f32 {
-    let body = match rows {
-        [] => tokens::EMPTY_STATE_HEIGHT,
-        rows => rows_height(rows),
-    };
-    SEARCH_HEIGHT + tokens::GAP + body
+    SEARCH_HEIGHT + tokens::GAP + CHIP_HEIGHT + tokens::GAP + rows_height(rows)
 }
 
 /// The index in `rows` of the row that holds tile `tile`.
@@ -272,7 +308,7 @@ pub fn moved(rows: &[Row], from: usize, step: Step) -> usize {
         .iter()
         .filter_map(|row| match row {
             Row::Tiles(range) => Some(range),
-            Row::Heading(_) => None,
+            Row::Heading(_) | Row::State(_) => None,
         })
         .collect();
     let Some(line) = lines.iter().position(|range| range.contains(&from)) else {
@@ -403,7 +439,7 @@ mod tests {
         ];
         let mut snapshot = scanned(&items);
         let shown = |snapshot: &Snapshot, query| -> Vec<(Group, String)> {
-            tiles(snapshot, &[], &snapshot.usage, query, 100)
+            tiles(snapshot, &[], &snapshot.usage, Filter::All, query, 100)
                 .into_iter()
                 .map(|tile| (tile.group, tile.key))
                 .collect()
@@ -439,7 +475,14 @@ mod tests {
             [pick.clone(), action("z", "Zed", None)],
             [action("z", "Zed", None), pick.clone()],
         ] {
-            let tiles = tiles(&snapshot, &actions, &snapshot.usage, "pick", 100);
+            let tiles = tiles(
+                &snapshot,
+                &actions,
+                &snapshot.usage,
+                Filter::All,
+                "pick",
+                100,
+            );
             let shown: Vec<_> = tiles
                 .iter()
                 .map(|tile| (tile.key.as_str(), tile.action.as_ref()))
@@ -459,7 +502,14 @@ mod tests {
         }
         let actions = [action("a", "Alpha", None), action("b", "Beta", None)];
         let keys = |query| -> Vec<String> {
-            let tiles = tiles(&snapshot, &actions, &snapshot.usage, query, 100);
+            let tiles = tiles(
+                &snapshot,
+                &actions,
+                &snapshot.usage,
+                Filter::All,
+                query,
+                100,
+            );
             tiles.into_iter().map(|tile| tile.key).collect()
         };
         assert_eq!(keys(""), ["action:a", "zed"]);
@@ -468,7 +518,53 @@ mod tests {
     }
 
     #[test]
-    fn without_a_list_of_apps_only_typing_finds_actions() {
+    fn each_filter_lists_its_own_for_a_blank_and_a_typed_query() {
+        let mut snapshot = scanned(&[item("zed", "Zed", &[]), item("timer", "Timer", &[])]);
+        // Declared in no order of title or usage.
+        let actions = [
+            action("z", "Zoom", None),
+            action("t", "Timer", Some(false)),
+            action("a", "Awake", None),
+        ];
+        for key in ["timer", "action:a", "action:a"] {
+            snapshot.usage.record(key, 100);
+        }
+        let shown = |filter, query| -> Vec<(Group, String)> {
+            tiles(&snapshot, &actions, &snapshot.usage, filter, query, 100)
+                .into_iter()
+                .map(|tile| (tile.group, tile.key))
+                .collect()
+        };
+        let group = |group: Group, keys: &[&str]| -> Vec<(Group, String)> {
+            keys.iter().map(|key| (group, key.to_string())).collect()
+        };
+        for blank in ["", "  "] {
+            let mut all = group(Group::MostUsed, &["action:a", "timer"]);
+            all.extend(group(Group::All, &["timer", "zed"]));
+            assert_eq!(shown(Filter::All, blank), all);
+            let mut apps = group(Group::MostUsed, &["timer"]);
+            apps.extend(group(Group::All, &["timer", "zed"]));
+            assert_eq!(shown(Filter::Apps, blank), apps);
+            let actions = group(Group::Actions, &["action:z", "action:t", "action:a"]);
+            assert_eq!(shown(Filter::Actions, blank), actions, "as declared");
+        }
+        for (filter, query, keys) in [
+            (Filter::All, "timer", &["timer", "action:t"][..]),
+            (Filter::Apps, "timer", &["timer"]),
+            (Filter::Actions, "timer", &["action:t"]),
+            (Filter::Apps, "awake", &[]),
+            (Filter::Actions, "zed", &[]),
+            (Filter::All, "qqqq", &[]),
+            (Filter::Apps, "qqqq", &[]),
+            (Filter::Actions, "qqqq", &[]),
+        ] {
+            let matches = group(Group::Matches, keys);
+            assert_eq!(shown(filter, query), matches, "{filter:?} {query}");
+        }
+    }
+
+    #[test]
+    fn without_a_list_of_apps_the_actions_show_over_the_state_line() {
         let loading = Snapshot {
             loading: true,
             ..Snapshot::default()
@@ -478,12 +574,23 @@ mod tests {
             (Snapshot::default(), StateLine::Failed),
         ] {
             snapshot.usage.record("action:a", 100);
-            let actions = [action("a", "Alpha", None)];
-            for (query, count) in [("", 0), (" ", 0), ("alp", 1), ("qqqq", 0)] {
-                let tiles = tiles(&snapshot, &actions, &snapshot.usage, query, 100);
-                assert_eq!(tiles.len(), count, "{query:?}");
-                let shown = (count == 0).then_some(line);
-                assert_eq!(state_line(&snapshot, count), shown, "{query:?}");
+            let actions = [action("a", "Alpha", None), action("b", "Beta", None)];
+            let no_match = Some(StateLine::NoMatch(Filter::Actions));
+            for (filter, query, count, shown) in [
+                (Filter::All, "", 1, Some(line)),
+                (Filter::All, " ", 1, Some(line)),
+                (Filter::All, "bet", 1, Some(line)),
+                (Filter::All, "qqqq", 0, Some(line)),
+                (Filter::Apps, "", 0, Some(line)),
+                (Filter::Apps, "bet", 0, Some(line)),
+                (Filter::Actions, "", 2, None),
+                (Filter::Actions, "bet", 1, None),
+                (Filter::Actions, "qqqq", 0, no_match),
+            ] {
+                let tiles = tiles(&snapshot, &actions, &snapshot.usage, filter, query, 100);
+                assert_eq!(tiles.len(), count, "{filter:?} {query:?}");
+                let state = state_line(&snapshot, filter, query, count);
+                assert_eq!(state, shown, "{filter:?} {query:?}");
             }
         }
     }
@@ -500,7 +607,7 @@ mod tests {
             action("mic", "Mute mic", Some(false)),
         ];
         let made = |snapshot: &Snapshot, actions: &[Action]| {
-            tiles(snapshot, actions, &snapshot.usage, "mute", 100)
+            tiles(snapshot, actions, &snapshot.usage, Filter::All, "mute", 100)
         };
         let old = made(&snapshot, &actions);
         assert_eq!(keys(&old), ["action:all", "mute", "action:mic"]);
@@ -597,26 +704,29 @@ mod tests {
     }
 
     #[test]
-    fn the_state_line_tells_a_first_scan_a_failure_and_no_match_apart() {
-        let loading = Snapshot {
-            loading: true,
-            ..Snapshot::default()
-        };
-        assert_eq!(state_line(&loading, 0), Some(StateLine::Looking));
-        assert_eq!(
-            state_line(&Snapshot::default(), 0),
-            Some(StateLine::Failed),
-            "ended without a list"
-        );
+    fn the_state_line_tells_no_match_from_no_actions() {
         let listed = scanned(&[item("zed", "Zed", &[])]);
-        assert_eq!(state_line(&listed, 0), Some(StateLine::NoMatch));
-        assert_eq!(state_line(&listed, 1), None);
+        for filter in Filter::ALL {
+            let no_match = Some(StateLine::NoMatch(filter));
+            assert_eq!(state_line(&listed, filter, "qqqq", 0), no_match);
+            for query in ["", "z"] {
+                assert_eq!(state_line(&listed, filter, query, 1), None);
+            }
+        }
+        for snapshot in [&listed, &Snapshot::default()] {
+            for blank in ["", "  "] {
+                let state = state_line(snapshot, Filter::Actions, blank, 0);
+                assert_eq!(state, Some(StateLine::NoActions));
+            }
+        }
+        let no_apps = state_line(&scanned(&[]), Filter::Apps, "", 0);
+        assert_eq!(no_apps, Some(StateLine::NoMatch(Filter::Apps)));
     }
 
     #[test]
     fn each_group_starts_a_row_under_its_heading_and_matches_have_none() {
         assert_eq!(
-            rows(&home(), 3),
+            rows(&home(), 3, None),
             [
                 Row::Heading(Group::MostUsed),
                 Row::Tiles(0..3),
@@ -628,31 +738,59 @@ mod tests {
             ]
         );
         let matches = group(Group::Matches, &["a", "b", "c", "d"]);
-        assert_eq!(rows(&matches, 4), [Row::Tiles(0..4)], "exactly one row");
-        assert_eq!(rows(&matches, 9), [Row::Tiles(0..4)]);
-        assert_eq!(rows(&matches[..1], 1), [Row::Tiles(0..1)]);
-        assert_eq!(rows(&matches[..2], 0).len(), 2, "no columns counts as one");
-        assert!(rows(&[], 3).is_empty());
+        assert_eq!(
+            rows(&matches, 4, None),
+            [Row::Tiles(0..4)],
+            "exactly one row"
+        );
+        assert_eq!(rows(&matches, 9, None), [Row::Tiles(0..4)]);
+        assert_eq!(rows(&matches[..1], 1, None), [Row::Tiles(0..1)]);
+        assert_eq!(
+            rows(&matches[..2], 0, None).len(),
+            2,
+            "no columns counts as one"
+        );
+        assert!(rows(&[], 3, None).is_empty());
+        let state = Some(StateLine::Failed);
+        assert_eq!(rows(&[], 3, state), [Row::State(StateLine::Failed)]);
+        assert_eq!(
+            rows(&group(Group::Actions, &["a", "b"]), 1, state),
+            [
+                Row::Heading(Group::Actions),
+                Row::Tiles(0..1),
+                Row::Tiles(1..2),
+                Row::State(StateLine::Failed),
+            ],
+            "the state line is the last row"
+        );
     }
 
     #[test]
     fn heights_count_headings_and_rows_without_a_gap_at_the_end() {
         assert_eq!(rows_height(&[]), 0.0);
         assert_eq!(rows_height(&[Row::Tiles(0..2)]), TILE_HEIGHT);
-        let home = rows(&home(), 4);
+        let home = rows(&home(), 4, None);
         assert_eq!(
             rows_height(&home),
             2.0 * HEADING_HEIGHT + 3.0 * TILE_HEIGHT + 2.0 * TILE_GAP
         );
+        let state = Row::State(StateLine::Looking);
+        let head = SEARCH_HEIGHT + CHIP_HEIGHT + 2.0 * tokens::GAP;
         assert_eq!(
-            section_height(&[]),
-            SEARCH_HEIGHT + tokens::GAP + tokens::EMPTY_STATE_HEIGHT
+            section_height(std::slice::from_ref(&state)),
+            head + tokens::EMPTY_STATE_HEIGHT
+        );
+        assert_eq!(section_height(&home), head + rows_height(&home));
+        assert_eq!(
+            rows_height(&[Row::Tiles(0..2), state]),
+            TILE_HEIGHT + TILE_GAP + tokens::EMPTY_STATE_HEIGHT,
+            "the gap stays above a state line"
         );
     }
 
     #[test]
     fn left_and_right_go_through_both_groups_and_stop_at_the_ends() {
-        let rows = rows(&home(), 3);
+        let rows = rows(&home(), 3, None);
         for (from, left, right) in [
             (0, 0, 1),
             (2, 1, 3),
@@ -669,7 +807,7 @@ mod tests {
     #[test]
     fn up_and_down_keep_the_column_or_take_the_end_of_a_shorter_row() {
         // 0 1 2 / 3 / 4 5 6 / 7 8 9 / 10 11
-        let rows = rows(&home(), 3);
+        let rows = rows(&home(), 3, None);
         for (from, up, down) in [
             (0, 0, 3),
             (2, 2, 3),
@@ -688,7 +826,7 @@ mod tests {
 
     #[test]
     fn the_selection_stays_with_no_tile_one_tile_or_an_unknown_one() {
-        let one = rows(&group(Group::Matches, &["a"]), 3);
+        let one = rows(&group(Group::Matches, &["a"]), 3, None);
         for step in STEPS {
             assert_eq!(moved(&[], 0, step), 0);
             assert_eq!(moved(&one, 0, step), 0);
@@ -698,12 +836,15 @@ mod tests {
 
     #[test]
     fn row_of_finds_the_row_past_the_headings() {
-        let rows = rows(&home(), 3);
+        let rows = rows(&home(), 3, None);
         for (tile, row) in [(0, Some(1)), (3, Some(2)), (4, Some(4)), (11, Some(6))] {
             assert_eq!(row_of(&rows, tile), row, "{tile}");
         }
         assert_eq!(row_of(&rows, 12), None);
         assert_eq!(row_of(&[], 0), None);
+        let state = [Row::Tiles(0..1), Row::State(StateLine::Failed)];
+        assert_eq!(row_of(&state, 1), None);
+        assert_eq!(moved(&state, 0, Step::Down), 0, "nothing to select there");
     }
 
     #[test]
