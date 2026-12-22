@@ -13,8 +13,8 @@ use crate::service::{Item, SourceId, action_key, rank};
 
 /// The narrowest a tile gets; the tiles of a row share its width, so they are mostly wider.
 pub const TILE_MIN_WIDTH: f32 = 76.0;
-/// A tile's height: its icon, two lines of its name and a toggle's state, with the padding and
-/// the outline.
+/// A tile's height: its icon, three lines of text (`Tile::title_lines`), the padding and the
+/// outline.
 pub const TILE_HEIGHT: f32 = 102.0;
 /// The space between two tiles of a row and under a row.
 pub const TILE_GAP: f32 = tokens::GAP;
@@ -73,6 +73,14 @@ impl Tile {
     pub fn state_word(&self) -> Option<&str> {
         let toggle = self.action.as_ref()?.toggle.as_ref()?;
         Some(&toggle.word)
+    }
+
+    /// The most lines its title takes: a toggle's state has the last of a tile's three.
+    pub fn title_lines(&self) -> usize {
+        match self.state_word() {
+            Some(_) => 2,
+            None => 3,
+        }
     }
 
     /// What assistive tools read: its title, and a toggle's state after it.
@@ -731,6 +739,21 @@ mod tests {
         let app = tile(None);
         assert_eq!((app.state_word(), app.stays()), (None, false));
         assert_eq!(app.label(), "Alpha");
+    }
+
+    #[test]
+    fn a_title_gets_the_line_a_state_word_does_not_take() {
+        let tile = |action| Tile {
+            group: Group::All,
+            key: "a".into(),
+            title: "Start a timer for 5 minutes".into(),
+            action,
+        };
+        let lines = |action| tile(action).title_lines();
+        assert_eq!(lines(Some(action("a", "Alpha", Some(true)))), 2);
+        assert_eq!(lines(Some(action("a", "Alpha", Some(false)))), 2);
+        assert_eq!(lines(Some(action("a", "Alpha", None))), 3);
+        assert_eq!(lines(None), 3, "an app");
     }
 
     #[test]

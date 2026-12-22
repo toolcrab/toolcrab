@@ -624,7 +624,7 @@ impl LauncherSection {
                     .text_center()
                     .text_size(px(NAME_SIZE))
                     .line_height(px(NAME_LINE))
-                    .line_clamp(2)
+                    .line_clamp(tile.title_lines())
                     .text_ellipsis()
                     .child(title.clone())
                     .children(word.map(|word| {
@@ -1681,6 +1681,26 @@ mod tests {
         assert_eq!(rig.used("action:fake.awake"), 1);
         rig.fake(|fake| fake.offered[0].toggle = toggle(Some(false)));
         assert_eq!(rig.word(0).as_deref(), Some("Off"), "changed elsewhere");
+    }
+
+    #[gpui::test]
+    fn a_long_title_changes_no_tiles_height(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-long-title", Presentation::Popover, cx);
+        let long = "Start a timer that rings after five whole minutes from now";
+        rig.fake(|fake| {
+            fake.offered = vec![
+                action("fake.go", long, None),
+                action("fake.awake", long, Some(true)),
+            ];
+        });
+        rig.window.simulate_input("start");
+        for id in [
+            "launcher-Matches-action:fake.go",
+            "launcher-Matches-action:fake.awake",
+        ] {
+            let tile = rig.window.debug_bounds(id).expect("drawn");
+            assert_eq!(tile.size.height, px(logic::TILE_HEIGHT), "{id}");
+        }
     }
 
     #[gpui::test]
