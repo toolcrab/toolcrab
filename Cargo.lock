@@ -7382,6 +7382,7 @@ dependencies = [
  "toolcrab_homebrew",
  "toolcrab_ipc",
  "toolcrab_island",
+ "toolcrab_launcher",
  "toolcrab_llm",
  "toolcrab_media",
  "toolcrab_monitor",
@@ -7568,11 +7569,14 @@ version = "0.4.1"
 dependencies = [
  "anyhow",
  "futures",
+ "gpui-component",
+ "gpui-pre",
  "log",
  "serde",
  "serde_json",
  "toolcrab_core",
  "toolcrab_platform",
+ "toolcrab_ui",
 ]
 
 [[package]]

@@ -663,6 +663,15 @@ mod tests {
                 assert_eq!(error.code, ErrorCode::Unsupported, "{}", page.id());
                 let needs = crate::settings_window::section_needs(page.id())
                     .expect("only a gated page hides");
+                if page.id() == toolcrab_launcher::ID && capabilities.offers(Some(needs)) {
+                    assert!(!capabilities.offers(Some(Capability::GlobalHotkeys)));
+                    assert!(
+                        error.message.contains("has nothing to show"),
+                        "its only row is a hotkey: {}",
+                        error.message
+                    );
+                    continue;
+                }
                 assert!(!capabilities.offers(Some(needs)), "{}", page.id());
                 assert!(
                     error
@@ -712,8 +721,8 @@ mod tests {
         }
         assert_eq!(
             open_page("nope", &Capabilities::ALL).unwrap_err().message,
-            "`page` must be one of: general, modules, agents, clipboard, selection, audio, island, \
-             color, monitor, timer, dictation, read_aloud, text, processes, homebrew, about"
+            "`page` must be one of: general, modules, agents, clipboard, selection, launcher, \
+             audio, island, color, monitor, timer, dictation, read_aloud, text, processes, homebrew, about"
         );
     }
 

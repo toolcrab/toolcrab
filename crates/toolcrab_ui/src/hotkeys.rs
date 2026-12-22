@@ -24,11 +24,12 @@ use crate::settings_page::{Control, Text};
 use crate::t;
 
 /// Per owner, the registry setting (`section.key`) its row stores the combination in.
-pub const SETTINGS: [(&str, &str); 4] = [
+pub const SETTINGS: [(&str, &str); 5] = [
     ("open", "general.hotkey"),
     ("island", "island.hotkey"),
     ("clipboard", "clipboard.hotkey"),
     ("dictation", "dictation.hotkey"),
+    ("launcher", "launcher.hotkey"),
 ];
 
 /// The setting of `owner`'s hotkey; `None` for an owner `SETTINGS` does not name.
@@ -1771,6 +1772,7 @@ mod tests {
         assert_eq!(setting("island"), Some("island.hotkey"));
         assert_eq!(setting("clipboard"), Some("clipboard.hotkey"));
         assert_eq!(setting("dictation"), Some("dictation.hotkey"));
+        assert_eq!(setting("launcher"), Some("launcher.hotkey"));
         assert_eq!(setting("audio"), None);
         assert_eq!(setting(""), None);
         for (owner, _) in MACOS

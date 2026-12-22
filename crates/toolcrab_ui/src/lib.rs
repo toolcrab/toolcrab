@@ -698,6 +698,7 @@ gpui_kit_assets::icon_assets!(
         Cpu,
         CircleStop,
         AppWindow,
+        LayoutGrid,
         PanelsTopLeft,
         Package,
         House,

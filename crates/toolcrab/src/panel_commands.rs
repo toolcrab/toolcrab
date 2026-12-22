@@ -13,6 +13,7 @@ const LEAVE: &[&str] = &[
     "dictation.start",
     "dictation.stop",
     "dictation.toggle",
+    "launcher.open",
     "read_aloud.read_selection",
     "window.open",
 ];
@@ -136,6 +137,8 @@ mod tests {
         "dictation.voice_phrases",
         "homebrew.outdated",
         "homebrew.refresh",
+        "launcher.list",
+        "launcher.open_status",
         "media.next",
         "media.play_pause",
         "media.previous",
@@ -214,6 +217,7 @@ mod tests {
     fn only_the_listed_commands_leave() {
         assert!(leaves_panels("dictation.review_continue"));
         assert!(leaves_panels("color.pick"));
+        assert!(leaves_panels("launcher.open"));
         assert!(
             leaves_panels("read_aloud.read_selection"),
             "the selection is read without them"

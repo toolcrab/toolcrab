@@ -167,7 +167,7 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         .collect::<Vec<_>>();
     assert_eq!(
         positions,
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     );
     assert_eq!(SettingsPage::GENERAL.index(&all), 0, "the first page");
     assert_eq!(SettingsPage::MODULES.index(&all), 1);
@@ -176,12 +176,12 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         2,
         "with the app-wide pages"
     );
-    assert_eq!(SettingsPage("dictation").index(&all), 10);
-    assert_eq!(SettingsPage("read_aloud").index(&all), 11);
-    assert_eq!(SettingsPage("text").index(&all), 12);
-    assert_eq!(SettingsPage("processes").index(&all), 13);
-    assert_eq!(SettingsPage("homebrew").index(&all), 14);
-    assert_eq!(SettingsPage::ABOUT.index(&all), 15, "the last page");
+    assert_eq!(SettingsPage("dictation").index(&all), 11);
+    assert_eq!(SettingsPage("read_aloud").index(&all), 12);
+    assert_eq!(SettingsPage("text").index(&all), 13);
+    assert_eq!(SettingsPage("processes").index(&all), 14);
+    assert_eq!(SettingsPage("homebrew").index(&all), 15);
+    assert_eq!(SettingsPage::ABOUT.index(&all), 16, "the last page");
     let none = listed(
         &crate::features::uis(),
         false,
@@ -561,12 +561,13 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
         counts,
         [
             ("general", 21),
-            ("modules", 14),
+            ("modules", 15),
             ("agents", 3),
             ("clipboard", 9),
             ("selection", 6),
+            ("launcher", 1),
             ("audio", 8),
-            ("island", 35),
+            ("island", 36),
             ("color", 12),
             ("monitor", 1),
             ("timer", 4),
@@ -674,6 +675,7 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
 fn each_feature_with_settings_reaches_its_page() {
     let pairs = [
         ("clipboard", SettingsPage("clipboard")),
+        ("launcher", SettingsPage("launcher")),
         ("audio", SettingsPage("audio")),
         ("island", SettingsPage::ISLAND),
         ("color", SettingsPage("color")),

@@ -78,6 +78,9 @@ features:
     description:
       macos: macOS does not let apps read track details. Toolcrab can send play / pause, next and previous like the media keys.
       others: "Toolcrab can send play / pause, next and previous like the media keys."
+  launcher:
+    name: "Apps"
+    description: "Find an installed app by a few letters and open it; the most used ones come first."
   monitor:
     name: System monitor
     description: GPU, CPU, memory and swap load, and the models Ollama or LM Studio have loaded.
@@ -192,6 +195,9 @@ settings:
         label: "Privacy mode"
       apps:
         label: "App rules"
+    launcher:
+      hotkey:
+        label: "Global hotkey"
     selection:
       quick_action:
         label: "Quick action"
@@ -391,6 +397,7 @@ settings:
     agents: Agents
     clipboard: Clipboard
     selection: "Selection"
+    launcher: "Apps"
     audio: Audio
     island: Island
     color: Colour
@@ -755,6 +762,8 @@ settings:
     keep_day: "1 day"
     keep_week: "7 days"
     keep_forever: "Forever"
+  launcher:
+    hotkey_description: "Opens the apps from any app."
   processes:
     agents: Agents and processes
     agents_description: Whether MCP agents may stop processes is set on the Agents page. The CLI may always stop.
@@ -1156,6 +1165,8 @@ attention:
     copy_failed:
       one: "%{count} dictation could not be copied or pasted"
       other: "%{count} dictations could not be copied or pasted"
+  launcher:
+    open_failed: "%{file} could not be opened"
   accessibility:
     missing:
       macos: Accessibility permission is missing
@@ -1795,6 +1806,17 @@ island:
     empty: Nothing is chosen for the island yet.
     choose: Choose what the island shows…
     open_in_window: Open in window
+
+launcher:
+  section:
+    title: "Apps"
+    search: "Search apps"
+    most_used: "Most used"
+    all: "All apps"
+    no_matches: "No app matches"
+    loading: "Looking for apps…"
+    failed: "The installed apps could not be listed."
+    try_again: "Try again"
 
 monitor:
   section:

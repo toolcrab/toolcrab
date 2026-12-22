@@ -229,8 +229,9 @@ fn an_absent_capability_hides_only_its_features_items() {
     }
 }
 
-const TABS: [&str; 9] = [
+const TABS: [&str; 10] = [
     "clipboard",
+    "launcher",
     "audio",
     "color",
     "monitor",

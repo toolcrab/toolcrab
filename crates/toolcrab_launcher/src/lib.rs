@@ -1,14 +1,16 @@
 //! App launcher: finds an installed app by a few typed letters and puts the most used ones
 //! first. The usage is stored under `<state>/launcher/`. `service` holds the logic and must not
-//! import gpui.
+//! import gpui; `ui` is the "Apps" section with its hotkey and settings page.
 
 pub mod service;
+pub mod ui;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
+use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 
 use service::launcher::{Launcher, Opening, RealSystem, System};
@@ -21,6 +23,35 @@ pub const OPEN_STATUS: &str = "launcher.open_status";
 const DEFAULT_LIMIT: u64 = 50;
 /// The most openings whose result is kept for a caller that has not asked for it.
 const MAX_OPENINGS: usize = 32;
+
+/// The `[launcher]` section of the config.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct LauncherSettings {
+    /// System-wide hotkey that opens the popover on the apps, e.g. `"ctrl+opt+cmd+a"`; empty
+    /// (the default) for none.
+    pub hotkey: String,
+}
+
+/// The `[launcher]` settings for the settings registry.
+pub fn settings() -> Vec<SettingSpec> {
+    let defaults = LauncherSettings::default();
+    vec![toolcrab_ui::hotkeys::when_applied(
+        SettingSpec::new(
+            ID,
+            "hotkey",
+            "Global hotkey",
+            Kind::Text {
+                check: Some(|text| toolcrab_platform::Hotkey::parse(text).map(|_| ())),
+            },
+            json!(defaults.hotkey),
+            toolcrab_ui::hotkey_setting_description!(
+                "Opens the apps from any app, such as \"ctrl+opt+cmd+a\"; empty for none."
+            ),
+        )
+        .page("Apps"),
+    )]
+}
 
 /// The feature. Running means the list is kept and the commands work.
 pub struct LauncherFeature {
@@ -114,8 +145,8 @@ fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: LIST.into(),
-            description: "List the installed apps, the most used first, or the ones that match \
-                          `query`, the best match first. `used` counts the times an app was \
+            description: "List the installed apps, the most used first, or the matches for \
+                          `query`. The best match comes first. `used` counts the times an app was \
                           opened from Toolcrab. `loading` is true while the first list is still \
                           being made."
                 .into(),

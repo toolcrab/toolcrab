@@ -429,6 +429,50 @@ pub(crate) mod tests {
         }
     }
 
+    /// A started launcher without its thread: the scans and openings asked for are done by
+    /// [`Self::work`], on the caller's thread, as a test under gpui's scheduler needs it.
+    pub(crate) struct ByHand {
+        pub launcher: Arc<Launcher>,
+        jobs: Receiver<Job>,
+        dir: TempDir,
+    }
+
+    impl ByHand {
+        /// Started, the first scan still to do.
+        pub(crate) fn start(name: &str, system: FakeSystem) -> Self {
+            let (sender, jobs) = mpsc::channel();
+            sender.send(Job::Scan).unwrap();
+            let launcher = Launcher::new(Box::new(system));
+            *lock(&launcher.inner) = Inner {
+                snapshot: Arc::new(Snapshot {
+                    loading: true,
+                    ..Snapshot::default()
+                }),
+                jobs: Some(sender),
+                scanning: true,
+                run: 0,
+            };
+            Self {
+                launcher: Arc::new(launcher),
+                jobs,
+                dir: TempDir::new(name),
+            }
+        }
+
+        /// Does what was asked for since the last call.
+        pub(crate) fn work(&self) {
+            for job in self.jobs.try_iter() {
+                match job {
+                    Job::Scan => self.launcher.scan(0),
+                    Job::Open(item, done) => {
+                        let file = self.dir.path().join("usage.json");
+                        let _ = done.send(self.launcher.launch(0, &file, &item));
+                    }
+                }
+            }
+        }
+    }
+
     const APPS: [(&str, &str); 2] = [("org.a.mail", "Mail"), ("desktop:zed", "Zed")];
 
     struct Rig {

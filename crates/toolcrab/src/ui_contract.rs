@@ -111,9 +111,10 @@ fn the_settings_pages_keep_their_order_ids_titles_and_icons() {
 }
 
 /// The sources in the order `attention::current` asks them.
-const ATTENTION_ORDER: [&str; 7] = [
+const ATTENTION_ORDER: [&str; 8] = [
     "homebrew",
     "clipboard",
+    "launcher",
     "settings",
     "permissions",
     crate::agents::permission::SOURCE,
@@ -131,6 +132,7 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     use toolcrab_clipboard::service::LoadDamage;
     use toolcrab_clipboard::ui::contract::{agent_delete_items, clipboard_items, damage_items};
     use toolcrab_homebrew::ui::contract::homebrew_items;
+    use toolcrab_launcher::ui::contract::failed_items;
     use toolcrab_update::machine::{Notice, State};
     use toolcrab_update::service::{Offer, Status};
     use toolcrab_update::version::Version;
@@ -191,6 +193,12 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
         items.push(json!({
             "clipboard_damage": dropped,
             "items": row(&damage_items(Some(&damage))),
+        }));
+    }
+    for failed in [None, Some(("Zed", 1))] {
+        items.push(json!({
+            "launcher_failed": failed,
+            "items": row(&failed_items(failed)),
         }));
     }
     for (granted, needed) in [(true, true), (false, false), (false, true)] {
@@ -291,14 +299,15 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     let mut clipboard = clipboard_items(1, true);
     clipboard.extend(agent_delete_items(3, "codex", Some("Codex")));
     all.set(ATTENTION_ORDER[1], clipboard);
-    all.set(ATTENTION_ORDER[2], config_items(Some(path)));
-    all.set(ATTENTION_ORDER[3], accessibility_items(false, true));
-    all.set(ATTENTION_ORDER[4], several);
+    all.set(ATTENTION_ORDER[2], failed_items(Some(("Zed", 1))));
+    all.set(ATTENTION_ORDER[3], config_items(Some(path)));
+    all.set(ATTENTION_ORDER[4], accessibility_items(false, true));
+    all.set(ATTENTION_ORDER[5], several);
     all.set(
-        ATTENTION_ORDER[5],
+        ATTENTION_ORDER[6],
         crate::update::view::attention_items(Some(&updates[0].1), true, 0, false),
     );
-    all.set(ATTENTION_ORDER[6], crash_items(None));
+    all.set(ATTENTION_ORDER[7], crash_items(None));
     items.push(json!({ "listing": listing(&all) }));
     check("ui_attention.jsonl", &lines(&items));
 }

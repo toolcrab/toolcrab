@@ -1233,7 +1233,7 @@ pub(crate) mod tests {
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 17] = [
+        let sections: [(&str, &[&str]); 18] = [
             (
                 crate::update::SECTION,
                 field_names::<crate::update::UpdateSettings>(),
@@ -1253,6 +1253,10 @@ pub(crate) mod tests {
             (
                 toolcrab_clipboard::SELECTION,
                 field_names::<crate::pill::settings::PillSettings>(),
+            ),
+            (
+                toolcrab_launcher::ID,
+                field_names::<toolcrab_launcher::LauncherSettings>(),
             ),
             ("audio", field_names::<toolcrab_audio::AudioSettings>()),
             ("island", field_names::<toolcrab_island::IslandSettings>()),

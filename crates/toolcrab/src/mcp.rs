@@ -1657,7 +1657,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (124, 125));
+        assert_eq!((off.len(), on.len()), (125, 126));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1750,7 +1750,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            124
+            125
         );
     }
 
@@ -1937,6 +1937,7 @@ mod tests {
                 "clipboard_apps",
                 "clipboard_app_rule",
                 "clipboard_select_app",
+                "launcher_list",
                 "audio_list",
                 "audio_set",
                 "audio_balance",
@@ -2541,7 +2542,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 125] = {
+    const EFFECTS: [(&str, Effect); 126] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2554,6 +2555,7 @@ mod tests {
             ("clipboard_apps", ReadOnly),
             ("clipboard_app_rule", Idempotent),
             ("clipboard_select_app", Idempotent),
+            ("launcher_list", ReadOnly),
             ("audio_list", ReadOnly),
             ("audio_set", Idempotent),
             ("audio_balance", Idempotent),
@@ -3099,7 +3101,7 @@ mod tests {
             .map(|g| g["group"].as_str().unwrap())
             .collect();
         assert_eq!(groups, super::groups(&specs));
-        assert_eq!(groups[..3], ["clipboard", "audio", "awake"]);
+        assert_eq!(groups[..4], ["clipboard", "launcher", "audio", "awake"]);
         let listed: usize = list
             .as_array()
             .unwrap()
@@ -3114,10 +3116,14 @@ mod tests {
         );
         assert_eq!(
             list[1]["commands"][0],
+            "launcher.list: List the installed apps, the most used first, or the matches for `query`."
+        );
+        assert_eq!(
+            list[2]["commands"][0],
             "audio.list: List apps that use audio, playing first."
         );
         assert_eq!(
-            list[1]["commands"][1],
+            list[2]["commands"][1],
             "audio.set (idempotent): Set an app's volume in percent."
         );
         let marked = |name: &str, effect: Effect| {
@@ -3185,7 +3191,10 @@ mod tests {
         );
         assert_eq!(result["isError"], true);
         let text = text_of(&result);
-        assert!(text.contains("clipboard, audio, awake, color"), "{text}");
+        assert!(
+            text.contains("clipboard, launcher, audio, awake, color"),
+            "{text}"
+        );
         let result = compact(
             LIST_COMMANDS,
             json!({ "detail": "all" }),
@@ -3474,7 +3483,7 @@ mod tests {
         let result = compact(RUN_READONLY, json!({ "command": "nothing_here" }), &backend);
         let text = text_of(&result);
         assert!(
-            text.contains("clipboard, audio") && text.contains(LIST_COMMANDS),
+            text.contains("clipboard, launcher, audio") && text.contains(LIST_COMMANDS),
             "{text}"
         );
         let result = compact(RUN_ACTION, json!({}), &backend);
@@ -3666,8 +3675,8 @@ mod tests {
     }
 
     /// Modules named only in "Modules on": the first 512 characters have no room for them, and
-    /// they offer agents nothing to use yet but their own status and model.
-    const NO_PHRASE: [&str; 2] = ["text", "read_aloud"];
+    /// they offer agents little: the list of the apps, or their own status and model.
+    const NO_PHRASE: [&str; 3] = ["launcher", "text", "read_aloud"];
 
     #[test]
     fn the_first_512_characters_of_the_instructions_say_how_to_start() {

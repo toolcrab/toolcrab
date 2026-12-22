@@ -156,6 +156,7 @@ pub fn all_features() -> AppFeatures {
         selection,
     };
     app.add(clipboard);
+    app.add(toolcrab_launcher::LauncherFeature::default());
     app.add(
         toolcrab_audio::AudioFeature::default()
             .with_notifier(notifier.clone())

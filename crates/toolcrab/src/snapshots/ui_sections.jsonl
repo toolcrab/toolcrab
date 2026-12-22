@@ -1,4 +1,5 @@
 {"section":"clipboard","title_key":"clipboard.section.title","title":"Clipboard history","page":"clipboard","shows_clipboard":true}
+{"section":"launcher","title_key":"launcher.section.title","title":"Apps","page":"launcher","shows_clipboard":false}
 {"section":"audio","title_key":"audio.section.title","title":"Volume mixer","page":"audio","shows_clipboard":false}
 {"section":"color","title_key":"color.section.title","title":"Colour picker","page":"color","shows_clipboard":false}
 {"section":"monitor","title_key":"monitor.section.title","title":"System monitor","page":"monitor","shows_clipboard":false}

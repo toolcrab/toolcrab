@@ -1172,7 +1172,7 @@ mod tests {
             .iter()
             .map(|(owner, _)| *owner)
             .collect();
-        assert_eq!(owners, [OPEN, ISLAND, "clipboard", "dictation"]);
+        assert_eq!(owners, [OPEN, ISLAND, "clipboard", "dictation", "launcher"]);
         for (owner, name) in toolcrab_ui::hotkeys::SETTINGS {
             let spec = toolcrab_core::setting::find(&registry, name)
                 .unwrap_or_else(|error| panic!("{owner}: {error}"));
@@ -1183,7 +1183,7 @@ mod tests {
                 .then_some("after Toolcrab restarts");
             assert_eq!(spec.restart, restart, "{name}");
         }
-        for id in ["clipboard", "dictation"] {
+        for id in ["clipboard", "dictation", "launcher"] {
             assert!(
                 crate::features::uis().get(id).is_some(),
                 "{id} is a feature"
