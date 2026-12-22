@@ -1,7 +1,7 @@
 //! Where the popover goes and how tall it is, and what a request does to an open one: pure
 //! decisions, tested without a window.
 
-use toolcrab_platform::{Display, LocalRect, PointerEvent, ScreenRect};
+use toolcrab_platform::{Display, LocalRect, ScreenRect};
 use toolcrab_ui::tokens;
 
 use super::{FOOTER_HEIGHT, WIDTH};
@@ -181,59 +181,6 @@ fn corner(display: &Display) -> (f32, f32) {
     let visible = display.visible_local();
     let x = (visible.x + visible.width - f64::from(WIDTH)).max(visible.x);
     (x as f32, visible.y as f32)
-}
-
-/// The popover's focus losses, so a close delayed by the focus-loss grace acts only if focus
-/// stayed away since the loss that started it.
-#[derive(Debug, Default)]
-pub(super) struct FocusLoss {
-    /// Counts losses; a token is the count when its loss began.
-    losses: u64,
-    lost: bool,
-}
-
-impl FocusLoss {
-    /// Focus went away: the token for this loss.
-    pub(super) fn lost(&mut self) -> u64 {
-        self.losses += 1;
-        self.lost = true;
-        self.losses
-    }
-
-    pub(super) fn regained(&mut self) {
-        self.lost = false;
-    }
-
-    /// Whether focus has been away without a break since the loss `token` came from.
-    pub(super) fn still_lost(&self, token: u64) -> bool {
-        self.lost && self.losses == token
-    }
-}
-
-/// Whether `event` is a press that closes the popover: both where it happened and where the
-/// pointer was before it are off the popover and the icon (`press_closes`). A polled watch sees a
-/// press late, so either point alone may be past an edge the press never crossed: a quick move in
-/// then a click, or a slider knob dragged out.
-pub(super) fn event_closes(
-    event: PointerEvent,
-    popover: ScreenRect,
-    icon: Option<ScreenRect>,
-) -> bool {
-    match event {
-        PointerEvent::Down { at, from } => {
-            press_closes(at.0, at.1, popover, icon) && press_closes(from.0, from.1, popover, icon)
-        }
-        PointerEvent::Moved(..) | PointerEvent::Up(..) => false,
-    }
-}
-
-/// Whether a mouse press at `(x, y)` (top-left screen points) closes the popover: anywhere off
-/// both its frame `popover` and the tray icon's frame `icon` (`None`: no icon was clicked, as a
-/// fallback anchor is no icon), edges counting as on them. A press on the icon is left to the
-/// icon, whose click toggles the popover once.
-pub(super) fn press_closes(x: f64, y: f64, popover: ScreenRect, icon: Option<ScreenRect>) -> bool {
-    let on = |r: ScreenRect| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height;
-    !on(popover) && !icon.is_some_and(on)
 }
 
 /// Window height for a body `body` points tall when the visible screen (without menu bar and

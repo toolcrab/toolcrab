@@ -29,6 +29,7 @@ mod login_item;
 mod main_window;
 mod mcp;
 mod move_app;
+mod panel_closing;
 mod panel_commands;
 mod permissions;
 mod pill;

@@ -5,27 +5,25 @@
 //! rows in the same window, and longer lists scroll.
 //! Resizing an open window showed one stretched frame (see `open`).
 
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use futures::StreamExt;
-use futures::channel::mpsc;
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, FocusHandle, Global, KeyBinding, Subscription, Task, WeakEntity, Window,
+    App, Bounds, Context, FocusHandle, Global, KeyBinding, Subscription, WeakEntity, Window,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div, point, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
-use toolcrab_platform::{PanelWindow, PointerWatch, ScreenRect};
+use toolcrab_platform::{PanelWindow, ScreenRect};
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
 };
 
+use crate::panel_closing::ClosingWatch;
 use crate::settings_window::{SettingsPage, page_for_feature};
 use crate::{Features, main_window, quick, settings, theme};
 
@@ -46,9 +44,7 @@ mod sections;
 mod tests;
 
 pub(crate) use layout::cycle;
-use layout::{
-    FocusLoss, Request, event_closes, pick_section, place, request, sections_popover_height,
-};
+use layout::{Request, pick_section, place, request, sections_popover_height};
 #[cfg(test)]
 use layout::{body_height, popover_height};
 use sections::first_section_height;
@@ -330,9 +326,7 @@ pub struct Popover {
     /// When the last tab switch started, for the `TOOLCRAB_DEBUG_TIMING` log.
     switched_at: Option<Instant>,
     capture: crate::capture::Flag,
-    _activation: Subscription,
-    _presses: Option<Box<dyn PointerWatch>>,
-    _close_on_press: Task<()>,
+    _closing: ClosingWatch,
     _appearance: Subscription,
     _remember: Subscription,
     /// Redraws the attention row when a feature's attention items may have changed.
@@ -343,7 +337,7 @@ pub struct Popover {
 
 impl Popover {
     /// `frames` is the popover's own frame and the tray icon's (if one was given), for
-    /// `press_closes`.
+    /// `ClosingWatch`.
     fn new(
         ids: &[&str],
         quick_ids: &[&'static str],
@@ -376,50 +370,7 @@ impl Popover {
             }),
             cx,
         );
-        // Losing key status closes it (another app or window comes forward) …
-        let grace = toolcrab_platform::focus_loss_grace();
-        let focus_loss = Rc::new(RefCell::new(FocusLoss::default()));
-        let activation = cx.observe_window_activation(window, move |_, window, cx| {
-            if window.is_window_active() {
-                focus_loss.borrow_mut().regained();
-                return;
-            }
-            if grace.is_zero() {
-                window.remove_window();
-                return;
-            }
-            let token = focus_loss.borrow_mut().lost();
-            let focus_loss = focus_loss.clone();
-            let handle = window.window_handle();
-            cx.spawn(async move |_, cx| {
-                cx.background_executor().timer(grace).await;
-                if focus_loss.borrow().still_lost(token) {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
-                }
-            })
-            .detach();
-        });
-        // … and so does any press outside it: a click in the menu bar takes no key status.
-        let (sender, mut presses) = mpsc::unbounded::<()>();
-        let watch = toolcrab_platform::capabilities()
-            .global_pointer
-            .usable()
-            .then(|| {
-                toolcrab_platform::watch_pointer(Box::new(move |event| {
-                    if event_closes(event, frames.0, frames.1) {
-                        let _ = sender.unbounded_send(());
-                    }
-                }))
-                .map_err(|error| log::warn!("the popover cannot watch clicks: {error:#}"))
-                .ok()
-            })
-            .flatten();
-        let handle = window.window_handle();
-        let close_on_press = cx.spawn(async move |_, cx| {
-            if presses.next().await.is_some() {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
-            }
-        });
+        let closing = ClosingWatch::new("popover", frames.0, frames.1, window, cx);
         let sections = build_sections(
             ids,
             Presentation::Popover,
@@ -446,9 +397,7 @@ impl Popover {
             focus,
             switched_at: None,
             capture: crate::capture::Flag::default(),
-            _activation: activation,
-            _presses: watch,
-            _close_on_press: close_on_press,
+            _closing: closing,
             _appearance: theme::follow_system(window, cx),
             _remember: remember,
             _attention: crate::attention::observe(cx),
