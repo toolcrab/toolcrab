@@ -458,10 +458,6 @@ impl LauncherSection {
         };
         let title = SharedString::from(tile.title.clone());
         let word = tile.state_word().map(str::to_string);
-        let label = match &word {
-            Some(word) => format!("{title}, {word}").into(),
-            None => title.clone(),
-        };
         let id = format!("launcher-{:?}-{}", tile.group, tile.key);
         let theme = cx.theme();
         let (hover, outline) = (theme.list_hover, theme.foreground);
@@ -489,7 +485,7 @@ impl LauncherSection {
             .debug_selector(|| id.clone())
             .id(SharedString::from(id))
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(tile.label())
             .gap_1()
             .items_center()
             .rounded(px(tokens::RADIUS_CONTROL))

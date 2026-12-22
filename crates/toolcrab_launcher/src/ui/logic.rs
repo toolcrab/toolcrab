@@ -48,6 +48,14 @@ impl Tile {
         Some(&toggle.word)
     }
 
+    /// What assistive tools read: its title, and a toggle's state after it.
+    pub fn label(&self) -> String {
+        match self.state_word() {
+            Some(word) => format!("{}, {word}", self.title),
+            None => self.title.clone(),
+        }
+    }
+
     /// Whether it leaves the section open as it is: a toggle does, to show its new state.
     pub fn stays(&self) -> bool {
         self.state_word().is_some()
@@ -425,16 +433,18 @@ mod tests {
             title: "Alpha".into(),
             action,
         };
-        for (on, word) in [
-            (None, None),
-            (Some(true), Some("On")),
-            (Some(false), Some("Off")),
+        for (on, word, label) in [
+            (None, None, "Alpha"),
+            (Some(true), Some("On"), "Alpha, On"),
+            (Some(false), Some("Off"), "Alpha, Off"),
         ] {
             let tile = tile(Some(action("a", "Alpha", on)));
             assert_eq!((tile.state_word(), tile.stays()), (word, on.is_some()));
+            assert_eq!(tile.label(), label);
         }
         let app = tile(None);
         assert_eq!((app.state_word(), app.stays()), (None, false));
+        assert_eq!(app.label(), "Alpha");
     }
 
     #[test]
