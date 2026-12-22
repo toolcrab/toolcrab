@@ -5,19 +5,42 @@
 
 use crate::{AppId, AppIdKind, AppListing};
 
-/// File types that a document shortcut in the Start menu points to (a manual, a readme).
-const DOCUMENTS: [&str; 7] = ["chm", "hlp", "htm", "html", "pdf", "rtf", "txt"];
+/// File types that a shortcut to a document (a manual, a readme) or to a saved web link has.
+const DOCUMENTS: [&str; 9] = [
+    "chm", "hlp", "htm", "html", "pdf", "rtf", "txt", "url", "website",
+];
 
-/// The entry shown as `name` whose parsing name is `parsing_name`: `None` when it is no app the
-/// user starts (a web link, a document, an Inno Setup uninstaller) or has no parsing name.
-pub fn listing(name: String, parsing_name: String) -> Option<AppListing> {
-    let id = AppId::new(AppIdKind::Aumid, parsing_name);
-    let kept = entry_name(&id).is_some_and(|entry| !is_link(entry) && !is_extra_file(entry));
+/// What the shell says about one entry of the Start menu's folder.
+pub struct Entry {
+    pub name: String,
+    pub parsing_name: String,
+    /// What its shortcut points to: a path or a URL; `None` for a packaged app.
+    pub target: Option<String>,
+    /// Whether `target` is a folder.
+    pub is_folder: bool,
+}
+
+/// The listing of `entry`: `None` when it is no app the user starts (a web link, a document, a
+/// folder, an Inno Setup uninstaller) or has no parsing name.
+pub fn listing(entry: Entry) -> Option<AppListing> {
+    let id = AppId::new(AppIdKind::Aumid, entry.parsing_name);
+    // A shortcut with an id of its own shows what it is only by its target.
+    let kept = !entry.is_folder
+        && [Some(entry_name(&id)?), entry.target.as_deref()]
+            .into_iter()
+            .flatten()
+            .all(|place| !is_link(place) && !is_extra_file(place));
     kept.then(|| AppListing {
         id,
-        name,
+        name: entry.name,
         keywords: Vec::new(),
     })
+}
+
+/// The root (`C:\`) of the drive the path `target` is on; `None` for a share, a URL and a shell id.
+pub fn drive(target: &str) -> Option<&str> {
+    let root = target.get(..3)?;
+    matches!(root.as_bytes(), [letter, b':', b'\\'] if letter.is_ascii_alphabetic()).then_some(root)
 }
 
 /// The parsing name of the Start menu entry `app` names; `None` for another kind of id and for
@@ -28,19 +51,19 @@ pub fn entry_name(app: &AppId) -> Option<&str> {
         .then_some(value)
 }
 
-fn is_link(entry: &str) -> bool {
+fn is_link(place: &str) -> bool {
     ["http:", "https:"].iter().any(|scheme| {
-        entry
+        place
             .get(..scheme.len())
             .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
     })
 }
 
-/// Whether `entry` is the path of a document or of an uninstaller. The parsing name of a
+/// Whether `place` is the path of a document or of an uninstaller. The parsing name of a
 /// shortcut without an AppUserModelID of its own is its target's path, whose first folder may
 /// be a known folder's GUID.
-fn is_extra_file(entry: &str) -> bool {
-    let Some((_, file)) = entry.rsplit_once('\\') else {
+fn is_extra_file(place: &str) -> bool {
+    let Some((_, file)) = place.rsplit_once('\\') else {
         return false;
     };
     let file = file.to_lowercase();
@@ -89,15 +112,35 @@ pub fn straighten_alpha(pixels: &mut [u8]) {
 mod tests {
     use super::*;
 
+    fn entry(parsing_name: &str) -> Entry {
+        Entry {
+            name: "Name".into(),
+            parsing_name: parsing_name.into(),
+            target: None,
+            is_folder: false,
+        }
+    }
+
     fn is_listed(parsing_name: &str) -> bool {
-        listing("Name".into(), parsing_name.into()).is_some()
+        listing(entry(parsing_name)).is_some()
+    }
+
+    fn is_listed_with_target(target: &str) -> bool {
+        let entry = Entry {
+            target: Some(target.into()),
+            ..entry("Vendor.App")
+        };
+        listing(entry).is_some()
     }
 
     #[test]
     fn an_entry_keeps_its_name_and_its_parsing_name_as_the_aumid() {
         let id = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
         assert_eq!(
-            listing("Калькулятор".into(), id.into()),
+            listing(Entry {
+                name: "Калькулятор".into(),
+                ..entry(id)
+            }),
             Some(AppListing {
                 id: AppId::new(AppIdKind::Aumid, id),
                 name: "Калькулятор".into(),
@@ -145,6 +188,14 @@ mod tests {
             r"C:\App\manual.pdf",
             r"C:\App\index.html",
             r"C:\App\.txt",
+            r"C:\App\help.hlp",
+            r"C:\App\license.rtf",
+            r"C:\App\page.htm",
+            r"C:\App\faq.url",
+            r"C:\App\FAQ.URL",
+            r"C:\App 6.1\a.b.c.Url",
+            r"C:\App\pinned.website",
+            r"\\server\share\faq.url",
         ] {
             assert!(!is_listed(entry), "{entry}");
         }
@@ -155,8 +206,71 @@ mod tests {
             r"C:\App\pdf.exe",
             r"C:\App.txt\app.exe",
             r"C:\App\readme.txt.exe",
+            "Vendor.url.App",
+            "Vendor.App_8wekyb3d8bbwe!App.url.Main",
+            r"C:\App.url\app",
+            r"C:\App\url",
+            r"C:\App\faq.url.exe",
+            r"C:\App\faq.urls",
+            r"C:\App\faq.",
         ] {
             assert!(is_listed(entry), "{entry}");
+        }
+    }
+
+    #[test]
+    fn the_target_tells_what_a_shortcut_with_an_id_of_its_own_is() {
+        for target in [
+            "https://example.com/faq",
+            r"C:\App\faq.URL",
+            r"C:\App\manual.pdf",
+            r"C:\App\unins000.exe",
+        ] {
+            assert!(!is_listed_with_target(target), "{target}");
+        }
+        for target in [
+            "",
+            r"C:\Windows\system32\cmd.exe",
+            r"C:\Windows\system32\compmgmt.msc",
+            r"C:\Tools\run",
+            "::{52205FD8-5DFB-447D-801A-D0B52F2E83E1}",
+            "steam://rungameid/400",
+        ] {
+            assert!(is_listed_with_target(target), "{target}");
+        }
+    }
+
+    #[test]
+    fn a_folder_is_no_app_whatever_its_name() {
+        for path in [r"C:\App\Examples", r"C:\App\folder.exe", r"D:\"] {
+            for is_folder in [true, false] {
+                let entry = Entry {
+                    target: Some(path.into()),
+                    is_folder,
+                    ..entry(path)
+                };
+                assert_eq!(listing(entry).is_some(), !is_folder, "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_path_with_a_drive_letter_has_a_drive() {
+        assert_eq!(drive(r"C:\App\app.exe"), Some(r"C:\"));
+        assert_eq!(drive(r"d:\"), Some(r"d:\"));
+        for target in [
+            "",
+            "C:",
+            "C:app.exe",
+            "C:/app.exe",
+            r"1:\app.exe",
+            r"\\server\share\app",
+            r"\\?\C:\app.exe",
+            "https://example.com",
+            "::{52205FD8-5DFB-447D-801A-D0B52F2E83E1}",
+            "шлях",
+        ] {
+            assert_eq!(drive(target), None, "{target}");
         }
     }
 

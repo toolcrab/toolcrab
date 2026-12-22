@@ -3,22 +3,26 @@
 //! alike), each named by its AppUserModelID. Every shell call runs on a thread of its own
 //! (`on_shell_thread_within`). The rules live in `app_list_model`.
 
+use std::path::Path;
 use std::time::Duration;
 
 use ::windows::Win32::Foundation::SIZE;
+use ::windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
+use ::windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use ::windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, CoAllowSetForegroundWindow, CoCreateInstance, IBindCtx,
 };
+use ::windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 use ::windows::Win32::UI::Shell::{
     AO_NOERRORUI, ApplicationActivationManager, BHID_EnumItems, FOLDERID_AppsFolder,
-    IApplicationActivationManager, IEnumShellItems, IShellItem, IShellItemImageFactory,
-    KF_FLAG_DONT_VERIFY, SHCreateItemInKnownFolder, SHGetKnownFolderItem, SIGDN,
-    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SIIGBF_ICONONLY,
+    IApplicationActivationManager, IEnumShellItems, IShellItem, IShellItem2,
+    IShellItemImageFactory, KF_FLAG_DONT_VERIFY, SHCreateItemInKnownFolder, SHGetKnownFolderItem,
+    SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SIIGBF_ICONONLY,
 };
 use ::windows::core::{HSTRING, Interface, Owned, PCWSTR};
 use anyhow::{Context, Result};
 
-use super::app_list_model::{self, entry_name};
+use super::app_list_model::{self, Entry, drive, entry_name};
 use super::formats::Bgra;
 use super::{apps, audio, on_shell_thread_within, shell_open};
 use crate::{AppId, AppListing, InstalledApp};
@@ -28,7 +32,8 @@ const LIST_WAIT: Duration = Duration::from_secs(30);
 /// How long a start may take before it goes on unwatched, and one entry's icon at most.
 const ENTRY_WAIT: Duration = Duration::from_secs(10);
 
-/// The apps of the Start menu, as found: an id may repeat.
+/// The apps of the Start menu, as found: an id may repeat. Its web links, documents, folders and
+/// Inno Setup uninstallers are left out (`app_list_model::listing`).
 pub(crate) fn installed_apps() -> Result<Vec<AppListing>> {
     on_shell_thread_within("the list of apps", LIST_WAIT, entries)?
         .context("Windows did not list the apps in time")
@@ -81,12 +86,37 @@ fn entries() -> Result<Vec<AppListing>> {
         let [Some(item)] = next else {
             return Ok(apps);
         };
-        apps.extend(
-            text(&item, SIGDN_NORMALDISPLAY)
-                .zip(text(&item, SIGDN_PARENTRELATIVEPARSING))
-                .and_then(|(name, parsing_name)| app_list_model::listing(name, parsing_name)),
-        );
+        apps.extend(facts(&item).and_then(app_list_model::listing));
     }
+}
+
+/// What the shell knows about `item`; `None` when it has no name.
+fn facts(item: &IShellItem) -> Option<Entry> {
+    let target = target(item);
+    Some(Entry {
+        name: text(item, SIGDN_NORMALDISPLAY)?,
+        parsing_name: text(item, SIGDN_PARENTRELATIVEPARSING)?,
+        is_folder: target.as_deref().is_some_and(is_folder),
+        target,
+    })
+}
+
+/// What the shortcut behind `item` points to; a packaged app has none.
+fn target(item: &IShellItem) -> Option<String> {
+    let item: IShellItem2 = item.cast().ok()?;
+    // SAFETY: a live item and a live constant; the string it returns is taken (and freed) at once.
+    audio::take(unsafe { item.GetString(&PKEY_Link_TargetParsingPath) }.ok()?)
+}
+
+/// Whether `target` is a folder on a drive of this PC. Asked of the disk: the entries of the apps
+/// folder never have `SFGAO_FOLDER`. A network drive is not asked, as one that is away would hold
+/// up the whole list.
+fn is_folder(target: &str) -> bool {
+    drive(target).is_some_and(|drive| {
+        // SAFETY: the string outlives the call.
+        let kind = unsafe { GetDriveTypeW(&HSTRING::from(drive)) };
+        kind != DRIVE_REMOTE && Path::new(target).is_dir()
+    })
 }
 
 /// The folder's entry with the parsing name `entry`; an error when there is none.
@@ -178,6 +208,19 @@ mod tests {
             let error = crate::launch_app(&app).unwrap_err();
             assert!(!crate::is_unsupported(&error), "{app}: {error}");
             assert_eq!(crate::installed_app(&app, 32), None, "{app}");
+        }
+    }
+
+    #[test]
+    fn only_a_folder_on_a_drive_of_this_pc_is_a_folder() {
+        let exe = std::env::current_exe().unwrap();
+        let folder = exe.parent().unwrap().to_str().unwrap();
+        assert!(is_folder(folder));
+        assert!(is_folder(&format!(r"{folder}\")));
+        assert!(!is_folder(exe.to_str().unwrap()));
+        assert!(!is_folder(&format!(r"{folder}\not there")));
+        for target in ["", ".", r"\\localhost\c$", "https://example.com"] {
+            assert!(!is_folder(target), "{target}");
         }
     }
 
