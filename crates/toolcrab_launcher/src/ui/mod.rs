@@ -17,7 +17,8 @@ use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Image, ImageFormat, KeyBinding,
-    ObjectFit, Role, SharedString, Subscription, Window, actions, canvas, div, img, px,
+    KeyDownEvent, NoAction, ObjectFit, Role, SharedString, Subscription, Window, actions, canvas,
+    div, img, px,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -51,8 +52,6 @@ actions!(
         SelectUp,
         /// Select the tile below.
         SelectDown,
-        /// Open the selected tile.
-        OpenSelected,
         /// Clear the search, or close when it is empty.
         Dismiss,
     ]
@@ -67,7 +66,8 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("right", SelectRight, Some(context)),
             KeyBinding::new("up", SelectUp, Some(context)),
             KeyBinding::new("down", SelectDown, Some(context)),
-            KeyBinding::new("enter", OpenSelected, Some(context)),
+            // An action cannot tell a held key; the section's `on_key_down` opens the tile.
+            KeyBinding::new("enter", NoAction {}, Some(context)),
             KeyBinding::new("escape", Dismiss, Some(context)),
         ]);
     }
@@ -511,8 +511,16 @@ impl Render for LauncherSection {
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.step(Step::Right, cx)))
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(Step::Up, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(Step::Down, cx)))
-            .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
-                if let Some(tile) = this.tiles.get(this.selected).cloned() {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let keystroke = &event.keystroke;
+                if keystroke.key != "enter" || keystroke.modifiers.modified() {
+                    return;
+                }
+                // Unhandled, macOS may hand a held Enter to the field as text.
+                cx.stop_propagation();
+                if !event.is_held
+                    && let Some(tile) = this.tiles.get(this.selected).cloned()
+                {
                     this.open(tile, window, cx)
                 }
             }))
@@ -536,8 +544,8 @@ mod tests {
     use super::*;
 
     use gpui::{
-        Global, InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-        TestAppContext, VisualTestContext, point, size,
+        Global, InputEvent as _, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+        Point, TestAppContext, VisualTestContext, point, size,
     };
     use toolcrab_ui::host::Host;
     use toolcrab_ui::testing::quiet_host;
@@ -747,6 +755,28 @@ mod tests {
         }
         rig.click_number(1, x, y);
         assert_eq!(rig.launched(), ["org.a.mail", "z", "org.a.mail"]);
+    }
+
+    #[gpui::test]
+    fn a_held_enter_opens_one_app(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-held-enter", Presentation::Window, cx);
+        let enter = |rig: &mut Rig, is_held| {
+            rig.window.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse("enter").unwrap().with_simulated_ime(),
+                is_held,
+                prefer_character_input: false,
+            });
+            rig.work();
+        };
+        enter(&mut rig, false);
+        assert_eq!(rig.launched(), ["org.a.mail"]);
+        for _ in 0..2 {
+            rig.advance(OPEN_GUARD);
+            enter(&mut rig, true);
+            assert_eq!(rig.launched(), ["org.a.mail"]);
+        }
+        enter(&mut rig, false);
+        assert_eq!(rig.launched().len(), 2, "a new press");
     }
 
     #[gpui::test]
