@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs, acting_agent};
 
-use service::files::service::{Files, RealDisk};
+use service::files::search::FileSearch;
+use service::files::service::{Disk, Files, RealDisk};
 use service::launcher::{Launcher, Opening, RealSystem, System};
 use service::rank;
 use service::usage::Usage;
@@ -60,6 +61,7 @@ pub fn settings() -> Vec<SettingSpec> {
 pub struct LauncherFeature {
     launcher: Arc<Launcher>,
     files: Arc<Files>,
+    file_search: Arc<FileSearch>,
     /// The openings begun by `launcher.open` whose result was not read yet, by number.
     openings: BTreeMap<u64, Opening>,
     last_opening: u64,
@@ -75,9 +77,16 @@ impl Default for LauncherFeature {
 
 impl LauncherFeature {
     pub fn with_system(system: Box<dyn System>) -> Self {
+        Self::with_system_and_disk(system, Box::new(RealDisk))
+    }
+
+    fn with_system_and_disk(system: Box<dyn System>, disk: Box<dyn Disk>) -> Self {
+        let launcher = Arc::new(Launcher::new(system));
+        let files = Arc::new(Files::new(disk));
         Self {
-            launcher: Arc::new(Launcher::new(system)),
-            files: Arc::new(Files::new(Box::new(RealDisk))),
+            file_search: Arc::new(FileSearch::new(launcher.clone(), files.clone())),
+            launcher,
+            files,
             openings: BTreeMap::new(),
             last_opening: 0,
             #[cfg(test)]
@@ -93,6 +102,11 @@ impl LauncherFeature {
     /// The files of the chosen folders, for the UI. It has none until `Files::set_folders`.
     pub fn files_handle(&self) -> Arc<Files> {
         self.files.clone()
+    }
+
+    /// The search in those files, for the UI.
+    pub fn file_search_handle(&self) -> Arc<FileSearch> {
+        self.file_search.clone()
     }
 
     fn list(&self, args: &Value) -> Result<Value> {
@@ -243,10 +257,12 @@ impl Feature for LauncherFeature {
         let dir = toolcrab_platform::app_dirs()?.state.join("launcher");
         self.launcher.start(dir.join("usage.json"))?;
         self.files.start();
+        self.file_search.start();
         Ok(())
     }
 
     fn stop(&mut self) {
+        self.file_search.stop();
         self.launcher.stop();
         self.files.stop();
         self.openings.clear();
@@ -270,9 +286,11 @@ impl Feature for LauncherFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use service::files::find::MAX_HITS;
     use service::files::roots::FolderState;
     use service::files::service::tests::FakeDisk;
     use service::launcher::tests::{FakeSystem, wait_for};
+    use std::path::Path;
     use toolcrab_core::testing::TempDir;
     use toolcrab_core::{CommandError, ErrorCode, Registry, Settings};
 
@@ -348,9 +366,9 @@ mod tests {
         std::fs::create_dir(dir.join("held")).unwrap();
         let disk = FakeDisk::default();
         disk.set(|world| world.stuck_walks = vec!["held"]);
-        let mut feature = LauncherFeature::with_system(Box::new(FakeSystem::new(&APPS)));
+        let system = Box::new(FakeSystem::new(&APPS));
+        let mut feature = LauncherFeature::with_system_and_disk(system, Box::new(disk.clone()));
         feature.dir = Some(dir.path().to_path_buf());
-        feature.files = Arc::new(Files::new(Box::new(disk.clone())));
         let (launcher, files) = (feature.launcher_handle(), feature.files_handle());
         feature.start().unwrap();
         wait_for("the first scan", || !launcher.snapshot().loading);
@@ -367,6 +385,79 @@ mod tests {
         feature.stop();
         assert!(files.folders().is_empty());
         disk.set(|world| world.stuck_walks.clear());
+    }
+
+    /// Opens a file that is not among the best [`MAX_HITS`] for a text, by the path the index of
+    /// `chosen` gives, and finds it with that text.
+    #[track_caller]
+    fn an_opened_file_is_found_again(state: &TempDir, chosen: &Path) {
+        for number in 0..MAX_HITS + 20 {
+            std::fs::write(chosen.join(format!("note {number:04}.txt")), "").unwrap();
+        }
+        let mut feature = LauncherFeature::with_system(Box::new(FakeSystem::new(&APPS)));
+        feature.dir = Some(state.join("state"));
+        let (launcher, files) = (feature.launcher_handle(), feature.files_handle());
+        let search = feature.file_search_handle();
+        feature.start().unwrap();
+        files.set_folders(true, vec![chosen.to_path_buf()]);
+        wait_for("the walk", || {
+            files.folders()[0].state == FolderState::Ready
+        });
+        let ask = || {
+            let generation = search.ask("note");
+            wait_for("the answer", || search.results().generation == generation);
+            search.results()
+        };
+        let before = ask();
+        assert_eq!(before.rows.len(), MAX_HITS);
+        assert!(
+            before
+                .rows
+                .iter()
+                .all(|row| row.score == before.rows[0].score)
+        );
+
+        let index = files.index();
+        let mut paths = index.parts()[0].entries().map(|entry| entry.path());
+        let path = paths
+            .find(|path| before.rows.iter().all(|row| row.path != *path))
+            .unwrap();
+        assert!(path.starts_with(chosen), "spelled as the user chose it");
+        futures::executor::block_on(launcher.open_file(&path))
+            .unwrap()
+            .unwrap();
+        wait_for("the count", || {
+            let snapshot = launcher.snapshot();
+            snapshot.usage.files().any(|file| file == path)
+        });
+
+        let after = ask();
+        assert_eq!(after.rows.len(), MAX_HITS + 1);
+        assert_eq!(after.rows[0].path, path);
+        assert_eq!(after.rows[0].used.unwrap().count, 1);
+        assert!(after.rows[1..].iter().all(|row| row.used.is_none()));
+        let items = &launcher.snapshot().items;
+        assert_eq!(items.len(), APPS.len(), "files are no items");
+
+        feature.stop();
+        assert!(search.results().rows.is_empty());
+    }
+
+    #[test]
+    fn a_file_opened_from_beyond_the_best_is_found_again() {
+        let dir = TempDir::new("launcher-found-again");
+        let chosen = dir.join("docs");
+        std::fs::create_dir(&chosen).unwrap();
+        an_opened_file_is_found_again(&dir, &chosen);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_opened_below_a_linked_folder_is_found_again() {
+        let dir = TempDir::new("launcher-found-again-link");
+        std::fs::create_dir_all(dir.join("real/docs")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        an_opened_file_is_found_again(&dir, &dir.join("link/docs"));
     }
 
     #[test]
