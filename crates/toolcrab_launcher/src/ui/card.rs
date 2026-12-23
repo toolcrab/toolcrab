@@ -1,6 +1,6 @@
 //! The first-run card of the file search: it offers the user's own folders with check marks, and
-//! one button chooses them. Until that click nothing is stored and no folder is read, not even to
-//! see whether it is there.
+//! one button chooses them. Until that click nothing is stored and no folder is listed. On Linux the
+//! system is asked at each start whether a folder exists that `user-dirs.dirs` does not name.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use toolcrab_ui::{host, i18n, key, tokens};
 
 use super::folders::with_added;
 use super::logic::{self, FileState, Row};
-use super::{LauncherModel, LauncherSection};
+use super::{LauncherModel, LauncherSection, shown_locale};
 use crate::ID;
 
 const PADDING: f32 = 12.0;
@@ -48,9 +48,6 @@ pub(super) struct Card {
     /// How many folders are offered and how many lines the text takes, as last measured.
     folders: usize,
     lines: usize,
-    /// Shown instead of the current language, which all tests of the process share.
-    #[cfg(test)]
-    pub(super) locale: Option<&'static str>,
 }
 
 impl Card {
@@ -60,18 +57,14 @@ impl Card {
             lines: self.lines,
         }
     }
+}
 
-    fn text(&self, key: &str) -> String {
-        #[cfg(test)]
-        if let Some(locale) = self.locale {
-            return i18n::text_in(locale, key, &[]);
-        }
-        i18n::text(key, &[])
-    }
+fn text(key: &str, cx: &App) -> String {
+    i18n::text_in(&shown_locale(cx), key, &[])
+}
 
-    fn sentence(&self) -> String {
-        self.text(key!("launcher.section.card_text"))
-    }
+fn sentence(cx: &App) -> String {
+    text(key!("launcher.section.card_text"), cx)
 }
 
 /// The folder's own name; the whole path of one without, such as a disk.
@@ -96,7 +89,7 @@ impl LauncherSection {
         }
         let width = self.width.get() - 2.0 * (PADDING + BORDER);
         let size = px(tokens::TEXT_BODY);
-        let lines = toolcrab_ui::wrapped_lines(&self.card.sentence(), size, width, window);
+        let lines = toolcrab_ui::wrapped_lines(&sentence(cx), size, width, window);
         // `usize::MAX` for a text that cannot be shaped: nothing of it shows then.
         let lines = if lines == usize::MAX { 1 } else { lines };
         let folders = self.model.read(cx).offered.len();
@@ -119,18 +112,18 @@ impl LauncherSection {
     pub(super) fn render_card(&self, lines: usize, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let offered = &self.model.read(cx).offered;
-        let text = div()
+        let explanation = div()
             .debug_selector(|| "launcher-card-text".into())
             .flex_none()
             .line_height(px(TEXT_LINE))
             .text_color(theme.muted_foreground)
-            .child(self.card.sentence());
+            .child(sentence(cx));
         let more = Button::new("launcher-card-more")
             .debug_selector(|| "launcher-card-more".into())
             .outline()
             .w_full()
             .h(px(BUTTON_HEIGHT))
-            .label(self.card.text(key!("launcher.section.card_more")))
+            .label(text(key!("launcher.section.card_more"), cx))
             .on_click(|_, _, cx| {
                 // The click may come from the main window, which is about to change page.
                 cx.defer(|cx| host::show_settings(ID, cx));
@@ -147,7 +140,7 @@ impl LauncherSection {
             .rounded(px(tokens::RADIUS_CONTROL))
             .text_size(px(tokens::TEXT_BODY));
         if offered.is_empty() {
-            return card.child(text).child(more).into_any_element();
+            return card.child(explanation).child(more).into_any_element();
         }
         let title = div()
             .debug_selector(|| "launcher-card-title".into())
@@ -156,7 +149,7 @@ impl LauncherSection {
             .line_height(px(TITLE_LINE))
             .font_weight(FontWeight::SEMIBOLD)
             .truncate()
-            .child(self.card.text(key!("launcher.section.card_title")));
+            .child(text(key!("launcher.section.card_title"), cx));
         let boxes = offered.iter().enumerate();
         let boxes = boxes.map(|(i, folder)| self.render_box(i, folder, cx));
         let view = cx.weak_entity();
@@ -165,7 +158,7 @@ impl LauncherSection {
             .primary()
             .w_full()
             .h(px(BUTTON_HEIGHT))
-            .label(self.card.text(key!("launcher.section.card_confirm")))
+            .label(text(key!("launcher.section.card_confirm"), cx))
             .disabled(self.checked_folders(cx).is_empty())
             .on_click(move |_, window, cx| {
                 // Stored outside of an update of the view: the host may look at any section.
@@ -178,7 +171,7 @@ impl LauncherSection {
                 view.update(cx, |this, cx| this.focus_field(window, cx));
             });
         card.child(title)
-            .child(text)
+            .child(explanation)
             .child(v_flex().flex_none().children(boxes))
             .child(confirm)
             .child(more)

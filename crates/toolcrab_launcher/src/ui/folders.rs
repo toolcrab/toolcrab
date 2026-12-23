@@ -276,7 +276,7 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
                             .disabled(!is_searched)
                             .on_click(|_, _, cx| {
                                 if let Some(ui) = cx.try_global::<LauncherUi>() {
-                                    ui.0.read(cx).refresh_folders();
+                                    ui.0.clone().update(cx, |model, _| model.refresh_folders());
                                 }
                             }),
                     )

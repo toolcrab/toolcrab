@@ -128,6 +128,36 @@ impl FileRig {
         }
     }
 
+    /// Lets the model take the last states of the folders and the section draw them.
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.rig.advance(toolcrab_ui::follow::UPDATE_GAP);
+            self.rig.window.run_until_parked();
+        }
+    }
+
+    /// Makes `name` in the chosen folder, newer than `REPORTS`, so it goes first.
+    fn make_newest(&self, name: &str) {
+        let date = std::time::UNIX_EPOCH + Duration::from_secs(4_100_000_000);
+        let file = std::fs::File::create(self.dir.join("docs").join(name)).unwrap();
+        file.set_modified(date).unwrap();
+    }
+
+    /// Makes the last reading of every folder older than the age rule allows.
+    fn age_folders(&self) {
+        let fresh = crate::service::files::service::FRESH.as_secs();
+        self.disk.set(|world| world.clock += fresh + 1);
+    }
+
+    fn refresh_folders(&mut self) {
+        let model = self.rig.model.clone();
+        model.update(&mut self.rig.window, |model, _| model.refresh_folders());
+    }
+
+    fn newest(&mut self) -> u64 {
+        self.view(|view| view.answer.newest)
+    }
+
     #[track_caller]
     pub(super) fn wait_titles(&mut self, expected: &[&str]) {
         self.wait(&format!("{expected:?}"), |rig| rig.titles() == expected);
@@ -141,7 +171,7 @@ impl FileRig {
         self.view(|view| view.file_state)
     }
 
-    fn titles(&mut self) -> Vec<String> {
+    pub(super) fn titles(&mut self) -> Vec<String> {
         self.view(|view| view.tiles.iter().map(|tile| tile.title.clone()).collect())
     }
 
@@ -441,6 +471,116 @@ fn the_first_reading_shows_its_line_and_then_the_files(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_new_file_shows_held_when_the_reading_the_user_asked_for_ends(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-refresh", &FEW_APPS, true, false, cx);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("report");
+    rig.wait_titles(&REPORTS);
+    rig.rig.advance(OPEN_GUARD);
+    rig.make_newest("Report new.txt");
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    let newest = rig.newest();
+    rig.refresh_folders();
+    rig.wait("the reading", |rig| {
+        rig.rig.window.read(|cx| {
+            let folders = rig.rig.model.read(cx).folders();
+            folders[0].state == FolderState::Reading
+        })
+    });
+    rig.settle();
+    assert_eq!(rig.titles(), REPORTS);
+    assert_eq!(rig.newest(), newest, "not asked while it is read");
+
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait_titles(&["Report new.txt", REPORTS[0], REPORTS[1]]);
+    assert_eq!(rig.newest(), newest + 1, "asked once");
+    assert_eq!(rig.selected(), "Report new.txt");
+    rig.rig.keys("enter");
+    assert!(rig.called(FileCall::Look).is_empty(), "not seen yet");
+    rig.rig.advance(OPEN_GUARD);
+    rig.rig.keys("enter");
+    rig.wait("the new file opens", |rig| {
+        rig.called(FileCall::Open) == ["Report new.txt"]
+    });
+}
+
+#[gpui::test]
+fn a_reading_that_ended_before_it_was_seen_shows_the_new_file_too(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-quick", &FEW_APPS, true, false, cx);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("report");
+    rig.wait_titles(&REPORTS);
+    rig.settle();
+    rig.make_newest("Report new.txt");
+    rig.refresh_folders();
+    // The model takes nothing meanwhile.
+    let files = rig.files.clone();
+    wait_for("the folder is read again", || {
+        let read = &files.folders()[0];
+        read.state == FolderState::Ready && read.entries == 3
+    });
+    rig.wait_titles(&["Report new.txt", REPORTS[0], REPORTS[1]]);
+}
+
+#[gpui::test]
+fn a_section_that_is_not_drawn_asks_nothing_when_a_reading_ends(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-hidden", &FEW_APPS, true, false, cx);
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| rig.titles().len() == ALL.len());
+    let readings = |rig: &mut FileRig| rig.rig.window.read(|cx| rig.rig.model.read(cx).readings);
+    for (drawn, asked) in [(false, 0), (true, 1)] {
+        rig.rig.surface.update(&mut rig.rig.window, |surface, cx| {
+            surface.shown = drawn;
+            cx.notify();
+        });
+        rig.settle();
+        let (newest, before) = (rig.newest(), readings(&mut rig));
+        rig.refresh_folders();
+        rig.wait("the reading ended", |rig| readings(rig) == before + 1);
+        rig.settle();
+        assert_eq!(rig.newest(), newest + asked, "drawn: {drawn}");
+    }
+}
+
+#[gpui::test]
+fn each_opening_reads_a_quick_folder_again_and_none_without_the_search(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-reopen", &FEW_APPS, true, false, cx);
+    let docs = rig.dir.join("docs");
+    let walks = |rig: &FileRig| rig.disk.get(|world| world.walks.len());
+    let calls = |rig: &FileRig| rig.disk.get(|world| (world.looks, world.plans));
+    // How long the very first reading took does not count, so the folder is not quick yet.
+    let before = (walks(&rig), calls(&rig).1);
+    rig.rig.reopen();
+    rig.wait("the look at the folder", |rig| calls(rig).1 > before.1);
+    rig.settle();
+    assert_eq!(walks(&rig), before.0, "neither old nor quick");
+    rig.age_folders();
+    for opening in ["old", "quick"] {
+        let before = walks(&rig);
+        rig.rig.reopen();
+        rig.wait(opening, |rig| walks(rig) == before + 1);
+        rig.settle();
+        assert_eq!(rig.file_state(), FileState::Ready);
+    }
+    let off = settings(false, &[&docs]);
+    for (state, settings) in [
+        (FileState::Off, off),
+        (FileState::NotSetUp, Settings::default()),
+    ] {
+        rig.rig
+            .window
+            .update(|_, cx| cx.set_global(TestSettings(settings)));
+        rig.apply();
+        assert_eq!(rig.file_state(), state);
+        let before = (walks(&rig), calls(&rig));
+        rig.rig.reopen();
+        thread::sleep(Duration::from_millis(50));
+        rig.settle();
+        assert_eq!((walks(&rig), calls(&rig)), before, "{state:?}");
+    }
+}
+
+#[gpui::test]
 fn a_new_index_changes_nothing_until_the_user_types(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-index", &FEW_APPS, true, false, cx);
     rig.rig.click_chip(Filter::Files);
@@ -448,11 +588,13 @@ fn a_new_index_changes_nothing_until_the_user_types(cx: &mut TestAppContext) {
     rig.wait_titles(&REPORTS);
     let newest = rig.view(|view| view.answer.newest);
     std::fs::write(rig.dir.join("docs/Report zero.txt"), "").unwrap();
-    rig.files.refresh_now();
+    rig.age_folders();
+    rig.files.refresh();
     rig.wait("the folder is read again", |rig| {
         let read = &rig.files.folders()[0];
         read.state == FolderState::Ready && read.entries == 3
     });
+    rig.settle();
     assert_eq!(rig.titles(), REPORTS);
     assert_eq!(rig.view(|view| view.answer.newest), newest, "not asked");
     rig.rig.window.simulate_input("t");

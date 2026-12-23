@@ -143,6 +143,10 @@ pub struct LauncherModel {
     folders: Vec<crate::service::files::service::FolderStatus>,
     /// Those of `folders` that were read before (`folders::was_read`).
     read_before: std::collections::HashSet<std::path::PathBuf>,
+    /// Whether a reading the user waits for has not ended, as last seen.
+    is_reading: bool,
+    /// How many times `is_reading` ended: a section asks for its files again when it grew.
+    readings: u64,
     /// What the first-run card offers to search; none until `offer_folders`.
     offered: Vec<std::path::PathBuf>,
     /// Whether the last try to open the system's folder window failed.
@@ -178,6 +182,8 @@ impl LauncherModel {
                 file_search,
                 folders: Vec::new(),
                 read_before: Default::default(),
+                is_reading: false,
+                readings: 0,
                 offered: Vec::new(),
                 picker_failed: false,
                 icons: HashMap::new(),
@@ -200,11 +206,18 @@ impl LauncherModel {
         model
     }
 
-    /// Takes the folders' states from the service; true when one changed.
+    /// Takes the folders' states from the service; true when one changed or a reading ended.
     fn take_folders(&mut self) -> bool {
+        use crate::service::files::roots::FolderState::{Reading, Waiting};
         let now = self.files.folders();
+        let is_reading = now
+            .iter()
+            .any(|status| matches!(status.state, Waiting | Reading));
+        let ended = self.is_reading && !is_reading;
+        self.is_reading = is_reading;
+        self.readings += u64::from(ended);
         if now == self.folders {
-            return false;
+            return ended;
         }
         let read = now
             .iter()
@@ -238,8 +251,15 @@ impl LauncherModel {
     }
 
     /// Reads all folders of the file search again.
-    pub fn refresh_folders(&self) {
+    pub fn refresh_folders(&mut self) {
+        // Small folders may be read before the first look at their states.
+        self.is_reading = !self.folders.is_empty();
         self.files.refresh_now();
+    }
+
+    /// Reads again the folders that are old or quick to read; returns at once and shows nothing.
+    fn refresh_old_folders(&self) {
+        self.files.refresh();
     }
 
     /// Stops the reading of the folder `chosen`.
@@ -374,6 +394,8 @@ pub struct LauncherSection {
     answer: FileAnswer,
     /// As last looked at.
     file_state: FileState,
+    /// `LauncherModel::readings` when the files were last asked for or that number last looked at.
+    readings: u64,
     card: card::Card,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
@@ -471,6 +493,7 @@ impl LauncherSection {
             usage: Usage::default(),
             answer: FileAnswer::default(),
             file_state,
+            readings: 0,
             card: card::Card::default(),
             tiles: Vec::new(),
             selected: 0,
@@ -605,6 +628,7 @@ impl LauncherSection {
         self.snapshot = self.model.read(cx).launcher.snapshot();
         self.usage = self.snapshot.usage.clone();
         self.file_state = self.model.read(cx).file_state(cx);
+        self.readings = self.model.read(cx).readings;
         self.ask_files(cx);
         self.tiles = self.fresh_tiles(cx);
         self.selected = 0;
@@ -936,7 +960,7 @@ impl LauncherSection {
     /// The chips, each as wide as `widths` tells and never wider than the section; those that do
     /// not fit go on in another row. The chosen one is filled and bold.
     fn render_chips(&self, widths: &[f32], cx: &Context<Self>) -> impl IntoElement + use<> {
-        let locale = chip_locale(cx);
+        let locale = shown_locale(cx);
         let chips = Filter::ALL.iter().zip(widths).map(|(&filter, &width)| {
             let chosen = filter == self.filter;
             let id = format!("launcher-filter-{filter:?}");
@@ -1036,15 +1060,16 @@ fn filter_name(filter: Filter, locale: &str) -> String {
     i18n::text_in(locale, key, &[])
 }
 
+/// The language of the chips and the first-run card.
 #[cfg(not(test))]
-fn chip_locale(_: &App) -> String {
+fn shown_locale(_: &App) -> String {
     i18n::locale()
 }
 
 /// The current locale belongs to the whole process, so to all tests that run now.
 #[cfg(test)]
-fn chip_locale(cx: &App) -> String {
-    let own = cx.try_global::<tests::ChipLocale>();
+fn shown_locale(cx: &App) -> String {
+    let own = cx.try_global::<tests::ShownLocale>();
     own.map_or_else(i18n::locale, |locale| locale.0.into())
 }
 
@@ -1054,7 +1079,7 @@ fn chip_widths(text_system: &WindowTextSystem, cx: &App) -> [f32; Filter::ALL.le
     let theme = cx.theme();
     let mut font = gpui::font(theme.font_family.clone());
     font.weight = FontWeight::BOLD;
-    let locale = chip_locale(cx);
+    let locale = shown_locale(cx);
     Filter::ALL.map(|filter| {
         let name = filter_name(filter, &locale);
         let text = toolcrab_ui::line_width_in(&name, font.clone(), theme.font_size, text_system);
@@ -1100,6 +1125,7 @@ impl Render for LauncherSection {
         let shown = window.use_keyed_state("launcher-shown", cx, |_, _| ());
         if self.shown.replace(shown.entity_id()) != Some(shown.entity_id()) {
             self.model.read(cx).launcher.refresh();
+            self.model.read(cx).refresh_old_folders();
             self.filter = Filter::default();
             self.end_phrase(cx);
             self._hidden = Some(cx.observe_release(&shown, |this, _, cx| this.end_phrase(cx)));
@@ -1247,10 +1273,10 @@ mod tests {
     mod card;
     mod files;
 
-    /// The language of the filter chips in one test.
-    pub(super) struct ChipLocale(pub &'static str);
+    /// The language of the filter chips and the first-run card in one test.
+    pub(super) struct ShownLocale(pub &'static str);
 
-    impl Global for ChipLocale {}
+    impl Global for ShownLocale {}
 
     #[derive(Default)]
     struct PanelsClosed(usize);
@@ -2889,7 +2915,7 @@ mod tests {
         let mut wrapped = Vec::new();
         for (code, width) in runs {
             let at = format!("{code} at {width}");
-            rig.window.update(|_, cx| cx.set_global(ChipLocale(code)));
+            rig.window.update(|_, cx| cx.set_global(ShownLocale(code)));
             rig.fit(width);
             let chips = Filter::ALL.map(|filter| rig.chip(filter));
             for chip in &chips {
@@ -2930,7 +2956,7 @@ mod tests {
     fn a_choice_moves_no_chip(cx: &mut TestAppContext) {
         let mut rig = Rig::ready("launcher-ui-chip-choice", Presentation::Window, cx);
         for code in ["en", "ru"] {
-            rig.window.update(|_, cx| cx.set_global(ChipLocale(code)));
+            rig.window.update(|_, cx| cx.set_global(ShownLocale(code)));
             rig.fit(308.0);
             let before = Filter::ALL.map(|filter| rig.chip(filter));
             for chosen in Filter::ALL {

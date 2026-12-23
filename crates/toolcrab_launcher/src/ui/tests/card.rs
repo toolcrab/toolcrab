@@ -9,7 +9,6 @@ use toolcrab_ui::{i18n, line_width};
 
 use super::files::FileRig;
 use super::*;
-use crate::service::files::roots::FolderState;
 
 const NAMES: [&str; 3] = ["Desktop", "Documents", "Downloads"];
 const CARD: &str = "launcher-card";
@@ -221,14 +220,33 @@ fn the_card_fits_in_every_language_width_and_layout(cx: &mut TestAppContext) {
             .flat_map(|width| locales.iter().map(move |locale| (width, *locale)))
         {
             let why = format!("{shown:?} {width} {locale}");
-            let view = rig.view.clone();
-            view.update(&mut rig.window, |view, cx| {
-                view.card.locale = Some(locale);
-                cx.notify();
+            rig.window.update(|_, cx| {
+                cx.set_global(ShownLocale(locale));
+                cx.refresh_windows();
             });
             resize(&mut rig, width);
+            let chip_rows = rig.window.read(|cx| rig.view.read(cx).chip_rows);
+            match (locale, width) {
+                ("ru", 308.0) => assert_eq!(chip_rows, 2, "{why}"),
+                ("en", _) => assert_eq!(chip_rows, 1, "{why}"),
+                _ => {}
+            }
             let height = rig.window.read(|cx| rig.view.read(cx).height());
+            let row = rig.window.read(|cx| rig.view.read(cx).card.row());
+            let expected = rig.window.update(|window, _| {
+                let text = i18n::text_in(locale, "launcher.section.card_text", &[]);
+                let size = px(tokens::TEXT_BODY);
+                toolcrab_ui::wrapped_lines(&text, size, width - 26.0, window)
+            });
+            let expected = Row::Card {
+                folders: NAMES.len(),
+                lines: expected,
+            };
+            assert_eq!(row, expected, "{why}: in the language of the chips");
             let card = drawn(&mut rig, CARD).expect(&why);
+            for chip in Filter::ALL.map(|filter| rig.chip(filter)) {
+                assert!(chip.bottom() < card.top(), "{why}: under the chips");
+            }
             assert_eq!(card.bottom(), px(height), "{why}");
             assert_eq!((card.left(), card.right()), (px(0.0), px(width)), "{why}");
             let mut above = card.top();
@@ -270,7 +288,9 @@ fn nothing_is_read_before_the_click_and_the_folders_are_after_it(cx: &mut TestAp
     for name in NAMES {
         std::fs::create_dir_all(dir.join(name)).unwrap();
     }
-    std::fs::write(dir.join("Downloads/Report.txt"), "").unwrap();
+    for name in NAMES {
+        std::fs::write(dir.join(name).join(format!("Report {name}.txt")), "").unwrap();
+    }
     offer(&mut rig.rig, Some(&dir));
     rig.rig
         .window
@@ -293,14 +313,12 @@ fn nothing_is_read_before_the_click_and_the_folders_are_after_it(cx: &mut TestAp
     let reading = Some(StateLine::ReadingFolders);
     rig.wait("the reading", |rig| rig.rig.line() == reading);
     assert!(!has_card(&mut rig.rig) && calls(&rig) != before);
+    // The files of the first folder show while the others are still read.
+    rig.disk
+        .set(|world| world.stuck_walks = NAMES[1..].to_vec());
+    rig.wait_titles(&["Report Desktop.txt"]);
     rig.disk.set(|world| world.stuck_walks.clear());
-    rig.wait("all folders are read", |rig| {
-        rig.rig.window.read(|cx| {
-            let folders = rig.rig.model.read(cx).folders();
-            folders.len() == NAMES.len() && folders.iter().all(|f| f.state == FolderState::Ready)
-        })
+    rig.wait("the files of all folders, without a letter", |rig| {
+        rig.titles().len() == NAMES.len()
     });
-    // The first folder ends the reading; what the others hold comes with the next letter.
-    rig.rig.window.simulate_input(".");
-    rig.wait_titles(&["Report.txt"]);
 }
