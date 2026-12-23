@@ -1221,6 +1221,7 @@ attention:
       other: "%{count} dictations could not be copied or pasted"
   launcher:
     open_failed: "%{file} could not be opened"
+    file_failed: "A file could not be opened"
     action_failed: "“%{file}” did not work"
   accessibility:
     missing:

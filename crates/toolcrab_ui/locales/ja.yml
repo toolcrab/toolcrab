@@ -1166,6 +1166,7 @@ attention:
       other: "音声入力%{count}件をコピーもペーストもできませんでした"
   launcher:
     open_failed: "%{file}を開けませんでした"
+    file_failed: "ファイルを開けませんでした"
     action_failed: "「%{file}」を実行できませんでした"
   accessibility:
     missing:

@@ -37,7 +37,6 @@ use toolcrab_ui::{
     CloseSection, Lucide, Presentation, Section, host, labelled_icon_button, t, tokens,
 };
 
-use crate::service::SourceId;
 use crate::service::files::search::FileSearch;
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
@@ -99,10 +98,19 @@ fn offered(cx: &App) -> Vec<Action> {
         .unwrap_or_default()
 }
 
-/// An app that did not open or an action that failed. `number` tells two failures of one apart.
+/// What the user ran from the launcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    App,
+    Action,
+    File,
+}
+
+/// An app or a file that did not open or an action that failed. `number` tells two failures of one
+/// apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Failure {
-    source: SourceId,
+    ran: Ran,
     title: String,
     number: u64,
 }
@@ -248,7 +256,7 @@ impl LauncherModel {
             let Ok(result) = opening.await else { return };
             let _ = model.update(cx, |model, cx| {
                 if let Some(failed) = logic::fails(&result) {
-                    model.settle(SourceId::Apps, title, failed, cx);
+                    model.settle(Ran::App, title, failed, cx);
                 }
             });
         })
@@ -260,18 +268,14 @@ impl LauncherModel {
         if succeeded {
             self.launcher.count_action(id);
         }
-        self.settle(SourceId::Actions, title, !succeeded, cx);
+        self.settle(Ran::Action, title, !succeeded, cx);
     }
 
     /// Keeps the failure of what the user ran last, or forgets the earlier one after a success.
-    fn settle(&mut self, source: SourceId, title: String, failed: bool, cx: &mut Context<Self>) {
+    fn settle(&mut self, ran: Ran, title: String, failed: bool, cx: &mut Context<Self>) {
         self.failures += u64::from(failed);
         let number = self.failures;
-        self.failed = failed.then_some(Failure {
-            source,
-            title,
-            number,
-        });
+        self.failed = failed.then_some(Failure { ran, title, number });
         cx.notify();
     }
 
@@ -645,8 +649,8 @@ impl LauncherSection {
         cx.notify();
     }
 
-    /// Opens `tile`'s app or runs its action, unless the guard holds it. A panel closes first, the
-    /// main window stays; a toggle leaves everything as it is, so it holds only itself.
+    /// Opens `tile`'s app or file or runs its action, unless the guard holds it. A panel closes
+    /// first, the main window stays; a toggle leaves everything as it is, so it holds only itself.
     fn open(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         if self.guard.holds(&tile.key, now) {
@@ -664,7 +668,7 @@ impl LauncherSection {
             TileKind::App => self
                 .model
                 .update(cx, |model, cx| model.open(&tile.key, tile.title, cx)),
-            TileKind::File(_) => {}
+            TileKind::File(file) => self.open_file(tile.key, &file, cx),
         }
         if !stays {
             self.end_phrase(cx);
@@ -709,13 +713,7 @@ impl LauncherSection {
         match self.rows.keys().get(row).cloned() {
             Some(Row::Heading(group)) => heading(group).into_any_element(),
             Some(Row::Tiles(tiles)) => self.render_tiles(tiles, last, cx),
-            Some(Row::File(tile)) => div()
-                .h(px(logic::FILE_HEIGHT))
-                .when(!last, |this| {
-                    this.h(px(logic::FILE_HEIGHT + logic::TILE_GAP))
-                })
-                .child(self.tiles[tile].title.clone())
-                .into_any_element(),
+            Some(Row::File(tile)) => self.render_file(tile, last, cx),
             Some(Row::State(line)) => self.render_state(line, cx),
             None => div().into_any_element(),
         }
@@ -814,14 +812,44 @@ impl LauncherSection {
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&title)).build(window, cx)
             })
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                // A slow double click outlasts the guard, and another tile may be here by then.
-                // 0 is a first click too: macOS counts so the release of a long press.
-                if event.click_count() <= 1 {
-                    this.open(tile.clone(), window, cx);
-                }
+            .on_click(cx.listener(move |this, event, window, cx| {
+                this.click(&tile, event, window, cx);
             }))
             .into_any_element()
+    }
+
+    /// `last`: no row follows.
+    fn render_file(&self, index: usize, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let tile = self.tiles[index].clone();
+        let id = format!("launcher-{:?}-{}", tile.group, tile.key);
+        div()
+            .debug_selector(|| id.clone())
+            .id(SharedString::from(id))
+            .role(Role::Button)
+            .aria_label(tile.label())
+            .h(px(logic::FILE_HEIGHT))
+            .when(!last, |this| {
+                this.h(px(logic::FILE_HEIGHT + logic::TILE_GAP))
+            })
+            .child(tile.title.clone())
+            .on_click(cx.listener(move |this, event, window, cx| {
+                this.click(&tile, event, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn click(
+        &mut self,
+        tile: &Tile,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A slow double click outlasts the guard, and another tile may be here by then.
+        // 0 is a first click too: macOS counts so the release of a long press.
+        if event.click_count() <= 1 {
+            self.open(tile.clone(), window, cx);
+        }
     }
 
     /// The microphone button at the right end of the search field.
@@ -1796,7 +1824,7 @@ mod tests {
         for number in [1, 2] {
             rig.keys("enter");
             let failure = Failure {
-                source: SourceId::Apps,
+                ran: Ran::App,
                 title: "Mail".into(),
                 number,
             };
@@ -2378,7 +2406,7 @@ mod tests {
         rig.window.simulate_input("go");
         rig.keys("enter");
         let failure = Failure {
-            source: SourceId::Actions,
+            ran: Ran::Action,
             title: "Go".into(),
             number: 1,
         };

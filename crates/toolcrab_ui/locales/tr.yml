@@ -1200,6 +1200,7 @@ attention:
       other: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
   launcher:
     open_failed: "%{file} açılamadı"
+    file_failed: "Bir dosya açılamadı"
     action_failed: "“%{file}” çalışmadı"
   accessibility:
     missing:

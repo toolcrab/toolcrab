@@ -1268,6 +1268,7 @@ attention:
       other: "%{count} диктування не вдалося скопіювати чи вставити"
   launcher:
     open_failed: "Не вдалося відкрити %{file}"
+    file_failed: "Не вдалося відкрити файл"
     action_failed: "Не вдалося виконати: «%{file}»"
   accessibility:
     missing:

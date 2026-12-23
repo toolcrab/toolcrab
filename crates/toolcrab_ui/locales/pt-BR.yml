@@ -1234,6 +1234,7 @@ attention:
       other: "%{count} ditados não puderam ser copiados nem colados"
   launcher:
     open_failed: "Não foi possível abrir %{file}"
+    file_failed: "Não foi possível abrir um arquivo"
     action_failed: "“%{file}” não funcionou"
   accessibility:
     missing:

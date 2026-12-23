@@ -1,5 +1,5 @@
-//! The launcher's `FeatureUi`: its section, its hotkey, the button that opens its window, the attention item of an app that did
-//! not open or an action that failed, and its settings page.
+//! The launcher's `FeatureUi`: its section, its hotkey, the button that opens its window, the attention
+//! item of an app or a file that did not open or an action that failed, and its settings page.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,8 +16,7 @@ use toolcrab_ui::{
 };
 
 use super::logic::Layout;
-use super::{Failure, LauncherModel, folders};
-use crate::service::SourceId;
+use super::{Failure, LauncherModel, Ran, folders};
 use crate::service::files::search::FileSearch;
 use crate::service::files::service::Files;
 use crate::service::launcher::Launcher;
@@ -108,27 +107,33 @@ fn first_height(presentation: Presentation, cx: &App) -> f32 {
         .first_height(Layout::of(presentation), width, cx)
 }
 
-/// The launcher's item while the last app or action the user ran from it failed: its source and
-/// title; the number brings a dismissed item back at the next failure.
-pub fn failed_items(failed: Option<(SourceId, &str, u64)>) -> Vec<Item> {
-    let Some((source, title, number)) = failed else {
+/// The launcher's item while what the user ran last from it failed: what it was and its title; the
+/// number brings a dismissed item back at the next failure. Only the text drawn for the user names
+/// a file: `attention.list`, which agents read, makes its own from the id and `Item::file`.
+pub fn failed_items(failed: Option<(Ran, &str, u64)>) -> Vec<Item> {
+    let Some((ran, title, number)) = failed else {
         return Vec::new();
     };
-    let (id, text) = match source {
-        SourceId::Apps => (
+    let (id, text) = match ran {
+        Ran::App => (
             "launcher.open_failed",
             t!("attention.launcher.open_failed", file = title),
         ),
-        SourceId::Actions => (
+        Ran::Action => (
             "launcher.action_failed",
             t!("attention.launcher.action_failed", file = title),
+        ),
+        Ran::File => (
+            // The key `attention.list` makes the text without a name from.
+            key!("attention.launcher.file_failed").trim_start_matches("attention."),
+            t!("attention.launcher.open_failed", file = title),
         ),
     };
     vec![Item {
         source: ID,
         id,
         count: None,
-        file: Some(title.to_string()),
+        file: (ran != Ran::File).then(|| title.to_string()),
         agent: None,
         tone: Tone::Error,
         text,
@@ -228,7 +233,7 @@ impl FeatureUi for LauncherFeatureUi {
         failed_items(
             failed
                 .as_ref()
-                .map(|failure| (failure.source, failure.title.as_str(), failure.number)),
+                .map(|failure| (failure.ran, failure.title.as_str(), failure.number)),
         )
     }
 
@@ -338,14 +343,17 @@ mod tests {
     #[test]
     fn a_failure_is_one_dismissible_error_that_comes_back_when_it_happens_again() {
         assert!(failed_items(None).is_empty());
-        let first = &failed_items(Some((SourceId::Apps, "Zed", 1)))[0];
-        let again = &failed_items(Some((SourceId::Apps, "Zed", 2)))[0];
+        let first = &failed_items(Some((Ran::App, "Zed", 1)))[0];
+        let again = &failed_items(Some((Ran::App, "Zed", 2)))[0];
         assert_eq!((first.tone, first.dismissible), (Tone::Error, true));
         assert_eq!(first.text, "Zed could not be opened");
         assert_eq!(first.key(), again.key());
         assert_ne!(first.state(), again.state());
-        let action = &failed_items(Some((SourceId::Actions, "Next track", 3)))[0];
+        let action = &failed_items(Some((Ran::Action, "Next track", 3)))[0];
         assert_eq!(action.text, "“Next track” did not work");
+        let file = &failed_items(Some((Ran::File, "Taxes.pdf", 4)))[0];
+        assert_eq!(file.text, "Taxes.pdf could not be opened");
+        assert_eq!((file.id, &file.file), ("launcher.file_failed", &None));
     }
 
     #[test]

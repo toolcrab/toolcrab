@@ -132,7 +132,7 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     use toolcrab_clipboard::service::LoadDamage;
     use toolcrab_clipboard::ui::contract::{agent_delete_items, clipboard_items, damage_items};
     use toolcrab_homebrew::ui::contract::homebrew_items;
-    use toolcrab_launcher::service::SourceId;
+    use toolcrab_launcher::ui::Ran;
     use toolcrab_launcher::ui::contract::failed_items;
     use toolcrab_update::machine::{Notice, State};
     use toolcrab_update::service::{Offer, Status};
@@ -198,11 +198,12 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     }
     for (name, failed) in [
         ("launcher_failed", None),
-        ("launcher_failed", Some((SourceId::Apps, "Zed", 1))),
+        ("launcher_failed", Some((Ran::App, "Zed", 1))),
         (
             "launcher_action_failed",
-            Some((SourceId::Actions, "Next track", 1)),
+            Some((Ran::Action, "Next track", 1)),
         ),
+        ("launcher_file_failed", Some((Ran::File, "Taxes.pdf", 1))),
     ] {
         items.push(json!({
             name: failed.map(|(_, title, number)| (title, number)),
@@ -307,10 +308,7 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     let mut clipboard = clipboard_items(1, true);
     clipboard.extend(agent_delete_items(3, "codex", Some("Codex")));
     all.set(ATTENTION_ORDER[1], clipboard);
-    all.set(
-        ATTENTION_ORDER[2],
-        failed_items(Some((SourceId::Apps, "Zed", 1))),
-    );
+    all.set(ATTENTION_ORDER[2], failed_items(Some((Ran::App, "Zed", 1))));
     all.set(ATTENTION_ORDER[3], config_items(Some(path)));
     all.set(ATTENTION_ORDER[4], accessibility_items(false, true));
     all.set(ATTENTION_ORDER[5], several);

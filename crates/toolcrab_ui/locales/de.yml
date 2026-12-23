@@ -1200,6 +1200,7 @@ attention:
       other: "%{count} Diktate ließen sich weder kopieren noch einfügen"
   launcher:
     open_failed: "%{file} konnte nicht geöffnet werden"
+    file_failed: "Eine Datei konnte nicht geöffnet werden"
     action_failed: "„%{file}“ hat nicht funktioniert"
   accessibility:
     missing:

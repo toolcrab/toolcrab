@@ -1234,6 +1234,7 @@ attention:
       other: "%{count} dettature non sono state né copiate né incollate"
   launcher:
     open_failed: "Impossibile aprire %{file}"
+    file_failed: "Impossibile aprire un file"
     action_failed: "“%{file}” non ha funzionato"
   accessibility:
     missing:

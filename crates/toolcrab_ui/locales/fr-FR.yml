@@ -1234,6 +1234,7 @@ attention:
       other: "%{count} dictées n’ont pu être ni copiées ni collées"
   launcher:
     open_failed: "Impossible d’ouvrir %{file}"
+    file_failed: "Impossible d’ouvrir un fichier"
     action_failed: "« %{file} » n’a pas fonctionné"
   accessibility:
     missing:
