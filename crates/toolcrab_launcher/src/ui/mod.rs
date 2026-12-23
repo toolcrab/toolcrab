@@ -6,6 +6,7 @@
 //! (`Phrase`), which opens nothing by itself. Only the rows in view are built, and only their
 //! icons are loaded.
 
+mod card;
 pub mod contract;
 mod files;
 mod folders;
@@ -138,6 +139,8 @@ pub struct LauncherModel {
     folders: Vec<crate::service::files::service::FolderStatus>,
     /// Those of `folders` that were read before (`folders::was_read`).
     read_before: std::collections::HashSet<std::path::PathBuf>,
+    /// What the first-run card offers to search; none until `offer_folders`.
+    offered: Vec<std::path::PathBuf>,
     /// Whether the last try to open the system's folder window failed.
     picker_failed: bool,
     /// By `Item::key`; `None` while an icon loads and for an app without one.
@@ -171,6 +174,7 @@ impl LauncherModel {
                 file_search,
                 folders: Vec::new(),
                 read_before: Default::default(),
+                offered: Vec::new(),
                 picker_failed: false,
                 icons: HashMap::new(),
                 failed: None,
@@ -364,6 +368,7 @@ pub struct LauncherSection {
     answer: FileAnswer,
     /// As last looked at.
     file_state: FileState,
+    card: card::Card,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
     selected: usize,
@@ -457,6 +462,7 @@ impl LauncherSection {
             usage: Usage::default(),
             answer: FileAnswer::default(),
             file_state,
+            card: card::Card::default(),
             tiles: Vec::new(),
             selected: 0,
             column: 0,
@@ -610,8 +616,11 @@ impl LauncherSection {
         let (files, filter, query) = (self.file_state, self.filter, &self.query);
         let state = logic::state_line(&self.snapshot, files, filter, query, count);
         let state = logic::settled_line(state, files, &self.answer, filter, query);
-        self.rows
-            .sync(logic::rows(&self.tiles, self.columns, state));
+        let mut rows = logic::rows(&self.tiles, self.columns, state);
+        if logic::shows_card(files, filter, count) {
+            rows.push(self.card.row());
+        }
+        self.rows.sync(rows);
     }
 
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
@@ -731,6 +740,7 @@ impl LauncherSection {
             Some(Row::Tiles(tiles)) => self.render_tiles(tiles, last, cx),
             Some(Row::File(tile)) => self.render_file(tile, last, cx),
             Some(Row::State(line)) => self.render_state(line, cx),
+            Some(Row::Card { lines, .. }) => self.render_card(lines, cx),
             None => div().into_any_element(),
         }
     }
@@ -1026,7 +1036,12 @@ fn filter_name(filter: Filter) -> String {
 /// The search field's text while it is empty.
 fn placeholder(filter: Filter, files: FileState) -> String {
     match filter {
-        Filter::All if matches!(files, FileState::Off | FileState::NoFolders) => {
+        Filter::All
+            if matches!(
+                files,
+                FileState::NotSetUp | FileState::Off | FileState::NoFolders
+            ) =>
+        {
             t!("launcher.section.search_all_without_files")
         }
         Filter::All => t!("launcher.section.search_all"),
@@ -1072,6 +1087,7 @@ impl Render for LauncherSection {
             // For the island, as below.
             window.request_animation_frame();
         }
+        self.measure_card(window, cx);
         let placeholder = placeholder(self.filter, self.file_state);
         if placeholder != self.placeholder {
             self.placeholder = placeholder.clone();
@@ -1192,6 +1208,7 @@ mod tests {
     use crate::service::launcher::tests::{ByHand, FakeSystem};
     use logic::OPEN_GUARD;
 
+    mod card;
     mod files;
 
     #[derive(Default)]
@@ -2691,10 +2708,11 @@ mod tests {
         for filter in Filter::ALL {
             rig.click_chip(filter);
             let line = match filter {
-                Filter::Files => StateLine::FilesOff,
-                _ => StateLine::NoMatch(filter),
+                // The card that offers folders stands there.
+                Filter::Files => None,
+                _ => Some(StateLine::NoMatch(filter)),
             };
-            assert_eq!(rig.line(), Some(line));
+            assert_eq!(rig.line(), line);
         }
         rig.click_chip(Filter::Actions);
         rig.keys("escape");
@@ -3226,6 +3244,7 @@ mod tests {
         assert_eq!(texts(FileState::Ready), expected);
         assert_eq!(texts(FileState::Reading), expected);
         expected[0].1 = "Search apps and actions".into();
+        assert_eq!(texts(FileState::NotSetUp), expected);
         assert_eq!(texts(FileState::Off), expected);
         assert_eq!(texts(FileState::NoFolders), expected);
     }

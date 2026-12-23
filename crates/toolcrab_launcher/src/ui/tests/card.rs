@@ -1,0 +1,306 @@
+//! The first-run card: what it offers, what a click stores and how it fits.
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+use toolcrab_core::setting;
+use toolcrab_platform::UserFolders;
+use toolcrab_ui::{i18n, line_width};
+
+use super::files::FileRig;
+use super::*;
+use crate::service::files::roots::FolderState;
+
+const NAMES: [&str; 3] = ["Desktop", "Documents", "Downloads"];
+const CARD: &str = "launcher-card";
+const TITLE: &str = "launcher-card-title";
+const TEXT: &str = "launcher-card-text";
+const BOXES: [&str; 3] = [
+    "launcher-card-folder-0",
+    "launcher-card-folder-1",
+    "launcher-card-folder-2",
+];
+const CONFIRM: &str = "launcher-card-confirm";
+const MORE: &str = "launcher-card-more";
+
+/// What the host was asked to store and which settings pages it was asked to show, in order.
+#[derive(Default)]
+struct Asked {
+    stored: Vec<(String, Value)>,
+    pages: Vec<&'static str>,
+}
+
+impl Global for Asked {}
+
+fn store(name: &str, value: Value, cx: &mut App) {
+    let specs = crate::settings();
+    let spec = specs.iter().find(|spec| spec.name() == name).unwrap();
+    setting::put(&mut cx.global_mut::<TestSettings>().0, spec, &value).unwrap();
+    let stored = &mut cx.global_mut::<Asked>().stored;
+    stored.push((name.to_string(), value));
+    cx.refresh_windows();
+}
+
+/// Offers the folders `NAMES` in `dir`, or none, as `install` does, and records what is stored.
+fn offer(rig: &mut Rig, dir: Option<&Path>) {
+    let folder = |name| dir.map(|dir| dir.join(name));
+    let folders = UserFolders {
+        desktop: folder(NAMES[0]),
+        documents: folder(NAMES[1]),
+        downloads: folder(NAMES[2]),
+    };
+    let model = rig.model.clone();
+    rig.window.update(|_, cx| {
+        cx.set_global(Asked::default());
+        let host = cx.global_mut::<Host>();
+        host.store = store;
+        host.show_settings = |page, cx| cx.global_mut::<Asked>().pages.push(page);
+        model.update(cx, |model, _| model.offer_folders(&folders));
+    });
+}
+
+/// The section of [`Rig::ready`] in a window that shows the whole card for three folders.
+fn ready(name: &str, shown: Presentation, cx: &mut TestAppContext) -> Rig {
+    let mut rig = Rig::ready(name, shown, cx);
+    offer(&mut rig, Some(Path::new(ROOT)));
+    resize(&mut rig, 308.0);
+    rig.click_chip(Filter::Files);
+    rig
+}
+
+/// Absolute on every OS, and not there.
+const ROOT: &str = if cfg!(windows) {
+    r"C:\no such home"
+} else {
+    "/no such home"
+};
+
+fn resize(rig: &mut Rig, width: f32) {
+    rig.window.simulate_resize(size(px(width), px(800.0)));
+    rig.window.run_until_parked();
+}
+
+fn drawn(rig: &mut Rig, selector: &'static str) -> Option<Bounds<Pixels>> {
+    rig.window.debug_bounds(selector)
+}
+
+#[track_caller]
+fn click(rig: &mut Rig, selector: &'static str) {
+    let center = drawn(rig, selector).expect(selector).center();
+    rig.click(center.x.into(), center.y.into());
+}
+
+fn stored(rig: &mut Rig) -> Vec<(String, Value)> {
+    rig.window.read(|cx| cx.global::<Asked>().stored.clone())
+}
+
+fn pages(rig: &mut Rig) -> Vec<&'static str> {
+    rig.window.read(|cx| cx.global::<Asked>().pages.clone())
+}
+
+/// What a confirmation stores with these folders of `dir` checked.
+fn choice(dir: &Path, names: &[&str]) -> Vec<(String, Value)> {
+    let folders: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+    vec![
+        ("launcher.folders".into(), json!(folders)),
+        ("launcher.files".into(), json!(true)),
+    ]
+}
+
+fn has_card(rig: &mut Rig) -> bool {
+    rig.window.read(|cx| {
+        let keys = rig.view.read(cx).rows.keys();
+        keys.iter().any(|row| matches!(row, Row::Card { .. }))
+    })
+}
+
+#[gpui::test]
+fn the_card_shows_under_files_only(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-chips", Presentation::Window, cx);
+    for filter in [Filter::All, Filter::Files, Filter::Apps, Filter::Actions] {
+        rig.click_chip(filter);
+        let expected = filter == Filter::Files;
+        assert_eq!(has_card(&mut rig), expected, "{filter:?}");
+        assert_eq!(drawn(&mut rig, CARD).is_some(), expected, "{filter:?}");
+    }
+    rig.click_chip(Filter::All);
+    assert_eq!(rig.state().2, ALL, "the apps stay as they are");
+    rig.click_chip(Filter::Files);
+    rig.window.simulate_input("mail");
+    assert!(has_card(&mut rig), "typing does not take it away");
+    assert_eq!(rig.line(), None);
+    let newest = rig.window.read(|cx| rig.view.read(cx).answer.newest);
+    assert_eq!(newest, 0, "nothing is asked of the file search");
+    assert!(stored(&mut rig).is_empty());
+}
+
+#[gpui::test]
+fn the_button_stores_the_checked_folders_and_then_the_switch(cx: &mut TestAppContext) {
+    let root = Path::new(ROOT);
+    let mut rig = ready("launcher-card-store", Presentation::Window, cx);
+    click(&mut rig, BOXES[1]);
+    assert!(stored(&mut rig).is_empty(), "a check mark stores nothing");
+    click(&mut rig, CONFIRM);
+    assert_eq!(stored(&mut rig), choice(root, &[NAMES[0], NAMES[2]]));
+    assert!(drawn(&mut rig, CARD).is_none() && rig.field_focused());
+}
+
+#[gpui::test]
+fn all_folders_are_checked_at_first_and_none_checked_stores_nothing(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-none", Presentation::Window, cx);
+    for folder in BOXES {
+        click(&mut rig, folder);
+    }
+    click(&mut rig, CONFIRM);
+    assert!(stored(&mut rig).is_empty() && has_card(&mut rig));
+    // Checked again in another order: they are stored in their own.
+    for folder in [BOXES[2], BOXES[0], BOXES[1]] {
+        click(&mut rig, folder);
+    }
+    click(&mut rig, CONFIRM);
+    assert_eq!(stored(&mut rig), choice(Path::new(ROOT), &NAMES));
+}
+
+#[gpui::test]
+fn more_folders_opens_the_settings_page_and_stores_nothing(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-more", Presentation::Popover, cx);
+    click(&mut rig, MORE);
+    assert_eq!(pages(&mut rig), [crate::ID]);
+    assert!(stored(&mut rig).is_empty() && has_card(&mut rig));
+}
+
+#[gpui::test]
+fn without_a_known_folder_only_the_text_and_the_way_to_the_settings_are_left(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = ready("launcher-card-unknown", Presentation::Window, cx);
+    offer(&mut rig, None);
+    resize(&mut rig, 356.0);
+    for gone in [TITLE, BOXES[0], CONFIRM] {
+        assert!(drawn(&mut rig, gone).is_none(), "{gone}");
+    }
+    assert!(drawn(&mut rig, TEXT).is_some());
+    let height = rig.window.read(|cx| rig.view.read(cx).height());
+    let (card, more) = (drawn(&mut rig, CARD), drawn(&mut rig, MORE));
+    assert_eq!(card.unwrap().bottom(), px(height));
+    assert!(more.unwrap().bottom() < px(height));
+    click(&mut rig, MORE);
+    assert_eq!(pages(&mut rig), [crate::ID]);
+}
+
+#[gpui::test]
+fn a_folder_the_setting_cannot_hold_is_not_offered(cx: &mut TestAppContext) {
+    let mut rig = Rig::ready("launcher-card-relative", Presentation::Window, cx);
+    offer(&mut rig, Some(Path::new("relative")));
+    let offered = rig.window.read(|cx| rig.model.read(cx).offered.clone());
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[gpui::test]
+fn the_keyboard_reaches_and_presses_every_control(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-keys", Presentation::Window, cx);
+    let to_first_box = "tab ".repeat(Filter::ALL.len() + 1);
+    rig.keys(&format!("{to_first_box}space tab tab enter tab tab enter"));
+    assert_eq!(pages(&mut rig), [crate::ID]);
+    assert!(stored(&mut rig).is_empty());
+    rig.keys("shift-tab enter");
+    let left = choice(Path::new(ROOT), &[NAMES[1]]);
+    assert_eq!(stored(&mut rig), left);
+    assert!(rig.field_focused(), "not lost with the button");
+    assert!(rig.launched().is_empty() && rig.ran().is_empty());
+}
+
+#[gpui::test]
+fn the_card_fits_in_every_language_width_and_layout(cx: &mut TestAppContext) {
+    let locales = i18n::available();
+    assert_eq!(locales.len(), 12);
+    for shown in [Presentation::Window, Presentation::Centre] {
+        let mut rig = ready(&format!("launcher-card-{shown:?}"), shown, cx);
+        for (width, locale) in [308.0, 356.0]
+            .into_iter()
+            .flat_map(|width| locales.iter().map(move |locale| (width, *locale)))
+        {
+            let why = format!("{shown:?} {width} {locale}");
+            let view = rig.view.clone();
+            view.update(&mut rig.window, |view, cx| {
+                view.card.locale = Some(locale);
+                cx.notify();
+            });
+            resize(&mut rig, width);
+            let height = rig.window.read(|cx| rig.view.read(cx).height());
+            let card = drawn(&mut rig, CARD).expect(&why);
+            assert_eq!(card.bottom(), px(height), "{why}");
+            assert_eq!((card.left(), card.right()), (px(0.0), px(width)), "{why}");
+            let mut above = card.top();
+            let parts = [TITLE, TEXT].into_iter().chain(BOXES);
+            for part in parts.chain([CONFIRM, MORE]) {
+                let place = drawn(&mut rig, part).expect(part);
+                assert!(place.top() >= above, "{why}: {part} covers another");
+                assert!(
+                    place.left() > card.left() && place.right() < card.right(),
+                    "{why}: {part}"
+                );
+                above = place.bottom();
+            }
+            let title = drawn(&mut rig, TITLE).expect(TITLE);
+            let insets = (title.top() - card.top(), card.bottom() - above);
+            assert_eq!(insets.0, insets.1, "{why}: the padding is the same");
+
+            // The labels are one line each. The test font is as wide as a wide Latin one; a
+            // Japanese character is as wide as it is high.
+            for key in ["card_title", "card_confirm", "card_more"] {
+                let text = i18n::text_in(locale, &format!("launcher.section.{key}"), &[]);
+                let (font, room) = (px(tokens::TEXT_BODY), f32::from(card.size.width) - 48.0);
+                let wide = match locale {
+                    "ja" => text.chars().count() as f32 * tokens::TEXT_BODY,
+                    _ => rig.window.update(|window, _| {
+                        line_width(&text, window.text_style().font(), font, window)
+                    }),
+                };
+                assert!(wide <= room, "{why}: {key} is {wide} wide");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn nothing_is_read_before_the_click_and_the_folders_are_after_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-card-read", &[("a", "Mail")], false, false, cx);
+    let dir = rig.dir.join("home");
+    for name in NAMES {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    std::fs::write(dir.join("Downloads/Report.txt"), "").unwrap();
+    offer(&mut rig.rig, Some(&dir));
+    rig.rig
+        .window
+        .update(|_, cx| cx.set_global(TestSettings(Settings::default())));
+    rig.disk.set(|world| world.stuck_walks = NAMES.to_vec());
+    let calls = |rig: &FileRig| rig.disk.get(|world| (world.looks, world.plans));
+    let before = calls(&rig);
+    rig.apply();
+    resize(&mut rig.rig, 308.0);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("report");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(rig.file_state(), FileState::NotSetUp);
+    assert!(has_card(&mut rig.rig));
+    assert_eq!(calls(&rig), before);
+
+    click(&mut rig.rig, CONFIRM);
+    assert_eq!(stored(&mut rig.rig), choice(&dir, &NAMES));
+    rig.apply();
+    let reading = Some(StateLine::ReadingFolders);
+    rig.wait("the reading", |rig| rig.rig.line() == reading);
+    assert!(!has_card(&mut rig.rig) && calls(&rig) != before);
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait("all folders are read", |rig| {
+        rig.rig.window.read(|cx| {
+            let folders = rig.rig.model.read(cx).folders();
+            folders.len() == NAMES.len() && folders.iter().all(|f| f.state == FolderState::Ready)
+        })
+    });
+    // The first folder ends the reading; what the others hold comes with the next letter.
+    rig.rig.window.simulate_input(".");
+    rig.wait_titles(&["Report.txt"]);
+}

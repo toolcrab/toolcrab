@@ -12,7 +12,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_ui::{Lucide, host, labelled_icon_button, t, tokens};
 
-use super::logic::{self, FileState, Layout, Tile, TileKind};
+use super::logic::{self, FileAnswer, FileState, Layout, Tile, TileKind};
 use super::{ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
 use crate::service::files::search::{FileResults, FileRow};
 use crate::service::launcher::{FileOpening, OpenError};
@@ -232,6 +232,11 @@ impl LauncherSection {
     /// Asks for the files of the typed text if it asks for any. The last answer stays until the
     /// new one is there, so its files that match this text too do not blink.
     pub(super) fn ask_files(&mut self, cx: &App) {
+        if self.file_state == FileState::NotSetUp {
+            // An old answer must not be matched with a new text.
+            self.answer = FileAnswer::default();
+            return;
+        }
         if logic::asks_files(self.filter, &self.query) {
             // Untrimmed: the answer is known by its text too.
             self.answer.newest = self.model.read(cx).ask_files(&self.query);

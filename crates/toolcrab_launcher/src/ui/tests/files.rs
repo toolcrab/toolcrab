@@ -10,12 +10,12 @@ use crate::service::files::roots::FolderState;
 use crate::service::files::service::tests::FakeDisk;
 use crate::service::launcher::tests::{FileCall, World, wait_for};
 
-struct FileRig {
-    rig: Rig,
+pub(super) struct FileRig {
+    pub(super) rig: Rig,
     files: Arc<Files>,
     search: Arc<FileSearch>,
-    disk: FakeDisk,
-    dir: TempDir,
+    pub(super) disk: FakeDisk,
+    pub(super) dir: TempDir,
 }
 
 impl Drop for FileRig {
@@ -49,7 +49,7 @@ fn settings(on: bool, folders: &[&Path]) -> Settings {
 impl FileRig {
     /// The section with the folder `docs`, which holds `REPORTS`, chosen and the search `on`; no
     /// tile is held. A stuck folder is read once `stuck_walks` is emptied.
-    fn open(
+    pub(super) fn open(
         name: &str,
         apps: &[(&'static str, &'static str)],
         on: bool,
@@ -97,7 +97,7 @@ impl FileRig {
     }
 
     /// Gives the services the settings and redraws, as the app does after a change.
-    fn apply(&mut self) {
+    pub(super) fn apply(&mut self) {
         let files = self.files.clone();
         self.rig.window.update(|_, cx| {
             host::section::<crate::LauncherSettings>(cx, crate::ID).apply(&files);
@@ -115,7 +115,7 @@ impl FileRig {
     }
 
     #[track_caller]
-    fn wait(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+    pub(super) fn wait(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             self.rig.advance(toolcrab_ui::follow::UPDATE_GAP);
@@ -129,7 +129,7 @@ impl FileRig {
     }
 
     #[track_caller]
-    fn wait_titles(&mut self, expected: &[&str]) {
+    pub(super) fn wait_titles(&mut self, expected: &[&str]) {
         self.wait(&format!("{expected:?}"), |rig| rig.titles() == expected);
     }
 
@@ -137,7 +137,7 @@ impl FileRig {
         self.rig.window.read(|cx| read(self.rig.view.read(cx)))
     }
 
-    fn file_state(&mut self) -> FileState {
+    pub(super) fn file_state(&mut self) -> FileState {
         self.view(|view| view.file_state)
     }
 

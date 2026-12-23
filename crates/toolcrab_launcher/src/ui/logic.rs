@@ -10,6 +10,7 @@ use toolcrab_ui::feature::Action;
 use toolcrab_ui::phrase::Mic;
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
+use super::card;
 use crate::LauncherSettings;
 use crate::service::files::find::score_paths;
 use crate::service::files::kind::FileKind;
@@ -269,14 +270,15 @@ fn in_guard(at: Instant, now: Instant) -> bool {
     now.duration_since(at) < OPEN_GUARD
 }
 
-/// A row of the list: a heading, the tiles at these indexes, the file at this one, or the state
-/// line.
+/// A row of the list: a heading, the tiles at these indexes, the file at this one, the state line,
+/// or the card that offers `folders` folders to search and says so in `lines` lines of text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Heading(Group),
     Tiles(Range<usize>),
     File(usize),
     State(StateLine),
+    Card { folders: usize, lines: usize },
 }
 
 impl Row {
@@ -285,7 +287,7 @@ impl Row {
         match self {
             Self::Tiles(range) => Some(range.clone()),
             Self::File(tile) => Some(*tile..*tile + 1),
-            Self::Heading(_) | Self::State(_) => None,
+            Self::Heading(_) | Self::State(_) | Self::Card { .. } => None,
         }
     }
 }
@@ -323,6 +325,8 @@ pub enum StateLine {
 /// How far the search for files is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
+    /// The user has not chosen folders yet, not even none.
+    NotSetUp,
     Off,
     /// On, but no folder is chosen.
     NoFolders,
@@ -338,10 +342,13 @@ pub fn file_state(
     folders: &[FolderStatus],
     was_read: impl Fn(&Path) -> bool,
 ) -> FileState {
+    let Some(chosen) = &settings.folders else {
+        return FileState::NotSetUp;
+    };
     if !settings.files {
         return FileState::Off;
     }
-    if settings.folders.as_ref().is_none_or(Vec::is_empty) {
+    if chosen.is_empty() {
         return FileState::NoFolders;
     }
     let is_read = folders.iter().any(|status| was_read(&status.chosen));
@@ -552,6 +559,8 @@ pub fn state_line(
     if filter == Filter::Files {
         return match files {
             _ if tiles > 0 => None,
+            // The card of `shows_card` stands there.
+            FileState::NotSetUp => None,
             FileState::Off => Some(StateLine::FilesOff),
             FileState::NoFolders => Some(StateLine::NoFolders),
             _ if !asks_files(filter, query) => Some(StateLine::TypeForFiles),
@@ -571,6 +580,11 @@ pub fn state_line(
     } else {
         Some(StateLine::NoMatch(filter))
     }
+}
+
+/// Whether the card that offers folders to search shows for the same arguments as [`state_line`].
+pub fn shows_card(files: FileState, filter: Filter, tiles: usize) -> bool {
+    files == FileState::NotSetUp && filter == Filter::Files && tiles == 0
 }
 
 /// `line`, what [`state_line`] gave for the same arguments, but for one that says nothing was found
@@ -621,6 +635,7 @@ pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
             Row::Tiles(_) => layout.tile_height() + TILE_GAP,
             Row::File(_) => FILE_HEIGHT + TILE_GAP,
             Row::State(_) => tokens::EMPTY_STATE_HEIGHT,
+            Row::Card { folders, lines } => card::height(*folders, *lines),
         })
         .sum();
     match rows.last() {
@@ -2180,9 +2195,10 @@ mod tests {
         };
         let (first, again) = ((Reading, false), (Reading, true));
         for (files, chosen, folders, expected) in [
-            (false, None, vec![], FileState::Off),
+            (false, None, vec![], FileState::NotSetUp),
+            (false, Some(0), vec![], FileState::Off),
             (false, Some(1), vec![(Ready, true)], FileState::Off),
-            (true, None, vec![], FileState::NoFolders),
+            (true, None, vec![], FileState::NotSetUp),
             (true, Some(0), vec![], FileState::NoFolders),
             (true, Some(1), vec![], FileState::Reading),
             (true, Some(1), vec![(Waiting, false)], FileState::Reading),

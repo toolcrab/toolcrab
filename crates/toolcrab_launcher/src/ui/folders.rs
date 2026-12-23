@@ -94,7 +94,7 @@ fn remove(path: &Path, cx: &mut App) {
 /// `old` with each of `picked` that is not in it yet; `None` when there is none. A path with a `/`
 /// at its end is the same folder here. One that the setting cannot hold is left out: a relative
 /// one makes it refuse the whole list, and one that is not Unicode has no JSON.
-fn with_added(old: &[PathBuf], picked: Vec<PathBuf>) -> Option<Vec<PathBuf>> {
+pub(super) fn with_added(old: &[PathBuf], picked: Vec<PathBuf>) -> Option<Vec<PathBuf>> {
     let mut list = old.to_vec();
     for path in picked {
         if path.is_absolute() && path.to_str().is_some() && !list.contains(&path) {
