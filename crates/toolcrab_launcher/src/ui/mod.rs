@@ -232,6 +232,11 @@ impl LauncherModel {
         &self.folders
     }
 
+    /// Whether a reading the user waits for runs, from the moment it was asked for.
+    pub fn is_reading(&self) -> bool {
+        self.is_reading
+    }
+
     /// Whether the first reading of the folder `chosen` waits or runs.
     pub fn is_first_reading(&self, chosen: &std::path::Path) -> bool {
         use crate::service::files::roots::FolderState::{Reading, Waiting};
@@ -914,17 +919,7 @@ impl LauncherSection {
             .loading(mic == Mic::Decoding)
             .when(mic == Mic::Listening, |button| button.danger())
             .on_click(cx.listener(|this, _, window, cx| this.click_mic(window, cx)));
-        // A press on a loading button never reaches the section, and would take the keyboard.
-        let press = cx.listener(|this, _, window, cx| {
-            this.focus_field(window, cx);
-            window.prevent_default();
-        });
-        Some(
-            div()
-                .flex_none()
-                .capture_any_mouse_down(press)
-                .child(button),
-        )
+        Some(Self::keeping_keyboard(button, cx))
     }
 
     /// What the microphone does or why the last phrase gave no text, cut to `PHRASE_LINES`
@@ -958,7 +953,8 @@ impl LauncherSection {
     }
 
     /// The chips, each as wide as `widths` tells and never wider than the section; those that do
-    /// not fit go on in another row. The chosen one is filled and bold.
+    /// not fit go on in another row. The chosen one is filled and bold. A width after those of
+    /// `Filter::ALL` is that of the refresh button.
     fn render_chips(&self, widths: &[f32], cx: &Context<Self>) -> impl IntoElement + use<> {
         let locale = shown_locale(cx);
         let chips = Filter::ALL.iter().zip(widths).map(|(&filter, &width)| {
@@ -992,6 +988,55 @@ impl LauncherSection {
             .flex_wrap()
             .gap(px(tokens::GAP))
             .children(chips)
+            .children(
+                widths
+                    .get(Filter::ALL.len())
+                    .map(|&width| self.render_refresh(width, cx)),
+            )
+    }
+
+    /// The button that reads all folders again; while they are read it says so and does nothing.
+    fn render_refresh(&self, width: f32, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let is_reading = self.model.read(cx).is_reading();
+        let label = logic::refresh_label(is_reading);
+        let button = labelled_icon_button("launcher-refresh", Lucide::RefreshCw, label.clone())
+            .debug_selector(|| match is_reading {
+                true => "launcher-refresh-reading".into(),
+                false => "launcher-refresh".into(),
+            })
+            .small()
+            .w(px(width))
+            .h(px(logic::CHIP_HEIGHT))
+            .tooltip(toolcrab_ui::tooltip::text(label))
+            .tab_stop(true)
+            .loading(is_reading)
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        Self::keeping_keyboard(button, cx)
+    }
+
+    /// Around a button that may be loading: a press on such a one never reaches the section, which
+    /// gives the field the keyboard after any other press.
+    fn keeping_keyboard(button: Button, cx: &Context<Self>) -> Div {
+        let press = cx.listener(|this, _, window, cx| {
+            this.focus_field(window, cx);
+            window.prevent_default();
+        });
+        div()
+            .flex_none()
+            .capture_any_mouse_down(press)
+            .child(button)
+    }
+
+    /// Reads all folders again unless they are being read. The keyboard stays where it is: on the
+    /// field a second Enter would open the selected tile.
+    fn refresh(&self, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            // The button may be drawn from before the reading began.
+            if !model.is_reading() {
+                model.refresh_folders();
+                cx.notify();
+            }
+        });
     }
 
     /// The state line, with "Try again" after a failed scan.
@@ -1160,7 +1205,10 @@ impl Render for LauncherSection {
             self.columns = columns;
             self.lay_out();
         }
-        let chip_widths = chip_widths(window.text_system(), cx);
+        let mut chip_widths = chip_widths(window.text_system(), cx).to_vec();
+        if logic::shows_refresh(self.file_state, self.filter) {
+            chip_widths.push(logic::CHIP_HEIGHT);
+        }
         let chip_rows = logic::chip_rows(&chip_widths, tokens::GAP, self.width.get());
         if chip_rows != self.chip_rows {
             self.chip_rows = chip_rows;

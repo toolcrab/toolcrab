@@ -587,6 +587,19 @@ pub fn shows_card(files: FileState, filter: Filter, tiles: usize) -> bool {
     files == FileState::NotSetUp && filter == Filter::Files && tiles == 0
 }
 
+/// Whether the button that reads the folders again stands after the filter chips.
+pub fn shows_refresh(files: FileState, filter: Filter) -> bool {
+    filter == Filter::Files && matches!(files, FileState::Reading | FileState::Ready)
+}
+
+/// The tooltip of that button and its name for assistive technology.
+pub fn refresh_label(is_reading: bool) -> String {
+    match is_reading {
+        true => t!("launcher.section.files_reading"),
+        false => t!("settings.launcher.refresh"),
+    }
+}
+
 /// `line`, what [`state_line`] gave for the same arguments, but for one that says nothing was found
 /// while `answer` is not yet that for `query`: files may still come.
 pub fn settled_line(
@@ -1566,6 +1579,23 @@ mod tests {
             assert_eq!(fails(&Err(error)), Some(true));
         }
         assert_eq!(fails(&Err(OpenError::NotRunning)), None);
+    }
+
+    #[test]
+    fn the_refresh_button_shows_for_files_in_folders_and_tells_of_the_reading() {
+        use FileState::*;
+        for files in [NotSetUp, Off, NoFolders, Reading, Ready] {
+            for filter in Filter::ALL {
+                let expected = filter == Filter::Files && matches!(files, Reading | Ready);
+                assert_eq!(
+                    shows_refresh(files, filter),
+                    expected,
+                    "{files:?} {filter:?}"
+                );
+            }
+        }
+        assert_eq!(refresh_label(false), "Refresh");
+        assert_eq!(refresh_label(true), "Reading your folders…");
     }
 
     #[test]

@@ -504,6 +504,210 @@ fn a_new_file_shows_held_when_the_reading_the_user_asked_for_ends(cx: &mut TestA
     });
 }
 
+impl FileRig {
+    /// Where the refresh button is drawn, and whether with the look of a reading.
+    fn refresh_button(&mut self) -> Option<(Bounds<Pixels>, bool)> {
+        let mut drawn = |id| self.rig.window.debug_bounds(id);
+        let (idle, reading) = (drawn("launcher-refresh"), drawn("launcher-refresh-reading"));
+        assert!(idle.is_none() || reading.is_none());
+        idle.map(|at| (at, false)).or(reading.map(|at| (at, true)))
+    }
+
+    /// Whether the drawn refresh button has the look of a reading.
+    #[track_caller]
+    fn looks_reading(&mut self) -> bool {
+        self.refresh_button().expect("drawn").1
+    }
+
+    #[track_caller]
+    fn click_refresh(&mut self) {
+        let (at, _) = self.refresh_button().expect("drawn");
+        self.click_at(at.center());
+    }
+
+    /// The walks begun so far.
+    fn walks(&self) -> usize {
+        self.disk.get(|world| world.walks.len())
+    }
+
+    /// Lists `REPORTS` under the chip `Files`, with nothing held and no reading left.
+    #[track_caller]
+    fn list_under_files(&mut self) {
+        self.rig.click_chip(Filter::Files);
+        self.rig.window.simulate_input("report");
+        self.wait_titles(&REPORTS);
+        self.settle();
+        self.rig.advance(OPEN_GUARD);
+    }
+}
+
+#[gpui::test]
+fn the_refresh_button_shows_only_under_files_with_folders(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-button", &FEW_APPS, true, false, cx);
+    let docs = rig.dir.join("docs");
+    for filter in Filter::ALL {
+        rig.rig.click_chip(filter);
+        let expected = filter == Filter::Files;
+        assert_eq!(rig.refresh_button().is_some(), expected, "{filter:?}");
+    }
+    rig.rig.click_chip(Filter::Files);
+    for (on, folders, state) in [
+        (false, &[docs.as_path()][..], FileState::Off),
+        (true, &[], FileState::NoFolders),
+    ] {
+        rig.set(on, folders);
+        assert_eq!(rig.file_state(), state);
+        assert!(rig.refresh_button().is_none(), "{state:?}");
+    }
+    rig.rig
+        .window
+        .update(|_, cx| cx.set_global(TestSettings(Settings::default())));
+    rig.apply();
+    assert_eq!(rig.file_state(), FileState::NotSetUp);
+    assert!(rig.refresh_button().is_none(), "the card offers folders");
+    // Else the model never sees that the folder was gone, so it stays one that was read.
+    rig.settle();
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    rig.set(true, &[&docs]);
+    rig.wait("the reading", |rig| rig.file_state() == FileState::Reading);
+    assert!(rig.looks_reading(), "the first reading too");
+}
+
+#[gpui::test]
+fn a_click_on_refresh_reads_once_and_the_new_file_shows(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-refresh-click", &FEW_APPS, true, false, cx);
+    rig.list_under_files();
+    assert!(!rig.looks_reading());
+    rig.make_newest("Report new.txt");
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    let walks = rig.walks();
+    rig.click_refresh();
+    assert!(rig.looks_reading(), "at once");
+    assert_eq!(rig.rig.line(), None, "no line tells of it");
+    rig.wait("the walk", |rig| rig.walks() == walks + 1);
+    rig.settle();
+    assert!(rig.looks_reading());
+    rig.rig.keys("tab");
+    assert!(!rig.rig.field_focused());
+    rig.click_refresh();
+    assert!(rig.rig.field_focused(), "as after any click");
+    rig.settle();
+    assert!(rig.looks_reading());
+    assert_eq!(rig.titles(), REPORTS);
+
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait_titles(&["Report new.txt", REPORTS[0], REPORTS[1]]);
+    rig.settle();
+    assert!(!rig.looks_reading());
+    assert_eq!(rig.walks(), walks + 1, "the second click started nothing");
+}
+
+#[gpui::test]
+fn a_refresh_shows_at_once_and_a_late_second_one_starts_nothing(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-stale", &FEW_APPS, true, false, cx);
+    rig.list_under_files();
+    // The model has just looked, so it looks again only after `UPDATE_GAP`.
+    rig.refresh_folders();
+    rig.wait("the end", |rig| !rig.looks_reading());
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    let walks = rig.walks();
+    let view = rig.rig.view.clone();
+    rig.rig.window.update(|_, cx| {
+        view.update(cx, |view, cx| view.refresh(cx));
+    });
+    rig.rig.window.run_until_parked();
+    assert!(rig.looks_reading(), "at once");
+    rig.wait("the walk", |rig| rig.walks() == walks + 1);
+    rig.rig.window.update(|_, cx| {
+        view.update(cx, |view, cx| view.refresh(cx));
+    });
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait("the end", |rig| !rig.looks_reading());
+    rig.settle();
+    assert_eq!(rig.walks(), walks + 1);
+}
+
+#[gpui::test]
+fn enter_and_space_on_refresh_read_once_and_open_nothing(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-keys", &FEW_APPS, true, false, cx);
+    rig.list_under_files();
+    rig.rig.keys("down");
+    assert_eq!(rig.selected(), REPORTS[1]);
+    let mut walks = rig.walks();
+    // The clear button of the field is no tab stop; the four chips are.
+    rig.rig.keys("tab tab tab tab tab");
+    for key in ["enter", "space"] {
+        rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+        rig.rig.keys(key);
+        assert!(rig.looks_reading(), "{key}");
+        walks += 1;
+        rig.wait("the walk", |rig| rig.walks() == walks);
+        rig.rig.keys(key);
+        rig.settle();
+        assert!(rig.looks_reading(), "{key}");
+        rig.disk.set(|world| world.stuck_walks.clear());
+        rig.wait("the end", |rig| !rig.looks_reading());
+        rig.settle();
+        assert_eq!(rig.walks(), walks, "{key}: one reading");
+        assert!(!rig.rig.field_focused(), "{key}");
+    }
+    assert!(rig.called(FileCall::Look).is_empty());
+    assert!(rig.rig.launched().is_empty() && rig.rig.ran().is_empty());
+    assert_eq!(rig.rig.filter(), Filter::Files);
+    assert_eq!(rig.titles(), REPORTS);
+    // The focus is still on the button: the chip before it is one step back.
+    rig.rig.keys("shift-tab shift-tab enter");
+    assert_eq!(rig.rig.filter(), Filter::Actions);
+}
+
+#[gpui::test]
+fn refresh_has_its_place_in_the_chip_rows_and_moves_no_chip(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-chips", &FEW_APPS, true, false, cx);
+    rig.list_under_files();
+    let chips = |rig: &mut FileRig| Filter::ALL.map(|filter| rig.rig.chip(filter));
+    let mut own_row = 0;
+    for language in i18n::LANGUAGES {
+        for width in [308.0, 356.0] {
+            let at = format!("{} at {width}", language.code);
+            let own = ShownLocale(language.code);
+            rig.rig.window.update(|_, cx| cx.set_global(own));
+            rig.rig.click_chip(Filter::All);
+            rig.rig.fit(width);
+            let before = chips(&mut rig);
+            rig.rig.click_chip(Filter::Files);
+            rig.wait_titles(&REPORTS);
+            rig.rig.fit(width);
+            assert_eq!(chips(&mut rig), before, "{at}");
+
+            let (button, _) = rig.refresh_button().expect("drawn");
+            let side = px(logic::CHIP_HEIGHT);
+            assert_eq!(button.size, size(side, side), "{at}");
+            assert!(button.right() <= px(width), "{at}");
+            let last = before[before.len() - 1];
+            let beside = button.top() == last.top() && button.left() > last.right();
+            let below = button.top() == last.bottom() + px(tokens::GAP) && button.left() == px(0.0);
+            assert!(beside || below, "{at}: {last:?}, {button:?}");
+            own_row += usize::from(below);
+
+            let mut tops = before.map(|chip| chip.top()).to_vec();
+            tops.push(button.top());
+            tops.dedup();
+            let counted = rig.view(|view| view.chip_rows);
+            assert_eq!(tops.len(), counted, "{at}: drawn and counted");
+            let first = rig.drawn(REPORTS[0], "").expect("drawn");
+            let headings = rig.view(|view| {
+                let is_heading = |row: &&Row| matches!(row, Row::Heading(_));
+                view.rows.keys().iter().take(1).filter(is_heading).count()
+            });
+            let top = button.bottom() + px(tokens::GAP + headings as f32 * logic::HEADING_HEIGHT);
+            assert_eq!(first.top(), top, "{at}");
+            let end = rig.drawn(REPORTS[1], "").expect("drawn").bottom();
+            assert_eq!(end, px(rig.rig.height()), "{at}: neither cut nor spare");
+        }
+    }
+    assert!(own_row > 0, "the button wraps somewhere");
+}
+
 #[gpui::test]
 fn a_reading_that_ended_before_it_was_seen_shows_the_new_file_too(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-quick", &FEW_APPS, true, false, cx);
