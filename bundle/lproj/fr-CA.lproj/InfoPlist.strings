@@ -1,3 +1,9 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrab lit l’audio des autres apps uniquement pour modifier leur volume. Il n’enregistre ni ne conserve aucun audio.";
 "NSMicrophoneUsageDescription" = "Toolcrab affiche le niveau du micro dans le panneau Son tant que l’écoute est activée, et enregistre vos dictées. Les enregistrements restent sur ce Mac et ne sont jamais envoyés nulle part.";
+"NSDesktopFolderUsageDescription" = "Toolcrab lit les noms et les dates des fichiers dans les dossiers que vous choisissez, pour que vous les retrouviez dans le lanceur. Il ne les envoie jamais nulle part.";
+"NSDocumentsFolderUsageDescription" = "Toolcrab lit les noms et les dates des fichiers dans les dossiers que vous choisissez, pour que vous les retrouviez dans le lanceur. Il ne les envoie jamais nulle part.";
+"NSDownloadsFolderUsageDescription" = "Toolcrab lit les noms et les dates des fichiers dans les dossiers que vous choisissez, pour que vous les retrouviez dans le lanceur. Il ne les envoie jamais nulle part.";
+"NSRemovableVolumesUsageDescription" = "Toolcrab lit les noms et les dates des fichiers dans les dossiers que vous choisissez, pour que vous les retrouviez dans le lanceur. Il ne les envoie jamais nulle part.";
+"NSNetworkVolumesUsageDescription" = "Toolcrab lit les noms et les dates des fichiers dans les dossiers que vous choisissez, pour que vous les retrouviez dans le lanceur. Il ne les envoie jamais nulle part.";
+"NSFileProviderDomainUsageDescription" = "Toolcrab lit les noms et les dates des fichiers dans les dossiers que vous choisissez, pour que vous les retrouviez dans le lanceur. Il ne les envoie jamais nulle part.";

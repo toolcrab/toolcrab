@@ -1,3 +1,9 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrab diğer uygulamaların sesini yalnızca ses düzeylerini değiştirmek için okur. Hiçbir sesi kaydetmez veya saklamaz.";
 "NSMicrophoneUsageDescription" = "Toolcrab, dinleme açıkken ses panelinde mikrofon düzeyini gösterir ve diktelerinizi kaydeder. Kayıtlar bu Mac'te kalır ve hiçbir yere gönderilmez.";
+"NSDesktopFolderUsageDescription" = "Toolcrab, seçtiğiniz klasörlerdeki dosyaların adlarını ve tarihlerini, onları başlatıcıda bulabilmeniz için okur. Bunları hiçbir yere göndermez.";
+"NSDocumentsFolderUsageDescription" = "Toolcrab, seçtiğiniz klasörlerdeki dosyaların adlarını ve tarihlerini, onları başlatıcıda bulabilmeniz için okur. Bunları hiçbir yere göndermez.";
+"NSDownloadsFolderUsageDescription" = "Toolcrab, seçtiğiniz klasörlerdeki dosyaların adlarını ve tarihlerini, onları başlatıcıda bulabilmeniz için okur. Bunları hiçbir yere göndermez.";
+"NSRemovableVolumesUsageDescription" = "Toolcrab, seçtiğiniz klasörlerdeki dosyaların adlarını ve tarihlerini, onları başlatıcıda bulabilmeniz için okur. Bunları hiçbir yere göndermez.";
+"NSNetworkVolumesUsageDescription" = "Toolcrab, seçtiğiniz klasörlerdeki dosyaların adlarını ve tarihlerini, onları başlatıcıda bulabilmeniz için okur. Bunları hiçbir yere göndermez.";
+"NSFileProviderDomainUsageDescription" = "Toolcrab, seçtiğiniz klasörlerdeki dosyaların adlarını ve tarihlerini, onları başlatıcıda bulabilmeniz için okur. Bunları hiçbir yere göndermez.";
