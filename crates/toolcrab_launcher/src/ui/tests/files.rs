@@ -7,8 +7,8 @@ use toolcrab_core::testing::TempDir;
 
 use super::*;
 use crate::service::files::roots::FolderState;
-use crate::service::files::service::tests::FakeDisk;
-use crate::service::launcher::tests::{FileCall, World, wait_for};
+use crate::service::files::service::tests::{self as files_tests, FakeDisk};
+use crate::service::launcher::tests::{FileCall, PATIENCE, World, wait_for};
 
 pub(super) struct FileRig {
     pub(super) rig: Rig,
@@ -70,7 +70,7 @@ impl FileRig {
             let file = std::fs::File::create(docs.join(file)).unwrap();
             file.set_modified(date).unwrap();
         }
-        let files = Arc::new(Files::new(Box::new(disk.clone())));
+        let files = Arc::new(files_tests::quick_files(disk.clone()));
         files.start();
         let settings = settings(on, &[&docs]);
         let system = FakeSystem::new(apps);
@@ -116,7 +116,7 @@ impl FileRig {
 
     #[track_caller]
     pub(super) fn wait(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             self.rig.advance(toolcrab_ui::follow::UPDATE_GAP);
             self.rig.window.run_until_parked();
@@ -134,6 +134,12 @@ impl FileRig {
             self.rig.advance(toolcrab_ui::follow::UPDATE_GAP);
             self.rig.window.run_until_parked();
         }
+    }
+
+    /// Waits until the disk was asked for all that the section asked for so far.
+    #[track_caller]
+    pub(super) fn settle_disk(&self) {
+        files_tests::settle(&self.files);
     }
 
     /// Makes `name` in the chosen folder, newer than `REPORTS`, so it goes first.
@@ -216,7 +222,11 @@ impl FileRig {
     #[track_caller]
     fn list_reports(&mut self) {
         self.rig.window.simulate_input("report");
-        self.wait("the files", |rig| rig.titles().len() == ALL.len());
+        // The files of an earlier answer show at once; tiles that the new one moves are held.
+        self.wait("the files", |rig| {
+            let is_newest = rig.view(|view| view.answer.results.generation == view.answer.newest);
+            is_newest && rig.titles().len() == ALL.len()
+        });
         self.rig.advance(OPEN_GUARD);
     }
 
@@ -456,6 +466,32 @@ fn the_lines_and_the_placeholder_follow_the_settings(cx: &mut TestAppContext) {
     rig.set(true, &[&docs]);
     rig.wait_titles(&REPORTS);
     assert_eq!(rig.rig.line(), None);
+}
+
+#[gpui::test]
+fn a_folder_that_was_away_between_two_looks_shows_its_files_again(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-away", &FEW_APPS, true, false, cx);
+    let docs = rig.dir.join("docs");
+    rig.rig.click_chip(Filter::Files);
+    rig.settle();
+    // The model looks at the end of this reading, so it looks again only after `UPDATE_GAP`.
+    rig.files.refresh();
+    rig.settle_disk();
+    rig.rig.window.run_until_parked();
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    rig.set(false, &[&docs]);
+    rig.rig.window.simulate_input("report");
+    rig.set(true, &[&docs]);
+    wait_for("the answer without files", || {
+        rig.rig.window.run_until_parked();
+        rig.view(|view| {
+            view.answer.newest > 0 && view.answer.results.generation == view.answer.newest
+        })
+    });
+    assert!(rig.titles().is_empty());
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.settle_disk();
+    rig.wait_titles(&REPORTS);
 }
 
 #[gpui::test]
@@ -778,7 +814,7 @@ fn each_opening_reads_a_quick_folder_again_and_none_without_the_search(cx: &mut 
         assert_eq!(rig.file_state(), state);
         let before = (walks(&rig), calls(&rig));
         rig.rig.reopen();
-        thread::sleep(Duration::from_millis(50));
+        rig.settle_disk();
         rig.settle();
         assert_eq!((walks(&rig), calls(&rig)), before, "{state:?}");
     }

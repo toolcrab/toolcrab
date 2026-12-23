@@ -316,6 +316,7 @@ pub(super) mod tests {
     use crate::service::files::search::FileSearch;
     use crate::service::files::service::Files;
     use crate::service::files::service::tests::FakeDisk;
+    use crate::service::launcher::tests::PATIENCE;
     use crate::ui::LauncherModel;
 
     /// How often `storing_host` stored.
@@ -346,6 +347,7 @@ pub(super) mod tests {
             state,
             entries,
             cut,
+            added: 0,
         }
     }
 
@@ -504,7 +506,7 @@ pub(super) mod tests {
     /// Waits until the model holds `expected`, and the page is drawn with it.
     #[track_caller]
     fn wait_states(expected: &[FolderState], cx: &mut VisualTestContext) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             cx.executor().advance_clock(UPDATE_GAP);
             cx.run_until_parked();

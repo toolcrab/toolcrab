@@ -2257,6 +2257,7 @@ mod tests {
                 state: state.clone(),
                 entries: 0,
                 cut: false,
+                added: 0,
             });
             let known: Vec<FolderStatus> = known.collect();
             file_state(&settings, &known, |path| {

@@ -79,6 +79,8 @@ pub struct FolderStatus {
     pub entries: usize,
     /// Files are missing because all folders together have more than `MAX_ENTRIES`.
     pub cut: bool,
+    /// Another number each time the folder is chosen anew, without the files of an earlier time.
+    pub added: u64,
 }
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
@@ -88,6 +90,8 @@ type OnRemoved = Box<dyn Fn(Vec<PathBuf>, Vec<PathBuf>) + Send + Sync>;
 /// One chosen folder.
 struct Folder {
     chosen: PathBuf,
+    /// [`FolderStatus::added`].
+    added: u64,
     state: FolderState,
     /// The user stopped its first reading and did not ask for another, whatever `state` shows.
     is_stopped: bool,
@@ -110,9 +114,10 @@ struct Walked {
 }
 
 impl Folder {
-    fn new(chosen: PathBuf) -> Self {
+    fn new(chosen: PathBuf, added: u64) -> Self {
         Self {
             chosen,
+            added,
             state: FolderState::Waiting,
             is_stopped: false,
             root: None,
@@ -432,6 +437,7 @@ impl Files {
                     None => part.map_or(0, |part| part.len()),
                 },
                 cut: part.is_some_and(|part| part.is_cut()),
+                added: folder.added,
             }
         };
         inner.folders.iter().map(status).collect()
@@ -484,12 +490,15 @@ impl Files {
             }
             inner.version += 1;
             inner.queue.clear();
+            let version = inner.version;
             let index = inner.index.clone();
             let mut old = std::mem::take(&mut inner.folders);
             for path in &chosen {
                 let known = old.iter().position(|folder| folder.chosen == *path);
-                let mut folder =
-                    known.map_or_else(|| Folder::new(path.clone()), |place| old.remove(place));
+                let mut folder = known.map_or_else(
+                    || Folder::new(path.clone(), version),
+                    |place| old.remove(place),
+                );
                 if (folder.read_with()).is_some_and(|other| !chosen.contains(other)) {
                     folder.state = folder.state_alone(&index);
                 }

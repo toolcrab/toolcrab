@@ -685,10 +685,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// Waits until `done`, for at most 5 s.
+    /// The most a test waits for what must happen. Far above what a busy computer needs: only a
+    /// test that fails waits this long.
+    pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// Waits until `done`, for at most [`PATIENCE`].
     #[track_caller]
     pub(crate) fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         while !done() {
             assert!(Instant::now() < deadline, "timed out: {what}");
             thread::sleep(Duration::from_millis(2));

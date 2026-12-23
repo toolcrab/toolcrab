@@ -302,7 +302,7 @@ fn nothing_is_read_before_the_click_and_the_folders_are_after_it(cx: &mut TestAp
     resize(&mut rig.rig, 308.0);
     rig.rig.click_chip(Filter::Files);
     rig.rig.window.simulate_input("report");
-    std::thread::sleep(Duration::from_millis(50));
+    rig.settle_disk();
     assert_eq!(rig.file_state(), FileState::NotSetUp);
     assert!(has_card(&mut rig.rig));
     assert_eq!(calls(&rig), before);
@@ -312,7 +312,9 @@ fn nothing_is_read_before_the_click_and_the_folders_are_after_it(cx: &mut TestAp
     rig.apply();
     let reading = Some(StateLine::ReadingFolders);
     rig.wait("the reading", |rig| rig.rig.line() == reading);
-    assert!(!has_card(&mut rig.rig) && calls(&rig) != before);
+    assert!(!has_card(&mut rig.rig));
+    // The line shows from the moment the folders are chosen, before the disk is touched.
+    rig.wait("the look at the folders", |rig| calls(rig) != before);
     // The files of the first folder show while the others are still read.
     rig.disk
         .set(|world| world.stuck_walks = NAMES[1..].to_vec());

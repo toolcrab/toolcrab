@@ -213,7 +213,12 @@ impl LauncherModel {
         let is_reading = now
             .iter()
             .any(|status| matches!(status.state, Waiting | Reading));
-        let ended = self.is_reading && !is_reading;
+        // A folder that went, came back and was read since the last look shows no reading.
+        let is_anew = self.folders.iter().any(|old| {
+            now.iter()
+                .any(|status| status.chosen == old.chosen && status.added != old.added)
+        });
+        let ended = (self.is_reading || is_anew) && !is_reading;
         self.is_reading = is_reading;
         self.readings += u64::from(ended);
         if now == self.folders {

@@ -5422,7 +5422,7 @@ pub(crate) mod tests {
     #[test]
     fn a_device_volume_change_reads_its_db_at_once() {
         use AudioSide::*;
-        let setup = with_mic("au-device-volume-db");
+        let setup = with_mic("au-device-volume-change");
         setup
             .source
             .0

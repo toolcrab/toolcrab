@@ -8,8 +8,9 @@ use crate::service::launcher::tests::wait_for;
 
 /// For tests in which every disk answers: a slow machine must not turn into a silent one.
 const LONG: Duration = Duration::from_secs(600);
-/// For tests in which one does not.
-const SHORT: Duration = Duration::from_millis(500);
+/// For tests in which one does not. The other folders of the test must answer within it too, on a
+/// busy computer as well, and each folder that does not answer costs the test this long.
+const SHORT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(crate) struct World {
@@ -121,6 +122,21 @@ impl Disk for FakeDisk {
     }
 }
 
+/// A service that counts every folder as quick to read, however slow the computer is.
+pub(crate) fn quick_files(disk: FakeDisk) -> Files {
+    Files {
+        quick: Duration::MAX,
+        ..Files::new(Box::new(disk))
+    }
+}
+
+/// Waits until the worker of `files` has done all it was asked for; then the counters of the disk
+/// hold every look, plan and walk asked for before this call.
+#[track_caller]
+pub(crate) fn settle(files: &Files) {
+    wait_for("the worker ends", || !lock(&files.inner).working);
+}
+
 struct Rig {
     files: Arc<Files>,
     disk: FakeDisk,
@@ -180,7 +196,7 @@ impl Rig {
     /// Waits until the worker has nothing to do.
     #[track_caller]
     fn settle(&self) {
-        wait_for("the worker ends", || !lock(&self.files.inner).working);
+        settle(&self.files);
     }
 
     #[track_caller]
@@ -404,6 +420,7 @@ fn a_dead_folder_does_not_hold_up_the_next_and_is_not_walked_twice() {
     rig.disk.release();
     wait_for("the old walk ends", || rig.standing() == 0);
     rig.wait_no_walk();
+    rig.idle().silence = LONG;
     rig.refresh();
     assert_eq!(rig.states(), [Ready]);
     assert_eq!(rig.take_walks(), ["a"]);
@@ -435,6 +452,7 @@ fn a_stuck_look_is_not_answering_and_gets_no_second_thread() {
         let inner = lock(&rig.files.inner);
         inner.looks.values().all(|look| look.answer.is_some())
     });
+    rig.idle().silence = LONG;
     rig.refresh();
     assert_eq!(rig.states(), [Ready, Ready]);
 }
