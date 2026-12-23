@@ -6,6 +6,7 @@ pub mod fold;
 pub mod launcher;
 pub mod rank;
 pub mod score;
+mod translit;
 pub mod usage;
 
 /// Where an item comes from.

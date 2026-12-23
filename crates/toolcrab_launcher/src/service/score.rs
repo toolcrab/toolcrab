@@ -7,6 +7,7 @@
 
 use super::Item;
 use super::fold::{fold, is_separator, words};
+use super::translit::Translit;
 
 /// Letters a query word needs before a typo in it is forgiven.
 const MIN_TYPO_LETTERS: usize = 4;
@@ -48,23 +49,33 @@ enum Class {
 /// [`MAX_QUERY_CHARS`] characters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
-    words: Vec<String>,
+    words: Vec<Word>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Word {
+    text: String,
+    translit: Option<Translit>,
 }
 
 impl Query {
     pub fn new(text: &str) -> Self {
         let text = fold(&text.chars().take(MAX_QUERY_CHARS).collect::<String>());
-        let mut words: Vec<String> = words(&text).map(str::to_string).collect();
+        let word = |text: &str| Word {
+            translit: Translit::new(text),
+            text: text.to_string(),
+        };
+        let mut words: Vec<Word> = words(&text).map(word).collect();
         if words.is_empty() {
             // Only punctuation, such as "++": taken as typed, not as a blank query.
-            words = text.split_whitespace().map(str::to_string).collect();
+            words = text.split_whitespace().map(word).collect();
         }
         Self { words }
     }
 
     /// The folded words, which must all match.
-    pub fn words(&self) -> &[String] {
-        &self.words
+    pub fn words(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.words.iter().map(|word| word.text.as_str())
     }
 }
 
@@ -102,7 +113,7 @@ pub fn score(query: &str, item: &Item) -> Option<Score> {
 pub fn score_prepared(query: &Query, item: &Item) -> Option<Score> {
     let title = fold(&item.title);
     let keywords: Vec<String> = item.keywords.iter().map(|word| fold(word)).collect();
-    Score::of(query.words.iter().map(|word| {
+    Score::of(query.words().map(|word| {
         let on_title = classify(word, &title).map(|class| level(class, true));
         let on_keyword = keywords
             .iter()
@@ -114,14 +125,16 @@ pub fn score_prepared(query: &Query, item: &Item) -> Option<Score> {
 }
 
 /// [`score_prepared`] for the folded name of a file, but with less that counts as a match: a word
-/// must stand in the name as it is or, with `typos`, be the start of a word with one letter
-/// wrong, extra, missing or swapped. Initials and letters with others between them are no match.
+/// must stand in the name as it is or start a word there that is written in the other script,
+/// Latin or Cyrillic. With `typos` it must instead stand there as it is or be the start of a word
+/// with one letter wrong, extra, missing or swapped. Initials and letters with others between
+/// them are no match.
 pub fn score_file(query: &Query, name: &str, typos: bool) -> Option<Score> {
     Score::of(
         query
             .words
             .iter()
-            .map(|word| Some(level(classify_file(word, name, typos)?, true))),
+            .map(|word| level_in_file(word, name, typos, true)),
     )
 }
 
@@ -130,8 +143,8 @@ pub fn score_file(query: &Query, name: &str, typos: bool) -> Option<Score> {
 /// replaces what is there.
 pub fn match_folder(query: &Query, name: &str, typos: bool, best: &mut [u8]) {
     for (word, best) in query.words.iter().zip(best) {
-        if let Some(class) = classify_file(word, name, typos) {
-            *best = level(class, false).max(*best);
+        if let Some(level) = level_in_file(word, name, typos, false) {
+            *best = level.max(*best);
         }
     }
 }
@@ -141,9 +154,10 @@ pub fn score_folders(best: &[u8]) -> Option<Score> {
     Score::of(best.iter().map(|&level| (level > 0).then_some(level)))
 }
 
-/// The place of a match in the one order of all matches, from 1.
+/// The place of a match in the one order of all matches, from 2. The odd place below each is that
+/// of the same match across scripts.
 fn level(class: Class, on_title: bool) -> u8 {
-    class as u8 * 2 + 1 + u8::from(on_title)
+    (class as u8 * 2 + 1 + u8::from(on_title)) * 2
 }
 
 /// The best class of the folded `query` word in the folded `text`.
@@ -159,13 +173,32 @@ fn classify(query: &str, text: &str) -> Option<Class> {
     }
 }
 
-/// As [`classify`], by the rules of [`score_file`].
-fn classify_file(query: &str, text: &str, typos: bool) -> Option<Class> {
-    if text.contains(query) {
+/// The [`level`] of the query word in the folded `text`, by the rules of [`score_file`].
+fn level_in_file(word: &Word, text: &str, typos: bool, on_title: bool) -> Option<u8> {
+    let query = word.text.as_str();
+    let direct = if text.contains(query) {
         classify_close(query, text)
     } else {
         (typos && has_one_typo(query, text)).then_some(Class::Typo)
-    }
+    };
+    let across = (word.translit.as_ref())
+        .filter(|_| !typos)
+        .and_then(|translit| classify_across(translit, text));
+    let direct = direct.map(|class| level(class, on_title));
+    direct.max(across.map(|class| level(class, on_title) - 1))
+}
+
+/// The best class of the query word in the parts of the folded `text` in the other script.
+fn classify_across(query: &Translit, text: &str) -> Option<Class> {
+    let class = |at: usize| match &text[..at] {
+        "" if query.is_whole(text) => Class::Whole,
+        "" => Class::Prefix,
+        before if before.ends_with(is_separator) => Class::WordPrefix,
+        _ => Class::Substring,
+    };
+    let mut best = None;
+    query.starts_in(text, |at| best = best.max(Some(class(at))));
+    best
 }
 
 /// The best class from `Substring` up.
@@ -447,7 +480,7 @@ mod tests {
             let letters: usize = Query::new(&huge)
                 .words
                 .iter()
-                .map(|word| word.chars().count())
+                .map(|word| word.text.chars().count())
                 .sum();
             assert!((1..=MAX_QUERY_CHARS).contains(&letters), "{letters}");
         }

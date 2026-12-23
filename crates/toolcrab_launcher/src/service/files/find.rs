@@ -32,10 +32,11 @@ pub struct Hit<'a> {
 /// The files whose name matches `text`, at most [`MAX_HITS`], best first: by score, then the later
 /// of the two dates, then name, then path. Nothing for a blank text.
 ///
-/// Every word must stand in the name. Only when no file has them all, one typo in each word of
-/// 4 letters or more is forgiven. When `text` holds a `/` (on Windows also a `\`), what follows
-/// the last one is searched in the name and what comes before it in the names of the folders on
-/// the way to the file, from the top of the disk.
+/// Every word must stand in the name, or start a word there that is written in the other script,
+/// Latin or Cyrillic. Only when no file has them all, one typo in each word of 4 letters or more
+/// is forgiven, but then only in the script it is typed in. When `text` holds a `/` (on Windows
+/// also a `\`), what follows the last one is searched in the name and what comes before it in the
+/// names of the folders on the way to the file, from the top of the disk.
 ///
 /// `keep` tells which files may be found at all. The files at the paths `opened` are never cut
 /// off for better ones if they match. `wanted` is asked again and again, from several threads:
@@ -61,11 +62,11 @@ pub fn find<'a>(
         keep,
         wanted,
     };
-    let mut query_words = search.name.words().iter().chain(search.folders.words());
+    let mut query_words = search.name.words().chain(search.folders.words());
     let Some(first) = query_words.next() else {
         return Some(Vec::new());
     };
-    let typos_allowed = may_have_typo(first) || query_words.any(|word| may_have_typo(word));
+    let typos_allowed = may_have_typo(first) || query_words.any(may_have_typo);
 
     let hits = search.run(index)?;
     if !hits.is_empty() || !typos_allowed {
@@ -98,7 +99,7 @@ struct Piece<'a> {
 impl Search<'_> {
     fn run<'a>(&self, index: &'a FileIndex) -> Option<Vec<Hit<'a>>> {
         let mut folders = Vec::new();
-        if !self.folders.words().is_empty() {
+        if self.folders.words().len() > 0 {
             for part in index.parts() {
                 folders.push(self.score_folders_of(part)?);
             }
@@ -168,7 +169,6 @@ impl Search<'_> {
         let patterns: Vec<_> = self
             .name
             .words()
-            .iter()
             .map(|word| {
                 let config = PatternConfig::default();
                 let config = if may_have_typo(word) {
@@ -206,7 +206,7 @@ impl Search<'_> {
                 return;
             };
             let score = match in_folders {
-                Some(score) if self.name.words().is_empty() => score,
+                Some(score) if self.name.words().len() == 0 => score,
                 Some(score) => score.and(in_name),
                 None => in_name,
             };
@@ -450,6 +450,55 @@ mod tests {
     }
 
     #[test]
+    fn a_match_across_scripts_comes_right_after_the_same_one_as_typed() {
+        let index = named(&[
+            "мой договор",
+            "my dogovor",
+            "договор",
+            "dogovor",
+            "договор 1",
+            "dogovor 1",
+            "xdogovor",
+        ]);
+        let latin = [
+            "/r/dogovor",
+            "/r/договор",
+            "/r/dogovor 1",
+            "/r/договор 1",
+            "/r/my dogovor",
+            "/r/мой договор",
+        ];
+        assert_eq!(paths(&all(&index, "dogovor"))[..6], latin);
+        assert_eq!(paths(&all(&index, "dogovor"))[6..], ["/r/xdogovor"]);
+        let cyrillic = [1, 0, 3, 2, 5, 4].map(|place| latin[place]);
+        assert_eq!(paths(&all(&index, "договор")), cyrillic);
+    }
+
+    #[test]
+    fn each_word_may_be_in_its_own_script() {
+        let name = "Договор rent 2024.pdf";
+        for text in [
+            "dogovor rent",
+            "rent dogovor",
+            "договор rent",
+            "dogovor 2024.pdf",
+        ] {
+            assert!(finds(text, name), "{text}");
+        }
+        assert!(!finds("dogovor smeta", name));
+        assert!(finds("dogovor smeta", "Смета и договор"));
+    }
+
+    #[test]
+    fn no_typos_beside_a_match_across_scripts() {
+        let index = named(&["договор", "dogovar"]);
+        assert_eq!(paths(&all(&index, "dogovor")), ["/r/договор"]);
+        let typo = named(&["dogovar"]);
+        assert_eq!(paths(&all(&typo, "dogovor")), ["/r/dogovar"]);
+        assert!(!finds("dogvoor", "договор"));
+    }
+
+    #[test]
     fn a_name_scores_as_the_title_of_an_app() {
         for (text, name) in [
             ("report", "Report"),
@@ -566,6 +615,9 @@ mod tests {
             ("/home/anna/Документы/Отчёты/май.pdf", &[deep]),
             ("отчеты/", &[deep]),
             ("отчтеы/май", &[deep]),
+            ("dokumenty/май", &[deep, flat]),
+            ("otchety dokumenty/may", &[deep]),
+            ("анна отчеты/май", &[deep]),
             ("~/документы", &["/home/Anna/Документы"]),
             ("../музыка", &[]),
             ("май/документы", &[]),
