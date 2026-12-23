@@ -190,15 +190,55 @@ impl FileRig {
         self.rig.advance(OPEN_GUARD);
     }
 
-    /// Clicks the row of the file `name`.
-    fn click_file(&mut self, name: &str) {
+    /// Where the row of the file `name` is drawn, or its `part`: "-text", "-cloud" or "-reveal".
+    fn drawn(&mut self, name: &str, part: &str) -> Option<Bounds<Pixels>> {
         let id = self.view(|view| {
             let tile = view.tiles.iter().find(|tile| tile.title == name);
-            format!("launcher-Files-{}", tile.expect("listed").key)
+            format!("launcher-Files-{}{part}", tile.expect("listed").key)
         });
-        let bounds = self.rig.window.debug_bounds(id.leak()).expect("drawn");
-        self.rig
-            .click(bounds.center().x.into(), bounds.center().y.into());
+        self.rig.window.debug_bounds(id.leak())
+    }
+
+    fn click_at(&mut self, at: Point<Pixels>) {
+        self.rig.click(at.x.into(), at.y.into());
+    }
+
+    /// Clicks the row of the file `name`.
+    fn click_file(&mut self, name: &str) {
+        let row = self.drawn(name, "").expect("drawn");
+        self.click_at(row.center());
+    }
+
+    /// Clicks "Show in folder" of the file `name`.
+    fn click_reveal(&mut self, name: &str) {
+        let button = self.drawn(name, "-reveal").expect("drawn");
+        self.click_at(button.center());
+    }
+
+    /// One key-down of Enter with the platform's secondary modifier, without its release.
+    fn reveal_down(&mut self, is_held: bool) {
+        let modifiers = self.rig.window.read(Modifiers::secondary_key);
+        self.rig.window.simulate_event(KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers,
+                key: "enter".into(),
+                ..Default::default()
+            },
+            is_held,
+            prefer_character_input: false,
+        });
+        self.rig.work();
+    }
+
+    /// Selects the tile `title`, which must stand under the selected one.
+    fn select(&mut self, title: &str) {
+        for _ in 0..ALL.len() {
+            if self.selected() == title {
+                return;
+            }
+            self.rig.keys("down");
+        }
+        panic!("not reached");
     }
 
     /// The files the system was asked to look at, open or show (`kind`) so far.
@@ -543,4 +583,194 @@ fn a_failure_is_told_when_the_section_is_gone(cx: &mut TestAppContext) {
     rig.answer(|world| world.file_refusal = Some("damaged"));
     rig.wait("the failure", |rig| rig.failure().is_some());
     assert_eq!(rig.failure(), Some((Ran::File, REPORTS[0].into(), 1)));
+}
+
+#[gpui::test]
+fn the_button_shows_the_file_in_its_folder_and_does_not_open_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-reveal", &FEW_APPS, true, false, cx);
+    for (shown, panels) in [(Presentation::Window, 0), (Presentation::Popover, 1)] {
+        let view = rig.rig.view.clone();
+        view.update(&mut rig.rig.window, |view, _| view.presentation = shown);
+        rig.list_reports();
+        let clicks = |rig: &mut FileRig| rig.rig.window.read(|cx| rig.rig.surface.read(cx).clicks);
+        let before = clicks(&mut rig);
+        rig.click_reveal(REPORTS[1]);
+        // The guard alone would hide a click that reaches the row too.
+        assert_eq!(clicks(&mut rig), before, "the button keeps its click");
+        rig.wait("the reveal", |rig| !rig.called(FileCall::Reveal).is_empty());
+        rig.wait("the end", |rig| !rig.is_opening());
+        assert_eq!(rig.called(FileCall::Reveal), [REPORTS[1]]);
+        assert!(rig.called(FileCall::Open).is_empty());
+        assert_eq!(rig.rig.state().0, "");
+        assert_eq!(rig.rig.panels_closed(), panels);
+        rig.rig.system.set(|world| world.file_calls.clear());
+        rig.rig.advance(OPEN_GUARD);
+    }
+    assert_eq!(rig.failure(), None);
+}
+
+#[gpui::test]
+fn the_row_beside_the_button_opens_the_file_and_the_gap_under_it_nothing(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-beside", &FEW_APPS, true, false, cx);
+    rig.list_reports();
+    let row = rig.drawn(REPORTS[0], "").expect("drawn");
+    let button = rig.drawn(REPORTS[0], "-reveal").expect("drawn");
+    let next = rig.drawn(REPORTS[1], "").expect("drawn");
+    assert_eq!(next.top() - row.bottom(), px(logic::TILE_GAP));
+    rig.click_at(point(
+        row.center().x,
+        row.bottom() + px(logic::TILE_GAP / 2.0),
+    ));
+    assert_eq!(rig.rig.state().0, "report", "nothing ran");
+    let clicks = |rig: &mut FileRig| rig.rig.window.read(|cx| rig.rig.surface.read(cx).clicks);
+    let before = clicks(&mut rig);
+    rig.click_at(point(button.left() - px(3.0), button.center().y));
+    assert_eq!(clicks(&mut rig), before + 1);
+    rig.wait("the click", |rig| !rig.called(FileCall::Open).is_empty());
+    assert_eq!(rig.called(FileCall::Open), [REPORTS[0]]);
+    assert!(rig.called(FileCall::Reveal).is_empty());
+}
+
+#[gpui::test]
+fn the_button_does_nothing_while_the_file_is_held(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-reveal-held", &FEW_APPS, true, false, cx);
+    rig.type_held_back("report");
+    rig.let_through();
+    assert!(rig.holds(REPORTS[0]), "it just came");
+    rig.click_reveal(REPORTS[0]);
+    let search = rig.view(|view| view.query.clone());
+    assert_eq!(search, "report", "nothing ran");
+    rig.rig.advance(OPEN_GUARD);
+
+    rig.rig
+        .system
+        .set(|world| world.file_held = Some(FileCall::Look));
+    rig.click_reveal(REPORTS[0]);
+    rig.wait("the look at the file", |rig| {
+        !rig.called(FileCall::Look).is_empty()
+    });
+    rig.list_reports();
+    assert!(rig.holds(REPORTS[0]) && !rig.holds(REPORTS[1]));
+    rig.click_reveal(REPORTS[0]);
+    rig.click_file(REPORTS[0]);
+    assert_eq!(rig.titles(), ALL, "nothing ran, so the text stays");
+    rig.answer(|_| ());
+    rig.wait("the release", |rig| !rig.holds(REPORTS[0]));
+    assert_eq!(rig.called(FileCall::Look), [REPORTS[0]]);
+    assert_eq!(rig.called(FileCall::Reveal), [REPORTS[0]]);
+    assert!(rig.called(FileCall::Open).is_empty());
+}
+
+#[gpui::test]
+fn a_file_that_could_not_be_shown_is_told_and_one_that_is_gone_leaves(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-reveal-failed", &FEW_APPS, true, false, cx);
+    rig.rig
+        .system
+        .set(|world| world.file_refusal = Some("damaged"));
+    rig.list_reports();
+    rig.click_reveal(REPORTS[0]);
+    rig.wait("the failure", |rig| rig.failure().is_some());
+    assert_eq!(rig.failure(), Some((Ran::File, REPORTS[0].into(), 1)));
+    rig.wait("the release", |rig| !rig.is_opening());
+    rig.rig.advance(OPEN_GUARD);
+    rig.list_reports();
+    rig.rig
+        .system
+        .set(|world| world.file_held = Some(FileCall::Look));
+    rig.click_reveal(REPORTS[0]);
+    rig.list_reports();
+    rig.answer(|world| world.file_runs = Some(Err(std::io::ErrorKind::NotFound.into())));
+    rig.wait_titles(&[ALL[0], ALL[2], ALL[3]]);
+    assert_eq!(rig.failure(), Some((Ran::File, REPORTS[0].into(), 2)));
+}
+
+#[gpui::test]
+fn the_secondary_key_and_enter_show_the_selected_file_once(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-reveal-key", &FEW_APPS, true, false, cx);
+    rig.list_reports();
+    assert_eq!(rig.selected(), "Reports");
+    rig.reveal_down(false);
+    rig.rig.release("enter");
+    assert_eq!(rig.titles(), ALL, "nothing on an app");
+    assert!(rig.rig.launched().is_empty());
+
+    rig.select(REPORTS[1]);
+    rig.reveal_down(false);
+    rig.wait("the reveal", |rig| !rig.called(FileCall::Reveal).is_empty());
+    rig.wait("the end", |rig| !rig.is_opening());
+    assert_eq!(rig.rig.state().0, "");
+    rig.list_reports();
+    rig.select(REPORTS[1]);
+    for _ in 0..3 {
+        rig.reveal_down(true);
+    }
+    assert_eq!(rig.titles(), ALL, "a held key runs nothing");
+    rig.rig.release("enter");
+    assert_eq!(rig.called(FileCall::Look), [REPORTS[1]]);
+    assert_eq!(rig.called(FileCall::Reveal), [REPORTS[1]]);
+    assert!(rig.called(FileCall::Open).is_empty());
+}
+
+#[gpui::test]
+fn a_long_name_and_folder_leave_the_row_its_height_and_the_button_inside(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-long", &FEW_APPS, true, false, cx);
+    let name = format!("Report {}", "w".repeat(193));
+    let folder = rig.dir.join("docs").join("long folder ".repeat(12).trim());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(&name), "").unwrap();
+    rig.files.refresh_now();
+    rig.wait("the folder is read again", |rig| {
+        let read = &rig.files.folders()[0];
+        read.state == FolderState::Ready && read.entries == 4
+    });
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("report");
+    rig.wait("the long file", |rig| rig.titles().contains(&name));
+    for layout in [Layout::Grid, Layout::List] {
+        let view = rig.rig.view.clone();
+        view.update(&mut rig.rig.window, |view, cx| {
+            view.layout = layout;
+            cx.notify();
+        });
+        for width in [308.0, 356.0] {
+            rig.rig.window.simulate_resize(size(px(width), px(400.0)));
+            rig.rig.window.run_until_parked();
+            rig.rig.window.update(|window, _| window.refresh());
+            rig.rig.window.run_until_parked();
+            let row = rig.drawn(&name, "").expect("drawn");
+            assert_eq!(row.size, size(px(width), px(logic::FILE_HEIGHT)));
+            let text = rig.drawn(&name, "-text").expect("drawn");
+            let button = rig.drawn(&name, "-reveal").expect("drawn");
+            for part in [text, button] {
+                assert!(
+                    part.is_contained_within(&row),
+                    "{layout:?} {width}: {part:?}"
+                );
+            }
+            assert!(text.right() < button.left() && text.size.width > px(100.0));
+            // Two lines and the outline of 2 pt on both sides.
+            assert!(text.size.height <= px(logic::FILE_HEIGHT - 4.0));
+        }
+    }
+}
+
+#[gpui::test]
+fn only_a_file_that_is_still_in_the_cloud_has_the_mark(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-cloud", &FEW_APPS, true, false, cx);
+    rig.list_reports();
+    assert_eq!(rig.drawn(REPORTS[0], "-cloud"), None);
+    // No file of a test can be in the cloud, so only the tile says so.
+    let view = rig.rig.view.clone();
+    view.update(&mut rig.rig.window, |view, cx| {
+        let tile = view.tiles.iter_mut().find(|tile| tile.title == REPORTS[0]);
+        if let TileKind::File(file) = &mut tile.unwrap().kind {
+            Arc::make_mut(file).is_cloud_only = true;
+        }
+        cx.notify();
+    });
+    rig.rig.window.run_until_parked();
+    let mark = rig.drawn(REPORTS[0], "-cloud").expect("drawn");
+    let button = rig.drawn(REPORTS[0], "-reveal").expect("drawn");
+    assert!(mark.right() < button.left());
+    assert_eq!(rig.drawn(REPORTS[1], "-cloud"), None);
 }

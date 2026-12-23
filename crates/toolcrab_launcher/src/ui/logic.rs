@@ -12,6 +12,7 @@ use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
 use crate::LauncherSettings;
 use crate::service::files::find::score_paths;
+use crate::service::files::kind::FileKind;
 use crate::service::files::roots::FolderState;
 use crate::service::files::search::{FileResults, FileRow};
 use crate::service::files::service::FolderStatus;
@@ -27,8 +28,9 @@ pub const TILE_MIN_WIDTH: f32 = 76.0;
 pub const TILE_HEIGHT: f32 = 102.0;
 /// The height of a tile that has a row of its own (`Layout::List`).
 pub const LINE_HEIGHT: f32 = 56.0;
-/// The height of a file, which has a row of its own in both layouts.
-pub const FILE_HEIGHT: f32 = LINE_HEIGHT;
+/// The height of a file, which has a row of its own in both layouts: its name over its folder,
+/// and the outline.
+pub const FILE_HEIGHT: f32 = 48.0;
 /// The space between two tiles of a row and under a row.
 pub const TILE_GAP: f32 = tokens::GAP;
 pub const HEADING_HEIGHT: f32 = 24.0;
@@ -640,6 +642,25 @@ pub fn section_height(rows: &[Row], layout: Layout, phrase_lines: usize) -> f32 
 /// The height of `lines` lines of the text of a spoken phrase.
 pub fn phrase_height(lines: usize) -> f32 {
     lines as f32 * PHRASE_LINE_HEIGHT
+}
+
+/// The icon of `file`, by what its name and its entry tell.
+pub fn file_icon(file: &FileRow) -> Lucide {
+    match file.kind {
+        _ if file.is_folder => Lucide::Folder,
+        FileKind::Folder => Lucide::Folder,
+        FileKind::Document => Lucide::FileText,
+        FileKind::Pdf => Lucide::FileType,
+        FileKind::Spreadsheet => Lucide::FileSpreadsheet,
+        FileKind::Presentation => Lucide::Presentation,
+        FileKind::Image => Lucide::FileImage,
+        FileKind::Audio => Lucide::FileMusic,
+        FileKind::Video => Lucide::FilePlay,
+        FileKind::Archive => Lucide::FileArchive,
+        FileKind::Code => Lucide::FileCode,
+        FileKind::Other if file.is_package => Lucide::Package,
+        FileKind::Other => Lucide::File,
+    }
 }
 
 /// The microphone button's icon and what a click on it does, its tooltip and its name for
@@ -2205,5 +2226,37 @@ mod tests {
         let good = with_files_of(&old[..3], vec![file_tile(&file("z", "z"))]);
         assert_eq!(good[3].title, "z", "without a weak match they are the last");
         assert_eq!(files(&with_files_of(&old, Vec::new())), 0);
+    }
+
+    #[test]
+    fn a_files_kind_gives_its_icon() {
+        let icon = |kind, is_folder, is_package| {
+            file_icon(&FileRow {
+                kind,
+                is_folder,
+                is_package,
+                ..file("a", "a")
+            })
+        };
+        for (kind, expected) in [
+            (FileKind::Folder, Lucide::Folder),
+            (FileKind::Document, Lucide::FileText),
+            (FileKind::Pdf, Lucide::FileType),
+            (FileKind::Spreadsheet, Lucide::FileSpreadsheet),
+            (FileKind::Presentation, Lucide::Presentation),
+            (FileKind::Image, Lucide::FileImage),
+            (FileKind::Audio, Lucide::FileMusic),
+            (FileKind::Video, Lucide::FilePlay),
+            (FileKind::Archive, Lucide::FileArchive),
+            (FileKind::Code, Lucide::FileCode),
+            (FileKind::Other, Lucide::File),
+        ] {
+            assert_eq!(icon(kind, false, false).path(), expected.path(), "{kind:?}");
+            assert_eq!(icon(kind, true, false).path(), Lucide::Folder.path());
+        }
+        let package = |kind| icon(kind, false, true).path();
+        assert_eq!(package(FileKind::Other), Lucide::Package.path());
+        let known = package(FileKind::Document);
+        assert_eq!(known, Lucide::FileText.path(), "a known kind says more");
     }
 }

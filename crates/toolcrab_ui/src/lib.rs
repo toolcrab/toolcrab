@@ -740,7 +740,16 @@ gpui_kit_assets::icon_assets!(
         TextQuote,
         ClipboardType,
         Zap,
-        Pin
+        Pin,
+        Cloud,
+        FileType,
+        FileSpreadsheet,
+        Presentation,
+        FileImage,
+        FileMusic,
+        FilePlay,
+        FileArchive,
+        FileCode
     ]
 );
 

@@ -22,8 +22,8 @@ use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, Focusable,
-    FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, NoAction,
-    ObjectFit, Role, SharedString, Subscription, Window, actions, canvas, div, img, px,
+    FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton,
+    NoAction, ObjectFit, Role, SharedString, Subscription, Window, actions, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -40,6 +40,7 @@ use toolcrab_ui::{
 use crate::service::files::search::FileSearch;
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
+use files::FileUse;
 use logic::{
     FileAnswer, FileState, Filter, Group, Guard, Layout, Row, StateLine, Step, Tile, TileKind,
 };
@@ -660,9 +661,13 @@ impl LauncherSection {
         cx.notify();
     }
 
-    /// Opens `tile`'s app or file or runs its action, unless the guard holds it. A panel closes
-    /// first, the main window stays; a toggle leaves everything as it is, so it holds only itself.
-    fn open(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens `tile`'s app, does `file_use` with its file or runs its action, unless the guard holds
+    /// it. A panel closes first, the main window stays; a toggle leaves everything as it is, so it
+    /// holds only itself. Nothing for [`FileUse::Reveal`] on a tile that is not a file.
+    fn open(&mut self, tile: Tile, file_use: FileUse, window: &mut Window, cx: &mut Context<Self>) {
+        if file_use == FileUse::Reveal && !matches!(tile.kind, TileKind::File(_)) {
+            return;
+        }
         let now = cx.background_executor().now();
         if self.guard.holds(&tile.key, now) {
             return;
@@ -679,7 +684,7 @@ impl LauncherSection {
             TileKind::App => self
                 .model
                 .update(cx, |model, cx| model.open(&tile.key, tile.title, cx)),
-            TileKind::File(file) => self.open_file(tile.key, &file, cx),
+            TileKind::File(file) => self.use_file(tile.key, &file, file_use, cx),
         }
         if !stays {
             self.end_phrase(cx);
@@ -824,27 +829,7 @@ impl LauncherSection {
                 Tooltip::new(toolcrab_ui::tooltip::text(&title)).build(window, cx)
             })
             .on_click(cx.listener(move |this, event, window, cx| {
-                this.click(&tile, event, window, cx);
-            }))
-            .into_any_element()
-    }
-
-    /// `last`: no row follows.
-    fn render_file(&self, index: usize, last: bool, cx: &mut Context<Self>) -> AnyElement {
-        let tile = self.tiles[index].clone();
-        let id = format!("launcher-{:?}-{}", tile.group, tile.key);
-        div()
-            .debug_selector(|| id.clone())
-            .id(SharedString::from(id))
-            .role(Role::Button)
-            .aria_label(tile.label())
-            .h(px(logic::FILE_HEIGHT))
-            .when(!last, |this| {
-                this.h(px(logic::FILE_HEIGHT + logic::TILE_GAP))
-            })
-            .child(tile.title.clone())
-            .on_click(cx.listener(move |this, event, window, cx| {
-                this.click(&tile, event, window, cx);
+                this.click(&tile, FileUse::Open, event, window, cx);
             }))
             .into_any_element()
     }
@@ -852,6 +837,7 @@ impl LauncherSection {
     fn click(
         &mut self,
         tile: &Tile,
+        file_use: FileUse,
         event: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -859,7 +845,7 @@ impl LauncherSection {
         // A slow double click outlasts the guard, and another tile may be here by then.
         // 0 is a first click too: macOS counts so the release of a long press.
         if event.click_count() <= 1 {
-            self.open(tile.clone(), window, cx);
+            self.open(tile.clone(), file_use, window, cx);
         }
     }
 
@@ -1131,7 +1117,12 @@ impl Render for LauncherSection {
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(Step::Down, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keystroke = &event.keystroke;
-                if keystroke.key != "enter" || keystroke.modifiers.modified() {
+                let file_use = match keystroke.modifiers {
+                    modifiers if !modifiers.modified() => FileUse::Open,
+                    modifiers if modifiers == Modifiers::secondary_key(cx) => FileUse::Reveal,
+                    _ => return,
+                };
+                if keystroke.key != "enter" {
                     return;
                 }
                 // On a chip or on "Try again" Enter presses that.
@@ -1143,7 +1134,7 @@ impl Render for LauncherSection {
                 if this.enter_pressed(event.is_held, cx)
                     && let Some(tile) = this.tiles.get(this.selected).cloned()
                 {
-                    this.open(tile, window, cx)
+                    this.open(tile, file_use, window, cx)
                 }
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
@@ -1291,13 +1282,17 @@ mod tests {
         section: Entity<LauncherSection>,
         /// False while it shows another section.
         shown: bool,
+        /// The clicks that nothing in the section kept to itself.
+        clicks: usize,
     }
 
     impl Render for Surface {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
+                .id("surface")
                 .size_full()
                 .track_focus(&self.focus)
+                .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
                 .children(self.shown.then(|| self.section.clone()))
         }
     }
@@ -1367,6 +1362,7 @@ mod tests {
                     focus: cx.focus_handle(),
                     section,
                     shown: true,
+                    clicks: 0,
                 });
                 shown_in = Some(surface.clone());
                 Root::new(surface, window, cx)
