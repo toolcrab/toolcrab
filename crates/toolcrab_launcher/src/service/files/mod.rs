@@ -4,6 +4,7 @@
 pub mod find;
 pub mod kind;
 pub mod roots;
+pub mod service;
 pub mod skip;
 pub mod walk;
 
@@ -47,6 +48,19 @@ impl FileIndex {
             None => parts.push(part),
         }
         Self { parts }
+    }
+
+    /// The part of the walk that started in `root`.
+    pub fn part(&self, root: &Path) -> Option<&Arc<RootFiles>> {
+        self.parts.iter().find(|part| part.root == root)
+    }
+
+    /// This index with only the parts whose root `keep` accepts.
+    pub fn retain(&self, keep: impl Fn(&Path) -> bool) -> Self {
+        let parts = self.parts.iter().filter(|part| keep(&part.root));
+        Self {
+            parts: parts.cloned().collect(),
+        }
     }
 
     pub fn len(&self) -> usize {

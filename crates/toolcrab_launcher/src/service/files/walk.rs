@@ -137,6 +137,20 @@ impl Walk {
         })
     }
 
+    /// [`Walk::start`] that runs `hold` on the walk's thread before it reads anything.
+    #[cfg(test)]
+    pub(super) fn start_held(
+        root: &Root,
+        room: usize,
+        hold: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        let skip = root.skip.clone();
+        Self::start_with(root.path.clone(), room, |finder| {
+            hold();
+            read_folders(finder, skip);
+        })
+    }
+
     /// [`Walk::start`] with `read` in the place of the walk through the disk.
     fn start_with(
         root: PathBuf,
@@ -187,6 +201,17 @@ impl Walk {
     ///
     /// The listing of one folder is one sign of life, however long it is.
     pub fn wait(self, first_sign: Option<Duration>, silence: Duration) -> Outcome {
+        self.wait_with(first_sign, silence, || {})
+    }
+
+    /// [`Walk::wait`] that calls `tick` on this thread again and again, at least every 50 ms or
+    /// so. It must return soon.
+    pub fn wait_with(
+        self,
+        first_sign: Option<Duration>,
+        silence: Duration,
+        mut tick: impl FnMut(),
+    ) -> Outcome {
         let shared = &self.control.shared;
         let mut builder = RootFilesBuilder::new(self.root.clone(), self.room);
         loop {
@@ -194,6 +219,7 @@ impl Walk {
             if shared.is_stopped() {
                 return Outcome::Cancelled;
             }
+            tick();
             match message {
                 Ok(Message::Batch(batch)) => {
                     if builder.add(batch) {
@@ -375,7 +401,7 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules) {
 }
 
 /// For the calling thread. Only macOS has this policy, and the walk is safe without it.
-fn forbid_downloads() {
+pub(super) fn forbid_downloads() {
     let _ = toolcrab_platform::forbid_downloads_on_this_thread();
 }
 

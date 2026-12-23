@@ -1,0 +1,675 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::UNIX_EPOCH;
+
+use toolcrab_core::testing::{TempDir, capture_logs, logged};
+
+use super::super::MAX_ENTRIES;
+use super::*;
+use crate::service::launcher::tests::wait_for;
+
+/// For tests in which every disk answers: a slow machine must not turn into a silent one.
+const LONG: Duration = Duration::from_secs(600);
+/// For tests in which one does not.
+const SHORT: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+pub(crate) struct World {
+    /// Seconds since some start.
+    pub clock: u64,
+    /// The looks begun.
+    pub looks: usize,
+    /// The walks begun, by the name of the folder.
+    pub walks: Vec<String>,
+    /// While here, a look at the folder with this name that began does not end.
+    pub stuck_looks: Vec<&'static str>,
+    /// As `stuck_looks`, for walks: they stop before they read anything.
+    pub stuck_walks: Vec<&'static str>,
+    /// The walks that stand still now, by the name of the folder.
+    pub standing: Vec<String>,
+    pub unusable: Vec<(&'static str, FolderState)>,
+    pub device: u64,
+    pub home: Option<PathBuf>,
+    pub guarded: Vec<PathBuf>,
+    /// The most entries of all folders, in the place of `MAX_ENTRIES`.
+    pub cap: Option<usize>,
+}
+
+/// The real disk with a clock, stuck folders and disk numbers of the test's own.
+#[derive(Clone, Default)]
+pub(crate) struct FakeDisk(Arc<(Mutex<World>, Condvar)>);
+
+fn name(path: &Path) -> String {
+    path.file_name().unwrap().to_str().unwrap().into()
+}
+
+impl FakeDisk {
+    pub(crate) fn set(&self, change: impl FnOnce(&mut World)) {
+        change(&mut self.0.0.lock().unwrap());
+        self.0.1.notify_all();
+    }
+
+    pub(crate) fn get<R>(&self, read: impl FnOnce(&World) -> R) -> R {
+        read(&self.0.0.lock().unwrap())
+    }
+
+    fn wait_while(&self, holds: impl Fn(&World) -> bool) {
+        let world = self.0.0.lock().unwrap();
+        drop(self.0.1.wait_while(world, |world| holds(world)).unwrap());
+    }
+
+    fn release(&self) {
+        self.set(|world| {
+            world.stuck_looks.clear();
+            world.stuck_walks.clear();
+        });
+    }
+}
+
+impl Disk for FakeDisk {
+    fn now(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_800_000_000 + self.get(|world| world.clock))
+    }
+
+    fn look(&self, chosen: &Path) -> Look {
+        let name = name(chosen);
+        self.set(|world| world.looks += 1);
+        self.wait_while(|world| world.stuck_looks.contains(&name.as_str()));
+        let unusable = self.get(|world| {
+            let mut all = world.unusable.iter();
+            all.find(|(folder, _)| *folder == name).cloned()
+        });
+        match unusable {
+            Some((_, state)) => Look::Unusable(state),
+            None => roots::look(chosen),
+        }
+    }
+
+    fn device(&self, _: &Path) -> Option<u64> {
+        Some(self.get(|world| world.device))
+    }
+
+    fn plan(&self, chosen: &[(PathBuf, Look)]) -> Plan {
+        roots::plan(chosen, self.get(|world| world.home.clone()).as_deref())
+    }
+
+    fn guarded(&self) -> Vec<PathBuf> {
+        self.get(|world| world.guarded.clone())
+    }
+
+    fn walk(&self, root: &Root, room: usize) -> io::Result<Walk> {
+        let (disk, name) = (self.clone(), name(&root.path));
+        let cap = self.get(|world| world.cap).unwrap_or(MAX_ENTRIES);
+        self.set(|world| world.walks.push(name.clone()));
+        Walk::start_held(root, room.saturating_sub(MAX_ENTRIES - cap), move || {
+            disk.set(|world| world.standing.push(name.clone()));
+            disk.wait_while(|world| world.stuck_walks.contains(&name.as_str()));
+            disk.set(|world| {
+                let place = world.standing.iter().position(|other| *other == name);
+                world.standing.remove(place.unwrap());
+            });
+        })
+    }
+}
+
+struct Rig {
+    files: Arc<Files>,
+    disk: FakeDisk,
+    dir: TempDir,
+}
+
+impl Rig {
+    /// With empty files at `paths`; one that ends in `/` is a folder. Started, no folder chosen,
+    /// and no folder counts as quick to read.
+    fn new(name: &str, silence: Duration, paths: &[&str]) -> Self {
+        let disk = FakeDisk::default();
+        let files = Files {
+            silence,
+            quick: Duration::ZERO,
+            ..Files::new(Box::new(disk.clone()))
+        };
+        let rig = Self {
+            files: Arc::new(files),
+            disk,
+            dir: TempDir::new(name),
+        };
+        for path in paths {
+            rig.add(path);
+        }
+        rig.files.start();
+        rig
+    }
+
+    fn add(&self, path: &str) {
+        let full = self.dir.join(path);
+        if path.ends_with('/') {
+            std::fs::create_dir_all(full).unwrap();
+        } else {
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, "").unwrap();
+        }
+    }
+
+    fn remove(&self, path: &str) {
+        std::fs::remove_file(self.dir.join(path)).unwrap();
+    }
+
+    fn choose(&self, folders: &[&str]) {
+        let folders = folders.iter().map(|folder| self.dir.join(folder));
+        self.files.set_folders(true, folders.collect());
+    }
+
+    /// Waits until the worker has nothing to do.
+    #[track_caller]
+    fn settle(&self) {
+        wait_for("the worker ends", || !lock(&self.files.inner).working);
+    }
+
+    #[track_caller]
+    fn read(&self, folders: &[&str]) {
+        self.choose(folders);
+        self.settle();
+    }
+
+    #[track_caller]
+    fn refresh(&self) {
+        self.files.refresh();
+        self.settle();
+    }
+
+    #[track_caller]
+    fn wait_standing(&self, folder: &str) {
+        wait_for("the walk stands still", || {
+            self.disk
+                .get(|world| world.standing.iter().any(|name| name == folder))
+        });
+    }
+
+    fn standing(&self) -> usize {
+        self.disk.get(|world| world.standing.len())
+    }
+
+    fn walks(&self) -> Vec<String> {
+        self.disk.get(|world| world.walks.clone())
+    }
+
+    /// The walks begun since the last call.
+    fn take_walks(&self) -> Vec<String> {
+        let mut walks = Vec::new();
+        self.disk
+            .set(|world| walks = std::mem::take(&mut world.walks));
+        walks
+    }
+
+    /// The names in the index, sorted.
+    fn names(&self) -> Vec<String> {
+        let index = self.files.index();
+        let parts = index.parts().iter();
+        let mut names: Vec<_> = parts
+            .flat_map(|part| part.entries().map(|entry| entry.text().to_string()))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn states(&self) -> Vec<FolderState> {
+        let folders = self.files.folders().into_iter();
+        folders.map(|folder| folder.state).collect()
+    }
+
+    fn entries(&self) -> Vec<usize> {
+        let folders = self.files.folders().into_iter();
+        folders.map(|folder| folder.entries).collect()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.files.stop();
+        self.disk.release();
+    }
+}
+
+use FolderState::{
+    Inside, NotAnswering, NotConnected, NotDownloaded, Reading as Reads, Ready, SameAs, Stopped,
+    Waiting,
+};
+
+#[test]
+fn nothing_touches_the_disk_before_folders_are_chosen() {
+    let rig = Rig::new("files-start", LONG, &["a/x"]);
+    rig.files.refresh();
+    rig.files.refresh_now();
+    rig.files.set_folders(false, vec![rig.dir.join("a")]);
+    rig.files.set_folders(true, vec![]);
+    assert!(!lock(&rig.files.inner).working);
+    assert_eq!(rig.disk.get(|world| world.looks), 0);
+    assert!(rig.files.folders().is_empty() && rig.files.index().is_empty());
+
+    rig.files.stop();
+    rig.choose(&["a"]);
+    assert!(!lock(&rig.files.inner).working);
+    assert_eq!(rig.disk.get(|world| world.looks), 0);
+}
+
+#[test]
+fn folders_are_read_one_after_another_and_told() {
+    let rig = Rig::new("files-read", LONG, &["a/x", "a/y", "b/z"]);
+    let signals = Arc::new(AtomicUsize::new(0));
+    let counted = signals.clone();
+    rig.files.on_change(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.choose(&["a", "b", "a"]);
+    rig.wait_standing("a");
+    assert_eq!(rig.states(), [Reads, Waiting]);
+    assert_eq!(rig.walks(), ["a"]);
+    let before = signals.load(Ordering::Relaxed);
+    rig.disk.release();
+    rig.settle();
+    assert_eq!(rig.states(), [Ready, Ready]);
+    assert_eq!(rig.entries(), [2, 1]);
+    assert_eq!(rig.names(), ["x", "y", "z"]);
+    assert!(signals.load(Ordering::Relaxed) > before);
+}
+
+#[test]
+fn the_same_and_inner_folders_have_no_files_of_their_own() {
+    let rig = Rig::new("files-inside", LONG, &["a/in/x"]);
+    rig.read(&["a/in"]);
+    assert_eq!(rig.names(), ["x"]);
+    rig.read(&["a/in", "a"]);
+    assert_eq!(rig.states(), [Inside(rig.dir.join("a")), Ready]);
+    assert_eq!(rig.entries(), [0, 2]);
+    assert_eq!(rig.names(), ["in", "x"]);
+    // While the outer one cannot be used its files are kept, so the inner one is not read again.
+    rig.take_walks();
+    rig.disk
+        .set(|world| world.unusable = vec![("a", NotConnected)]);
+    rig.refresh();
+    assert_eq!(rig.states(), [Inside(rig.dir.join("a")), NotConnected]);
+    assert_eq!(rig.names(), ["in", "x"]);
+    assert!(rig.walks().is_empty());
+    // Without the outer one it is read by itself.
+    rig.read(&["a/in"]);
+    assert_eq!(rig.states(), [Ready]);
+    assert_eq!(rig.names(), ["x"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_whose_link_breaks_gives_its_files_to_the_other_path() {
+    let rig = Rig::new("files-link", LONG, &["a/x"]);
+    toolcrab_core::testing::symlink(rig.dir.join("a"), rig.dir.join("link"));
+    rig.read(&["link", "a"]);
+    assert_eq!(rig.states(), [Ready, SameAs(rig.dir.join("link"))]);
+    rig.disk
+        .set(|world| world.unusable = vec![("link", NotConnected)]);
+    rig.refresh();
+    assert_eq!(rig.states(), [NotConnected, Ready]);
+    assert_eq!(rig.entries(), [0, 1]);
+    assert_eq!(rig.names(), ["x"]);
+}
+
+#[test]
+fn a_stop_during_a_walk_drops_its_result() {
+    let rig = Rig::new("files-stop", LONG, &["a/x"]);
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.choose(&["a"]);
+    rig.wait_standing("a");
+    rig.files.stop();
+    assert!(rig.files.folders().is_empty());
+    // The walk still stands, and the worker does not wait for it.
+    rig.settle();
+    assert_eq!(rig.standing(), 1);
+    rig.disk.release();
+    wait_for("the walk ends", || rig.standing() == 0);
+    assert!(rig.files.index().is_empty() && rig.files.folders().is_empty());
+}
+
+#[test]
+fn a_new_run_waits_for_the_walk_of_the_last_one() {
+    let rig = Rig::new("files-restart", LONG, &["a/x", "b/y"]);
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.choose(&["a"]);
+    rig.wait_standing("a");
+    rig.files.stop();
+    rig.files.start();
+    rig.choose(&["a", "b"]);
+    // The other folder does not wait.
+    wait_for("the other folder", || rig.states() == [Waiting, Ready]);
+    assert_eq!(rig.walks(), ["a", "b"]);
+    assert_eq!(rig.standing(), 1);
+    rig.disk.release();
+    rig.settle();
+    assert_eq!(rig.walks(), ["a", "b", "a"]);
+    assert_eq!(rig.states(), [Ready, Ready]);
+    assert_eq!(rig.names(), ["x", "y"]);
+}
+
+#[test]
+fn a_dead_folder_does_not_hold_up_the_next_and_is_not_walked_twice() {
+    let rig = Rig::new("files-dead", SHORT, &["a/x", "b/y"]);
+    rig.read(&["a", "b"]);
+    rig.take_walks();
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.add("b/new");
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [NotAnswering, Ready]);
+    // The old files stay.
+    assert_eq!(rig.names(), ["new", "x", "y"]);
+    assert_eq!(rig.take_walks(), ["a", "b"]);
+
+    rig.refresh();
+    assert_eq!(rig.states(), [NotAnswering, Ready]);
+    assert!(rig.take_walks().is_empty());
+
+    // A new run gives up waiting for the old walk.
+    rig.files.stop();
+    rig.files.start();
+    rig.read(&["a"]);
+    assert_eq!(rig.states(), [NotAnswering]);
+    assert!(rig.take_walks().is_empty());
+
+    rig.disk.release();
+    wait_for("the old walk ends", || rig.standing() == 0);
+    wait_for("its thread ends", || {
+        lock(&rig.files.inner).walks.values().all(|w| w.has_ended())
+    });
+    rig.refresh();
+    assert_eq!(rig.states(), [Ready]);
+    assert_eq!(rig.take_walks(), ["a"]);
+}
+
+#[test]
+fn a_stuck_look_is_not_answering_and_gets_no_second_thread() {
+    let rig = Rig::new("files-look", SHORT, &["a/x", "b/y"]);
+    rig.read(&["a", "b"]);
+    rig.disk.set(|world| {
+        world.stuck_looks = vec!["a"];
+        world.looks = 0;
+    });
+    rig.refresh();
+    assert_eq!(rig.states(), [NotAnswering, Ready]);
+    assert_eq!(rig.names(), ["x", "y"]);
+    assert_eq!(rig.disk.get(|world| world.looks), 2);
+    rig.refresh();
+    rig.files.stop();
+    rig.files.start();
+    rig.read(&["a", "b"]);
+    assert_eq!(rig.states(), [NotAnswering, Ready]);
+    // Only the other folder was looked at again.
+    assert_eq!(rig.disk.get(|world| world.looks), 4);
+
+    rig.disk.release();
+    wait_for("the look ends", || {
+        let inner = lock(&rig.files.inner);
+        inner.looks.values().all(|look| look.answer.is_some())
+    });
+    rig.refresh();
+    assert_eq!(rig.states(), [Ready, Ready]);
+}
+
+#[test]
+fn a_refresh_reads_what_is_old_and_a_forced_one_everything() {
+    let rig = Rig::new("files-age", LONG, &["a/x"]);
+    let at = |seconds: u64| {
+        rig.disk.set(|world| world.clock = seconds);
+        rig.refresh();
+        assert_eq!(rig.states(), [Ready]);
+        rig.take_walks().len()
+    };
+    let fresh = FRESH.as_secs();
+    rig.disk.set(|world| world.clock = 1000);
+    rig.read(&["a"]);
+    assert_eq!(rig.take_walks().len(), 1);
+    assert_eq!(at(1000 + fresh), 0);
+    assert_eq!(at(1000 + fresh + 1), 1);
+    // The clock was moved back.
+    assert_eq!(at(1000), 1);
+    assert_eq!(at(1000), 0);
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.take_walks().len(), 1);
+}
+
+#[test]
+fn a_quick_folder_is_read_on_every_refresh_but_the_first_time_does_not_count() {
+    let mut rig = Rig::new("files-quick", LONG, &["a/x"]);
+    Arc::get_mut(&mut rig.files).unwrap().quick = Duration::MAX;
+    rig.read(&["a"]);
+    rig.refresh();
+    assert_eq!(rig.take_walks().len(), 1);
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.take_walks().len(), 1);
+    rig.add("a/new");
+    rig.refresh();
+    assert_eq!(rig.take_walks().len(), 1);
+    assert_eq!(rig.names(), ["new", "x"]);
+}
+
+#[test]
+fn a_refresh_of_a_ready_folder_does_not_show() {
+    let rig = Rig::new("files-quiet", LONG, &["a/x"]);
+    rig.read(&["a"]);
+    rig.disk.set(|world| {
+        world.clock = FRESH.as_secs() + 1;
+        world.stuck_walks = vec!["a"];
+    });
+    rig.files.refresh();
+    rig.wait_standing("a");
+    assert_eq!((rig.states(), rig.entries()), (vec![Ready], vec![1]));
+    // The user asks for it: now it shows, and is not read twice.
+    rig.files.refresh_now();
+    assert_eq!((rig.states(), rig.entries()), (vec![Reads], vec![0]));
+    rig.disk.release();
+    rig.settle();
+    assert_eq!(rig.states(), [Ready]);
+    assert_eq!(rig.walks().len(), 2);
+}
+
+#[test]
+fn a_stopped_first_reading_stays_stopped_until_it_is_asked_for() {
+    let rig = Rig::new("files-stopped", LONG, &["a/x", "b/y"]);
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.choose(&["a", "b"]);
+    rig.wait_standing("a");
+    rig.files.stop_reading(&rig.dir.join("b"));
+    rig.files.stop_reading(&rig.dir.join("a"));
+    rig.settle();
+    assert_eq!(rig.states(), [Stopped, Stopped]);
+    rig.disk.release();
+    rig.refresh();
+    assert_eq!(rig.states(), [Stopped, Stopped]);
+    assert!(rig.names().is_empty());
+    assert_eq!(rig.take_walks(), ["a"]);
+
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [Ready, Ready]);
+    // Nothing is under way: nothing to stop.
+    rig.files.stop_reading(&rig.dir.join("a"));
+    assert_eq!(rig.states(), [Ready, Ready]);
+
+    // With files from an earlier time those stay.
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.files.refresh_now();
+    rig.wait_standing("a");
+    rig.files.stop_reading(&rig.dir.join("a"));
+    rig.settle();
+    assert_eq!(rig.states(), [Ready, Ready]);
+    assert_eq!(rig.names(), ["x", "y"]);
+}
+
+#[test]
+fn a_removed_folder_and_off_drop_the_files_at_once() {
+    let rig = Rig::new("files-removed", LONG, &["a/x", "b/y"]);
+    rig.read(&["a", "b"]);
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.files.refresh_now();
+    rig.wait_standing("a");
+    rig.choose(&["b"]);
+    assert_eq!(rig.names(), ["y"]);
+    rig.settle();
+    assert_eq!(rig.states(), [Ready]);
+
+    rig.disk.release();
+    rig.read(&["b", "a"]);
+    assert_eq!(rig.names(), ["x", "y"]);
+    rig.files.set_folders(false, vec![rig.dir.join("a")]);
+    assert!(rig.files.index().is_empty() && rig.files.folders().is_empty());
+    rig.settle();
+    rig.read(&["a"]);
+    assert_eq!(rig.names(), ["x"]);
+}
+
+#[test]
+fn a_folder_that_cannot_be_used_keeps_its_files() {
+    let rig = Rig::new("files-unusable", LONG, &["a/x"]);
+    rig.read(&["a"]);
+    for state in [NotConnected, NotDownloaded] {
+        rig.disk
+            .set(|world| world.unusable = vec![("a", state.clone())]);
+        rig.refresh();
+        assert_eq!((rig.states(), rig.entries()), (vec![state], vec![1]));
+    }
+    rig.take_walks();
+    rig.disk.set(|world| world.unusable.clear());
+    rig.refresh();
+    assert_eq!(rig.states(), [Ready]);
+    assert_eq!(rig.take_walks().len(), 1);
+}
+
+#[test]
+fn other_rules_for_a_folder_mean_a_new_walk() {
+    let rig = Rig::new("files-rules", LONG, &["a/x"]);
+    rig.read(&["a"]);
+    rig.refresh();
+    assert_eq!(rig.take_walks().len(), 1);
+    rig.disk.set(|world| world.home = Some(rig.dir.join("a")));
+    rig.refresh();
+    assert_eq!(rig.take_walks().len(), 1);
+    rig.refresh();
+    assert!(rig.take_walks().is_empty());
+}
+
+#[test]
+fn an_empty_result_replaces_files_only_on_the_same_disk() {
+    let rig = Rig::new("files-empty", LONG, &["a/x"]);
+    rig.read(&["a"]);
+    rig.remove("a/x");
+    rig.disk.set(|world| world.device = 1);
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [NotConnected]);
+    assert_eq!(rig.names(), ["x"]);
+
+    rig.disk.set(|world| world.device = 0);
+    rig.refresh();
+    assert_eq!(rig.states(), [Ready]);
+    assert!(rig.names().is_empty());
+
+    // Files on another disk are believed.
+    rig.add("a/y");
+    rig.disk.set(|world| world.device = 1);
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.names(), ["y"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_keeps_its_files() {
+    use toolcrab_core::testing::set_mode;
+
+    let rig = Rig::new("files-unreadable", LONG, &["a/x"]);
+    rig.read(&["a"]);
+    let folder = rig.dir.join("a");
+    // Only the names can be listed.
+    set_mode(&folder, 0o444);
+    rig.files.refresh_now();
+    rig.settle();
+    set_mode(&folder, 0o755);
+    assert_eq!(rig.states(), [FolderState::NoRights]);
+    assert_eq!(rig.names(), ["x"]);
+}
+
+#[test]
+fn the_limit_holds_for_all_folders_together() {
+    let rig = Rig::new("files-cap", LONG, &["a/1", "a/2", "b/3", "b/4", "b/5"]);
+    rig.disk.set(|world| world.cap = Some(4));
+    rig.read(&["a", "b"]);
+    assert_eq!(rig.entries(), [2, 2]);
+    let cut = |rig: &Rig| -> Vec<bool> { rig.files.folders().iter().map(|f| f.cut).collect() };
+    assert_eq!(cut(&rig), [false, true]);
+    assert!(rig.files.index().is_cut());
+    // The room of a removed folder is used, whatever the age.
+    rig.read(&["b"]);
+    assert_eq!((rig.entries(), cut(&rig)), (vec![3], vec![false]));
+}
+
+#[test]
+fn only_the_first_reading_of_a_guarded_folder_waits_for_the_user() {
+    let rig = Rig::new("files-dialog", SHORT, &["a/Documents/x"]);
+    rig.disk.set(|world| {
+        world.guarded = vec![rig.dir.join("a/Documents")];
+        world.stuck_walks = vec!["a"];
+    });
+    rig.choose(&["a"]);
+    rig.wait_standing("a");
+    thread::sleep(SHORT + SHORT / 2);
+    assert_eq!(rig.states(), [Reads]);
+    rig.disk.release();
+    rig.settle();
+    assert_eq!(rig.states(), [Ready]);
+
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [NotAnswering]);
+}
+
+#[test]
+fn progress_is_told_at_a_limited_rate() {
+    let rig = Rig::new("files-progress", LONG, &["a/"]);
+    for number in 0..3000 {
+        rig.add(&format!("a/{number}"));
+    }
+    let signals = Arc::new(AtomicUsize::new(0));
+    let counted = signals.clone();
+    rig.files.on_change(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    rig.read(&["a"]);
+    // The choice, the plan, the start and the end; the rest is progress.
+    let progress = signals.load(Ordering::Relaxed).saturating_sub(4);
+    let most = started.elapsed().as_millis() / PROGRESS.as_millis();
+    assert!(progress as u128 <= most, "{progress} of {most}");
+    assert_eq!(rig.entries(), [3000]);
+}
+
+#[test]
+fn no_name_and_no_path_is_logged() {
+    capture_logs();
+    let rig = Rig::new("files-log", LONG, &["Verysecret/Topsecret", "Alsosecret/x"]);
+    rig.read(&["Verysecret", "Alsosecret"]);
+    // The folder is there for the look and gone for the walk.
+    rig.disk.set(|world| world.stuck_walks = vec!["Verysecret"]);
+    rig.files.refresh_now();
+    rig.wait_standing("Verysecret");
+    std::fs::remove_dir_all(rig.dir.join("Verysecret")).unwrap();
+    rig.disk.release();
+    rig.settle();
+    assert_eq!(rig.states(), [NotConnected, Ready]);
+    let lines = logged();
+    for expected in ["read a chosen folder: ", "could not be read: NotConnected"] {
+        assert!(lines.iter().any(|line| line.contains(expected)));
+    }
+    let dir = name(&rig.dir);
+    for secret in ["secret", &dir] {
+        assert!(!lines.iter().any(|line| line.contains(secret)), "{secret}");
+    }
+}

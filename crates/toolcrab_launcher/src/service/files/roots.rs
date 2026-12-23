@@ -13,6 +13,8 @@ pub enum FolderState {
     Waiting,
     Reading,
     Ready,
+    /// The user stopped its first reading: none of its files are known.
+    Stopped,
     /// The user or a policy refused the access in the privacy settings of macOS.
     PrivacyRefused,
     /// The rights of the folder do not let this user read it.

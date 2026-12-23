@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs, acting_agent};
 
+use service::files::service::{Files, RealDisk};
 use service::launcher::{Launcher, Opening, RealSystem, System};
 use service::rank;
 use service::usage::Usage;
@@ -58,6 +59,7 @@ pub fn settings() -> Vec<SettingSpec> {
 /// The feature. Running means the list is kept and the commands work.
 pub struct LauncherFeature {
     launcher: Arc<Launcher>,
+    files: Arc<Files>,
     /// The openings begun by `launcher.open` whose result was not read yet, by number.
     openings: BTreeMap<u64, Opening>,
     last_opening: u64,
@@ -75,6 +77,7 @@ impl LauncherFeature {
     pub fn with_system(system: Box<dyn System>) -> Self {
         Self {
             launcher: Arc::new(Launcher::new(system)),
+            files: Arc::new(Files::new(Box::new(RealDisk))),
             openings: BTreeMap::new(),
             last_opening: 0,
             #[cfg(test)]
@@ -85,6 +88,11 @@ impl LauncherFeature {
     /// The list, its order and opening, for the UI.
     pub fn launcher_handle(&self) -> Arc<Launcher> {
         self.launcher.clone()
+    }
+
+    /// The files of the chosen folders, for the UI. It has none until `Files::set_folders`.
+    pub fn files_handle(&self) -> Arc<Files> {
+        self.files.clone()
     }
 
     fn list(&self, args: &Value) -> Result<Value> {
@@ -233,11 +241,14 @@ impl Feature for LauncherFeature {
         let dir = self.dir.clone().expect("tests give a directory");
         #[cfg(not(test))]
         let dir = toolcrab_platform::app_dirs()?.state.join("launcher");
-        self.launcher.start(dir.join("usage.json"))
+        self.launcher.start(dir.join("usage.json"))?;
+        self.files.start();
+        Ok(())
     }
 
     fn stop(&mut self) {
         self.launcher.stop();
+        self.files.stop();
         self.openings.clear();
     }
 
@@ -259,6 +270,8 @@ impl Feature for LauncherFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use service::files::roots::FolderState;
+    use service::files::service::tests::FakeDisk;
     use service::launcher::tests::{FakeSystem, wait_for};
     use toolcrab_core::testing::TempDir;
     use toolcrab_core::{CommandError, ErrorCode, Registry, Settings};
@@ -328,6 +341,33 @@ mod tests {
         ("org.a.mail", "Mail"),
         ("desktop:maps", "Maps"),
     ];
+
+    #[test]
+    fn an_app_opens_while_a_folder_is_read() {
+        let dir = TempDir::new("launcher-files");
+        std::fs::create_dir(dir.join("held")).unwrap();
+        let disk = FakeDisk::default();
+        disk.set(|world| world.stuck_walks = vec!["held"]);
+        let mut feature = LauncherFeature::with_system(Box::new(FakeSystem::new(&APPS)));
+        feature.dir = Some(dir.path().to_path_buf());
+        feature.files = Arc::new(Files::new(Box::new(disk.clone())));
+        let (launcher, files) = (feature.launcher_handle(), feature.files_handle());
+        feature.start().unwrap();
+        wait_for("the first scan", || !launcher.snapshot().loading);
+        assert_eq!(disk.get(|world| world.looks), 0);
+
+        files.set_folders(true, vec![dir.join("held")]);
+        wait_for("the walk", || disk.get(|world| !world.standing.is_empty()));
+        assert_eq!(files.folders()[0].state, FolderState::Reading);
+        futures::executor::block_on(launcher.open("z"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(launcher.snapshot().items.len(), APPS.len());
+
+        feature.stop();
+        assert!(files.folders().is_empty());
+        disk.set(|world| world.stuck_walks.clear());
+    }
 
     #[test]
     fn list_gives_usage_order_then_title_and_a_query_filters() {
