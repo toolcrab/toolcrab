@@ -779,6 +779,23 @@ settings:
     remove_folder: "Remover esta pasta da lista"
     stop: "Parar"
     refresh: "Atualizar"
+    add_folder: "Adicionar pasta…"
+    picker_add: "Adicionar"
+    picker_failed: "Não foi possível abrir a janela para escolher pastas. Você pode encerrar o Toolcrab e adicionar a pasta a “folders”, em [launcher], no config.toml."
+    picker_portal: "A janela precisa do xdg-desktop-portal, que talvez esteja faltando."
+    skipped: "Dentro de uma pasta escolhida, a busca ignora: %{rules}"
+    skipped_mounts: "Um disco de rede, ou um disco fornecido por outro programa, não é buscado como parte da pasta em que está. Para buscar nele, adicione-o à lista."
+    skip:
+      hidden: "arquivos e pastas ocultos"
+      link: "o conteúdo de pastas vinculadas"
+      node_modules: "pastas “node_modules”"
+      cargo_target: "pastas “target” ao lado de um Cargo.toml"
+      home_library: "a pasta Biblioteca (Library) da sua pasta de início"
+      home_snap: "a pasta “snap” da sua pasta pessoal"
+      system_volumes: "/System/Volumes"
+      media_library: "o conteúdo de bibliotecas de fotos, músicas e vídeos"
+      package: "o conteúdo de apps e outros pacotes"
+      not_downloaded: "o conteúdo de pastas que ainda estão na nuvem"
     folder:
       waiting: "Aguardando leitura"
       reading:

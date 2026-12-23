@@ -765,6 +765,23 @@ settings:
     remove_folder: "このフォルダをリストから削除"
     stop: "停止"
     refresh: "更新"
+    add_folder: "フォルダを追加…"
+    picker_add: "追加"
+    picker_failed: "フォルダを選ぶウインドウを開けませんでした。Toolcrab を終了してから、config.toml の [launcher] にある「folders」にフォルダを追加できます。"
+    picker_portal: "このウインドウには xdg-desktop-portal が必要ですが、インストールされていない可能性があります。"
+    skipped: "選んだフォルダの中で検索されないもの: %{rules}"
+    skipped_mounts: "ネットワークディスクや、ほかのプログラムが提供するディスクは、それが置かれているフォルダの一部としては検索されません。検索するには、リストに追加してください。"
+    skip:
+      hidden: "隠しファイルと隠しフォルダ"
+      link: "リンクされたフォルダの中身"
+      node_modules: "「node_modules」フォルダ"
+      cargo_target: "Cargo.toml と同じ場所にある「target」フォルダ"
+      home_library: "ホームフォルダの「ライブラリ」（Library）フォルダ"
+      home_snap: "ホームフォルダの「snap」フォルダ"
+      system_volumes: "/System/Volumes"
+      media_library: "写真、ミュージック、ビデオのライブラリの中身"
+      package: "アプリやその他のパッケージの中身"
+      not_downloaded: "まだクラウドにあるフォルダの中身"
     folder:
       waiting: "読み込み待ち"
       reading:

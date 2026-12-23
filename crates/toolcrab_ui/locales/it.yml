@@ -779,6 +779,23 @@ settings:
     remove_folder: "Rimuovi questa cartella dall’elenco"
     stop: "Interrompi"
     refresh: "Aggiorna"
+    add_folder: "Aggiungi cartella…"
+    picker_add: "Aggiungi"
+    picker_failed: "Impossibile aprire la finestra per scegliere le cartelle. Puoi uscire da Toolcrab e aggiungere la cartella a “folders”, sotto [launcher], in config.toml."
+    picker_portal: "La finestra richiede xdg-desktop-portal, che potrebbe mancare."
+    skipped: "In una cartella scelta la ricerca esclude: %{rules}"
+    skipped_mounts: "Un disco di rete, o un disco fornito da un altro programma, non viene cercato come parte della cartella in cui si trova. Per cercarvi, aggiungilo all’elenco."
+    skip:
+      hidden: "file e cartelle nascosti"
+      link: "il contenuto delle cartelle collegate"
+      node_modules: "cartelle “node_modules”"
+      cargo_target: "cartelle “target” accanto a un Cargo.toml"
+      home_library: "la cartella Libreria (Library) della tua cartella Inizio"
+      home_snap: "la cartella “snap” della tua cartella home"
+      system_volumes: "/System/Volumes"
+      media_library: "il contenuto delle librerie di foto, musica e video"
+      package: "il contenuto delle app e di altri pacchetti"
+      not_downloaded: "il contenuto delle cartelle ancora nel cloud"
     folder:
       waiting: "In attesa di lettura"
       reading:

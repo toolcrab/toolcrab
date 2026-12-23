@@ -786,6 +786,23 @@ settings:
     remove_folder: "Прибрати цю папку зі списку"
     stop: "Зупинити"
     refresh: "Оновити"
+    add_folder: "Додати папку…"
+    picker_add: "Додати"
+    picker_failed: "Не вдалося відкрити вікно вибору папки. Можна закрити Toolcrab і додати папку до «folders» у розділі [launcher] файлу config.toml."
+    picker_portal: "Цьому вікну потрібен xdg-desktop-portal: можливо, його не встановлено."
+    skipped: "Усередині вибраної папки пошук пропускає: %{rules}"
+    skipped_mounts: "Мережевий диск або диск, який надає інша програма, не шукається як частина папки, у якій він розташований. Щоб шукати на ньому, додайте його до списку."
+    skip:
+      hidden: "приховані файли й папки"
+      link: "вміст папок, на які ведуть посилання"
+      node_modules: "папки «node_modules»"
+      cargo_target: "папки «target» поруч із Cargo.toml"
+      home_library: "папку «Бібліотека» (Library) у вашій домашній папці"
+      home_snap: "папку «snap» у вашій домашній папці"
+      system_volumes: "/System/Volumes"
+      media_library: "вміст медіатек із фото, музикою та відео"
+      package: "вміст програм та інших пакетів"
+      not_downloaded: "вміст папок, які ще в хмарі"
     folder:
       waiting: "Чекає на читання"
       reading:

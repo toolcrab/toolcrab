@@ -115,6 +115,8 @@ pub struct LauncherModel {
     folders: Vec<crate::service::files::service::FolderStatus>,
     /// Those of `folders` that were read before (`folders::was_read`).
     read_before: std::collections::HashSet<std::path::PathBuf>,
+    /// Whether the last try to open the system's folder window failed.
+    picker_failed: bool,
     /// By `Item::key`; `None` while an icon loads and for an app without one.
     icons: HashMap<String, Option<Arc<Image>>>,
     failed: Option<Failure>,
@@ -140,6 +142,7 @@ impl LauncherModel {
                 files,
                 folders: Vec::new(),
                 read_before: Default::default(),
+                picker_failed: false,
                 icons: HashMap::new(),
                 failed: None,
                 failures: 0,
@@ -195,6 +198,13 @@ impl LauncherModel {
                 && matches!(status.state, Waiting | Reading)
                 && !self.read_before.contains(chosen)
         })
+    }
+
+    fn set_picker_failed(&mut self, failed: bool, cx: &mut Context<Self>) {
+        if self.picker_failed != failed {
+            self.picker_failed = failed;
+            cx.notify();
+        }
     }
 
     /// Reads all folders of the file search again.

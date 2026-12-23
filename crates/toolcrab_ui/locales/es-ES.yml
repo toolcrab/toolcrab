@@ -779,6 +779,23 @@ settings:
     remove_folder: "Quitar esta carpeta de la lista"
     stop: "Detener"
     refresh: "Actualizar"
+    add_folder: "Añadir carpeta…"
+    picker_add: "Añadir"
+    picker_failed: "No se ha podido abrir la ventana para elegir carpetas. Puedes salir de Toolcrab y añadir la carpeta a «folders», en [launcher], en config.toml."
+    picker_portal: "Esa ventana necesita xdg-desktop-portal, que quizás falte."
+    skipped: "Dentro de una carpeta elegida no se busca en: %{rules}"
+    skipped_mounts: "Un disco de red, o un disco que ofrece otro programa, no se busca como parte de la carpeta en la que está. Para buscar en él, añádelo a la lista."
+    skip:
+      hidden: "archivos y carpetas ocultos"
+      link: "el contenido de las carpetas enlazadas"
+      node_modules: "carpetas «node_modules»"
+      cargo_target: "carpetas «target» junto a un Cargo.toml"
+      home_library: "la carpeta Biblioteca (Library) de tu carpeta de inicio"
+      home_snap: "la carpeta «snap» de tu carpeta personal"
+      system_volumes: "/System/Volumes"
+      media_library: "el contenido de las bibliotecas de fotos, música y vídeo"
+      package: "el contenido de las apps y otros paquetes"
+      not_downloaded: "el contenido de las carpetas que siguen en la nube"
     folder:
       waiting: "En espera de lectura"
       reading:

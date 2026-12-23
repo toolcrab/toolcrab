@@ -1,11 +1,11 @@
 //! The folders row of the settings page: one line per chosen folder, in the order of the
 //! setting, with its state, a Stop button while it is read for the first time and a remove
-//! button; under them Refresh for all.
+//! button; under them Add folder, Refresh for all and what is not searched.
 
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, SharedString, Window, div};
+use gpui::{AnyElement, App, Div, PathPromptOptions, SharedString, Window, div};
 use gpui_component::button::Button;
 use gpui_component::setting::RenderOptions;
 use gpui_component::tooltip::Tooltip;
@@ -17,6 +17,7 @@ use super::contract::LauncherUi;
 use crate::service::files::MAX_ENTRIES;
 use crate::service::files::roots::FolderState;
 use crate::service::files::service::FolderStatus;
+use crate::service::files::skip::{Os, SkipRule};
 use crate::{ID, LauncherSettings};
 
 /// `number` with its digits in groups of three.
@@ -90,6 +91,90 @@ fn remove(path: &Path, cx: &mut App) {
     host::store("launcher.folders", json!(left), cx);
 }
 
+/// `old` with each of `picked` that is not in it yet; `None` when there is none. A path with a `/`
+/// at its end is the same folder here. One that the setting cannot hold is left out: a relative
+/// one makes it refuse the whole list, and one that is not Unicode has no JSON.
+fn with_added(old: &[PathBuf], picked: Vec<PathBuf>) -> Option<Vec<PathBuf>> {
+    let mut list = old.to_vec();
+    for path in picked {
+        if path.is_absolute() && path.to_str().is_some() && !list.contains(&path) {
+            list.push(path);
+        }
+    }
+    (list.len() > old.len()).then_some(list)
+}
+
+/// Opens the system's folder window and adds what the user picks there.
+fn pick(cx: &mut App) {
+    let answer = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: true,
+        prompt: Some(t!("settings.launcher.picker_add").into()),
+    });
+    cx.spawn(async move |cx| {
+        let answer = answer.await.unwrap_or_else(|gone| Err(gone.into()));
+        cx.update(|cx| take_answer(answer, cx));
+    })
+    .detach();
+}
+
+/// Takes the answer of the folder window; `None` when the user closed it.
+fn take_answer(answer: anyhow::Result<Option<Vec<PathBuf>>>, cx: &mut App) {
+    if answer.is_err() {
+        // Without the error, whose text comes from the system and may hold a path.
+        log::warn!("the system could not open the window to choose a folder");
+    }
+    if let Some(ui) = cx.try_global::<LauncherUi>() {
+        let model = ui.0.clone();
+        model.update(cx, |model, cx| model.set_picker_failed(answer.is_err(), cx));
+    }
+    let picked = answer.ok().flatten().unwrap_or_default();
+    // The setting may have changed while the window was open.
+    if let Some(list) = with_added(&chosen(cx), picked) {
+        host::store("launcher.folders", json!(list), cx);
+    }
+}
+
+fn skip_text(rule: SkipRule) -> String {
+    match rule {
+        SkipRule::Hidden => t!("settings.launcher.skip.hidden"),
+        SkipRule::Link => t!("settings.launcher.skip.link"),
+        SkipRule::NodeModules => t!("settings.launcher.skip.node_modules"),
+        SkipRule::CargoTarget => t!("settings.launcher.skip.cargo_target"),
+        SkipRule::HomeLibrary => t!("settings.launcher.skip.home_library"),
+        SkipRule::HomeSnap => t!("settings.launcher.skip.home_snap"),
+        SkipRule::SystemVolumes => t!("settings.launcher.skip.system_volumes"),
+        SkipRule::MediaLibrary => t!("settings.launcher.skip.media_library"),
+        SkipRule::Package => t!("settings.launcher.skip.package"),
+        SkipRule::NotDownloaded => t!("settings.launcher.skip.not_downloaded"),
+    }
+}
+
+/// What the search leaves out on `os`: the rules of the walk, then the mounts it does not enter.
+fn skipped_text(os: Os) -> String {
+    let rules: Vec<String> = SkipRule::all(os).iter().copied().map(skip_text).collect();
+    let rules = t!("settings.launcher.skipped", rules = rules.join(" · "));
+    format!("{rules}\n{}", t!("settings.launcher.skipped_mounts"))
+}
+
+fn picker_failed_text() -> String {
+    let text = t!("settings.launcher.picker_failed");
+    if cfg!(target_os = "linux") {
+        format!("{text} {}", t!("settings.launcher.picker_portal"))
+    } else {
+        text
+    }
+}
+
+fn note(text: String, cx: &App) -> Div {
+    div()
+        .w_full()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
 /// Folder `i` of the setting; `state` is `None` while it is not searched.
 fn line(i: usize, path: PathBuf, state: Option<String>, stops: bool, cx: &App) -> AnyElement {
     let label = SharedString::from(path.display().to_string());
@@ -114,13 +199,7 @@ fn line(i: usize, path: PathBuf, state: Option<String>, stops: bool, cx: &App) -
                         })
                         .child(label),
                 )
-                .children(state.map(|state| {
-                    div()
-                        .w_full()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(state)
-                })),
+                .children(state.map(|state| note(state, cx))),
         )
         .when(stops, |line| {
             line.child(
@@ -152,16 +231,11 @@ fn line(i: usize, path: PathBuf, state: Option<String>, stops: bool, cx: &App) -
 /// The row's control. It reads the model, so a changed state draws it again.
 pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElement {
     let folders = chosen(cx);
-    if folders.is_empty() {
-        return div()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(t!("settings.launcher.no_folders"))
-            .into_any_element();
-    }
+    let is_empty = folders.is_empty();
     let model = cx.try_global::<LauncherUi>().map(|ui| ui.0.read(cx));
     let known = model.map_or(&[][..], |model| model.folders());
     let is_searched = !known.is_empty();
+    let picker_failed = model.is_some_and(|model| model.picker_failed);
     let lines: Vec<AnyElement> = folders
         .into_iter()
         .enumerate()
@@ -174,20 +248,48 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
     v_flex()
         .w_full()
         .gap_2()
+        .when(is_empty, |control| {
+            control.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("settings.launcher.no_folders")),
+            )
+        })
         .children(lines)
         .child(
-            h_flex().child(
-                Button::new("launcher-folders-refresh")
-                    .debug_selector(|| "launcher-folders-refresh".into())
-                    .small()
-                    .label(t!("settings.launcher.refresh"))
-                    .disabled(!is_searched)
-                    .on_click(|_, _, cx| {
-                        if let Some(ui) = cx.try_global::<LauncherUi>() {
-                            ui.0.read(cx).refresh_folders();
-                        }
-                    }),
-            ),
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("launcher-folders-add")
+                        .debug_selector(|| "launcher-folders-add".into())
+                        .small()
+                        .label(t!("settings.launcher.add_folder"))
+                        .on_click(|_, _, cx| pick(cx)),
+                )
+                .when(!is_empty, |buttons| {
+                    buttons.child(
+                        Button::new("launcher-folders-refresh")
+                            .debug_selector(|| "launcher-folders-refresh".into())
+                            .small()
+                            .label(t!("settings.launcher.refresh"))
+                            .disabled(!is_searched)
+                            .on_click(|_, _, cx| {
+                                if let Some(ui) = cx.try_global::<LauncherUi>() {
+                                    ui.0.read(cx).refresh_folders();
+                                }
+                            }),
+                    )
+                }),
+        )
+        .when(picker_failed, |control| {
+            control.child(
+                note(picker_failed_text(), cx)
+                    .debug_selector(|| "launcher-folders-picker-failed".into()),
+            )
+        })
+        .child(
+            note(skipped_text(Os::HERE), cx).debug_selector(|| "launcher-folders-skipped".into()),
         )
         .into_any_element()
 }
@@ -200,7 +302,7 @@ pub(super) mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use gpui::{Context, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Context, Global, Modifiers, TestAppContext, VisualTestContext};
     use serde_json::Value;
     use toolcrab_core::testing::TempDir;
     use toolcrab_core::{Settings, setting};
@@ -215,9 +317,16 @@ pub(super) mod tests {
     use crate::service::files::service::tests::FakeDisk;
     use crate::ui::LauncherModel;
 
+    /// How often `storing_host` stored.
+    #[derive(Default)]
+    struct Stores(usize);
+
+    impl Global for Stores {}
+
     /// Stores into `TestSettings` and applies at once, as the app's host does.
     pub(in crate::ui) fn storing_host() -> Host {
         fn store(name: &str, value: Value, cx: &mut App) {
+            cx.default_global::<Stores>().0 += 1;
             let specs = crate::settings();
             let spec = specs.iter().find(|spec| spec.name() == name).unwrap();
             let settings = &mut cx.global_mut::<TestSettings>().0;
@@ -503,5 +612,131 @@ pub(super) mod tests {
         click("launcher-folder-remove-0", cx);
         assert!(rig.files.folders().is_empty());
         assert!(!shows("launcher-folders-refresh", cx));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_new_absolute_paths_are_added_as_given() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let text = |list: Vec<PathBuf>| json!(list).to_string();
+        for (old, picked, expected) in [
+            (&[][..], &["/a"][..], Some(&["/a"][..])),
+            (
+                &["/b"],
+                &["/a", "/Мої, 1/"],
+                Some(&["/b", "/a", "/Мої, 1/"]),
+            ),
+            (&["/a"], &["/a/b", "/A"], Some(&["/a", "/a/b", "/A"])),
+            (&["/a"], &["/a"], None),
+            (&["/a"], &["/a/"], None),
+            (&["/a/"], &["/a", "/b"], Some(&["/a/", "/b"])),
+            (&[], &["/a", "/a/", "/a"], Some(&["/a"])),
+            (&["/a"], &["b", "./c", ""], None),
+            (&[], &["b", "/c"], Some(&["/c"])),
+            // What the setting holds stays as it is.
+            (&["/a", "/a/"], &["/b"], Some(&["/a", "/a/", "/b"])),
+            (&["/a"], &[], None),
+        ] {
+            let list = with_added(&paths(old), paths(picked));
+            let expected = expected.map(|list| text(paths(list)));
+            assert_eq!(list.map(text), expected, "{old:?} and {picked:?}");
+        }
+        let no_unicode = PathBuf::from(OsStr::from_bytes(b"/a\xff"));
+        assert_eq!(with_added(&[], vec![no_unicode]), None);
+    }
+
+    #[test]
+    fn every_rule_of_the_walk_is_told_in_words() {
+        for os in [Os::Mac, Os::Linux, Os::Windows] {
+            let text = skipped_text(os);
+            let (rules, mounts) = text.split_once('\n').unwrap();
+            let told: Vec<&str> = rules.split_once(": ").unwrap().1.split(" · ").collect();
+            assert_eq!(told.len(), SkipRule::all(os).len());
+            for (rule, told) in SkipRule::all(os).iter().zip(&told) {
+                assert_eq!(skip_text(*rule), *told);
+                assert!(!told.contains("settings.launcher"), "{rule:?} has no text");
+                // An item that is itself found must not be told as left out.
+                assert_eq!(told.contains("inside"), rule.keeps_entry(), "{rule:?}");
+            }
+            let distinct: std::collections::HashSet<_> = told.iter().collect();
+            assert_eq!(distinct.len(), told.len());
+            assert_eq!(
+                mounts,
+                "A network disk, or a disk that another program provides, is not searched as a \
+                 part of the folder it is in. Add it to the list to search it."
+            );
+        }
+    }
+
+    const ADD: &str = "launcher-folders-add";
+    const FAILED: &str = "launcher-folders-picker-failed";
+
+    fn stores(cx: &mut VisualTestContext) -> usize {
+        cx.update(|_, cx| cx.default_global::<Stores>().0)
+    }
+
+    /// Clicks Add folder and answers the folder window with `picked`.
+    #[track_caller]
+    fn answer(picked: Option<Vec<PathBuf>>, cx: &mut VisualTestContext) {
+        click(ADD, cx);
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.directories && options.multiple && !options.files);
+            picked
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn add_stores_the_new_folders_and_nothing_else(cx: &mut TestAppContext) {
+        let (rig, cx) = Rig::open("folders-add", &[], &[], cx);
+        assert!(shows("launcher-folders-skipped", cx));
+        assert!(!shows("launcher-folders-refresh", cx));
+        let (first, second) = (rig.dir.join("Мої файли, 1"), rig.dir.join("b"));
+        answer(Some(vec![first.clone()]), cx);
+        assert_eq!(cx.update(|_, cx| chosen(cx)), std::slice::from_ref(&first));
+        assert!(shows("launcher-folder-remove-0", cx) && shows("launcher-folders-skipped", cx));
+        answer(Some(vec![first.clone(), second.clone()]), cx);
+        assert_eq!(
+            cx.update(|_, cx| chosen(cx)),
+            [first.clone(), second.clone()]
+        );
+        assert_eq!(stores(cx), 2);
+        answer(Some(vec![second.clone(), first]), cx);
+        answer(None, cx);
+        assert_eq!(stores(cx), 2, "nothing new");
+        assert!(rig.files.folders().is_empty(), "the search is still off");
+
+        // A folder removed while the window is open stays removed.
+        click(ADD, cx);
+        click("launcher-folder-remove-0", cx);
+        let third = rig.dir.join("c");
+        cx.simulate_path_prompt_response(|_| Some(vec![third.clone()]));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| chosen(cx)), [second, third]);
+    }
+
+    #[gpui::test]
+    fn a_folder_window_that_does_not_open_is_told_until_the_next_answer(cx: &mut TestAppContext) {
+        let (rig, cx) = Rig::open("folders-picker", &[], &[], cx);
+        // The test platform can only answer with `Ok`.
+        let fail = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| take_answer(Err(anyhow::anyhow!("no portal")), cx));
+            cx.run_until_parked();
+        };
+        assert!(!shows(FAILED, cx));
+        fail(cx);
+        assert!(cx.debug_bounds(FAILED).is_some(), "drawn again by itself");
+        answer(None, cx);
+        assert!(!shows(FAILED, cx));
+        assert_eq!(stores(cx), 0);
+        fail(cx);
+        assert!(shows(FAILED, cx));
+        answer(Some(vec![rig.dir.join("a")]), cx);
+        assert!(!shows(FAILED, cx));
+        assert_eq!(stores(cx), 1);
     }
 }

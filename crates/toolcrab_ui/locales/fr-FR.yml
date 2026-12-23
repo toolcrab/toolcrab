@@ -779,6 +779,23 @@ settings:
     remove_folder: "Retirer ce dossier de la liste"
     stop: "Arrêter"
     refresh: "Actualiser"
+    add_folder: "Ajouter un dossier…"
+    picker_add: "Ajouter"
+    picker_failed: "Impossible d’ouvrir la fenêtre de choix des dossiers. Vous pouvez quitter Toolcrab et ajouter le dossier à « folders », sous [launcher], dans config.toml."
+    picker_portal: "Cette fenêtre a besoin de xdg-desktop-portal, qui est peut-être absent."
+    skipped: "Dans un dossier choisi, la recherche ignore : %{rules}"
+    skipped_mounts: "Un disque réseau, ou un disque fourni par un autre programme, n’est pas recherché avec le dossier où il se trouve. Pour y chercher, ajoutez-le à la liste."
+    skip:
+      hidden: "les fichiers et dossiers masqués"
+      link: "le contenu des dossiers liés"
+      node_modules: "les dossiers « node_modules »"
+      cargo_target: "les dossiers « target » à côté d’un Cargo.toml"
+      home_library: "le dossier Bibliothèque (Library) de votre dossier de départ"
+      home_snap: "le dossier « snap » de votre dossier personnel"
+      system_volumes: "/System/Volumes"
+      media_library: "le contenu des photothèques et des bibliothèques de musique et de vidéos"
+      package: "le contenu des apps et des autres paquets"
+      not_downloaded: "le contenu des dossiers encore dans le cloud"
     folder:
       waiting: "En attente de lecture"
       reading:

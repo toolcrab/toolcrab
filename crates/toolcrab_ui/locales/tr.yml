@@ -772,6 +772,23 @@ settings:
     remove_folder: "Bu klasörü listeden kaldır"
     stop: "Durdur"
     refresh: "Yenile"
+    add_folder: "Klasör ekle…"
+    picker_add: "Ekle"
+    picker_failed: "Klasör seçme penceresi açılamadı. Toolcrab’den çıkıp klasörü config.toml dosyasında [launcher] altındaki “folders” listesine ekleyebilirsiniz."
+    picker_portal: "Bu pencere için xdg-desktop-portal gerekir; yüklü olmayabilir."
+    skipped: "Seçilen bir klasörün içinde aranmayanlar: %{rules}"
+    skipped_mounts: "Bir ağ diski ya da başka bir programın sağladığı bir disk, içinde bulunduğu klasörün parçası olarak aranmaz. Orada arama yapmak için onu listeye ekleyin."
+    skip:
+      hidden: "gizli dosyalar ve klasörler"
+      link: "bağlantı verilen klasörlerin içindekiler"
+      node_modules: "“node_modules” klasörleri"
+      cargo_target: "bir Cargo.toml dosyasının yanındaki “target” klasörleri"
+      home_library: "ana klasörünüzdeki Kitaplık (Library) klasörü"
+      home_snap: "ev klasörünüzdeki “snap” klasörü"
+      system_volumes: "/System/Volumes"
+      media_library: "fotoğraf, müzik ve video arşivlerinin içindekiler"
+      package: "uygulamaların ve diğer paketlerin içindekiler"
+      not_downloaded: "hâlâ bulutta olan klasörlerin içindekiler"
     folder:
       waiting: "Okunmayı bekliyor"
       reading:

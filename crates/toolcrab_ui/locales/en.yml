@@ -781,6 +781,23 @@ settings:
     remove_folder: "Remove this folder from the list"
     stop: "Stop"
     refresh: "Refresh"
+    add_folder: "Add folder…"
+    picker_add: "Add"
+    picker_failed: "The folder window could not be opened. You can quit Toolcrab and add the folder to “folders” under [launcher] in config.toml."
+    picker_portal: "The window needs xdg-desktop-portal, which may be missing."
+    skipped: "Not searched inside a chosen folder: %{rules}"
+    skipped_mounts: "A network disk, or a disk that another program provides, is not searched as a part of the folder it is in. Add it to the list to search it."
+    skip:
+      hidden: "hidden files and folders"
+      link: "what is inside linked folders"
+      node_modules: "“node_modules” folders"
+      cargo_target: "“target” folders next to a Cargo.toml"
+      home_library: "the Library folder of your home folder"
+      home_snap: "the “snap” folder of your home folder"
+      system_volumes: "/System/Volumes"
+      media_library: "what is inside photo, music and video libraries"
+      package: "what is inside apps and other packages"
+      not_downloaded: "what is inside folders that are still in the cloud"
     folder:
       waiting: "Waiting to be read"
       reading:

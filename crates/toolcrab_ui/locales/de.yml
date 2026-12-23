@@ -772,6 +772,23 @@ settings:
     remove_folder: "Diesen Ordner aus der Liste entfernen"
     stop: "Stoppen"
     refresh: "Aktualisieren"
+    add_folder: "Ordner hinzufügen…"
+    picker_add: "Hinzufügen"
+    picker_failed: "Das Fenster zur Ordnerauswahl konnte nicht geöffnet werden. Du kannst Toolcrab beenden und den Ordner in config.toml unter [launcher] bei „folders“ eintragen."
+    picker_portal: "Das Fenster braucht xdg-desktop-portal, das vielleicht fehlt."
+    skipped: "In einem ausgewählten Ordner nicht durchsucht: %{rules}"
+    skipped_mounts: "Ein Netzlaufwerk oder ein Laufwerk, das ein anderes Programm bereitstellt, wird nicht als Teil des Ordners durchsucht, in dem es liegt. Füge es der Liste hinzu, um es zu durchsuchen."
+    skip:
+      hidden: "versteckte Dateien und Ordner"
+      link: "der Inhalt verknüpfter Ordner"
+      node_modules: "Ordner „node_modules“"
+      cargo_target: "Ordner „target“ neben einer Cargo.toml"
+      home_library: "der Ordner „Library“ in deinem Benutzerordner"
+      home_snap: "der Ordner „snap“ in deinem persönlichen Ordner"
+      system_volumes: "/System/Volumes"
+      media_library: "der Inhalt von Foto-, Musik- und Videomediatheken"
+      package: "der Inhalt von Apps und anderen Paketen"
+      not_downloaded: "der Inhalt von Ordnern, die noch in der Cloud sind"
     folder:
       waiting: "Wartet auf das Lesen"
       reading:
