@@ -352,6 +352,7 @@ pub fn install_host(cx: &mut App) {
         is_running: |_, _| true,
         show_tool: |_, _| {},
         show_settings: |_, _| {},
+        open_launcher: |_| {},
         main_window_active: |_| false,
         close_panels: |_| {},
         config_path: |_| None,

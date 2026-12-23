@@ -97,6 +97,7 @@ features:
 menus:
   app:
     open: "Toolcrab'ı Aç"
+    launcher: "Başlatıcı"
     settings: "Ayarlar…"
     hide: "Toolcrab'ı Gizle"
     hide_others: "Diğerlerini Gizle"
@@ -1840,6 +1841,10 @@ island:
     open_in_window: "Pencerede aç"
 
 launcher:
+  window:
+    title: "Başlatıcıyı aç"
+    tooltip: "Başlatıcıyı aç (%{key})"
+    tooltip_no_hotkey: "Başlatıcıyı aç. Ayarlar'da bir kısayol belirle"
   section:
     title: "Uygulamalar"
     search: "Uygulama ara"

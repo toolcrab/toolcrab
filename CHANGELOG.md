@@ -19,6 +19,10 @@ pre-release.
   an action from the list, never an agent.
 - Apps: a microphone button in the search field takes one spoken phrase as the search text, when
   Dictation is on and its speech model is downloaded. It opens nothing by itself.
+- Apps: a button with a magnifying glass opens the launcher window in the centre of the screen. It
+  is the first one above the tabs, also when you chose your own buttons there, and it stands on
+  the Apps page of the main window; the tray icon's menu has a Launcher entry. Each shows the
+  hotkey when one is set.
 - Apps: a hotkey can open the same list with large rows in the centre of the screen from any app
   (Settings → Apps; none by default), and closes it again; `toolcrab launcher_window open` and
   `close` do it from a terminal. With several displays it opens on the one under the pointer on a

@@ -154,7 +154,7 @@ folders = ["/Users/me/Documents"]   # those folders, as absolute paths; none by 
                                # but not change them
 
 [popover]
-quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
+quick = ["launcher.window", "audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
 
 [island]
 hotkey = "ctrl+opt+cmd+i"      # none by default
@@ -162,7 +162,7 @@ sections = ["audio", "clipboard"]   # the island's tabs in this order, not [gene
                                     # tab_order; absent: dictation, agent_hub, clipboard
                                     # and audio
                                     # (those that run; none of them: the first tab)
-quick = ["audio.output_mute", "monitor.gpu"]
+quick = ["launcher.window", "audio.output_mute", "monitor.gpu"]
 widgets = ["cpu", "memory", "media", "timer"]
 wide_widgets = ["media"]
 activities_in = "tray"         # where a running timer and keep awake show: "tray" (the tray /
@@ -354,7 +354,7 @@ one wins.
 | Used in | Ids |
 | --- | --- |
 | `[features]` | `clipboard`, `launcher`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media`, `read_aloud`, `text` |
-| `[popover] quick`, `[island] quick` | `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate`, `read_aloud.read_selection`, `read_aloud.read_clipboard` |
+| `[popover] quick`, `[island] quick` | `launcher.window`, `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate`, `read_aloud.read_selection`, `read_aloud.read_clipboard` |
 | `[island] widgets`, `[window] home_widgets` | `cpu`, `gpu`, `memory`, `media`, `timer`, `output` |
 
 - A widget shows only while its feature runs.

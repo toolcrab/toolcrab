@@ -98,14 +98,11 @@ impl Tray for WindowsTray {
         icon_frame(self.window.hwnd())
     }
 
-    fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()> {
+    fn set_menu(&self, menu: &[TrayMenuItem]) -> Result<()> {
         let mut items = self
             .menu
             .lock()
             .map_err(|_| anyhow!("the tray menu is gone"))?;
-        if !crate::same_menu_layout(&items, menu) {
-            bail!("the tray menu can only get new titles, not new items");
-        }
         *items = menu.to_vec();
         Ok(())
     }

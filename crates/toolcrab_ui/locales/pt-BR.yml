@@ -103,6 +103,7 @@ features:
 menus:
   app:
     open: "Abrir Toolcrab"
+    launcher: "Lançador"
     settings: "Ajustes…"
     hide: "Ocultar Toolcrab"
     hide_others: "Ocultar Outros"
@@ -1886,6 +1887,10 @@ island:
     open_in_window: "Abrir em janela"
 
 launcher:
+  window:
+    title: "Abrir o lançador"
+    tooltip: "Abrir o lançador (%{key})"
+    tooltip_no_hotkey: "Abrir o lançador. Defina um atalho em Ajustes"
   section:
     title: "Apps"
     search: "Buscar apps"

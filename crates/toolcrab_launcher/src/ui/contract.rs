@@ -1,16 +1,19 @@
-//! The launcher's `FeatureUi`: its section, its hotkey, the attention item of an app that did
+//! The launcher's `FeatureUi`: its section, its hotkey, the button that opens its window, the attention item of an app that did
 //! not open or an action that failed, and its settings page.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Entity, Global, Subscription, Window};
+use gpui::prelude::*;
+use gpui::{App, Context, Entity, Global, Subscription, Window};
 use toolcrab_core::Settings;
 use toolcrab_platform::Capability;
 use toolcrab_ui::attention::{Item, Target, Tone};
-use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
+use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
-use toolcrab_ui::{Lucide, Presentation, Section, host, key, t};
+use toolcrab_ui::{
+    Lucide, Presentation, QuickItem, QuickShape, Section, ShowSection, host, hotkeys, key, t,
+};
 
 use super::logic::Layout;
 use super::{Failure, LauncherModel, folders};
@@ -24,6 +27,43 @@ use crate::{ID, LauncherFeature, LauncherSettings};
 pub struct LauncherUi(pub Entity<LauncherModel>);
 
 impl Global for LauncherUi {}
+
+/// The quick item that opens the launcher window. Not `launcher.open`: that command opens an app.
+const QUICK_ID: &str = "launcher.window";
+
+/// The tooltip of a button that opens the launcher window, with the launcher's hotkey as it
+/// works now.
+pub fn window_tooltip(cx: &App) -> String {
+    tooltip(
+        hotkeys::working_key(cx, ID),
+        toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys)),
+    )
+}
+
+/// `can_set`: this system can have a hotkey, so the text may send the user to its setting.
+fn tooltip(key: Option<String>, can_set: bool) -> String {
+    match key {
+        Some(key) => t!("launcher.window.tooltip", key = key),
+        None if can_set => t!("launcher.window.tooltip_no_hotkey"),
+        None => t!("launcher.window.title"),
+    }
+}
+
+struct QuickWindow;
+
+impl Render for QuickWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        toolcrab_ui::quick_toggle(
+            "quick-launcher-window",
+            Lucide::Search,
+            false,
+            false,
+            window_tooltip(cx),
+        )
+        .debug_selector(|| "quick-launcher-window".into())
+        .on_click(|_, _, cx| host::open_launcher(cx))
+    }
+}
 
 /// The launcher's UI, over the feature's shared state.
 pub struct LauncherFeatureUi {
@@ -152,6 +192,30 @@ impl FeatureUi for LauncherFeatureUi {
         ))
     }
 
+    fn quick_items(&self) -> Vec<QuickSpec> {
+        vec![QuickSpec {
+            id: QUICK_ID,
+            title_key: key!("launcher.window.title"),
+            rank: 5,
+            default: true,
+            actions: &["launcher_window.open"],
+            needs: None,
+            automatic_only: false,
+        }]
+    }
+
+    fn build_quick(&self, ids: &[&str], _: &ShowSection, cx: &mut App) -> Vec<QuickItem> {
+        if !ids.contains(&QUICK_ID) {
+            return Vec::new();
+        }
+        vec![QuickItem {
+            id: QUICK_ID,
+            title_key: key!("launcher.window.title"),
+            view: cx.new(|_| QuickWindow).into(),
+            shape: QuickShape::TOGGLE,
+        }]
+    }
+
     fn attention_rank(&self) -> u32 {
         27
     }
@@ -251,6 +315,25 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn the_button_names_the_hotkey_as_it_is_bound_now(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let unbound = window_tooltip(cx);
+            for text in ["ctrl+opt+cmd+a", "cmd+shift+y"] {
+                toolcrab_ui::testing::bind_hotkey(ID, text, cx);
+                let key = hotkeys::shown_text(text).unwrap();
+                assert_eq!(window_tooltip(cx), format!("Open the launcher ({key})"));
+            }
+            hotkeys::unregister(cx);
+            assert_eq!(window_tooltip(cx), unbound);
+        });
+        assert_eq!(
+            tooltip(None, true),
+            "Open the launcher. Set a hotkey in Settings"
+        );
+        assert_eq!(tooltip(None, false), "Open the launcher");
+    }
 
     #[test]
     fn a_failure_is_one_dismissible_error_that_comes_back_when_it_happens_again() {

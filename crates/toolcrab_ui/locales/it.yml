@@ -103,6 +103,7 @@ features:
 menus:
   app:
     open: Apri Toolcrab
+    launcher: "Finestra di avvio"
     settings: Impostazioni…
     hide: Nascondi Toolcrab
     hide_others: Nascondi altre
@@ -1889,6 +1890,10 @@ island:
     open_in_window: Apri in finestra
 
 launcher:
+  window:
+    title: "Apri la finestra di avvio"
+    tooltip: "Apri la finestra di avvio (%{key})"
+    tooltip_no_hotkey: "Apri la finestra di avvio. Imposta una scorciatoia in Impostazioni"
   section:
     title: "App"
     search: "Cerca app"

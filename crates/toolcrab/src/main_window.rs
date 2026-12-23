@@ -594,7 +594,8 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// A tool's title (with a gear to its settings page when it has one) above its view.
+    /// A tool's title (with a gear to its settings page when it has one, and for the launcher a
+    /// button that opens its window) above its view.
     fn render_tool(&self, section: &Section, cx: &Context<Self>) -> AnyElement {
         let title = toolcrab_ui::t!(section.title_key);
         let gear = page_for_feature(section.id).map(|page| {
@@ -604,9 +605,23 @@ impl MainWindow {
                 toolcrab_ui::t!("main_window.tool.settings_tooltip", title = title),
             )
             .on_click(self.on_go(Request::Settings(Some(page)), cx))
-            .into_any_element()
         });
-        self.render_page(title.into(), gear, section.view.clone(), cx)
+        let launcher = (section.id == toolcrab_launcher::ID).then(|| {
+            icon_button(
+                "main-window-launcher",
+                Lucide::Search,
+                toolcrab_launcher::ui::contract::window_tooltip(cx),
+            )
+            .debug_selector(|| "main-window-launcher".into())
+            .on_click(|_, _, cx| crate::launcher_window::open(cx))
+        });
+        let actions = h_flex().gap_1().children(launcher).children(gear);
+        self.render_page(
+            title.into(),
+            Some(actions.into_any_element()),
+            section.view.clone(),
+            cx,
+        )
     }
 
     /// `title` (and `action` at its right) above `view`, which gets the rest of the window and

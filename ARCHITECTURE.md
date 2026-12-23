@@ -534,7 +534,10 @@ app; a start while another phrase or a dictation runs is refused with the reason
 **The launcher** (`toolcrab_launcher::ui`, pure rules in `ui/logic.rs`). One section in every
 surface: a grid of tiles in the popover, the island and the main window (`Layout::Grid`), a row
 per tile in the launcher window (`Layout::List`). The hotkey toggles that window, and
-`launcher_window.open` / `.close` do it as commands.
+`launcher_window.open` / `.close` do it as commands. Three buttons open it and never close it:
+the quick item `launcher.window` (through `Host::open_launcher`), by default the first of both
+quick strips, the tray menu's Launcher entry while the launcher runs, and the search button on the
+main window's Apps page. Each names the hotkey while it works (`hotkeys::working_key`).
 
 - **What it lists.** The chips All / Apps / Actions filter the list; each opening starts with All.
   An empty field shows the most used (apps, and actions under All) and then every app, or every

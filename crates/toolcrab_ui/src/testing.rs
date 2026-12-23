@@ -9,7 +9,10 @@ use std::time::Duration;
 use gpui::{App, Global, Subscription};
 use toolcrab_core::{CommandSpec, Effect, Settings, validate_args};
 use toolcrab_platform::keeper::{Board, Earlier};
-use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
+use toolcrab_platform::{
+    HotkeyBinding, Hotkeys, HotkeysState, HotkeysStatus, Pasteboard, PasteboardContent,
+    PasteboardRead, RichText,
+};
 
 use crate::copy::OpenBoard;
 use crate::feature::{Action, FeatureUi, OnChange, Run, SelectionAction, UiRegistry};
@@ -35,6 +38,7 @@ pub fn quiet_host() -> Host {
         is_running: |_, _| true,
         show_tool: |_, _| {},
         show_settings: |_, _| {},
+        open_launcher: |_| {},
         main_window_active: |_| false,
         close_panels: |_| {},
         config_path: |_| None,
@@ -43,6 +47,26 @@ pub fn quiet_host() -> Host {
         expected_width: |_, _| 0.0,
         rebind_hotkeys: |_| {},
     }
+}
+
+struct FixedHotkeys(HotkeysStatus);
+
+impl Hotkeys for FixedHotkeys {
+    fn status(&self) -> HotkeysStatus {
+        self.0.clone()
+    }
+
+    fn ask_again(&self) {}
+}
+
+/// Makes `text` the working hotkey of `owner`, the only one.
+pub fn bind_hotkey(owner: &'static str, text: &str, cx: &mut App) {
+    let status = HotkeysStatus {
+        state: HotkeysState::Ready,
+        bindings: vec![(owner, HotkeyBinding::Active { shown: None })],
+    };
+    crate::hotkeys::set_bound(cx, vec![(owner, text.to_string())]);
+    crate::hotkeys::set_registered(cx, Box::new(FixedHotkeys(status.clone())), status);
 }
 
 /// A feature that offers the actions it holds on a selection.

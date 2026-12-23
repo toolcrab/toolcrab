@@ -103,6 +103,7 @@ features:
 menus:
   app:
     open: Open Toolcrab
+    launcher: "Launcher"
     settings: Settings…
     hide: Hide Toolcrab
     hide_others: Hide Others
@@ -1867,6 +1868,10 @@ island:
     open_in_window: Open in window
 
 launcher:
+  window:
+    title: "Open the launcher"
+    tooltip: "Open the launcher (%{key})"
+    tooltip_no_hotkey: "Open the launcher. Set a hotkey in Settings"
   section:
     title: "Apps"
     search: "Search apps"

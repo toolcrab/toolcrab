@@ -1,10 +1,10 @@
 use std::time::SystemTime;
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
-use toolcrab_core::{Registry, Settings};
+use toolcrab_core::{Feature, Registry, Settings};
 use toolcrab_launcher::service::launcher::System;
 use toolcrab_platform::{AppId, AppListing, DisplayId};
-use toolcrab_ui::feature::{HasUi, UiRegistry};
+use toolcrab_ui::feature::{FeatureUi, HasUi, SectionContext, SectionSpec, UiRegistry};
 use toolcrab_ui::host::Host;
 use toolcrab_ui::testing::quiet_host;
 
@@ -154,6 +154,7 @@ fn app(cx: &mut TestAppContext) {
             close_panels: crate::features::close_panels,
             expected_width: crate::features::expected_width,
             leaves_panels: crate::panel_commands::leaves_panels,
+            open_launcher: crate::features::open_launcher,
             ..quiet_host()
         });
         cx.set_global(Features(Registry::default()));
@@ -273,4 +274,116 @@ fn a_press_on_the_empty_edge_leaves_escape_working(cx: &mut TestAppContext) {
     window.simulate_click(corner, gpui::Modifiers::default());
     window.simulate_keystrokes("escape");
     assert_eq!(open_now(cx), NEITHER);
+}
+
+/// A feature that does nothing, so no test starts a real one on the user's files.
+struct Idle(&'static str);
+
+impl Feature for Idle {
+    fn id(&self) -> &'static str {
+        self.0
+    }
+
+    fn start(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn stop(&mut self) {}
+}
+
+/// Another tool of the main window.
+struct OtherTool;
+
+const OTHER: &str = "color";
+
+impl FeatureUi for OtherTool {
+    fn id(&self) -> &'static str {
+        OTHER
+    }
+
+    fn section(&self) -> Option<SectionSpec> {
+        Some(SectionSpec {
+            title_key: toolcrab_ui::key!("color.section.title"),
+            icon: toolcrab_ui::Lucide::Pipette,
+            shows_clipboard: false,
+        })
+    }
+
+    fn build_section(&self, _: &SectionContext, _: &mut Window, cx: &mut App) -> Option<Section> {
+        Some(Section {
+            id: OTHER,
+            title_key: toolcrab_ui::key!("color.section.title"),
+            icon: toolcrab_ui::Lucide::Pipette.into(),
+            view: cx.new(|_| gpui::Empty).into(),
+            height: Rc::new(|_| 0.0),
+            focus: Rc::new(|_, _| {}),
+            preferred_width: None,
+        })
+    }
+}
+
+/// `app` with the launcher in the registry, on or off, as the quick strips ask it, and
+/// `OtherTool`.
+fn app_with_strip(on: bool, cx: &mut TestAppContext) {
+    app(cx);
+    cx.update(|cx| {
+        let mut registry = Registry::default();
+        registry.register(Box::new(Idle(ID)));
+        registry.register(Box::new(Idle(OTHER)));
+        assert!(registry.sync(&|id| on || id != ID).is_empty());
+        cx.set_global(Features(registry));
+        cx.global_mut::<UiRegistry>().0.push(Rc::new(OtherTool));
+    });
+}
+
+fn click(selector: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    let mut window = VisualTestContext::from_window(window, cx);
+    window.run_until_parked();
+    let at = window.debug_bounds(selector).expect("drawn").center();
+    window.simulate_click(at, gpui::Modifiers::default());
+}
+
+#[gpui::test]
+fn the_quick_button_opens_the_window_and_closes_the_popover(cx: &mut TestAppContext) {
+    app_with_strip(true, cx);
+    cx.update(|cx| popover::toggle_app(None, None, cx));
+    let panel = windows(cx)[0];
+    click("quick-launcher-window", panel, cx);
+    assert_eq!(open_now(cx), LAUNCHER);
+    let first = windows(cx);
+    cx.update(host::open_launcher);
+    assert_eq!(windows(cx), first, "an open one stays");
+}
+
+#[gpui::test]
+fn the_strips_have_the_button_first_and_only_while_the_launcher_runs(cx: &mut TestAppContext) {
+    use crate::quick::{Place, shown};
+    for (on, expected) in [(true, &["launcher.window"][..]), (false, &[])] {
+        app_with_strip(on, cx);
+        for place in [Place::Popover, Place::Island] {
+            assert_eq!(cx.update(|cx| shown(place, cx)), expected, "{place:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_apps_page_has_the_button_and_the_main_window_stays(cx: &mut TestAppContext) {
+    const BUTTON: &str = "main-window-launcher";
+    app_with_strip(true, cx);
+    cx.update(|cx| crate::main_window::show_tool(crate::home::ID, cx));
+    let main = windows(cx)[0];
+    let drawn = |cx: &mut TestAppContext| {
+        let mut window = VisualTestContext::from_window(main, cx);
+        window.run_until_parked();
+        window.debug_bounds(BUTTON).is_some()
+    };
+    assert!(!drawn(cx), "not on Home");
+    cx.update(|cx| crate::main_window::show_tool(OTHER, cx));
+    assert!(!drawn(cx), "not on another tool");
+    cx.update(|cx| crate::main_window::show_tool(ID, cx));
+    assert!(drawn(cx));
+    click(BUTTON, main, cx);
+    assert_eq!(windows(cx).len(), 2);
+    assert!(cx.update(|cx| is_open(cx)));
+    assert!(windows(cx).contains(&main));
 }

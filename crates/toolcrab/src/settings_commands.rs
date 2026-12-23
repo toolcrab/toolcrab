@@ -819,7 +819,8 @@ fn narrowed(spec: &SettingSpec, capabilities: &toolcrab_platform::Capabilities) 
 
 /// The defaults that came with the `<key>_offered` records or later: a saved list without a
 /// record was offered every other default.
-const NEW_WITH_THE_RECORDS: [&str; 5] = [
+const NEW_WITH_THE_RECORDS: [&str; 6] = [
+    "launcher.window",
     "dictation",
     "dictation.dictate",
     "agent_hub",
@@ -4269,13 +4270,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_list_saved_before_the_records_gets_the_voice_buttons_once_at_their_rank() {
+    fn a_list_saved_before_the_records_gets_the_new_buttons_once_at_their_rank() {
         let all = toolcrab_platform::Capabilities::ALL;
         let mut settings = saved_before_the_records();
         assert!(offer_new_defaults(&mut settings, &all));
         assert_eq!(
             stored(&settings, "popover", "quick").unwrap(),
             words(&[
+                "launcher.window",
                 "audio.output_mute",
                 "awake.keep",
                 "audio.mic_mute",
@@ -4291,6 +4293,7 @@ pub(crate) mod tests {
         assert_eq!(
             stored(&settings, "island", "quick").unwrap(),
             words(&[
+                "launcher.window",
                 "audio.output_mute",
                 "audio.mic_mute",
                 "awake.keep",
@@ -4317,18 +4320,39 @@ pub(crate) mod tests {
             stored(&settings, "island", "sections_offered").unwrap(),
             words(&["clipboard", "audio", "dictation", "agent_hub"])
         );
-        assert_eq!(
-            stored(&settings, "popover", "quick_offered"),
-            Some(
-                crate::quick::defaults()
-                    .into_iter()
-                    .map(String::from)
-                    .collect()
-            )
-        );
+        let mut offered = stored(&settings, "popover", "quick_offered").unwrap();
+        let mut defaults = words(&crate::quick::defaults());
+        offered.sort();
+        defaults.sort();
+        assert_eq!(offered, defaults);
         let once = settings.clone();
         assert!(!offer_new_defaults(&mut settings, &all), "the next load");
         assert_eq!(settings, once);
+    }
+
+    #[test]
+    fn a_saved_quick_strip_gets_the_launcher_button_first_and_once() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        for section in ["popover", "island"] {
+            let mut settings = Settings::default();
+            let saved = ["monitor.gpu", "awake.keep", "audio.output_mute"];
+            settings.set_key(section, "quick", words(&saved));
+            let offered = &crate::quick::defaults()[1..];
+            settings.set_key(section, "quick_offered", words(offered));
+            assert!(offer_new_defaults(&mut settings, &all));
+            assert_eq!(
+                stored(&settings, section, "quick").unwrap(),
+                words(&[&["launcher.window"], &saved[..]].concat()),
+                "{section}: the rest keeps its order"
+            );
+            settings.set_key(section, "quick", words(&saved));
+            assert!(!offer_new_defaults(&mut settings, &all));
+            assert_eq!(
+                stored(&settings, section, "quick").unwrap(),
+                words(&saved),
+                "{section}: removed after the add stays removed"
+            );
+        }
     }
 
     #[test]

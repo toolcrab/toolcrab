@@ -263,6 +263,7 @@ fn install_host(cx: &mut App) {
         is_running: |cx, id| cx.global::<Features>().0.is_running(id),
         show_tool: main_window::show_tool,
         show_settings: |page, cx| main_window::show_settings(SettingsPage(page), cx),
+        open_launcher,
         main_window_active: main_window::is_active,
         leaves_panels: crate::panel_commands::leaves_panels,
         close_panels,
@@ -298,6 +299,12 @@ pub fn close_panels(cx: &mut App) {
         island::collapse(cx);
         launcher_window::close(cx);
     });
+}
+
+/// Opens the launcher window from a click in a panel. Deferred, as in `close_panels`: the clicked
+/// panel closes too.
+pub(crate) fn open_launcher(cx: &mut App) {
+    cx.defer(launcher_window::open);
 }
 
 /// Registers every feature, makes their UI, starts the enabled ones and stops them all when the
@@ -441,6 +448,8 @@ fn resync(cx: &mut App) -> Vec<(&'static str, anyhow::Error)> {
     }
     if !changes.is_empty() {
         crate::tray::rebind_hotkeys(cx);
+        // Where the desktop assigns the keys nothing was registered again.
+        crate::tray::update_menu(cx);
     }
     errors
 }

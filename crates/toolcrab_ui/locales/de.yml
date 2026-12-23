@@ -97,6 +97,7 @@ features:
 menus:
   app:
     open: "Toolcrab öffnen"
+    launcher: "Startfenster"
     settings: "Einstellungen …"
     hide: "Toolcrab ausblenden"
     hide_others: "Andere ausblenden"
@@ -1840,6 +1841,10 @@ island:
     open_in_window: "In Fenster öffnen"
 
 launcher:
+  window:
+    title: "Startfenster öffnen"
+    tooltip: "Startfenster öffnen (%{key})"
+    tooltip_no_hotkey: "Startfenster öffnen. Tastenkürzel in den Einstellungen festlegen"
   section:
     title: "Apps"
     search: "Apps durchsuchen"

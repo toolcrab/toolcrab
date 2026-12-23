@@ -213,7 +213,7 @@ fn app_menus() -> Vec<Menu> {
 /// Sets the menu bar and the tray menu again in the current language (after a change of it).
 pub fn retitle_menus(cx: &mut App) {
     cx.set_menus(app_menus());
-    tray::retitle(cx);
+    tray::update_menu(cx);
 }
 
 /// Sets the menu bar and the keys of its app-wide items.

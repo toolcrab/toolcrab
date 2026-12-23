@@ -91,6 +91,7 @@ features:
 menus:
   app:
     open: "Toolcrabを開く"
+    launcher: "ランチャー"
     settings: "設定…"
     hide: "Toolcrabを隠す"
     hide_others: "ほかを隠す"
@@ -1794,6 +1795,10 @@ island:
     open_in_window: "ウインドウで開く"
 
 launcher:
+  window:
+    title: "ランチャーを開く"
+    tooltip: "ランチャーを開く（%{key}）"
+    tooltip_no_hotkey: "ランチャーを開く。ショートカットは設定で指定できます"
   section:
     title: "アプリ"
     search: "アプリを検索"

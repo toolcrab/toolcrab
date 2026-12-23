@@ -109,6 +109,7 @@ features:
 menus:
   app:
     open: "Открыть Toolcrab"
+    launcher: "Окно запуска"
     settings: "Настройки…"
     hide: "Скрыть Toolcrab"
     hide_others: "Скрыть остальные"
@@ -1932,6 +1933,10 @@ island:
     open_in_window: "Открыть в окне"
 
 launcher:
+  window:
+    title: "Открыть окно запуска"
+    tooltip: "Открыть окно запуска (%{key})"
+    tooltip_no_hotkey: "Открыть окно запуска. Сочетание клавиш задаётся в настройках"
   section:
     title: "Приложения"
     search: "Поиск приложений"

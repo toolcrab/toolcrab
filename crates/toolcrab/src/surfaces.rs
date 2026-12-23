@@ -241,7 +241,8 @@ const TABS: [&str; 10] = [
     "agent_hub",
     "timer",
 ];
-const QUICK: [&str; 7] = [
+const QUICK: [&str; 8] = [
+    "launcher.window",
     "audio.output_mute",
     "audio.mic_mute",
     "awake.keep",

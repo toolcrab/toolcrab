@@ -103,6 +103,7 @@ features:
 menus:
   app:
     open: "Ouvrir Toolcrab"
+    launcher: "Lanceur"
     settings: "Réglages…"
     hide: "Masquer Toolcrab"
     hide_others: "Masquer les autres"
@@ -1886,6 +1887,10 @@ island:
     open_in_window: "Ouvrir dans une fenêtre"
 
 launcher:
+  window:
+    title: "Ouvrir le lanceur"
+    tooltip: "Ouvrir le lanceur (%{key})"
+    tooltip_no_hotkey: "Ouvrir le lanceur. Définissez un raccourci dans Réglages"
   section:
     title: "Apps"
     search: "Rechercher une app"

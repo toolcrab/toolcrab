@@ -368,9 +368,11 @@ mod tests {
     fn every_item_belongs_to_a_feature_and_the_default_is_all_in_order() {
         assert_eq!(owner("audio.output_mute"), "audio");
         assert_eq!(owner("awake.keep"), "awake");
+        assert_eq!(owner("launcher.window"), "launcher");
         assert_eq!(
             defaults(),
             [
+                "launcher.window",
                 "audio.output_mute",
                 "audio.mic_mute",
                 "awake.keep",
@@ -405,7 +407,7 @@ mod tests {
         let defaults = defaults();
         assert_eq!(owner(PRIVACY), "clipboard");
         assert_eq!(
-            defaults[2..4],
+            defaults[3..5],
             ["awake.keep", PRIVACY],
             "next to keep awake"
         );
@@ -426,7 +428,7 @@ mod tests {
             .collect();
         assert_eq!(
             decided(None, &without_clipboard, &[]),
-            [&defaults[..3], &defaults[4..]].concat(),
+            [&defaults[..4], &defaults[5..]].concat(),
             "the clipboard feature is off: the default lacks it"
         );
         assert_eq!(
@@ -436,7 +438,7 @@ mod tests {
         );
         assert_eq!(
             toggled(None, &defaults, PRIVACY, false),
-            list(&[&defaults[..3], &defaults[4..]].concat()),
+            list(&[&defaults[..4], &defaults[5..]].concat()),
             "unticking it from the defaults writes the rest"
         );
         assert_eq!(
@@ -457,13 +459,13 @@ mod tests {
         assert_eq!(owner(DICTATE), "dictation");
         assert_eq!(owner(VOICE[1]), "read_aloud");
         assert_eq!(owner(VOICE[2]), "read_aloud");
-        assert_eq!(defaults()[4..], VOICE);
-        let saved = list(&defaults()[..4]);
-        assert_eq!(decided(Some(&saved), &all(), &[]), defaults()[..4]);
+        assert_eq!(defaults()[5..], VOICE);
+        let saved = list(&defaults()[..5]);
+        assert_eq!(decided(Some(&saved), &all(), &[]), defaults()[..5]);
         let without_voice: Vec<&str> = all().into_iter().filter(|id| !VOICE.contains(id)).collect();
         assert_eq!(
             decided(None, &without_voice, &[]),
-            defaults()[..4],
+            defaults()[..5],
             "dictation and read aloud are off: the default lacks them"
         );
     }
@@ -725,18 +727,22 @@ mod tests {
         let at = |panel| quick_layout(&shapes, crate::popover::content_width(panel));
         assert_eq!(
             at(toolcrab_platform::sizes::MACOS_PANEL_WIDTH),
-            [vec![0..10], vec![10..12], vec![12..13, 13..14, 14..15]],
-            "ten toggles; the two indicators; the timer, media and the output toggle"
+            [
+                vec![0..10],
+                vec![10..11, 11..13],
+                vec![13..14, 14..15, 15..16]
+            ],
+            "ten toggles; one more and the two indicators; the timer, media and the output toggle"
         );
         assert_eq!(
             at(toolcrab_platform::sizes::LINUX_PANEL_WIDTH),
-            [vec![0..10], vec![10..12, 12..13], vec![13..14, 14..15]],
+            [vec![0..11], vec![11..13, 13..14], vec![14..15, 15..16]],
             "Linux's wider popover puts the timer beside the indicators"
         );
         let defaults: Vec<QuickShape> = defaults().iter().map(|id| shape(id)).collect();
         assert_eq!(
             quick_layout(&defaults, width),
-            [vec![0..7]],
+            [vec![0..8]],
             "the default strip is one row"
         );
     }
@@ -759,6 +765,7 @@ mod tests {
         assert_eq!(
             labels,
             [
+                "Open the launcher",
                 "Mute all sound",
                 "Mute the microphone",
                 "Keep the Mac awake",
