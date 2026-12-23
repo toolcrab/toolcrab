@@ -1,17 +1,59 @@
-//! Text folding for matching: what the user types and what an app is called are compared in
-//! this form.
+//! Text folding for matching: what the user types and what an app or a file is called are
+//! compared in this form.
 
-/// `text` trimmed, in Unicode lowercase, with `ё` as `е` (also when written as `е` and a
-/// combining diaeresis, as in macOS file names). Dropped: the combining dot that `İ`
-/// lowercases to, and the invisible direction marks some apps put in their name. Other
-/// accents stay.
+use icu_normalizer::ComposingNormalizerBorrowed;
+use icu_normalizer::properties::{CanonicalDecompositionBorrowed, Decomposed};
+
+const NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
+const DECOMPOSITION: CanonicalDecompositionBorrowed<'static> =
+    CanonicalDecompositionBorrowed::new();
+
+/// `text` trimmed, in NFC and Unicode lowercase, with `ё` as `е`, `ґ` as `г`, `ß` as `ss` and
+/// Latin letters without their accent, stroke or missing dot (`é` as `e`, `ł` as `l`, `ı` as
+/// `i`). Dropped: the combining dot above, and the invisible direction marks some apps put in
+/// their name. Letters of other scripts stay as they are: `й` and `ї` are not `и` and `і`.
 pub fn fold(text: &str) -> String {
-    text.to_lowercase()
-        .replace(['\u{307}', '\u{200e}', '\u{200f}'], "")
-        .replace("е\u{308}", "е")
-        .replace('ё', "е")
-        .trim()
-        .to_string()
+    if text.is_ascii() {
+        return text.trim().to_ascii_lowercase();
+    }
+    let text = NFC.normalize(text).to_lowercase();
+    let mut folded = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{307}' | '\u{200e}' | '\u{200f}' => {}
+            // A mark that has no composed letter with the Latin one before it.
+            '\u{300}'..='\u{36f}' if folded.ends_with(|c: char| c.is_ascii_alphabetic()) => {}
+            'ё' => folded.push('е'),
+            'ґ' => folded.push('г'),
+            'ß' => folded.push_str("ss"),
+            _ => folded.push(plain_latin(c)),
+        }
+    }
+    let trimmed = folded.trim();
+    if trimmed.len() == folded.len() {
+        folded
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// The ASCII letter under the accents of a lowercase Latin letter; any other `c` itself.
+fn plain_latin(c: char) -> char {
+    if !matches!(c, '\u{c0}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}') {
+        return c;
+    }
+    let mut base = c;
+    while let Decomposed::Expansion(letter, _) = DECOMPOSITION.decompose(base) {
+        base = letter;
+    }
+    match base {
+        'a'..='z' => base,
+        'ł' => 'l',
+        'ø' => 'o',
+        'đ' => 'd',
+        'ı' => 'i',
+        _ => c,
+    }
 }
 
 /// The words of `text`, split on whitespace and punctuation; never an empty word.
@@ -19,7 +61,8 @@ pub fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(is_separator).filter(|word| !word.is_empty())
 }
 
-fn is_separator(c: char) -> bool {
+/// Whether `c` stands between [`words`].
+pub fn is_separator(c: char) -> bool {
     c.is_whitespace()
         || c.is_ascii_punctuation()
         || matches!(c, '«' | '»' | '·' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}')
@@ -30,7 +73,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn case_yo_and_invisible_marks_are_folded() {
+    fn case_accents_and_invisible_marks_are_folded() {
         for (text, folded) in [
             ("", ""),
             ("  \t", ""),
@@ -40,8 +83,17 @@ mod tests {
             ("İstanbul", "istanbul"),
             ("\u{200e}WhatsApp", "whatsapp"),
             ("\u{200f} Notes", "notes"),
-            ("Café", "café"),
-            ("Straße", "straße"),
+            ("Café Cafe\u{301}", "cafe cafe"),
+            ("Müller, Ångström, Ça", "muller, angstrom, ca"),
+            ("Việt Ế Ǿ x\u{302}\u{301}", "viet e o x"),
+            ("Łódź Øre Đà Diyarbakır", "lodz ore da diyarbakir"),
+            ("Straße STRASSE", "strasse strasse"),
+            ("Æon Œuvre Þór", "æon œuvre þor"),
+            ("Ґанок ґ", "ганок г"),
+            ("Йод и\u{306}", "йод й"),
+            ("Їжак і\u{308}", "їжак ї"),
+            ("Ќ Ά が", "ќ ά が"),
+            ("\u{301}", "\u{301}"),
         ] {
             assert_eq!(fold(text), folded, "{text:?}");
         }

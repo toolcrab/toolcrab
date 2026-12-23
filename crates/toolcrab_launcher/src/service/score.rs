@@ -6,7 +6,7 @@
 //! whole, title prefix, keyword prefix, and so on.
 
 use super::Item;
-use super::fold::{fold, words};
+use super::fold::{fold, is_separator, words};
 
 /// Letters a query word needs before a typo in it is forgiven.
 const MIN_TYPO_LETTERS: usize = 4;
@@ -29,7 +29,7 @@ pub struct Score {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Class {
     /// A word of the text, or its start, with one letter wrong or extra, or two neighbours
-    /// swapped. (With one letter missing the query word is a `Subsequence`.)
+    /// swapped. (With one letter missing the query word is a `Subsequence`, but for a file.)
     Typo,
     /// All letters in order, with others between them.
     Subsequence,
@@ -61,6 +61,35 @@ impl Query {
         }
         Self { words }
     }
+
+    /// The folded words, which must all match.
+    pub fn words(&self) -> &[String] {
+        &self.words
+    }
+}
+
+impl Score {
+    /// The score of a query from the [`level`]s of its words; `None` when a word has none.
+    fn of(levels: impl IntoIterator<Item = Option<u8>>) -> Option<Self> {
+        let mut total: Option<Self> = None;
+        for level in levels {
+            let level = level?;
+            let one = Self {
+                worst: level,
+                sum: level.into(),
+            };
+            total = Some(total.map_or(one, |total| total.and(one)));
+        }
+        Some(total.unwrap_or(Self { worst: 0, sum: 0 }))
+    }
+
+    /// The score of the words of both; neither may be that of a blank query.
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            worst: self.worst.min(other.worst),
+            sum: self.sum + other.sum,
+        }
+    }
 }
 
 /// [`score_prepared`] for one item.
@@ -73,27 +102,43 @@ pub fn score(query: &str, item: &Item) -> Option<Score> {
 pub fn score_prepared(query: &Query, item: &Item) -> Option<Score> {
     let title = fold(&item.title);
     let keywords: Vec<String> = item.keywords.iter().map(|word| fold(word)).collect();
-    let mut total: Option<Score> = None;
-    for word in &query.words {
+    Score::of(query.words.iter().map(|word| {
         let on_title = classify(word, &title).map(|class| level(class, true));
         let on_keyword = keywords
             .iter()
             .filter_map(|keyword| classify(word, keyword))
             .max()
             .map(|class| level(class, false));
-        let level = on_title.max(on_keyword)?;
-        total = Some(match total {
-            None => Score {
-                worst: level,
-                sum: level.into(),
-            },
-            Some(Score { worst, sum }) => Score {
-                worst: worst.min(level),
-                sum: sum + u64::from(level),
-            },
-        });
+        on_title.max(on_keyword)
+    }))
+}
+
+/// [`score_prepared`] for the folded name of a file, but with less that counts as a match: a word
+/// must stand in the name as it is or, with `typos`, be the start of a word with one letter
+/// wrong, extra, missing or swapped. Initials and letters with others between them are no match.
+pub fn score_file(query: &Query, name: &str, typos: bool) -> Option<Score> {
+    Score::of(
+        query
+            .words
+            .iter()
+            .map(|word| Some(level(classify_file(word, name, typos)?, true))),
+    )
+}
+
+/// How well each word matches the folded name of a folder on the way to a file, by the rules of
+/// [`score_file`]. `best` has one place for each word, 0 for no match yet; a better match
+/// replaces what is there.
+pub fn match_folder(query: &Query, name: &str, typos: bool, best: &mut [u8]) {
+    for (word, best) in query.words.iter().zip(best) {
+        if let Some(class) = classify_file(word, name, typos) {
+            *best = level(class, false).max(*best);
+        }
     }
-    Some(total.unwrap_or(Score { worst: 0, sum: 0 }))
+}
+
+/// The score of a query from what [`match_folder`] found on the whole way.
+pub fn score_folders(best: &[u8]) -> Option<Score> {
+    Score::of(best.iter().map(|&level| (level > 0).then_some(level)))
 }
 
 /// The place of a match in the one order of all matches, from 1.
@@ -103,16 +148,8 @@ fn level(class: Class, on_title: bool) -> u8 {
 
 /// The best class of the folded `query` word in the folded `text`.
 fn classify(query: &str, text: &str) -> Option<Class> {
-    if text == query {
-        Some(Class::Whole)
-    } else if text.starts_with(query) {
-        Some(Class::Prefix)
-    } else if words(text).any(|word| word.starts_with(query)) {
-        Some(Class::WordPrefix)
-    } else if is_initials(query, text) {
-        Some(Class::Initials)
-    } else if text.contains(query) {
-        Some(Class::Substring)
+    if let Some(class) = classify_close(query, text) {
+        Some(class)
     } else if is_subsequence(query, text) {
         Some(Class::Subsequence)
     } else if has_one_typo(query, text) {
@@ -120,6 +157,40 @@ fn classify(query: &str, text: &str) -> Option<Class> {
     } else {
         None
     }
+}
+
+/// As [`classify`], by the rules of [`score_file`].
+fn classify_file(query: &str, text: &str, typos: bool) -> Option<Class> {
+    if text.contains(query) {
+        classify_close(query, text)
+    } else {
+        (typos && has_one_typo(query, text)).then_some(Class::Typo)
+    }
+}
+
+/// The best class from `Substring` up.
+fn classify_close(query: &str, text: &str) -> Option<Class> {
+    if text == query {
+        Some(Class::Whole)
+    } else if text.starts_with(query) {
+        Some(Class::Prefix)
+    } else if starts_a_word(query, text) {
+        Some(Class::WordPrefix)
+    } else if is_initials(query, text) {
+        Some(Class::Initials)
+    } else if text.contains(query) {
+        Some(Class::Substring)
+    } else {
+        None
+    }
+}
+
+/// The same as whether one of the [`words`] of `text` starts with `query`, but faster.
+fn starts_a_word(query: &str, text: &str) -> bool {
+    !query.starts_with(is_separator)
+        && text
+            .match_indices(query)
+            .any(|(at, _)| at == 0 || text[..at].ends_with(is_separator))
 }
 
 fn is_initials(query: &str, text: &str) -> bool {
@@ -132,29 +203,38 @@ fn is_subsequence(query: &str, text: &str) -> bool {
     query.chars().all(|c| letters.any(|letter| letter == c))
 }
 
-fn has_one_typo(query: &str, text: &str) -> bool {
-    let query: Vec<char> = query.chars().take(MAX_TYPO_LETTERS + 1).collect();
-    (MIN_TYPO_LETTERS..=MAX_TYPO_LETTERS).contains(&query.len())
-        && words(text).any(|word| starts_with_one_typo(&query, word))
+/// Whether a typo in this query word is forgiven.
+pub fn may_have_typo(word: &str) -> bool {
+    let letters = word.chars().take(MAX_TYPO_LETTERS + 1).count();
+    (MIN_TYPO_LETTERS..=MAX_TYPO_LETTERS).contains(&letters)
 }
 
-/// Whether `query` is the start of `word` (or all of it) but for one wrong, extra or swapped
-/// letter. The edit can always be placed at the first letter that differs, so what follows it
-/// must agree.
-fn starts_with_one_typo(query: &[char], word: &str) -> bool {
-    let word: Vec<char> = word.chars().take(query.len()).collect();
-    let same = query.iter().zip(&word).take_while(|(a, b)| a == b).count();
-    let (query, word) = (&query[same..], &word[same..]);
-    match (query, word) {
-        ([], _) => true,
-        ([a, b, query @ ..], [c, d, word @ ..]) if a == d && b == c && word.starts_with(query) => {
-            true
-        }
-        ([_, query @ ..], _) => {
-            word.starts_with(query)
-                || word
-                    .split_first()
-                    .is_some_and(|(_, word)| word.starts_with(query))
+fn has_one_typo(query: &str, text: &str) -> bool {
+    may_have_typo(query) && words(text).any(|word| starts_with_one_typo(query, word))
+}
+
+/// Whether `query` is the start of `word` (or all of it) but for one wrong, extra, missing or
+/// swapped letter. The edit can always be placed at the first letter that differs, so what
+/// follows it must agree.
+fn starts_with_one_typo(query: &str, word: &str) -> bool {
+    let (mut query, mut word) = (query.chars(), word.chars());
+    loop {
+        let (query_rest, word_rest) = (query.as_str(), word.as_str());
+        match (query.next(), word.next()) {
+            (None, _) => return true,
+            (Some(a), Some(b)) if a == b => {}
+            (Some(a), b) => {
+                let (query, word) = (query.as_str(), word.as_str());
+                let swapped = || {
+                    let query = b.and_then(|b| query.strip_prefix(b));
+                    let word = word.strip_prefix(a);
+                    query.zip(word).is_some_and(|(q, w)| w.starts_with(q))
+                };
+                let extra = word_rest.starts_with(query);
+                let wrong = b.is_some() && word.starts_with(query);
+                let missing = word.starts_with(query_rest);
+                return extra || wrong || missing || swapped();
+            }
         }
     }
 }
@@ -215,6 +295,7 @@ mod tests {
         assert_eq!(class("ёлка", "Елка"), Some(Class::Whole));
         assert_eq!(class("SLaCK", "sLAck"), Some(Class::Whole));
         assert_eq!(class("é", "Café"), Some(Class::Substring));
+        assert_eq!(class("muller", "Müller"), Some(Class::Whole));
     }
 
     #[test]
@@ -348,6 +429,7 @@ mod tests {
     #[test]
     fn a_query_of_punctuation_is_not_a_blank_one() {
         assert_eq!(titled("++", "Slack"), None);
+        assert_eq!(class("++", "Notepad ++"), Some(Class::Substring));
         assert!(titled("++", "Notepad++").is_some());
         assert!(titled("notepad++", "Notepad++").is_some());
     }

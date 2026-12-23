@@ -206,6 +206,21 @@ mod tests {
     }
 
     #[test]
+    fn titles_with_accents_go_among_those_without() {
+        let titles = [
+            "Dia",
+            "Éclair",
+            "Finder",
+            "Łatka",
+            "Mail",
+            "Гала",
+            "Ґанок",
+            "Гра",
+        ];
+        assert_eq!(sorted(&titles), titles);
+    }
+
+    #[test]
     fn titles_go_by_their_numbers() {
         let long = "9".repeat(60_000);
         let longer = format!("Run 1{long}");

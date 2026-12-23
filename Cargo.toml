@@ -57,7 +57,10 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features =
 futures = "0.3"
 # Plural categories (CLDR) for the UI texts; the same ICU4X version as the rest of the lock.
 icu_plurals = "=2.4.0"
-# Voice command matching: NFC and the mark category; already in the lock through idna.
+# Finds names with a typo in the launcher's file search; `safe_read` never reads past a name's end.
+frizbee = { version = "=0.13.0", default-features = false, features = ["safe_read"] }
+# Voice command matching: NFC and the mark category; already in the lock through idna. The
+# launcher's search folds names with it.
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = "=2.4.0"
 # Walks the folders of the launcher's file search on several threads; already in the lock through

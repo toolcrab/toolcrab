@@ -1,6 +1,7 @@
 //! The names, dates and sizes of the files in the folders the user chose. In memory only: nothing
 //! here is written to the disk, and no file is opened.
 
+pub mod find;
 pub mod kind;
 pub mod roots;
 pub mod skip;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::fold::fold;
 use kind::FileKind;
 use skip::SkipRule;
 
@@ -85,6 +87,28 @@ struct Block {
     rows: Vec<Row>,
     /// The names of `rows`, one after another.
     names: String,
+    /// The folded names that differ from the name, one after another.
+    folded: String,
+}
+
+impl Block {
+    fn name(&self, place: usize) -> &str {
+        piece(&self.names, &self.rows, place, |row| row.name_end)
+    }
+
+    /// The name in the form of [`fold`]; one that folds to nothing is given as it is.
+    fn folded(&self, place: usize) -> &str {
+        match piece(&self.folded, &self.rows, place, |row| row.folded_end) {
+            "" => self.name(place),
+            folded => folded,
+        }
+    }
+}
+
+/// The text of the row at `place` in `texts`, which holds those of all rows.
+fn piece<'a>(texts: &'a str, rows: &[Row], place: usize, end: impl Fn(&Row) -> u32) -> &'a str {
+    let start = place.checked_sub(1).map_or(0, |before| end(&rows[before]));
+    &texts[start as usize..end(&rows[place]) as usize]
 }
 
 #[derive(Debug)]
@@ -95,6 +119,8 @@ struct Row {
     parent: u32,
     /// Where its name ends in `Block::names`; it starts where the one before ends.
     name_end: u32,
+    /// As `name_end`, in `Block::folded`. A row without a text there folds to its name.
+    folded_end: u32,
     kind: FileKind,
     is_package: bool,
     cloud_only: bool,
@@ -134,15 +160,12 @@ impl RootFiles {
         let block = self.blocks.get(number / BLOCK)?;
         let place = number % BLOCK;
         let row = block.rows.get(place)?;
-        let start = match place {
-            0 => 0,
-            _ => block.rows[place - 1].name_end,
-        };
         Some(Entry {
             part: self,
             number: number as u32,
             row,
-            text: &block.names[start as usize..row.name_end as usize],
+            text: block.name(place),
+            folded: block.folded(place),
         })
     }
 
@@ -176,12 +199,18 @@ pub struct Entry<'a> {
     number: u32,
     row: &'a Row,
     text: &'a str,
+    folded: &'a str,
 }
 
 impl<'a> Entry<'a> {
     /// The name to show and to search in; not the exact one when that is not valid Unicode.
     pub fn text(&self) -> &'a str {
         self.text
+    }
+
+    /// [`Entry::text`] in the form of [`fold`].
+    pub fn folded(&self) -> &'a str {
+        self.folded
     }
 
     /// The name exactly as the system gives it.
@@ -354,6 +383,7 @@ impl RootFilesBuilder {
         if let Some(last) = self.part.blocks.last_mut() {
             last.rows.shrink_to_fit();
             last.names.shrink_to_fit();
+            last.folded.shrink_to_fit();
         }
         self.part.blocks.shrink_to_fit();
         self.part.folders.shrink_to_fit();
@@ -383,10 +413,12 @@ impl RootFilesBuilder {
         if number.is_multiple_of(BLOCK) {
             if let Some(full) = self.part.blocks.last_mut() {
                 full.names.shrink_to_fit();
+                full.folded.shrink_to_fit();
             }
             self.part.blocks.push(Block {
                 rows: Vec::with_capacity(BLOCK),
                 names: String::new(),
+                folded: String::new(),
             });
         }
         let text = name.to_string_lossy();
@@ -395,12 +427,17 @@ impl RootFilesBuilder {
         }
         if let Some(block) = self.part.blocks.last_mut() {
             block.names.push_str(&text);
+            let folded = fold(&text);
+            if folded != text {
+                block.folded.push_str(&folded);
+            }
             block.rows.push(Row {
                 modified: found.modified.unwrap_or(NO_DATE),
                 created: found.created.unwrap_or(NO_DATE),
                 size: found.size,
                 parent,
                 name_end: block.names.len() as u32,
+                folded_end: block.folded.len() as u32,
                 kind: found.kind,
                 is_package: found.is_package,
                 cloud_only: found.cloud_only,
@@ -482,6 +519,20 @@ mod tests {
 
         assert!(package.is_package() && !package.is_folder());
         assert_eq!((package.kind(), package.size()), (FileKind::Document, None));
+    }
+
+    #[test]
+    fn folded_names_stand_beside_the_names() {
+        let names = ["Счёт", "plain", "\u{200e}", "Résumé", "resume", "И\u{306}"];
+        let paths = names.map(|name| format!("/r/{name}"));
+        let part = part("/r", 9, &paths.each_ref().map(String::as_str));
+        let folded: Vec<_> = part.entries().map(|entry| entry.folded()).collect();
+        assert_eq!(
+            folded,
+            ["счет", "plain", "\u{200e}", "resume", "resume", "й"]
+        );
+        assert!(part.entries().map(|entry| entry.text()).eq(names));
+        assert_eq!(size_of::<Row>(), 40);
     }
 
     #[test]
