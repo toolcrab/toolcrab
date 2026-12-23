@@ -13,7 +13,7 @@ use super::super::fold::{fold, words};
 use super::super::score::{Query, Score, match_folder, may_have_typo, score_file, score_folders};
 use super::{BLOCK, Block, Entry, FileIndex, ROOT, RootFiles};
 
-/// The most files [`find`] gives.
+/// The most files [`find`] gives, not counting those opened before.
 pub const MAX_HITS: usize = 300;
 
 /// The most threads of one search.
@@ -29,17 +29,17 @@ pub struct Hit<'a> {
     pub score: Score,
 }
 
-/// The files whose name matches `text`, at most [`MAX_HITS`], best first: by score, then the later
-/// of the two dates, then name, then path. Nothing for a blank text.
+/// The files whose name matches `text`, best first: by score, then the later of the two dates, then
+/// name, then path. At most [`MAX_HITS`], and beside them all that match among the files at the
+/// paths `opened`. Nothing for a blank text.
 ///
 /// Every word must stand in the name, or start a word there that is written in the other script,
 /// Latin or Cyrillic. Only when no file has them all, one typo in each word of 4 letters or more
-/// is forgiven, but then only in the script it is typed in. When `text` holds a `/` (on Windows
+/// that is no number is forgiven, but then only in the script it is typed in. When `text` holds a `/` (on Windows
 /// also a `\`), what follows the last one is searched in the name and what comes before it in the
 /// names of the folders on the way to the file, from the top of the disk.
 ///
-/// `keep` tells which files may be found at all. The files at the paths `opened` are never cut
-/// off for better ones if they match. `wanted` is asked again and again, from several threads:
+/// `keep` tells which files may be found at all. `wanted` is asked again and again, from several threads:
 /// once it says no, the search stops and the answer is `None`.
 pub fn find<'a>(
     index: &'a FileIndex,
@@ -289,8 +289,7 @@ impl<'a> Best<'a> {
     }
 
     fn finish(mut self) -> Vec<Hit<'a>> {
-        keep_best(&mut self.opened, MAX_HITS);
-        keep_best(&mut self.hits, MAX_HITS - self.opened.len());
+        keep_best(&mut self.hits, MAX_HITS);
         self.hits.extend(self.opened);
         self.hits.sort_unstable_by(order);
         self.hits
@@ -314,6 +313,9 @@ fn order(a: &Hit, b: &Hit) -> Ordering {
         .then_with(|| a.entry.folded().cmp(b.entry.folded()))
         .then_with(|| a.entry.path().cmp(&b.entry.path()))
 }
+
+#[cfg(test)]
+mod measure;
 
 #[cfg(test)]
 mod tests {
@@ -490,6 +492,160 @@ mod tests {
     }
 
     #[test]
+    fn a_short_word_across_scripts_is_a_whole_word_beside_a_longer_one() {
+        for (text, name, found) in [
+            ("otchet za iyul", "Отчёт за июль 2024.pdf", true),
+            ("dogovor na arendu", "Договор на аренду.pdf", true),
+            ("отчет за июль", "otchet_za_iyul.pdf", true),
+            ("заявка в жек", "zayavka-v-zhek.pdf", true),
+            ("za otchet", "Отчёт за.pdf", true),
+            ("otchet za", "Отчёт заявка.pdf", false),
+            ("otchet za", "Отчёт за2.pdf", false),
+            ("otchet za", "Отчёт 2за.pdf", false),
+            ("otchet za", "Отчёт из-за.pdf", true),
+            ("отчет на", "otchet final.pdf", false),
+            ("otchet yo", "Отчёт е.pdf", false),
+            ("dogovor o", "Договор ООО.pdf", false),
+            ("отчет о", "otchet ooo.pdf", false),
+            ("kvitantsiya zh", "Квитанция ЖКХ.pdf", false),
+            ("mama i ya", "Мама и я.jpg", true),
+            ("отчет ь", "otchet.pdf", false),
+            ("za na", "за на.pdf", false),
+            ("za 2024", "за 2024.pdf", false),
+            ("lot no", "Лот но.pdf", false),
+            ("na dogovor", "на.pdf", false),
+        ] {
+            assert_eq!(finds(text, name), found, "{text} in {name}");
+        }
+    }
+
+    #[test]
+    fn a_short_word_across_scripts_needs_the_longer_one_beside_it_in_its_part() {
+        let index = index("/r", [file("/r/за отчёт/на", 0)]);
+        assert_eq!(all(&index, "za otchet/на").len(), 1);
+        assert!(all(&index, "otchet/na").is_empty());
+    }
+
+    #[test]
+    fn letters_that_melt_together_still_count() {
+        for (text, name, found) in [
+            ("ooo romashka", "Договор ООО Ромашка.pdf", true),
+            ("ооо", "ooo.pdf", true),
+            ("fio", "ФИО.xlsx", true),
+            ("фио", "fio.xlsx", true),
+            ("ooo", "Договор о доме.pdf", false),
+            ("био", "z2bio.tmp", false),
+            ("fio", "мои_ФИО2.xlsx", true),
+            ("ooo", "оо.pdf", false),
+            ("fio", "фе.pdf", false),
+            ("фио", "fee.pdf", false),
+            ("ель", "el camino.pdf", false),
+            ("yes", "ес.pdf", false),
+        ] {
+            assert_eq!(finds(text, name), found, "{text} in {name}");
+        }
+    }
+
+    #[test]
+    fn a_number_may_follow_a_whole_word_across_scripts() {
+        for (text, name, found) in [
+            ("foto", "Фото1.jpg", true),
+            ("plan", "План2.docx", true),
+            ("dom", "мой_Дом2.jpg", true),
+            ("фото", "foto1.jpg", true),
+            ("dom2", "Дом2.jpg", true),
+            ("dom2", "Дом21.jpg", false),
+            ("dom", "Домик1.jpg", false),
+            ("dom", "2024дом.jpg", true),
+            ("дом", "a7dom3.tmp", false),
+            ("дом", "dom3f9.tmp", false),
+            ("дом", "dom12-3f.tmp", true),
+        ] {
+            assert_eq!(finds(text, name), found, "{text} in {name}");
+        }
+    }
+
+    #[test]
+    fn a_number_gets_no_typo() {
+        for (text, name, found) in [
+            ("отчет 2025", "Отчёт 2024.pdf", false),
+            ("invoice 1235", "invoice 1234.pdf", false),
+            ("20245", "2024.pdf", false),
+            ("invocie 1234", "invoice 1234.pdf", true),
+            ("invocie 1235", "invoice 1234.pdf", false),
+            ("a12345", "a12346.pdf", true),
+        ] {
+            assert_eq!(finds(text, name), found, "{text} in {name}");
+        }
+    }
+
+    #[test]
+    fn a_soft_sign_before_o_is_found_with_and_without_a_y() {
+        for (cyrillic, latin) in [
+            ("Бульон", "bulyon"),
+            ("Бульон", "bulon"),
+            ("Батальон", "batalyon"),
+            ("Батальон", "batalon"),
+            ("Павильон", "pavilion"),
+            ("Сьогодні", "syohodni"),
+        ] {
+            let found = [finds(latin, cyrillic), finds(cyrillic, latin)];
+            assert_eq!(found, [true, true], "{cyrillic} and {latin}");
+        }
+    }
+
+    #[test]
+    fn an_apostrophe_does_not_end_a_word_across_scripts() {
+        for (text, name, found) in [
+            ("письмо", "pis'mo.pdf", true),
+            ("объявление", "ob'yavlenie.doc", true),
+            ("объявление", "ob’yavlenie.doc", true),
+            ("ob'yavlenie", "Объявление.doc", true),
+            ("ob’yavlenie", "Объявление.doc", true),
+            ("ob'yavlenie", "ob'yavlenie.doc", true),
+            ("ob'yavlenie", "Явление.doc", false),
+            ("комп'ютер", "kompyuter.jpg", true),
+            ("комп'ютер", "Комп'ютер.jpg", true),
+            ("иван", "ivan's photo.jpg", true),
+            ("dom", "дом'як.jpg", false),
+        ] {
+            assert_eq!(finds(text, name), found, "{text} in {name}");
+        }
+        let index = named(&["комп'ютер", "компютер 1"]);
+        let whole = all(&index, "kompyuter");
+        assert_eq!(paths(&whole), ["/r/комп'ютер", "/r/компютер 1"]);
+        let one = |name: &str| all(&named(&[name]), "kompyuter")[0].score;
+        assert_eq!(one("комп'ютер"), one("компютер"));
+        assert!(one("комп'ютер") > one("компютер 1"));
+    }
+
+    #[test]
+    fn a_row_stays_while_a_word_is_typed() {
+        for (text, name, from) in [
+            ("informatsiya", "Информация", 6),
+            ("vozdukh", "Воздух", 6),
+            ("tovarishch", "Товарищ", 6),
+            ("tovarisch", "Товарищ", 6),
+            ("solovyov", "Соловьёв", 6),
+            ("grigoriev", "Григорьев", 6),
+            ("batalyon", "Батальон", 6),
+            ("skidochnaya", "Скидочная", 6),
+            ("instruktsiya", "Инструкция", 6),
+        ] {
+            for end in from..=text.len() {
+                assert!(finds(&text[..end], name), "{}", &text[..end]);
+            }
+        }
+        for (text, name) in [
+            ("sok", "сох"),
+            ("pottery", "потерять"),
+            ("tovarisk", "Товарищ"),
+        ] {
+            assert!(!finds(text, name), "{text} in {name}");
+        }
+    }
+
+    #[test]
     fn no_typos_beside_a_match_across_scripts() {
         let index = named(&["договор", "dogovar"]);
         assert_eq!(paths(&all(&index, "dogovor")), ["/r/договор"]);
@@ -589,10 +745,36 @@ mod tests {
         assert!(!best.iter().any(|path| path.ends_with("airplane")));
 
         let hits = find(&["/r/old/airplane", "/r/old/other", "/gone/airplane"]);
-        assert_eq!(hits.len(), MAX_HITS);
-        assert_eq!(hits[..MAX_HITS - 1], best[..MAX_HITS - 1]);
-        assert_eq!(hits[MAX_HITS - 1], "/r/old/airplane");
-        assert_eq!(find(&[&best[0]]), best, "one of the best is not doubled");
+        assert_eq!(hits.len(), MAX_HITS + 1);
+        assert_eq!(hits[..MAX_HITS], best);
+        assert_eq!(hits[MAX_HITS], "/r/old/airplane");
+    }
+
+    #[test]
+    fn a_file_opened_before_is_not_shown_twice() {
+        let files = (0..2 * MAX_HITS as i64).map(|n| file(format!("/r/plan {n}"), n));
+        let index = index("/r", files);
+        let best = paths(&all(&index, "plan"));
+        let opened = HashSet::from([PathBuf::from(&best[0])]);
+        let hits = paths(&find(&index, "plan", &opened, &|_| true, &|| true).unwrap());
+        assert_eq!(hits.len(), MAX_HITS + 1);
+        assert_eq!(hits[..MAX_HITS], best);
+        assert_ne!(hits[MAX_HITS], best[0]);
+    }
+
+    #[test]
+    fn many_matching_files_opened_before_leave_room_for_the_others() {
+        let count = MAX_HITS + 50;
+        let old = (0..count).map(|n| format!("/r/old/airplane {n}"));
+        let opened: HashSet<PathBuf> = old.map(PathBuf::from).collect();
+        let mut files = many();
+        files.extend(opened.iter().map(|path| file(path, -9)));
+        let index = index("/r", files);
+        let hits = find(&index, "plan", &opened, &|_| true, &|| true).unwrap();
+        let is_opened = |hit: &&Hit| opened.contains(&hit.entry.path());
+        assert_eq!(hits.iter().filter(is_opened).count(), count);
+        assert_eq!(hits.len(), count + MAX_HITS);
+        assert!(hits.is_sorted_by(|a, b| order(a, b).is_le()));
     }
 
     #[test]
@@ -655,6 +837,32 @@ mod tests {
     }
 
     #[test]
+    fn a_search_in_folders_that_is_no_longer_wanted_stops() {
+        let count = 3 * BLOCK;
+        let files = (0..count).map(|n| file(format!("/r/folder {n}/plan"), 0));
+        let index = index("/r", files);
+        // One question for each block of folders and of files; the root is a folder too.
+        let folders = index.parts()[0].folders.len();
+        let in_folders = (1..folders).filter(|n| n.is_multiple_of(BLOCK)).count();
+        let asked_in_all = in_folders + count.div_ceil(BLOCK);
+        assert!(in_folders > 1);
+        for (text, passes) in [("folder/plan", 1), ("folder/plxn", 2)] {
+            let asked_in_all = passes * asked_in_all;
+            for limit in [0, 1, in_folders, asked_in_all - 1, asked_in_all] {
+                let asked = AtomicUsize::new(0);
+                let wanted = || asked.fetch_add(1, atomic::Ordering::Relaxed) < limit;
+                let hits = find(&index, text, &HashSet::new(), &|_| true, &wanted);
+                assert_eq!(hits.is_some(), limit == asked_in_all, "{text} {limit}");
+                let asked = asked.into_inner();
+                assert!(asked <= limit + MAX_THREADS, "{text} {limit}: {asked}");
+                if limit < in_folders {
+                    assert_eq!(asked, limit + 1, "stops among the folders");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn names_of_every_length_match_with_and_without_a_typo() {
         for letters in ["abcdefghij", "абвгдежзик"] {
             for length in (1..=300).chain([1000, 5000]) {
@@ -690,9 +898,20 @@ mod tests {
             "a ".repeat(50_000),
             "a/".repeat(50_000),
         ];
-        let odd = ["...", "🦀🦀x🦀🦀", "👩‍💻👩‍💻", "\u{0}", "\u{301}", "~/", "-/-"];
-        for text in long.iter().map(String::as_str).chain(odd) {
+        for text in &long {
             let _ = all(&index, text);
+        }
+        for (text, expected) in [
+            ("...", &[][..]),
+            ("~/", &[]),
+            ("-/-", &[]),
+            ("+/+", &["/r/++", "/r/c++ notes"]),
+            ("🦀🦀x🦀🦀", &["/r/🦀🦀🦀🦀🦀"]),
+            ("👩‍💻👩‍💻", &[]),
+            ("\u{0}", &[]),
+            ("\u{301}", &[]),
+        ] {
+            assert_eq!(paths(&all(&index, text)), expected, "{text:?}");
         }
         assert!(all(&FileIndex::default(), "a").is_empty());
         assert!(all(&self::index("/r", []), "aaaa").is_empty());

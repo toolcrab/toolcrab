@@ -7,7 +7,7 @@
 
 use super::Item;
 use super::fold::{fold, is_separator, words};
-use super::translit::Translit;
+use super::translit::{Translit, is_apostrophe};
 
 /// Letters a query word needs before a typo in it is forgiven.
 const MIN_TYPO_LETTERS: usize = 4;
@@ -55,22 +55,33 @@ pub struct Query {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Word {
     text: String,
+    /// Of the whole word as typed: that of `ob'yavlenie` for both `ob` and `yavlenie`.
     translit: Option<Translit>,
 }
 
 impl Query {
     pub fn new(text: &str) -> Self {
         let text = fold(&text.chars().take(MAX_QUERY_CHARS).collect::<String>());
-        let word = |text: &str| Word {
-            translit: Translit::new(text),
-            text: text.to_string(),
-        };
-        let mut words: Vec<Word> = words(&text).map(word).collect();
-        if words.is_empty() {
-            // Only punctuation, such as "++": taken as typed, not as a blank query.
-            words = text.split_whitespace().map(word).collect();
+        let typed = || text.split(|c| is_separator(c) && !is_apostrophe(c));
+        let has_long =
+            typed().any(|word| Translit::new(word).is_some_and(|word| word.may_lead_short()));
+        let mut all: Vec<Word> = Vec::new();
+        for typed in typed() {
+            let short = || Translit::short(typed).filter(|_| has_long);
+            let translit = Translit::new(typed).or_else(short);
+            all.extend(words(typed).map(|word| Word {
+                text: word.to_string(),
+                translit: translit.clone(),
+            }));
         }
-        Self { words }
+        if all.is_empty() {
+            // Only punctuation, such as "++": taken as typed, not as a blank query.
+            all.extend(text.split_whitespace().map(|word| Word {
+                text: word.to_string(),
+                translit: None,
+            }));
+        }
+        Self { words: all }
     }
 
     /// The folded words, which must all match.
@@ -126,8 +137,9 @@ pub fn score_prepared(query: &Query, item: &Item) -> Option<Score> {
 
 /// [`score_prepared`] for the folded name of a file, but with less that counts as a match: a word
 /// must stand in the name as it is or start a word there that is written in the other script,
-/// Latin or Cyrillic. With `typos` it must instead stand there as it is or be the start of a word
-/// with one letter wrong, extra, missing or swapped. Initials and letters with others between
+/// Latin or Cyrillic (one of 1 or 2 letters must be that word, and needs a longer one beside it).
+/// With `typos` it must instead stand there as it is or be the start of a word with one letter
+/// wrong, extra, missing or swapped, but for a number. Initials and letters with others between
 /// them are no match.
 pub fn score_file(query: &Query, name: &str, typos: bool) -> Option<Score> {
     Score::of(
@@ -179,7 +191,7 @@ fn level_in_file(word: &Word, text: &str, typos: bool, on_title: bool) -> Option
     let direct = if text.contains(query) {
         classify_close(query, text)
     } else {
-        (typos && has_one_typo(query, text)).then_some(Class::Typo)
+        (typos && may_have_typo(query) && has_one_typo(query, text)).then_some(Class::Typo)
     };
     let across = (word.translit.as_ref())
         .filter(|_| !typos)
@@ -236,14 +248,19 @@ fn is_subsequence(query: &str, text: &str) -> bool {
     query.chars().all(|c| letters.any(|letter| letter == c))
 }
 
-/// Whether a typo in this query word is forgiven.
+/// Whether a typo in this query word is forgiven in the name of a file. In a number it is not:
+/// `report 2025` is not `report 2024`.
 pub fn may_have_typo(word: &str) -> bool {
+    has_typo_length(word) && !word.chars().all(char::is_numeric)
+}
+
+fn has_typo_length(word: &str) -> bool {
     let letters = word.chars().take(MAX_TYPO_LETTERS + 1).count();
     (MIN_TYPO_LETTERS..=MAX_TYPO_LETTERS).contains(&letters)
 }
 
 fn has_one_typo(query: &str, text: &str) -> bool {
-    may_have_typo(query) && words(text).any(|word| starts_with_one_typo(query, word))
+    has_typo_length(query) && words(text).any(|word| starts_with_one_typo(query, word))
 }
 
 /// Whether `query` is the start of `word` (or all of it) but for one wrong, extra, missing or
@@ -350,6 +367,21 @@ mod tests {
             score("nautilus folder", &files).is_some(),
             "words of two different keywords"
         );
+    }
+
+    #[test]
+    fn an_app_is_not_found_across_scripts() {
+        for (query, name) in [("dogovor", "Договор"), ("договор", "Dogovor")] {
+            assert_eq!(titled(query, name), None, "{query}");
+            assert_eq!(score(query, &item("k", "Zzz", &[name])), None, "{query}");
+            assert!(titled(name, name).is_some());
+        }
+        assert_eq!(titled("dogovor na dom", "Договор на дом"), None);
+    }
+
+    #[test]
+    fn a_typo_in_a_number_of_an_app_is_forgiven() {
+        assert_eq!(class("2025", "Office 2024"), Some(Class::Typo));
     }
 
     #[test]
