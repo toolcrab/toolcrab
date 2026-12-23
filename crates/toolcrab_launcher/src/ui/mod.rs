@@ -487,7 +487,9 @@ impl LauncherSection {
                     .update(cx, |search, cx| search.set_value(text, window, cx));
                 let query = self.search.read(cx).value().to_string();
                 self.search_for(query, cx);
-                self.guard.hold_replaced(cx.background_executor().now());
+                let keys = self.tiles.iter().map(|tile| tile.key.as_str());
+                self.guard
+                    .hold_replaced(keys, cx.background_executor().now());
             }
             Err(reason) => self.phrase_reason = Some(reason),
         }
@@ -525,9 +527,9 @@ impl LauncherSection {
         if !ended || !self.query.trim().is_empty() {
             tiles = logic::in_place(&self.tiles, tiles, &self.snapshot, &self.actions);
         }
-        if logic::must_hold(&self.tiles, self.selected, &tiles, self.columns) {
-            self.guard.hold_replaced(cx.background_executor().now());
-        }
+        let keys = logic::keys_to_hold(&self.tiles, self.selected, &tiles, self.columns);
+        self.guard
+            .hold_replaced(keys, cx.background_executor().now());
         self.selected = logic::kept_selection(&self.tiles, self.selected, &tiles);
         self.tiles = tiles;
         self.lay_out();
@@ -2183,7 +2185,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_tile_that_lands_before_one_not_selected_holds_them_all(cx: &mut TestAppContext) {
+    fn a_tile_that_lands_before_one_not_selected_leaves_the_selected_one_free(
+        cx: &mut TestAppContext,
+    ) {
         let mut rig = Rig::ready("launcher-ui-lands-between", Presentation::Window, cx);
         three_toggles(&mut rig);
         let (_, selected, before) = rig.state();
@@ -2197,11 +2201,72 @@ mod tests {
         assert_eq!(keys[1], "action:fake.new");
         let (x, y) = first_row(1, 0);
         rig.click(x, y);
+        assert!(rig.ran().is_empty(), "it landed under the pointer");
         rig.keys("enter");
-        assert!(rig.ran().is_empty());
+        assert_eq!(rig.ran(), ["fake.a"], "it kept its place");
         rig.advance(OPEN_GUARD);
         rig.click(x, y);
+        assert_eq!(rig.ran(), ["fake.a", "fake.new"]);
+    }
+
+    #[gpui::test]
+    fn a_tile_that_took_the_place_of_another_or_came_last_runs_only_later(cx: &mut TestAppContext) {
+        for (name, went, place) in [
+            ("launcher-ui-took-place", Some(2), 2),
+            ("launcher-ui-came-last", None, 3),
+        ] {
+            let mut rig = Rig::ready(name, Presentation::Window, cx);
+            three_toggles(&mut rig);
+            rig.fake(|fake| {
+                went.map(|index| fake.offered.remove(index));
+                fake.offered.push(action("fake.new", "Mute x", Some(false)));
+            });
+            assert_eq!(rig.state().2[place], "action:fake.new", "{name}");
+            let (x, y) = first_row(place % 3, 0);
+            let y = y + (place / 3) as f32 * (logic::TILE_HEIGHT + logic::TILE_GAP);
+            rig.click(x, y);
+            assert!(rig.ran().is_empty(), "{name}");
+            let (other_x, other_y) = first_row(1, 0);
+            rig.click(other_x, other_y);
+            assert_eq!(rig.ran(), ["fake.b"], "{name}: it kept its place");
+            rig.advance(OPEN_GUARD - Duration::from_millis(1));
+            rig.click(x, y);
+            assert_eq!(rig.ran().len(), 1, "{name}");
+            rig.advance(Duration::from_millis(1));
+            rig.click(x, y);
+            assert_eq!(rig.ran(), ["fake.b", "fake.new"], "{name}");
+        }
+    }
+
+    #[gpui::test]
+    fn typing_frees_a_tile_that_came_by_itself(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-came-typed", Presentation::Window, cx);
+        three_toggles(&mut rig);
+        rig.fake(|fake| {
+            let new = action("fake.new", "Mute x", Some(false));
+            fake.offered.push(new);
+        });
+        rig.keys("right right right enter");
+        assert!(rig.ran().is_empty(), "held");
+        rig.window.simulate_input(" x");
+        assert_eq!(rig.state().2, ["action:fake.new"]);
+        rig.keys("enter");
         assert_eq!(rig.ran(), ["fake.new"]);
+    }
+
+    #[gpui::test]
+    fn a_change_that_moves_nothing_keeps_the_hold_of_a_phrase(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-then-came", cx);
+        rig.click_mic();
+        rig.hears(&fake, heard("Siri"));
+        rig.fake(|fake| fake.offered = vec![action("fake.new", "Siri x", None)]);
+        let keys = rig.state().2;
+        assert_eq!(keys, ["com.siri.one", "com.siri.two", "action:fake.new"]);
+        rig.keys("enter");
+        assert!(rig.launched().is_empty() && rig.ran().is_empty());
+        rig.advance(OPEN_GUARD);
+        rig.keys("enter");
+        assert_eq!(rig.launched(), ["com.siri.one"]);
     }
 
     #[gpui::test]

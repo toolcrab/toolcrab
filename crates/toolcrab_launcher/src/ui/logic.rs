@@ -203,10 +203,10 @@ impl Tile {
 #[derive(Debug, Default)]
 pub struct Guard {
     every: Option<Instant>,
-    /// Like `every`, until the user changes the list.
-    replaced: Option<Instant>,
     /// By `Tile::key`, so a tile and its second one under another heading are held together.
     tiles: Vec<(String, Instant)>,
+    /// Like `tiles`, until the user changes the list. A key held again is in it twice.
+    replaced: Vec<(String, Instant)>,
     /// The `Tile::key`s whose opening has not ended.
     pending: Vec<String>,
 }
@@ -217,14 +217,17 @@ impl Guard {
         self.every = Some(now);
     }
 
-    /// Holds every tile from `now`: the list changed by itself ([`must_hold`]).
-    pub fn hold_replaced(&mut self, now: Instant) {
-        self.replaced = Some(now);
+    /// Holds the tiles of `keys` from `now`: the list changed by itself ([`keys_to_hold`]). Those
+    /// an earlier change holds stay held for their own time.
+    pub fn hold_replaced<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>, now: Instant) {
+        self.replaced.retain(|(_, at)| in_guard(*at, now));
+        let held = keys.into_iter().map(|key| (key.to_string(), now));
+        self.replaced.extend(held);
     }
 
     /// Ends what `hold_replaced` began: the user made a new list. What ran stays held.
     pub fn release_replaced(&mut self) {
-        self.replaced = None;
+        self.replaced.clear();
     }
 
     /// Holds only the tiles of `key` from `now`: the others kept their places.
@@ -251,12 +254,9 @@ impl Guard {
         if self.pending.iter().any(|other| other == key) {
             return true;
         }
-        let own = self.tiles.iter().find(|(other, _)| other == key);
-        self.every
-            .into_iter()
-            .chain(self.replaced)
-            .chain(own.map(|(_, at)| *at))
-            .any(|at| in_guard(at, now))
+        let mut own = self.tiles.iter().chain(&self.replaced);
+        self.every.is_some_and(|at| in_guard(at, now))
+            || own.any(|(other, at)| other == key && in_guard(*at, now))
     }
 }
 
@@ -689,26 +689,33 @@ pub fn selection_replaced(old: &[Tile], selected: usize, new: &[Tile]) -> bool {
         .is_some_and(|(before, now)| !now.is(before))
 }
 
-/// Whether every tile must be held ([`Guard::hold_replaced`]) when the tiles `old`, in rows of
-/// `columns` with the one at `selected` selected, become `new` without the user's doing: a tile of
-/// both stands at another place, there were none before, or [`selection_replaced`]. Not to be
+/// The `Tile::key`s to hold ([`Guard::hold_replaced`]) when the tiles `old`, in rows of `columns`
+/// with the one at `selected` selected, become `new` without the user's doing: of the tiles the
+/// user has not seen at their places, and of the one a [`selection_replaced`] lands on. Not to be
 /// asked for a list the user made by typing or by a filter.
-pub fn must_hold(old: &[Tile], selected: usize, new: &[Tile], columns: usize) -> bool {
-    if old.is_empty() {
-        return !new.is_empty();
-    }
+pub fn keys_to_hold<'a>(
+    old: &[Tile],
+    selected: usize,
+    new: &'a [Tile],
+    columns: usize,
+) -> Vec<&'a str> {
     let (old_rows, new_rows) = (rows(old, columns, None), rows(new, columns, None));
     let pairs = old_rows.iter().zip(&new_rows);
     let same_rows = pairs.take_while(|(old, new)| old == new).count();
+    // Under the same rows, the same place in the list is the same place on the screen.
     let stays = |place: usize| {
         let row = row_of(&old_rows, place);
         row == row_of(&new_rows, place) && row.is_some_and(|row| row <= same_rows)
     };
-    let moved = |(place, tile): (usize, &Tile)| match new.get(place) {
-        Some(other) if other.is(tile) => !stays(place),
-        _ => new.iter().any(|other| other.is(tile)),
+    let landed = selection_replaced(old, selected, new).then(|| kept_selection(old, selected, new));
+    let is_seen = |place: usize, tile: &Tile| {
+        old.get(place).is_some_and(|before| before.is(tile)) && stays(place)
     };
-    selection_replaced(old, selected, new) || old.iter().enumerate().any(moved)
+    new.iter()
+        .enumerate()
+        .filter(|(place, tile)| landed == Some(*place) || !is_seen(*place, tile))
+        .map(|(_, tile)| tile.key.as_str())
+        .collect()
 }
 
 /// Whether the user should hear that the opening which ended with `result` failed; `None`: what
@@ -1394,22 +1401,41 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         let mut guard = Guard::default();
         guard.release_replaced();
-        guard.hold_replaced(start);
+        guard.hold_replaced(["a"], start);
         assert!(guard.holds("a", at(599)) && !guard.holds("a", at(600)));
+        assert!(!guard.holds("b", start), "only what it was given");
         guard.release_replaced();
         assert!(!guard.holds("a", start));
 
         guard.hold("a", start);
-        guard.hold_replaced(at(100));
+        guard.hold_replaced(["a", "b"], at(100));
         assert!(guard.holds("b", at(100)));
         guard.release_replaced();
         assert!(guard.holds("a", at(100)) && !guard.holds("b", at(100)));
 
         guard.hold_every(at(200));
-        guard.hold_replaced(at(300));
+        guard.hold_replaced(["b"], at(300));
         assert!(guard.holds("b", at(899)), "the later of the two");
         guard.release_replaced();
         assert!(guard.holds("b", at(799)) && !guard.holds("b", at(800)));
+    }
+
+    #[test]
+    fn a_second_change_of_the_list_leaves_the_holds_of_the_first() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut guard = Guard::default();
+        guard.hold_replaced(["x"], start);
+        guard.hold_replaced(["y"], at(100));
+        guard.hold_replaced([], at(200));
+        assert!(guard.holds("x", at(599)) && !guard.holds("x", at(600)));
+        assert!(guard.holds("y", at(699)) && !guard.holds("y", at(700)));
+
+        guard.hold_replaced(["y"], at(500));
+        assert!(guard.holds("y", at(1099)), "held again from the later time");
+        assert!(!guard.holds("y", at(1100)));
+        guard.hold_replaced(["z"], at(1100));
+        assert_eq!(guard.replaced.len(), 1, "what ended is dropped");
     }
 
     #[test]
@@ -1719,7 +1745,11 @@ mod tests {
         let new = shown(&[], &found, Filter::Files, "repo");
         assert_eq!(kept_selection(&old, 1, &new), 2, "report 2");
         assert!(!selection_replaced(&old, 1, &new));
-        assert!(must_hold(&old, 1, &new, 1), "it moved");
+        assert_eq!(
+            keys_to_hold(&old, 1, &new, 1),
+            [&new[0].key, &new[1].key, &new[2].key],
+            "one came, two moved"
+        );
 
         let placed = in_place(&old, new, &scanned(&[]), &[]);
         assert_eq!(titles(&placed), ["repo", "report 2", "report 3"]);
@@ -1778,28 +1808,35 @@ mod tests {
     }
 
     #[test]
-    fn a_list_that_changed_by_itself_is_held_when_a_tile_moved() {
+    fn of_a_list_that_changed_by_itself_the_tiles_not_seen_at_their_places_are_held() {
         let old = group(Group::Matches, &["a", "b", "c"]);
         let new = |keys: &[&str]| group(Group::Matches, keys);
         for (selected, keys, held, why) in [
-            (0, &["a", "b", "c"][..], false, "as it was"),
-            (0, &["a", "x", "b", "c"], true, "before one not selected"),
-            (2, &["x", "a", "b", "c"], true, "before the selected one"),
-            (0, &["a", "b", "c", "x"], false, "behind them all"),
-            (1, &["a", "b"], false, "the last one went"),
-            (2, &["a", "b"], true, "the selected one went"),
-            (0, &["a", "c"], true, "one before another went"),
-            (0, &["a", "c", "b"], true, "two changed places"),
-            (0, &[], false, "nothing to run"),
+            (0, &["a", "b", "c"][..], &[][..], "as it was"),
+            (0, &["a", "x", "b", "c"], &["x", "b", "c"], "after a"),
+            (2, &["x", "a", "b", "c"], &["x", "a", "b", "c"], "first"),
+            (0, &["a", "b", "c", "x"], &["x"], "behind them all"),
+            (0, &["a", "b", "x"], &["x"], "in the place of another"),
+            (1, &["a", "b"], &[], "the last one went"),
+            (2, &["a", "b"], &["b"], "the selected one went"),
+            (1, &["a", "x", "c"], &["x"], "the selected one was replaced"),
+            (0, &["a", "c"], &["c"], "one before another went"),
+            (0, &["a", "c", "b"], &["c", "b"], "two changed places"),
+            (0, &[], &[], "nothing to run"),
         ] {
-            assert_eq!(must_hold(&old, selected, &new(keys), 3), held, "{why}");
+            for columns in 1..5 {
+                let new = new(keys);
+                let found = keys_to_hold(&old, selected, &new, columns);
+                assert_eq!(found, held, "{why}, {columns}");
+            }
         }
-        assert!(must_hold(&[], 0, &old, 3), "there was none");
-        assert!(!must_hold(&[], 0, &[], 3));
+        assert_eq!(keys_to_hold(&[], 0, &old, 3), ["a", "b", "c"]);
+        assert!(keys_to_hold(&[], 0, &[], 3).is_empty());
 
         let mut retitled = old.clone();
         retitled[1].title = "Other".into();
-        assert!(!must_hold(&old, 0, &retitled, 3), "the same tiles");
+        let held = keys_to_hold(&old, 0, &retitled, 3);
+        assert!(held.is_empty(), "the same tiles");
     }
 
     #[test]
@@ -1811,12 +1848,23 @@ mod tests {
         new.extend(group(Group::WeakMatches, &["w"]));
         assert!(new[2].is(&old[2]));
         for columns in 1..4 {
-            assert!(must_hold(&old, 0, &new, columns), "{columns}");
+            let held = keys_to_hold(&old, 0, &new, columns);
+            assert_eq!(held, [&new[1].key, "w"], "{columns}");
         }
+        let old = group(Group::All, &["a", "b"]);
+        let mut new = group(Group::MostUsed, &["m"]);
+        new.extend(group(Group::All, &["b"]));
+        assert!(new[1].is(&old[1]));
+        for columns in 1..4 {
+            let held = keys_to_hold(&old, 0, &new, columns);
+            assert_eq!(held, ["m", "b"], "under one heading more, {columns}");
+        }
+
         let mut under = group(Group::Matches, &["a", "b"]);
         let first = under.clone();
         under.push(file_tile(&file("x", "x")));
-        assert!(!must_hold(&first, 0, &under, 3), "files under them all");
+        let held = keys_to_hold(&first, 0, &under, 3);
+        assert_eq!(held, [&under[2].key], "files under them all");
     }
 
     #[test]
@@ -1832,6 +1880,7 @@ mod tests {
             assert!(guard.holds("a", now) && guard.holds("b", now));
             assert!(!guard.holds("c", now), "the others are free");
         }
+        guard.hold_replaced(["a"], start);
         guard.release_replaced();
         guard.hold("c", late);
         assert!(guard.holds("a", late), "neither a new list nor another run");
