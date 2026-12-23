@@ -2,16 +2,18 @@
 //! keyboard selection moves, and the line shown instead of tiles.
 
 use std::ops::Range;
-use std::sync::{Arc, LazyLock};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use toolcrab_ui::feature::Action;
 use toolcrab_ui::phrase::Mic;
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
+use crate::service::files::find::score_paths;
 use crate::service::files::search::{FileResults, FileRow};
 use crate::service::launcher::{OpenError, Snapshot};
-use crate::service::score::{Query, Score, match_folder, score_folders, score_prepared};
+use crate::service::score::{Query, Score, score_prepared};
 use crate::service::usage::Usage;
 use crate::service::{FILE_KEY, Item, SourceId, action_key, file_key, rank};
 
@@ -140,14 +142,18 @@ pub struct Tile {
 }
 
 impl Tile {
-    fn of_file(row: &FileRow) -> Self {
+    /// The tile of `row` with `score`, that for the text it is shown for.
+    fn of_file(row: &FileRow, score: Score) -> Self {
         // `Debug` keeps apart the names that are not valid Unicode.
         let key = file_key(&row.path).unwrap_or_else(|| format!("{FILE_KEY}{:?}", row.path));
         Self {
             group: Group::Files,
             key,
             title: row.name.clone(),
-            kind: TileKind::File(Arc::new(row.clone())),
+            kind: TileKind::File(Arc::new(FileRow {
+                score,
+                ..row.clone()
+            })),
         }
     }
 
@@ -192,8 +198,8 @@ impl Tile {
     }
 }
 
-/// The tiles that ignore a click or Enter for [`OPEN_GUARD`], so a double click or a late press
-/// runs nothing twice and nothing that took the place of another tile.
+/// The tiles that ignore a click or Enter, for [`OPEN_GUARD`] or until their opening ends, so a
+/// double click or a late press runs nothing twice and nothing that took the place of another tile.
 #[derive(Debug, Default)]
 pub struct Guard {
     every: Option<Instant>,
@@ -201,6 +207,8 @@ pub struct Guard {
     replaced: Option<Instant>,
     /// By `Tile::key`, so a tile and its second one under another heading are held together.
     tiles: Vec<(String, Instant)>,
+    /// The `Tile::key`s whose opening has not ended.
+    pending: Vec<String>,
 }
 
 impl Guard {
@@ -209,7 +217,7 @@ impl Guard {
         self.every = Some(now);
     }
 
-    /// Holds every tile from `now`: by itself, another tile became the selected one.
+    /// Holds every tile from `now`: the list changed by itself ([`must_hold`]).
     pub fn hold_replaced(&mut self, now: Instant) {
         self.replaced = Some(now);
     }
@@ -226,7 +234,23 @@ impl Guard {
         self.tiles.push((key.to_string(), now));
     }
 
+    /// Holds the tiles of `key` for any time, until [`Guard::release_pending`]: their opening is
+    /// under way.
+    pub fn hold_pending(&mut self, key: &str) {
+        if !self.pending.iter().any(|other| other == key) {
+            self.pending.push(key.to_string());
+        }
+    }
+
+    /// The opening of `key` ended, well or not. What else holds its tiles stays.
+    pub fn release_pending(&mut self, key: &str) {
+        self.pending.retain(|other| other != key);
+    }
+
     pub fn holds(&self, key: &str, now: Instant) -> bool {
+        if self.pending.iter().any(|other| other == key) {
+            return true;
+        }
         let own = self.tiles.iter().find(|(other, _)| other == key);
         self.every
             .into_iter()
@@ -323,43 +347,36 @@ pub fn asks_files(filter: Filter, text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() >= least
 }
 
-/// The files shown for `query` under `filter`, in the order of the answer: none unless it answers
-/// the newest request and this very text; among other matches only the first good ones.
-fn file_rows<'a>(
-    answer: &'a FileAnswer,
-    filter: Filter,
-    query: &str,
-) -> impl Iterator<Item = &'a FileRow> + use<'a> {
-    let results = &answer.results;
-    let is_current = results.generation == answer.newest && results.text == query;
-    let rows = match asks_files(filter, query) && is_current {
-        true => &results.rows[..],
-        false => &[],
+impl FileAnswer {
+    /// Whether it answers the newest request and this very text.
+    fn is_for(&self, query: &str) -> bool {
+        self.results.generation == self.newest && self.results.text == query
+    }
+}
+
+/// The files shown for `query` under `filter`, in the order of the answer, each with its score for
+/// `query`; among other matches only the first good ones. While `answer` is that of another request
+/// or text, those of its files that match `query` too.
+fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'a FileRow, Score)> {
+    if !asks_files(filter, query) {
+        return Vec::new();
+    }
+    let rows = &answer.results.rows;
+    let scores = if answer.is_for(query) {
+        rows.iter().map(|row| Some(row.score)).collect()
+    } else {
+        let paths: Vec<&Path> = rows.iter().map(|row| row.path.as_path()).collect();
+        score_paths(query, &paths)
     };
-    let among_others = filter == Filter::All;
-    rows.iter()
-        .filter(move |row| !among_others || is_good(row.score))
-        .take(if among_others {
-            MAX_FILES_IN_ALL
-        } else {
-            usize::MAX
-        })
+    let matching = rows.iter().zip(scores);
+    let matching = matching.filter_map(|(row, score)| Some((row, score?)));
+    if filter == Filter::All {
+        let good = matching.filter(|(_, score)| score.is_good());
+        good.take(MAX_FILES_IN_ALL).collect()
+    } else {
+        matching.collect()
+    }
 }
-
-/// Whether `score` is that of a good match: every word of the text stands somewhere as typed or in
-/// the other script, or is made of initials. It is weak when one of them has only its letters in
-/// order, with others between them, or has a typo.
-fn is_good(score: Score) -> bool {
-    WEAKEST_GOOD.is_some_and(|weakest| score >= weakest)
-}
-
-/// The lowest of all good scores: one word, in the other script, inside a word of a folder's name.
-/// The worst word decides a score first, so every weak one is lower, whatever its other words are.
-static WEAKEST_GOOD: LazyLock<Option<Score>> = LazyLock::new(|| {
-    let mut best = [0];
-    match_folder(&Query::new("otchet"), "xотчет", false, &mut best);
-    score_folders(&best)
-});
 
 /// The tiles `filter` lets through for `query` by `usage` at `now` (`Launcher::unix_now`), group
 /// after group: the good matches in rank order, the files of `answer`, the weak matches; for a
@@ -393,12 +410,13 @@ pub fn tiles(
     if !query.trim().is_empty() {
         let matches = rank::ranked(query, items, usage, now);
         let prepared = Query::new(query);
-        let good =
-            matches.partition_point(|item| score_prepared(&prepared, item).is_some_and(is_good));
+        let good = matches
+            .partition_point(|item| score_prepared(&prepared, item).is_some_and(Score::is_good));
         let (good, weak) = matches.split_at(good);
         let good = good.iter().map(|item| tile(Group::Matches, item));
         let weak = weak.iter().map(|item| tile(Group::WeakMatches, item));
-        let files = file_rows(answer, filter, query).map(Tile::of_file);
+        let files = file_rows(answer, filter, query).into_iter();
+        let files = files.map(|(row, score)| Tile::of_file(row, score));
         return good.chain(files).chain(weak).collect();
     }
     if filter == Filter::Actions {
@@ -513,6 +531,20 @@ pub fn state_line(
     } else {
         Some(StateLine::NoMatch(filter))
     }
+}
+
+/// `line`, what [`state_line`] gave for the same arguments, but for one that says nothing was found
+/// while `answer` is not yet that for `query`: files may still come.
+pub fn settled_line(
+    line: Option<StateLine>,
+    files: FileState,
+    answer: &FileAnswer,
+    filter: Filter,
+    query: &str,
+) -> Option<StateLine> {
+    let answers = matches!(files, FileState::Reading | FileState::Ready);
+    let is_waiting = answers && asks_files(filter, query) && !answer.is_for(query);
+    line.filter(|line| !(is_waiting && matches!(line, StateLine::NoMatch(_))))
 }
 
 /// `tiles` in rows of at most `columns`, a file always in one of its own, then the `state` line;
@@ -657,6 +689,28 @@ pub fn selection_replaced(old: &[Tile], selected: usize, new: &[Tile]) -> bool {
         .is_some_and(|(before, now)| !now.is(before))
 }
 
+/// Whether every tile must be held ([`Guard::hold_replaced`]) when the tiles `old`, in rows of
+/// `columns` with the one at `selected` selected, become `new` without the user's doing: a tile of
+/// both stands at another place, there were none before, or [`selection_replaced`]. Not to be
+/// asked for a list the user made by typing or by a filter.
+pub fn must_hold(old: &[Tile], selected: usize, new: &[Tile], columns: usize) -> bool {
+    if old.is_empty() {
+        return !new.is_empty();
+    }
+    let (old_rows, new_rows) = (rows(old, columns, None), rows(new, columns, None));
+    let pairs = old_rows.iter().zip(&new_rows);
+    let same_rows = pairs.take_while(|(old, new)| old == new).count();
+    let stays = |place: usize| {
+        let row = row_of(&old_rows, place);
+        row == row_of(&new_rows, place) && row.is_some_and(|row| row <= same_rows)
+    };
+    let moved = |(place, tile): (usize, &Tile)| match new.get(place) {
+        Some(other) if other.is(tile) => !stays(place),
+        _ => new.iter().any(|other| other.is(tile)),
+    };
+    selection_replaced(old, selected, new) || old.iter().enumerate().any(moved)
+}
+
 /// Whether the user should hear that the opening which ended with `result` failed; `None`: what
 /// they hear about now stays (the feature was turned off).
 pub fn fails(result: &Result<(), OpenError>) -> Option<bool> {
@@ -682,7 +736,7 @@ mod tests {
     use super::*;
     use crate::service::files::kind::FileKind;
     use crate::service::fold::fold;
-    use crate::service::score::{score, score_file};
+    use crate::service::score::score_file;
     use crate::service::tests::item;
 
     fn action(id: &'static str, title: &'static str, on: Option<bool>) -> Action {
@@ -1442,6 +1496,10 @@ mod tests {
         }
     }
 
+    fn file_tile(row: &FileRow) -> Tile {
+        Tile::of_file(row, row.score)
+    }
+
     /// The answer to the newest request, which was for `text`.
     fn answer(text: &str, names: &[&str]) -> FileAnswer {
         let results = FileResults {
@@ -1480,7 +1538,7 @@ mod tests {
     /// Two good matches of "report", two files and four weak matches.
     fn mixed() -> Vec<Tile> {
         let mut tiles = group(Group::Matches, &["a", "b", "c"]);
-        tiles.extend(["x", "y"].map(|name| Tile::of_file(&file(name, name))));
+        tiles.extend(["x", "y"].map(|name| file_tile(&file(name, name))));
         tiles.extend(group(Group::WeakMatches, &["d", "e", "f", "g"]));
         tiles
     }
@@ -1509,36 +1567,9 @@ mod tests {
         assert_eq!(**row, found.results.rows[0]);
 
         let with_a_weak_one = answer("report", &["repotr.txt", "a report"]);
-        assert!(!is_good(with_a_weak_one.results.rows[0].score));
+        assert!(!with_a_weak_one.results.rows[0].score.is_good());
         let all = shown(&[], &with_a_weak_one, Filter::All, "report");
         assert_eq!(titles(&all), ["Report a bug", "a report"]);
-    }
-
-    #[test]
-    fn the_worst_word_must_stand_in_the_name_for_a_good_match() {
-        let of = |query, title| score(query, &item("a", title, &[])).expect(query);
-        for (query, title) in [
-            ("safari", "Safari"),
-            ("saf", "Safari"),
-            ("code", "Visual Studio Code"),
-            ("vsc", "Visual Studio Code"),
-            ("dio", "Visual Studio Code"),
-            ("dio isu", "Visual Studio Code"),
-        ] {
-            assert!(is_good(of(query, title)), "{query}");
-        }
-        for (query, title) in [
-            ("sfr", "Safari"),
-            ("safsri", "Safari"),
-            ("visual studio code vsl", "Visual Studio Code"),
-        ] {
-            assert!(!is_good(of(query, title)), "{query}");
-        }
-        let keyword = |query| score(query, &item("a", "Zed", &["editor"])).expect(query);
-        assert!(is_good(keyword("dit")) && !is_good(keyword("edtr")));
-        let across = score_file(&Query::new("otchet"), "мой отчет", false);
-        assert!(is_good(across.expect("in the other script")));
-        assert!(is_good(WEAKEST_GOOD.expect("it matches")));
     }
 
     #[test]
@@ -1593,24 +1624,224 @@ mod tests {
         }
     }
 
+    /// `answer` after a newer request, whose own answer is still on its way.
+    fn outdated(answer: FileAnswer) -> FileAnswer {
+        FileAnswer {
+            newest: answer.newest + 1,
+            ..answer
+        }
+    }
+
+    /// The titles of the files among `tiles`.
+    fn file_titles(tiles: &[Tile]) -> Vec<&str> {
+        let files = tiles.iter().filter(|tile| tile.group == Group::Files);
+        files.map(|tile| tile.title.as_str()).collect()
+    }
+
     #[test]
-    fn an_answer_to_another_request_or_text_gives_no_file() {
-        let found = answer("report", &REPORTS);
-        let later = FileAnswer {
-            newest: 8,
-            ..found.clone()
-        };
-        for filter in [Filter::All, Filter::Files] {
-            let files = |answer, query| {
-                let tiles = shown(&[], answer, filter, query);
-                tiles.iter().filter(|t| t.group == Group::Files).count()
-            };
-            assert!(files(&found, "report") > 0);
-            assert_eq!(files(&later, "report"), 0, "a newer request");
-            for other in ["repor", "report ", "Report"] {
-                assert_eq!(files(&found, other), 0, "{other:?}");
+    fn until_the_new_answer_comes_the_old_files_that_still_match_stay() {
+        let names = [
+            "repo z", "reply", "my repo", "report 3", "repair", "xrepo", "report 1", "report 2",
+        ];
+        let kept = [
+            "repo z", "my repo", "report 3", "xrepo", "report 1", "report 2",
+        ];
+        let old = answer("rep", &names);
+        // The next text may be typed before or after it is asked for.
+        for late in [old.clone(), outdated(old.clone())] {
+            let files = shown(&[], &late, Filter::Files, "repo");
+            assert_eq!(file_titles(&files), kept, "in the old order");
+            let all = shown(&[], &late, Filter::All, "repo");
+            assert_eq!(file_titles(&all), kept[..MAX_FILES_IN_ALL]);
+            for tile in &files {
+                let TileKind::File(row) = &tile.kind else {
+                    panic!("no file: {tile:?}")
+                };
+                assert_eq!(**row, file(&row.name, "repo"), "scored for the new text");
+            }
+            for filter in [Filter::Apps, Filter::Actions] {
+                assert!(file_titles(&shown(&[], &late, filter, "repo")).is_empty());
+            }
+            assert!(file_titles(&shown(&[], &late, Filter::All, "r")).is_empty());
+            for none in ["", " ", "zzz"] {
+                let files = shown(&[], &late, Filter::Files, none);
+                assert!(files.is_empty(), "{none:?}");
             }
         }
+        let same_text = shown(&[], &outdated(old), Filter::Files, "rep");
+        assert_eq!(file_titles(&same_text), names, "asked again");
+
+        let new = answer("repo", &["repo", "report 1", "my repo"]);
+        for filter in [Filter::All, Filter::Files] {
+            let tiles = shown(&[], &new, filter, "repo");
+            assert_eq!(file_titles(&tiles), ["repo", "report 1", "my repo"]);
+        }
+    }
+
+    #[test]
+    fn a_kept_file_that_matches_the_new_text_weakly_shows_only_among_files() {
+        let mut old = answer("rep", &["report", "reply"]);
+        assert!(old.results.rows.iter().all(|row| row.score.is_good()));
+        old = outdated(old);
+        let files = |filter, query| {
+            let tiles = shown(&[], &old, filter, query);
+            file_titles(&tiles).join(", ")
+        };
+        assert_eq!(files(Filter::Files, "repotr"), "report");
+        assert_eq!(files(Filter::All, "repotr"), "");
+        assert_eq!(files(Filter::All, "report"), "report");
+
+        // The other way round: weak for the old text, good for the new one.
+        let weak = outdated(answer("repotr", &["report"]));
+        assert_eq!(
+            file_titles(&shown(&[], &weak, Filter::All, "report")),
+            ["report"]
+        );
+    }
+
+    #[test]
+    fn a_kept_file_is_found_by_its_folders_too() {
+        let mut old = answer("rep", &["report 1", "report 2"]);
+        Arc::make_mut(&mut old.results).rows[1].path = "/work/report 2".into();
+        let tiles = shown(&[], &outdated(old), Filter::Files, "work/rep");
+        assert_eq!(titles(&tiles), ["report 2"]);
+    }
+
+    #[test]
+    fn a_selected_kept_file_stays_selected_when_the_new_answer_comes() {
+        let late = outdated(answer(
+            "rep",
+            &["report 1", "reply", "report 2", "report 3"],
+        ));
+        let old = shown(&[], &late, Filter::Files, "repo");
+        assert_eq!(titles(&old), ["report 1", "report 2", "report 3"]);
+        let found = answer("repo", &["repo", "report 3", "report 2"]);
+        let new = shown(&[], &found, Filter::Files, "repo");
+        assert_eq!(kept_selection(&old, 1, &new), 2, "report 2");
+        assert!(!selection_replaced(&old, 1, &new));
+        assert!(must_hold(&old, 1, &new, 1), "it moved");
+
+        let placed = in_place(&old, new, &scanned(&[]), &[]);
+        assert_eq!(titles(&placed), ["repo", "report 2", "report 3"]);
+        assert_eq!(placed[kept_selection(&old, 1, &placed)].title, "report 2");
+
+        let gone = shown(&[], &answer("repo", &["repo"]), Filter::Files, "repo");
+        assert!(selection_replaced(&old, 1, &gone));
+    }
+
+    #[test]
+    fn nothing_is_said_to_be_missing_before_the_answer_for_the_text_is_in() {
+        use FileState::*;
+        let listed = scanned(&[]);
+        let line = |snapshot, files, answer, filter, query| {
+            let line = state_line(snapshot, files, filter, query, 0);
+            settled_line(line, files, answer, filter, query)
+        };
+        let empty = answer("repo", &[]);
+        let late = [
+            FileAnswer::default(),
+            answer("rep", &[]),
+            outdated(empty.clone()),
+        ];
+        for filter in [Filter::All, Filter::Files] {
+            let no_match = Some(StateLine::NoMatch(filter));
+            let in_time = line(&listed, Ready, &empty, filter, "repo");
+            assert_eq!(in_time, no_match, "{filter:?}");
+            for late in &late {
+                let shown = line(&listed, Ready, late, filter, "repo");
+                assert_eq!(shown, None, "{filter:?}");
+            }
+        }
+        for late in &late {
+            let line = |files, filter, query| line(&listed, files, late, filter, query);
+            assert_eq!(line(Reading, Filter::All, "repo"), None);
+            let no_match = |filter| Some(StateLine::NoMatch(filter));
+            for files in [Off, NoFolders] {
+                let shown = line(files, Filter::All, "repo");
+                assert_eq!(shown, no_match(Filter::All), "no answer will come");
+            }
+            assert_eq!(line(Ready, Filter::All, "r"), no_match(Filter::All));
+            for filter in [Filter::Apps, Filter::Actions] {
+                assert_eq!(line(Ready, filter, "repo"), no_match(filter));
+            }
+            for (files, query, other) in [
+                (Off, "repo", StateLine::FilesOff),
+                (NoFolders, "repo", StateLine::NoFolders),
+                (Reading, "repo", StateLine::ReadingFolders),
+                (Ready, "", StateLine::TypeForFiles),
+            ] {
+                assert_eq!(line(files, Filter::Files, query), Some(other));
+            }
+        }
+        let failed = line(&Snapshot::default(), Ready, &late[0], Filter::All, "repo");
+        assert_eq!(failed, Some(StateLine::Failed), "the apps are missing");
+    }
+
+    #[test]
+    fn a_list_that_changed_by_itself_is_held_when_a_tile_moved() {
+        let old = group(Group::Matches, &["a", "b", "c"]);
+        let new = |keys: &[&str]| group(Group::Matches, keys);
+        for (selected, keys, held, why) in [
+            (0, &["a", "b", "c"][..], false, "as it was"),
+            (0, &["a", "x", "b", "c"], true, "before one not selected"),
+            (2, &["x", "a", "b", "c"], true, "before the selected one"),
+            (0, &["a", "b", "c", "x"], false, "behind them all"),
+            (1, &["a", "b"], false, "the last one went"),
+            (2, &["a", "b"], true, "the selected one went"),
+            (0, &["a", "c"], true, "one before another went"),
+            (0, &["a", "c", "b"], true, "two changed places"),
+            (0, &[], false, "nothing to run"),
+        ] {
+            assert_eq!(must_hold(&old, selected, &new(keys), 3), held, "{why}");
+        }
+        assert!(must_hold(&[], 0, &old, 3), "there was none");
+        assert!(!must_hold(&[], 0, &[], 3));
+
+        let mut retitled = old.clone();
+        retitled[1].title = "Other".into();
+        assert!(!must_hold(&old, 0, &retitled, 3), "the same tiles");
+    }
+
+    #[test]
+    fn a_tile_moves_when_another_row_comes_over_it_though_its_index_stays() {
+        let mut old = group(Group::Matches, &["a", "b"]);
+        old.extend(group(Group::WeakMatches, &["w"]));
+        let mut new = group(Group::Matches, &["a"]);
+        new.push(file_tile(&file("x", "x")));
+        new.extend(group(Group::WeakMatches, &["w"]));
+        assert!(new[2].is(&old[2]));
+        for columns in 1..4 {
+            assert!(must_hold(&old, 0, &new, columns), "{columns}");
+        }
+        let mut under = group(Group::Matches, &["a", "b"]);
+        let first = under.clone();
+        under.push(file_tile(&file("x", "x")));
+        assert!(!must_hold(&first, 0, &under, 3), "files under them all");
+    }
+
+    #[test]
+    fn a_pending_opening_holds_its_tile_until_it_is_released() {
+        let start = Instant::now();
+        let late = start + 100 * OPEN_GUARD;
+        let mut guard = Guard::default();
+        guard.release_pending("a");
+        guard.hold_pending("a");
+        guard.hold_pending("a");
+        guard.hold_pending("b");
+        for now in [start, start + OPEN_GUARD, late] {
+            assert!(guard.holds("a", now) && guard.holds("b", now));
+            assert!(!guard.holds("c", now), "the others are free");
+        }
+        guard.release_replaced();
+        guard.hold("c", late);
+        assert!(guard.holds("a", late), "neither a new list nor another run");
+        guard.release_pending("a");
+        assert!(!guard.holds("a", late) && guard.holds("b", late));
+
+        guard.hold("b", late);
+        guard.release_pending("b");
+        assert!(guard.holds("b", late), "still held by its time");
+        assert!(!guard.holds("b", late + OPEN_GUARD));
     }
 
     #[test]
@@ -1726,7 +1957,7 @@ mod tests {
         let tile = |byte| {
             let mut row = file("a", "a");
             row.path = std::ffi::OsString::from_vec(vec![b'/', byte]).into();
-            Tile::of_file(&row)
+            file_tile(&row)
         };
         assert!(tile(0xff).is(&tile(0xff)) && !tile(0xff).is(&tile(0xfe)));
     }

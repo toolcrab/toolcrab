@@ -3,7 +3,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::path::{PathBuf, is_separator};
+use std::path::{Path, PathBuf, is_separator};
 use std::sync::atomic::{self, AtomicUsize};
 use std::thread;
 
@@ -48,38 +48,103 @@ pub fn find<'a>(
     keep: &(dyn Fn(&Entry) -> bool + Sync),
     wanted: &(dyn Fn() -> bool + Sync),
 ) -> Option<Vec<Hit<'a>>> {
-    let (folders, name) = match text.rfind(is_separator) {
-        Some(end) => (&text[..end], &text[end..]),
-        None => ("", text),
+    let Some(query) = FileQuery::new(text) else {
+        return Some(Vec::new());
     };
-    // Only punctuation, as in "~/report" and "../report", names no folder.
-    let folders = words(folders).next().map_or("", |_| folders);
     let mut search = Search {
-        name: Query::new(name.trim_start_matches(is_separator)),
-        folders: Query::new(folders),
+        query: &query,
         typos: false,
         opened,
         keep,
         wanted,
     };
-    let mut query_words = search.name.words().chain(search.folders.words());
-    let Some(first) = query_words.next() else {
-        return Some(Vec::new());
-    };
-    let typos_allowed = may_have_typo(first) || query_words.any(may_have_typo);
-
     let hits = search.run(index)?;
-    if !hits.is_empty() || !typos_allowed {
+    if !hits.is_empty() || !query.may_have_typos() {
         return Some(hits);
     }
     search.typos = true;
     search.run(index)
 }
 
-struct Search<'s> {
+/// The score that [`find`] gives each of the files at `paths` for `text` in an index of these files
+/// alone: with typos only when none matches without. Looks at no disk.
+pub(crate) fn score_paths(text: &str, paths: &[&Path]) -> Vec<Option<Score>> {
+    let Some(query) = FileQuery::new(text) else {
+        return vec![None; paths.len()];
+    };
+    let score = |typos| -> Vec<Option<Score>> {
+        let scores = paths.iter().map(|path| query.score_path(path, typos));
+        scores.collect()
+    };
+    let exact = score(false);
+    if exact.iter().any(Option::is_some) || !query.may_have_typos() {
+        return exact;
+    }
+    score(true)
+}
+
+/// A typed text as [`find`] reads it.
+struct FileQuery {
     name: Query,
     /// Blank when the folders do not matter.
     folders: Query,
+}
+
+impl FileQuery {
+    /// `None` for a text without a word.
+    fn new(text: &str) -> Option<Self> {
+        let (folders, name) = match text.rfind(is_separator) {
+            Some(end) => (&text[..end], &text[end..]),
+            None => ("", text),
+        };
+        // Only punctuation, as in "~/report" and "../report", names no folder.
+        let folders = words(folders).next().map_or("", |_| folders);
+        let query = Self {
+            name: Query::new(name.trim_start_matches(is_separator)),
+            folders: Query::new(folders),
+        };
+        let is_blank = query.words().next().is_none();
+        (!is_blank).then_some(query)
+    }
+
+    fn words(&self) -> impl Iterator<Item = &str> {
+        self.name.words().chain(self.folders.words())
+    }
+
+    fn may_have_typos(&self) -> bool {
+        self.words().any(may_have_typo)
+    }
+
+    /// The score of a file from its folded name and that of the way to it, which is `None` when the
+    /// folders do not matter.
+    fn score(&self, in_folders: Option<Score>, name: &str, typos: bool) -> Option<Score> {
+        let in_name = score_file(&self.name, name, typos)?;
+        Some(match in_folders {
+            Some(score) if self.name.words().len() == 0 => score,
+            Some(score) => score.and(in_name),
+            None => in_name,
+        })
+    }
+
+    fn score_path(&self, path: &Path, typos: bool) -> Option<Score> {
+        let folder_words = self.folders.words().len();
+        let in_folders = if folder_words > 0 {
+            let mut best = vec![0; folder_words];
+            for name in path.parent()? {
+                let name = fold(&name.to_string_lossy());
+                match_folder(&self.folders, &name, typos, &mut best);
+            }
+            Some(score_folders(&best)?)
+        } else {
+            None
+        };
+        let name = fold(&path.file_name()?.to_string_lossy());
+        self.score(in_folders, &name, typos)
+    }
+}
+
+struct Search<'s> {
+    query: &'s FileQuery,
     typos: bool,
     opened: &'s HashSet<PathBuf>,
     keep: &'s (dyn Fn(&Entry) -> bool + Sync),
@@ -99,7 +164,7 @@ struct Piece<'a> {
 impl Search<'_> {
     fn run<'a>(&self, index: &'a FileIndex) -> Option<Vec<Hit<'a>>> {
         let mut folders = Vec::new();
-        if self.folders.words().len() > 0 {
+        if self.query.folders.words().len() > 0 {
             for part in index.parts() {
                 folders.push(self.score_folders_of(part)?);
             }
@@ -109,7 +174,7 @@ impl Search<'_> {
             .iter()
             .filter_map(|path| path.file_name())
             .filter(|name| {
-                score_file(&self.name, &fold(&name.to_string_lossy()), self.typos).is_some()
+                score_file(&self.query.name, &fold(&name.to_string_lossy()), self.typos).is_some()
             })
             .collect();
         let pieces: Vec<Piece> = index
@@ -166,8 +231,7 @@ impl Search<'_> {
     /// Lets through every name that can match with typos, and more; [`score_file`] decides. Without
     /// typos that alone is faster.
     fn matcher(&self) -> Matcher {
-        let patterns: Vec<_> = self
-            .name
+        let patterns: Vec<_> = (self.query.name)
             .words()
             .map(|word| {
                 let config = PatternConfig::default();
@@ -202,13 +266,9 @@ impl Search<'_> {
                 },
                 None => None,
             };
-            let Some(in_name) = score_file(&self.name, block.folded(place), self.typos) else {
+            let name = block.folded(place);
+            let Some(score) = self.query.score(in_folders, name, self.typos) else {
                 return;
-            };
-            let score = match in_folders {
-                Some(score) if self.name.words().len() == 0 => score,
-                Some(score) => score.and(in_name),
-                None => in_name,
             };
             let Some(entry) = piece.part.entry(piece.first + place) else {
                 return;
@@ -235,11 +295,12 @@ impl Search<'_> {
 
     /// How well the way to each folder of `part` matches, by folder number.
     fn score_folders_of(&self, part: &RootFiles) -> Option<Vec<Option<Score>>> {
-        let words = self.folders.words().len();
+        let query = &self.query.folders;
+        let words = query.words().len();
         let mut best = vec![0; words * part.folders.len()];
         for name in part.root.iter() {
             let name = fold(&name.to_string_lossy());
-            match_folder(&self.folders, &name, self.typos, &mut best[..words]);
+            match_folder(query, &name, self.typos, &mut best[..words]);
         }
         for (number, folder) in part.folders.iter().enumerate().skip(ROOT as usize + 1) {
             if number.is_multiple_of(BLOCK) && !(self.wanted)() {
@@ -250,7 +311,7 @@ impl Search<'_> {
             let parent = folder.parent as usize * words;
             own[..words].copy_from_slice(&before[parent..parent + words]);
             let name = fold(&folder.name.to_string_lossy());
-            match_folder(&self.folders, &name, self.typos, &mut own[..words]);
+            match_folder(query, &name, self.typos, &mut own[..words]);
         }
         Some(best.chunks(words).map(score_folders).collect())
     }
@@ -387,6 +448,45 @@ mod tests {
         }
         for (text, name) in [("иод", "Йод"), ("a", "а"), ("іжа", "їжа")] {
             assert!(!finds(text, name), "{text:?} in {name:?}");
+        }
+    }
+
+    #[test]
+    fn scored_by_their_paths_files_get_what_the_search_gives_them() {
+        let known = [
+            "/r/Work/Отчёт за май.pdf",
+            "/r/Work/report 2024.pdf",
+            "/r/old/deep/Report.txt",
+            "/r/old/reprot.txt",
+            "/r/notes.md",
+        ];
+        let index = index("/r", known.map(|path| file(path, 0)));
+        let known = known.map(Path::new);
+        for (text, found) in [
+            ("report", 2),
+            ("REP", 3),
+            ("repotr", 2),
+            ("report 2025", 0),
+            ("otchet", 1),
+            ("work/", 2),
+            ("work/report", 1),
+            ("wrok/reprot", 1),
+            ("r old/rep", 2),
+            ("nowhere/report", 0),
+            ("~/report", 2),
+            ("../", 0),
+            ("rprt", 0),
+            ("", 0),
+            ("  ", 0),
+            ("++", 0),
+        ] {
+            let hits = all(&index, text);
+            let searched = known.map(|path| {
+                let hit = hits.iter().find(|hit| hit.entry.path() == path);
+                hit.map(|hit| hit.score)
+            });
+            assert_eq!(score_paths(text, &known), searched, "{text:?}");
+            assert_eq!(hits.len(), found, "{text:?}");
         }
     }
 

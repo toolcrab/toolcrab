@@ -112,6 +112,13 @@ impl Score {
             sum: self.sum + other.sum,
         }
     }
+
+    /// Whether every word of the query stands somewhere as typed or in the other script, or is made
+    /// of initials. The match is weak when one of them has only its letters in order, with others
+    /// between them, or has a typo. That of a blank query is not good.
+    pub fn is_good(self) -> bool {
+        self.worst >= across(level(Class::Substring, false))
+    }
 }
 
 /// [`score_prepared`] for one item.
@@ -172,6 +179,11 @@ fn level(class: Class, on_title: bool) -> u8 {
     (class as u8 * 2 + 1 + u8::from(on_title)) * 2
 }
 
+/// The place of the same match across scripts.
+fn across(level: u8) -> u8 {
+    level - 1
+}
+
 /// The best class of the folded `query` word in the folded `text`.
 fn classify(query: &str, text: &str) -> Option<Class> {
     if let Some(class) = classify_close(query, text) {
@@ -193,11 +205,11 @@ fn level_in_file(word: &Word, text: &str, typos: bool, on_title: bool) -> Option
     } else {
         (typos && may_have_typo(query) && has_one_typo(query, text)).then_some(Class::Typo)
     };
-    let across = (word.translit.as_ref())
+    let in_other_script = (word.translit.as_ref())
         .filter(|_| !typos)
         .and_then(|translit| classify_across(translit, text));
     let direct = direct.map(|class| level(class, on_title));
-    direct.max(across.map(|class| level(class, on_title) - 1))
+    direct.max(in_other_script.map(|class| across(level(class, on_title))))
 }
 
 /// The best class of the query word in the parts of the folded `text` in the other script.
@@ -532,5 +544,64 @@ mod tests {
             let _ = titled("crab", odd);
         }
         assert!(titled("🦀", "Crab 🦀").is_some());
+    }
+
+    #[test]
+    fn a_match_is_good_from_the_weakest_substring_up() {
+        use Class::*;
+        for class in [
+            Typo,
+            Subsequence,
+            Substring,
+            Initials,
+            WordPrefix,
+            Prefix,
+            Whole,
+        ] {
+            for on_title in [false, true] {
+                let level = level(class, on_title);
+                for level in [across(level), level] {
+                    let score = |levels: &[u8]| Score::of(levels.iter().copied().map(Some));
+                    let good = class >= Substring;
+                    let alone = score(&[level]).unwrap();
+                    assert_eq!(alone.is_good(), good, "{class:?} {on_title}");
+                    let best = super::level(Whole, true);
+                    let beside_the_best = score(&[best, level, best]).unwrap();
+                    assert_eq!(beside_the_best.is_good(), good, "{class:?} {on_title}");
+                }
+            }
+        }
+        assert!(!titled("", "Slack").unwrap().is_good());
+    }
+
+    #[test]
+    fn the_worst_word_must_stand_in_the_text_for_a_good_match() {
+        let is_good = |query, title| titled(query, title).expect(query).is_good();
+        for (query, title) in [
+            ("safari", "Safari"),
+            ("saf", "Safari"),
+            ("code", "Visual Studio Code"),
+            ("vsc", "Visual Studio Code"),
+            ("dio", "Visual Studio Code"),
+            ("dio isu", "Visual Studio Code"),
+        ] {
+            assert!(is_good(query, title), "{query}");
+        }
+        for (query, title) in [
+            ("sfr", "Safari"),
+            ("safsri", "Safari"),
+            ("visual studio code vsl", "Visual Studio Code"),
+        ] {
+            assert!(!is_good(query, title), "{query}");
+        }
+        let keyword = |query| score(query, &item("k", "Zed", &["editor"])).expect(query);
+        assert!(keyword("dit").is_good() && !keyword("edtr").is_good());
+        let otchet = Query::new("otchet");
+        let in_name = score_file(&otchet, "мой отчет", false);
+        assert!(in_name.expect("in the other script").is_good());
+        let mut best = [0];
+        match_folder(&otchet, "xотчет", false, &mut best);
+        let inside_a_folder = score_folders(&best).expect("in the other script");
+        assert!(inside_a_folder.is_good(), "the weakest good one");
     }
 }

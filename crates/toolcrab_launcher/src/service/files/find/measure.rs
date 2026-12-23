@@ -353,9 +353,12 @@ fn realistic(count: usize) -> FileIndex {
 }
 
 fn pass<'a>(index: &'a FileIndex, text: &str, typos: bool) -> Vec<Hit<'a>> {
-    let search = Search {
+    let query = FileQuery {
         name: Query::new(text),
         folders: Query::new(""),
+    };
+    let search = Search {
+        query: &query,
         typos,
         opened: &HashSet::new(),
         keep: &|_| true,

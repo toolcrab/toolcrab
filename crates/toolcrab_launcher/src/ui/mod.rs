@@ -344,7 +344,7 @@ pub struct LauncherSection {
     /// The state gpui keeps while the section is drawn frame after frame; another one tells
     /// that the section was opened, also by the pointer or by going back to its tab.
     shown: Option<EntityId>,
-    /// The tiles held after the last open or action, or after another one became the selected one.
+    /// The tiles held after the last open or action, or after the list changed by itself.
     guard: Guard,
     /// The last key-down of Enter, until its release.
     enter_down_at: Option<Instant>,
@@ -470,7 +470,8 @@ impl LauncherSection {
 
     /// Searches for the phrase this section's microphone heard, or keeps why nothing came. Drops
     /// either while an input method composes text in the field: that is typing too, but the field
-    /// emits no change until the text is committed.
+    /// emits no change until the text is committed. The new tiles are held: an Enter pressed now may
+    /// be meant for those before.
     fn take_phrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(result) = self.phrase.take(cx) else {
             return;
@@ -486,6 +487,7 @@ impl LauncherSection {
                     .update(cx, |search, cx| search.set_value(text, window, cx));
                 let query = self.search.read(cx).value().to_string();
                 self.search_for(query, cx);
+                self.guard.hold_replaced(cx.background_executor().now());
             }
             Err(reason) => self.phrase_reason = Some(reason),
         }
@@ -523,7 +525,7 @@ impl LauncherSection {
         if !ended || !self.query.trim().is_empty() {
             tiles = logic::in_place(&self.tiles, tiles, &self.snapshot, &self.actions);
         }
-        if logic::selection_replaced(&self.tiles, self.selected, &tiles) {
+        if logic::must_hold(&self.tiles, self.selected, &tiles, self.columns) {
             self.guard.hold_replaced(cx.background_executor().now());
         }
         self.selected = logic::kept_selection(&self.tiles, self.selected, &tiles);
@@ -532,7 +534,7 @@ impl LauncherSection {
     }
 
     /// Orders the tiles anew, by the usage so far, and selects the first. Only for a list the user
-    /// asked for: it ends the hold of a selection that was replaced by itself.
+    /// asked for: it ends the hold of one that changed by itself.
     fn sort(&mut self, cx: &App) {
         self.guard.release_replaced();
         self.snapshot = self.model.read(cx).launcher.snapshot();
@@ -1306,9 +1308,11 @@ mod tests {
             self.work();
         }
 
+        /// The section some time after the first scan ended, so no tile is held.
         fn ready(name: &str, presentation: Presentation, cx: &mut TestAppContext) -> Self {
             let mut rig = Self::open(name, FakeSystem::new(&APPS), presentation, cx);
             rig.work();
+            rig.advance(OPEN_GUARD);
             rig
         }
 
@@ -1638,7 +1642,6 @@ mod tests {
             ("launcher-ui-gone", gone, &[]),
         ] {
             let mut rig = Rig::ready(name, Presentation::Window, cx);
-            // Not the first tile, whose replacement would hold the click.
             rig.keys("right right");
             rig.system.set(|world| {
                 world.apps = Some(apps);
@@ -1651,7 +1654,11 @@ mod tests {
             let view = rig.view.clone();
             // In one update, so no frame is drawn between the new list and the click.
             rig.window.update(|window, cx| {
-                view.update(cx, |view, cx| view.follow_list(cx));
+                view.update(cx, |view, cx| {
+                    view.follow_list(cx);
+                    // Its hold would hide which tile the click is for.
+                    view.guard.release_replaced();
+                });
                 assert_ne!(view.read(cx).tiles[1].key, "com.siri.one");
                 let down = MouseDownEvent {
                     position,
@@ -2114,7 +2121,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_tile_that_lands_before_the_selected_first_one_runs_only_later(cx: &mut TestAppContext) {
+    fn a_tile_that_lands_before_others_holds_them_all(cx: &mut TestAppContext) {
         let apps = [("music", "Music")];
         for (name, steps, expected) in [
             ("launcher-ui-lands-first", 0, "music"),
@@ -2142,16 +2149,59 @@ mod tests {
             assert_eq!(keys, ["music", "action:fake.a", "action:fake.b"]);
             assert_eq!(keys[selected], expected, "{name}");
             rig.keys("enter");
-            assert!(rig.launched().is_empty(), "{name}");
-            if steps > 0 {
-                assert_eq!(rig.ran(), ["fake.b"], "the chosen tile is not held");
-                continue;
-            }
-            assert!(rig.ran().is_empty(), "{name}");
+            let (x, y) = first_row(0, 0);
+            rig.click(x, y);
+            assert!(rig.launched().is_empty() && rig.ran().is_empty(), "{name}");
             rig.advance(OPEN_GUARD);
             rig.keys("enter");
-            assert_eq!(rig.launched(), ["music"]);
+            let opened = [rig.launched(), rig.ran()].concat();
+            assert_eq!(opened, [expected.trim_start_matches("action:")], "{name}");
         }
+    }
+
+    #[gpui::test]
+    fn the_first_tiles_run_only_later_unless_the_user_changes_the_list(cx: &mut TestAppContext) {
+        for (name, types) in [
+            ("launcher-ui-first-waits", false),
+            ("launcher-ui-first-typed", true),
+        ] {
+            let system = FakeSystem::new(&APPS);
+            let mut rig = Rig::open(name, system, Presentation::Window, cx);
+            assert!(rig.state().2.is_empty());
+            rig.work();
+            assert_eq!(rig.state().2, ALL);
+            rig.keys("enter");
+            assert!(rig.launched().is_empty(), "{name}");
+            if types {
+                rig.window.simulate_input("siri");
+            } else {
+                rig.advance(OPEN_GUARD);
+            }
+            rig.keys("enter");
+            assert_eq!(rig.launched().len(), 1, "{name}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_tile_that_lands_before_one_not_selected_holds_them_all(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-lands-between", Presentation::Window, cx);
+        three_toggles(&mut rig);
+        let (_, selected, before) = rig.state();
+        rig.fake(|fake| {
+            let new = action("fake.new", "Mute a and b", Some(false));
+            fake.offered.insert(1, new);
+        });
+        let (_, still, keys) = rig.state();
+        assert_eq!((keys.len(), still), (before.len() + 1, selected));
+        assert_eq!(keys[0], before[0], "the selected one stayed");
+        assert_eq!(keys[1], "action:fake.new");
+        let (x, y) = first_row(1, 0);
+        rig.click(x, y);
+        rig.keys("enter");
+        assert!(rig.ran().is_empty());
+        rig.advance(OPEN_GUARD);
+        rig.click(x, y);
+        assert_eq!(rig.ran(), ["fake.new"]);
     }
 
     #[gpui::test]
@@ -2672,7 +2722,22 @@ mod tests {
         assert!(rig.launched().is_empty() && rig.ran().is_empty());
         assert!(fake.slot.borrow().is_none(), "the source keeps no text");
         rig.keys("enter");
+        assert!(rig.launched().is_empty(), "held: the list came by itself");
+        rig.advance(OPEN_GUARD);
+        rig.keys("enter");
         assert_eq!(rig.launched(), ["com.siri.one"]);
+    }
+
+    #[gpui::test]
+    fn typing_after_a_phrase_frees_the_tiles(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-then-typed", cx);
+        rig.click_mic();
+        rig.hears(&fake, heard("Sir"));
+        rig.keys("enter");
+        assert!(rig.launched().is_empty());
+        rig.window.simulate_input("i");
+        rig.keys("enter");
+        assert_eq!(rig.launched().len(), 1);
     }
 
     #[gpui::test]
