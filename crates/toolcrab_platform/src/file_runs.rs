@@ -1,16 +1,18 @@
 //! Whether opening a file could run something: a program, a script, an installer, or a shortcut
 //! that may lead to one. Such a file is better shown in its folder than opened. The rules of all
-//! three OSes are plain Rust, tested on every OS. A type they do not know runs only with the
-//! execute bit.
+//! three OSes go by the name and are plain Rust, tested on every OS. A type they do not know runs
+//! only with the execute bit. On macOS the item itself is looked at too: a name alone does not
+//! tell what macOS will do with it.
 
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 
-/// Runs, or is run by a commonly installed program, on every OS.
+/// Runs, or is run by a commonly installed program, on every OS; also Office files with macros.
 const ANYWHERE: &[&str] = &[
-    "bash", "bat", "cmd", "csh", "exe", "fish", "jar", "jnlp", "ksh", "msi", "pl", "ps1", "py",
-    "pyc", "pyw", "pyz", "pyzw", "rb", "sh", "tcl", "url", "zsh",
+    "bash", "bat", "cmd", "csh", "docm", "dotm", "exe", "fish", "jar", "jnlp", "ksh", "msi", "pl",
+    "pptm", "ps1", "py", "pyc", "pyw", "pyz", "pyzw", "rb", "sh", "tcl", "url", "xlsm", "xltm",
+    "zsh",
 ];
 
 /// macOS packages that hold a program or that the system installs; some exist as a file too.
@@ -38,18 +40,27 @@ const MACOS_PACKAGES: &[&str] = &[
 
 /// macOS files that run, install something or lead elsewhere.
 const MACOS_FILES: &[&str] = &[
+    "afploc",
     "applescript",
+    "class",
     "command",
     "configprofile",
     "fileloc",
+    "ftploc",
     "inetloc",
     "ipa",
+    "mailloc",
     "mobileconfig",
+    "newsloc",
+    "provisionprofile",
     "scpt",
     "shortcut",
+    "term",
     "terminal",
     "tool",
+    "vncloc",
     "webloc",
+    "wflow",
 ];
 
 const LINUX: &[&str] = &[
@@ -69,12 +80,16 @@ const LINUX: &[&str] = &[
 ];
 
 const WINDOWS: &[&str] = &[
+    "a3x",
+    "accdb",
+    "accde",
     "ahk",
-    "application",
     "appinstaller",
+    "application",
     "appref-ms",
     "appx",
     "appxbundle",
+    "au3",
     "chm",
     "com",
     "cpl",
@@ -92,6 +107,8 @@ const WINDOWS: &[&str] = &[
     "jse",
     "library-ms",
     "lnk",
+    "mdb",
+    "mde",
     "msc",
     "msh",
     "msix",
@@ -103,7 +120,9 @@ const WINDOWS: &[&str] = &[
     "ppkg",
     "ps1xml",
     "ps2",
+    "ps2xml",
     "psc1",
+    "psc2",
     "psd1",
     "psm1",
     "rdp",
@@ -112,6 +131,7 @@ const WINDOWS: &[&str] = &[
     "scr",
     "sct",
     "search-ms",
+    "searchconnector-ms",
     "settingcontent-ms",
     "shb",
     "shs",
@@ -152,16 +172,43 @@ const DOCUMENTS: &[&str] = &[
 ];
 
 /// Whether opening `path` on this OS could run something. A link is judged by its own name and
-/// by what it leads to. Reads metadata only, never the content; an error when `path` is gone or
-/// a link leads nowhere. It blocks on a slow disk.
+/// by what it leads to. An error when `path` is gone or a link leads nowhere. It blocks on a slow
+/// disk.
+///
+/// Reads metadata only, never the content, and downloads nothing. On macOS that is the item's
+/// `stat`, its Finder flags and the presence of its own "open with" (`getxattr`), for a folder
+/// also the `stat` of `Contents` and `Contents/PkgInfo`, and last macOS's own answer
+/// (`NSURLIsApplicationKey`), which is not asked where it would read `PkgInfo` or for a cloud-only
+/// item. What macOS does not tell counts as running.
 pub fn file_runs(path: &Path) -> io::Result<bool> {
     let own = std::fs::symlink_metadata(path)?;
     if !own.is_symlink() {
-        return Ok(runs_here(path, &own));
+        return Ok(runs_here(path, &own) || item_runs(path, &own));
     }
     let target = std::fs::canonicalize(path)?;
     let metadata = std::fs::metadata(&target)?;
-    Ok(runs_here(path, &metadata) || runs_here(&target, &metadata))
+    Ok(
+        runs_here(path, &metadata)
+            || runs_here(&target, &metadata)
+            || item_runs(&target, &metadata),
+    )
+}
+
+/// Whether the item, not a link, runs for a reason its name does not show.
+fn item_runs(path: &Path, metadata: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::macos::item_runs(
+        path,
+        metadata.is_dir(),
+        has_execute_bit(metadata),
+        crate::is_cloud_only_by_path(metadata),
+    );
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, metadata);
+        false
+    }
 }
 
 fn runs_here(path: &Path, metadata: &std::fs::Metadata) -> bool {
@@ -187,8 +234,9 @@ fn has_execute_bit(_: &std::fs::Metadata) -> bool {
     false
 }
 
-/// The macOS rule for the item `name`. A folder runs only as a package of a kind that holds a
-/// program; a document package (`.rtfd`) and a plain folder do not.
+/// The macOS rule for the item `name`. A folder name runs only as a package of a kind that holds a
+/// program; a document package (`.rtfd`) and a plain folder do not. `file_runs` also looks at the
+/// item itself.
 pub fn macos_file_runs(name: &OsStr, folder: bool, execute_bit: bool) -> bool {
     let extension = extension(name);
     if folder {
@@ -221,7 +269,7 @@ fn listed(extension: &str, own: &[&str]) -> bool {
 
 /// What follows the last dot, in lower case; empty without a dot. Unlike `Path::extension`, a
 /// name that is only an extension (`.exe`) has one, as the Windows shell sees it.
-fn extension(name: &OsStr) -> String {
+pub(crate) fn extension(name: &OsStr) -> String {
     name.to_string_lossy()
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase())
@@ -286,6 +334,15 @@ mod tests {
             ".exe",
             "a.exe.",
             "a.exe . ",
+            "a.searchConnector-ms",
+            "a.psc2",
+            "a.ps2xml",
+            "a.au3",
+            "a.a3x",
+            "a.accde",
+            "a.mde",
+            "a.accdb",
+            "a.mdb",
         ] {
             assert!(windows(name), "{name}");
         }
@@ -310,6 +367,15 @@ mod tests {
             "a.jar",
             "a.webloc",
             "a.fileloc",
+            "a.term",
+            "a.class",
+            "a.ftploc",
+            "a.afploc",
+            "a.vncloc",
+            "a.mailloc",
+            "a.newsloc",
+            "a.wflow",
+            "a.provisionprofile",
         ] {
             assert!(macos(name, false), "{name}");
         }
@@ -336,6 +402,15 @@ mod tests {
         }
         for name in ["a.pdf", "a.js", "a.iso", "README", "a.xyz", "a.command"] {
             assert!(!linux(name, false), "{name}");
+        }
+    }
+
+    #[test]
+    fn office_files_with_macros_run_on_every_os() {
+        for name in ["a.docm", "a.XLSM", "a.pptm", "a.dotm", "a.xltm"] {
+            assert!(windows(name), "{name}");
+            assert!(macos(name, false), "{name}");
+            assert!(linux(name, false), "{name}");
         }
     }
 
@@ -372,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_runs_only_as_a_macos_package_with_a_program() {
+    fn a_folder_name_runs_only_as_a_macos_package_with_a_program() {
         let folder = |name: &str| macos_file_runs(OsStr::new(name), true, true);
         for name in [
             "Safari.app",
@@ -452,5 +527,107 @@ mod tests {
         assert!(link("to-nothing.pdf", &dir.join("gone")).is_err());
         assert!(file_runs(&dir.join("gone")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Real items and what macOS makes of them. No sample may be one that macOS itself is asked
+    /// about and calls an application: asking registers it with LaunchServices.
+    #[cfg(target_os = "macos")]
+    mod on_macos {
+        use std::ffi::CStr;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        use super::*;
+        use crate::macos::set_attribute;
+        use crate::owner_only::testing::test_dir;
+
+        const FINDER_INFO: &CStr = c"com.apple.FinderInfo";
+        const OPEN_WITH: &CStr = c"com.apple.LaunchServices.OpenWith";
+
+        fn file(dir: &Path, name: &str, mode: u32) -> std::path::PathBuf {
+            let path = dir.join(name);
+            std::fs::write(&path, "x").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        }
+
+        /// A folder macOS takes for an application when its name has an extension of no known
+        /// type.
+        fn application(dir: &Path, name: &str) -> std::path::PathBuf {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.join("Contents")).unwrap();
+            std::fs::write(path.join("Contents/PkgInfo"), "APPL????").unwrap();
+            path
+        }
+
+        #[test]
+        fn a_finder_alias_runs_whatever_its_name() {
+            let dir = test_dir("file-runs-alias");
+            for name in ["Report.pdf", "notes.txt", "Projects"] {
+                let alias = file(&dir, name, 0o644);
+                assert!(!file_runs(&alias).unwrap(), "{name}");
+                let mut info = [0; 32];
+                info[8] = 0x80;
+                set_attribute(&alias, FINDER_INFO, &info);
+                assert!(file_runs(&alias).unwrap(), "{name}");
+            }
+        }
+
+        #[test]
+        fn a_file_of_the_old_application_type_runs() {
+            let dir = test_dir("file-runs-type");
+            let program = file(&dir, "a.xyz", 0o644);
+            assert!(!file_runs(&program).unwrap());
+            let mut info = [0; 32];
+            info[..4].copy_from_slice(b"APPL");
+            set_attribute(&program, FINDER_INFO, &info);
+            assert!(file_runs(&program).unwrap());
+        }
+
+        #[test]
+        fn a_folder_with_the_content_of_an_application_runs_without_the_name() {
+            let dir = test_dir("file-runs-application");
+            for name in ["Invoice.2024", "v1.2"] {
+                let folder = application(&dir, name);
+                assert!(file_runs(&folder).unwrap(), "{name}");
+                let link = dir.join(format!("{name}.pdf"));
+                symlink(&folder, &link).unwrap();
+                assert!(file_runs(&link).unwrap(), "{name}");
+            }
+            let marked = application(&dir, "Invoice");
+            let mut info = [0; 32];
+            info[8] = 0x20;
+            set_attribute(&marked, FINDER_INFO, &info);
+            assert!(file_runs(&marked).unwrap());
+        }
+
+        #[test]
+        fn a_plain_folder_and_a_document_package_do_not_run() {
+            let dir = test_dir("file-runs-folder");
+            for name in ["Documents", "v1.2", "Mr. Smith"] {
+                std::fs::create_dir(dir.join(name)).unwrap();
+                assert!(!file_runs(&dir.join(name)).unwrap(), "{name}");
+            }
+            std::fs::create_dir(dir.join("v1.3")).unwrap();
+            std::fs::create_dir(dir.join("v1.3/Contents")).unwrap();
+            assert!(!file_runs(&dir.join("v1.3")).unwrap());
+            for name in ["a.rtfd", "a.pages", "a.key", "a.Numbers", "a.band"] {
+                let package = application(&dir, name);
+                assert!(!file_runs(&package).unwrap(), "{name}");
+            }
+        }
+
+        #[test]
+        fn an_executable_document_with_its_own_open_with_runs() {
+            let dir = test_dir("file-runs-open-with");
+            for name in ["a.txt", "a.pdf"] {
+                let document = file(&dir, name, 0o755);
+                assert!(!file_runs(&document).unwrap(), "{name}");
+                set_attribute(&document, OPEN_WITH, b"x");
+                assert!(file_runs(&document).unwrap(), "{name}");
+            }
+            let plain = file(&dir, "b.txt", 0o644);
+            set_attribute(&plain, OPEN_WITH, b"x");
+            assert!(!file_runs(&plain).unwrap());
+        }
     }
 }

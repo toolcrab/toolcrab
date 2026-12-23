@@ -39,6 +39,7 @@ mod devices;
 mod downloads;
 mod hotkey;
 mod icon;
+mod item_runs;
 mod keyboard_layout;
 mod level;
 pub(crate) mod login_item;
@@ -74,6 +75,9 @@ pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
     app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,
 };
+pub(crate) use item_runs::item_runs;
+#[cfg(test)]
+pub(crate) use item_runs::set_attribute;
 pub(crate) use level::{microphone, request_microphone};
 pub(crate) use media::send_media_key;
 pub(crate) use modifier_taps::{watch_escape, watch_key_downs};
