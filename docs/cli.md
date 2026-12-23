@@ -116,6 +116,9 @@ toolcrab update restart                            # quit and start the download
 - `settings set` takes the value as text: `true` / `false`, a whole number, a word, or a list
   as comma-separated words (`settings set monitor.cards gpu,cpu,memory`). An agent may also
   send JSON (`true`, `800`, `["gpu", "cpu"]`).
+- `launcher.folders` takes one absolute path, commas and spaces included, or several as a JSON
+  list (`settings set launcher.folders '["/Users/me/Documents", "/Volumes/Work"]'`). It replaces
+  the whole list.
 - A key without a section is named alone (`theme`). Features are `features.<id>`.
 - A change goes through the same code as the Settings window: it shows at once and is saved.
   The result says when a setting needs a restart (the hotkeys).

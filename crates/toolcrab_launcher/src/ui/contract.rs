@@ -15,6 +15,7 @@ use toolcrab_ui::{Lucide, Presentation, Section, host, key, t};
 use super::logic::Layout;
 use super::{Failure, LauncherModel};
 use crate::service::SourceId;
+use crate::service::files::service::Files;
 use crate::service::launcher::Launcher;
 use crate::{ID, LauncherFeature, LauncherSettings};
 
@@ -26,12 +27,26 @@ impl Global for LauncherUi {}
 /// The launcher's UI, over the feature's shared state.
 pub struct LauncherFeatureUi {
     launcher: Arc<Launcher>,
+    files: Arc<Files>,
+}
+
+struct FilesGlobal(Arc<Files>);
+
+impl Global for FilesGlobal {}
+
+/// Gives the file search the saved settings (at start and after every change).
+fn apply_folders(cx: &mut App) {
+    let settings = host::section::<LauncherSettings>(cx, ID);
+    if let Some(files) = cx.try_global::<FilesGlobal>() {
+        settings.apply(&files.0);
+    }
 }
 
 impl HasUi for LauncherFeature {
     fn ui(&self) -> Rc<dyn FeatureUi> {
         Rc::new(LauncherFeatureUi {
             launcher: self.launcher_handle(),
+            files: self.files_handle(),
         })
     }
 }
@@ -101,6 +116,8 @@ impl FeatureUi for LauncherFeatureUi {
     fn install(&self, cx: &mut App) {
         let model = LauncherModel::new(self.launcher.clone(), cx);
         cx.set_global(LauncherUi(model));
+        cx.set_global(FilesGlobal(self.files.clone()));
+        apply_folders(cx);
     }
 
     fn section(&self) -> Option<SectionSpec> {
@@ -179,7 +196,11 @@ impl FeatureUi for LauncherFeatureUi {
     }
 
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
-        (key == "hotkey").then_some(toolcrab_ui::hotkeys::rebind)
+        match key {
+            "hotkey" => Some(toolcrab_ui::hotkeys::rebind),
+            "files" | "folders" => Some(apply_folders),
+            _ => None,
+        }
     }
 }
 
@@ -225,12 +246,47 @@ mod tests {
     }
 
     #[test]
-    fn only_the_hotkey_applies_live() {
+    fn every_setting_applies_live() {
         let ui = LauncherFeature::default().ui();
-        assert!(ui.live("hotkey").is_some());
-        for key in ["", "Hotkey", "hotkeys"] {
+        for spec in ui.settings() {
+            assert!(ui.live(spec.key).is_some(), "{}", spec.key);
+        }
+        for key in ["", "Hotkey", "hotkeys", "folder"] {
             assert!(ui.live(key).is_none(), "{key}");
         }
+    }
+
+    #[gpui::test]
+    fn the_folders_reach_the_file_search_at_start_and_live(cx: &mut gpui::TestAppContext) {
+        use toolcrab_ui::testing::{TestSettings, quiet_host};
+        let feature = LauncherFeature::default();
+        let (ui, files) = (feature.ui(), feature.files_handle());
+        let folder = std::path::PathBuf::from("/toolcrab no such folder, 1");
+        cx.update(|cx| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "files", true);
+            settings.set_key(ID, "folders", vec![folder.to_str().unwrap().to_string()]);
+            cx.set_global(TestSettings(settings));
+            cx.set_global(quiet_host());
+            ui.install(cx);
+        });
+        files.start();
+        assert_eq!(files.folders()[0].chosen, folder);
+        for on in [false, true] {
+            cx.update(|cx| {
+                let settings = &mut cx.global_mut::<TestSettings>().0;
+                settings.set_key(ID, "files", on);
+                ui.live("files").unwrap()(cx);
+            });
+            assert_eq!(files.folders().len(), usize::from(on));
+        }
+        cx.update(|cx| {
+            let settings = &mut cx.global_mut::<TestSettings>().0;
+            settings.set_key(ID, "folders", Vec::<String>::new());
+            ui.live("folders").unwrap()(cx);
+        });
+        assert!(files.folders().is_empty());
+        files.stop();
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub mod service;
 pub mod ui;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
@@ -35,26 +36,75 @@ pub struct LauncherSettings {
     /// System-wide hotkey that opens or closes the launcher window, e.g. `"ctrl+opt+cmd+a"`; empty
     /// (the default) for none.
     pub hotkey: String,
+    /// Whether the files in `folders` are searched; until then no folder is read.
+    pub files: bool,
+    /// The folders whose files are searched, as absolute paths. `None` when the key is absent or
+    /// does not fit, which does not mean that the user removed them all.
+    #[serde(deserialize_with = "folder_list")]
+    pub folders: Option<Vec<PathBuf>>,
+}
+
+/// Its error does not repeat the value, which would be a path in the log.
+fn folder_list<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Vec<PathBuf>>, D::Error> {
+    let value = <Value as serde::Deserialize>::deserialize(value).ok();
+    match value.and_then(|value| serde_json::from_value(value).ok()) {
+        Some(folders) => Ok(Some(folders)),
+        None => Err(serde::de::Error::custom("not a list of paths")),
+    }
+}
+
+impl LauncherSettings {
+    /// Gives `files` the folders to search. An empty list goes to it as if the search were on:
+    /// it reads nothing, and the usage loses the files of the folders the user removed.
+    fn apply(self, files: &Arc<Files>) {
+        match self.folders {
+            Some(folders) => files.set_folders(self.files || folders.is_empty(), folders),
+            None => files.set_folders(false, Vec::new()),
+        }
+    }
 }
 
 /// The `[launcher]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
     let defaults = LauncherSettings::default();
-    vec![toolcrab_ui::hotkeys::when_applied(
+    vec![
+        toolcrab_ui::hotkeys::when_applied(
+            SettingSpec::new(
+                ID,
+                "hotkey",
+                "Global hotkey",
+                Kind::Text {
+                    check: Some(|text| toolcrab_platform::Hotkey::parse(text).map(|_| ())),
+                },
+                json!(defaults.hotkey),
+                toolcrab_ui::hotkey_setting_description!(
+                    "Opens or closes the launcher window from any app, such as \"ctrl+opt+cmd+a\"; empty for none."
+                ),
+            )
+            .page("Apps"),
+        ),
         SettingSpec::new(
             ID,
-            "hotkey",
-            "Global hotkey",
-            Kind::Text {
-                check: Some(|text| toolcrab_platform::Hotkey::parse(text).map(|_| ())),
-            },
-            json!(defaults.hotkey),
-            toolcrab_ui::hotkey_setting_description!(
-                "Opens or closes the launcher window from any app, such as \"ctrl+opt+cmd+a\"; empty for none."
-            ),
+            "files",
+            "Search files",
+            Kind::Bool,
+            json!(defaults.files),
+            "Search the names of the files in the chosen folders too. Off: no folder is read.",
         )
-        .page("Apps"),
-    )]
+        .user_only(),
+        SettingSpec::new(
+            ID,
+            "folders",
+            "Folders",
+            Kind::Paths,
+            json!(defaults.folders.unwrap_or_default()),
+            "The folders whose files are searched, as absolute paths: one path, or a JSON list of \
+             them.",
+        )
+        .user_only(),
+    ]
 }
 
 /// The feature. Running means the list is kept and the commands work.
@@ -82,7 +132,10 @@ impl LauncherFeature {
 
     fn with_system_and_disk(system: Box<dyn System>, disk: Box<dyn Disk>) -> Self {
         let launcher = Arc::new(Launcher::new(system));
-        let files = Arc::new(Files::new(disk));
+        let usage = launcher.clone();
+        let files =
+            Files::new(disk).with_on_places(move |places| usage.forget_files_outside(places));
+        let files = Arc::new(files);
         Self {
             file_search: Arc::new(FileSearch::new(launcher.clone(), files.clone())),
             launcher,
@@ -99,7 +152,7 @@ impl LauncherFeature {
         self.launcher.clone()
     }
 
-    /// The files of the chosen folders, for the UI. It has none until `Files::set_folders`.
+    /// The files of the chosen folders, for the UI, which gives it the settings.
     pub fn files_handle(&self) -> Arc<Files> {
         self.files.clone()
     }
@@ -291,7 +344,7 @@ mod tests {
     use service::files::service::tests::FakeDisk;
     use service::launcher::tests::{FakeSystem, wait_for};
     use std::path::Path;
-    use toolcrab_core::testing::TempDir;
+    use toolcrab_core::testing::{TempDir, capture_logs, logged};
     use toolcrab_core::{CommandError, ErrorCode, Registry, Settings};
 
     struct Rig {
@@ -458,6 +511,289 @@ mod tests {
         std::fs::create_dir_all(dir.join("real/docs")).unwrap();
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
         an_opened_file_is_found_again(&dir, &dir.join("link/docs"));
+    }
+
+    /// The feature with folders on the real disk, told apart in a log by [`FolderRig::MARK`].
+    struct FolderRig {
+        feature: LauncherFeature,
+        disk: FakeDisk,
+        dir: TempDir,
+    }
+
+    impl FolderRig {
+        const MARK: &str = "qxz";
+
+        /// Off. Each of `folders` is there with one file in it.
+        fn new(name: &str, folders: &[&str]) -> Self {
+            capture_logs();
+            let dir = TempDir::new(&format!("{}-{name}", Self::MARK));
+            for folder in folders {
+                std::fs::create_dir(dir.join(folder)).unwrap();
+                std::fs::write(dir.join(folder).join("qxz.txt"), "").unwrap();
+            }
+            let disk = FakeDisk::default();
+            let system = Box::new(FakeSystem::new(&APPS));
+            let mut feature = LauncherFeature::with_system_and_disk(system, Box::new(disk.clone()));
+            feature.dir = Some(dir.join("state"));
+            Self { feature, disk, dir }
+        }
+
+        /// As a change in the settings does.
+        fn choose(&self, on: bool, folders: &[&str]) {
+            let settings = LauncherSettings {
+                files: on,
+                folders: Some(folders.iter().map(|name| self.dir.join(name)).collect()),
+                ..Default::default()
+            };
+            settings.apply(&self.feature.files);
+        }
+
+        fn on(&mut self) {
+            self.feature.start().unwrap();
+            let launcher = self.feature.launcher_handle();
+            wait_for("the first scan", || !launcher.snapshot().loading);
+        }
+
+        fn states(&self) -> Vec<FolderState> {
+            let folders = self.feature.files.folders().into_iter();
+            folders.map(|folder| folder.state).collect()
+        }
+
+        /// Waits until the folders have these states and the usage took over what came of it.
+        #[track_caller]
+        fn wait_states(&self, states: &[FolderState]) {
+            wait_for("the folders", || self.states() == states);
+            self.settle();
+        }
+
+        /// Waits until the service thread of the launcher did what it was asked before.
+        #[track_caller]
+        fn settle(&self) {
+            let opened = futures::executor::block_on(self.feature.launcher.open("z"));
+            opened.unwrap().unwrap();
+        }
+
+        /// Opens every file of the index, by the path given there.
+        fn open_all(&self) {
+            let launcher = &self.feature.launcher;
+            let index = self.feature.files.index();
+            for entry in index.parts().iter().flat_map(|part| part.entries()) {
+                let path = entry.path();
+                let opened = futures::executor::block_on(launcher.open_file(&path));
+                opened.unwrap().unwrap();
+                wait_for("the count", || {
+                    launcher.snapshot().usage.files().any(|file| file == path)
+                });
+            }
+            launcher.count_action("next");
+            self.settle();
+        }
+
+        /// The folders with an opened file in the saved usage, sorted. Apps and actions are there
+        /// always.
+        #[track_caller]
+        fn used(&self) -> Vec<String> {
+            let usage = Usage::load(&self.dir.join("state/usage.json")).unwrap();
+            assert!(usage.get("z").is_some());
+            assert!(usage.get(&service::action_key("next")).is_some());
+            let folder = |file: &Path| {
+                let folder = file.parent().unwrap().file_name().unwrap();
+                folder.to_str().unwrap().to_string()
+            };
+            let mut folders: Vec<String> = usage.files().map(folder).collect();
+            folders.sort();
+            folders
+        }
+    }
+
+    impl Drop for FolderRig {
+        fn drop(&mut self) {
+            self.feature.stop();
+            if !std::thread::panicking() {
+                let named = |line: &String| line.contains(Self::MARK);
+                assert_eq!(logged().into_iter().find(named), None);
+            }
+        }
+    }
+
+    use FolderState::{NotAnswering, NotConnected, NotDownloaded, Ready};
+
+    #[test]
+    fn no_folder_is_read_by_default() {
+        let mut rig = FolderRig::new("default", &["a"]);
+        LauncherSettings::default().apply(&rig.feature.files);
+        rig.on();
+        assert!(rig.states().is_empty());
+        rig.choose(false, &["a"]);
+        assert!(rig.states().is_empty(), "chosen, but the search is off");
+        assert_eq!(rig.disk.get(|world| world.looks), 0);
+    }
+
+    #[test]
+    fn a_change_of_the_folders_applies_live() {
+        let mut rig = FolderRig::new("live", &["a", "b"]);
+        rig.on();
+        rig.choose(true, &["a"]);
+        rig.wait_states(&[Ready]);
+        rig.choose(true, &["a", "b"]);
+        rig.wait_states(&[Ready, Ready]);
+        rig.choose(true, &["b"]);
+        assert_eq!(rig.feature.files.folders()[0].chosen, rig.dir.join("b"));
+        rig.choose(false, &["b"]);
+        assert!(rig.states().is_empty());
+        assert!(rig.feature.files.index().parts().is_empty());
+        rig.choose(true, &["b"]);
+        rig.wait_states(&[Ready]);
+    }
+
+    #[test]
+    fn the_feature_reads_the_folders_again_when_it_is_turned_on_again() {
+        let mut rig = FolderRig::new("again", &["a", "b"]);
+        rig.choose(true, &["a", "b"]);
+        assert!(rig.states().is_empty(), "the feature is off");
+        for walks in [2, 4] {
+            rig.on();
+            rig.wait_states(&[Ready, Ready]);
+            assert_eq!(rig.disk.get(|world| world.walks.len()), walks);
+            rig.feature.stop();
+            assert!(rig.states().is_empty());
+        }
+    }
+
+    #[test]
+    fn odd_paths_come_from_the_config_file_unchanged() {
+        let mut rig = FolderRig::new("odd", &[]);
+        let odd = "Мої файли, 2026";
+        std::fs::create_dir(rig.dir.join(odd)).unwrap();
+        let paths = [
+            rig.dir.join(odd).to_str().unwrap().to_string(),
+            r"X:\Олена\qxz, old files".to_string(),
+        ];
+        let specs = settings();
+        let mut saved = Settings::default();
+        for (name, value) in [
+            ("launcher.files", json!(true)),
+            ("launcher.folders", json!(paths)),
+        ] {
+            let spec = toolcrab_core::setting::find(&specs, name).unwrap();
+            toolcrab_core::setting::write(&mut saved, spec, &value).unwrap();
+        }
+        let config = rig.dir.join("config.toml");
+        saved.save(&config).unwrap();
+        let loaded = Settings::load(&config).unwrap();
+        let settings: LauncherSettings = loaded.section(ID).unwrap();
+        settings.apply(&rig.feature.files);
+        rig.on();
+        let folders = rig.feature.files.folders();
+        let chosen: Vec<&str> = (folders.iter())
+            .map(|folder| folder.chosen.to_str().unwrap())
+            .collect();
+        assert_eq!(chosen, paths);
+        wait_for("the first folder", || rig.states()[0] == Ready);
+    }
+
+    #[test]
+    fn folders_that_do_not_fit_are_none_and_not_named() {
+        let dir = TempDir::new("launcher-bad-folders");
+        for bad in ["\"/qxz\"", "[\"/qxz\", 1]", "{ qxz = 1 }"] {
+            let config = dir.join("config.toml");
+            let text = format!("[launcher]\nfiles = true\nfolders = {bad}\n");
+            std::fs::write(&config, text).unwrap();
+            let settings = Settings::load(&config).unwrap();
+            let (read, problems) =
+                toolcrab_ui::host::read_section::<LauncherSettings>(&settings, ID);
+            assert_eq!((read.files, read.folders), (true, None));
+            assert_eq!(problems.len(), 1);
+            assert!(!problems[0].contains("qxz"), "{}", problems[0]);
+        }
+    }
+
+    #[test]
+    fn a_folder_removed_while_the_feature_is_off_leaves_the_usage_at_the_next_start() {
+        let mut rig = FolderRig::new("removed-off", &["a", "b"]);
+        rig.choose(true, &["a", "b"]);
+        rig.on();
+        rig.wait_states(&[Ready, Ready]);
+        rig.open_all();
+        assert_eq!(rig.used(), ["a", "b"]);
+
+        rig.feature.stop();
+        rig.choose(true, &["b"]);
+        assert_eq!(rig.used(), ["a", "b"]);
+        rig.on();
+        rig.wait_states(&[Ready]);
+        assert_eq!(rig.used(), ["b"]);
+
+        rig.feature.stop();
+        rig.choose(true, &[]);
+        rig.on();
+        rig.settle();
+        assert!(rig.used().is_empty(), "the last one too");
+    }
+
+    #[test]
+    fn only_a_removed_folder_leaves_the_usage_not_a_search_that_is_off() {
+        let mut rig = FolderRig::new("removed-live", &["a", "b"]);
+        rig.on();
+        rig.choose(true, &["a", "b"]);
+        rig.wait_states(&[Ready, Ready]);
+        rig.open_all();
+        rig.choose(false, &["a", "b"]);
+        rig.settle();
+        assert_eq!(rig.used(), ["a", "b"], "off");
+        LauncherSettings::default().apply(&rig.feature.files);
+        rig.settle();
+        assert_eq!(rig.used(), ["a", "b"], "the settings could not be read");
+        rig.choose(true, &["a"]);
+        rig.wait_states(&[Ready]);
+        assert_eq!(rig.used(), ["a"]);
+        rig.choose(false, &[]);
+        rig.settle();
+        assert!(rig.used().is_empty(), "removed while the search is off");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_of_a_linked_folder_stay_in_the_usage_while_it_is_chosen() {
+        let mut rig = FolderRig::new("linked", &["target", "b"]);
+        std::os::unix::fs::symlink(rig.dir.join("target"), rig.dir.join("link")).unwrap();
+        rig.choose(true, &["link", "b"]);
+        rig.on();
+        rig.wait_states(&[Ready, Ready]);
+        rig.open_all();
+        assert_eq!(rig.used(), ["b", "target"], "stored under the target");
+
+        rig.feature.stop();
+        rig.on();
+        rig.wait_states(&[Ready, Ready]);
+        assert_eq!(rig.used(), ["b", "target"]);
+
+        rig.choose(true, &["b"]);
+        rig.wait_states(&[Ready]);
+        wait_for("the usage", || rig.used() == ["b"]);
+    }
+
+    #[test]
+    fn nothing_leaves_the_usage_while_a_chosen_folder_is_out_of_reach() {
+        let mut rig = FolderRig::new("unplugged", &["disk", "kept", "removed"]);
+        rig.choose(true, &["disk", "kept", "removed"]);
+        rig.on();
+        rig.wait_states(&[Ready, Ready, Ready]);
+        rig.open_all();
+        let all = ["disk", "kept", "removed"];
+        for state in [NotConnected, NotAnswering, NotDownloaded] {
+            rig.feature.stop();
+            rig.disk
+                .set(|world| world.unusable = vec![("disk", state.clone())]);
+            rig.choose(true, &["disk", "kept"]);
+            rig.on();
+            rig.wait_states(&[state.clone(), Ready]);
+            assert_eq!(rig.used(), all, "{state:?}");
+        }
+        rig.disk.set(|world| world.unusable.clear());
+        rig.feature.files.refresh_now();
+        rig.wait_states(&[Ready, Ready]);
+        assert_eq!(rig.used(), ["disk", "kept"], "the disk is back");
     }
 
     #[test]

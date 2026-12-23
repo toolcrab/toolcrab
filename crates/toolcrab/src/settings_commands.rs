@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 17] = [
+    const NO_SETTINGS_CONTROL: [&str; 19] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "agent_hub.try_asking",
@@ -1229,6 +1229,8 @@ pub(crate) mod tests {
         "audio.strip_selected",
         "update.move_declined",
         "text.translate_to",
+        "launcher.files",
+        "launcher.folders",
     ];
 
     /// Every key a settings struct of a section reads.
@@ -1986,6 +1988,8 @@ pub(crate) mod tests {
             "update.check_every_hours",
             "update.automatic",
             "update.move_declined",
+            "launcher.files",
+            "launcher.folders",
         ];
         assert_eq!(of(Protection::UserOnly), user_only.map(String::from).into());
     }
@@ -2042,6 +2046,73 @@ pub(crate) mod tests {
                     "{name}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_agent_reads_the_searched_folders_and_never_writes_them() {
+        let specs = registry();
+        let mut settings = Settings::default();
+        settings.set_key("launcher", "folders", vec!["/Users/a/Docs".to_string()]);
+        let all = toolcrab_platform::Capabilities::ALL;
+        let listed = toolcrab_core::as_agent("claude", || {
+            list(&specs, Some("launcher"), &settings, &|_| None, &all).unwrap()
+        });
+        for (name, value) in [
+            ("launcher.files", json!(false)),
+            ("launcher.folders", json!(["/Users/a/Docs"])),
+        ] {
+            let rows = listed.as_array().unwrap();
+            let row = rows.iter().find(|row| row["name"] == name).unwrap();
+            assert_eq!(row["value"], value);
+            assert_eq!(row["agent_writable"], false);
+            let spec = named(name);
+            for privacy_write in [false, true] {
+                let refused = setting::check_write(&spec, Caller::Mcp, privacy_write);
+                assert!(refused.unwrap_err().starts_with("Refused:"), "{name}");
+                let user = setting::check_write(&spec, Caller::Cli, privacy_write);
+                assert_eq!(user, Ok(()), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn folder_paths_go_through_settings_set_and_the_config_file_unchanged() {
+        let dir = toolcrab_core::testing::TempDir::new("settings-commands-folders");
+        let path = dir.join("config.toml");
+        let spec = named("launcher.folders");
+        let all = toolcrab_platform::Capabilities::ALL;
+        let (unix, windows) = ("/Users/a/Мої файли, 2026", r"C:\Users\Олена\My files, old");
+        for (given, expected) in [
+            (json!(unix), vec![unix]),
+            (json!(windows), vec![windows]),
+            (json!([unix, windows]), vec![unix, windows]),
+            (
+                json!(json!([unix, windows]).to_string()),
+                vec![unix, windows],
+            ),
+        ] {
+            let value = set_value(&spec, &given).unwrap();
+            let value = with_hidden_words(&spec, value, &json!(["/old"]), &all).unwrap();
+            let mut settings = Settings::default();
+            setting::put(&mut settings, &spec, &value).unwrap();
+            settings.save(&path).unwrap();
+            let loaded = Settings::load(&path).unwrap();
+            assert_eq!(setting::describe(&spec, &loaded)["value"], json!(expected));
+            let section: toolcrab_launcher::LauncherSettings = loaded.section("launcher").unwrap();
+            let folders = section.folders.unwrap();
+            assert!(
+                folders
+                    .iter()
+                    .map(|path| path.to_str().unwrap())
+                    .eq(expected)
+            );
+        }
+        for relative in [json!("Docs"), json!(["/a", "Docs"]), json!("~/Docs")] {
+            let refused = set_value(&spec, &relative)
+                .map_err(invalid)
+                .and_then(|value| with_hidden_words(&spec, value, &json!([]), &all));
+            assert!(refused.is_err(), "{relative}");
         }
     }
 

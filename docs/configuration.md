@@ -141,6 +141,13 @@ pinned = []                    # the ids of the text actions shown as buttons (t
 [launcher]
 hotkey = "ctrl+opt+cmd+a"      # opens or closes the launcher window in the centre
                                # of the screen; none by default
+files = false                  # search the names of the files in the folders below; while
+                               # it is off (the default) no folder is read
+folders = ["/Users/me/Documents"]   # those folders, as absolute paths; none by default. A
+                               # removed one takes the opened files in it out of
+                               # launcher/usage.json. On Windows write paths in single
+                               # quotes: 'C:\Users\me\Documents'. An agent can read both
+                               # settings but not change them
 
 [popover]
 quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]

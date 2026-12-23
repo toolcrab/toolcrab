@@ -82,6 +82,7 @@ pub struct FolderStatus {
 }
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
+type OnPlaces = Box<dyn Fn(Vec<PathBuf>) + Send + Sync>;
 
 /// One chosen folder.
 struct Folder {
@@ -207,6 +208,8 @@ impl Planning {
 struct Inner {
     /// The feature is on.
     running: bool,
+    /// What [`Files::set_folders`] was given last, also while the feature is off.
+    wanted: (bool, Vec<PathBuf>),
     /// Raised by every start, stop and change of the folders: a plan made before is void.
     version: u64,
     folders: Vec<Folder>,
@@ -312,6 +315,8 @@ pub struct Files {
     /// Goes with `inner`: a look or a plan was answered or the folders changed.
     changed: Condvar,
     on_change: Mutex<Option<OnChange>>,
+    /// [`Files::with_on_places`].
+    on_places: Option<OnPlaces>,
     /// How long a look, a plan and a walk may give no sign of life.
     silence: Duration,
     quick: Duration,
@@ -332,11 +337,25 @@ impl Files {
             inner: Mutex::default(),
             changed: Condvar::new(),
             on_change: Mutex::default(),
+            on_places: None,
             silence: SILENCE,
             quick: QUICK,
             progress: PROGRESS,
             cap: MAX_ENTRIES,
         }
+    }
+
+    /// With a hook that gets the path under which the files of each chosen folder are listed, for a
+    /// link its target: after each plan in which every folder could be looked at, and at once
+    /// when no folder is chosen while the search is on. Not while one of them has an unknown place,
+    /// as on a disk that is not connected. Runs under the lock of this service: it must return at
+    /// once and call nothing of it.
+    pub(crate) fn with_on_places(
+        mut self,
+        hook: impl Fn(Vec<PathBuf>) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_places = Some(Box::new(hook));
+        self
     }
 
     /// The known files; cheap (a shared pointer). It does not change: a new one is another `Arc`.
@@ -378,17 +397,24 @@ impl Files {
     /// The chosen folders, and whether files are searched at all. Reads the new ones, so macOS
     /// may ask the user for access. The files of a folder that is gone from the list are
     /// forgotten at once; when off, all are and nothing is read. A path given twice counts once.
-    /// Does nothing when nothing changed or the feature is off: call it after each start.
+    /// While the feature is off they are only kept: each start reads the last ones given.
     pub fn set_folders(self: &Arc<Self>, on: bool, folders: Vec<PathBuf>) {
         let mut chosen: Vec<PathBuf> = Vec::new();
-        for folder in folders.into_iter().filter(|_| on) {
-            if !chosen.contains(&folder) {
-                chosen.push(folder);
+        for folder in folders.iter().filter(|_| on) {
+            if !chosen.contains(folder) {
+                chosen.push(folder.clone());
             }
         }
         {
             let mut inner = lock(&self.inner);
-            if !inner.running || inner.folders.iter().map(|old| &old.chosen).eq(&chosen) {
+            inner.wanted = (on, folders);
+            if !inner.running {
+                return;
+            }
+            if on && chosen.is_empty() {
+                self.tell_places(Vec::new());
+            }
+            if inner.folders.iter().map(|old| &old.chosen).eq(&chosen) {
                 return;
             }
             inner.version += 1;
@@ -468,15 +494,19 @@ impl Files {
         self.notify();
     }
 
-    /// Allows [`Files::set_folders`]. Touches no disk.
-    pub(crate) fn start(&self) {
-        let mut inner = lock(&self.inner);
-        inner.running = true;
-        inner.version += 1;
+    /// Reads the folders last given to [`Files::set_folders`], if any.
+    pub(crate) fn start(self: &Arc<Self>) {
+        let (on, folders) = {
+            let mut inner = lock(&self.inner);
+            inner.running = true;
+            inner.version += 1;
+            inner.wanted.clone()
+        };
+        self.set_folders(on, folders);
     }
 
-    /// Forgets the folders and the files without waiting for a look or a walk under way: what
-    /// they still do changes nothing here.
+    /// Forgets the files and, until the next start, the folders, without waiting for a look or a
+    /// walk under way: what they still do changes nothing here.
     pub(crate) fn stop(&self) {
         {
             let mut inner = lock(&self.inner);
@@ -502,6 +532,12 @@ impl Files {
         let on_change = lock(&self.on_change).clone();
         if let Some(on_change) = on_change {
             on_change();
+        }
+    }
+
+    fn tell_places(&self, places: Vec<PathBuf>) {
+        if let Some(on_places) = &self.on_places {
+            on_places(places);
         }
     }
 
@@ -578,7 +614,16 @@ impl Files {
                 return;
             }
             match plan {
-                Some(plan) => self.apply(&mut inner, &looks, plan, &guarded, now),
+                Some(plan) => {
+                    self.apply(&mut inner, &looks, plan, &guarded, now);
+                    let places = looks.iter().map(|(_, look)| match look {
+                        Look::Folder { path, .. } => Some(path.clone()),
+                        Look::Unusable(_) => None,
+                    });
+                    if let Some(places) = places.collect() {
+                        self.tell_places(places);
+                    }
+                }
                 None => {
                     inner.queue.clear();
                     for folder in &mut inner.folders {

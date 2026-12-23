@@ -147,8 +147,8 @@ enum Job {
     Count(String),
     /// Drops this key from the usage.
     Forget(String),
-    /// Drops the files under the first folder that are under none of the others.
-    ForgetFilesUnder(PathBuf, Vec<PathBuf>),
+    /// Drops the files that are under none of these folders.
+    ForgetFilesOutside(Vec<PathBuf>),
 }
 
 #[derive(Default)]
@@ -305,13 +305,13 @@ impl Launcher {
         })
     }
 
-    /// Drops from the usage the files under the folder `removed`, but not those that are also
-    /// under one of `still_chosen`. For a folder the user removed, not for one whose disk is
-    /// unplugged. Looks at no disk: a folder that is a link must be given as its target, under
-    /// which its files are listed. Nothing while the feature is off.
-    pub fn forget_files_under(&self, removed: &Path, still_chosen: &[PathBuf]) {
+    /// Drops from the usage the files that are under none of `folders`: those of folders the user
+    /// removed. `folders` must hold every chosen folder, also one whose disk is unplugged. Looks
+    /// at no disk: a folder that is a link must be given as its target, under which its files are
+    /// listed. Nothing while the feature is off.
+    pub(crate) fn forget_files_outside(&self, folders: Vec<PathBuf>) {
         if let Some(jobs) = &lock(&self.inner).jobs {
-            let _ = jobs.send(Job::ForgetFilesUnder(removed.into(), still_chosen.into()));
+            let _ = jobs.send(Job::ForgetFilesOutside(folders));
         }
     }
 
@@ -443,9 +443,9 @@ impl Launcher {
             Job::Forget(key) => {
                 self.change_usage(run, usage_file, |usage| usage.forget(&key));
             }
-            Job::ForgetFilesUnder(removed, still_chosen) => {
+            Job::ForgetFilesOutside(folders) => {
                 self.change_usage(run, usage_file, |usage| {
-                    usage.forget_files_under(&removed, &still_chosen)
+                    usage.forget_files_outside(&folders)
                 });
             }
         }
@@ -1248,11 +1248,11 @@ pub(crate) mod tests {
             rig.open_file(file).unwrap();
         }
         wait_for("the saved counts", || rig.saved().files().count() == 2);
-        let removed = Path::new("/a/do");
-        rig.launcher.forget_files_under(removed, &["/a".into()]);
+        rig.launcher.forget_files_outside(vec!["/a".into()]);
         rig.settle();
         assert_eq!(rig.saved().files().count(), 2, "/a is still chosen");
-        rig.launcher.forget_files_under(removed, &["/b".into()]);
+        rig.launcher
+            .forget_files_outside(vec!["/b".into(), "/a/doc".into()]);
         rig.settle();
         let saved = rig.saved();
         assert_eq!(saved.files().collect::<Vec<_>>(), [Path::new("/a/doc/y")]);

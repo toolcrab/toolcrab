@@ -89,17 +89,14 @@ impl Usage {
         self.items.remove(key).is_some()
     }
 
-    /// Drops the files under the folder `removed` that are under none of `still_chosen`; false
-    /// when there were none. Compares whole path components and looks at no disk.
-    pub fn forget_files_under(&mut self, removed: &Path, still_chosen: &[PathBuf]) -> bool {
+    /// Drops the files that are under none of `folders`; false when there were none. Compares
+    /// whole path components and looks at no disk.
+    pub fn forget_files_outside(&mut self, folders: &[PathBuf]) -> bool {
         let before = self.items.len();
         self.items.retain(|key, _| {
             key.strip_prefix(FILE_KEY)
                 .map(Path::new)
-                .is_none_or(|file| {
-                    !file.starts_with(removed)
-                        || still_chosen.iter().any(|folder| file.starts_with(folder))
-                })
+                .is_none_or(|file| folders.iter().any(|folder| file.starts_with(folder)))
         });
         self.items.len() < before
     }
@@ -251,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn the_files_under_a_folder_are_forgotten_but_not_those_still_chosen() {
+    fn the_files_outside_the_folders_are_forgotten_and_nothing_else() {
         let mut full = Usage::default();
         for key in [
             "file:/a/do/x",
@@ -263,25 +260,21 @@ mod tests {
         ] {
             full.record(key, 1);
         }
-        let left = |removed: &str, still_chosen: &[&str]| {
+        let left = |folders: &[&str]| {
             let mut usage = full.clone();
-            let still_chosen: Vec<_> = still_chosen.iter().map(PathBuf::from).collect();
-            let forgot = usage.forget_files_under(Path::new(removed), &still_chosen);
+            let folders: Vec<_> = folders.iter().map(PathBuf::from).collect();
+            let forgot = usage.forget_files_outside(&folders);
             assert_eq!(forgot, usage != full);
             assert!(usage.get("/a/do/app").is_some());
             assert!(usage.get("action:/a/do/x").is_some());
             let files = usage.files().map(|file| file.to_str().unwrap().to_string());
             files.collect::<Vec<_>>()
         };
-        assert_eq!(left("/a/do", &[]), ["/a/doc/z", "/b/x"]);
-        assert_eq!(left("/a/do", &["/b", "/a/d"]), ["/a/doc/z", "/b/x"]);
-        assert_eq!(left("/a/do", &["/a"]).len(), 4, "the outer one is chosen");
-        assert_eq!(
-            left("/a", &["/a/do/in"]),
-            ["/a/do/in/y", "/b/x"],
-            "the inner one is chosen"
-        );
-        assert_eq!(left("/c", &[]).len(), 4);
+        assert_eq!(left(&["/a", "/b"]).len(), 4);
+        assert_eq!(left(&["/a/do"]), ["/a/do/in/y", "/a/do/x"]);
+        assert_eq!(left(&["/a/do/in", "/b"]), ["/a/do/in/y", "/b/x"]);
+        assert!(left(&["/a/d", "/c"]).is_empty());
+        assert!(left(&[]).is_empty());
     }
 
     #[test]
