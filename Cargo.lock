@@ -7571,6 +7571,7 @@ dependencies = [
  "futures",
  "gpui-component",
  "gpui-pre",
+ "ignore",
  "log",
  "serde",
  "serde_json",

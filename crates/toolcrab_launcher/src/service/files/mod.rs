@@ -4,6 +4,7 @@
 pub mod kind;
 pub mod roots;
 pub mod skip;
+pub mod walk;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
