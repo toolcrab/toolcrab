@@ -1,6 +1,7 @@
 //! The walk through one chosen folder: reads the listings on threads of its own and hands the
 //! result over as one part of the index. No file is opened, and no log line holds a name.
 
+use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use ignore::{DirEntry, WalkBuilder, WalkState};
 
-use super::roots::{FolderState, Root};
+use super::roots::{self, FolderState, Root};
 use super::skip::{Facts, SkipRule, SkipRules};
 use super::{Found, RootFiles, RootFilesBuilder};
 
@@ -38,6 +39,12 @@ pub enum Outcome {
         files: RootFiles,
         /// How many folders and items in it could not be read and are left out or empty.
         unreadable: usize,
+        /// How many more of them are missing because the connection to the disk broke: an older
+        /// part may be the better one.
+        lost: usize,
+        /// [`roots::device`] of the folder: the same at the start and, if `files` is not cut, at
+        /// the end.
+        device: Option<u64>,
         /// From the start, with the time the user took to answer a privacy dialog.
         took: Duration,
     },
@@ -90,6 +97,9 @@ struct Shared {
     stopped: AtomicBool,
     entries: AtomicUsize,
     unreadable: AtomicUsize,
+    lost: AtomicUsize,
+    /// Of the root, once the walk has looked at it.
+    device: OnceLock<u64>,
     /// Milliseconds from `started` to the last sign of life plus one; 0 before the first.
     last_sign: AtomicU64,
 }
@@ -133,7 +143,7 @@ impl Walk {
     pub fn start(root: &Root, room: usize) -> io::Result<Self> {
         let skip = root.skip.clone();
         Self::start_with(root.path.clone(), room, |finder| {
-            read_folders(finder, skip);
+            read_folders(finder, skip, Stat::REAL);
         })
     }
 
@@ -147,7 +157,7 @@ impl Walk {
         let skip = root.skip.clone();
         Self::start_with(root.path.clone(), room, |finder| {
             hold();
-            read_folders(finder, skip);
+            read_folders(finder, skip, Stat::REAL);
         })
     }
 
@@ -162,6 +172,8 @@ impl Walk {
             stopped: AtomicBool::new(false),
             entries: AtomicUsize::new(0),
             unreadable: AtomicUsize::new(0),
+            lost: AtomicUsize::new(0),
+            device: OnceLock::new(),
             last_sign: AtomicU64::new(0),
         });
         let (sender, messages) = sync_channel(WAITING_BATCHES);
@@ -254,6 +266,8 @@ impl Walk {
             return Outcome::Done {
                 files: builder.finish(),
                 unreadable: shared.unreadable.load(Ordering::Relaxed),
+                lost: shared.lost.load(Ordering::Relaxed),
+                device: shared.device.get().copied(),
                 took: shared.started.elapsed(),
             };
         }
@@ -264,6 +278,31 @@ impl Drop for Walk {
     fn drop(&mut self) {
         self.control.shared.stop();
     }
+}
+
+/// What the walk takes from metadata. A test gives answers that no folder of its own can give.
+#[derive(Clone, Copy)]
+struct Stat {
+    item: for<'a> fn(&'a Path, &Metadata) -> Facts<'a>,
+    root: fn(&Path) -> io::Result<RootStat>,
+}
+
+struct RootStat {
+    cloud_only: bool,
+    device: Option<u64>,
+}
+
+impl Stat {
+    const REAL: Self = Self {
+        item: |path, metadata| Facts::listed(path, metadata),
+        root: |root| {
+            let metadata = std::fs::metadata(root)?;
+            Ok(RootStat {
+                cloud_only: toolcrab_platform::is_cloud_only_by_path(&metadata),
+                device: roots::device(&metadata),
+            })
+        },
+    };
 }
 
 /// The side of the walk that reads the disk, shared by its threads.
@@ -278,7 +317,7 @@ struct Finder {
 
 impl Finder {
     /// Takes an item from the listing of its folder. True for a folder to enter.
-    fn item(&self, item: &DirEntry, skip: &SkipRules) -> bool {
+    fn item(&self, item: &DirEntry, skip: &SkipRules, stat: Stat) -> bool {
         if self.shared.is_stopped() {
             return false;
         }
@@ -290,7 +329,7 @@ impl Finder {
                 return false;
             }
         };
-        let rule = skip.rule(&Facts::listed(item.path(), &metadata));
+        let rule = skip.rule(&(stat.item)(item.path(), &metadata));
         if rule.is_none_or(SkipRule::keeps_entry) {
             self.found(Found::new(item.path().to_path_buf(), &metadata, rule));
         }
@@ -323,16 +362,24 @@ impl Finder {
             .into_io_error()
             .unwrap_or_else(|| io::ErrorKind::Other.into());
         if is_root {
-            self.root_failed(&error);
+            self.root_failed(FolderState::of_error(&error));
+            return;
+        }
+        // First, because Windows has codes for a lost share that are `NotFound` too.
+        if roots::is_connection_lost(&error) {
+            self.shared.lost.fetch_add(1, Ordering::Relaxed);
         } else if error.kind() != io::ErrorKind::NotFound {
             self.shared.unreadable.fetch_add(1, Ordering::Relaxed);
-            self.first_error
-                .get_or_init(|| FolderState::of_error(&error));
+        } else {
+            return;
         }
+        self.first_error
+            .get_or_init(|| FolderState::of_error(&error));
     }
 
-    fn root_failed(&self, error: &io::Error) {
-        self.root_error.get_or_init(|| FolderState::of_error(error));
+    /// The first call counts.
+    fn root_failed(&self, state: FolderState) {
+        self.root_error.get_or_init(|| state);
     }
 
     fn end(&self) {
@@ -356,13 +403,21 @@ fn path_of(error: &ignore::Error) -> Option<&Path> {
 
 /// Walks through the root of `finder` until everything is read or the walk is stopped.
 ///
-/// What protects from a download is the cloud flag, looked at in the filter before a folder is
-/// read. The policy of [`forbid_downloads`] is only a second guard: a thread of the crate can set
+/// What protects from a download is the cloud flag, looked at here for the root and in the filter
+/// for each folder below, before it is read. The policy of [`forbid_downloads`] is only a second guard: a thread of the crate can set
 /// it no earlier than after its first listing.
-fn read_folders(finder: &Arc<Finder>, skip: SkipRules) {
+fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat) {
+    let device = match (stat.root)(&finder.root) {
+        Ok(root) if root.cloud_only => return finder.root_failed(FolderState::NotDownloaded),
+        Ok(root) => root.device,
+        Err(error) => return finder.root_failed(FolderState::of_error(&error)),
+    };
+    if let Some(device) = device {
+        let _ = finder.shared.device.set(device);
+    }
     let filter = {
         let finder = finder.clone();
-        move |item: &DirEntry| finder.item(item, &skip)
+        move |item: &DirEntry| finder.item(item, &skip, stat)
     };
     WalkBuilder::new(&finder.root)
         // Hidden items are left to `SkipRules`: the crate would log their paths.
@@ -391,12 +446,17 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules) {
                 }
             })
         });
+    if finder.shared.is_stopped() {
+        return;
+    }
+    // After an unmount every item below is just not found, and the empty mount point is left.
+    if (stat.root)(&finder.root).is_ok_and(|root| root.device != device) {
+        finder.root_failed(FolderState::NotConnected);
+    }
     // The crate gives no error for a root that went away after its listing or is a file.
-    if !finder.shared.is_stopped()
-        && let Err(error) =
-            std::fs::read_dir(&finder.root).and_then(|mut list| list.next().transpose())
+    if let Err(error) = std::fs::read_dir(&finder.root).and_then(|mut list| list.next().transpose())
     {
-        finder.root_failed(&error);
+        finder.root_failed(FolderState::of_error(&error));
     }
 }
 
@@ -595,31 +655,49 @@ mod tests {
     fn a_refused_folder_is_never_listed() {
         use toolcrab_core::testing::set_mode;
 
-        const REFUSED: [&str; 4] = [".git", "node_modules", "target", "Some.app"];
-        let dir = tree(
-            "walk-refused",
-            &[
-                ".git/",
-                "node_modules/",
-                "target/",
-                "Cargo.toml",
-                "Some.app/",
-                "plain/",
-            ],
-        );
-        let set_all = |mode| REFUSED.map(|name| set_mode(&dir.join(name), mode));
-        set_all(0o000);
-        let refused = walk(&dir, 100);
-        set_mode(&dir.join("plain"), 0o000);
-        let with_plain = walk(&dir, 100);
-        set_all(0o755);
-        set_mode(&dir.join("plain"), 0o755);
+        // No folder of a test can be cloud-only or carry the mark on every system.
+        let stat = Stat {
+            item: |path, metadata| Facts {
+                cloud_only: path.ends_with("cloud"),
+                marked_hidden: path.ends_with("marked"),
+                ..Facts::listed(path, metadata)
+            },
+            ..Stat::REAL
+        };
+        let everywhere = [".git", "node_modules", "target", "cloud", "marked"];
+        for (os, own, entries) in [
+            (
+                Os::Mac,
+                &["Some.app", "All.photoslibrary", "Library"][..],
+                &["All.photoslibrary", "Cargo.toml", "Some.app", "cloud"][..],
+            ),
+            (Os::Linux, &["snap"], &["Cargo.toml", "cloud"]),
+        ] {
+            let dir = tree("walk-refused", &["Cargo.toml", "plain/"]);
+            let refused: Vec<_> = (everywhere.iter().chain(own))
+                .map(|name| dir.join(name))
+                .collect();
+            for folder in &refused {
+                create_dir_all(folder).unwrap();
+            }
+            let set_all = |mode| refused.iter().for_each(|folder| set_mode(folder, mode));
+            let walk = || {
+                let skip = SkipRules::new(os, Some(dir.path().into()));
+                start_stat(&dir, skip, stat).wait(Some(LONG), LONG)
+            };
+            set_all(0o000);
+            let without_plain = walk();
+            set_mode(&dir.join("plain"), 0o000);
+            let with_plain = walk();
+            set_all(0o755);
+            set_mode(&dir.join("plain"), 0o755);
 
-        assert_eq!(done(refused).1, 0);
-        // Listing a folder without rights does show.
-        let (files, unreadable) = done(with_plain);
-        assert_eq!(unreadable, 1);
-        assert_eq!(below(&files), ["Cargo.toml", "Some.app", "plain"]);
+            assert_eq!(done(without_plain).1, 0, "{os:?}");
+            // Listing a folder without rights does show.
+            let (files, unreadable) = done(with_plain);
+            assert_eq!(unreadable, 1, "{os:?}");
+            assert_eq!(below(&files), [entries, &["plain"]].concat(), "{os:?}");
+        }
     }
 
     #[cfg(unix)]
@@ -664,7 +742,7 @@ mod tests {
         let walk = Walk::start_with(root.clone(), 100, |finder| {
             finder.found(found(finder.root.join("a.txt")));
             std::fs::remove_dir_all(&finder.root).unwrap();
-            read_folders(finder, SkipRules::new(Os::Mac, None));
+            read_folders(finder, SkipRules::new(Os::Mac, None), Stat::REAL);
         });
         let outcome = walk.unwrap().wait(Some(LONG), LONG);
         assert_eq!(state(outcome), FolderState::NotConnected);
@@ -689,8 +767,103 @@ mod tests {
             state(run(0, "/r/a", PermissionDenied)),
             FolderState::NoRights
         );
-        // Deleted between the listing and the look at it.
+        // Deleted between the listing and the look at it. That the whole disk went away shows in
+        // its number.
         assert_eq!(done(run(0, "/r/a", NotFound)).1, 0);
+    }
+
+    #[test]
+    fn a_lost_connection_below_the_root_is_counted_apart() {
+        use io::ErrorKind::{InvalidFilename, InvalidInput, StaleNetworkFileHandle, TimedOut};
+
+        for (kind, expected) in [
+            (TimedOut, (1, 0)),
+            (StaleNetworkFileHandle, (1, 0)),
+            (InvalidInput, (0, 1)),
+            (InvalidFilename, (0, 1)),
+        ] {
+            let run = |entries: usize| {
+                let walk = Walk::start_with("/r".into(), 100, move |finder| {
+                    for number in 0..entries {
+                        finder.found(found(finder.root.join(number.to_string())));
+                    }
+                    finder.failed(error_at(Path::new("/r/a/b"), 2, kind));
+                });
+                walk.unwrap().wait(Some(LONG), LONG)
+            };
+            match run(3) {
+                Outcome::Done {
+                    files,
+                    lost,
+                    unreadable,
+                    ..
+                } => {
+                    assert_eq!(files.len(), 3);
+                    assert_eq!((lost, unreadable), expected, "{kind:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(state(run(0)), FolderState::NotConnected, "{kind:?}");
+        }
+    }
+
+    /// Walks through `root` with other answers about the metadata.
+    fn start_stat(root: &Path, skip: SkipRules, stat: Stat) -> Walk {
+        Walk::start_with(root.into(), 100, move |finder| {
+            read_folders(finder, skip, stat);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_root_that_is_on_another_disk_at_the_end_fails() {
+        let dir = tree("walk-unmounted", &["a.txt"]);
+        let run = |root| {
+            let stat = Stat { root, ..Stat::REAL };
+            start_stat(&dir, SkipRules::new(Os::Mac, None), stat).wait(Some(LONG), LONG)
+        };
+        static LOOKS: AtomicU64 = AtomicU64::new(0);
+        let changing = run(|_| {
+            Ok(RootStat {
+                cloud_only: false,
+                device: Some(LOOKS.fetch_add(1, Ordering::Relaxed)),
+            })
+        });
+        assert_eq!(state(changing), FolderState::NotConnected);
+        let same = run(|_| {
+            Ok(RootStat {
+                cloud_only: false,
+                device: Some(7),
+            })
+        });
+        assert!(matches!(
+            same,
+            Outcome::Done {
+                device: Some(7),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_root_in_the_cloud_is_not_listed() {
+        let dir = tree("walk-cloud-root", &["a.txt"]);
+        let stat = Stat {
+            root: |_| {
+                Ok(RootStat {
+                    cloud_only: true,
+                    device: None,
+                })
+            },
+            ..Stat::REAL
+        };
+        let walk = start_stat(&dir, SkipRules::new(Os::Mac, None), stat);
+        let control = walk.control();
+        let outcome = walk.wait(Some(LONG), LONG);
+        ends(&control);
+        assert_eq!(control.entries(), 0);
+        assert_eq!(control.shared.last_sign(), None);
+        assert_eq!(state(outcome), FolderState::NotDownloaded);
     }
 
     #[test]
@@ -792,6 +965,41 @@ mod tests {
             drop(gate);
             ends(&control);
         }
+    }
+
+    /// Gives signs of life for `signs`, then nothing until the gate is dropped.
+    fn start_signs(signs: Duration) -> (Walk, std::sync::mpsc::Sender<()>) {
+        let (gate, closed) = channel::<()>();
+        let walk = Walk::start_with("/r".into(), 100, move |finder| {
+            let started = Instant::now();
+            while started.elapsed() < signs {
+                finder.shared.sign_of_life();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // An end of its own, so that a walk that is never given up fails the test.
+            let _ = closed.recv_timeout(Duration::from_secs(60));
+        });
+        (walk.unwrap(), gate)
+    }
+
+    /// A hundred times the pause between two signs.
+    const PATIENCE: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn a_walk_may_take_longer_than_the_silence_it_is_allowed() {
+        let (walk, gate) = start_signs(2 * PATIENCE);
+        drop(gate);
+        assert!(done(walk.wait(Some(LONG), PATIENCE)).0.is_empty());
+    }
+
+    #[test]
+    fn the_silence_counts_from_the_last_sign() {
+        let signs = PATIENCE / 2;
+        let started = Instant::now();
+        let (walk, _gate) = start_signs(signs);
+        let outcome = walk.wait(Some(LONG), PATIENCE);
+        assert_eq!(state(outcome), FolderState::NotAnswering);
+        assert!(started.elapsed() >= signs + PATIENCE - Duration::from_millis(500));
     }
 
     #[test]

@@ -41,6 +41,8 @@ pub enum SkipRule {
     HomeLibrary,
     /// The folder `snap` in the user's home folder.
     HomeSnap,
+    /// The folder `/System/Volumes`, through which the disk of `/` is reached a second time.
+    SystemVolumes,
     /// A folder with an extension of [`MACOS_MEDIA_LIBRARIES`].
     MediaLibrary,
     /// A folder with an extension of [`MACOS_PACKAGES`].
@@ -59,6 +61,7 @@ impl SkipRule {
                 Self::NodeModules,
                 Self::CargoTarget,
                 Self::HomeLibrary,
+                Self::SystemVolumes,
                 Self::MediaLibrary,
                 Self::Package,
                 Self::NotDownloaded,
@@ -88,7 +91,8 @@ impl SkipRule {
             | Self::NodeModules
             | Self::CargoTarget
             | Self::HomeLibrary
-            | Self::HomeSnap => false,
+            | Self::HomeSnap
+            | Self::SystemVolumes => false,
         }
     }
 
@@ -256,6 +260,9 @@ impl SkipRules {
         if name == "node_modules" {
             return Some(SkipRule::NodeModules);
         }
+        if self.os == Os::Mac && facts.path == Path::new("/System/Volumes") {
+            return Some(SkipRule::SystemVolumes);
+        }
         let in_home = self.home.is_some() && facts.path.parent() == self.home.as_deref();
         if in_home && self.os == Os::Mac && name == "Library" {
             return Some(SkipRule::HomeLibrary);
@@ -364,6 +371,17 @@ mod tests {
             (file("/home/a/Notes.pages"), None, None),
             (folder("/home/a/site.template"), None, None),
             (folder("/home/a/app"), None, None),
+            (folder("/System"), None, None),
+            (
+                folder("/System/Volumes"),
+                Some(SkipRule::SystemVolumes),
+                None,
+            ),
+            (file("/System/Volumes"), None, None),
+            (folder("/Volumes"), None, None),
+            (folder("/home/a/Volumes"), None, None),
+            (folder("/home/a/System/Volumes"), None, None),
+            (folder("/System/Volumes/Data"), None, None),
         ] {
             assert_eq!(rule(Os::Mac, facts), mac, "{facts:?}");
             assert_eq!(rule(Os::Linux, facts), linux, "{facts:?}");
@@ -407,11 +425,12 @@ mod tests {
 
     #[test]
     fn every_rule_is_listed_for_its_systems() {
-        assert_eq!(SkipRule::all(Os::Mac).len(), 8);
+        assert_eq!(SkipRule::all(Os::Mac).len(), 9);
         assert!(!SkipRule::all(Os::Mac).contains(&SkipRule::HomeSnap));
         for os in [Os::Linux, Os::Windows] {
             assert!(!SkipRule::all(os).iter().any(|rule| rule.is_package()));
             assert!(!SkipRule::all(os).contains(&SkipRule::HomeLibrary));
+            assert!(!SkipRule::all(os).contains(&SkipRule::SystemVolumes));
         }
     }
 

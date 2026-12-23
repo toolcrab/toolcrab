@@ -1,6 +1,7 @@
 //! Which of the chosen folders to walk, in which order, and what to tell the user about the
 //! others. No folder is listed here, so macOS shows no privacy dialog.
 
+use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -51,6 +52,51 @@ impl FolderState {
             io::ErrorKind::NotADirectory => Self::NotAFolder,
             _ => Self::NotConnected,
         }
+    }
+}
+
+/// Whether the connection to the disk broke, so that the item may well be readable later. Only the
+/// errors known to mean this: a damaged folder (`EIO`) stays unreadable for ever.
+pub fn is_connection_lost(error: &io::Error) -> bool {
+    is_connection_lost_on(Os::HERE, error)
+}
+
+fn is_connection_lost_on(os: Os, error: &io::Error) -> bool {
+    use io::ErrorKind::*;
+
+    // The codes without a kind of their own, or with `NotFound`: ENXIO, ENODEV and EHOSTDOWN;
+    // ERROR_BAD_NETPATH, DEV_NOT_EXIST, UNEXP_NET_ERR, NETNAME_DELETED and BAD_NET_NAME.
+    let codes: &[i32] = match os {
+        Os::Mac => &[6, 19, 64],
+        Os::Linux => &[6, 19, 112],
+        Os::Windows => &[53, 55, 59, 64, 67],
+    };
+    error
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
+        || matches!(
+            error.kind(),
+            TimedOut
+                | NotConnected
+                | HostUnreachable
+                | NetworkUnreachable
+                | NetworkDown
+                | StaleNetworkFileHandle
+                | ConnectionReset
+                | ConnectionAborted
+        )
+}
+
+/// The number of the disk that holds the item of `metadata`. Always `None` on Windows, where a
+/// change of the disk under a folder is not noticed.
+pub fn device(metadata: &Metadata) -> Option<u64> {
+    #[cfg(unix)]
+    return Some(std::os::unix::fs::MetadataExt::dev(metadata));
+
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
     }
 }
 
@@ -399,6 +445,70 @@ mod tests {
             (io::ErrorKind::TimedOut, FolderState::NotConnected),
         ] {
             assert_eq!(FolderState::of_error(&kind.into()), state, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_lost_connection_counts_as_one() {
+        use io::ErrorKind::*;
+
+        for kind in [
+            TimedOut,
+            NotConnected,
+            HostUnreachable,
+            NetworkUnreachable,
+            NetworkDown,
+            StaleNetworkFileHandle,
+            ConnectionReset,
+            ConnectionAborted,
+        ] {
+            assert!(is_connection_lost(&kind.into()), "{kind:?}");
+        }
+        for kind in [
+            NotFound,
+            PermissionDenied,
+            NotADirectory,
+            InvalidInput,
+            InvalidFilename,
+            Other,
+        ] {
+            assert!(!is_connection_lost(&kind.into()), "{kind:?}");
+        }
+
+        let lost = |os, code| is_connection_lost_on(os, &io::Error::from_raw_os_error(code));
+        for (os, codes) in [
+            (Os::Mac, &[6, 19, 64][..]),
+            (Os::Linux, &[6, 19, 112]),
+            (Os::Windows, &[53, 55, 59, 64, 67]),
+        ] {
+            for code in codes {
+                assert!(lost(os, *code), "{os:?} {code}");
+            }
+        }
+        // The kind of a code is that of the system the test runs on.
+        #[cfg(target_os = "macos")]
+        for (code, expected) in [(60, true), (70, true), (57, true), (5, false), (2, false)] {
+            assert_eq!(lost(Os::Mac, code), expected, "{code}");
+        }
+        #[cfg(target_os = "linux")]
+        for (code, expected) in [
+            (110, true),
+            (116, true),
+            (107, true),
+            (5, false),
+            (64, false),
+        ] {
+            assert_eq!(lost(Os::Linux, code), expected, "{code}");
+        }
+        #[cfg(target_os = "windows")]
+        for (code, expected) in [
+            (121, true),
+            (1231, true),
+            (1232, true),
+            (2, false),
+            (6, false),
+        ] {
+            assert_eq!(lost(Os::Windows, code), expected, "{code}");
         }
     }
 

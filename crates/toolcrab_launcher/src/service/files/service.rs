@@ -53,16 +53,7 @@ impl Disk for RealDisk {
     }
 
     fn device(&self, folder: &Path) -> Option<u64> {
-        #[cfg(unix)]
-        return std::fs::metadata(folder)
-            .ok()
-            .map(|metadata| std::os::unix::fs::MetadataExt::dev(&metadata));
-
-        #[cfg(not(unix))]
-        {
-            let _ = folder;
-            None
-        }
+        roots::device(&std::fs::metadata(folder).ok()?)
     }
 
     fn plan(&self, chosen: &[(PathBuf, Look)]) -> Plan {
@@ -745,6 +736,7 @@ impl Files {
                     files,
                     unreadable,
                     took,
+                    ..
                 } => {
                     log::debug!(
                         "read a chosen folder: {} entries, {unreadable} unreadable, {} ms",
