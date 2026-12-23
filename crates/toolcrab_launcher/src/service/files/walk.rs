@@ -147,16 +147,19 @@ impl Walk {
         })
     }
 
-    /// [`Walk::start`] that runs `hold` on the walk's thread before it reads anything.
+    /// [`Walk::start`] that runs `hold` on the walk's thread before it reads anything. The walk
+    /// then tells the device and at least the number of lost items that `hold` gave.
     #[cfg(test)]
     pub(super) fn start_held(
         root: &Root,
         room: usize,
-        hold: impl FnOnce() + Send + 'static,
+        hold: impl FnOnce() -> (u64, usize) + Send + 'static,
     ) -> io::Result<Self> {
         let skip = root.skip.clone();
         Self::start_with(root.path.clone(), room, |finder| {
-            hold();
+            let (device, lost) = hold();
+            let _ = finder.shared.device.set(device);
+            finder.shared.lost.store(lost, Ordering::Relaxed);
             read_folders(finder, skip, Stat::REAL);
         })
     }

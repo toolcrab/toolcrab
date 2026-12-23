@@ -3,7 +3,6 @@ use std::time::UNIX_EPOCH;
 
 use toolcrab_core::testing::{TempDir, capture_logs, logged};
 
-use super::super::MAX_ENTRIES;
 use super::*;
 use crate::service::launcher::tests::wait_for;
 
@@ -27,11 +26,20 @@ pub(crate) struct World {
     /// The walks that stand still now, by the name of the folder.
     pub standing: Vec<String>,
     pub unusable: Vec<(&'static str, FolderState)>,
+    /// Of every folder.
     pub device: u64,
+    /// The items that every walk loses because the connection breaks.
+    pub lost: usize,
+    /// While set, a plan that began does not end.
+    pub stuck_plan: bool,
+    /// The plans begun.
+    pub plans: usize,
+    /// While set, whoever asks for the time waits.
+    pub stuck_clock: bool,
+    /// How often the time was asked for.
+    pub clock_reads: usize,
     pub home: Option<PathBuf>,
     pub guarded: Vec<PathBuf>,
-    /// The most entries of all folders, in the place of `MAX_ENTRIES`.
-    pub cap: Option<usize>,
 }
 
 /// The real disk with a clock, stuck folders and disk numbers of the test's own.
@@ -61,12 +69,16 @@ impl FakeDisk {
         self.set(|world| {
             world.stuck_looks.clear();
             world.stuck_walks.clear();
+            world.stuck_plan = false;
+            world.stuck_clock = false;
         });
     }
 }
 
 impl Disk for FakeDisk {
     fn now(&self) -> SystemTime {
+        self.set(|world| world.clock_reads += 1);
+        self.wait_while(|world| world.stuck_clock);
         UNIX_EPOCH + Duration::from_secs(1_800_000_000 + self.get(|world| world.clock))
     }
 
@@ -84,11 +96,9 @@ impl Disk for FakeDisk {
         }
     }
 
-    fn device(&self, _: &Path) -> Option<u64> {
-        Some(self.get(|world| world.device))
-    }
-
     fn plan(&self, chosen: &[(PathBuf, Look)]) -> Plan {
+        self.set(|world| world.plans += 1);
+        self.wait_while(|world| world.stuck_plan);
         roots::plan(chosen, self.get(|world| world.home.clone()).as_deref())
     }
 
@@ -98,15 +108,15 @@ impl Disk for FakeDisk {
 
     fn walk(&self, root: &Root, room: usize) -> io::Result<Walk> {
         let (disk, name) = (self.clone(), name(&root.path));
-        let cap = self.get(|world| world.cap).unwrap_or(MAX_ENTRIES);
         self.set(|world| world.walks.push(name.clone()));
-        Walk::start_held(root, room.saturating_sub(MAX_ENTRIES - cap), move || {
+        Walk::start_held(root, room, move || {
             disk.set(|world| world.standing.push(name.clone()));
             disk.wait_while(|world| world.stuck_walks.contains(&name.as_str()));
             disk.set(|world| {
                 let place = world.standing.iter().position(|other| *other == name);
                 world.standing.remove(place.unwrap());
             });
+            disk.get(|world| (world.device, world.lost))
         })
     }
 }
@@ -158,6 +168,15 @@ impl Rig {
         self.files.set_folders(true, folders.collect());
     }
 
+    /// The service with nothing under way, to change its limits.
+    #[track_caller]
+    fn idle(&mut self) -> &mut Files {
+        wait_for("all threads end", || {
+            Arc::get_mut(&mut self.files).is_some()
+        });
+        Arc::get_mut(&mut self.files).unwrap()
+    }
+
     /// Waits until the worker has nothing to do.
     #[track_caller]
     fn settle(&self) {
@@ -181,6 +200,15 @@ impl Rig {
         wait_for("the walk stands still", || {
             self.disk
                 .get(|world| world.standing.iter().any(|name| name == folder))
+        });
+    }
+
+    /// Waits until the threads of all walks are gone.
+    #[track_caller]
+    fn wait_no_walk(&self) {
+        wait_for("the walks end", || {
+            let inner = lock(&self.files.inner);
+            inner.walks.values().all(|walk| walk.has_ended())
         });
     }
 
@@ -349,8 +377,9 @@ fn a_new_run_waits_for_the_walk_of_the_last_one() {
 
 #[test]
 fn a_dead_folder_does_not_hold_up_the_next_and_is_not_walked_twice() {
-    let rig = Rig::new("files-dead", SHORT, &["a/x", "b/y"]);
+    let mut rig = Rig::new("files-dead", LONG, &["a/x", "b/y"]);
     rig.read(&["a", "b"]);
+    rig.idle().silence = SHORT;
     rig.take_walks();
     rig.disk.set(|world| world.stuck_walks = vec!["a"]);
     rig.add("b/new");
@@ -374,9 +403,7 @@ fn a_dead_folder_does_not_hold_up_the_next_and_is_not_walked_twice() {
 
     rig.disk.release();
     wait_for("the old walk ends", || rig.standing() == 0);
-    wait_for("its thread ends", || {
-        lock(&rig.files.inner).walks.values().all(|w| w.has_ended())
-    });
+    rig.wait_no_walk();
     rig.refresh();
     assert_eq!(rig.states(), [Ready]);
     assert_eq!(rig.take_walks(), ["a"]);
@@ -384,8 +411,9 @@ fn a_dead_folder_does_not_hold_up_the_next_and_is_not_walked_twice() {
 
 #[test]
 fn a_stuck_look_is_not_answering_and_gets_no_second_thread() {
-    let rig = Rig::new("files-look", SHORT, &["a/x", "b/y"]);
+    let mut rig = Rig::new("files-look", LONG, &["a/x", "b/y"]);
     rig.read(&["a", "b"]);
+    rig.idle().silence = SHORT;
     rig.disk.set(|world| {
         world.stuck_looks = vec!["a"];
         world.looks = 0;
@@ -437,7 +465,7 @@ fn a_refresh_reads_what_is_old_and_a_forced_one_everything() {
 #[test]
 fn a_quick_folder_is_read_on_every_refresh_but_the_first_time_does_not_count() {
     let mut rig = Rig::new("files-quick", LONG, &["a/x"]);
-    Arc::get_mut(&mut rig.files).unwrap().quick = Duration::MAX;
+    rig.idle().quick = Duration::MAX;
     rig.read(&["a"]);
     rig.refresh();
     assert_eq!(rig.take_walks().len(), 1);
@@ -598,13 +626,17 @@ fn an_unreadable_folder_keeps_its_files() {
 
 #[test]
 fn the_limit_holds_for_all_folders_together() {
-    let rig = Rig::new("files-cap", LONG, &["a/1", "a/2", "b/3", "b/4", "b/5"]);
-    rig.disk.set(|world| world.cap = Some(4));
+    let mut rig = Rig::new("files-cap", LONG, &["a/1", "a/2", "b/3", "b/4", "b/5"]);
+    rig.idle().cap = 4;
     rig.read(&["a", "b"]);
     assert_eq!(rig.entries(), [2, 2]);
     let cut = |rig: &Rig| -> Vec<bool> { rig.files.folders().iter().map(|f| f.cut).collect() };
     assert_eq!(cut(&rig), [false, true]);
     assert!(rig.files.index().is_cut());
+    // Without new room another reading would find no more.
+    rig.take_walks();
+    rig.refresh();
+    assert!(rig.take_walks().is_empty());
     // The room of a removed folder is used, whatever the age.
     rig.read(&["b"]);
     assert_eq!((rig.entries(), cut(&rig)), (vec![3], vec![false]));
@@ -633,7 +665,7 @@ fn only_the_first_reading_of_a_guarded_folder_waits_for_the_user() {
 
 #[test]
 fn progress_is_told_at_a_limited_rate() {
-    let rig = Rig::new("files-progress", LONG, &["a/"]);
+    let mut rig = Rig::new("files-progress", LONG, &["a/"]);
     for number in 0..3000 {
         rig.add(&format!("a/{number}"));
     }
@@ -649,6 +681,276 @@ fn progress_is_told_at_a_limited_rate() {
     let most = started.elapsed().as_millis() / PROGRESS.as_millis();
     assert!(progress as u128 <= most, "{progress} of {most}");
     assert_eq!(rig.entries(), [3000]);
+
+    // Without the limit each batch of entries is told while the folder shows as `Reading`.
+    rig.idle().progress = Duration::ZERO;
+    signals.store(0, Ordering::Relaxed);
+    rig.files.refresh_now();
+    rig.settle();
+    assert!(signals.load(Ordering::Relaxed) > 4);
+    // A refresh that does not show tells no progress: only the plan, the start and the end.
+    signals.store(0, Ordering::Relaxed);
+    rig.disk.set(|world| world.clock = FRESH.as_secs() + 1);
+    rig.refresh();
+    assert_eq!(signals.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn a_broken_connection_does_not_replace_older_files() {
+    capture_logs();
+    let rig = Rig::new("files-lost", LONG, &["a/x"]);
+    rig.disk.set(|world| world.lost = 7);
+    // Some files are better than none.
+    rig.read(&["a"]);
+    assert_eq!((rig.states(), rig.names()), (vec![Ready], vec!["x".into()]));
+
+    rig.add("a/new");
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [NotConnected]);
+    assert_eq!((rig.names(), rig.entries()), (vec!["x".into()], vec![1]));
+
+    rig.disk.set(|world| world.lost = 0);
+    rig.refresh();
+    assert_eq!(rig.states(), [Ready]);
+    assert_eq!(rig.names(), ["new", "x"]);
+    assert!(logged().iter().any(|line| line.contains("7 lost")));
+}
+
+#[test]
+fn a_stuck_plan_holds_nobody_up_and_gets_no_second_thread() {
+    let mut rig = Rig::new("files-plan", LONG, &["a/x", "b/y"]);
+    rig.read(&["a"]);
+    rig.idle().silence = SHORT;
+    rig.disk.set(|world| {
+        world.stuck_plan = true;
+        world.plans = 0;
+        world.walks.clear();
+    });
+    rig.read(&["a", "b"]);
+    assert_eq!(rig.states(), [Ready, NotAnswering]);
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [NotAnswering, NotAnswering]);
+    assert_eq!(rig.names(), ["x"]);
+    rig.files.stop();
+    rig.files.start();
+    rig.read(&["a"]);
+    assert_eq!(rig.states(), [NotAnswering]);
+    assert_eq!(rig.disk.get(|world| world.plans), 1);
+    assert!(rig.walks().is_empty());
+
+    rig.disk.release();
+    rig.idle().silence = LONG;
+    rig.refresh();
+    assert_eq!(rig.states(), [Ready]);
+    assert_eq!(rig.names(), ["x"]);
+}
+
+#[test]
+fn a_stuck_plan_does_not_part_an_inner_folder_from_the_outer_one() {
+    let mut rig = Rig::new("files-plan-inside", LONG, &["a/in/x"]);
+    rig.read(&["a/in", "a"]);
+    rig.idle().silence = SHORT;
+    rig.disk.set(|world| world.stuck_plan = true);
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [Inside(rig.dir.join("a")), NotAnswering]);
+
+    rig.disk.release();
+    rig.idle().silence = LONG;
+    rig.disk
+        .set(|world| world.unusable = vec![("a", NotConnected)]);
+    rig.refresh();
+    assert_eq!(rig.names(), ["in", "x"]);
+}
+
+#[test]
+fn an_inner_folder_keeps_its_files_until_the_outer_one_is_read() {
+    let rig = Rig::new("files-outer", LONG, &["a/in/x", "a/y"]);
+    let outer = rig.dir.join("a");
+    rig.read(&["a/in"]);
+    rig.take_walks();
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.choose(&["a/in", "a"]);
+    rig.wait_standing("a");
+    assert_eq!(rig.states(), [Inside(outer.clone()), Reads]);
+    assert_eq!((rig.names(), rig.entries()), (vec!["x".into()], vec![0, 0]));
+    rig.files.stop_reading(&outer);
+    rig.settle();
+    rig.disk.release();
+    rig.refresh();
+    assert_eq!(rig.states(), [Inside(outer.clone()), Stopped]);
+    assert_eq!(rig.names(), ["x"]);
+
+    // Without the outer one, or while that cannot be used, it is on its own as before.
+    assert_eq!(rig.take_walks(), ["a"]);
+    rig.read(&["a/in"]);
+    assert_eq!((rig.states(), rig.entries()), (vec![Ready], vec![1]));
+    rig.disk
+        .set(|world| world.unusable = vec![("a", NotConnected)]);
+    rig.read(&["a/in", "a"]);
+    assert_eq!(rig.states(), [Ready, NotConnected]);
+    assert_eq!(rig.names(), ["x"]);
+    assert!(rig.take_walks().is_empty());
+
+    rig.disk.set(|world| world.unusable.clear());
+    rig.refresh();
+    assert_eq!(rig.states(), [Inside(outer), Ready]);
+    assert_eq!(rig.names(), ["in", "x", "y"]);
+    assert_eq!(rig.take_walks(), ["a"]);
+}
+
+#[test]
+fn files_that_the_outer_folder_replaces_take_no_room_from_it() {
+    let mut rig = Rig::new("files-outer-cap", LONG, &["a/in/1", "a/in/2"]);
+    rig.idle().cap = 3;
+    rig.read(&["a/in"]);
+    rig.read(&["a/in", "a"]);
+    assert_eq!(rig.names(), ["1", "2", "in"]);
+    assert!(!rig.files.index().is_cut());
+}
+
+#[test]
+fn a_stopped_folder_stays_stopped_whatever_it_shows_in_between() {
+    let rig = Rig::new("files-stopped-long", LONG, &["a/in/x"]);
+    rig.disk.set(|world| world.stuck_walks = vec!["in"]);
+    rig.choose(&["a/in"]);
+    rig.wait_standing("in");
+    rig.files.stop_reading(&rig.dir.join("a/in"));
+    rig.settle();
+    rig.disk.release();
+    rig.take_walks();
+
+    rig.disk
+        .set(|world| world.unusable = vec![("in", NotConnected)]);
+    rig.refresh();
+    assert_eq!(rig.states(), [NotConnected]);
+    rig.disk.set(|world| world.unusable.clear());
+    rig.refresh();
+    assert_eq!(rig.states(), [Stopped]);
+
+    rig.disk
+        .set(|world| world.unusable = vec![("a", NotConnected)]);
+    rig.read(&["a/in", "a"]);
+    assert_eq!(rig.states(), [Stopped, NotConnected]);
+    rig.disk.set(|world| {
+        world.unusable.clear();
+        world.stuck_walks = vec!["a"];
+    });
+    rig.files.refresh();
+    rig.wait_standing("a");
+    assert_eq!(rig.states(), [Inside(rig.dir.join("a")), Reads]);
+    rig.read(&["a/in"]);
+    assert_eq!(rig.states(), [Stopped]);
+    assert_eq!(rig.take_walks(), ["a"]);
+
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [Ready]);
+    // Removed and chosen again it is a new one.
+    rig.disk.set(|world| world.stuck_walks = vec!["in"]);
+    rig.read(&[]);
+    rig.choose(&["a/in"]);
+    rig.wait_standing("in");
+    rig.files.stop_reading(&rig.dir.join("a/in"));
+    rig.disk.release();
+    rig.read(&[]);
+    rig.read(&["a/in"]);
+    assert_eq!(rig.states(), [Ready]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_elsewhere_is_read_like_a_new_folder() {
+    use toolcrab_core::testing::symlink;
+
+    let rig = Rig::new("files-relink", LONG, &["a/x", "b/y"]);
+    symlink(rig.dir.join("a"), rig.dir.join("link"));
+    rig.read(&["link"]);
+    rig.remove("link");
+    symlink(rig.dir.join("b"), rig.dir.join("link"));
+    rig.disk.set(|world| world.stuck_walks = vec!["b"]);
+    rig.files.refresh();
+    rig.wait_standing("b");
+    assert_eq!((rig.states(), rig.entries()), (vec![Reads], vec![0]));
+    rig.files.stop_reading(&rig.dir.join("link"));
+    rig.settle();
+    assert_eq!(rig.states(), [Stopped]);
+    rig.disk.release();
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.names(), ["y"]);
+}
+
+#[test]
+fn a_disk_that_came_after_the_look_is_the_one_the_files_are_from() {
+    let rig = Rig::new("files-mounted", LONG, &["a/x"]);
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.choose(&["a"]);
+    rig.wait_standing("a");
+    rig.disk.set(|world| world.device = 1);
+    rig.disk.release();
+    rig.settle();
+    assert_eq!(rig.names(), ["x"]);
+
+    rig.remove("a/x");
+    rig.disk.set(|world| world.device = 0);
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [NotConnected]);
+    assert_eq!(rig.names(), ["x"]);
+}
+
+#[test]
+fn a_panic_in_the_callback_does_not_end_the_reading_for_good() {
+    // The signals of the worker: the plan, the start of the walk, its end.
+    for (place, state) in [(1, Ready), (2, NotAnswering), (3, Ready)] {
+        let rig = Rig::new("files-panic", LONG, &["a/x"]);
+        let signals = AtomicUsize::new(0);
+        rig.files.on_change(move || {
+            if thread::current().name() == Some("toolcrab-files") {
+                let number = signals.fetch_add(1, Ordering::Relaxed) + 1;
+                assert_ne!(number, place, "on purpose");
+            }
+        });
+        rig.read(&["a"]);
+        assert_eq!(rig.states(), [state]);
+        rig.wait_no_walk();
+        rig.refresh();
+        assert_eq!(rig.states(), [Ready]);
+        assert_eq!(rig.names(), ["x"]);
+    }
+}
+
+#[test]
+fn a_result_nobody_wants_any_more_is_dropped() {
+    for is_removed in [false, true] {
+        let rig = Rig::new("files-late", LONG, &["a/x"]);
+        rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+        rig.choose(&["a"]);
+        rig.wait_standing("a");
+        // The clock is asked after the end of the walk, before its result is taken over.
+        rig.disk.set(|world| {
+            world.stuck_clock = true;
+            world.clock_reads = 0;
+            world.stuck_walks.clear();
+        });
+        wait_for("the walk ends", || {
+            rig.disk.get(|world| world.clock_reads > 0)
+        });
+        let expected: &[FolderState] = if is_removed {
+            rig.choose(&[]);
+            &[]
+        } else {
+            rig.files.stop_reading(&rig.dir.join("a"));
+            &[Stopped]
+        };
+        rig.disk.release();
+        rig.settle();
+        assert_eq!(rig.states(), expected);
+        assert!(rig.names().is_empty());
+    }
 }
 
 #[test]

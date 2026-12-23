@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::FileIndex;
 use super::roots::{self, FolderState, Look, Plan, Root};
 use super::walk::{self, Outcome, SILENCE, Walk, WalkControl};
+use super::{FileIndex, MAX_ENTRIES, RootFiles};
 
 /// [`Files::refresh`] reads a folder again when the last time was longer ago than this.
 pub const FRESH: Duration = Duration::from_secs(5 * 60);
@@ -29,10 +29,7 @@ pub trait Disk: Send + Sync {
     fn now(&self) -> SystemTime;
     /// [`roots::look`]; may block for ever.
     fn look(&self, chosen: &Path) -> Look;
-    /// The number of the disk the folder is on, `None` where the system tells none; may block
-    /// for ever.
-    fn device(&self, folder: &Path) -> Option<u64>;
-    /// [`roots::plan`] with the user's home folder; may block.
+    /// [`roots::plan`] with the user's home folder; may block for ever.
     fn plan(&self, chosen: &[(PathBuf, Look)]) -> Plan;
     /// The folders for which the system asks the user before it lets the app read them. Reads
     /// nothing.
@@ -50,10 +47,6 @@ impl Disk for RealDisk {
 
     fn look(&self, chosen: &Path) -> Look {
         roots::look(chosen)
-    }
-
-    fn device(&self, folder: &Path) -> Option<u64> {
-        roots::device(&std::fs::metadata(folder).ok()?)
     }
 
     fn plan(&self, chosen: &[(PathBuf, Look)]) -> Plan {
@@ -77,8 +70,9 @@ impl Disk for RealDisk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderStatus {
     pub chosen: PathBuf,
-    /// `Waiting` and `Reading` only for a reading the user waits for: the first one, one after a
-    /// failure, one of [`Files::refresh_now`]. A refresh of a `Ready` folder does not show.
+    /// `Waiting` and `Reading` only for a reading the user waits for: the first one, also when the
+    /// path leads elsewhere now or other rules apply, one after a failure, one of
+    /// [`Files::refresh_now`]. A refresh of a `Ready` folder does not show.
     pub state: FolderState,
     /// While `Reading` the entries found so far, else those in the index. A folder that failed
     /// can still have entries, from the last time it was read. 0 for `SameAs` and `Inside`.
@@ -93,8 +87,10 @@ type OnChange = Arc<dyn Fn() + Send + Sync>;
 struct Folder {
     chosen: PathBuf,
     state: FolderState,
+    /// The user stopped its first reading and did not ask for another, whatever `state` shows.
+    is_stopped: bool,
     /// What is walked for it, and whose part of the index it owns. It stays while the folder
-    /// cannot be used.
+    /// cannot be used, and while it is `SameAs` or `Inside` one that has no part yet.
     root: Option<Root>,
     /// `Look::Folder::real` of `root`.
     real: PathBuf,
@@ -116,6 +112,7 @@ impl Folder {
         Self {
             chosen,
             state: FolderState::Waiting,
+            is_stopped: false,
             root: None,
             real: PathBuf::new(),
             walked: None,
@@ -123,12 +120,39 @@ impl Folder {
         }
     }
 
-    fn part<'a>(&self, index: &'a FileIndex) -> Option<&'a Arc<super::RootFiles>> {
+    fn part<'a>(&self, index: &'a FileIndex) -> Option<&'a Arc<RootFiles>> {
         index.part(&self.root.as_ref()?.path)
     }
 
+    /// The chosen folder it is read together with.
+    fn read_with(&self) -> Option<&PathBuf> {
+        match &self.state {
+            FolderState::SameAs(other) | FolderState::Inside(other) => Some(other),
+            _ => None,
+        }
+    }
+
+    /// Its state when it is to be read by itself and nothing went wrong yet.
+    fn state_alone(&self, index: &FileIndex) -> FolderState {
+        if self.part(index).is_some() {
+            FolderState::Ready
+        } else if self.is_stopped {
+            FolderState::Stopped
+        } else {
+            FolderState::Waiting
+        }
+    }
+
+    /// Gives its part up.
+    fn forget_files(&mut self) {
+        self.root = None;
+        self.real = PathBuf::new();
+        self.walked = None;
+        self.device = None;
+    }
+
     /// Whether to read it now that it can be used.
-    fn is_due(&self, index: &FileIndex, now: SystemTime, quick: Duration) -> bool {
+    fn is_due(&self, index: &FileIndex, room: usize, now: SystemTime, quick: Duration) -> bool {
         match self.state {
             FolderState::Stopped => return false,
             FolderState::Ready => {}
@@ -139,7 +163,7 @@ impl Folder {
         };
         let has_new_room = index
             .part(&root.path)
-            .is_some_and(|part| part.is_cut() && index.room_for(&root.path) > part.len());
+            .is_some_and(|part| part.is_cut() && room > part.len());
         // From the future: the clock was moved back, so the age is unknown.
         let is_old = now
             .duration_since(walked.at)
@@ -151,7 +175,6 @@ impl Folder {
 /// A folder whose turn to be read comes.
 struct Queued {
     chosen: PathBuf,
-    device: Option<u64>,
     /// The system may ask the user when it is read for the first time.
     may_ask: bool,
 }
@@ -165,7 +188,19 @@ struct Current {
 
 struct Looking {
     started: Instant,
-    answer: Option<(Look, Option<u64>)>,
+    answer: Option<Look>,
+}
+
+struct Planning {
+    started: Instant,
+    thread: JoinHandle<()>,
+    answer: Option<Plan>,
+}
+
+impl Planning {
+    fn is_under_way(&self) -> bool {
+        self.answer.is_none() && !self.thread.is_finished()
+    }
 }
 
 #[derive(Default)]
@@ -186,6 +221,8 @@ struct Inner {
     working: bool,
     /// By chosen path; those without an answer stay here over a stop.
     looks: HashMap<PathBuf, Looking>,
+    /// The last plan asked for; one without an answer stays here over a stop.
+    planning: Option<Planning>,
     /// The walks whose threads may still run, by `Root::path`; they stay here over a stop.
     walks: HashMap<PathBuf, WalkControl>,
 }
@@ -197,8 +234,18 @@ impl Inner {
             .find(|folder| folder.chosen == chosen)
     }
 
-    /// Removes the parts that no folder owns.
+    /// Removes the parts that no folder owns, and those of folders whose files are in the part of
+    /// another one now.
     fn drop_parts(&mut self) {
+        let with_part: Vec<PathBuf> = (self.folders.iter())
+            .filter(|folder| folder.part(&self.index).is_some())
+            .map(|folder| folder.chosen.clone())
+            .collect();
+        for folder in &mut self.folders {
+            if (folder.read_with()).is_some_and(|other| with_part.contains(other)) {
+                folder.forget_files();
+            }
+        }
         let owned: HashSet<&Path> = self
             .folders
             .iter()
@@ -225,10 +272,33 @@ impl Inner {
 struct Reading {
     walk: Walk,
     number: u64,
-    version: u64,
     root: Root,
     queued: Queued,
     is_first: bool,
+}
+
+/// Lives as long as the worker thread. When that panics, as in the callback of
+/// [`Files::on_change`], another one can take its place.
+struct Worker(Arc<Files>);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            return;
+        }
+        let mut inner = lock(&self.0.inner);
+        inner.working = false;
+        if let Some(current) = inner.current.take() {
+            current.control.cancel();
+            // Not read again at once: a callback that always panics would never let it end.
+            if let Some(folder) = inner.folder(&current.chosen)
+                && folder.state == FolderState::Reading
+            {
+                folder.state = FolderState::NotAnswering;
+            }
+        }
+        self.0.wake(&mut inner);
+    }
 }
 
 /// The files of the chosen folders. Every public method may be called on any thread and returns
@@ -239,12 +309,16 @@ struct Reading {
 pub struct Files {
     disk: Box<dyn Disk>,
     inner: Mutex<Inner>,
-    /// Goes with `inner`: a look was answered or the folders changed.
+    /// Goes with `inner`: a look or a plan was answered or the folders changed.
     changed: Condvar,
     on_change: Mutex<Option<OnChange>>,
-    /// How long a look and a walk may give no sign of life.
+    /// How long a look, a plan and a walk may give no sign of life.
     silence: Duration,
     quick: Duration,
+    /// [`PROGRESS`].
+    progress: Duration,
+    /// The most entries of all folders together.
+    cap: usize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -260,6 +334,8 @@ impl Files {
             on_change: Mutex::default(),
             silence: SILENCE,
             quick: QUICK,
+            progress: PROGRESS,
+            cap: MAX_ENTRIES,
         }
     }
 
@@ -272,7 +348,10 @@ impl Files {
     pub fn folders(&self) -> Vec<FolderStatus> {
         let inner = lock(&self.inner);
         let status = |folder: &Folder| {
-            let part = folder.part(&inner.index);
+            let part = match folder.read_with() {
+                Some(_) => None,
+                None => folder.part(&inner.index),
+            };
             let current = inner.current.as_ref().filter(|current| {
                 folder.state == FolderState::Reading && current.chosen == folder.chosen
             });
@@ -314,15 +393,14 @@ impl Files {
             }
             inner.version += 1;
             inner.queue.clear();
+            let index = inner.index.clone();
             let mut old = std::mem::take(&mut inner.folders);
             for path in &chosen {
                 let known = old.iter().position(|folder| folder.chosen == *path);
                 let mut folder =
                     known.map_or_else(|| Folder::new(path.clone()), |place| old.remove(place));
-                if let FolderState::SameAs(other) | FolderState::Inside(other) = &folder.state
-                    && !chosen.contains(other)
-                {
-                    folder.state = FolderState::Waiting;
+                if (folder.read_with()).is_some_and(|other| !chosen.contains(other)) {
+                    folder.state = folder.state_alone(&index);
                 }
                 inner.folders.push(folder);
             }
@@ -354,6 +432,7 @@ impl Files {
             }
             let current = inner.current.as_ref().map(|current| &current.chosen);
             for folder in &mut inner.folders {
+                folder.is_stopped = false;
                 folder.state = match &folder.state {
                     state @ (FolderState::SameAs(_) | FolderState::Inside(_)) => state.clone(),
                     _ if current == Some(&folder.chosen) => FolderState::Reading,
@@ -379,10 +458,8 @@ impl Files {
             if !matches!(folder.state, FolderState::Waiting | FolderState::Reading) {
                 return;
             }
-            folder.state = match folder.part(&index) {
-                Some(_) => FolderState::Ready,
-                None => FolderState::Stopped,
-            };
+            folder.is_stopped = folder.part(&index).is_none();
+            folder.state = folder.state_alone(&index);
             inner.queue.retain(|queued| queued.chosen != chosen);
             if (inner.current.as_ref()).is_some_and(|current| current.chosen == chosen) {
                 inner.cancel_current();
@@ -415,6 +492,12 @@ impl Files {
         self.notify();
     }
 
+    /// [`FileIndex::room_for`] with the limit of this service.
+    fn room_for(&self, index: &FileIndex, root: &Path) -> usize {
+        let room = index.room_for(root);
+        room.saturating_sub(MAX_ENTRIES - self.cap)
+    }
+
     fn notify(&self) {
         let on_change = lock(&self.on_change).clone();
         if let Some(on_change) = on_change {
@@ -425,7 +508,7 @@ impl Files {
     /// Makes sure that the worker sees what was asked.
     fn wake(self: &Arc<Self>, inner: &mut Inner) {
         self.changed.notify_all();
-        if inner.working || !inner.asked {
+        if inner.working || (!inner.asked && inner.queue.is_empty()) {
             return;
         }
         let files = self.clone();
@@ -439,6 +522,7 @@ impl Files {
     }
 
     fn work(self: &Arc<Self>) {
+        let _worker = Worker(self.clone());
         // Since when only folders are left whose earlier walk has not ended.
         let mut held_up: Option<Instant> = None;
         loop {
@@ -481,12 +565,11 @@ impl Files {
     }
 
     fn look_and_plan(self: &Arc<Self>, version: u64, chosen: Vec<PathBuf>) {
-        let Some(answers) = self.look_at(version, &chosen) else {
+        let Some(looks) = self.look_at(version, &chosen) else {
             return;
         };
-        let (looks, devices): (Vec<_>, Vec<_>) = answers.into_iter().unzip();
-        let looks: Vec<_> = chosen.into_iter().zip(looks).collect();
-        let plan = self.disk.plan(&looks);
+        let looks: Arc<[_]> = chosen.into_iter().zip(looks).collect();
+        let plan = self.plan(version, &looks);
         let guarded = self.disk.guarded();
         let now = self.disk.now();
         {
@@ -494,19 +577,92 @@ impl Files {
             if inner.version != version {
                 return;
             }
-            self.apply(&mut inner, &looks, &devices, plan, &guarded, now);
+            match plan {
+                Some(plan) => self.apply(&mut inner, &looks, plan, &guarded, now),
+                None => {
+                    inner.queue.clear();
+                    for folder in &mut inner.folders {
+                        // One read with another keeps its state: that is how it is known that its
+                        // files are in the part of the other.
+                        if folder.state != FolderState::Ready && folder.read_with().is_none() {
+                            folder.state = FolderState::NotAnswering;
+                        }
+                    }
+                }
+            }
         }
         self.notify();
     }
 
-    /// Looks at all these folders at the same time, each on a thread of its own, with the number
-    /// of the disk. One that does not answer in time is `NotAnswering`, and until its thread ends
-    /// it gets no second one. `None` when `version` is over.
-    fn look_at(
-        self: &Arc<Self>,
+    /// [`Disk::plan`] on a thread of its own. `None` when it does not answer in time, and until
+    /// that thread ends there is no second one; also when `version` is over.
+    fn plan(self: &Arc<Self>, version: u64, looks: &Arc<[(PathBuf, Look)]>) -> Option<Plan> {
+        let since = Instant::now();
+        // The answer of an earlier one is to other looks.
+        let mut inner = self.wait_for_plan(lock(&self.inner), version, since);
+        let is_held_up = inner.planning.as_ref().is_some_and(Planning::is_under_way);
+        if is_held_up || inner.version != version {
+            return None;
+        }
+        let (files, looks) = (self.clone(), looks.clone());
+        let thread = thread::Builder::new()
+            .name("file-plan".into())
+            .spawn(move || {
+                walk::forbid_downloads();
+                let plan = files.disk.plan(&looks);
+                if let Some(planning) = &mut lock(&files.inner).planning {
+                    planning.answer = Some(plan);
+                }
+                files.changed.notify_all();
+            });
+        match thread {
+            Ok(thread) => {
+                inner.planning = Some(Planning {
+                    started: Instant::now(),
+                    thread,
+                    answer: None,
+                });
+            }
+            Err(error) => {
+                log::error!("no thread to plan the reading of the chosen folders: {error}");
+                return None;
+            }
+        }
+        inner = self.wait_for_plan(inner, version, since);
+        // As a whole: its thread may need a moment more to end.
+        inner
+            .planning
+            .take_if(|planning| !planning.is_under_way())?
+            .answer
+    }
+
+    /// Waits until no plan is under way, one is for too long, `since` is too long ago or `version`
+    /// is over.
+    fn wait_for_plan<'a>(
+        &self,
+        mut inner: MutexGuard<'a, Inner>,
         version: u64,
-        chosen: &[PathBuf],
-    ) -> Option<Vec<(Look, Option<u64>)>> {
+        since: Instant,
+    ) -> MutexGuard<'a, Inner> {
+        while inner.version == version
+            && let Some(planning) = &inner.planning
+            && planning.is_under_way()
+        {
+            let waited = since.elapsed().max(planning.started.elapsed());
+            let left = self.silence.saturating_sub(waited);
+            if left.is_zero() {
+                break;
+            }
+            let waited = self.changed.wait_timeout(inner, left);
+            inner = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        inner
+    }
+
+    /// Looks at all these folders at the same time, each on a thread of its own. One that does not
+    /// answer in time is `NotAnswering`, and until its thread ends it gets no second one. `None`
+    /// when `version` is over.
+    fn look_at(self: &Arc<Self>, version: u64, chosen: &[PathBuf]) -> Option<Vec<Look>> {
         let mut inner = lock(&self.inner);
         // Answers nobody took are of an earlier time.
         inner.looks.retain(|_, look| look.answer.is_none());
@@ -546,7 +702,6 @@ impl Files {
             let waited = self.changed.wait_timeout(inner, left);
             inner = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
-        let silent = (Look::Unusable(FolderState::NotAnswering), None);
         let answers = chosen.iter().map(|path| {
             let answer = inner.looks.get_mut(path)?.answer.take();
             if answer.is_some() {
@@ -556,7 +711,7 @@ impl Files {
         });
         Some(
             answers
-                .map(|answer| answer.unwrap_or_else(|| silent.clone()))
+                .map(|answer| answer.unwrap_or(Look::Unusable(FolderState::NotAnswering)))
                 .collect(),
         )
     }
@@ -564,12 +719,8 @@ impl Files {
     fn look(&self, chosen: PathBuf) {
         walk::forbid_downloads();
         let look = self.disk.look(&chosen);
-        let device = match &look {
-            Look::Folder { path, .. } => self.disk.device(path),
-            Look::Unusable(_) => None,
-        };
         if let Some(looking) = lock(&self.inner).looks.get_mut(&chosen) {
-            looking.answer = Some((look, device));
+            looking.answer = Some(look);
         }
         self.changed.notify_all();
     }
@@ -579,7 +730,6 @@ impl Files {
         &self,
         inner: &mut Inner,
         looks: &[(PathBuf, Look)],
-        devices: &[Option<u64>],
         plan: Plan,
         guarded: &[PathBuf],
         now: SystemTime,
@@ -591,11 +741,12 @@ impl Files {
                 Look::Unusable(_) => None,
             }
         };
+        let index = inner.index.clone();
         // Those that keep their part although they cannot be used now.
         let kept: Vec<PathBuf> = inner
             .folders
             .iter()
-            .filter(|folder| folder.root.is_some() && real_of(&folder.chosen).is_none())
+            .filter(|folder| folder.part(&index).is_some() && real_of(&folder.chosen).is_none())
             .map(|folder| folder.chosen.clone())
             .collect();
 
@@ -610,10 +761,11 @@ impl Files {
             };
             let root = plan.roots.iter().find(|root| root.chosen == folder.chosen);
             let Some(root) = root else {
-                *folder = Folder {
-                    state,
-                    ..Folder::new(std::mem::take(&mut folder.chosen))
-                };
+                // It leads elsewhere now, so its part is not in the other folder.
+                if folder.real != *real {
+                    folder.forget_files();
+                }
+                folder.state = state;
                 continue;
             };
             // Its files are still in the part of the outer folder.
@@ -621,9 +773,16 @@ impl Files {
                 continue;
             }
             folder.real.clone_from(real);
-            if folder.root.as_ref() != Some(root) {
+            let is_new = folder.root.as_ref() != Some(root);
+            if is_new {
                 folder.root = Some(root.clone());
                 folder.walked = None;
+            }
+            if folder.is_stopped || folder.read_with().is_some() {
+                folder.state = folder.state_alone(&index);
+            }
+            if is_new && folder.state == FolderState::Ready {
+                folder.state = FolderState::Waiting;
             }
         }
         inner.drop_parts();
@@ -637,7 +796,8 @@ impl Files {
             let folder = &mut inner.folders[place];
             let is_silent =
                 folder.state == FolderState::NotAnswering && inner.walks.contains_key(&root.path);
-            if is_silent || !folder.is_due(&inner.index, now, self.quick) {
+            let room = self.room_for(&inner.index, &root.path);
+            if is_silent || !folder.is_due(&inner.index, room, now, self.quick) {
                 continue;
             }
             if folder.state != FolderState::Ready {
@@ -650,7 +810,6 @@ impl Files {
             });
             inner.queue.push_back(Queued {
                 chosen: root.chosen,
-                device: devices[place],
                 may_ask,
             });
         }
@@ -661,7 +820,15 @@ impl Files {
         let folder = inner.folder(&queued.chosen)?;
         let root = folder.root.clone()?;
         let is_first = folder.walked.is_none();
-        let walk = match self.disk.walk(&root, index.room_for(&root.path)) {
+        // The parts that go when this one comes leave their room to it.
+        let given_up: Vec<&Path> = (inner.folders.iter())
+            .filter(|folder| folder.read_with() == Some(&queued.chosen))
+            .filter_map(|folder| Some(folder.root.as_ref()?.path.as_path()))
+            .collect();
+        let others = index.retain(|part| !given_up.contains(&part));
+        let walk = self.disk.walk(&root, self.room_for(&others, &root.path));
+        let folder = inner.folder(&queued.chosen)?;
+        let walk = match walk {
             Ok(walk) => walk,
             Err(error) => {
                 log::error!("no thread to read a chosen folder: {error}");
@@ -672,6 +839,7 @@ impl Files {
         if folder.state == FolderState::Waiting {
             folder.state = FolderState::Reading;
         }
+        inner.walks.insert(root.path.clone(), walk.control());
         inner.last_walk += 1;
         inner.current = Some(Current {
             number: inner.last_walk,
@@ -681,7 +849,6 @@ impl Files {
         Some(Reading {
             walk,
             number: inner.last_walk,
-            version: inner.version,
             root,
             queued,
             is_first,
@@ -693,7 +860,6 @@ impl Files {
         let Reading {
             walk,
             number,
-            version,
             root,
             queued,
             is_first,
@@ -706,7 +872,7 @@ impl Files {
         let control = walk.control();
         let (mut told, mut told_at) = (0, Instant::now());
         let outcome = walk.wait_with(first_sign, silence, || {
-            if told_at.elapsed() < PROGRESS || control.entries() == told {
+            if told_at.elapsed() < self.progress || control.entries() == told {
                 return;
             }
             (told, told_at) = (control.entries(), Instant::now());
@@ -717,11 +883,9 @@ impl Files {
                 self.notify();
             }
         });
-        let outcome = self.without_false_empty(outcome, version, &root, &queued);
         let now = self.disk.now();
         {
             let mut inner = lock(&self.inner);
-            inner.walks.insert(root.path, control);
             let is_wanted = |current: &Current| current.number == number;
             if !inner.current.as_ref().is_some_and(is_wanted) {
                 return;
@@ -731,25 +895,36 @@ impl Files {
             let Some(folder) = inner.folder(&queued.chosen) else {
                 return;
             };
-            match outcome {
+            if let Outcome::Done {
+                files,
+                unreadable,
+                lost,
+                took,
+                ..
+            } = &outcome
+            {
+                log::debug!(
+                    "read a chosen folder: {} entries, {unreadable} unreadable, {lost} lost, {} ms",
+                    files.len(),
+                    took.as_millis()
+                );
+            }
+            let old = index.part(&root.path).map(Arc::as_ref);
+            match unless_worse(outcome, old, folder.device) {
                 Outcome::Done {
                     files,
-                    unreadable,
+                    device,
                     took,
                     ..
                 } => {
-                    log::debug!(
-                        "read a chosen folder: {} entries, {unreadable} unreadable, {} ms",
-                        files.len(),
-                        took.as_millis()
-                    );
                     folder.state = FolderState::Ready;
-                    folder.device = queued.device;
+                    folder.device = device;
                     folder.walked = Some(Walked {
                         at: now,
                         took: (!is_first).then_some(took),
                     });
                     inner.index = Arc::new(index.with_part(Arc::new(files)));
+                    inner.drop_parts();
                 }
                 Outcome::Failed(state) => {
                     // `state` is one of a walk, and those hold no path.
@@ -762,47 +937,36 @@ impl Files {
         }
         self.notify();
     }
+}
 
-    /// `outcome`, but a failure when it is an empty folder in the place of one that had files and
-    /// this may be only the look of it: items were unreadable, or the folder is on another disk
-    /// now, as the mount point of a disk that is not connected.
-    fn without_false_empty(
-        self: &Arc<Self>,
-        outcome: Outcome,
-        version: u64,
-        root: &Root,
-        queued: &Queued,
-    ) -> Outcome {
-        let Outcome::Done {
-            files, unreadable, ..
-        } = &outcome
-        else {
-            return outcome;
-        };
-        let device = {
-            let mut inner = lock(&self.inner);
-            let had_files = (inner.index.part(&root.path)).is_some_and(|part| !part.is_empty());
-            if !files.is_empty() || !had_files {
-                return outcome;
-            }
-            inner
-                .folder(&queued.chosen)
-                .and_then(|folder| folder.device)
-        };
-        if *unreadable > 0 {
-            return Outcome::Failed(FolderState::NoRights);
-        }
-        // Again, because the disk may have gone after the look before the walk.
-        let answers = self.look_at(version, std::slice::from_ref(&queued.chosen));
-        match answers.and_then(|mut answers| answers.pop()) {
-            Some((Look::Unusable(state), _)) => Outcome::Failed(state),
-            Some((Look::Folder { .. }, now_on))
-                if device.is_none() || now_on.is_none() || device == now_on =>
-            {
-                outcome
-            }
-            _ => Outcome::Failed(FolderState::NotConnected),
-        }
+/// `outcome`, but a failure when the `old` part of the folder is the better one: the connection
+/// broke during the walk, or the folder looks empty and this may be only the look of it, because
+/// items were unreadable or it is on another disk now, as the mount point of a disk that is not
+/// connected.
+fn unless_worse(outcome: Outcome, old: Option<&RootFiles>, old_device: Option<u64>) -> Outcome {
+    let (
+        Some(old),
+        Outcome::Done {
+            files,
+            unreadable,
+            lost,
+            device,
+            ..
+        },
+    ) = (old, &outcome)
+    else {
+        return outcome;
+    };
+    let is_emptied = files.is_empty() && !old.is_empty();
+    let is_elsewhere = old_device.is_some() && device.is_some() && old_device != *device;
+    if *lost > 0 {
+        Outcome::Failed(FolderState::NotConnected)
+    } else if is_emptied && *unreadable > 0 {
+        Outcome::Failed(FolderState::NoRights)
+    } else if is_emptied && is_elsewhere {
+        Outcome::Failed(FolderState::NotConnected)
+    } else {
+        outcome
     }
 }
 
