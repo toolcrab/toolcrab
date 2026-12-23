@@ -15,8 +15,8 @@ use crate::file_runs::extension;
 const FINDER_INFO: &CStr = c"com.apple.FinderInfo";
 const OPEN_WITH: &CStr = c"com.apple.LaunchServices.OpenWith";
 
-/// Folder types macOS itself declares as documents: a cloud-only one, which cannot be looked into,
-/// does not count as running.
+/// Folder types macOS itself declares as documents. Real ones can hold a `PkgInfo` too, so there
+/// macOS is asked; a cloud-only one, which cannot be looked into, does not count as running.
 const DOCUMENT_PACKAGES: &[&str] = &["band", "key", "numbers", "pages", "rtfd"];
 
 /// Whether opening the item at `path`, not a link, could run something although its name does not
@@ -28,12 +28,16 @@ pub(crate) fn item_runs(path: &Path, folder: bool, execute_bit: bool, cloud_only
         return true;
     };
     if folder {
+        let document = DOCUMENT_PACKAGES.contains(&extension.as_str());
         // Only a folder with an extension or the bundle flag can be an application.
         if cloud_only {
-            return !DOCUMENT_PACKAGES.contains(&extension.as_str())
-                && (!extension.is_empty() || finder.bundle);
+            return !document && (!extension.is_empty() || finder.bundle);
         }
-        return may_hold_application(path) || is_application(path);
+        return match pkg_info(path) {
+            PkgInfo::Hidden => true,
+            PkgInfo::Readable if !document => true,
+            PkgInfo::Readable | PkgInfo::Absent => is_application(path),
+        };
     }
     if finder.alias || finder.application {
         return true;
@@ -44,19 +48,44 @@ pub(crate) fn item_runs(path: &Path, folder: bool, execute_bit: bool, cloud_only
     !cloud_only && is_application(path)
 }
 
-/// Whether the folder has a `Contents/PkgInfo`, by which macOS tells an application, or hides
-/// whether it has one: a link, or `Contents` still in the cloud.
-fn may_hold_application(folder: &Path) -> bool {
+/// The `Contents/PkgInfo` of a folder, by which macOS tells an application.
+enum PkgInfo {
+    Absent,
+    Readable,
+    /// Behind a link, still in the cloud, not a file or not ours to read.
+    Hidden,
+}
+
+fn pkg_info(folder: &Path) -> PkgInfo {
     let contents = folder.join("Contents");
-    match contents.symlink_metadata() {
-        Ok(metadata) if metadata.is_symlink() || crate::is_cloud_only_by_path(&metadata) => true,
-        Ok(_) => !is_absent(contents.join("PkgInfo").symlink_metadata()),
-        missing => !is_absent(missing),
+    let file = contents.join("PkgInfo");
+    for path in [&contents, &file] {
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_symlink() || crate::is_cloud_only_by_path(&metadata) => {
+                return PkgInfo::Hidden;
+            }
+            Ok(_) => {}
+            missing if is_absent(&missing) => return PkgInfo::Absent,
+            Err(_) => return PkgInfo::Hidden,
+        }
+    }
+    // Reading a pipe would block.
+    if file.is_file() && is_readable(&file) {
+        PkgInfo::Readable
+    } else {
+        PkgInfo::Hidden
     }
 }
 
-fn is_absent(found: io::Result<std::fs::Metadata>) -> bool {
-    found.is_err_and(|error| {
+fn is_readable(path: &Path) -> bool {
+    CString::new(path.as_os_str().as_bytes()).is_ok_and(|path| {
+        // SAFETY: a NUL-terminated string, alive for the call.
+        unsafe { libc::access(path.as_ptr(), libc::R_OK) == 0 }
+    })
+}
+
+fn is_absent(found: &io::Result<std::fs::Metadata>) -> bool {
+    found.as_ref().is_err_and(|error| {
         matches!(
             error.kind(),
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
@@ -65,7 +94,7 @@ fn is_absent(found: io::Result<std::fs::Metadata>) -> bool {
 }
 
 /// Whether macOS takes the item for an application. A yes also registers the item with
-/// LaunchServices, and for a folder macOS reads `Contents/PkgInfo`: rule both out first.
+/// LaunchServices, and for a folder macOS reads `Contents/PkgInfo`: see `pkg_info` first.
 fn is_application(path: &Path) -> bool {
     autoreleasepool(|_| {
         let Some(url) = NSURL::from_file_path(path) else {

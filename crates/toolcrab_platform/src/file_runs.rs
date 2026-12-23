@@ -174,11 +174,11 @@ const DOCUMENTS: &[&str] = &[
 /// by what it leads to. An error when `path` is gone or a link leads nowhere. It blocks on a slow
 /// disk.
 ///
-/// Reads metadata only, never the content, and downloads nothing. On macOS that is the item's
-/// `stat`, its Finder flags and the presence of its own "open with" (`getxattr`), for a folder
-/// also the `stat` of `Contents` and `Contents/PkgInfo`, and last macOS's own answer
-/// (`NSURLIsApplicationKey`), which is not asked where it would read `PkgInfo` or for a cloud-only
-/// item. What macOS does not tell counts as running.
+/// Reads metadata only and downloads nothing. On macOS that is the item's `stat`, its Finder flags
+/// and the presence of its own "open with" (`getxattr`), for a folder also the `stat` of `Contents`
+/// and `Contents/PkgInfo`, and last macOS's own answer (`NSURLIsApplicationKey`), never asked for a
+/// cloud-only item. The one content read is macOS's own, of the few bytes of `PkgInfo` in a local
+/// document package (`.band`). What macOS does not tell counts as running.
 pub fn file_runs(path: &Path) -> io::Result<bool> {
     let own = std::fs::symlink_metadata(path)?;
     if !own.is_symlink() {
@@ -627,12 +627,37 @@ mod tests {
         }
 
         #[test]
-        fn a_document_package_with_the_content_of_an_application_runs() {
-            let dir = test_dir("file-runs-crafted-package");
-            for name in ["a.band", "a.rtfd"] {
-                let package = application(&dir, name);
-                assert!(file_runs(&package).unwrap(), "{name}");
-            }
+        fn a_document_package_with_a_pkg_info_of_its_own_does_not_run() {
+            let dir = test_dir("file-runs-band");
+            let package = application(&dir, "a.band");
+            std::fs::write(package.join("Contents/PkgInfo"), "BNDLband").unwrap();
+            file(&package, "projectData", 0o644);
+            assert!(!file_runs(&package).unwrap());
+        }
+
+        #[test]
+        fn a_document_package_that_hides_its_pkg_info_runs() {
+            let dir = test_dir("file-runs-hidden-pkg-info");
+            let shown = application(&dir, "Invoice.2024");
+            assert!(file_runs(&shown).unwrap());
+
+            let contents = dir.join("a.band");
+            std::fs::create_dir(&contents).unwrap();
+            symlink(shown.join("Contents"), contents.join("Contents")).unwrap();
+            assert!(file_runs(&contents).unwrap());
+
+            let pkg_info = dir.join("a.rtfd");
+            std::fs::create_dir_all(pkg_info.join("Contents")).unwrap();
+            symlink(
+                shown.join("Contents/PkgInfo"),
+                pkg_info.join("Contents/PkgInfo"),
+            )
+            .unwrap();
+            assert!(file_runs(&pkg_info).unwrap());
+
+            let locked = application(&dir, "a.pages").join("Contents/PkgInfo");
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert!(file_runs(&dir.join("a.pages")).unwrap());
         }
 
         #[test]
