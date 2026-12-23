@@ -24,7 +24,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, Focusable,
     FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton,
-    NoAction, ObjectFit, Role, SharedString, Subscription, Window, actions, canvas, div, img, px,
+    NoAction, ObjectFit, Role, SharedString, Subscription, Window, WindowTextSystem, actions,
+    canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -35,7 +36,7 @@ use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
 use toolcrab_ui::phrase::{self, Mic, Phrase};
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{
-    CloseSection, Lucide, Presentation, Section, host, labelled_icon_button, t, tokens,
+    CloseSection, Lucide, Presentation, Section, host, i18n, key, labelled_icon_button, t, tokens,
 };
 
 use crate::service::files::search::FileSearch;
@@ -47,15 +48,18 @@ use logic::{
 };
 
 const CONTEXT: &str = "LauncherSection";
-const ICON_SIZE: f32 = 40.0;
-/// Sharp at 2×.
-const ICON_PIXELS: u32 = 80;
+const ICON_SIZE: f32 = 32.0;
+/// The size of an icon beside its title (`Layout::List`).
+const LINE_ICON_SIZE: f32 = 28.0;
+/// The largest icon drawn, sharp at 2×.
+const ICON_PIXELS: u32 = 64;
 const NAME_SIZE: f32 = 12.0;
 /// The size of a title beside its icon (`Layout::List`).
 const LINE_NAME_SIZE: f32 = 17.0;
 const MIC_SIZE: f32 = 28.0;
-const CHIP_MIN_WIDTH: f32 = 64.0;
-const CHIP_MAX_WIDTH: f32 = 160.0;
+/// Beside a chip's name, inside the outline.
+const CHIP_PADDING: f32 = 8.0;
+const CHIP_OUTLINE: f32 = 1.0;
 const NAME_LINE: f32 = 15.0;
 /// Longer than the wait before a held key's first repeat (660 ms by default on X11), and short
 /// enough that a release the section never saw does not block Enter for long.
@@ -260,7 +264,9 @@ impl LauncherModel {
         );
         let state = logic::state_line(&snapshot, FileState::Ready, filter, "", tiles.len());
         let rows = logic::rows(&tiles, layout.columns(width), state);
-        logic::section_height(&rows, layout, 0)
+        let widths = chip_widths(&WindowTextSystem::new(cx.text_system().clone()), cx);
+        let chip_rows = logic::chip_rows(&widths, tokens::GAP, width);
+        logic::section_height(&rows, layout, chip_rows, 0)
     }
 
     /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
@@ -376,6 +382,8 @@ pub struct LauncherSection {
     column: usize,
     rows: Rows<Row>,
     columns: usize,
+    /// The rows the filter chips take at `width`.
+    chip_rows: usize,
     /// The section's width, measured at paint.
     width: Rc<Cell<f32>>,
     /// The state gpui keeps while the section is drawn frame after frame; another one tells
@@ -448,6 +456,7 @@ impl LauncherSection {
         subscriptions.push(cx.on_release(|this, cx| this.phrase.cancel(cx)));
         let width = host::expected_width(cx, presentation, None);
         let layout = Layout::of(presentation);
+        let widths = chip_widths(window.text_system(), cx);
         let mut section = Self {
             model,
             close,
@@ -468,6 +477,7 @@ impl LauncherSection {
             column: 0,
             rows: Rows::new(px(layout.tile_height() + logic::TILE_GAP)),
             columns: layout.columns(width),
+            chip_rows: logic::chip_rows(&widths, tokens::GAP, width),
             width: Rc::new(Cell::new(width)),
             shown: None,
             guard: Guard::default(),
@@ -483,7 +493,12 @@ impl LauncherSection {
     }
 
     fn height(&self) -> f32 {
-        logic::section_height(self.rows.keys(), self.layout, self.phrase_lines)
+        logic::section_height(
+            self.rows.keys(),
+            self.layout,
+            self.chip_rows,
+            self.phrase_lines,
+        )
     }
 
     fn phrase_line(&self, cx: &App) -> Option<String> {
@@ -786,14 +801,18 @@ impl LauncherSection {
                 .text_color(state_color)
                 .child(word.to_string())
         });
+        let icon_size = match self.layout {
+            Layout::Grid => ICON_SIZE,
+            Layout::List => LINE_ICON_SIZE,
+        };
         let icon = match image {
             Some(image) => img(image)
-                .size(px(ICON_SIZE))
+                .size(px(icon_size))
                 .flex_none()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
             None => Icon::from(tile.action().map_or(Lucide::AppWindow, |a| a.icon))
-                .size(px(ICON_SIZE))
+                .size(px(icon_size))
                 .flex_none()
                 .text_color(state_color)
                 .into_any_element(),
@@ -914,45 +933,28 @@ impl LauncherSection {
         )
     }
 
-    /// One row of equal height that wraps should more chips not fit; the chosen one is filled and
-    /// bold.
-    fn render_chips(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let chips = Filter::ALL.map(|filter| {
+    /// The chips, each as wide as `widths` tells and never wider than the section; those that do
+    /// not fit go on in another row. The chosen one is filled and bold.
+    fn render_chips(&self, widths: &[f32], cx: &Context<Self>) -> impl IntoElement + use<> {
+        let locale = chip_locale(cx);
+        let chips = Filter::ALL.iter().zip(widths).map(|(&filter, &width)| {
             let chosen = filter == self.filter;
             let id = format!("launcher-filter-{filter:?}");
             let selector = id.clone();
-            let name = SharedString::from(filter_name(filter));
+            let name = SharedString::from(filter_name(filter, &locale));
             let weight = match chosen {
                 true => FontWeight::BOLD,
                 false => FontWeight::NORMAL,
             };
-            // As wide as the bold name in both states, so a choice moves no chip.
-            let text = div()
-                .relative()
-                .child(
-                    div()
-                        .invisible()
-                        .font_weight(FontWeight::BOLD)
-                        .child(name.clone()),
-                )
-                .child(
-                    h_flex()
-                        .absolute()
-                        .inset_0()
-                        .justify_center()
-                        .font_weight(weight)
-                        .child(name.clone()),
-                );
             let chip = Button::new(SharedString::from(id))
                 .debug_selector(|| selector)
-                .accessibility_label(name)
-                .child(text)
+                .accessibility_label(name.clone())
+                .child(div().font_weight(weight).child(name))
                 .large()
                 .h(px(logic::CHIP_HEIGHT))
-                .px_2()
-                .flex_auto()
-                .min_w(px(CHIP_MIN_WIDTH))
-                .max_w(px(CHIP_MAX_WIDTH))
+                .w(px(width))
+                .max_w_full()
+                .px(px(CHIP_PADDING))
                 .toggled(chosen)
                 .tab_stop(true)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(filter, window, cx)));
@@ -1024,13 +1026,40 @@ fn tile_box(layout: Layout) -> Div {
         .border_color(gpui::transparent_black())
 }
 
-fn filter_name(filter: Filter) -> String {
-    match filter {
-        Filter::All => t!("launcher.section.filter_all"),
-        Filter::Apps => t!("launcher.section.filter_apps"),
-        Filter::Actions => t!("launcher.section.filter_actions"),
-        Filter::Files => t!("launcher.section.filter_files"),
-    }
+fn filter_name(filter: Filter, locale: &str) -> String {
+    let key = match filter {
+        Filter::All => key!("launcher.section.filter_all"),
+        Filter::Apps => key!("launcher.section.filter_apps"),
+        Filter::Actions => key!("launcher.section.filter_actions"),
+        Filter::Files => key!("launcher.section.filter_files"),
+    };
+    i18n::text_in(locale, key, &[])
+}
+
+#[cfg(not(test))]
+fn chip_locale(_: &App) -> String {
+    i18n::locale()
+}
+
+/// The current locale belongs to the whole process, so to all tests that run now.
+#[cfg(test)]
+fn chip_locale(cx: &App) -> String {
+    let own = cx.try_global::<tests::ChipLocale>();
+    own.map_or_else(i18n::locale, |locale| locale.0.into())
+}
+
+/// The width of each chip of `Filter::ALL`: its name in bold, also while it is not chosen, so a
+/// choice moves no chip. In the theme's font and size, as `Root` draws, so it needs no window.
+fn chip_widths(text_system: &WindowTextSystem, cx: &App) -> [f32; Filter::ALL.len()] {
+    let theme = cx.theme();
+    let mut font = gpui::font(theme.font_family.clone());
+    font.weight = FontWeight::BOLD;
+    let locale = chip_locale(cx);
+    Filter::ALL.map(|filter| {
+        let name = filter_name(filter, &locale);
+        let text = toolcrab_ui::line_width_in(&name, font.clone(), theme.font_size, text_system);
+        text + 2.0 * (CHIP_PADDING + CHIP_OUTLINE)
+    })
 }
 
 /// The search field's text while it is empty.
@@ -1104,6 +1133,13 @@ impl Render for LauncherSection {
         if columns != self.columns {
             self.columns = columns;
             self.lay_out();
+        }
+        let chip_widths = chip_widths(window.text_system(), cx);
+        let chip_rows = logic::chip_rows(&chip_widths, tokens::GAP, self.width.get());
+        if chip_rows != self.chip_rows {
+            self.chip_rows = chip_rows;
+            // For the island, as above.
+            window.request_animation_frame();
         }
         // The real width; a change draws the section again next frame.
         let width = self.width.clone();
@@ -1180,7 +1216,7 @@ impl Render for LauncherSection {
                 ),
             )
             .children(self.render_phrase_line(mic, cx))
-            .child(self.render_chips(cx))
+            .child(self.render_chips(&chip_widths, cx))
             .child(body)
     }
 }
@@ -1210,6 +1246,11 @@ mod tests {
 
     mod card;
     mod files;
+
+    /// The language of the filter chips in one test.
+    pub(super) struct ChipLocale(pub &'static str);
+
+    impl Global for ChipLocale {}
 
     #[derive(Default)]
     struct PanelsClosed(usize);
@@ -1569,7 +1610,7 @@ mod tests {
         }
     }
 
-    /// Where the list begins, under the field and the chips.
+    /// Where the list begins, under the field and the one row the English chips take.
     const LIST_TOP: f32 = logic::SEARCH_HEIGHT + logic::CHIP_HEIGHT + 2.0 * tokens::GAP;
 
     const APPS: [(&str, &str); 4] = [
@@ -1607,7 +1648,7 @@ mod tests {
     fn a_click_opens_the_tile_and_the_main_window_stays(cx: &mut TestAppContext) {
         let mut rig = Rig::ready("launcher-ui-click", Presentation::Window, cx);
         // Under the field and the heading, the second of three columns.
-        let y = LIST_TOP + logic::HEADING_HEIGHT + 40.0;
+        let y = LIST_TOP + logic::HEADING_HEIGHT + logic::TILE_HEIGHT / 2.0;
         rig.click(154.0, y);
         assert_eq!(rig.launched(), ["com.siri.one"]);
         assert_eq!(rig.panels_closed(), 0);
@@ -1617,7 +1658,7 @@ mod tests {
     /// `headings` headings.
     fn first_row(column: usize, headings: usize) -> (f32, f32) {
         let top = LIST_TOP + headings as f32 * logic::HEADING_HEIGHT;
-        (50.0 + 104.0 * column as f32, top + 40.0)
+        (50.0 + 104.0 * column as f32, top + logic::TILE_HEIGHT / 2.0)
     }
 
     #[gpui::test]
@@ -1972,10 +2013,10 @@ mod tests {
         let mut rig = Rig::ready("launcher-ui-long-title", Presentation::Popover, cx);
         let long = "Start a timer that rings after five whole minutes from now";
         let cases = [
-            (long, None, 3.0),
-            (long, Some("Off"), 2.0),
-            (long, Some("Nicht stumm geschaltet oder so"), 2.0),
-            (long, Some("Nichtstummgeschaltetodersoähnlich"), 2.0),
+            (long, None, 2.0),
+            (long, Some("Off"), 1.0),
+            (long, Some("Nicht stumm geschaltet oder so"), 1.0),
+            (long, Some("Nichtstummgeschaltetodersoähnlich"), 1.0),
             ("Start", Some("Nicht stumm geschaltet oder so"), 1.0),
         ];
         // Three columns: of the narrowest tiles there are, then of the popover's.
@@ -2820,33 +2861,84 @@ mod tests {
         assert_eq!(rig.launched(), ["z"], "Enter in the field opens");
     }
 
-    #[gpui::test]
-    fn the_chips_are_one_row_and_the_list_fits_under_it_at_every_width(cx: &mut TestAppContext) {
-        let mut rig = Rig::ready("launcher-ui-chip-row", Presentation::Window, cx);
-        for width in [308.0, 356.0, 420.0, 1200.0] {
-            let view = rig.view.clone();
-            // Twice: the columns follow the width one frame later.
+    impl Rig {
+        /// Makes the window `width` wide and as high as the section wants to be there.
+        fn fit(&mut self, width: f32) {
+            // Twice: the rows follow the width one frame later.
             for _ in 0..2 {
-                let height = rig.window.read(|cx| view.read(cx).height());
-                rig.window.simulate_resize(size(px(width), px(height)));
-                rig.window.run_until_parked();
-                rig.window.update(|window, _| window.refresh());
-                rig.window.run_until_parked();
+                let height = self.height();
+                self.window.simulate_resize(size(px(width), px(height)));
+                self.window.run_until_parked();
+                self.window.update(|window, _| window.refresh());
+                self.window.run_until_parked();
             }
+        }
+
+        fn height(&mut self) -> f32 {
+            self.window.read(|cx| self.view.read(cx).height())
+        }
+    }
+
+    #[gpui::test]
+    fn the_list_fits_under_all_rows_of_chips_in_every_language(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-chip-row", Presentation::Window, cx);
+        let runs = i18n::LANGUAGES
+            .iter()
+            .flat_map(|language| [308.0, 356.0].map(|width| (language.code, width)))
+            .chain([("en", 420.0), ("en", 1200.0)]);
+        let mut wrapped = Vec::new();
+        for (code, width) in runs {
+            let at = format!("{code} at {width}");
+            rig.window.update(|_, cx| cx.set_global(ChipLocale(code)));
+            rig.fit(width);
             let chips = Filter::ALL.map(|filter| rig.chip(filter));
             for chip in &chips {
-                assert_eq!(chip.size.height, px(logic::CHIP_HEIGHT), "{width}");
-                assert!(chip.size.width >= px(CHIP_MIN_WIDTH), "{width}: {chip:?}");
-                assert_eq!(chip.origin.y, px(logic::SEARCH_HEIGHT + tokens::GAP));
-                assert!(chip.right() <= px(width), "{width}: {chip:?}");
+                assert_eq!(chip.size.height, px(logic::CHIP_HEIGHT), "{at}");
+                assert!(chip.left() >= px(0.0) && chip.right() <= px(width), "{at}");
             }
-            assert!(chips.is_sorted_by(|a, b| a.right() < b.left()));
+            for (one, next) in chips.iter().zip(&chips[1..]) {
+                let beside = next.top() == one.top() && next.left() > one.right();
+                let below = next.top() == one.bottom() + px(tokens::GAP) && next.left() == px(0.0);
+                assert!(beside || below, "{at}: {one:?}, {next:?}");
+            }
+            let mut tops = chips.map(|chip| chip.top()).to_vec();
+            tops.dedup();
+            let view = rig.view.clone();
+            let counted = rig.window.read(|cx| view.read(cx).chip_rows);
+            assert_eq!(tops.len(), counted, "{at}: drawn and counted");
+            if counted > 1 {
+                wrapped.push((code, width as u32));
+            }
             let mut bounds = |id| rig.window.debug_bounds(id).expect("drawn");
             let first = bounds("launcher-All-org.a.mail");
-            assert_eq!(first.origin.y, px(LIST_TOP + logic::HEADING_HEIGHT));
+            let under = chips[chips.len() - 1].bottom() + px(tokens::GAP);
+            assert_eq!(first.top(), under + px(logic::HEADING_HEIGHT), "{at}");
             let last = bounds("launcher-All-z");
-            let height = rig.window.read(|cx| view.read(cx).height());
-            assert_eq!(last.bottom(), px(height), "{width}: neither cut nor spare");
+            let height = rig.height();
+            assert_eq!(last.bottom(), px(height), "{at}: neither cut nor spare");
+            let before = rig.window.read(|cx| {
+                let model = rig.model.read(cx);
+                model.first_height(Layout::Grid, width, cx)
+            });
+            assert_eq!(before, height, "{at}: before the view exists");
+        }
+        assert!(wrapped.contains(&("ru", 308)), "{wrapped:?}");
+        assert!(!wrapped.iter().any(|(code, _)| *code == "en"));
+    }
+
+    #[gpui::test]
+    fn a_choice_moves_no_chip(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-chip-choice", Presentation::Window, cx);
+        for code in ["en", "ru"] {
+            rig.window.update(|_, cx| cx.set_global(ChipLocale(code)));
+            rig.fit(308.0);
+            let before = Filter::ALL.map(|filter| rig.chip(filter));
+            for chosen in Filter::ALL {
+                rig.click_chip(chosen);
+                assert_eq!(rig.window.read(|cx| rig.view.read(cx).filter), chosen);
+                let after = Filter::ALL.map(|filter| rig.chip(filter));
+                assert_eq!(after, before, "{code}: {chosen:?}");
+            }
         }
     }
 
@@ -3232,8 +3324,9 @@ mod tests {
 
     #[test]
     fn the_texts_follow_the_filter() {
-        let texts =
-            |files| Filter::ALL.map(|filter| (filter_name(filter), placeholder(filter, files)));
+        let texts = |files| {
+            Filter::ALL.map(|filter| (filter_name(filter, "en"), placeholder(filter, files)))
+        };
         let expected = [
             ("All", "Search apps, actions and files"),
             ("Apps", "Search apps"),

@@ -24,11 +24,12 @@ use crate::service::{FILE_KEY, Item, SourceId, action_key, file_key, rank};
 
 /// The narrowest a tile gets; the tiles of a row share its width, so they are mostly wider.
 pub const TILE_MIN_WIDTH: f32 = 76.0;
-/// A tile's height: its icon, three lines of text (`Tile::title_lines`), the padding and the
-/// outline.
-pub const TILE_HEIGHT: f32 = 102.0;
+/// A tile's height: its icon, [`TILE_TEXT_LINES`] lines of text, the padding and the outline.
+pub const TILE_HEIGHT: f32 = 84.0;
+/// The most lines of text under a tile's icon: its title, and a toggle's state.
+pub const TILE_TEXT_LINES: usize = 2;
 /// The height of a tile that has a row of its own (`Layout::List`).
-pub const LINE_HEIGHT: f32 = 56.0;
+pub const LINE_HEIGHT: f32 = 44.0;
 /// The height of a file, which has a row of its own in both layouts: its name over its folder,
 /// and the outline.
 pub const FILE_HEIGHT: f32 = 48.0;
@@ -37,9 +38,8 @@ pub const TILE_GAP: f32 = tokens::GAP;
 pub const HEADING_HEIGHT: f32 = 24.0;
 /// The search field's height (gpui-component's medium input).
 pub const SEARCH_HEIGHT: f32 = 32.0;
-/// The height of a filter chip. [`section_height`] counts one row of them, also where long names
-/// take two.
-pub const CHIP_HEIGHT: f32 = 36.0;
+/// The height of a filter chip, the same in every row of them ([`chip_rows`]).
+pub const CHIP_HEIGHT: f32 = 28.0;
 /// The height of one line of the text under the search field that tells of a spoken phrase.
 pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
 /// The most lines of that text; the tooltip has all of a longer one.
@@ -182,11 +182,11 @@ impl Tile {
         Some(&toggle.word)
     }
 
-    /// The most lines its title takes in a grid: a toggle's state has the last of a tile's three.
+    /// The most lines its title takes in a grid: a toggle's state has the last of the tile's.
     pub fn title_lines(&self) -> usize {
         match self.state_word() {
-            Some(_) => 2,
-            None => 3,
+            Some(_) => TILE_TEXT_LINES - 1,
+            None => TILE_TEXT_LINES,
         }
     }
 
@@ -644,14 +644,30 @@ pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
     }
 }
 
-/// The section's height with these `rows` of `layout` under the search field and the chips, and
-/// with `phrase_lines` lines of the text of a spoken phrase (0: it does not show).
-pub fn section_height(rows: &[Row], layout: Layout, phrase_lines: usize) -> f32 {
+/// The rows that chips of these `widths` take in `available` points, `gap` apart, when a chip
+/// that does not fit whole begins the next row; one wider than `available` has a row of its own.
+pub fn chip_rows(widths: &[f32], gap: f32, available: f32) -> usize {
+    let mut rows = 0;
+    let mut end = f32::INFINITY;
+    for width in widths {
+        end += gap + width;
+        if end > available {
+            rows += 1;
+            end = *width;
+        }
+    }
+    rows
+}
+
+/// The section's height with these `rows` of `layout` under the search field and `chip_rows` rows
+/// of chips, and with `phrase_lines` lines of the text of a spoken phrase (0: it does not show).
+pub fn section_height(rows: &[Row], layout: Layout, chip_rows: usize, phrase_lines: usize) -> f32 {
     let phrase = match phrase_lines {
         0 => 0.0,
         lines => phrase_height(lines) + tokens::GAP,
     };
-    SEARCH_HEIGHT + tokens::GAP + phrase + CHIP_HEIGHT + tokens::GAP + rows_height(rows, layout)
+    let chips = chip_rows as f32 * (CHIP_HEIGHT + tokens::GAP);
+    SEARCH_HEIGHT + tokens::GAP + phrase + chips + rows_height(rows, layout)
 }
 
 /// The height of `lines` lines of the text of a spoken phrase.
@@ -1205,13 +1221,12 @@ mod tests {
             kind,
         };
         let lines = |kind| tile(kind).title_lines();
-        assert_eq!(lines(TileKind::Action(action("a", "Alpha", Some(true)))), 2);
-        assert_eq!(
-            lines(TileKind::Action(action("a", "Alpha", Some(false)))),
-            2
-        );
-        assert_eq!(lines(TileKind::Action(action("a", "Alpha", None))), 3);
-        assert_eq!(lines(TileKind::App), 3, "an app");
+        for on in [true, false] {
+            let toggle = TileKind::Action(action("a", "Alpha", Some(on)));
+            assert_eq!(lines(toggle), 1, "and the state word");
+        }
+        assert_eq!(lines(TileKind::Action(action("a", "Alpha", None))), 2);
+        assert_eq!(lines(TileKind::App), 2, "an app");
     }
 
     #[test]
@@ -1292,20 +1307,47 @@ mod tests {
             2.0 * HEADING_HEIGHT + 3.0 * TILE_HEIGHT + 2.0 * TILE_GAP
         );
         let state = Row::State(StateLine::Looking);
-        let head = SEARCH_HEIGHT + CHIP_HEIGHT + 2.0 * tokens::GAP;
-        assert_eq!(
-            section_height(std::slice::from_ref(&state), Layout::Grid, 0),
-            head + tokens::EMPTY_STATE_HEIGHT
-        );
-        assert_eq!(
-            section_height(&home, Layout::Grid, 0),
-            head + rows_height(&home, Layout::Grid)
-        );
+        for chip_rows in [1, 2, 3] {
+            let chips = chip_rows as f32 * (CHIP_HEIGHT + tokens::GAP);
+            let head = SEARCH_HEIGHT + tokens::GAP + chips;
+            assert_eq!(
+                section_height(std::slice::from_ref(&state), Layout::Grid, chip_rows, 0),
+                head + tokens::EMPTY_STATE_HEIGHT
+            );
+            assert_eq!(
+                section_height(&home, Layout::Grid, chip_rows, 0),
+                head + rows_height(&home, Layout::Grid)
+            );
+        }
         assert_eq!(
             rows_height(&[Row::Tiles(0..2), state], Layout::Grid),
             TILE_HEIGHT + TILE_GAP + tokens::EMPTY_STATE_HEIGHT,
             "the gap stays above a state line"
         );
+    }
+
+    #[test]
+    fn chips_wrap_whole_where_the_next_does_not_fit() {
+        for (widths, available, rows) in [
+            (&[][..], 100.0, 0),
+            (&[40.0], 100.0, 1),
+            (&[40.0], 40.0, 1),
+            (&[140.0], 100.0, 1),
+            (&[46.0, 46.0], 100.0, 1),
+            (&[46.0, 47.0], 100.0, 2),
+            (&[20.0, 140.0, 20.0], 100.0, 3),
+            (&[60.0, 60.0, 32.0], 100.0, 2),
+            (&[60.0, 32.0, 60.0, 32.0], 100.0, 2),
+            (&[60.0, 60.0, 60.0, 60.0, 10.0], 100.0, 4),
+            (&[10.0; 6], 100.0, 1),
+            (&[10.0; 7], 100.0, 2),
+        ] {
+            assert_eq!(
+                chip_rows(widths, 8.0, available),
+                rows,
+                "{widths:?} in {available}"
+            );
+        }
     }
 
     #[test]
@@ -1568,7 +1610,7 @@ mod tests {
     #[test]
     fn the_phrases_text_adds_its_lines_and_one_gap() {
         for rows in [vec![], vec![Row::Heading(Group::All), Row::Tiles(0..1)]] {
-            let height = |lines| section_height(&rows, Layout::Grid, lines);
+            let height = |lines| section_height(&rows, Layout::Grid, 1, lines);
             for lines in [1, PHRASE_LINES] {
                 let more = height(lines) - height(0);
                 assert_eq!(more, lines as f32 * PHRASE_LINE_HEIGHT + tokens::GAP);
@@ -2012,7 +2054,7 @@ mod tests {
         for layout in [Layout::Grid, Layout::List] {
             let height = 2.0 * FILE_HEIGHT + TILE_GAP;
             assert_eq!(rows_height(&files, layout), height, "no gap at the end");
-            let more = section_height(&files, layout, 0) - section_height(&[], layout, 0);
+            let more = section_height(&files, layout, 1, 0) - section_height(&[], layout, 1, 0);
             assert_eq!(more, height);
         }
     }

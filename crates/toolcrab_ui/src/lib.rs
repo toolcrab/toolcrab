@@ -242,6 +242,17 @@ pub fn text_width(text: &str, size: Pixels, cx: &App) -> f64 {
 /// The width in points of `text` shaped as one line in `font` at `size` by `window`, rounded up
 /// to a whole point; [`text_width`] is the windowless estimate in the theme's font.
 pub fn line_width(text: &str, font: gpui::Font, size: Pixels, window: &Window) -> f32 {
+    line_width_in(text, font, size, window.text_system())
+}
+
+/// [`line_width`] without a window: `WindowTextSystem::new(cx.text_system().clone())` shapes as
+/// every window does.
+pub fn line_width_in(
+    text: &str,
+    font: gpui::Font,
+    size: Pixels,
+    text_system: &gpui::WindowTextSystem,
+) -> f32 {
     let run = gpui::TextRun {
         len: text.len(),
         font,
@@ -250,10 +261,7 @@ pub fn line_width(text: &str, font: gpui::Font, size: Pixels, window: &Window) -
         underline: None,
         strikethrough: None,
     };
-    let line =
-        window
-            .text_system()
-            .shape_line(SharedString::from(text.to_string()), size, &[run], None);
+    let line = text_system.shape_line(SharedString::from(text.to_string()), size, &[run], None);
     f32::from(line.width()).ceil()
 }
 

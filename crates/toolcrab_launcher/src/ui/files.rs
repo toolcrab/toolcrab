@@ -13,7 +13,7 @@ use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_ui::{Lucide, host, labelled_icon_button, t, tokens};
 
 use super::logic::{self, FileAnswer, FileState, Layout, Tile, TileKind};
-use super::{ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
+use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
 use crate::service::files::search::{FileResults, FileRow};
 use crate::service::launcher::{FileOpening, OpenError};
 use crate::{ID, LauncherSettings};
@@ -141,7 +141,7 @@ impl LauncherSection {
         let (hover, outline) = (theme.list_hover, theme.foreground);
         let (icon_width, name_size, name_line) = match self.layout {
             Layout::Grid => (KIND_ICON_SIZE, tokens::TEXT_BODY, 18.0),
-            Layout::List => (ICON_SIZE, LINE_NAME_SIZE, 22.0),
+            Layout::List => (LINE_ICON_SIZE, LINE_NAME_SIZE, 22.0),
         };
         let icon = h_flex()
             .flex_none()
