@@ -70,6 +70,8 @@ pub mod session_model;
 pub mod settings;
 #[cfg(target_os = "windows")]
 pub(crate) mod shell;
+#[cfg(target_os = "windows")]
+pub(crate) mod user_folders;
 pub mod watch_model;
 #[cfg(target_os = "windows")]
 pub(crate) mod watches;

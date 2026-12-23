@@ -20,9 +20,11 @@ mod app_id;
 mod app_list;
 mod audio;
 mod capabilities;
+mod cloud;
 mod dirs;
 mod double_tap;
 pub mod equalizer;
+mod file_runs;
 mod geometry;
 mod hotkey;
 pub mod keeper;
@@ -48,6 +50,7 @@ pub mod spectrum;
 pub mod tray_mark;
 #[cfg(unix)]
 mod unix;
+mod user_folders;
 pub mod windows;
 
 pub use app_bundle::{
@@ -70,8 +73,12 @@ pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
     on_capabilities_changed,
 };
+pub use cloud::{
+    forbid_downloads_on_this_thread, is_cloud_only, macos_cloud_only, windows_cloud_only,
+};
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};
+pub use file_runs::{file_runs, linux_file_runs, macos_file_runs, windows_file_runs};
 pub use geometry::{
     Caret, CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, MAX_FIELD_HEIGHT,
     SELECTION_REACH, below_selection, bottom_centre, caret_clearance, caret_known, caret_side,
@@ -99,6 +106,9 @@ pub use process::{
 };
 pub use select_gesture::{
     DRAG_MIN, GestureInput, SETTLE, SelectGesture, pump_gestures, pump_gestures_except,
+};
+pub use user_folders::{
+    UserFolders, macos_user_folders, user_folders, windows_user_folders, xdg_user_folders,
 };
 
 /// Mouse button that clicked the tray icon.

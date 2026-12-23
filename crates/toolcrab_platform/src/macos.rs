@@ -36,6 +36,7 @@ mod balance;
 mod caret;
 mod color;
 mod devices;
+mod downloads;
 mod hotkey;
 mod icon;
 mod keyboard_layout;
@@ -67,6 +68,7 @@ pub(crate) use backup::exclude_from_backup;
 pub(crate) use caret::caret;
 pub(crate) use color::pick_color;
 pub(crate) use devices::headset_call_mode;
+pub(crate) use downloads::forbid_downloads_on_this_thread;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
     app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,
