@@ -1893,6 +1893,7 @@ launcher:
     title: "App"
     search: "Cerca app"
     search_all: "Cerca app, azioni e file"
+    search_all_without_files: "Cerca app e azioni"
     search_actions: "Cerca azioni"
     search_files: "Cerca file"
     mic_say: "Di’ cosa cercare"

@@ -1890,6 +1890,7 @@ launcher:
     title: "Apps"
     search: "Buscar apps"
     search_all: "Buscar apps, ações e arquivos"
+    search_all_without_files: "Buscar apps e ações"
     search_actions: "Buscar ações"
     search_files: "Buscar arquivos"
     mic_say: "Dizer o que buscar"

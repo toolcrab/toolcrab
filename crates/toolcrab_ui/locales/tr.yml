@@ -1844,6 +1844,7 @@ launcher:
     title: "Uygulamalar"
     search: "Uygulama ara"
     search_all: "Uygulama, eylem ve dosya ara"
+    search_all_without_files: "Uygulama ve eylem ara"
     search_actions: "Eylem ara"
     search_files: "Dosya ara"
     mic_say: "Aranacak şeyi söyle"

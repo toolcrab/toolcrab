@@ -7,6 +7,7 @@
 //! icons are loaded.
 
 pub mod contract;
+mod files;
 mod folders;
 pub mod logic;
 
@@ -37,6 +38,7 @@ use toolcrab_ui::{
 };
 
 use crate::service::SourceId;
+use crate::service::files::search::FileSearch;
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
 use logic::{
@@ -106,11 +108,12 @@ struct Failure {
 }
 
 /// The launcher as a GPUI entity: it wakes its observers when the list, an icon, the last
-/// failure or the state of a folder of the file search changed. It is the one owner of
-/// `Files::on_change`.
+/// failure or the state of a folder of the file search changed, or an answer of that search came.
+/// It is the one owner of `Files::on_change` and `FileSearch::on_change`.
 pub struct LauncherModel {
     launcher: Arc<Launcher>,
     files: Arc<crate::service::files::service::Files>,
+    file_search: Arc<FileSearch>,
     /// As `Files::folders` gave them last.
     folders: Vec<crate::service::files::service::FolderStatus>,
     /// Those of `folders` that were read before (`folders::was_read`).
@@ -128,11 +131,16 @@ impl LauncherModel {
     pub fn with_files(
         launcher: Arc<Launcher>,
         files: Arc<crate::service::files::service::Files>,
+        file_search: Arc<FileSearch>,
         cx: &mut App,
     ) -> Entity<Self> {
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
+        let answered = sender.clone();
         launcher.on_change(move || {
             let _ = sender.unbounded_send(());
+        });
+        file_search.on_change(move || {
+            let _ = answered.unbounded_send(());
         });
         let (on_folders, folder_changes) = toolcrab_ui::follow::changes();
         files.on_change(move || on_folders());
@@ -140,6 +148,7 @@ impl LauncherModel {
             let mut model = Self {
                 launcher,
                 files,
+                file_search,
                 folders: Vec::new(),
                 read_before: Default::default(),
                 picker_failed: false,
@@ -161,13 +170,6 @@ impl LauncherModel {
         })
         .detach();
         model
-    }
-
-    /// With a file search that has no folders.
-    #[cfg(test)]
-    fn new(launcher: Arc<Launcher>, cx: &mut App) -> Entity<Self> {
-        use crate::service::files::service::{Files, RealDisk};
-        Self::with_files(launcher, Arc::new(Files::new(Box::new(RealDisk))), cx)
     }
 
     /// Takes the folders' states from the service; true when one changed.
@@ -331,8 +333,8 @@ pub struct LauncherSection {
     presentation: Presentation,
     layout: Layout,
     search: Entity<InputState>,
-    /// The search field's placeholder as last set, set again when the filter or the language
-    /// changes.
+    /// The search field's placeholder as last set, set again when the filter, `file_state` or the
+    /// language changes.
     placeholder: String,
     filter: Filter,
     query: String,
@@ -342,6 +344,10 @@ pub struct LauncherSection {
     /// The usage the tiles are ordered by, as it was when the section opened or the query or
     /// the filter last changed: what the user runs since then moves no tile.
     usage: Usage,
+    /// The last answer to a request of this section, and the number of its newest request.
+    answer: FileAnswer,
+    /// As last looked at.
+    file_state: FileState,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
     selected: usize,
@@ -377,7 +383,8 @@ impl LauncherSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let placeholder = placeholder(Filter::default());
+        let file_state = model.read(cx).file_state(cx);
+        let placeholder = placeholder(Filter::default(), file_state);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let mut subscriptions = vec![
             cx.observe(&model, |this, model, cx| {
@@ -386,6 +393,7 @@ impl LauncherSection {
                 if !Arc::ptr_eq(&snapshot, &this.snapshot) {
                     this.follow_list(cx);
                 }
+                this.follow_answer(cx);
                 cx.notify();
             }),
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
@@ -431,6 +439,8 @@ impl LauncherSection {
             snapshot: Arc::default(),
             actions: offered(cx),
             usage: Usage::default(),
+            answer: FileAnswer::default(),
+            file_state,
             tiles: Vec::new(),
             selected: 0,
             column: 0,
@@ -537,6 +547,12 @@ impl LauncherSection {
         if !ended || !self.query.trim().is_empty() {
             tiles = logic::in_place(&self.tiles, tiles, &self.snapshot, &self.actions);
         }
+        self.replace_tiles(tiles, cx);
+    }
+
+    /// Shows `tiles` instead of those before, without the user's doing: holds the ones not seen at
+    /// their places and keeps the selection.
+    fn replace_tiles(&mut self, tiles: Vec<Tile>, cx: &App) {
         let keys = logic::keys_to_hold(&self.tiles, self.selected, &tiles, self.columns);
         self.guard
             .hold_replaced(keys, cx.background_executor().now());
@@ -551,6 +567,8 @@ impl LauncherSection {
         self.guard.release_replaced();
         self.snapshot = self.model.read(cx).launcher.snapshot();
         self.usage = self.snapshot.usage.clone();
+        self.file_state = self.model.read(cx).file_state(cx);
+        self.ask_files(cx);
         self.tiles = self.fresh_tiles(cx);
         self.selected = 0;
         self.column = 0;
@@ -563,7 +581,7 @@ impl LauncherSection {
         logic::tiles(
             &self.snapshot,
             &self.actions,
-            &FileAnswer::default(),
+            &self.answer,
             &self.usage,
             self.filter,
             &self.query,
@@ -573,8 +591,9 @@ impl LauncherSection {
 
     fn lay_out(&mut self) {
         let count = self.tiles.len();
-        let files = FileState::Ready;
-        let state = logic::state_line(&self.snapshot, files, self.filter, &self.query, count);
+        let (files, filter, query) = (self.file_state, self.filter, &self.query);
+        let state = logic::state_line(&self.snapshot, files, filter, query, count);
+        let state = logic::settled_line(state, files, &self.answer, filter, query);
         self.rows
             .sync(logic::rows(&self.tiles, self.columns, state));
     }
@@ -980,8 +999,11 @@ fn filter_name(filter: Filter) -> String {
 }
 
 /// The search field's text while it is empty.
-fn placeholder(filter: Filter) -> String {
+fn placeholder(filter: Filter, files: FileState) -> String {
     match filter {
+        Filter::All if matches!(files, FileState::Off | FileState::NoFolders) => {
+            t!("launcher.section.search_all_without_files")
+        }
         Filter::All => t!("launcher.section.search_all"),
         Filter::Apps => t!("launcher.section.search"),
         Filter::Actions => t!("launcher.section.search_actions"),
@@ -1019,7 +1041,13 @@ impl Render for LauncherSection {
         self.take_phrase(window, cx);
         self.measure_phrase(window, cx);
         let mic = self.phrase.mic(cx);
-        let placeholder = placeholder(self.filter);
+        // A changed setting only redraws. A section that is not drawn must not ask: its request
+        // would take the place of that of the one the user sees.
+        if self.follow_file_state(cx) {
+            // For the island, as below.
+            window.request_animation_frame();
+        }
+        let placeholder = placeholder(self.filter, self.file_state);
         if placeholder != self.placeholder {
             self.placeholder = placeholder.clone();
             self.search.update(cx, |search, cx| {
@@ -1115,21 +1143,26 @@ impl Render for LauncherSection {
 mod tests {
     use super::*;
 
+    use std::path::Path;
+
     use gpui::{
         Bounds, FocusHandle, Global, InputEvent as _, Keystroke, MouseDownEvent, MouseUpEvent,
         Pixels, Point, TestAppContext, VisualTestContext, point, size,
     };
     use gpui_component::Root;
     use serde_json::json;
-    use toolcrab_core::Command;
+    use toolcrab_core::{Command, Settings};
     use toolcrab_ui::feature::{Done, FeatureUi, Run, Toggle};
     use toolcrab_ui::host::Host;
     use toolcrab_ui::phrase::{Hearing, Offer};
-    use toolcrab_ui::testing::{FakePhrases, quiet_host};
+    use toolcrab_ui::testing::{FakePhrases, TestSettings, quiet_host};
 
+    use crate::service::files::service::{Files, RealDisk};
     use crate::service::launcher::FRESH;
     use crate::service::launcher::tests::{ByHand, FakeSystem};
     use logic::OPEN_GUARD;
+
+    mod files;
 
     #[derive(Default)]
     struct PanelsClosed(usize);
@@ -1250,7 +1283,21 @@ mod tests {
             presentation: Presentation,
             cx: &mut TestAppContext,
         ) -> Self {
+            let files = Arc::new(Files::new(Box::new(RealDisk)));
+            Self::open_with(name, system, files, Settings::default(), presentation, cx)
+        }
+
+        /// [`Self::open`] with the file search over `files`; it answers once it is started.
+        fn open_with(
+            name: &str,
+            system: FakeSystem,
+            files: Arc<Files>,
+            settings: Settings,
+            presentation: Presentation,
+            cx: &mut TestAppContext,
+        ) -> Self {
             let service = ByHand::start(name, system.clone());
+            let search = Arc::new(FileSearch::new(service.launcher.clone(), files.clone()));
             let model = cx.update(|cx| {
                 gpui_component::init(cx);
                 init(cx);
@@ -1266,7 +1313,8 @@ mod tests {
                     expected_width: |_, _| 308.0,
                     ..quiet_host()
                 });
-                LauncherModel::new(service.launcher.clone(), cx)
+                cx.set_global(TestSettings(settings));
+                LauncherModel::with_files(service.launcher.clone(), files, search, cx)
             });
             let shown = model.clone();
             let mut shown_in = None;
@@ -2568,7 +2616,11 @@ mod tests {
         rig.window.simulate_input("qqqq");
         for filter in Filter::ALL {
             rig.click_chip(filter);
-            assert_eq!(rig.line(), Some(StateLine::NoMatch(filter)));
+            let line = match filter {
+                Filter::Files => StateLine::FilesOff,
+                _ => StateLine::NoMatch(filter),
+            };
+            assert_eq!(rig.line(), Some(line));
         }
         rig.click_chip(Filter::Actions);
         rig.keys("escape");
@@ -3088,13 +3140,19 @@ mod tests {
 
     #[test]
     fn the_texts_follow_the_filter() {
-        let texts = Filter::ALL.map(|filter| (filter_name(filter), placeholder(filter)));
+        let texts =
+            |files| Filter::ALL.map(|filter| (filter_name(filter), placeholder(filter, files)));
         let expected = [
             ("All", "Search apps, actions and files"),
             ("Apps", "Search apps"),
             ("Actions", "Search actions"),
             ("Files", "Search files"),
         ];
-        assert_eq!(texts, expected.map(|(a, b)| (a.to_string(), b.to_string())));
+        let mut expected = expected.map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(texts(FileState::Ready), expected);
+        assert_eq!(texts(FileState::Reading), expected);
+        expected[0].1 = "Search apps and actions".into();
+        assert_eq!(texts(FileState::Off), expected);
+        assert_eq!(texts(FileState::NoFolders), expected);
     }
 }

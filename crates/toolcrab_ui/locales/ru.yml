@@ -1936,6 +1936,7 @@ launcher:
     title: "Приложения"
     search: "Поиск приложений"
     search_all: "Поиск приложений, действий и файлов"
+    search_all_without_files: "Поиск приложений и действий"
     search_actions: "Поиск действий"
     search_files: "Поиск файлов"
     mic_say: "Сказать, что найти"

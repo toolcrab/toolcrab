@@ -1798,6 +1798,7 @@ launcher:
     title: "アプリ"
     search: "アプリを検索"
     search_all: "アプリ、操作、ファイルを検索"
+    search_all_without_files: "アプリと操作を検索"
     search_actions: "操作を検索"
     search_files: "ファイルを検索"
     mic_say: "探すものを話す"

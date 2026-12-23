@@ -1871,6 +1871,7 @@ launcher:
     title: "Apps"
     search: "Search apps"
     search_all: "Search apps, actions and files"
+    search_all_without_files: "Search apps and actions"
     search_actions: "Search actions"
     search_files: "Search files"
     mic_say: "Say what to find"

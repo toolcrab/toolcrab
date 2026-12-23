@@ -1936,6 +1936,7 @@ launcher:
     title: "Програми"
     search: "Пошук програм"
     search_all: "Пошук програм, дій і файлів"
+    search_all_without_files: "Пошук програм і дій"
     search_actions: "Пошук дій"
     search_files: "Пошук файлів"
     mic_say: "Сказати, що знайти"

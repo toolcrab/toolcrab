@@ -1844,6 +1844,7 @@ launcher:
     title: "Apps"
     search: "Apps durchsuchen"
     search_all: "Apps, Aktionen und Dateien durchsuchen"
+    search_all_without_files: "Apps und Aktionen durchsuchen"
     search_actions: "Aktionen durchsuchen"
     search_files: "Dateien durchsuchen"
     mic_say: "Suchbegriff sprechen"

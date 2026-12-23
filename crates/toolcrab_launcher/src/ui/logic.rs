@@ -10,8 +10,11 @@ use toolcrab_ui::feature::Action;
 use toolcrab_ui::phrase::Mic;
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
+use crate::LauncherSettings;
 use crate::service::files::find::score_paths;
+use crate::service::files::roots::FolderState;
 use crate::service::files::search::{FileResults, FileRow};
+use crate::service::files::service::FolderStatus;
 use crate::service::launcher::{OpenError, Snapshot};
 use crate::service::score::{Query, Score, score_prepared};
 use crate::service::usage::Usage;
@@ -326,6 +329,30 @@ pub enum FileState {
     Ready,
 }
 
+/// How far the search is by `settings`, with the last known states of its `folders` and whether
+/// each was read before. The settings tell whether it is on: `folders` is empty in both cases.
+pub fn file_state(
+    settings: &LauncherSettings,
+    folders: &[FolderStatus],
+    was_read: impl Fn(&Path) -> bool,
+) -> FileState {
+    if !settings.files {
+        return FileState::Off;
+    }
+    if settings.folders.as_ref().is_none_or(Vec::is_empty) {
+        return FileState::NoFolders;
+    }
+    let is_read = folders.iter().any(|status| was_read(&status.chosen));
+    let is_coming =
+        |status: &FolderStatus| matches!(status.state, FolderState::Waiting | FolderState::Reading);
+    // One that cannot be read must not look as if it were being read for ever.
+    if !is_read && (folders.is_empty() || folders.iter().any(is_coming)) {
+        FileState::Reading
+    } else {
+        FileState::Ready
+    }
+}
+
 /// The last answer of the file search, which may be that of an earlier request. The default one
 /// gives no file.
 #[derive(Debug, Clone, Default)]
@@ -482,6 +509,17 @@ pub fn in_place(
         });
         next = place + 1;
     }
+    tiles
+}
+
+/// `old` with the files of `fresh`, the tiles of the same query and filter made again, instead of
+/// its own; the apps and actions stay as they are.
+pub fn with_files_of(old: &[Tile], fresh: Vec<Tile>) -> Vec<Tile> {
+    let is_file = |tile: &Tile| tile.group == Group::Files;
+    let mut tiles: Vec<Tile> = old.iter().filter(|tile| !is_file(tile)).cloned().collect();
+    let place = tiles.iter().position(|tile| tile.group > Group::Files);
+    let place = place.unwrap_or(tiles.len());
+    tiles.splice(place..place, fresh.into_iter().filter(is_file));
     tiles
 }
 
@@ -2092,5 +2130,80 @@ mod tests {
                 assert_eq!(line("qq", 0), Some(StateLine::NoMatch(filter)));
             }
         }
+    }
+
+    #[test]
+    fn the_state_of_the_file_search_comes_from_the_settings_and_the_folders() {
+        use FolderState::{NotConnected, Reading, Ready, Stopped, Waiting};
+        let paths = |count| Some((0..count).map(|n| format!("/{n}").into()).collect());
+        // The states of the folders, each with whether it was read before.
+        let state = |files, chosen: Option<usize>, folders: &[(FolderState, bool)]| {
+            let settings = LauncherSettings {
+                files,
+                folders: chosen.and_then(paths),
+                ..LauncherSettings::default()
+            };
+            let known = folders.iter().enumerate();
+            let known = known.map(|(n, (state, _))| FolderStatus {
+                chosen: format!("/{n}").into(),
+                state: state.clone(),
+                entries: 0,
+                cut: false,
+            });
+            let known: Vec<FolderStatus> = known.collect();
+            file_state(&settings, &known, |path| {
+                let read = known.iter().zip(folders);
+                read.into_iter()
+                    .any(|(status, (_, read))| status.chosen == path && *read)
+            })
+        };
+        let (first, again) = ((Reading, false), (Reading, true));
+        for (files, chosen, folders, expected) in [
+            (false, None, vec![], FileState::Off),
+            (false, Some(1), vec![(Ready, true)], FileState::Off),
+            (true, None, vec![], FileState::NoFolders),
+            (true, Some(0), vec![], FileState::NoFolders),
+            (true, Some(1), vec![], FileState::Reading),
+            (true, Some(1), vec![(Waiting, false)], FileState::Reading),
+            (true, Some(1), vec![first.clone()], FileState::Reading),
+            (true, Some(1), vec![again], FileState::Ready),
+            (true, Some(1), vec![(Ready, true)], FileState::Ready),
+            (
+                true,
+                Some(2),
+                vec![first.clone(), (Ready, true)],
+                FileState::Ready,
+            ),
+            (
+                true,
+                Some(2),
+                vec![(NotConnected, false), first],
+                FileState::Reading,
+            ),
+            (true, Some(1), vec![(NotConnected, false)], FileState::Ready),
+            (true, Some(1), vec![(Stopped, false)], FileState::Ready),
+        ] {
+            let text = format!("{files} {chosen:?} {folders:?}");
+            assert_eq!(state(files, chosen, &folders), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn new_files_take_the_place_of_the_old_ones_and_move_no_app() {
+        let old = mixed();
+        let mut fresh = group(Group::Matches, &["c", "a", "b"]);
+        fresh.push(file_tile(&file("z", "z")));
+        fresh.extend(group(Group::WeakMatches, &["g", "d"]));
+        let apps = ["a", "b", "c", "d", "e", "f", "g"];
+        let joined = with_files_of(&old, fresh);
+        let place = joined.iter().position(|tile| tile.title == "z");
+        assert_eq!(place, Some(3));
+        let left = joined.iter().filter(|tile| tile.group != Group::Files);
+        assert!(left.map(|tile| tile.key.as_str()).eq(apps));
+        let files = |tiles: &[Tile]| tiles.iter().filter(|t| t.group == Group::Files).count();
+        assert_eq!((files(&joined), joined.len()), (1, 8));
+        let good = with_files_of(&old[..3], vec![file_tile(&file("z", "z"))]);
+        assert_eq!(good[3].title, "z", "without a weak match they are the last");
+        assert_eq!(files(&with_files_of(&old, Vec::new())), 0);
     }
 }

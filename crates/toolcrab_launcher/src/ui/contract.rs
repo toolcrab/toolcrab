@@ -15,6 +15,7 @@ use toolcrab_ui::{Lucide, Presentation, Section, host, key, t};
 use super::logic::Layout;
 use super::{Failure, LauncherModel, folders};
 use crate::service::SourceId;
+use crate::service::files::search::FileSearch;
 use crate::service::files::service::Files;
 use crate::service::launcher::Launcher;
 use crate::{ID, LauncherFeature, LauncherSettings};
@@ -28,6 +29,7 @@ impl Global for LauncherUi {}
 pub struct LauncherFeatureUi {
     launcher: Arc<Launcher>,
     files: Arc<Files>,
+    file_search: Arc<FileSearch>,
 }
 
 /// Gives the file search the saved settings (at start and after every change).
@@ -44,6 +46,7 @@ impl HasUi for LauncherFeature {
         Rc::new(LauncherFeatureUi {
             launcher: self.launcher_handle(),
             files: self.files_handle(),
+            file_search: self.file_search_handle(),
         })
     }
 }
@@ -111,7 +114,8 @@ impl FeatureUi for LauncherFeatureUi {
     }
 
     fn install(&self, cx: &mut App) {
-        let model = LauncherModel::with_files(self.launcher.clone(), self.files.clone(), cx);
+        let (files, search) = (self.files.clone(), self.file_search.clone());
+        let model = LauncherModel::with_files(self.launcher.clone(), files, search, cx);
         cx.set_global(LauncherUi(model));
         apply_folders(cx);
     }

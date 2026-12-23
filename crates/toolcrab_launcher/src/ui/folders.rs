@@ -313,6 +313,7 @@ pub(super) mod tests {
 
     use super::*;
     use crate::LauncherFeature;
+    use crate::service::files::search::FileSearch;
     use crate::service::files::service::Files;
     use crate::service::files::service::tests::FakeDisk;
     use crate::ui::LauncherModel;
@@ -465,7 +466,9 @@ pub(super) mod tests {
                 cx.set_global(TestSettings(settings));
                 cx.set_global(storing_host());
                 let launcher = LauncherFeature::default().launcher_handle();
-                let model = LauncherModel::with_files(launcher, files.clone(), cx);
+                let search = FileSearch::new(launcher.clone(), files.clone());
+                let model =
+                    LauncherModel::with_files(launcher, files.clone(), Arc::new(search), cx);
                 let count = woken.clone();
                 cx.observe(&model, move |_, _| count.set(count.get() + 1))
                     .detach();
