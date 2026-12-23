@@ -83,7 +83,7 @@ pub(crate) use media::send_media_key;
 pub(crate) use modifier_taps::{watch_escape, watch_key_downs};
 pub(crate) use monitor::system_sample;
 pub(crate) use mute::{Side as MuteSide, current_mute};
-pub(crate) use network::is_network_folder;
+pub(crate) use network::{is_network_folder, mounts};
 pub(crate) use notifications::{notifications, notifications_within, request_notifications};
 pub(crate) use overlay::{
     displays, focus_overlay, modifier_held, overlay_debug, pointer_position, reduce_motion,

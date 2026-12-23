@@ -103,7 +103,10 @@ pub use launch::{
 pub use login_item::{
     LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
 };
-pub use network::{is_network_folder, linux_network_folder, windows_network_folder};
+pub use network::{
+    is_network_folder, linux_mounts_that_can_go_away, linux_network_folder,
+    mounts_that_can_go_away, windows_network_folder,
+};
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program, own_appimage};
 pub use process::{

@@ -283,11 +283,13 @@ impl Drop for Walk {
     }
 }
 
-/// What the walk takes from metadata. A test gives answers that no folder of its own can give.
+/// What the walk takes from metadata and the mount table. A test gives answers that no folder of its own can give.
 #[derive(Clone, Copy)]
 struct Stat {
     item: for<'a> fn(&'a Path, &Metadata) -> Facts<'a>,
     root: fn(&Path) -> io::Result<RootStat>,
+    /// The real paths of the mount points not to touch below the root.
+    mounts: fn() -> Vec<PathBuf>,
 }
 
 struct RootStat {
@@ -305,6 +307,7 @@ impl Stat {
                 device: roots::device(&metadata),
             })
         },
+        mounts: toolcrab_platform::mounts_that_can_go_away,
     };
 }
 
@@ -319,12 +322,17 @@ struct Finder {
 }
 
 impl Finder {
-    /// Takes an item from the listing of its folder. True for a folder to enter.
-    fn item(&self, item: &DirEntry, skip: &SkipRules, stat: Stat) -> bool {
+    /// Takes an item from the listing of its folder. True for a folder to enter. An item at one of
+    /// `mounts` is left out without a look at it.
+    fn item(&self, item: &DirEntry, skip: &SkipRules, stat: Stat, mounts: &[PathBuf]) -> bool {
         if self.shared.is_stopped() {
             return false;
         }
         self.shared.sign_of_life();
+        // Before `metadata`, which a disk that does not answer would block for ever.
+        if mounts.iter().any(|mount| mount == item.path()) {
+            return false;
+        }
         let metadata = match item.metadata() {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -418,9 +426,10 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat) {
     if let Some(device) = device {
         let _ = finder.shared.device.set(device);
     }
+    let mounts = mounts_in(&finder.root, (stat.mounts)());
     let filter = {
         let finder = finder.clone();
-        move |item: &DirEntry| finder.item(item, &skip, stat)
+        move |item: &DirEntry| finder.item(item, &skip, stat, &mounts)
     };
     WalkBuilder::new(&finder.root)
         // Hidden items are left to `SkipRules`: the crate would log their paths.
@@ -461,6 +470,15 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat) {
     {
         finder.root_failed(FolderState::of_error(&error));
     }
+}
+
+/// Those of `mounts`, given as real paths, below `root` and spelled as the walk spells them.
+fn mounts_in(root: &Path, mounts: Vec<PathBuf>) -> Vec<PathBuf> {
+    if mounts.is_empty() {
+        return mounts;
+    }
+    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    roots::mounts_below(&mounts, &real, root)
 }
 
 /// For the calling thread. Only macOS has this policy, and the walk is safe without it.
@@ -816,6 +834,70 @@ mod tests {
             read_folders(finder, skip, stat);
         })
         .unwrap()
+    }
+
+    /// The mount points and the items looked at of all tests together. No folder of a test is
+    /// below that of another, so they do not disturb each other.
+    static MOUNTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static LOOKED_AT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Walks through `root` with `mount` in the mount table. Gives the paths found and those looked
+    /// at, both below `root` and sorted.
+    #[track_caller]
+    fn walk_with_mount(root: &Path, mount: &Path) -> (Vec<String>, Vec<String>) {
+        let real = std::fs::canonicalize(mount).unwrap();
+        MOUNTS.lock().unwrap().push(real);
+        let stat = Stat {
+            item: |path, metadata| {
+                LOOKED_AT.lock().unwrap().push(path.into());
+                Facts::listed(path, metadata)
+            },
+            mounts: || MOUNTS.lock().unwrap().clone(),
+            ..Stat::REAL
+        };
+        let walk = start_stat(root, SkipRules::new(Os::Mac, None), stat);
+        let (files, lost) = match walk.wait(Some(LONG), LONG) {
+            Outcome::Done {
+                files,
+                unreadable: 0,
+                lost,
+                ..
+            } => (files, lost),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(lost, 0);
+        let mut looked_at: Vec<_> = (LOOKED_AT.lock().unwrap().iter())
+            .filter_map(|path| path.strip_prefix(root).ok())
+            .map(|path| path.to_str().unwrap().replace('\\', "/"))
+            .collect();
+        looked_at.sort();
+        (below(&files), looked_at)
+    }
+
+    #[test]
+    fn a_mount_that_can_go_away_is_never_looked_at() {
+        let dir = tree("walk-mount", &["a/b.txt", "in/remote/x/y.txt", "in/z.txt"]);
+        let (files, looked_at) = walk_with_mount(&dir, &dir.join("in/remote"));
+        assert_eq!(looked_at, ["a", "a/b.txt", "in", "in/z.txt"]);
+        assert_eq!(files, looked_at);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mount_is_known_below_a_root_chosen_through_a_link() {
+        let dir = tree("walk-mount-link", &["real/root/remote/x", "real/root/z"]);
+        toolcrab_core::testing::symlink(dir.join("real"), dir.join("link"));
+        let root = dir.join("link/root");
+        let (files, looked_at) = walk_with_mount(&root, &root.join("remote"));
+        assert_eq!(looked_at, ["z"]);
+        assert_eq!(files, looked_at);
+    }
+
+    #[test]
+    fn a_root_that_is_a_mount_itself_is_read() {
+        let dir = tree("walk-mount-root", &["a/b.txt"]);
+        let (files, _) = walk_with_mount(&dir, &dir);
+        assert_eq!(files, ["a", "a/b.txt"]);
     }
 
     #[test]

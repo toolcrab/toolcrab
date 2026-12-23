@@ -178,6 +178,17 @@ pub struct Root {
     pub skip: SkipRules,
 }
 
+/// Those of `mounts` strictly below the folder `real`, spelled as a walk that starts at `path`
+/// spells them. `mounts` and `real` are real paths, `path` leads to the same folder.
+pub fn mounts_below(mounts: &[PathBuf], real: &Path, path: &Path) -> Vec<PathBuf> {
+    mounts
+        .iter()
+        .filter_map(|mount| mount.strip_prefix(real).ok())
+        .filter(|below| *below != Path::new(""))
+        .map(|below| path.join(below))
+        .collect()
+}
+
 /// The answer to all chosen folders together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -192,15 +203,31 @@ pub struct Plan {
 /// `home` is the user's home folder. Looks at `home` and at the folders between two chosen ones,
 /// so it must not run on the UI thread either; lists nothing.
 pub fn plan(chosen: &[(PathBuf, Look)], home: Option<&Path>) -> Plan {
+    plan_around(&toolcrab_platform::mounts_that_can_go_away(), chosen, home)
+}
+
+/// [`plan`] for these mount points, which no walk enters from outside.
+fn plan_around(mounts: &[PathBuf], chosen: &[(PathBuf, Look)], home: Option<&Path>) -> Plan {
+    let refused: Vec<PathBuf> = chosen
+        .iter()
+        .filter_map(|(_, look)| match look {
+            Look::Folder { real, path, .. } => Some(mounts_below(mounts, real, path)),
+            Look::Unusable(_) => None,
+        })
+        .flatten()
+        .collect();
     let home = home.and_then(|home| std::fs::canonicalize(home).ok());
     plan_with(Os::HERE, chosen, home.as_deref(), |rules, folder| {
-        std::fs::symlink_metadata(folder).is_ok_and(|metadata| {
-            let facts = Facts {
-                cloud_only: toolcrab_platform::is_cloud_only_by_path(&metadata),
-                ..Facts::listed(folder, &metadata)
-            };
-            rules.rule(&facts).is_none()
-        })
+        // First, because a look at a mount that does not answer would block for ever.
+        let is_refused = refused.iter().any(|mount| mount == folder);
+        !is_refused
+            && std::fs::symlink_metadata(folder).is_ok_and(|metadata| {
+                let facts = Facts {
+                    cloud_only: toolcrab_platform::is_cloud_only_by_path(&metadata),
+                    ..Facts::listed(folder, &metadata)
+                };
+                rules.rule(&facts).is_none()
+            })
     })
 }
 
@@ -563,6 +590,37 @@ mod tests {
         );
         let paths: Vec<_> = plan.roots.into_iter().map(|root| root.path).collect();
         assert_eq!(paths, [home.clone(), home.join(".hidden")]);
+    }
+
+    #[test]
+    fn an_inner_folder_beyond_a_mount_that_can_go_away_is_walked_itself() {
+        let dir = TempDir::new("launcher-roots-mount");
+        for folder in ["remote/sub", "plain/sub"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let mount = std::fs::canonicalize(dir.join("remote")).unwrap();
+        let chosen = |inner: &[&str]| {
+            let inner = inner.iter().map(|folder| dir.join(folder));
+            let all: Vec<_> = std::iter::once(dir.path().into()).chain(inner).collect();
+            looked(&all)
+        };
+        let mounts = [mount];
+        let states = |inner: &[&str]| plan_around(&mounts, &chosen(inner), None).states;
+        let outer = FolderState::Inside(dir.path().into());
+        assert_eq!(
+            states(&["remote/sub", "plain/sub"]),
+            [WAITING, WAITING, outer.clone()]
+        );
+        // A chosen mount point is read, with what is chosen in it.
+        assert_eq!(
+            states(&["remote", "remote/sub", "plain"]),
+            [
+                WAITING,
+                WAITING,
+                FolderState::Inside(dir.join("remote")),
+                outer
+            ]
+        );
     }
 
     #[test]
