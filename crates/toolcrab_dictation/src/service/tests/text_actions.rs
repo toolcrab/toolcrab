@@ -5,6 +5,7 @@ use super::*;
 use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE, TRANSLATE};
 use crate::service::rewrite::fake::{Answer, Step};
 use crate::service::rewrite::message;
+use toolcrab_llm::Options;
 
 const ID: &str = "20261120T000000-0001";
 
@@ -238,6 +239,59 @@ fn a_cancel_drops_the_step_at_work_and_keeps_the_steps_before() {
         "Step one.",
         "the text stays as before"
     );
+}
+
+/// Notes the action the snapshot names at the start of each call.
+#[derive(Default)]
+struct Onlooker {
+    handle: OnceLock<DictationHandle>,
+    seen: Mutex<Vec<Option<String>>>,
+}
+
+impl Rewriter for Onlooker {
+    fn rewrite(
+        &self,
+        _: &str,
+        _: &str,
+        _: &Options,
+        _: &mut dyn FnMut(&str),
+        _: &AtomicBool,
+    ) -> Result<String, RewriteError> {
+        let shown = self.handle.get().and_then(|h| h.snapshot().action);
+        lock(&self.seen).push(shown.map(|running| running.action));
+        Ok("Rewritten.".into())
+    }
+
+    /// Slow: every new snapshot asks this, so a call made before its step is shown comes first.
+    fn ready(&self) -> RewriterState {
+        if self.handle.get().is_some() {
+            thread::sleep(Duration::from_millis(100));
+        }
+        RewriterState::Ready
+    }
+}
+
+#[test]
+fn each_step_is_shown_before_the_model_is_asked() {
+    let rig = rig("action-shown-first");
+    saved(&rig.store(), ID, State::Done, None);
+    let onlooker = Arc::new(Onlooker::default());
+    let deps = Deps {
+        rewriter: onlooker.clone(),
+        ..rig.deps()
+    };
+    let handle = DictationHandle::start(deps, settings()).unwrap();
+    wait_for("the load", || handle.snapshot().loaded);
+    onlooker.handle.set(handle.clone()).ok().unwrap();
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), None, None)
+        .unwrap();
+    finished(&handle);
+    assert_eq!(
+        *lock(&onlooker.seen),
+        [Some(CLEAN_UP.to_string()), Some(SUMMARIZE.to_string())]
+    );
+    handle.shutdown();
 }
 
 #[test]

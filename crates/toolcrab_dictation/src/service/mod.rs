@@ -2344,6 +2344,9 @@ impl Controller {
             self.dirty = false;
             self.shared.publish(self.snapshot(true));
         }
+        if let Some(rewriting) = &mut self.rewriting {
+            rewriting.let_go();
+        }
     }
 
     fn start(&mut self) -> Result<String, Error> {
