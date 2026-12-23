@@ -15,7 +15,8 @@ use crate::file_runs::extension;
 const FINDER_INFO: &CStr = c"com.apple.FinderInfo";
 const OPEN_WITH: &CStr = c"com.apple.LaunchServices.OpenWith";
 
-/// Folder types macOS itself declares as documents, so it never takes one for an application.
+/// Folder types macOS itself declares as documents: a cloud-only one, which cannot be looked into,
+/// does not count as running.
 const DOCUMENT_PACKAGES: &[&str] = &["band", "key", "numbers", "pages", "rtfd"];
 
 /// Whether opening the item at `path`, not a link, could run something although its name does not
@@ -23,16 +24,14 @@ const DOCUMENT_PACKAGES: &[&str] = &["band", "key", "numbers", "pages", "rtfd"];
 /// macOS does not tell counts as running.
 pub(crate) fn item_runs(path: &Path, folder: bool, execute_bit: bool, cloud_only: bool) -> bool {
     let extension = extension(path.file_name().unwrap_or_default());
-    if folder && DOCUMENT_PACKAGES.contains(&extension.as_str()) {
-        return false;
-    }
     let Ok(finder) = finder_info(path) else {
         return true;
     };
     if folder {
         // Only a folder with an extension or the bundle flag can be an application.
         if cloud_only {
-            return !extension.is_empty() || finder.bundle;
+            return !DOCUMENT_PACKAGES.contains(&extension.as_str())
+                && (!extension.is_empty() || finder.bundle);
         }
         return may_hold_application(path) || is_application(path);
     }

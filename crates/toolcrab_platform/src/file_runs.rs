@@ -11,8 +11,8 @@ use std::path::Path;
 /// Runs, or is run by a commonly installed program, on every OS; also Office files with macros.
 const ANYWHERE: &[&str] = &[
     "bash", "bat", "cmd", "csh", "docm", "dotm", "exe", "fish", "jar", "jnlp", "ksh", "msi", "pl",
-    "pptm", "ps1", "py", "pyc", "pyw", "pyz", "pyzw", "rb", "sh", "tcl", "url", "xlsm", "xltm",
-    "zsh",
+    "potm", "ppam", "ppsm", "pptm", "ps1", "py", "pyc", "pyw", "pyz", "pyzw", "rb", "sh", "sldm",
+    "tcl", "url", "xlam", "xll", "xlsm", "xltm", "zsh",
 ];
 
 /// macOS packages that hold a program or that the system installs; some exist as a file too.
@@ -144,7 +144,6 @@ const WINDOWS: &[&str] = &[
     "wsf",
     "wsh",
     "xbap",
-    "xll",
 ];
 
 /// Types whose execute bit means nothing: some disks (exFAT, network shares) set it on every file.
@@ -407,7 +406,10 @@ mod tests {
 
     #[test]
     fn office_files_with_macros_run_on_every_os() {
-        for name in ["a.docm", "a.XLSM", "a.pptm", "a.dotm", "a.xltm"] {
+        for name in [
+            "a.docm", "a.XLSM", "a.pptm", "a.dotm", "a.xltm", "a.potm", "a.ppsm", "a.ppam",
+            "a.xlam", "a.sldm", "a.xll",
+        ] {
             assert!(windows(name), "{name}");
             assert!(macos(name, false), "{name}");
             assert!(linux(name, false), "{name}");
@@ -610,9 +612,26 @@ mod tests {
             std::fs::create_dir(dir.join("v1.3")).unwrap();
             std::fs::create_dir(dir.join("v1.3/Contents")).unwrap();
             assert!(!file_runs(&dir.join("v1.3")).unwrap());
-            for name in ["a.rtfd", "a.pages", "a.key", "a.Numbers", "a.band"] {
-                let package = application(&dir, name);
+            for (name, content) in [
+                ("a.rtfd", "TXT.rtf"),
+                ("a.pages", "Index.zip"),
+                ("a.key", "Index.zip"),
+                ("a.Numbers", "Index.zip"),
+                ("a.band", "projectData"),
+            ] {
+                let package = dir.join(name);
+                std::fs::create_dir(&package).unwrap();
+                file(&package, content, 0o644);
                 assert!(!file_runs(&package).unwrap(), "{name}");
+            }
+        }
+
+        #[test]
+        fn a_document_package_with_the_content_of_an_application_runs() {
+            let dir = test_dir("file-runs-crafted-package");
+            for name in ["a.band", "a.rtfd"] {
+                let package = application(&dir, name);
+                assert!(file_runs(&package).unwrap(), "{name}");
             }
         }
 
