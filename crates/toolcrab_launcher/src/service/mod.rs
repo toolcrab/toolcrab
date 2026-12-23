@@ -1,6 +1,7 @@
 //! What the launcher can open, how a typed text finds it, in which order it is shown, and the
 //! thread that lists and opens it. Must not import gpui.
 
+pub mod files;
 pub mod fold;
 pub mod launcher;
 pub mod rank;
