@@ -565,7 +565,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("agents", 3),
             ("clipboard", 9),
             ("selection", 6),
-            ("launcher", 1),
+            ("launcher", 3),
             ("audio", 8),
             ("island", 36),
             ("color", 12),

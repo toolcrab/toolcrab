@@ -9,11 +9,11 @@ use toolcrab_core::Settings;
 use toolcrab_platform::Capability;
 use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
-use toolcrab_ui::settings_page::{Group, PageSpec, Row, Text};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, Presentation, Section, host, key, t};
 
 use super::logic::Layout;
-use super::{Failure, LauncherModel};
+use super::{Failure, LauncherModel, folders};
 use crate::service::SourceId;
 use crate::service::files::service::Files;
 use crate::service::launcher::Launcher;
@@ -30,15 +30,12 @@ pub struct LauncherFeatureUi {
     files: Arc<Files>,
 }
 
-struct FilesGlobal(Arc<Files>);
-
-impl Global for FilesGlobal {}
-
 /// Gives the file search the saved settings (at start and after every change).
 fn apply_folders(cx: &mut App) {
     let settings = host::section::<LauncherSettings>(cx, ID);
-    if let Some(files) = cx.try_global::<FilesGlobal>() {
-        settings.apply(&files.0);
+    if let Some(ui) = cx.try_global::<LauncherUi>() {
+        let files = ui.0.read(cx).files.clone();
+        settings.apply(&files);
     }
 }
 
@@ -114,9 +111,8 @@ impl FeatureUi for LauncherFeatureUi {
     }
 
     fn install(&self, cx: &mut App) {
-        let model = LauncherModel::new(self.launcher.clone(), cx);
+        let model = LauncherModel::with_files(self.launcher.clone(), self.files.clone(), cx);
         cx.set_global(LauncherUi(model));
-        cx.set_global(FilesGlobal(self.files.clone()));
         apply_folders(cx);
     }
 
@@ -204,7 +200,8 @@ impl FeatureUi for LauncherFeatureUi {
     }
 }
 
-/// The `[launcher]` settings: the hotkey, where Toolcrab can have global ones.
+/// The `[launcher]` settings: the hotkey, where Toolcrab can have global ones, and the file
+/// search with its folders.
 fn page_groups(settings: &Settings) -> Vec<Group> {
     let current = host::read_section::<LauncherSettings>(settings, ID)
         .0
@@ -225,6 +222,25 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
             )))
             .needs(Some(Capability::GlobalHotkeys)),
         ),
+        Group::new()
+            .title(Text::Key(key!("launcher.section.files")))
+            .row(
+                Row::new(
+                    Text::SettingLabel("launcher.files"),
+                    Control::switch("launcher.files", |cx| {
+                        host::section::<LauncherSettings>(cx, ID).files
+                    }),
+                )
+                .description(Text::SettingDescription("launcher.files")),
+            )
+            .row(
+                Row::new(
+                    Text::SettingLabel("launcher.folders"),
+                    Control::custom("launcher_folders", folders::render),
+                )
+                .description(Text::Key(key!("settings.launcher.folders_description")))
+                .vertical(),
+            ),
     ]
 }
 
@@ -258,7 +274,9 @@ mod tests {
 
     #[gpui::test]
     fn the_folders_reach_the_file_search_at_start_and_live(cx: &mut gpui::TestAppContext) {
-        use toolcrab_ui::testing::{TestSettings, quiet_host};
+        use toolcrab_ui::testing::TestSettings;
+        // The file search works on threads of its own.
+        cx.executor().allow_parking();
         let feature = LauncherFeature::default();
         let (ui, files) = (feature.ui(), feature.files_handle());
         let folder = std::path::PathBuf::from("/toolcrab no such folder, 1");
@@ -267,24 +285,30 @@ mod tests {
             settings.set_key(ID, "files", true);
             settings.set_key(ID, "folders", vec![folder.to_str().unwrap().to_string()]);
             cx.set_global(TestSettings(settings));
-            cx.set_global(quiet_host());
+            cx.set_global(folders::tests::storing_host());
             ui.install(cx);
         });
         files.start();
         assert_eq!(files.folders()[0].chosen, folder);
         for on in [false, true] {
             cx.update(|cx| {
-                let settings = &mut cx.global_mut::<TestSettings>().0;
-                settings.set_key(ID, "files", on);
-                ui.live("files").unwrap()(cx);
+                let groups = page_groups(host::settings(cx));
+                let mut rows = groups.into_iter().flat_map(|group| group.rows);
+                let row = rows.find(|row| row.setting() == Some("launcher.files"));
+                let Control::Switch {
+                    setting,
+                    read,
+                    write,
+                } = row.unwrap().control
+                else {
+                    panic!("not a switch");
+                };
+                host::store(setting, write(on, cx), cx);
+                assert_eq!(read(cx), on);
             });
             assert_eq!(files.folders().len(), usize::from(on));
         }
-        cx.update(|cx| {
-            let settings = &mut cx.global_mut::<TestSettings>().0;
-            settings.set_key(ID, "folders", Vec::<String>::new());
-            ui.live("folders").unwrap()(cx);
-        });
+        cx.update(|cx| host::store("launcher.folders", serde_json::json!([]), cx));
         assert!(files.folders().is_empty());
         files.stop();
     }
@@ -294,8 +318,11 @@ mod tests {
         use toolcrab_platform::{Capabilities, Support};
         use toolcrab_ui::settings_page::offered;
         let groups = || page_groups(&Settings::default());
-        assert_eq!(offered(groups(), &Capabilities::ALL).len(), 1);
+        let count = offered(groups(), &Capabilities::ALL).len();
         let without = Capabilities::ALL.with(Capability::GlobalHotkeys, Support::Absent);
-        assert!(offered(groups(), &without).is_empty());
+        let left = offered(groups(), &without);
+        assert_eq!(left.len(), count - 1);
+        let settings = left.iter().flat_map(|group| &group.rows).map(Row::setting);
+        assert!(settings.eq([Some("launcher.files"), Some("launcher.folders")]));
     }
 }

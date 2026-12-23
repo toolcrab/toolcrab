@@ -7,6 +7,7 @@
 //! icons are loaded.
 
 pub mod contract;
+mod folders;
 pub mod logic;
 
 use std::cell::Cell;
@@ -104,10 +105,16 @@ struct Failure {
     number: u64,
 }
 
-/// The launcher as a GPUI entity: it wakes its observers when the list, an icon or the last
-/// failure changed.
+/// The launcher as a GPUI entity: it wakes its observers when the list, an icon, the last
+/// failure or the state of a folder of the file search changed. It is the one owner of
+/// `Files::on_change`.
 pub struct LauncherModel {
     launcher: Arc<Launcher>,
+    files: Arc<crate::service::files::service::Files>,
+    /// As `Files::folders` gave them last.
+    folders: Vec<crate::service::files::service::FolderStatus>,
+    /// Those of `folders` that were read before (`folders::was_read`).
+    read_before: std::collections::HashSet<std::path::PathBuf>,
     /// By `Item::key`; `None` while an icon loads and for an app without one.
     icons: HashMap<String, Option<Arc<Image>>>,
     failed: Option<Failure>,
@@ -116,17 +123,31 @@ pub struct LauncherModel {
 
 impl LauncherModel {
     /// Creates the model and starts listening for changes. Create it once per app.
-    pub fn new(launcher: Arc<Launcher>, cx: &mut App) -> Entity<Self> {
+    pub fn with_files(
+        launcher: Arc<Launcher>,
+        files: Arc<crate::service::files::service::Files>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
         launcher.on_change(move || {
             let _ = sender.unbounded_send(());
         });
-        let model = cx.new(|_| Self {
-            launcher,
-            icons: HashMap::new(),
-            failed: None,
-            failures: 0,
+        let (on_folders, folder_changes) = toolcrab_ui::follow::changes();
+        files.on_change(move || on_folders());
+        let model = cx.new(|_| {
+            let mut model = Self {
+                launcher,
+                files,
+                folders: Vec::new(),
+                read_before: Default::default(),
+                icons: HashMap::new(),
+                failed: None,
+                failures: 0,
+            };
+            model.take_folders();
+            model
         });
+        folder_changes.follow(&model, Self::take_folders, cx);
         let weak = model.downgrade();
         cx.spawn(async move |cx| {
             while changes.next().await.is_some() {
@@ -137,6 +158,53 @@ impl LauncherModel {
         })
         .detach();
         model
+    }
+
+    /// With a file search that has no folders.
+    #[cfg(test)]
+    fn new(launcher: Arc<Launcher>, cx: &mut App) -> Entity<Self> {
+        use crate::service::files::service::{Files, RealDisk};
+        Self::with_files(launcher, Arc::new(Files::new(Box::new(RealDisk))), cx)
+    }
+
+    /// Takes the folders' states from the service; true when one changed.
+    fn take_folders(&mut self) -> bool {
+        let now = self.files.folders();
+        if now == self.folders {
+            return false;
+        }
+        let read = now
+            .iter()
+            .filter(|status| folders::was_read(self.read_before.contains(&status.chosen), status));
+        self.read_before = read.map(|status| status.chosen.clone()).collect();
+        self.folders = now;
+        true
+    }
+
+    /// One for each folder of the file search; none while it or the module is off.
+    pub fn folders(&self) -> &[crate::service::files::service::FolderStatus] {
+        &self.folders
+    }
+
+    /// Whether the first reading of the folder `chosen` waits or runs.
+    pub fn is_first_reading(&self, chosen: &std::path::Path) -> bool {
+        use crate::service::files::roots::FolderState::{Reading, Waiting};
+        let mut folders = self.folders.iter();
+        folders.any(|status| {
+            status.chosen == chosen
+                && matches!(status.state, Waiting | Reading)
+                && !self.read_before.contains(chosen)
+        })
+    }
+
+    /// Reads all folders of the file search again.
+    pub fn refresh_folders(&self) {
+        self.files.refresh_now();
+    }
+
+    /// Stops the reading of the folder `chosen`.
+    pub fn stop_reading(&self, chosen: &std::path::Path) {
+        self.files.stop_reading(chosen);
     }
 
     /// The height a section of `layout` wants at `width` before its view exists.

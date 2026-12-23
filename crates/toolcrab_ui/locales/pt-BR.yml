@@ -199,6 +199,11 @@ settings:
     launcher:
       hotkey:
         label: "Atalho global"
+      files:
+        label: "Buscar arquivos"
+        description: "Busca também nos nomes dos arquivos das pastas escolhidas. Desativado: nenhuma pasta é lida."
+      folders:
+        label: "Pastas"
     selection:
       quick_action:
         label: "Ação rápida"
@@ -769,6 +774,32 @@ settings:
     keep_forever: "Para sempre"
   launcher:
     hotkey_description: "Abre ou fecha a janela do lançador de apps e ações em qualquer app."
+    folders_description: "Os arquivos destas pastas e das subpastas são buscados pelo nome."
+    no_folders: "Nenhuma pasta escolhida."
+    remove_folder: "Remover esta pasta da lista"
+    stop: "Parar"
+    refresh: "Atualizar"
+    folder:
+      waiting: "Aguardando leitura"
+      reading:
+        one: "Lendo: %{number} item até agora"
+        many: "Lendo: %{number} itens até agora"
+        other: "Lendo: %{number} itens até agora"
+      ready:
+        one: "Pronta: %{number} item"
+        many: "Pronta: %{number} itens"
+        other: "Pronta: %{number} itens"
+      cut: "Faltam alguns arquivos: todas as pastas juntas têm mais de %{limit} itens."
+      stopped: "Parada: nada nesta pasta é buscado. “Atualizar” lê a pasta."
+      privacy_refused: "O macOS não deixa o Toolcrab ler esta pasta. Permita em Ajustes do Sistema → Privacidade e Segurança → Arquivos e Pastas e depois escolha “Atualizar”."
+      no_rights: "Você não tem permissão para ler esta pasta."
+      not_connected: "Não encontrada: foi apagada ou o disco dela não está conectado."
+      not_answering: "Não responde: o disco ou a rede podem estar lentos."
+      not_a_folder: "Isto não é uma pasta."
+      not_downloaded: "Ainda na nuvem: baixe esta pasta primeiro e depois escolha “Atualizar”."
+      same_as: "A mesma pasta que %{path}"
+      inside: "Buscada como parte de %{path}"
+      kept: "Os arquivos da última leitura ainda são buscados."
   processes:
     agents: "Agentes e processos"
     agents_description: "Se os agentes MCP podem encerrar processos é definido na página Agentes. A CLI sempre pode encerrar."

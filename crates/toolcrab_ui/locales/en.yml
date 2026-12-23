@@ -201,6 +201,11 @@ settings:
     launcher:
       hotkey:
         label: "Global hotkey"
+      files:
+        label: "Search files"
+        description: "Search the names of the files in the chosen folders too. Off: no folder is read."
+      folders:
+        label: "Folders"
     selection:
       quick_action:
         label: "Quick action"
@@ -771,6 +776,30 @@ settings:
     keep_forever: "Forever"
   launcher:
     hotkey_description: "Opens or closes the launcher window for apps and actions from any app."
+    folders_description: "The files in these folders, and in the folders inside them, are searched by name."
+    no_folders: "No folder is chosen."
+    remove_folder: "Remove this folder from the list"
+    stop: "Stop"
+    refresh: "Refresh"
+    folder:
+      waiting: "Waiting to be read"
+      reading:
+        one: "Reading: %{number} item so far"
+        other: "Reading: %{number} items so far"
+      ready:
+        one: "Ready: %{number} item"
+        other: "Ready: %{number} items"
+      cut: "Some files are missing: all folders together have more than %{limit} items."
+      stopped: "Stopped: nothing in this folder is searched. Refresh reads it."
+      privacy_refused: "macOS does not let Toolcrab read this folder. Allow it in System Settings → Privacy & Security → Files & Folders, then choose Refresh."
+      no_rights: "You do not have the rights to read this folder."
+      not_connected: "Not found: it was deleted, or its disk is not connected."
+      not_answering: "Not answering: the disk or the network may be slow."
+      not_a_folder: "This is not a folder."
+      not_downloaded: "Still in the cloud: download this folder first, then choose Refresh."
+      same_as: "The same folder as %{path}"
+      inside: "Searched as a part of %{path}"
+      kept: "The files from the last reading are still searched."
   processes:
     agents: Agents and processes
     agents_description: Whether MCP agents may stop processes is set on the Agents page. The CLI may always stop.

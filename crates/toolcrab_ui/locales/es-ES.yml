@@ -199,6 +199,11 @@ settings:
     launcher:
       hotkey:
         label: "Función rápida global"
+      files:
+        label: "Buscar archivos"
+        description: "Busca también en los nombres de los archivos de las carpetas elegidas. Desactivado: no se lee ninguna carpeta."
+      folders:
+        label: "Carpetas"
     selection:
       quick_action:
         label: "Acción rápida"
@@ -769,6 +774,32 @@ settings:
     keep_forever: "Siempre"
   launcher:
     hotkey_description: "Abre o cierra la ventana del lanzador de apps y acciones desde cualquier app."
+    folders_description: "Los archivos de estas carpetas y de sus subcarpetas se buscan por nombre."
+    no_folders: "No hay carpetas elegidas."
+    remove_folder: "Quitar esta carpeta de la lista"
+    stop: "Detener"
+    refresh: "Actualizar"
+    folder:
+      waiting: "En espera de lectura"
+      reading:
+        one: "Leyendo: %{number} elemento hasta ahora"
+        many: "Leyendo: %{number} elementos hasta ahora"
+        other: "Leyendo: %{number} elementos hasta ahora"
+      ready:
+        one: "Lista: %{number} elemento"
+        many: "Lista: %{number} elementos"
+        other: "Lista: %{number} elementos"
+      cut: "Faltan algunos archivos: todas las carpetas juntas tienen más de %{limit} elementos."
+      stopped: "Detenida: no se busca nada en esta carpeta. «Actualizar» la lee."
+      privacy_refused: "macOS no permite que Toolcrab lea esta carpeta. Permítelo en Ajustes del Sistema → Privacidad y seguridad → Archivos y carpetas y luego elige «Actualizar»."
+      no_rights: "No tienes permisos para leer esta carpeta."
+      not_connected: "No se encuentra: se ha eliminado o su disco no está conectado."
+      not_answering: "No responde: puede que el disco o la red vayan lentos."
+      not_a_folder: "Esto no es una carpeta."
+      not_downloaded: "Sigue en la nube: descarga primero esta carpeta y luego elige «Actualizar»."
+      same_as: "La misma carpeta que %{path}"
+      inside: "Se busca como parte de %{path}"
+      kept: "Se siguen buscando los archivos de la última lectura."
   processes:
     agents: "Agentes y procesos"
     agents_description: "Si los agentes MCP pueden detener procesos se define en la página Agentes. La CLI siempre puede detenerlos."

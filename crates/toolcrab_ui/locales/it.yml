@@ -199,6 +199,11 @@ settings:
     launcher:
       hotkey:
         label: "Abbreviazione globale"
+      files:
+        label: "Cerca file"
+        description: "Cerca anche nei nomi dei file delle cartelle scelte. Disattivato: nessuna cartella viene letta."
+      folders:
+        label: "Cartelle"
     selection:
       quick_action:
         label: "Azione rapida"
@@ -769,6 +774,32 @@ settings:
     keep_forever: "Per sempre"
   launcher:
     hotkey_description: "Apre o chiude la finestra di avvio di app e azioni da qualsiasi app."
+    folders_description: "I file in queste cartelle e nelle loro sottocartelle si cercano per nome."
+    no_folders: "Nessuna cartella scelta."
+    remove_folder: "Rimuovi questa cartella dall’elenco"
+    stop: "Interrompi"
+    refresh: "Aggiorna"
+    folder:
+      waiting: "In attesa di lettura"
+      reading:
+        one: "Lettura: %{number} elemento finora"
+        many: "Lettura: %{number} elementi finora"
+        other: "Lettura: %{number} elementi finora"
+      ready:
+        one: "Pronta: %{number} elemento"
+        many: "Pronta: %{number} elementi"
+        other: "Pronta: %{number} elementi"
+      cut: "Mancano alcuni file: tutte le cartelle insieme hanno più di %{limit} elementi."
+      stopped: "Interrotta: in questa cartella non si cerca nulla. “Aggiorna” la legge."
+      privacy_refused: "macOS non permette a Toolcrab di leggere questa cartella. Consentilo in Impostazioni di Sistema → Privacy e sicurezza → File e cartelle, poi scegli “Aggiorna”."
+      no_rights: "Non hai i permessi per leggere questa cartella."
+      not_connected: "Non trovata: è stata eliminata o il suo disco non è collegato."
+      not_answering: "Non risponde: il disco o la rete potrebbero essere lenti."
+      not_a_folder: "Questa non è una cartella."
+      not_downloaded: "Ancora nel cloud: scarica prima questa cartella, poi scegli “Aggiorna”."
+      same_as: "La stessa cartella di %{path}"
+      inside: "Cercata come parte di %{path}"
+      kept: "I file dell’ultima lettura vengono ancora cercati."
   processes:
     agents: Agenti e processi
     agents_description: Se gli agenti MCP possono arrestare processi si imposta nella pagina Agenti. La CLI può sempre arrestarli.

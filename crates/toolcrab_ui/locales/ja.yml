@@ -187,6 +187,11 @@ settings:
     launcher:
       hotkey:
         label: "グローバルホットキー"
+      files:
+        label: "ファイルを検索"
+        description: "選んだフォルダにあるファイルの名前も検索します。オフの間、フォルダは読み込まれません。"
+      folders:
+        label: "フォルダ"
     selection:
       quick_action:
         label: "クイックアクション"
@@ -755,6 +760,28 @@ settings:
     keep_forever: "無期限"
   launcher:
     hotkey_description: "どのアプリからでも、アプリと操作のランチャーウィンドウを開閉します。"
+    folders_description: "これらのフォルダとその中のフォルダにあるファイルを名前で検索します。"
+    no_folders: "フォルダが選ばれていません。"
+    remove_folder: "このフォルダをリストから削除"
+    stop: "停止"
+    refresh: "更新"
+    folder:
+      waiting: "読み込み待ち"
+      reading:
+        other: "読み込み中：現在%{number}項目"
+      ready:
+        other: "準備完了：%{number}項目"
+      cut: "一部のファイルが含まれていません。すべてのフォルダの合計が%{limit}項目を超えています。"
+      stopped: "停止しました。このフォルダの中は検索されません。「更新」で読み込みます。"
+      privacy_refused: "macOSがToolcrabにこのフォルダの読み込みを許可していません。「システム設定」→「プライバシーとセキュリティ」→「ファイルとフォルダ」で許可してから、「更新」を選んでください。"
+      no_rights: "このフォルダを読み込む権限がありません。"
+      not_connected: "見つかりません。削除されたか、ディスクが接続されていません。"
+      not_answering: "応答がありません。ディスクまたはネットワークが遅い可能性があります。"
+      not_a_folder: "これはフォルダではありません。"
+      not_downloaded: "まだクラウドにあります。先にこのフォルダをダウンロードしてから、「更新」を選んでください。"
+      same_as: "%{path}と同じフォルダです"
+      inside: "%{path}の一部として検索されます"
+      kept: "前回読み込んだファイルは引き続き検索されます。"
   processes:
     agents: "エージェントとプロセス"
     agents_description: "MCPエージェントがプロセスを停止できるかどうかは、「エージェント」ページで設定します。CLIは常に停止できます。"

@@ -93,6 +93,7 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.files),
             "Search the names of the files in the chosen folders too. Off: no folder is read.",
         )
+        .page("Apps")
         .user_only(),
         SettingSpec::new(
             ID,
@@ -103,6 +104,7 @@ pub fn settings() -> Vec<SettingSpec> {
             "The folders whose files are searched, as absolute paths: one path, or a JSON list of \
              them.",
         )
+        .page("Apps")
         .user_only(),
     ]
 }

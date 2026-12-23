@@ -199,6 +199,11 @@ settings:
     launcher:
       hotkey:
         label: "Raccourci clavier global"
+      files:
+        label: "Rechercher des fichiers"
+        description: "Rechercher aussi dans les noms des fichiers des dossiers choisis. Désactivé : aucun dossier n’est lu."
+      folders:
+        label: "Dossiers"
     selection:
       quick_action:
         label: "Action rapide"
@@ -769,6 +774,32 @@ settings:
     keep_forever: "Toujours"
   launcher:
     hotkey_description: "Ouvre ou ferme la fenêtre du lanceur d’apps et d’actions depuis n’importe quelle app."
+    folders_description: "Les fichiers de ces dossiers et de leurs sous-dossiers sont recherchés par nom."
+    no_folders: "Aucun dossier choisi."
+    remove_folder: "Retirer ce dossier de la liste"
+    stop: "Arrêter"
+    refresh: "Actualiser"
+    folder:
+      waiting: "En attente de lecture"
+      reading:
+        one: "Lecture : %{number} élément pour l’instant"
+        many: "Lecture : %{number} éléments pour l’instant"
+        other: "Lecture : %{number} éléments pour l’instant"
+      ready:
+        one: "Prêt : %{number} élément"
+        many: "Prêt : %{number} éléments"
+        other: "Prêt : %{number} éléments"
+      cut: "Il manque des fichiers : tous les dossiers réunis ont plus de %{limit} éléments."
+      stopped: "Arrêté : rien n’est recherché dans ce dossier. « Actualiser » le lit."
+      privacy_refused: "macOS ne laisse pas Toolcrab lire ce dossier. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Fichiers et dossiers, puis choisissez « Actualiser »."
+      no_rights: "Vous n’avez pas les droits pour lire ce dossier."
+      not_connected: "Introuvable : il a été supprimé ou son disque n’est pas connecté."
+      not_answering: "Ne répond pas : le disque ou le réseau est peut-être lent."
+      not_a_folder: "Ce n’est pas un dossier."
+      not_downloaded: "Encore dans le cloud : téléchargez d’abord ce dossier, puis choisissez « Actualiser »."
+      same_as: "Le même dossier que %{path}"
+      inside: "Recherché comme une partie de %{path}"
+      kept: "Les fichiers de la dernière lecture sont toujours recherchés."
   processes:
     agents: "Agents et processus"
     agents_description: "La page Agents détermine si les agents MCP peuvent arrêter des processus. La CLI peut toujours arrêter."

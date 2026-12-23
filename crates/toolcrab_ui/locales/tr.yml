@@ -193,6 +193,11 @@ settings:
     launcher:
       hotkey:
         label: "Genel kısayol tuşu"
+      files:
+        label: "Dosya ara"
+        description: "Seçilen klasörlerdeki dosyaların adlarında da ara. Kapalıyken hiçbir klasör okunmaz."
+      folders:
+        label: "Klasörler"
     selection:
       quick_action:
         label: "Hızlı eylem"
@@ -762,6 +767,30 @@ settings:
     keep_forever: "Süresiz"
   launcher:
     hotkey_description: "Uygulama ve eylem başlatıcı penceresini herhangi bir uygulamadan açar veya kapatır."
+    folders_description: "Bu klasörlerdeki ve alt klasörlerindeki dosyalar ada göre aranır."
+    no_folders: "Klasör seçilmedi."
+    remove_folder: "Bu klasörü listeden kaldır"
+    stop: "Durdur"
+    refresh: "Yenile"
+    folder:
+      waiting: "Okunmayı bekliyor"
+      reading:
+        one: "Okunuyor: şimdiye kadar %{number} öğe"
+        other: "Okunuyor: şimdiye kadar %{number} öğe"
+      ready:
+        one: "Hazır: %{number} öğe"
+        other: "Hazır: %{number} öğe"
+      cut: "Bazı dosyalar eksik: tüm klasörlerde toplam %{limit} öğeden fazlası var."
+      stopped: "Durduruldu: bu klasörde hiçbir şey aranmaz. “Yenile” klasörü okur."
+      privacy_refused: "macOS, Toolcrab'ın bu klasörü okumasına izin vermiyor. Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler bölümünde izin verin, sonra “Yenile”yi seçin."
+      no_rights: "Bu klasörü okuma izniniz yok."
+      not_connected: "Bulunamadı: silinmiş ya da diski bağlı değil."
+      not_answering: "Yanıt vermiyor: disk veya ağ yavaş olabilir."
+      not_a_folder: "Bu bir klasör değil."
+      not_downloaded: "Hâlâ bulutta: önce bu klasörü indirin, sonra “Yenile”yi seçin."
+      same_as: "%{path} ile aynı klasör"
+      inside: "%{path} klasörünün parçası olarak aranır"
+      kept: "Son okumadaki dosyalar hâlâ aranıyor."
   processes:
     agents: "Ajanlar ve işlemler"
     agents_description: "MCP ajanlarının işlemleri durdurup durduramayacağı Ajanlar sayfasında ayarlanır. CLI her zaman durdurabilir."
