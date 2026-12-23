@@ -23,7 +23,7 @@ fn reap(mut child: Child, name: String) -> anyhow::Result<()> {
         .spawn(move || match child.wait() {
             Ok(status) if status.success() => {}
             Ok(status) => log::warn!("`{name}` ended with {status}"),
-            Err(error) => log::warn!("cannot wait for `{name}`: {error}"),
+            Err(error) => log::warn!("cannot wait for `{name}`: {:?}", error.kind()),
         })?;
     Ok(())
 }
