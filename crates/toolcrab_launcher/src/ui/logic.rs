@@ -2,15 +2,18 @@
 //! keyboard selection moves, and the line shown instead of tiles.
 
 use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use toolcrab_ui::feature::Action;
 use toolcrab_ui::phrase::Mic;
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
+use crate::service::files::search::{FileResults, FileRow};
 use crate::service::launcher::{OpenError, Snapshot};
+use crate::service::score::{Query, Score, match_folder, score_folders, score_prepared};
 use crate::service::usage::Usage;
-use crate::service::{Item, SourceId, action_key, rank};
+use crate::service::{FILE_KEY, Item, SourceId, action_key, file_key, rank};
 
 /// The narrowest a tile gets; the tiles of a row share its width, so they are mostly wider.
 pub const TILE_MIN_WIDTH: f32 = 76.0;
@@ -19,12 +22,15 @@ pub const TILE_MIN_WIDTH: f32 = 76.0;
 pub const TILE_HEIGHT: f32 = 102.0;
 /// The height of a tile that has a row of its own (`Layout::List`).
 pub const LINE_HEIGHT: f32 = 56.0;
+/// The height of a file, which has a row of its own in both layouts.
+pub const FILE_HEIGHT: f32 = LINE_HEIGHT;
 /// The space between two tiles of a row and under a row.
 pub const TILE_GAP: f32 = tokens::GAP;
 pub const HEADING_HEIGHT: f32 = 24.0;
 /// The search field's height (gpui-component's medium input).
 pub const SEARCH_HEIGHT: f32 = 32.0;
-/// The height of the filter chips, which fit in one row at every width the section gets.
+/// The height of a filter chip. [`section_height`] counts one row of them, also where long names
+/// take two.
 pub const CHIP_HEIGHT: f32 = 36.0;
 /// The height of one line of the text under the search field that tells of a spoken phrase.
 pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
@@ -32,6 +38,12 @@ pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
 pub const PHRASE_LINES: usize = 2;
 /// How long a [`Guard`] holds a tile.
 pub const OPEN_GUARD: Duration = Duration::from_millis(600);
+/// The most files among the matches of `Filter::All`.
+pub const MAX_FILES_IN_ALL: usize = 5;
+/// The letters and digits a text needs before `Filter::All` asks for files.
+pub const MIN_LETTERS_IN_ALL: usize = 2;
+/// The letters and digits a text needs before `Filter::Files` asks for files.
+pub const MIN_LETTERS_IN_FILES: usize = 1;
 
 /// How the tiles stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +86,12 @@ pub enum Filter {
     All,
     Apps,
     Actions,
+    Files,
 }
 
 impl Filter {
     /// In the order of the chips.
-    pub const ALL: [Self; 3] = [Self::All, Self::Apps, Self::Actions];
+    pub const ALL: [Self; 4] = [Self::All, Self::Apps, Self::Actions, Self::Files];
 }
 
 /// The tiles under one heading, in the order the groups are shown.
@@ -88,8 +101,31 @@ pub enum Group {
     All,
     /// Every action, while only actions are listed.
     Actions,
-    /// What matches the typed text; it has no heading.
+    /// The apps and actions that match the typed text well; it has no heading.
     Matches,
+    /// The files that match the typed text.
+    Files,
+    /// The apps and actions that match it less well. They go on the rows of `Matches` unless files
+    /// stand between the two.
+    WeakMatches,
+}
+
+impl Group {
+    /// Whether the tiles of both are one list when no other group stands between them.
+    fn joins(self, other: Self) -> bool {
+        let matches = |group| matches!(group, Self::Matches | Self::WeakMatches);
+        self == other || matches(self) && matches(other)
+    }
+}
+
+/// What a tile stands for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TileKind {
+    /// The only kind whose key `Launcher::open` may get.
+    App,
+    Action(Action),
+    /// Never an `Item`, and so never in `Snapshot::items`.
+    File(Arc<FileRow>),
 }
 
 /// One tile. An app of `MostUsed` has a second one in `All`, so a tile is told apart by its
@@ -97,22 +133,40 @@ pub enum Group {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tile {
     pub group: Group,
-    /// `Item::key`.
+    /// `Item::key`; for a file its exact path in a form of its own, not to be read back.
     pub key: String,
     pub title: String,
-    /// What it runs; `None` for an app, the only thing `Launcher::open` may get.
-    pub action: Option<Action>,
+    pub kind: TileKind,
 }
 
 impl Tile {
+    fn of_file(row: &FileRow) -> Self {
+        // `Debug` keeps apart the names that are not valid Unicode.
+        let key = file_key(&row.path).unwrap_or_else(|| format!("{FILE_KEY}{:?}", row.path));
+        Self {
+            group: Group::Files,
+            key,
+            title: row.name.clone(),
+            kind: TileKind::File(Arc::new(row.clone())),
+        }
+    }
+
     /// Whether `other` is this tile, perhaps with another title or state.
     fn is(&self, other: &Self) -> bool {
-        self.group == other.group && self.key == other.key
+        self.group.joins(other.group) && self.key == other.key
+    }
+
+    /// What it runs; `None` for an app and a file.
+    pub fn action(&self) -> Option<&Action> {
+        match &self.kind {
+            TileKind::Action(action) => Some(action),
+            TileKind::App | TileKind::File(_) => None,
+        }
     }
 
     /// The word under its title: a toggle's state.
     pub fn state_word(&self) -> Option<&str> {
-        let toggle = self.action.as_ref()?.toggle.as_ref()?;
+        let toggle = self.action()?.toggle.as_ref()?;
         Some(&toggle.word)
     }
 
@@ -186,12 +240,25 @@ fn in_guard(at: Instant, now: Instant) -> bool {
     now.duration_since(at) < OPEN_GUARD
 }
 
-/// A row of the list: a heading, the tiles at these indexes, or the state line.
+/// A row of the list: a heading, the tiles at these indexes, the file at this one, or the state
+/// line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Heading(Group),
     Tiles(Range<usize>),
+    File(usize),
     State(StateLine),
+}
+
+impl Row {
+    /// The indexes of the tiles in it; `None` when there is nothing to select.
+    fn tiles(&self) -> Option<Range<usize>> {
+        match self {
+            Self::Tiles(range) => Some(range.clone()),
+            Self::File(tile) => Some(*tile..*tile + 1),
+            Self::Heading(_) | Self::State(_) => None,
+        }
+    }
 }
 
 /// What an arrow key does to the selection.
@@ -214,14 +281,93 @@ pub enum StateLine {
     NoMatch(Filter),
     /// Only actions are listed, and no running feature has any.
     NoActions,
+    /// Only files are listed, and the search for them is off.
+    FilesOff,
+    /// Only files are listed, and no folder is chosen to look in.
+    NoFolders,
+    /// Only files are listed, and the first look into the folders has not ended.
+    ReadingFolders,
+    /// Only files are listed, and the text does not ask for any yet.
+    TypeForFiles,
 }
 
+/// How far the search for files is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    Off,
+    /// On, but no folder is chosen.
+    NoFolders,
+    /// The chosen folders are read for the first time; what is found so far can be shown.
+    Reading,
+    Ready,
+}
+
+/// The last answer of the file search, which may be that of an earlier request. The default one
+/// gives no file.
+#[derive(Debug, Clone, Default)]
+pub struct FileAnswer {
+    /// `FileSearch::results`.
+    pub results: Arc<FileResults>,
+    /// What `FileSearch::ask` returned last.
+    pub newest: u64,
+}
+
+/// Whether the file search is to be asked for `text` under `filter`. Only letters and digits
+/// count, of any script.
+pub fn asks_files(filter: Filter, text: &str) -> bool {
+    let least = match filter {
+        Filter::All => MIN_LETTERS_IN_ALL,
+        Filter::Files => MIN_LETTERS_IN_FILES,
+        Filter::Apps | Filter::Actions => return false,
+    };
+    text.chars().filter(|c| c.is_alphanumeric()).count() >= least
+}
+
+/// The files shown for `query` under `filter`, in the order of the answer: none unless it answers
+/// the newest request and this very text; among other matches only the first good ones.
+fn file_rows<'a>(
+    answer: &'a FileAnswer,
+    filter: Filter,
+    query: &str,
+) -> impl Iterator<Item = &'a FileRow> + use<'a> {
+    let results = &answer.results;
+    let is_current = results.generation == answer.newest && results.text == query;
+    let rows = match asks_files(filter, query) && is_current {
+        true => &results.rows[..],
+        false => &[],
+    };
+    let among_others = filter == Filter::All;
+    rows.iter()
+        .filter(move |row| !among_others || is_good(row.score))
+        .take(if among_others {
+            MAX_FILES_IN_ALL
+        } else {
+            usize::MAX
+        })
+}
+
+/// Whether `score` is that of a good match: every word of the text stands somewhere as typed or in
+/// the other script, or is made of initials. It is weak when one of them has only its letters in
+/// order, with others between them, or has a typo.
+fn is_good(score: Score) -> bool {
+    WEAKEST_GOOD.is_some_and(|weakest| score >= weakest)
+}
+
+/// The lowest of all good scores: one word, in the other script, inside a word of a folder's name.
+/// The worst word decides a score first, so every weak one is lower, whatever its other words are.
+static WEAKEST_GOOD: LazyLock<Option<Score>> = LazyLock::new(|| {
+    let mut best = [0];
+    match_folder(&Query::new("otchet"), "xотчет", false, &mut best);
+    score_folders(&best)
+});
+
 /// The tiles `filter` lets through for `query` by `usage` at `now` (`Launcher::unix_now`), group
-/// after group: the matches in rank order; for a blank query the most used and then every app,
-/// or every action in the order of `actions`.
+/// after group: the good matches in rank order, the files of `answer`, the weak matches; for a
+/// blank query the most used and then every app, or every action in the order of `actions`.
 pub fn tiles(
     snapshot: &Snapshot,
     actions: &[Action],
+    answer: &FileAnswer,
     usage: &Usage,
     filter: Filter,
     query: &str,
@@ -232,22 +378,28 @@ pub fn tiles(
         Filter::All => (&snapshot.items[..], &action_items[..]),
         Filter::Apps => (&snapshot.items[..], &[][..]),
         Filter::Actions => (&[][..], &action_items[..]),
+        Filter::Files => (&[][..], &[][..]),
     };
     let items = apps.iter().chain(action_items);
     let tile = |group, item: &Item| Tile {
         group,
         key: item.key.clone(),
         title: item.title.clone(),
-        action: match item.source {
-            SourceId::Apps => None,
-            SourceId::Actions => action_of(&item.key, actions).cloned(),
+        kind: match action_of(&item.key, actions) {
+            Some(action) if item.source == SourceId::Actions => TileKind::Action(action.clone()),
+            _ => TileKind::App,
         },
     };
     if !query.trim().is_empty() {
-        return rank::ranked(query, items, usage, now)
-            .into_iter()
-            .map(|item| tile(Group::Matches, item))
-            .collect();
+        let matches = rank::ranked(query, items, usage, now);
+        let prepared = Query::new(query);
+        let good =
+            matches.partition_point(|item| score_prepared(&prepared, item).is_some_and(is_good));
+        let (good, weak) = matches.split_at(good);
+        let good = good.iter().map(|item| tile(Group::Matches, item));
+        let weak = weak.iter().map(|item| tile(Group::WeakMatches, item));
+        let files = file_rows(answer, filter, query).map(Tile::of_file);
+        return good.chain(files).chain(weak).collect();
     }
     if filter == Filter::Actions {
         return items.map(|item| tile(Group::Actions, item)).collect();
@@ -267,7 +419,7 @@ fn action_of<'a>(key: &str, actions: &'a [Action]) -> Option<&'a Action> {
 
 /// `fresh`, the tiles of the same query and filter made again, with every tile of `old` that still
 /// exists in its old order and as it is now, also when its new title no longer matches. A tile only
-/// `fresh` has goes behind the one before it there.
+/// `fresh` has goes behind the one before it there. Of the files, those of `fresh` exist.
 pub fn in_place(
     old: &[Tile],
     fresh: Vec<Tile>,
@@ -275,21 +427,22 @@ pub fn in_place(
     actions: &[Action],
 ) -> Vec<Tile> {
     let again = |tile: &Tile| {
-        let action = match tile.action {
-            Some(_) => Some(action_of(&tile.key, actions)?.clone()),
-            None => None,
-        };
-        let title = match &action {
-            Some(action) => action.title.to_string(),
-            None => {
-                let item = snapshot.items.iter().find(|item| item.key == tile.key)?;
-                item.title.clone()
+        let (title, kind) = match tile.kind {
+            TileKind::Action(_) => {
+                let action = action_of(&tile.key, actions)?.clone();
+                (action.title.to_string(), TileKind::Action(action))
             }
+            TileKind::App => {
+                let item = snapshot.items.iter().find(|item| item.key == tile.key)?;
+                (item.title.clone(), TileKind::App)
+            }
+            TileKind::File(_) => return fresh.iter().find(|other| other.is(tile)).cloned(),
         };
         Some(Tile {
+            group: tile.group,
+            key: tile.key.clone(),
             title,
-            action,
-            ..tile.clone()
+            kind,
         })
     };
     let mut tiles: Vec<Tile> = old.iter().filter_map(again).collect();
@@ -297,11 +450,13 @@ pub fn in_place(
     for tile in fresh {
         let place = tiles.iter().position(|other| other.is(&tile));
         let place = place.unwrap_or_else(|| {
-            let follows = next > 0 && tiles[next - 1].group == tile.group;
+            let follows = next > 0 && tiles[next - 1].group.joins(tile.group);
             let place = if follows {
                 next
             } else {
-                let first = tiles.iter().position(|other| other.group >= tile.group);
+                let first = tiles.iter().position(|other| {
+                    other.group >= tile.group || next == 0 && other.group.joins(tile.group)
+                });
                 first.unwrap_or(tiles.len())
             };
             tiles.insert(place, tile);
@@ -327,13 +482,25 @@ fn action_item(action: &Action) -> Item {
 }
 
 /// The line shown for `snapshot` when `filter` and `query` give `tiles` tiles; `None`: only the
-/// tiles show. While there is no list of apps it shows under the tiles of actions too.
+/// tiles show. While there is no list of apps it shows under the tiles of actions too. `files`
+/// counts only while files alone are listed.
 pub fn state_line(
     snapshot: &Snapshot,
+    files: FileState,
     filter: Filter,
     query: &str,
     tiles: usize,
 ) -> Option<StateLine> {
+    if filter == Filter::Files {
+        return match files {
+            _ if tiles > 0 => None,
+            FileState::Off => Some(StateLine::FilesOff),
+            FileState::NoFolders => Some(StateLine::NoFolders),
+            _ if !asks_files(filter, query) => Some(StateLine::TypeForFiles),
+            FileState::Reading => Some(StateLine::ReadingFolders),
+            FileState::Ready => Some(StateLine::NoMatch(filter)),
+        };
+    }
     if filter != Filter::Actions && snapshot.scanned_at.is_none() {
         Some(match snapshot.loading {
             true => StateLine::Looking,
@@ -348,16 +515,20 @@ pub fn state_line(
     }
 }
 
-/// `tiles` in rows of at most `columns`, then the `state` line; each group starts a new row,
-/// under its heading.
+/// `tiles` in rows of at most `columns`, a file always in one of its own, then the `state` line;
+/// each group starts a new row, under its heading.
 pub fn rows(tiles: &[Tile], columns: usize, state: Option<StateLine>) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut start = 0;
-    for group in tiles.chunk_by(|a, b| a.group == b.group) {
-        if group[0].group != Group::Matches {
+    for group in tiles.chunk_by(|a, b| a.group.joins(b.group)) {
+        if !group[0].group.joins(Group::Matches) {
             rows.push(Row::Heading(group[0].group));
         }
         let end = start + group.len();
+        if group[0].group == Group::Files {
+            rows.extend((start..end).map(Row::File));
+            start = end;
+        }
         while start < end {
             let next = (start + columns.max(1)).min(end);
             rows.push(Row::Tiles(start..next));
@@ -368,18 +539,20 @@ pub fn rows(tiles: &[Tile], columns: usize, state: Option<StateLine>) -> Vec<Row
     rows
 }
 
-/// The height of `rows` of `layout` in the list, without the gap under a last row of tiles.
+/// The height of `rows` of `layout` in the list, without the gap under a last row of tiles or a
+/// file.
 pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
     let height: f32 = rows
         .iter()
         .map(|row| match row {
             Row::Heading(_) => HEADING_HEIGHT,
             Row::Tiles(_) => layout.tile_height() + TILE_GAP,
+            Row::File(_) => FILE_HEIGHT + TILE_GAP,
             Row::State(_) => tokens::EMPTY_STATE_HEIGHT,
         })
         .sum();
     match rows.last() {
-        Some(Row::Tiles(_)) => height - TILE_GAP,
+        Some(Row::Tiles(_) | Row::File(_)) => height - TILE_GAP,
         _ => height,
     }
 }
@@ -425,31 +598,39 @@ pub fn phrase_line(mic: Mic, reason: Option<&str>) -> Option<String> {
 /// The index in `rows` of the row that holds tile `tile`.
 pub fn row_of(rows: &[Row], tile: usize) -> Option<usize> {
     rows.iter()
-        .position(|row| matches!(row, Row::Tiles(range) if range.contains(&tile)))
+        .position(|row| row.tiles().is_some_and(|range| range.contains(&tile)))
 }
 
-/// The tile selected after `step` from tile `from`. Left and right go through all tiles in
-/// order, up and down keep the column or take the last tile of a shorter row; headings are
-/// skipped. At an edge, and for a `from` in no row, the selection stays.
-pub fn moved(rows: &[Row], from: usize, step: Step) -> usize {
-    let lines: Vec<&Range<usize>> = rows
-        .iter()
-        .filter_map(|row| match row {
-            Row::Tiles(range) => Some(range),
-            Row::Heading(_) | Row::State(_) => None,
-        })
-        .collect();
+/// The place of tile `tile` in its row; `None` for a file, which stands under no column.
+pub fn column_of(rows: &[Row], tile: usize) -> Option<usize> {
+    rows.iter().find_map(|row| match row {
+        Row::Tiles(range) if range.contains(&tile) => Some(tile - range.start),
+        _ => None,
+    })
+}
+
+/// The tile selected after `step` from tile `from`. Left and right go through the tiles in order
+/// but neither to a file nor from one; up and down keep the column or take the last tile of a
+/// shorter row; headings are skipped. From a file they go on in `column`, that of the last
+/// selected tile that had one ([`column_of`]). At an edge, and for a `from` in no row, the
+/// selection stays.
+pub fn moved(rows: &[Row], from: usize, column: usize, step: Step) -> usize {
+    let lines: Vec<Range<usize>> = rows.iter().filter_map(Row::tiles).collect();
     let Some(line) = lines.iter().position(|range| range.contains(&from)) else {
         return from;
     };
-    let column = from - lines[line].start;
+    let column = column_of(rows, from).unwrap_or(column);
     let to_line = |line: Option<usize>| {
         line.and_then(|line| lines.get(line))
             .map_or(from, |range| (range.start + column).min(range.end - 1))
     };
+    let beside = |tile| match column_of(rows, from).and(column_of(rows, tile)) {
+        Some(_) => tile,
+        None => from,
+    };
     match step {
-        Step::Left => from.saturating_sub(1),
-        Step::Right => (from + 1).min(lines[lines.len() - 1].end - 1),
+        Step::Left => beside(from.saturating_sub(1)),
+        Step::Right => beside(from + 1),
         Step::Up => to_line(line.checked_sub(1)),
         Step::Down => to_line(Some(line + 1)),
     }
@@ -499,6 +680,9 @@ mod tests {
     use toolcrab_ui::feature::{Run, Toggle};
 
     use super::*;
+    use crate::service::files::kind::FileKind;
+    use crate::service::fold::fold;
+    use crate::service::score::{score, score_file};
     use crate::service::tests::item;
 
     fn action(id: &'static str, title: &'static str, on: Option<bool>) -> Action {
@@ -522,7 +706,7 @@ mod tests {
                 group,
                 key: key.to_string(),
                 title: "Siri".into(),
-                action: None,
+                kind: TileKind::App,
             })
             .collect()
     }
@@ -579,10 +763,18 @@ mod tests {
         ];
         let mut snapshot = scanned(&items);
         let shown = |snapshot: &Snapshot, query| -> Vec<(Group, String)> {
-            tiles(snapshot, &[], &snapshot.usage, Filter::All, query, 100)
-                .into_iter()
-                .map(|tile| (tile.group, tile.key))
-                .collect()
+            tiles(
+                snapshot,
+                &[],
+                &FileAnswer::default(),
+                &snapshot.usage,
+                Filter::All,
+                query,
+                100,
+            )
+            .into_iter()
+            .map(|tile| (tile.group, tile.key))
+            .collect()
         };
         let all = [
             (Group::All, "siri.1".to_string()),
@@ -618,6 +810,7 @@ mod tests {
             let tiles = tiles(
                 &snapshot,
                 &actions,
+                &FileAnswer::default(),
                 &snapshot.usage,
                 Filter::All,
                 "pick",
@@ -625,7 +818,7 @@ mod tests {
             );
             let shown: Vec<_> = tiles
                 .iter()
-                .map(|tile| (tile.key.as_str(), tile.action.as_ref()))
+                .map(|tile| (tile.key.as_str(), tile.action()))
                 .collect();
             assert_eq!(
                 shown,
@@ -645,6 +838,7 @@ mod tests {
             let tiles = tiles(
                 &snapshot,
                 &actions,
+                &FileAnswer::default(),
                 &snapshot.usage,
                 Filter::All,
                 query,
@@ -670,10 +864,18 @@ mod tests {
             snapshot.usage.record(key, 100);
         }
         let shown = |filter, query| -> Vec<(Group, String)> {
-            tiles(&snapshot, &actions, &snapshot.usage, filter, query, 100)
-                .into_iter()
-                .map(|tile| (tile.group, tile.key))
-                .collect()
+            tiles(
+                &snapshot,
+                &actions,
+                &FileAnswer::default(),
+                &snapshot.usage,
+                filter,
+                query,
+                100,
+            )
+            .into_iter()
+            .map(|tile| (tile.group, tile.key))
+            .collect()
         };
         let group = |group: Group, keys: &[&str]| -> Vec<(Group, String)> {
             keys.iter().map(|key| (group, key.to_string())).collect()
@@ -727,9 +929,17 @@ mod tests {
                 (Filter::Actions, "bet", 1, None),
                 (Filter::Actions, "qqqq", 0, no_match),
             ] {
-                let tiles = tiles(&snapshot, &actions, &snapshot.usage, filter, query, 100);
+                let tiles = tiles(
+                    &snapshot,
+                    &actions,
+                    &FileAnswer::default(),
+                    &snapshot.usage,
+                    filter,
+                    query,
+                    100,
+                );
                 assert_eq!(tiles.len(), count, "{filter:?} {query:?}");
-                let state = state_line(&snapshot, filter, query, count);
+                let state = state_line(&snapshot, FileState::Ready, filter, query, count);
                 assert_eq!(state, shown, "{filter:?} {query:?}");
             }
         }
@@ -747,7 +957,15 @@ mod tests {
             action("mic", "Mute mic", Some(false)),
         ];
         let made = |snapshot: &Snapshot, actions: &[Action]| {
-            tiles(snapshot, actions, &snapshot.usage, Filter::All, "mute", 100)
+            tiles(
+                snapshot,
+                actions,
+                &FileAnswer::default(),
+                &snapshot.usage,
+                Filter::All,
+                "mute",
+                100,
+            )
         };
         let old = made(&snapshot, &actions);
         assert_eq!(keys(&old), ["action:all", "mute", "action:mic"]);
@@ -823,39 +1041,42 @@ mod tests {
 
     #[test]
     fn only_a_toggle_has_a_state_word_and_stays() {
-        let tile = |action| Tile {
+        let tile = |kind| Tile {
             group: Group::Matches,
             key: "a".into(),
             title: "Alpha".into(),
-            action,
+            kind,
         };
         for (on, word, label) in [
             (None, None, "Alpha"),
             (Some(true), Some("On"), "Alpha, On"),
             (Some(false), Some("Off"), "Alpha, Off"),
         ] {
-            let tile = tile(Some(action("a", "Alpha", on)));
+            let tile = tile(TileKind::Action(action("a", "Alpha", on)));
             assert_eq!((tile.state_word(), tile.stays()), (word, on.is_some()));
             assert_eq!(tile.label(), label);
         }
-        let app = tile(None);
+        let app = tile(TileKind::App);
         assert_eq!((app.state_word(), app.stays()), (None, false));
         assert_eq!(app.label(), "Alpha");
     }
 
     #[test]
     fn a_title_gets_the_line_a_state_word_does_not_take() {
-        let tile = |action| Tile {
+        let tile = |kind| Tile {
             group: Group::All,
             key: "a".into(),
             title: "Start a timer for 5 minutes".into(),
-            action,
+            kind,
         };
-        let lines = |action| tile(action).title_lines();
-        assert_eq!(lines(Some(action("a", "Alpha", Some(true)))), 2);
-        assert_eq!(lines(Some(action("a", "Alpha", Some(false)))), 2);
-        assert_eq!(lines(Some(action("a", "Alpha", None))), 3);
-        assert_eq!(lines(None), 3, "an app");
+        let lines = |kind| tile(kind).title_lines();
+        assert_eq!(lines(TileKind::Action(action("a", "Alpha", Some(true)))), 2);
+        assert_eq!(
+            lines(TileKind::Action(action("a", "Alpha", Some(false)))),
+            2
+        );
+        assert_eq!(lines(TileKind::Action(action("a", "Alpha", None))), 3);
+        assert_eq!(lines(TileKind::App), 3, "an app");
     }
 
     #[test]
@@ -863,18 +1084,24 @@ mod tests {
         let listed = scanned(&[item("zed", "Zed", &[])]);
         for filter in Filter::ALL {
             let no_match = Some(StateLine::NoMatch(filter));
-            assert_eq!(state_line(&listed, filter, "qqqq", 0), no_match);
+            assert_eq!(
+                state_line(&listed, FileState::Ready, filter, "qqqq", 0),
+                no_match
+            );
             for query in ["", "z"] {
-                assert_eq!(state_line(&listed, filter, query, 1), None);
+                assert_eq!(
+                    state_line(&listed, FileState::Ready, filter, query, 1),
+                    None
+                );
             }
         }
         for snapshot in [&listed, &Snapshot::default()] {
             for blank in ["", "  "] {
-                let state = state_line(snapshot, Filter::Actions, blank, 0);
+                let state = state_line(snapshot, FileState::Ready, Filter::Actions, blank, 0);
                 assert_eq!(state, Some(StateLine::NoActions));
             }
         }
-        let no_apps = state_line(&scanned(&[]), Filter::Apps, "", 0);
+        let no_apps = state_line(&scanned(&[]), FileState::Ready, Filter::Apps, "", 0);
         assert_eq!(no_apps, Some(StateLine::NoMatch(Filter::Apps)));
     }
 
@@ -971,8 +1198,8 @@ mod tests {
     fn in_a_list_up_and_down_go_by_one_tile_over_the_heading_and_stop_at_the_ends() {
         let rows = rows(&home(), 1, None);
         for (from, up, down) in [(0, 0, 1), (3, 2, 4), (4, 3, 5), (11, 10, 11)] {
-            assert_eq!(moved(&rows, from, Step::Up), up, "up from {from}");
-            assert_eq!(moved(&rows, from, Step::Down), down, "down from {from}");
+            assert_eq!(moved(&rows, from, 0, Step::Up), up, "up from {from}");
+            assert_eq!(moved(&rows, from, 0, Step::Down), down, "down from {from}");
         }
     }
 
@@ -987,8 +1214,8 @@ mod tests {
             (4, 3, 5),
             (11, 10, 11),
         ] {
-            assert_eq!(moved(&rows, from, Step::Left), left, "left of {from}");
-            assert_eq!(moved(&rows, from, Step::Right), right, "right of {from}");
+            assert_eq!(moved(&rows, from, 0, Step::Left), left, "left of {from}");
+            assert_eq!(moved(&rows, from, 0, Step::Right), right, "right of {from}");
         }
     }
 
@@ -1007,8 +1234,8 @@ mod tests {
             (10, 7, 10),
             (11, 8, 11),
         ] {
-            assert_eq!(moved(&rows, from, Step::Up), up, "up from {from}");
-            assert_eq!(moved(&rows, from, Step::Down), down, "down from {from}");
+            assert_eq!(moved(&rows, from, 0, Step::Up), up, "up from {from}");
+            assert_eq!(moved(&rows, from, 0, Step::Down), down, "down from {from}");
         }
     }
 
@@ -1016,9 +1243,9 @@ mod tests {
     fn the_selection_stays_with_no_tile_one_tile_or_an_unknown_one() {
         let one = rows(&group(Group::Matches, &["a"]), 3, None);
         for step in STEPS {
-            assert_eq!(moved(&[], 0, step), 0);
-            assert_eq!(moved(&one, 0, step), 0);
-            assert_eq!(moved(&one, 5, step), 5, "in no row");
+            assert_eq!(moved(&[], 0, 0, step), 0);
+            assert_eq!(moved(&one, 0, 0, step), 0);
+            assert_eq!(moved(&one, 5, 0, step), 5, "in no row");
         }
     }
 
@@ -1032,7 +1259,11 @@ mod tests {
         assert_eq!(row_of(&[], 0), None);
         let state = [Row::Tiles(0..1), Row::State(StateLine::Failed)];
         assert_eq!(row_of(&state, 1), None);
-        assert_eq!(moved(&state, 0, Step::Down), 0, "nothing to select there");
+        assert_eq!(
+            moved(&state, 0, 0, Step::Down),
+            0,
+            "nothing to select there"
+        );
     }
 
     #[test]
@@ -1187,6 +1418,398 @@ mod tests {
             for lines in [1, PHRASE_LINES] {
                 let more = height(lines) - height(0);
                 assert_eq!(more, lines as f32 * PHRASE_LINE_HEIGHT + tokens::GAP);
+            }
+        }
+    }
+
+    /// The file `/d/<name>` as the search gives it for `text`.
+    fn file(name: &str, text: &str) -> FileRow {
+        let (query, folded) = (Query::new(text), fold(name));
+        let found = |typos| score_file(&query, &folded, typos);
+        FileRow {
+            path: format!("/d/{name}").into(),
+            name: name.into(),
+            folder: "/d".into(),
+            kind: FileKind::Other,
+            is_folder: false,
+            is_package: false,
+            is_cloud_only: false,
+            modified: Some(1),
+            created: None,
+            size: Some(2),
+            score: found(false).or_else(|| found(true)).expect("a match"),
+            used: None,
+        }
+    }
+
+    /// The answer to the newest request, which was for `text`.
+    fn answer(text: &str, names: &[&str]) -> FileAnswer {
+        let results = FileResults {
+            generation: 7,
+            text: text.into(),
+            rows: names.iter().map(|name| file(name, text)).collect(),
+        };
+        FileAnswer {
+            results: Arc::new(results),
+            newest: 7,
+        }
+    }
+
+    fn shown(items: &[Item], answer: &FileAnswer, filter: Filter, query: &str) -> Vec<Tile> {
+        let actions = [action("report", "Report a bug", None)];
+        let snapshot = scanned(items);
+        tiles(
+            &snapshot,
+            &actions,
+            answer,
+            &snapshot.usage,
+            filter,
+            query,
+            100,
+        )
+    }
+
+    fn titles(tiles: &[Tile]) -> Vec<&str> {
+        tiles.iter().map(|tile| tile.title.as_str()).collect()
+    }
+
+    const REPORTS: [&str; 7] = [
+        "report", "report 1", "report 2", "report 3", "report 4", "report 5", "report 6",
+    ];
+
+    /// Two good matches of "report", two files and four weak matches.
+    fn mixed() -> Vec<Tile> {
+        let mut tiles = group(Group::Matches, &["a", "b", "c"]);
+        tiles.extend(["x", "y"].map(|name| Tile::of_file(&file(name, name))));
+        tiles.extend(group(Group::WeakMatches, &["d", "e", "f", "g"]));
+        tiles
+    }
+
+    #[test]
+    fn among_all_matches_five_good_files_stand_between_the_good_and_the_weak() {
+        let items = [
+            item("typo", "Repotr", &[]),
+            item("scattered", "Red pepper port", &[]),
+            item("inside", "My xreport", &[]),
+            item("other", "Zed", &[]),
+        ];
+        let found = answer("report", &REPORTS);
+        let all = shown(&items, &found, Filter::All, "report");
+        let mut expected = vec!["Report a bug", "My xreport"];
+        expected.extend(&REPORTS[..MAX_FILES_IN_ALL]);
+        expected.extend(["Red pepper port", "Repotr"]);
+        assert_eq!(titles(&all), expected);
+        let groups: Vec<Group> = all.iter().map(|tile| tile.group).collect();
+        assert!(groups.is_sorted());
+        assert_eq!(groups[1..3], [Group::Matches, Group::Files]);
+        assert_eq!(groups[6..8], [Group::Files, Group::WeakMatches]);
+        let TileKind::File(row) = &all[2].kind else {
+            panic!("no file: {:?}", all[2])
+        };
+        assert_eq!(**row, found.results.rows[0]);
+
+        let with_a_weak_one = answer("report", &["repotr.txt", "a report"]);
+        assert!(!is_good(with_a_weak_one.results.rows[0].score));
+        let all = shown(&[], &with_a_weak_one, Filter::All, "report");
+        assert_eq!(titles(&all), ["Report a bug", "a report"]);
+    }
+
+    #[test]
+    fn the_worst_word_must_stand_in_the_name_for_a_good_match() {
+        let of = |query, title| score(query, &item("a", title, &[])).expect(query);
+        for (query, title) in [
+            ("safari", "Safari"),
+            ("saf", "Safari"),
+            ("code", "Visual Studio Code"),
+            ("vsc", "Visual Studio Code"),
+            ("dio", "Visual Studio Code"),
+            ("dio isu", "Visual Studio Code"),
+        ] {
+            assert!(is_good(of(query, title)), "{query}");
+        }
+        for (query, title) in [
+            ("sfr", "Safari"),
+            ("safsri", "Safari"),
+            ("visual studio code vsl", "Visual Studio Code"),
+        ] {
+            assert!(!is_good(of(query, title)), "{query}");
+        }
+        let keyword = |query| score(query, &item("a", "Zed", &["editor"])).expect(query);
+        assert!(is_good(keyword("dit")) && !is_good(keyword("edtr")));
+        let across = score_file(&Query::new("otchet"), "мой отчет", false);
+        assert!(is_good(across.expect("in the other script")));
+        assert!(is_good(WEAKEST_GOOD.expect("it matches")));
+    }
+
+    #[test]
+    fn a_text_asks_for_files_from_its_filters_number_of_letters() {
+        for (text, all, files) in [
+            ("", false, false),
+            ("  ", false, false),
+            ("+-", false, false),
+            ("a", false, true),
+            (" a ", false, true),
+            ("я", false, true),
+            ("a+", false, true),
+            ("ab", true, true),
+            ("ящ", true, true),
+            ("a 1", true, true),
+        ] {
+            assert_eq!(asks_files(Filter::All, text), all, "{text:?}");
+            assert_eq!(asks_files(Filter::Files, text), files, "{text:?}");
+            assert!(!asks_files(Filter::Apps, text), "{text:?}");
+            assert!(!asks_files(Filter::Actions, text), "{text:?}");
+        }
+        for (text, count) in [("r", 0), ("от", 1), ("re", 1)] {
+            let name = format!("{text}.txt");
+            let found = answer(text, &[&name]);
+            assert_eq!(shown(&[], &found, Filter::Files, text).len(), 1);
+            let all = shown(&[], &found, Filter::All, text);
+            let files = all.iter().filter(|tile| tile.group == Group::Files);
+            assert_eq!(files.count(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn each_filter_but_files_and_all_shows_no_file_and_files_shows_them_all() {
+        let items = [item("report", "Report", &[])];
+        let names = ["report 9", "repotr", "report"];
+        let found = answer("report", &names);
+        let files = shown(&items, &found, Filter::Files, "report");
+        assert_eq!(titles(&files), names, "in the order of the answer");
+        assert!(files.iter().all(|tile| tile.group == Group::Files));
+        let many = answer("report", &REPORTS);
+        assert_eq!(shown(&items, &many, Filter::Files, "report").len(), 7);
+        for (filter, expected) in [
+            (Filter::Apps, ["Report"]),
+            (Filter::Actions, ["Report a bug"]),
+        ] {
+            let tiles = shown(&items, &found, filter, "report");
+            assert_eq!(titles(&tiles), expected, "{filter:?}");
+        }
+        for filter in Filter::ALL {
+            let blank = shown(&items, &answer("", &[]), filter, "");
+            assert!(blank.iter().all(|tile| tile.group != Group::Files));
+        }
+    }
+
+    #[test]
+    fn an_answer_to_another_request_or_text_gives_no_file() {
+        let found = answer("report", &REPORTS);
+        let later = FileAnswer {
+            newest: 8,
+            ..found.clone()
+        };
+        for filter in [Filter::All, Filter::Files] {
+            let files = |answer, query| {
+                let tiles = shown(&[], answer, filter, query);
+                tiles.iter().filter(|t| t.group == Group::Files).count()
+            };
+            assert!(files(&found, "report") > 0);
+            assert_eq!(files(&later, "report"), 0, "a newer request");
+            for other in ["repor", "report ", "Report"] {
+                assert_eq!(files(&found, other), 0, "{other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_has_a_row_of_its_own_between_the_rows_of_tiles() {
+        let grid = [
+            Row::Tiles(0..2),
+            Row::Tiles(2..3),
+            Row::Heading(Group::Files),
+            Row::File(3),
+            Row::File(4),
+            Row::Tiles(5..7),
+            Row::Tiles(7..9),
+        ];
+        let rows_of = |columns| rows(&mixed(), columns, None);
+        assert_eq!(rows_of(2), grid);
+        assert_eq!(rows_of(1).len(), 9 + 1);
+        for (tile, row, column) in [
+            (1, Some(0), Some(1)),
+            (3, Some(3), None),
+            (4, Some(4), None),
+            (8, Some(6), Some(1)),
+            (9, None, None),
+        ] {
+            assert_eq!(row_of(&grid, tile), row, "{tile}");
+            assert_eq!(column_of(&grid, tile), column, "{tile}");
+        }
+        let mut no_files = mixed();
+        no_files.retain(|tile| tile.group != Group::Files);
+        let expected = [Row::Tiles(0..4), Row::Tiles(4..7)];
+        assert_eq!(rows(&no_files, 4, None), expected, "one list without files");
+    }
+
+    #[test]
+    fn heights_count_the_files() {
+        let gaps = 5.0 * TILE_GAP;
+        for (columns, layout, tiles) in [
+            (2, Layout::Grid, 4.0 * TILE_HEIGHT),
+            (4, Layout::List, 2.0 * LINE_HEIGHT - 2.0 * TILE_GAP),
+        ] {
+            let height = rows_height(&rows(&mixed(), columns, None), layout);
+            let expected = HEADING_HEIGHT + 2.0 * FILE_HEIGHT + tiles + gaps;
+            assert_eq!(height, expected, "{layout:?}");
+        }
+        let files = [Row::File(0), Row::File(1)];
+        for layout in [Layout::Grid, Layout::List] {
+            let height = 2.0 * FILE_HEIGHT + TILE_GAP;
+            assert_eq!(rows_height(&files, layout), height, "no gap at the end");
+            let more = section_height(&files, layout, 0) - section_height(&[], layout, 0);
+            assert_eq!(more, height);
+        }
+    }
+
+    #[test]
+    fn in_a_grid_the_arrows_cross_the_files_and_keep_the_column() {
+        // 0 1 / 2 / file 3 / file 4 / 5 6 / 7 8
+        let rows = rows(&mixed(), 2, None);
+        for (from, column, up, down) in [
+            (1, 1, 1, 2),
+            (2, 0, 0, 3),
+            (3, 0, 2, 4),
+            (3, 1, 2, 4),
+            (4, 0, 3, 5),
+            (4, 1, 3, 6),
+            (4, 9, 3, 6),
+            (5, 1, 4, 7),
+            (6, 0, 4, 8),
+        ] {
+            let to = |step| moved(&rows, from, column, step);
+            assert_eq!((to(Step::Up), to(Step::Down)), (up, down), "{from}");
+        }
+        for (from, left, right) in [(2, 1, 2), (3, 3, 3), (4, 4, 4), (5, 5, 6), (6, 5, 7)] {
+            let to = |step| moved(&rows, from, 0, step);
+            assert_eq!((to(Step::Left), to(Step::Right)), (left, right), "{from}");
+        }
+        let files = [Row::Heading(Group::Files), Row::File(0), Row::File(1)];
+        for (from, up, down) in [(0, 0, 1), (1, 0, 1)] {
+            let to = |step| moved(&files, from, 0, step);
+            assert_eq!((to(Step::Up), to(Step::Down)), (up, down), "{from}");
+        }
+    }
+
+    #[test]
+    fn in_a_list_the_arrows_go_through_the_files_one_by_one() {
+        let rows = rows(&mixed(), 1, None);
+        for from in 0..9 {
+            let to = |step| moved(&rows, from, 0, step);
+            assert_eq!(to(Step::Up), from.saturating_sub(1), "up from {from}");
+            assert_eq!(to(Step::Down), (from + 1).min(8), "down from {from}");
+        }
+    }
+
+    #[test]
+    fn a_selected_file_stays_selected_by_its_path() {
+        let old = shown(&[], &answer("report", &REPORTS), Filter::Files, "report");
+        let mut names = vec!["my report"];
+        names.extend(REPORTS);
+        let mut found = answer("report", &names);
+        let rows = &mut Arc::make_mut(&mut found.results).rows;
+        rows[3].size = Some(99);
+        // Another file of the same name.
+        rows[0].name = "report 2".into();
+        let new = shown(&[], &found, Filter::Files, "report");
+        assert_eq!(kept_selection(&old, 2, &new), 3);
+        assert!(!selection_replaced(&old, 2, &new));
+        assert!(selection_replaced(&old, 0, &new), "one came before it");
+        assert!(selection_replaced(&old, 2, &new[..2]), "it is gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_paths_that_look_alike_are_two_files() {
+        use std::os::unix::ffi::OsStringExt;
+        let tile = |byte| {
+            let mut row = file("a", "a");
+            row.path = std::ffi::OsString::from_vec(vec![b'/', byte]).into();
+            Tile::of_file(&row)
+        };
+        assert!(tile(0xff).is(&tile(0xff)) && !tile(0xff).is(&tile(0xfe)));
+    }
+
+    #[test]
+    fn made_again_the_list_has_the_files_of_the_new_tiles_in_their_place() {
+        let mut items = vec![item("a", "A report", &[]), item("w", "Repotr", &[])];
+        let made = |items: &[Item], names| {
+            let tiles = shown(items, &answer("report", names), Filter::All, "report");
+            (tiles, scanned(items))
+        };
+        let actions = [action("report", "Report a bug", None)];
+        let (without, _) = made(&items, &[]);
+        let (with, snapshot) = made(&items, &["report 1", "report 2"]);
+        let files_came = in_place(&without, with.clone(), &snapshot, &actions);
+        assert_eq!(files_came, with);
+        assert_eq!(
+            in_place(&with, without.clone(), &snapshot, &actions),
+            without
+        );
+
+        // A scan that finds another app moves no file.
+        items.push(item("b", "B report", &[]));
+        let (fresh, snapshot) = made(&items, &["report 2", "report 1"]);
+        let kept = in_place(&with, fresh, &snapshot, &actions);
+        let mut expected = titles(&with);
+        expected.insert(2, "B report");
+        assert_eq!(titles(&kept), expected);
+
+        // An app whose new title matches less well is still the same tile.
+        items[0].title = "A repotr".into();
+        let (fresh, snapshot) = made(&items, &["report 1", "report 2"]);
+        let kept = in_place(&with, fresh, &snapshot, &actions);
+        expected[1] = "B report";
+        expected[2] = "A repotr";
+        assert_eq!(titles(&kept), expected);
+    }
+
+    #[test]
+    fn a_new_weak_match_goes_behind_the_one_before_it_when_no_file_shows() {
+        let snapshot = scanned(&["a", "b", "c"].map(|key| item(key, "Siri", &[])));
+        let old = group(Group::Matches, &["a", "b"]);
+        let mut fresh = group(Group::Matches, &["a"]);
+        fresh.extend(group(Group::WeakMatches, &["c"]));
+        let joined = in_place(&old, fresh, &snapshot, &[]);
+        assert_eq!(keys(&joined), ["a", "c", "b"]);
+        let first = group(Group::WeakMatches, &["c"]);
+        let joined = in_place(&old, first, &snapshot, &[]);
+        assert_eq!(keys(&joined), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn each_state_of_the_file_search_has_its_line_while_only_files_are_listed() {
+        use FileState::*;
+        let no_match = StateLine::NoMatch(Filter::Files);
+        // The apps do not matter here.
+        for snapshot in [&scanned(&[]), &Snapshot::default()] {
+            for (files, blank, typed) in [
+                (Off, StateLine::FilesOff, StateLine::FilesOff),
+                (NoFolders, StateLine::NoFolders, StateLine::NoFolders),
+                (Reading, StateLine::TypeForFiles, StateLine::ReadingFolders),
+                (Ready, StateLine::TypeForFiles, no_match),
+            ] {
+                let line = |query, tiles| state_line(snapshot, files, Filter::Files, query, tiles);
+                for query in ["", "  ", "++"] {
+                    assert_eq!(line(query, 0), Some(blank), "{files:?} {query:?}");
+                }
+                assert_eq!(line("a", 0), Some(typed), "{files:?}");
+                assert_eq!(line("a", 1), None, "{files:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_state_of_the_file_search_changes_the_line_of_another_filter() {
+        use FileState::*;
+        let listed = scanned(&[item("zed", "Zed", &[])]);
+        for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+            for files in [Off, NoFolders, Reading, Ready] {
+                let line = |query, tiles| state_line(&listed, files, filter, query, tiles);
+                assert_eq!(line("zed", 1), None, "{filter:?} {files:?}");
+                assert_eq!(line("", 1), None, "{filter:?} {files:?}");
+                assert_eq!(line("qq", 0), Some(StateLine::NoMatch(filter)));
             }
         }
     }

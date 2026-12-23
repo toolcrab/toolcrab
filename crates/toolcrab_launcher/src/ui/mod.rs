@@ -38,7 +38,9 @@ use toolcrab_ui::{
 use crate::service::SourceId;
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
-use logic::{Filter, Group, Guard, Layout, Row, StateLine, Step, Tile};
+use logic::{
+    FileAnswer, FileState, Filter, Group, Guard, Layout, Row, StateLine, Step, Tile, TileKind,
+};
 
 const CONTEXT: &str = "LauncherSection";
 const ICON_SIZE: f32 = 40.0;
@@ -142,8 +144,17 @@ impl LauncherModel {
         let now = self.launcher.unix_now();
         let snapshot = self.launcher.snapshot();
         let (actions, filter) = (offered(cx), Filter::default());
-        let tiles = logic::tiles(&snapshot, &actions, &snapshot.usage, filter, "", now);
-        let state = logic::state_line(&snapshot, filter, "", tiles.len());
+        let files = FileAnswer::default();
+        let tiles = logic::tiles(
+            &snapshot,
+            &actions,
+            &files,
+            &snapshot.usage,
+            filter,
+            "",
+            now,
+        );
+        let state = logic::state_line(&snapshot, FileState::Ready, filter, "", tiles.len());
         let rows = logic::rows(&tiles, layout.columns(width), state);
         logic::section_height(&rows, layout, 0)
     }
@@ -256,6 +267,8 @@ pub struct LauncherSection {
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
     selected: usize,
+    /// The column of the last selected tile that had one: the arrows go on in it past the files.
+    column: usize,
     rows: Rows<Row>,
     columns: usize,
     /// The section's width, measured at paint.
@@ -342,6 +355,7 @@ impl LauncherSection {
             usage: Usage::default(),
             tiles: Vec::new(),
             selected: 0,
+            column: 0,
             rows: Rows::new(px(layout.tile_height() + logic::TILE_GAP)),
             columns: layout.columns(width),
             width: Rc::new(Cell::new(width)),
@@ -457,6 +471,7 @@ impl LauncherSection {
         self.usage = self.snapshot.usage.clone();
         self.tiles = self.fresh_tiles(cx);
         self.selected = 0;
+        self.column = 0;
         self.lay_out();
         self.rows.to_top();
     }
@@ -466,6 +481,7 @@ impl LauncherSection {
         logic::tiles(
             &self.snapshot,
             &self.actions,
+            &FileAnswer::default(),
             &self.usage,
             self.filter,
             &self.query,
@@ -475,7 +491,8 @@ impl LauncherSection {
 
     fn lay_out(&mut self) {
         let count = self.tiles.len();
-        let state = logic::state_line(&self.snapshot, self.filter, &self.query, count);
+        let files = FileState::Ready;
+        let state = logic::state_line(&self.snapshot, files, self.filter, &self.query, count);
         self.rows
             .sync(logic::rows(&self.tiles, self.columns, state));
     }
@@ -515,7 +532,9 @@ impl LauncherSection {
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
-        self.selected = logic::moved(self.rows.keys(), self.selected, step);
+        let column = logic::column_of(self.rows.keys(), self.selected);
+        self.column = column.unwrap_or(self.column);
+        self.selected = logic::moved(self.rows.keys(), self.selected, self.column, step);
         match logic::row_of(self.rows.keys(), self.selected) {
             // The first heading shows with the first row.
             Some(0 | 1) => self.rows.to_top(),
@@ -539,11 +558,12 @@ impl LauncherSection {
             self.guard.hold_every(now);
             host::close_before(self.presentation, crate::OPEN, cx);
         }
-        match tile.action {
-            Some(action) => self.run(action, cx),
-            None => self
+        match tile.kind {
+            TileKind::Action(action) => self.run(action, cx),
+            TileKind::App => self
                 .model
                 .update(cx, |model, cx| model.open(&tile.key, tile.title, cx)),
+            TileKind::File(_) => {}
         }
         if !stays {
             self.end_phrase(cx);
@@ -584,9 +604,17 @@ impl LauncherSection {
     }
 
     fn render_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let last = row + 1 == self.rows.len();
         match self.rows.keys().get(row).cloned() {
             Some(Row::Heading(group)) => heading(group).into_any_element(),
-            Some(Row::Tiles(tiles)) => self.render_tiles(tiles, row + 1 == self.rows.len(), cx),
+            Some(Row::Tiles(tiles)) => self.render_tiles(tiles, last, cx),
+            Some(Row::File(tile)) => div()
+                .h(px(logic::FILE_HEIGHT))
+                .when(!last, |this| {
+                    this.h(px(logic::FILE_HEIGHT + logic::TILE_GAP))
+                })
+                .child(self.tiles[tile].title.clone())
+                .into_any_element(),
             Some(Row::State(line)) => self.render_state(line, cx),
             None => div().into_any_element(),
         }
@@ -612,18 +640,15 @@ impl LauncherSection {
 
     fn render_tile(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let tile = self.tiles[index].clone();
-        let image = match tile.action {
-            Some(_) => None,
-            None => self.model.update(cx, |model, cx| model.icon(&tile.key, cx)),
+        let image = match tile.kind {
+            TileKind::App => self.model.update(cx, |model, cx| model.icon(&tile.key, cx)),
+            TileKind::Action(_) | TileKind::File(_) => None,
         };
         let title = SharedString::from(tile.title.clone());
         let id = format!("launcher-{:?}-{}", tile.group, tile.key);
         let theme = cx.theme();
         let (hover, outline) = (theme.list_hover, theme.foreground);
-        let toggle = tile
-            .action
-            .as_ref()
-            .and_then(|action| action.toggle.as_ref());
+        let toggle = tile.action().and_then(|action| action.toggle.as_ref());
         let state_color = match toggle {
             Some(toggle) if toggle.on => theme.primary,
             _ => theme.muted_foreground,
@@ -642,7 +667,7 @@ impl LauncherSection {
                 .flex_none()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
-            None => Icon::from(tile.action.as_ref().map_or(Lucide::AppWindow, |a| a.icon))
+            None => Icon::from(tile.action().map_or(Lucide::AppWindow, |a| a.icon))
                 .size(px(ICON_SIZE))
                 .flex_none()
                 .text_color(state_color)
@@ -815,7 +840,12 @@ impl LauncherSection {
             StateLine::NoMatch(Filter::All) => t!("launcher.section.no_matches_all"),
             StateLine::NoMatch(Filter::Apps) => t!("launcher.section.no_matches"),
             StateLine::NoMatch(Filter::Actions) => t!("launcher.section.no_matches_actions"),
+            StateLine::NoMatch(Filter::Files) => t!("launcher.section.no_matches_files"),
             StateLine::NoActions => t!("launcher.section.no_actions"),
+            StateLine::FilesOff => t!("launcher.section.files_off"),
+            StateLine::NoFolders => t!("launcher.section.files_no_folders"),
+            StateLine::ReadingFolders => t!("launcher.section.files_reading"),
+            StateLine::TypeForFiles => t!("launcher.section.files_type"),
         };
         v_flex()
             .h(px(tokens::EMPTY_STATE_HEIGHT))
@@ -863,6 +893,7 @@ fn filter_name(filter: Filter) -> String {
         Filter::All => t!("launcher.section.filter_all"),
         Filter::Apps => t!("launcher.section.filter_apps"),
         Filter::Actions => t!("launcher.section.filter_actions"),
+        Filter::Files => t!("launcher.section.filter_files"),
     }
 }
 
@@ -872,6 +903,7 @@ fn placeholder(filter: Filter) -> String {
         Filter::All => t!("launcher.section.search_all"),
         Filter::Apps => t!("launcher.section.search"),
         Filter::Actions => t!("launcher.section.search_actions"),
+        Filter::Files => t!("launcher.section.search_files"),
     }
 }
 
@@ -880,7 +912,8 @@ fn heading(group: Group) -> impl IntoElement {
         Group::MostUsed => t!("launcher.section.most_used"),
         Group::All => t!("launcher.section.all"),
         Group::Actions => t!("launcher.section.all_actions"),
-        Group::Matches => String::new(),
+        Group::Files => t!("launcher.section.files"),
+        Group::Matches | Group::WeakMatches => String::new(),
     };
     div()
         .h(px(logic::HEADING_HEIGHT))
@@ -2344,6 +2377,7 @@ mod tests {
             rig.click_chip(filter);
             assert_eq!(rig.line(), Some(StateLine::NoMatch(filter)));
         }
+        rig.click_chip(Filter::Actions);
         rig.keys("escape");
         assert_eq!(rig.filter(), Filter::Actions, "Escape clears the text only");
         assert_eq!(rig.state().2, declared);
@@ -2848,9 +2882,10 @@ mod tests {
     fn the_texts_follow_the_filter() {
         let texts = Filter::ALL.map(|filter| (filter_name(filter), placeholder(filter)));
         let expected = [
-            ("All", "Search apps and actions"),
+            ("All", "Search apps, actions and files"),
             ("Apps", "Search apps"),
             ("Actions", "Search actions"),
+            ("Files", "Search files"),
         ];
         assert_eq!(texts, expected.map(|(a, b)| (a.to_string(), b.to_string())));
     }
