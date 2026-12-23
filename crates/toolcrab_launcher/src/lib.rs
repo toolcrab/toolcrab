@@ -438,6 +438,42 @@ mod tests {
     }
 
     #[test]
+    fn the_commands_know_no_file_that_was_opened() {
+        let mut rig = Rig::ready("launcher-list-files", &APPS);
+        let file = rig.dir.join("Budget.pdf");
+        std::fs::write(&file, "x").unwrap();
+        let opened = futures::executor::block_on(rig.launcher.open_file(&file));
+        opened.unwrap().unwrap();
+        let key = service::file_key(&file).unwrap();
+        wait_for("the count", || {
+            rig.launcher.snapshot().usage.get(&key).is_some()
+        });
+        rig.system.set(|world| world.file_calls.clear());
+        for query in ["", "budget", "file", &key] {
+            let args = json!({ "query": query });
+            let agents = toolcrab_core::as_agent("claude", || rig.run(LIST, args.clone()));
+            for answer in [rig.run(LIST, args), agents] {
+                let answer = answer.unwrap();
+                let apps = answer["apps"].as_array().unwrap().len();
+                assert_eq!(apps, if query.is_empty() { 3 } else { 0 }, "{query}");
+                assert!(!answer.to_string().contains("Budget"), "{answer}");
+            }
+        }
+        let path = file.to_str().unwrap();
+        for id in [key.as_str(), path] {
+            let agents = toolcrab_core::as_agent("claude", || rig.open(id));
+            for refused in [rig.open(id), agents] {
+                let error = refused.unwrap_err();
+                assert_eq!(error.code, ErrorCode::Failed);
+                let unknown = format!("no installed app has the id `{id}` (see launcher.list)");
+                assert_eq!(error.message, unknown, "as for any other unknown id");
+            }
+        }
+        assert!(rig.system.get(|world| world.launched.is_empty()));
+        assert!(rig.system.get(|world| world.file_calls.is_empty()));
+    }
+
+    #[test]
     fn limit_takes_one_to_five_hundred_and_is_fifty_when_absent() {
         let apps: Vec<(&str, &str)> = (0..501)
             .map(|n| (&*format!("id{n}").leak(), &*format!("App {n}").leak()))

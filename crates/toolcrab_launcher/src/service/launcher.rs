@@ -1,6 +1,8 @@
 //! The list of what can be opened, kept by one service thread that scans the installed apps and
-//! starts them, so no caller blocks.
+//! starts them, so no caller blocks. Each file is opened on a thread of its own: a dead network
+//! share may never answer.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,18 +14,32 @@ use futures::channel::oneshot;
 use toolcrab_platform::{AppId, AppListing};
 
 use super::usage::Usage;
-use super::{Item, SourceId, action_key};
+use super::{Item, SourceId, action_key, file_key};
 
 /// [`Launcher::refresh`] scans again only when the list is older than this.
 pub const FRESH: Duration = Duration::from_secs(30);
 
-/// The clock and the two OS calls. `apps` and `launch` block; only the service thread calls them.
+/// The clock and the OS calls. All but `now` block: only the service thread calls `apps` and
+/// `launch`, and only the thread of a file opening the others. A system that does not implement
+/// those neither opens nor shows any file.
 pub trait System: Send + Sync {
     fn now(&self) -> SystemTime;
     /// The installed apps, in any order.
     fn apps(&self) -> Result<Vec<AppListing>>;
     /// Starts `app`, or brings it to the front when it runs.
     fn launch(&self, app: &AppId) -> Result<()>;
+    /// Whether opening `path` could run something; an error of kind `NotFound` when it is gone.
+    fn file_runs(&self, _path: &Path) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Opens `path` in its default app.
+    fn open_file(&self, _path: &Path) -> Result<()> {
+        anyhow::bail!("opens no files")
+    }
+    /// Shows `path` in the file manager.
+    fn reveal(&self, _path: &Path) -> Result<()> {
+        anyhow::bail!("shows no files")
+    }
 }
 
 /// The real system, through `toolcrab_platform`.
@@ -41,9 +57,23 @@ impl System for RealSystem {
     fn launch(&self, app: &AppId) -> Result<()> {
         toolcrab_platform::launch_app(app)
     }
+
+    fn file_runs(&self, path: &Path) -> io::Result<bool> {
+        toolcrab_platform::file_runs(path)
+    }
+
+    fn open_file(&self, path: &Path) -> Result<()> {
+        toolcrab_platform::open_file(path)
+    }
+
+    fn reveal(&self, path: &Path) -> Result<()> {
+        toolcrab_platform::reveal_in_file_manager(path)
+    }
 }
 
-/// Why an item was not opened. The `Display` text is English, for the log and the commands.
+/// Why an item or a file was not opened. The `Display` text is English, for the log and the
+/// commands. The variants of a file hold neither its name nor the system's text, which may contain
+/// the path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenError {
     /// The feature is off.
@@ -54,6 +84,10 @@ pub enum OpenError {
     NotListed { key: String },
     /// The system did not start it; `reason` is the system's text.
     Failed { title: String, reason: String },
+    /// The file is not there any more.
+    FileGone,
+    /// The system neither opened the file nor showed it in its folder.
+    FileFailed,
 }
 
 impl std::fmt::Display for OpenError {
@@ -65,6 +99,8 @@ impl std::fmt::Display for OpenError {
                 write!(f, "no installed app has the id `{key}` (see launcher.list)")
             }
             Self::Failed { title, reason } => write!(f, "cannot open {title}: {reason}"),
+            Self::FileGone => write!(f, "the file is not there any more"),
+            Self::FileFailed => write!(f, "the system could not open or show the file"),
         }
     }
 }
@@ -74,6 +110,21 @@ impl std::error::Error for OpenError {}
 /// The result of one [`Launcher::open`]: await it, or ask with `try_recv`. `Canceled` when the
 /// feature stopped before the item was opened. Dropping it does not stop the opening.
 pub type Opening = oneshot::Receiver<Result<(), OpenError>>;
+
+/// What [`Launcher::open_file`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOpened {
+    /// Its default app got it.
+    Opened,
+    /// It could run something, or the system did not tell: it was shown in its folder instead.
+    ShownInFolder,
+}
+
+/// The result of one [`Launcher::open_file`] (`T` is [`FileOpened`]) or [`Launcher::reveal`]
+/// (`()`): await it, or ask with `try_recv`. It does not come while the file's disk does not answer,
+/// and is [`OpenError::NotRunning`] when the feature stopped before the file was opened or shown.
+/// Dropping it does not stop the opening.
+pub type FileOpening<T> = oneshot::Receiver<Result<T, OpenError>>;
 
 /// The list and the usage at one moment. Empty while the feature is off.
 #[derive(Debug, Clone, Default)]
@@ -94,6 +145,10 @@ enum Job {
     Open(Item, oneshot::Sender<Result<(), OpenError>>),
     /// Counts one use of this key.
     Count(String),
+    /// Drops this key from the usage.
+    Forget(String),
+    /// Drops the files under the first folder that are under none of the others.
+    ForgetFilesUnder(PathBuf, Vec<PathBuf>),
 }
 
 #[derive(Default)]
@@ -149,7 +204,7 @@ impl Launcher {
     }
 
     /// Sets the one callback that runs when the snapshot changed: after each scan and each
-    /// successful open or counted action (on the service thread), and at a stop (on the caller's).
+    /// change of the usage (on the service thread), and at a stop (on the caller's).
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *lock(&self.on_change) = Some(Arc::new(callback));
     }
@@ -208,6 +263,122 @@ impl Launcher {
         }
     }
 
+    /// Opens the file at `path` in its default app. One that could run something (a program, a
+    /// script, a shortcut), or of which the system does not tell, is never opened but shown in
+    /// its folder. Only for the user's own click or Enter, never for a command.
+    ///
+    /// Waits for no scan and no other opening. A success is counted under [`file_key`] soon after
+    /// the result; a file that is gone leaves the usage.
+    pub fn open_file(self: &Arc<Self>, path: &Path) -> FileOpening<FileOpened> {
+        self.on_file_thread(path, |launcher, run, path| {
+            let runs = launcher.look_at_file(run, path)?;
+            // A stop that came while the disk did not answer.
+            if launcher.update(run, |_| ()).is_none() {
+                return Err(OpenError::NotRunning);
+            }
+            let opened = if runs {
+                launcher.show_file(path)?;
+                FileOpened::ShownInFolder
+            } else {
+                if launcher.system.open_file(path).is_err() {
+                    log::warn!("the system could not open a file");
+                    return Err(OpenError::FileFailed);
+                }
+                FileOpened::Opened
+            };
+            if let Some(key) = file_key(path) {
+                launcher.send(run, Job::Count(key));
+            }
+            Ok(opened)
+        })
+    }
+
+    /// Shows the file at `path` in the file manager; not counted as a use. A file that is gone
+    /// leaves the usage.
+    pub fn reveal(self: &Arc<Self>, path: &Path) -> FileOpening<()> {
+        self.on_file_thread(path, |launcher, run, path| {
+            launcher.look_at_file(run, path)?;
+            if launcher.update(run, |_| ()).is_none() {
+                return Err(OpenError::NotRunning);
+            }
+            launcher.show_file(path)
+        })
+    }
+
+    /// Drops from the usage the files under the folder `removed`, but not those that are also
+    /// under one of `still_chosen`. For a folder the user removed, not for one whose disk is
+    /// unplugged. Looks at no disk: a folder that is a link must be given as its target, under
+    /// which its files are listed. Nothing while the feature is off.
+    pub fn forget_files_under(&self, removed: &Path, still_chosen: &[PathBuf]) {
+        if let Some(jobs) = &lock(&self.inner).jobs {
+            let _ = jobs.send(Job::ForgetFilesUnder(removed.into(), still_chosen.into()));
+        }
+    }
+
+    /// Runs `work` with the current run and `path` on a thread of its own, which is never joined.
+    fn on_file_thread<T: Send + 'static>(
+        self: &Arc<Self>,
+        path: &Path,
+        work: impl FnOnce(&Self, u64, &Path) -> Result<T, OpenError> + Send + 'static,
+    ) -> FileOpening<T> {
+        let run = {
+            let inner = lock(&self.inner);
+            inner.jobs.is_some().then_some(inner.run)
+        };
+        let Some(run) = run else {
+            return answered(Err(OpenError::NotRunning));
+        };
+        let (done, opening) = oneshot::channel();
+        let (launcher, path) = (self.clone(), path.to_path_buf());
+        let spawned = thread::Builder::new()
+            .name("toolcrab-launcher-file".into())
+            .spawn(move || {
+                let _ = done.send(work(&launcher, run, &path));
+            });
+        if let Err(error) = spawned {
+            log::error!(
+                "cannot start the thread that opens a file: {}",
+                error.kind()
+            );
+            return answered(Err(OpenError::FileFailed));
+        }
+        opening
+    }
+
+    /// Whether the file must not be opened, only shown; what the system does not tell counts so.
+    fn look_at_file(&self, run: u64, path: &Path) -> Result<bool, OpenError> {
+        match self.system.file_runs(path) {
+            Ok(runs) => Ok(runs),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Some(key) = file_key(path) {
+                    self.send(run, Job::Forget(key));
+                }
+                Err(OpenError::FileGone)
+            }
+            Err(error) => {
+                log::warn!("cannot tell whether a file runs: {}", error.kind());
+                Ok(true)
+            }
+        }
+    }
+
+    fn show_file(&self, path: &Path) -> Result<(), OpenError> {
+        self.system.reveal(path).map_err(|_| {
+            log::warn!("the system could not show a file in its folder");
+            OpenError::FileFailed
+        })
+    }
+
+    /// Hands `job` to the service thread, unless `run` is over. The thread of a file asks for the
+    /// sender only here: one it kept would hold the service thread of an ended run.
+    fn send(&self, run: u64, job: Job) {
+        self.update(run, |inner| {
+            if let Some(jobs) = &inner.jobs {
+                let _ = jobs.send(job);
+            }
+        });
+    }
+
     /// Starts the service thread, which loads the usage from `usage_file` and scans.
     pub(crate) fn start(self: &Arc<Self>, usage_file: PathBuf) -> Result<()> {
         let (sender, jobs) = mpsc::channel();
@@ -258,12 +429,24 @@ impl Launcher {
             if lock(&self.inner).run != run {
                 return;
             }
-            match job {
-                Job::Scan => self.scan(run),
-                Job::Open(item, done) => {
-                    let _ = done.send(self.launch(run, usage_file, &item));
-                }
-                Job::Count(key) => self.count(run, usage_file, &key),
+            self.run_job(run, usage_file, job);
+        }
+    }
+
+    fn run_job(&self, run: u64, usage_file: &Path, job: Job) {
+        match job {
+            Job::Scan => self.scan(run),
+            Job::Open(item, done) => {
+                let _ = done.send(self.launch(run, usage_file, &item));
+            }
+            Job::Count(key) => self.count(run, usage_file, &key),
+            Job::Forget(key) => {
+                self.change_usage(run, usage_file, |usage| usage.forget(&key));
+            }
+            Job::ForgetFilesUnder(removed, still_chosen) => {
+                self.change_usage(run, usage_file, |usage| {
+                    usage.forget_files_under(&removed, &still_chosen)
+                });
             }
         }
     }
@@ -304,14 +487,22 @@ impl Launcher {
     /// Counts one use of `key` and saves the usage, unless `run` is over.
     fn count(&self, run: u64, usage_file: &Path, key: &str) {
         let now = self.unix_now();
+        self.change_usage(run, usage_file, |usage| {
+            usage.record(key, now);
+            true
+        });
+    }
+
+    /// Applies `change`, which tells whether it changed anything, and then saves the usage.
+    /// Nothing when `run` is over.
+    fn change_usage(&self, run: u64, usage_file: &Path, change: impl FnOnce(&mut Usage) -> bool) {
         {
             let _file = lock(&self.file);
             let usage = self.update(run, |inner| {
                 let usage = &mut Arc::make_mut(&mut inner.snapshot).usage;
-                usage.record(key, now);
-                usage.clone()
+                change(usage).then(|| usage.clone())
             });
-            let Some(usage) = usage else { return };
+            let Some(usage) = usage.flatten() else { return };
             if let Err(error) = usage.save(usage_file) {
                 log::error!("cannot save the app usage: {error:#}");
             }
@@ -333,6 +524,12 @@ impl Launcher {
     }
 }
 
+fn answered<T>(result: Result<T, OpenError>) -> FileOpening<T> {
+    let (done, opening) = oneshot::channel();
+    let _ = done.send(result);
+    opening
+}
+
 fn item(app: AppListing) -> Item {
     Item {
         source: SourceId::Apps,
@@ -348,7 +545,7 @@ pub(crate) mod tests {
     use crate::service::rank;
     use std::sync::Condvar;
     use std::time::Instant;
-    use toolcrab_core::testing::{TempDir, assert_mode};
+    use toolcrab_core::testing::{TempDir, assert_mode, capture_logs, logged};
 
     #[derive(Default)]
     pub(crate) struct World {
@@ -363,6 +560,21 @@ pub(crate) mod tests {
         pub refusal: Option<&'static str>,
         /// While true, a scan or a launch that began does not end.
         pub held: bool,
+        /// The answer about every file: it runs, or the kind of the error.
+        pub file_runs: Option<io::Result<bool>>,
+        /// Why no file is opened or shown.
+        pub file_refusal: Option<&'static str>,
+        /// The calls about files, those that failed too.
+        pub file_calls: Vec<(FileCall, PathBuf)>,
+        /// Such a call that began does not end.
+        pub file_held: Option<FileCall>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum FileCall {
+        Look,
+        Open,
+        Reveal,
     }
 
     pub(crate) const START: u64 = 1_800_000_000;
@@ -389,6 +601,20 @@ pub(crate) mod tests {
         fn wait_released(&self) -> MutexGuard<'_, World> {
             let world = self.0.0.lock().unwrap();
             self.0.1.wait_while(world, |world| world.held).unwrap()
+        }
+
+        fn file_call(&self, call: FileCall, path: &Path) -> MutexGuard<'_, World> {
+            self.set(|world| world.file_calls.push((call, path.into())));
+            let world = self.0.0.lock().unwrap();
+            let held = |world: &mut World| world.file_held == Some(call);
+            self.0.1.wait_while(world, held).unwrap()
+        }
+
+        fn act_on_file(&self, call: FileCall, path: &Path) -> Result<()> {
+            match self.file_call(call, path).file_refusal {
+                Some(reason) => anyhow::bail!("{}: {reason}", path.display()),
+                None => Ok(()),
+            }
         }
     }
 
@@ -418,6 +644,25 @@ pub(crate) mod tests {
                 Some(reason) => anyhow::bail!(reason),
                 None => Ok(()),
             }
+        }
+
+        fn file_runs(&self, path: &Path) -> io::Result<bool> {
+            match &self.file_call(FileCall::Look, path).file_runs {
+                None => Ok(false),
+                Some(Ok(runs)) => Ok(*runs),
+                Some(Err(error)) => {
+                    let text = format!("{}: {error}", path.display());
+                    Err(io::Error::new(error.kind(), text))
+                }
+            }
+        }
+
+        fn open_file(&self, path: &Path) -> Result<()> {
+            self.act_on_file(FileCall::Open, path)
+        }
+
+        fn reveal(&self, path: &Path) -> Result<()> {
+            self.act_on_file(FileCall::Reveal, path)
         }
     }
 
@@ -464,17 +709,8 @@ pub(crate) mod tests {
         /// Does what was asked for since the last call.
         pub(crate) fn work(&self) {
             for job in self.jobs.try_iter() {
-                match job {
-                    Job::Scan => self.launcher.scan(0),
-                    Job::Open(item, done) => {
-                        let file = self.dir.path().join("usage.json");
-                        let _ = done.send(self.launcher.launch(0, &file, &item));
-                    }
-                    Job::Count(key) => {
-                        let file = self.dir.path().join("usage.json");
-                        self.launcher.count(0, &file, &key);
-                    }
-                }
+                let file = self.dir.path().join("usage.json");
+                self.launcher.run_job(0, &file, job);
             }
         }
     }
@@ -531,6 +767,40 @@ pub(crate) mod tests {
             futures::executor::block_on(self.launcher.open(key)).expect("an answer")
         }
 
+        fn open_file(&self, path: impl AsRef<Path>) -> Result<FileOpened, OpenError> {
+            let opening = self.launcher.open_file(path.as_ref());
+            futures::executor::block_on(opening).expect("an answer")
+        }
+
+        fn reveal(&self, path: &str) -> Result<(), OpenError> {
+            let opening = self.launcher.reveal(Path::new(path));
+            futures::executor::block_on(opening).expect("an answer")
+        }
+
+        /// The calls about files since the last time.
+        fn file_calls(&self) -> Vec<FileCall> {
+            let mut calls = Vec::new();
+            self.system
+                .set(|world| calls = std::mem::take(&mut world.file_calls));
+            calls.into_iter().map(|(call, _)| call).collect()
+        }
+
+        fn wait_file_call(&self, call: FileCall) {
+            wait_for("the call", || {
+                let last = |world: &World| world.file_calls.last().map(|(last, _)| *last);
+                self.system.get(last) == Some(call)
+            });
+        }
+
+        /// Waits until the service thread did what it was asked before.
+        fn settle(&self) {
+            self.open("org.a.mail").unwrap();
+        }
+
+        fn saved(&self) -> Usage {
+            Usage::load(&self.file()).unwrap()
+        }
+
         /// The scans begun, once the thread has done all it was asked: a job for an unlisted
         /// key never reaches it, so an opening of a listed one marks the end.
         fn scans(&self) -> usize {
@@ -541,7 +811,10 @@ pub(crate) mod tests {
 
     impl Drop for Rig {
         fn drop(&mut self) {
-            self.system.set(|world| world.held = false);
+            self.system.set(|world| {
+                world.held = false;
+                world.file_held = None;
+            });
             self.launcher.stop();
         }
     }
@@ -766,6 +1039,224 @@ pub(crate) mod tests {
         assert_eq!(rig.count("org.a.mail"), 1);
         rig.open("org.a.mail").unwrap();
         assert_eq!(rig.count("org.a.mail"), 2);
+    }
+
+    const FILE: &str = "/docs/Plan.pdf";
+    const KEY: &str = "file:/docs/Plan.pdf";
+
+    #[test]
+    fn a_document_is_opened_and_counted_under_its_path() {
+        let rig = Rig::ready("launcher-file-open");
+        assert_eq!(rig.open_file(FILE), Ok(FileOpened::Opened));
+        let calls = rig.system.get(|world| world.file_calls.clone());
+        let path = PathBuf::from(FILE);
+        assert_eq!(
+            calls,
+            [(FileCall::Look, path.clone()), (FileCall::Open, path)]
+        );
+        wait_for("the count", || rig.count(KEY) == 1);
+        let used = rig.launcher.snapshot().usage.get(KEY).unwrap();
+        assert_eq!(used.last_used, START);
+        wait_for("the saved count", || rig.saved().get(KEY).is_some());
+        let usage = &rig.launcher.snapshot().usage;
+        assert_eq!(usage.files().collect::<Vec<_>>(), [Path::new(FILE)]);
+        assert_eq!(rig.titles(), ["Mail", "Zed"], "a file is no item");
+    }
+
+    #[test]
+    fn a_file_that_runs_or_may_run_is_shown_in_its_folder_and_never_opened() {
+        let rig = Rig::ready("launcher-file-runs");
+        let answers = [
+            Ok(true),
+            Err(io::ErrorKind::PermissionDenied.into()),
+            Err(io::ErrorKind::TimedOut.into()),
+        ];
+        for (answer, used) in answers.into_iter().zip(1..) {
+            rig.system.set(|world| world.file_runs = Some(answer));
+            assert_eq!(rig.open_file(FILE), Ok(FileOpened::ShownInFolder));
+            assert_eq!(rig.file_calls(), [FileCall::Look, FileCall::Reveal]);
+            wait_for("the count", || rig.count(KEY) == used);
+        }
+        rig.system.set(|world| world.file_refusal = Some("no"));
+        assert_eq!(rig.open_file(FILE), Err(OpenError::FileFailed));
+        assert_eq!(rig.file_calls(), [FileCall::Look, FileCall::Reveal]);
+        rig.settle();
+        assert_eq!(rig.count(KEY), 3, "a failure is not counted");
+    }
+
+    #[test]
+    fn a_gone_file_is_neither_opened_nor_shown_and_leaves_the_saved_usage() {
+        let rig = Rig::ready("launcher-file-gone");
+        let open = |rig: &Rig| rig.open_file(FILE).map(drop);
+        let reveal = |rig: &Rig| rig.reveal(FILE);
+        for ask in [&open as &dyn Fn(&Rig) -> _, &reveal] {
+            rig.system.set(|world| world.file_runs = None);
+            rig.open_file(FILE).unwrap();
+            rig.open_file("/docs/other").unwrap();
+            wait_for("the saved counts", || rig.saved().files().count() == 2);
+            rig.file_calls();
+
+            let gone = io::ErrorKind::NotFound.into();
+            rig.system.set(|world| world.file_runs = Some(Err(gone)));
+            assert_eq!(ask(&rig), Err(OpenError::FileGone));
+            assert_eq!(rig.file_calls(), [FileCall::Look]);
+            wait_for("the saved usage without it", || {
+                rig.saved().get(KEY).is_none()
+            });
+            assert_eq!(rig.count(KEY), 0);
+            assert!(rig.count("file:/docs/other") > 0);
+        }
+    }
+
+    #[test]
+    fn a_file_is_shown_on_request_and_that_is_no_use() {
+        let rig = Rig::ready("launcher-file-reveal");
+        for runs in [false, true] {
+            rig.system.set(|world| world.file_runs = Some(Ok(runs)));
+            assert_eq!(rig.reveal(FILE), Ok(()));
+            assert_eq!(rig.file_calls(), [FileCall::Look, FileCall::Reveal]);
+        }
+        rig.system.set(|world| world.file_refusal = Some("no"));
+        assert_eq!(rig.reveal(FILE), Err(OpenError::FileFailed));
+        rig.settle();
+        assert_eq!(rig.count(KEY), 0);
+    }
+
+    #[test]
+    fn no_error_and_no_log_line_tells_a_file_s_name_path_or_the_system_s_reason() {
+        capture_logs();
+        let rig = Rig::ready("launcher-file-private");
+        let path = "/Hushfolder/Hushname.pdf";
+        let mut texts = Vec::new();
+        for kind in [
+            None,
+            Some(io::ErrorKind::PermissionDenied),
+            Some(io::ErrorKind::NotFound),
+        ] {
+            rig.system.set(|world| {
+                world.file_runs = kind.map(|kind| Err(io::Error::new(kind, "Hushreason")));
+                world.file_refusal = Some("Hushreason");
+            });
+            for error in [
+                rig.open_file(path).unwrap_err(),
+                rig.reveal(path).unwrap_err(),
+            ] {
+                texts.push(format!("{error} {error:?}"));
+            }
+        }
+        let lines = logged();
+        for expected in [
+            "the system could not open a file",
+            "the system could not show a file in its folder",
+            "cannot tell whether a file runs: permission denied",
+        ] {
+            assert!(lines.iter().any(|line| line == expected), "{expected}");
+        }
+        for text in texts.iter().chain(&lines) {
+            assert!(!text.contains("Hush"), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_app_opens_while_a_file_opening_hangs() {
+        for call in [FileCall::Look, FileCall::Open, FileCall::Reveal] {
+            let rig = Rig::ready("launcher-file-hangs");
+            rig.system.set(|world| {
+                world.file_held = Some(call);
+                world.file_runs = Some(Ok(call == FileCall::Reveal));
+            });
+            let mut hanging = rig.launcher.open_file(Path::new(FILE));
+            rig.wait_file_call(call);
+            rig.open("org.a.mail").unwrap();
+            assert_eq!(rig.count("org.a.mail"), 1);
+            assert_eq!(hanging.try_recv(), Ok(None), "still hanging");
+        }
+    }
+
+    #[test]
+    fn a_file_opening_that_outlives_its_run_changes_nothing_in_the_next() {
+        for (call, result) in [
+            (FileCall::Look, Err(OpenError::NotRunning)),
+            (FileCall::Open, Ok(FileOpened::Opened)),
+        ] {
+            let rig = Rig::ready("launcher-file-restart");
+            rig.system.set(|world| world.file_held = Some(call));
+            let late = rig.launcher.open_file(Path::new(FILE));
+            rig.wait_file_call(call);
+            rig.launcher.stop();
+            rig.launcher.start(rig.file()).unwrap();
+            rig.wait_loaded();
+            rig.system.set(|world| world.file_held = None);
+            assert_eq!(futures::executor::block_on(late).unwrap(), result);
+            assert_eq!(rig.file_calls().last(), Some(&call), "nothing opened late");
+            rig.settle();
+            assert_eq!(rig.count(KEY), 0);
+            assert_eq!(rig.saved().get(KEY), None);
+            rig.open_file(FILE).unwrap();
+            wait_for("the count", || rig.count(KEY) == 1);
+        }
+    }
+
+    #[test]
+    fn a_late_answer_that_a_file_is_gone_forgets_nothing_in_the_next_run() {
+        let rig = Rig::ready("launcher-file-gone-late");
+        rig.open_file(FILE).unwrap();
+        wait_for("the saved count", || rig.saved().get(KEY).is_some());
+        rig.file_calls();
+        rig.system.set(|world| {
+            world.file_runs = Some(Err(io::ErrorKind::NotFound.into()));
+            world.file_held = Some(FileCall::Look);
+        });
+        let late = rig.launcher.open_file(Path::new(FILE));
+        rig.wait_file_call(FileCall::Look);
+        rig.launcher.stop();
+        rig.launcher.start(rig.file()).unwrap();
+        rig.wait_loaded();
+        rig.system.set(|world| world.file_held = None);
+        let gone = Err(OpenError::FileGone);
+        assert_eq!(futures::executor::block_on(late).unwrap(), gone);
+        rig.settle();
+        assert_eq!(rig.count(KEY), 1);
+    }
+
+    #[test]
+    fn while_off_no_file_is_touched() {
+        let rig = Rig::ready("launcher-file-off");
+        rig.launcher.stop();
+        assert_eq!(rig.open_file(FILE), Err(OpenError::NotRunning));
+        assert_eq!(rig.reveal(FILE), Err(OpenError::NotRunning));
+        assert!(rig.file_calls().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_unicode_opens_and_is_not_counted() {
+        use std::os::unix::ffi::OsStrExt;
+        let rig = Rig::ready("launcher-file-odd");
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/docs/\xff.pdf"));
+        assert_eq!(rig.open_file(path), Ok(FileOpened::Opened));
+        let (call, opened) = rig.system.get(|world| world.file_calls[1].clone());
+        assert_eq!((call, opened.as_path()), (FileCall::Open, path));
+        rig.settle();
+        assert_eq!(rig.launcher.snapshot().usage.files().count(), 0);
+    }
+
+    #[test]
+    fn the_files_of_a_removed_folder_leave_the_saved_usage() {
+        let rig = Rig::ready("launcher-file-forget");
+        for file in ["/a/do/x", "/a/doc/y"] {
+            rig.open_file(file).unwrap();
+        }
+        wait_for("the saved counts", || rig.saved().files().count() == 2);
+        let removed = Path::new("/a/do");
+        rig.launcher.forget_files_under(removed, &["/a".into()]);
+        rig.settle();
+        assert_eq!(rig.saved().files().count(), 2, "/a is still chosen");
+        rig.launcher.forget_files_under(removed, &["/b".into()]);
+        rig.settle();
+        let saved = rig.saved();
+        assert_eq!(saved.files().collect::<Vec<_>>(), [Path::new("/a/doc/y")]);
+        assert_eq!(saved, rig.launcher.snapshot().usage);
     }
 
     #[test]

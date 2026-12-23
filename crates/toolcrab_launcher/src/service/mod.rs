@@ -9,6 +9,8 @@ pub mod score;
 mod translit;
 pub mod usage;
 
+use std::path::Path;
+
 /// Where an item comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceId {
@@ -35,6 +37,15 @@ pub struct Item {
 /// The `Item::key` of the action `id`.
 pub fn action_key(id: &str) -> String {
     format!("action:{id}")
+}
+
+/// What the key of a file begins with; no `AppId` and no action has it.
+pub(crate) const FILE_KEY: &str = "file:";
+
+/// The key the uses of the file at `path` are counted under; `None` for a path that is not
+/// Unicode, whose uses are not counted.
+pub fn file_key(path: &Path) -> Option<String> {
+    path.to_str().map(|path| format!("{FILE_KEY}{path}"))
 }
 
 #[cfg(test)]

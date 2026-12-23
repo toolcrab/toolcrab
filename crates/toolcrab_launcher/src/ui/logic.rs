@@ -482,9 +482,13 @@ pub fn fails(result: &Result<(), OpenError>) -> Option<bool> {
     match result {
         Ok(()) => Some(false),
         Err(OpenError::NotRunning) => None,
-        Err(OpenError::Loading | OpenError::NotListed { .. } | OpenError::Failed { .. }) => {
-            Some(true)
-        }
+        Err(
+            OpenError::Loading
+            | OpenError::NotListed { .. }
+            | OpenError::Failed { .. }
+            | OpenError::FileGone
+            | OpenError::FileFailed,
+        ) => Some(true),
     }
 }
 

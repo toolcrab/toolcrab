@@ -1,11 +1,16 @@
-//! How often and when each item was opened, saved as one JSON file.
+//! How often and when each item and each file was opened, saved as one JSON file.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use toolcrab_core::VersionedFile;
+
+use super::FILE_KEY;
+
+/// The most files whose uses are kept.
+pub const MAX_FILES: usize = 500;
 
 const FILE: VersionedFile = VersionedFile {
     version: 1,
@@ -28,8 +33,8 @@ pub struct Used {
     pub last_used: u64,
 }
 
-/// The opens of all items by `Item::key`. An item that is gone keeps its entry: it may come
-/// back.
+/// The opens of all items by `Item::key` and of files by `file_key`. An app that is gone keeps
+/// its entry: it may come back. Of the files only the [`MAX_FILES`] used last are kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Usage {
     items: BTreeMap<String, Used>,
@@ -52,8 +57,12 @@ impl Usage {
         FILE.save(path, &file)
     }
 
-    /// Counts one open of `key` at `now` (unix seconds). The count stops at `u32::MAX`.
+    /// Counts one open of `key` at `now` (unix seconds). The count stops at `u32::MAX`. A new
+    /// file over [`MAX_FILES`] takes the place of the one used longest ago.
     pub fn record(&mut self, key: &str, now: u64) {
+        if key.starts_with(FILE_KEY) && !self.items.contains_key(key) {
+            self.make_room_for_a_file();
+        }
         let used = self.items.entry(key.to_string()).or_insert(Used {
             count: 0,
             last_used: now,
@@ -66,11 +75,57 @@ impl Usage {
     pub fn get(&self, key: &str) -> Option<Used> {
         self.items.get(key).copied()
     }
+
+    /// The paths of the files that were opened, in no useful order.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.items
+            .keys()
+            .filter_map(|key| key.strip_prefix(FILE_KEY))
+            .map(Path::new)
+    }
+
+    /// Drops the entry of `key`; false when there was none.
+    pub fn forget(&mut self, key: &str) -> bool {
+        self.items.remove(key).is_some()
+    }
+
+    /// Drops the files under the folder `removed` that are under none of `still_chosen`; false
+    /// when there were none. Compares whole path components and looks at no disk.
+    pub fn forget_files_under(&mut self, removed: &Path, still_chosen: &[PathBuf]) -> bool {
+        let before = self.items.len();
+        self.items.retain(|key, _| {
+            key.strip_prefix(FILE_KEY)
+                .map(Path::new)
+                .is_none_or(|file| {
+                    !file.starts_with(removed)
+                        || still_chosen.iter().any(|folder| file.starts_with(folder))
+                })
+        });
+        self.items.len() < before
+    }
+
+    fn make_room_for_a_file(&mut self) {
+        let mut files: Vec<(u64, String)> = self
+            .items
+            .iter()
+            .filter(|(key, _)| key.starts_with(FILE_KEY))
+            .map(|(key, used)| (used.last_used, key.clone()))
+            .collect();
+        let excess = (files.len() + 1).saturating_sub(MAX_FILES);
+        if excess == 0 {
+            return;
+        }
+        files.sort_unstable();
+        for (_, key) in &files[..excess] {
+            self.items.remove(key);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::{action_key, file_key};
     use toolcrab_core::testing::{TempDir, assert_mode};
 
     const FIXTURE: &str = include_str!("fixtures/usage_v1.json");
@@ -146,6 +201,87 @@ mod tests {
             json(FIXTURE),
             "every field of the file is read and written back"
         );
+    }
+
+    #[test]
+    fn the_file_used_longest_ago_makes_room_and_apps_and_actions_never_go() {
+        let mut usage = Usage::default();
+        for n in 0..MAX_FILES + 100 {
+            usage.record(&format!("app{n}"), 1);
+            usage.record(&action_key(&n.to_string()), 1);
+        }
+        let key = |n: usize| file_key(Path::new(&format!("/d/{n}"))).unwrap();
+        for n in 0..MAX_FILES {
+            usage.record(&key(n), 1000 + n as u64);
+        }
+        usage.record(&key(0), 9000);
+        assert_eq!(
+            usage.files().count(),
+            MAX_FILES,
+            "a known file needs no room"
+        );
+
+        usage.record(&key(MAX_FILES), 9001);
+        assert_eq!(usage.files().count(), MAX_FILES);
+        assert_eq!(usage.get(&key(1)), None, "used longest ago");
+        for kept in [0, 2, MAX_FILES] {
+            assert!(usage.get(&key(kept)).is_some(), "{kept}");
+        }
+        usage.record(&key(1), 5);
+        assert!(usage.get(&key(1)).is_some(), "the clock was moved back");
+        assert_eq!(usage.get(&key(2)), None);
+        assert_eq!(usage.items.len(), 2 * (MAX_FILES + 100) + MAX_FILES);
+    }
+
+    #[test]
+    fn a_saved_file_with_too_many_files_shrinks_at_the_next_new_one() {
+        let used = |last_used| Used {
+            count: 1,
+            last_used,
+        };
+        let mut usage = Usage {
+            items: (0..MAX_FILES as u64 + 7)
+                .map(|n| (format!("file:/d/{n}"), used(n)))
+                .collect(),
+        };
+        usage.record("file:/new", 9000);
+        assert_eq!(usage.files().count(), MAX_FILES);
+        assert_eq!(usage.get("file:/d/7"), None);
+        assert!(usage.get("file:/d/8").is_some());
+    }
+
+    #[test]
+    fn the_files_under_a_folder_are_forgotten_but_not_those_still_chosen() {
+        let mut full = Usage::default();
+        for key in [
+            "file:/a/do/x",
+            "file:/a/do/in/y",
+            "file:/a/doc/z",
+            "file:/b/x",
+            "/a/do/app",
+            "action:/a/do/x",
+        ] {
+            full.record(key, 1);
+        }
+        let left = |removed: &str, still_chosen: &[&str]| {
+            let mut usage = full.clone();
+            let still_chosen: Vec<_> = still_chosen.iter().map(PathBuf::from).collect();
+            let forgot = usage.forget_files_under(Path::new(removed), &still_chosen);
+            assert_eq!(forgot, usage != full);
+            assert!(usage.get("/a/do/app").is_some());
+            assert!(usage.get("action:/a/do/x").is_some());
+            let files = usage.files().map(|file| file.to_str().unwrap().to_string());
+            files.collect::<Vec<_>>()
+        };
+        assert_eq!(left("/a/do", &[]), ["/a/doc/z", "/b/x"]);
+        assert_eq!(left("/a/do", &["/b", "/a/d"]), ["/a/doc/z", "/b/x"]);
+        assert_eq!(left("/a/do", &["/a"]).len(), 4, "the outer one is chosen");
+        assert_eq!(
+            left("/a", &["/a/do/in"]),
+            ["/a/do/in/y", "/b/x"],
+            "the inner one is chosen"
+        );
+        assert_eq!(left("/c", &[]).len(), 4);
     }
 
     #[test]
