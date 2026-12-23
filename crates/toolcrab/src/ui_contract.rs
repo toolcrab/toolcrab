@@ -479,3 +479,45 @@ fn the_actions_run_commands_of_the_app_and_open_every_section_but_the_launchers(
         assert!(uis.actions(launcher, cx).is_empty(), "nothing runs");
     });
 }
+
+#[gpui::test]
+fn the_launcher_lists_every_action_but_the_media_buttons_and_the_mutes(
+    cx: &mut gpui::TestAppContext,
+) {
+    use toolcrab_ui::testing::{TestSettings, quiet_host};
+    const LEFT_OUT: [&str; 4] = [
+        "media.play_pause",
+        "media.next",
+        "audio.mute_all",
+        "audio.mic_mute",
+    ];
+    let commands: Vec<_> = crate::all_features()
+        .features
+        .iter()
+        .flat_map(|feature| feature.commands())
+        .collect();
+    for id in LEFT_OUT {
+        assert!(commands.iter().any(|command| command.name == id), "{id}");
+    }
+    let uis = crate::features::uis();
+    cx.update(|cx| {
+        cx.set_global(quiet_host());
+        cx.set_global(TestSettings(Default::default()));
+        cx.set_global(uis.clone());
+        let ids = |actions: Vec<toolcrab_ui::feature::Action>| -> Vec<String> {
+            actions.iter().map(|action| action.id.to_string()).collect()
+        };
+        let mut expected = ids(uis.actions(toolcrab_launcher::ID, cx));
+        // The mutes need an audio device, and macOS allows the media keys only with a permission.
+        if !toolcrab_platform::media_keys_need_accessibility()
+            || toolcrab_platform::accessibility_granted()
+        {
+            for id in ["media.play_pause", "media.next"] {
+                assert!(expected.iter().any(|given| given == id), "{id}");
+            }
+        }
+        expected.retain(|id| !LEFT_OUT.contains(&id.as_str()));
+        assert!(!expected.is_empty());
+        assert_eq!(ids(toolcrab_launcher::ui::offered(cx)), expected);
+    });
+}

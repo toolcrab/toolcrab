@@ -12,11 +12,10 @@ pre-release.
 - Apps: a new tab with the installed apps, the most used first. Type a few letters (a small typo
   is fine) and press Enter to open one. `toolcrab launcher list` and `toolcrab launcher open` do
   the same in a terminal. Agents may list the apps but never open one.
-- Apps: Toolcrab's own actions stand next to the apps: mute the sound or the microphone, keep
-  awake, start a timer, pick a colour, play the next track, start a dictation, open a module and
-  more. A click or Enter runs one; a switch such as Keep awake shows its state and leaves the
-  list open. All, Apps and Actions under the search field choose what is listed. Only you can run
-  an action from the list, never an agent.
+- Apps: Toolcrab's own actions stand next to the apps: keep awake, start a timer, pick a colour,
+  start a dictation, open a module and more. A click or Enter runs one; a switch such as Keep
+  awake shows its state and leaves the list open. All, Apps and Actions under the search
+  field choose what is listed. Only you can run an action from the list, never an agent.
 - Apps: a microphone button in the search field takes one spoken phrase as the search text, when
   Dictation is on and its speech model is downloaded. It opens nothing by itself.
 - Apps: a button with a magnifying glass opens the launcher window in the centre of the screen. It

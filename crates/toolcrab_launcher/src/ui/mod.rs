@@ -91,11 +91,22 @@ pub fn init(cx: &mut App) {
     }
 }
 
-/// The actions the section offers now; none without a registry.
-fn offered(cx: &App) -> Vec<Action> {
-    cx.try_global::<UiRegistry>()
-        .map(|uis| uis.actions(crate::ID, cx))
-        .unwrap_or_default()
+/// Actions of the features that the section leaves out; their own sections have a button for each.
+const LEFT_OUT: [&str; 4] = [
+    "media.play_pause",
+    "media.next",
+    "audio.mute_all",
+    "audio.mic_mute",
+];
+
+/// The actions the section offers now, without those of `LEFT_OUT`; none without a registry.
+pub fn offered(cx: &App) -> Vec<Action> {
+    let Some(uis) = cx.try_global::<UiRegistry>() else {
+        return Vec::new();
+    };
+    let mut actions = uis.actions(crate::ID, cx);
+    actions.retain(|action| !LEFT_OUT.contains(&action.id.as_ref()));
+    actions
 }
 
 /// What the user ran from the launcher.
@@ -2477,6 +2488,45 @@ mod tests {
         rig.keys("enter");
         assert!(rig.state().2.is_empty());
         assert!(rig.ran().is_empty() && rig.launched().is_empty());
+    }
+
+    #[gpui::test]
+    fn the_media_buttons_and_the_mutes_are_never_listed_nor_found(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-left-out", Presentation::Window, cx);
+        rig.fake(|fake| {
+            fake.offered = vec![
+                action("media.play_pause", "Play / pause", None),
+                action("media.next", "Next track after a pause", None),
+                action("audio.mute_all", "Mute the sound", Some(false)),
+                action("audio.mic_mute", "Mute the microphone", Some(false)),
+                action("fake.kept", "Mute or pause a track", None),
+            ];
+        });
+        for id in [
+            "media.play_pause",
+            "media.next",
+            "audio.mute_all",
+            "audio.mic_mute",
+            "fake.kept",
+        ] {
+            rig.service.launcher.count_action(id);
+        }
+        rig.work();
+        rig.reopen();
+        let kept = ["action:fake.kept"];
+        let shown = rig.state().2;
+        assert_eq!(shown[..1], kept, "the most used");
+        assert_eq!(shown[1..], ALL);
+        rig.click_chip(Filter::Actions);
+        assert_eq!(rig.state().2, kept);
+        for text in ["mute", "pause", "track"] {
+            rig.window.simulate_input(text);
+            for filter in [Filter::All, Filter::Actions] {
+                rig.click_chip(filter);
+                assert_eq!(rig.state().2, kept, "{text}, {filter:?}");
+            }
+            rig.keys("escape");
+        }
     }
 
     #[gpui::test]
