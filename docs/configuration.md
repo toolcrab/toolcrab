@@ -145,9 +145,13 @@ files = false                  # search the names of the files in the folders be
                                # it is off (the default) no folder is read
 folders = ["/Users/me/Documents"]   # those folders, as absolute paths; none by default. A
                                # removed one takes the opened files in it out of
-                               # launcher/usage.json. On Windows write paths in single
-                               # quotes: 'C:\Users\me\Documents'. An agent can read both
-                               # settings but not change them
+                               # launcher/usage.json: at once, or when the launcher is
+                               # turned on again. One removed while the app is closed (or
+                               # with the launcher off until the app closes) does so only
+                               # when files are searched and every folder left in the list
+                               # can be read. On Windows write paths in single quotes:
+                               # 'C:\Users\me\Documents'. An agent can read both settings
+                               # but not change them
 
 [popover]
 quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]

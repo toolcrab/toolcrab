@@ -101,6 +101,20 @@ impl Usage {
         self.items.len() < before
     }
 
+    /// Drops the files that are under one of `removed` and under none of `kept`; false when there
+    /// were none. Compares as [`Usage::forget_files_outside`] does.
+    pub fn forget_files_under(&mut self, removed: &[PathBuf], kept: &[PathBuf]) -> bool {
+        let before = self.items.len();
+        self.items.retain(|key, _| {
+            let Some(file) = key.strip_prefix(FILE_KEY).map(Path::new) else {
+                return true;
+            };
+            let is_under = |folders: &[PathBuf]| folders.iter().any(|dir| file.starts_with(dir));
+            !is_under(removed) || is_under(kept)
+        });
+        self.items.len() < before
+    }
+
     fn make_room_for_a_file(&mut self) {
         let mut files: Vec<(u64, String)> = self
             .items
@@ -275,6 +289,43 @@ mod tests {
         assert_eq!(left(&["/a/do/in", "/b"]), ["/a/do/in/y", "/b/x"]);
         assert!(left(&["/a/d", "/c"]).is_empty());
         assert!(left(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_files_under_a_removed_folder_are_forgotten_unless_another_one_covers_them() {
+        let all = ["/a/do/in/y", "/a/do/x", "/a/doc/z", "/real/r"];
+        let mut full = Usage::default();
+        for file in all {
+            full.record(&format!("file:{file}"), 1);
+        }
+        for key in ["/a/do/app", "action:/a/do/x"] {
+            full.record(key, 1);
+        }
+        type Paths<'a> = &'a [&'a str];
+        let cases: [(&str, Paths, Paths, Paths); 8] = [
+            ("removed", &["/a/do"], &[], &["/a/doc/z", "/real/r"]),
+            ("nothing removed", &[], &[], &all),
+            ("never opened", &["/a/d", "/c"], &[], &all),
+            ("the outer one stays", &["/a/do"], &["/a"], &all),
+            (
+                "the inner one stays",
+                &["/a"],
+                &["/a/do/in"],
+                &["/a/do/in/y", "/real/r"],
+            ),
+            ("listed again", &["/a/do/"], &["/a/do"], &all),
+            ("a link and its target", &["/link", "/real"], &[], &all[..3]),
+            ("a kept link", &["/real"], &["/link", "/real"], &all),
+        ];
+        for (case, removed, kept, left) in cases {
+            let paths = |of: &[&str]| of.iter().map(PathBuf::from).collect::<Vec<_>>();
+            let mut usage = full.clone();
+            let forgot = usage.forget_files_under(&paths(removed), &paths(kept));
+            assert_eq!(forgot, usage != full, "{case}");
+            assert_eq!(usage.files().collect::<Vec<_>>(), paths(left), "{case}");
+            assert!(usage.get("/a/do/app").is_some(), "{case}");
+            assert!(usage.get("action:/a/do/x").is_some(), "{case}");
+        }
     }
 
     #[test]

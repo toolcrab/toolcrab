@@ -561,9 +561,15 @@ per tile in the launcher window (`Layout::List`). The hotkey toggles that window
   once, as a whole, and a late one is dropped. A new index starts no search. A file that is gone
   (`forget`) stays out until its folder has been read again.
   The settings reach `Files::set_folders` at the start of the app and at every change; `Files`
-  keeps them while the module is off. After each plan the usage loses the files that are under no
-  chosen folder (a linked folder counts as its target), but nothing while one of the folders
-  cannot be looked at, as on an unplugged disk, or while the search is off with folders chosen.
+  keeps them while the module is off. A folder that is gone from the list takes its files out of
+  the usage at once, also while the search is off or another folder cannot be looked at; when the
+  module is off, at its next start. Files that a folder still in the list covers stay. A linked
+  folder counts as its target too, once a look has found it since the app started. A list that
+  cannot be read removes nothing.
+  After each plan the usage also loses the files that are under no chosen folder, but nothing
+  while one of the folders cannot be looked at, as on an unplugged disk, or while the search is
+  off with folders chosen. Only this finds a folder removed while the app was closed, or while the
+  module was off when the app closed before the next start of the module.
 - **Escape** ends the listening first, then clears the text, then closes.
 
 **Widget panels** (`widgets.rs`). One widget set and one view serve two places: the island
@@ -1425,7 +1431,7 @@ History and logs are data or state, never config.
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `clipboard/history.json`, `images/`, `rich/` | History, images as PNG, RTF / HTML formatting |
 | `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: the app's own preset id or `custom`, absent while it follows the master; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0) by `AppId` (defaults left out); at the top `master_equalizer` (absent when flat) and `master_equalizer_custom` (absent when all 0) |
-| `launcher/usage.json` (state) | How often and when last each app was opened from Toolcrab and each action was run from the launcher, by `AppId` or `action:<id>`; an app or action that is gone keeps its entry. Also each file opened from it, by `file:` and its path (at most 500), until its folder is removed from `[launcher] folders` |
+| `launcher/usage.json` (state) | How often and when last each app was opened from Toolcrab and each action was run from the launcher, by `AppId` or `action:<id>`; an app or action that is gone keeps its entry. Also each file opened from it, by `file:` and its path (at most 500), until its folder is removed from `[launcher] folders`; after a removal while the app was closed or the module off until the app closed, until the next search in which every listed folder can be read |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 | `dictation/` | One folder per dictation, plus language, tags, replacements, voice phrases, text actions |

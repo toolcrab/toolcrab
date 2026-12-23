@@ -83,6 +83,7 @@ pub struct FolderStatus {
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 type OnPlaces = Box<dyn Fn(Vec<PathBuf>) + Send + Sync>;
+type OnRemoved = Box<dyn Fn(Vec<PathBuf>, Vec<PathBuf>) + Send + Sync>;
 
 /// One chosen folder.
 struct Folder {
@@ -208,8 +209,14 @@ impl Planning {
 struct Inner {
     /// The feature is on.
     running: bool,
-    /// What [`Files::set_folders`] was given last, also while the feature is off.
+    /// What [`Files::set_folders`] was given last, also while the feature is off. The list stays
+    /// over [`Files::set_folders_unknown`].
     wanted: (bool, Vec<PathBuf>),
+    /// Gone from `wanted`, but [`Files::with_on_removed`] was not told yet: the feature is off.
+    removed: Vec<PathBuf>,
+    /// `Look::Folder::path` of the last look that found the folder, by chosen path. It stays while
+    /// the folder is in `wanted` or `removed`, also when the search is off.
+    places: HashMap<PathBuf, PathBuf>,
     /// Raised by every start, stop and change of the folders: a plan made before is void.
     version: u64,
     folders: Vec<Folder>,
@@ -235,6 +242,28 @@ impl Inner {
         self.folders
             .iter_mut()
             .find(|folder| folder.chosen == chosen)
+    }
+
+    /// Compares with the list given before and not with `folders`, which is empty also when the
+    /// search or the feature is off.
+    fn replace_wanted(&mut self, folders: Vec<PathBuf>) {
+        let before = std::mem::replace(&mut self.wanted.1, folders);
+        self.removed.extend(before);
+        let wanted = &self.wanted.1;
+        self.removed.retain(|folder| !wanted.contains(folder));
+    }
+
+    /// `folders`, and the known places of those that have another one. No relative path: files are
+    /// never listed under one, and the empty path would stand for every file.
+    fn with_places(&self, folders: &[PathBuf]) -> Vec<PathBuf> {
+        let mut paths = folders.to_vec();
+        for place in folders.iter().filter_map(|folder| self.places.get(folder)) {
+            if !paths.contains(place) {
+                paths.push(place.clone());
+            }
+        }
+        paths.retain(|path| path.is_absolute());
+        paths
     }
 
     /// Removes the parts that no folder owns, and those of folders whose files are in the part of
@@ -317,6 +346,8 @@ pub struct Files {
     on_change: Mutex<Option<OnChange>>,
     /// [`Files::with_on_places`].
     on_places: Option<OnPlaces>,
+    /// [`Files::with_on_removed`].
+    on_removed: Option<OnRemoved>,
     /// How long a look, a plan and a walk may give no sign of life.
     silence: Duration,
     quick: Duration,
@@ -338,6 +369,7 @@ impl Files {
             changed: Condvar::new(),
             on_change: Mutex::default(),
             on_places: None,
+            on_removed: None,
             silence: SILENCE,
             quick: QUICK,
             progress: PROGRESS,
@@ -355,6 +387,24 @@ impl Files {
         hook: impl Fn(Vec<PathBuf>) + Send + Sync + 'static,
     ) -> Self {
         self.on_places = Some(Box::new(hook));
+        self
+    }
+
+    /// With a hook that gets the folders gone from the list of [`Files::set_folders`], and those
+    /// still in it: at once, whatever the state of the others and also when the search is off, or
+    /// at the next start when the feature is off. Each folder comes as it was chosen, and also as
+    /// the path under which its files are listed, for a link its target, when a look has found it
+    /// since the app started.
+    ///
+    /// Without that look a removed link does not name its target, so the files there stay until
+    /// the hook of [`Files::with_on_places`] runs next; and a link still in the list does not protect
+    /// its target from the removal of a folder around it. Runs under the lock of this service, as
+    /// that one does.
+    pub(crate) fn with_on_removed(
+        mut self,
+        hook: impl Fn(Vec<PathBuf>, Vec<PathBuf>) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_removed = Some(Box::new(hook));
         self
     }
 
@@ -399,17 +449,32 @@ impl Files {
     /// forgotten at once; when off, all are and nothing is read. A path given twice counts once.
     /// While the feature is off they are only kept: each start reads the last ones given.
     pub fn set_folders(self: &Arc<Self>, on: bool, folders: Vec<PathBuf>) {
+        self.change(on, Some(folders));
+    }
+
+    /// For when the list of the folders cannot be read: the search is off, but no folder counts as
+    /// removed. The next list is compared with the last known one.
+    pub(crate) fn set_folders_unknown(self: &Arc<Self>) {
+        self.change(false, None);
+    }
+
+    /// [`Files::set_folders`]; without `folders` the last ones stay.
+    fn change(self: &Arc<Self>, on: bool, folders: Option<Vec<PathBuf>>) {
         let mut chosen: Vec<PathBuf> = Vec::new();
-        for folder in folders.iter().filter(|_| on) {
-            if !chosen.contains(folder) {
-                chosen.push(folder.clone());
-            }
-        }
         {
             let mut inner = lock(&self.inner);
-            inner.wanted = (on, folders);
+            inner.wanted.0 = on;
+            if let Some(folders) = folders {
+                inner.replace_wanted(folders);
+            }
             if !inner.running {
                 return;
+            }
+            self.tell_removed(&mut inner);
+            for folder in inner.wanted.1.iter().filter(|_| on) {
+                if !chosen.contains(folder) {
+                    chosen.push(folder.clone());
+                }
             }
             if on && chosen.is_empty() {
                 self.tell_places(Vec::new());
@@ -496,13 +561,13 @@ impl Files {
 
     /// Reads the folders last given to [`Files::set_folders`], if any.
     pub(crate) fn start(self: &Arc<Self>) {
-        let (on, folders) = {
+        let on = {
             let mut inner = lock(&self.inner);
             inner.running = true;
             inner.version += 1;
-            inner.wanted.clone()
+            inner.wanted.0
         };
-        self.set_folders(on, folders);
+        self.change(on, None);
     }
 
     /// Forgets the files and, until the next start, the folders, without waiting for a look or a
@@ -539,6 +604,21 @@ impl Files {
         if let Some(on_places) = &self.on_places {
             on_places(places);
         }
+    }
+
+    fn tell_removed(&self, inner: &mut Inner) {
+        let removed = std::mem::take(&mut inner.removed);
+        if removed.is_empty() {
+            return;
+        }
+        if let Some(on_removed) = &self.on_removed {
+            on_removed(
+                inner.with_places(&removed),
+                inner.with_places(&inner.wanted.1),
+            );
+        }
+        let wanted = &inner.wanted.1;
+        inner.places.retain(|chosen, _| wanted.contains(chosen));
     }
 
     /// Makes sure that the worker sees what was asked.
@@ -612,6 +692,11 @@ impl Files {
             let mut inner = lock(&self.inner);
             if inner.version != version {
                 return;
+            }
+            for (chosen, look) in looks.iter() {
+                if let Look::Folder { path, .. } = look {
+                    inner.places.insert(chosen.clone(), path.clone());
+                }
             }
             match plan {
                 Some(plan) => {

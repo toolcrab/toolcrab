@@ -149,6 +149,11 @@ enum Job {
     Forget(String),
     /// Drops the files that are under none of these folders.
     ForgetFilesOutside(Vec<PathBuf>),
+    /// Drops the files that are under one of the `removed` folders and under none of `kept`.
+    ForgetFilesUnder {
+        removed: Vec<PathBuf>,
+        kept: Vec<PathBuf>,
+    },
 }
 
 #[derive(Default)]
@@ -315,6 +320,15 @@ impl Launcher {
         }
     }
 
+    /// Drops from the usage the files that are under one of the `removed` folders and under none of
+    /// `kept`. Unlike [`Launcher::forget_files_outside`] it needs no knowledge of the other
+    /// folders. Looks at no disk. Nothing while the feature is off.
+    pub(crate) fn forget_files_under(&self, removed: Vec<PathBuf>, kept: Vec<PathBuf>) {
+        if let Some(jobs) = &lock(&self.inner).jobs {
+            let _ = jobs.send(Job::ForgetFilesUnder { removed, kept });
+        }
+    }
+
     /// Runs `work` with the current run and `path` on a thread of its own, which is never joined.
     fn on_file_thread<T: Send + 'static>(
         self: &Arc<Self>,
@@ -446,6 +460,11 @@ impl Launcher {
             Job::ForgetFilesOutside(folders) => {
                 self.change_usage(run, usage_file, |usage| {
                     usage.forget_files_outside(&folders)
+                });
+            }
+            Job::ForgetFilesUnder { removed, kept } => {
+                self.change_usage(run, usage_file, |usage| {
+                    usage.forget_files_under(&removed, &kept)
                 });
             }
         }

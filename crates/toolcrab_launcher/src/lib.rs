@@ -57,11 +57,11 @@ fn folder_list<'de, D: serde::Deserializer<'de>>(
 
 impl LauncherSettings {
     /// Gives `files` the folders to search. An empty list goes to it as if the search were on:
-    /// it reads nothing, and the usage loses the files of the folders the user removed.
+    /// it reads nothing, and the usage loses all files. Without a list nothing leaves the usage.
     fn apply(self, files: &Arc<Files>) {
         match self.folders {
             Some(folders) => files.set_folders(self.files || folders.is_empty(), folders),
-            None => files.set_folders(false, Vec::new()),
+            None => files.set_folders_unknown(),
         }
     }
 }
@@ -134,9 +134,10 @@ impl LauncherFeature {
 
     fn with_system_and_disk(system: Box<dyn System>, disk: Box<dyn Disk>) -> Self {
         let launcher = Arc::new(Launcher::new(system));
-        let usage = launcher.clone();
-        let files =
-            Files::new(disk).with_on_places(move |places| usage.forget_files_outside(places));
+        let (outside, under) = (launcher.clone(), launcher.clone());
+        let files = Files::new(disk)
+            .with_on_places(move |places| outside.forget_files_outside(places))
+            .with_on_removed(move |removed, kept| under.forget_files_under(removed, kept));
         let files = Arc::new(files);
         Self {
             file_search: Arc::new(FileSearch::new(launcher.clone(), files.clone())),
@@ -734,6 +735,70 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_removed_while_the_search_is_off_leaves_the_usage() {
+        let mut rig = FolderRig::new("removed-search-off", &["a", "b", "c"]);
+        rig.on();
+        rig.choose(true, &["a", "b", "c"]);
+        rig.wait_states(&[Ready, Ready, Ready]);
+        rig.open_all();
+        rig.choose(false, &["a", "b", "c"]);
+        rig.choose(false, &["b", "c"]);
+        rig.settle();
+        assert_eq!(rig.used(), ["b", "c"]);
+
+        rig.feature.stop();
+        rig.choose(false, &["c"]);
+        assert_eq!(rig.used(), ["b", "c"], "the feature is off");
+        rig.on();
+        rig.settle();
+        assert_eq!(rig.used(), ["c"]);
+        assert!(rig.states().is_empty(), "no folder was looked at");
+    }
+
+    #[test]
+    fn folders_that_cannot_be_read_from_the_settings_are_not_removed_ones() {
+        let mut rig = FolderRig::new("unknown", &["a", "b"]);
+        rig.on();
+        rig.choose(true, &["a", "b"]);
+        rig.wait_states(&[Ready, Ready]);
+        rig.open_all();
+        let unknown = LauncherSettings {
+            files: true,
+            ..Default::default()
+        };
+        unknown.apply(&rig.feature.files);
+        rig.settle();
+        assert_eq!(rig.used(), ["a", "b"]);
+        assert!(rig.states().is_empty(), "nothing is searched");
+        rig.feature.stop();
+        rig.on();
+        rig.settle();
+        assert_eq!(rig.used(), ["a", "b"], "after a new start");
+        rig.choose(false, &["a"]);
+        rig.settle();
+        assert_eq!(rig.used(), ["a"], "compared with the last known list");
+    }
+
+    #[test]
+    fn a_removed_folder_inside_a_chosen_one_keeps_its_files_in_the_usage() {
+        let mut rig = FolderRig::new("removed-inner", &["a", "a/in", "b"]);
+        rig.on();
+        rig.choose(true, &["a", "a/in", "b"]);
+        let inside = FolderState::Inside(rig.dir.join("a"));
+        rig.wait_states(&[Ready, inside, Ready]);
+        rig.open_all();
+        let all = rig.used();
+        assert!(all.contains(&"in".to_string()));
+        rig.choose(false, &["a", "a/in", "b"]);
+        rig.choose(false, &["a", "b"]);
+        rig.settle();
+        assert_eq!(rig.used(), all);
+        rig.choose(false, &["b"]);
+        rig.settle();
+        assert_eq!(rig.used(), ["b"]);
+    }
+
+    #[test]
     fn only_a_removed_folder_leaves_the_usage_not_a_search_that_is_off() {
         let mut rig = FolderRig::new("removed-live", &["a", "b"]);
         rig.on();
@@ -775,27 +840,59 @@ mod tests {
         wait_for("the usage", || rig.used() == ["b"]);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn nothing_leaves_the_usage_while_a_chosen_folder_is_out_of_reach() {
-        let mut rig = FolderRig::new("unplugged", &["disk", "kept", "removed"]);
-        rig.choose(true, &["disk", "kept", "removed"]);
+    fn a_link_removed_while_the_search_is_off_takes_the_files_of_its_target() {
+        let mut rig = FolderRig::new("linked-off", &["target", "b"]);
+        std::os::unix::fs::symlink(rig.dir.join("target"), rig.dir.join("link")).unwrap();
+        // As the walk of the link spells it, so its removal alone would take the files.
+        let target = std::fs::canonicalize(rig.dir.join("target")).unwrap();
         rig.on();
-        rig.wait_states(&[Ready, Ready, Ready]);
+        rig.choose(true, &["link", target.to_str().unwrap(), "b"]);
+        let same = FolderState::SameAs(rig.dir.join("link"));
+        rig.wait_states(&[Ready, same, Ready]);
         rig.open_all();
-        let all = ["disk", "kept", "removed"];
-        for state in [NotConnected, NotAnswering, NotDownloaded] {
-            rig.feature.stop();
+        rig.choose(false, &["link", "b"]);
+        rig.settle();
+        assert_eq!(rig.used(), ["b", "target"], "the link still leads there");
+        rig.choose(false, &["b"]);
+        rig.settle();
+        assert_eq!(rig.used(), ["b"]);
+    }
+
+    #[test]
+    fn only_a_removed_folder_leaves_the_usage_while_another_is_out_of_reach() {
+        for (name, state) in [
+            ("unplugged", NotConnected),
+            ("silent", NotAnswering),
+            ("in-the-cloud", NotDownloaded),
+        ] {
+            let mut rig = FolderRig::new(name, &["disk", "kept", "live", "stopped"]);
+            rig.choose(true, &["disk", "kept", "live", "stopped"]);
+            rig.on();
+            rig.wait_states(&[Ready, Ready, Ready, Ready]);
+            rig.open_all();
             rig.disk
                 .set(|world| world.unusable = vec![("disk", state.clone())]);
+            rig.feature.files.refresh_now();
+            rig.wait_states(&[state.clone(), Ready, Ready, Ready]);
+            assert_eq!(rig.used(), ["disk", "kept", "live", "stopped"], "{state:?}");
+
+            rig.choose(true, &["disk", "kept", "stopped"]);
+            rig.settle();
+            assert_eq!(rig.used(), ["disk", "kept", "stopped"], "{state:?}");
+
+            rig.feature.stop();
             rig.choose(true, &["disk", "kept"]);
             rig.on();
             rig.wait_states(&[state.clone(), Ready]);
-            assert_eq!(rig.used(), all, "{state:?}");
+            assert_eq!(rig.used(), ["disk", "kept"], "{state:?}");
+
+            rig.disk.set(|world| world.unusable.clear());
+            rig.feature.files.refresh_now();
+            rig.wait_states(&[Ready, Ready]);
+            assert_eq!(rig.used(), ["disk", "kept"], "the disk is back");
         }
-        rig.disk.set(|world| world.unusable.clear());
-        rig.feature.files.refresh_now();
-        rig.wait_states(&[Ready, Ready]);
-        assert_eq!(rig.used(), ["disk", "kept"], "the disk is back");
     }
 
     #[test]

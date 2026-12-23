@@ -553,6 +553,100 @@ fn a_removed_folder_and_off_drop_the_files_at_once() {
     assert_eq!(rig.names(), ["x"]);
 }
 
+type Told = Arc<Mutex<Vec<(Vec<PathBuf>, Vec<PathBuf>)>>>;
+
+/// A rig, and what the hook for removed folders was given.
+fn rig_told(name: &str, paths: &[&str]) -> (Rig, Told) {
+    let mut rig = Rig::new(name, LONG, paths);
+    let told = Told::default();
+    let telling = told.clone();
+    rig.idle().on_removed = Some(Box::new(move |removed, kept| {
+        lock(&telling).push((removed, kept));
+    }));
+    (rig, told)
+}
+
+#[test]
+fn a_removed_folder_is_told_at_once_whatever_the_others_do() {
+    let (rig, told) = rig_told("files-told", &["a/x", "b/x", "c/x"]);
+    let [a, b, c] = ["a", "b", "c"].map(|name| rig.dir.join(name));
+    let take = || std::mem::take(&mut *lock(&told));
+    rig.disk
+        .set(|world| world.unusable = vec![("c", NotConnected)]);
+    rig.read(&["a", "b", "c"]);
+    assert_eq!(rig.states(), [Ready, Ready, NotConnected]);
+    assert!(take().is_empty());
+    rig.choose(&["b", "c"]);
+    assert_eq!(take(), [(vec![a], vec![b.clone(), c.clone()])]);
+    rig.files.set_folders(false, vec![b.clone(), c.clone()]);
+    assert!(take().is_empty(), "off");
+    rig.files.set_folders(false, vec![c.clone()]);
+    assert_eq!(take(), [(vec![b], vec![c.clone()])], "while it is off");
+    rig.files.set_folders(false, vec![]);
+    assert_eq!(take(), [(vec![c], vec![])], "the last one");
+}
+
+#[test]
+fn a_change_that_removes_no_folder_tells_none() {
+    let (rig, told) = rig_told("files-not-told", &["a/x", "b/x"]);
+    let [a, b] = ["a", "b"].map(|name| rig.dir.join(name));
+    let with_slash = rig.dir.join("a/");
+    rig.read(&["a", "b", "a"]);
+    rig.files.set_folders(true, vec![b.clone(), a.clone()]);
+    rig.files.set_folders(true, vec![b.clone(), with_slash]);
+    rig.files.set_folders(false, vec![b.clone(), a.clone()]);
+    rig.files.set_folders_unknown();
+    assert!(rig.files.folders().is_empty());
+    rig.files.stop();
+    rig.files.set_folders_unknown();
+    rig.files.start();
+    assert!(lock(&told).is_empty());
+    rig.files.set_folders(true, vec![a.clone()]);
+    assert_eq!(*lock(&told), [(vec![b], vec![a])], "the last known list");
+}
+
+#[test]
+fn a_folder_removed_while_the_feature_is_off_is_told_at_the_start() {
+    let (rig, told) = rig_told("files-told-late", &["a/x", "b/x", "c/x"]);
+    let [a, b, c] = ["a", "b", "c"].map(|name| rig.dir.join(name));
+    rig.read(&["a", "b", "c"]);
+    rig.files.stop();
+    rig.choose(&["b", "c"]);
+    rig.choose(&["c"]);
+    rig.choose(&["b", "c"]);
+    assert!(lock(&told).is_empty());
+    rig.files.start();
+    assert_eq!(*lock(&told), [(vec![a], vec![b, c])], "b was listed again");
+    rig.files.stop();
+    rig.files.start();
+    assert_eq!(lock(&told).len(), 1, "told once");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_told_with_its_target() {
+    let (rig, told) = rig_told("files-told-link", &["a/x", "b/x"]);
+    let [link, b] = ["link", "b"].map(|name| rig.dir.join(name));
+    std::os::unix::fs::symlink(rig.dir.join("a"), &link).unwrap();
+    let Look::Folder { path: target, .. } = roots::look(&link) else {
+        panic!("the link leads to a folder");
+    };
+    rig.read(&["link", "b"]);
+    rig.files.set_folders(false, vec![link.clone()]);
+    rig.files.set_folders(false, vec![]);
+    let both = vec![link, target];
+    assert_eq!(*lock(&told), [(vec![b], both.clone()), (both, vec![])]);
+}
+
+#[test]
+fn an_empty_path_in_the_list_stands_for_no_file() {
+    let (rig, told) = rig_told("files-told-empty", &["a/x"]);
+    let a = rig.dir.join("a");
+    rig.files.set_folders(false, vec!["".into(), a.clone()]);
+    rig.files.set_folders(false, vec![a.clone()]);
+    assert_eq!(*lock(&told), [(vec![], vec![a])]);
+}
+
 #[test]
 fn a_folder_that_cannot_be_used_keeps_its_files() {
     let rig = Rig::new("files-unusable", LONG, &["a/x"]);
