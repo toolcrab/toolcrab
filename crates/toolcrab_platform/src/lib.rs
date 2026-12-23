@@ -26,6 +26,7 @@ mod double_tap;
 pub mod equalizer;
 mod file_runs;
 mod geometry;
+mod hidden;
 mod hotkey;
 pub mod keeper;
 mod launch;
@@ -34,6 +35,7 @@ pub mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod media;
+mod network;
 pub mod os_words;
 mod own_program;
 pub mod own_windows;
@@ -74,7 +76,8 @@ pub use capabilities::{
     on_capabilities_changed,
 };
 pub use cloud::{
-    forbid_downloads_on_this_thread, is_cloud_only, macos_cloud_only, windows_cloud_only,
+    forbid_downloads_on_this_thread, is_cloud_only, is_cloud_only_by_path, macos_cloud_only,
+    windows_cloud_only, windows_cloud_only_by_path,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};
@@ -85,6 +88,7 @@ pub use geometry::{
     click_anchor, display_holding, display_under, near_caret, near_selection, preferred_side,
     pushed_in, within_reach,
 };
+pub use hidden::{is_marked_hidden, macos_marked_hidden, windows_marked_hidden};
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
     HotkeysStatus, Key, KeySide, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one,
@@ -99,6 +103,7 @@ pub use launch::{
 pub use login_item::{
     LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
 };
+pub use network::{is_network_folder, linux_network_folder, windows_network_folder};
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program, own_appimage};
 pub use process::{

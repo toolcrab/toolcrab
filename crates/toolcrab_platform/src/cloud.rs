@@ -25,6 +25,18 @@ pub fn is_cloud_only(metadata: &Metadata) -> bool {
     }
 }
 
+/// `is_cloud_only` for metadata read by path (`std::fs::metadata`), not from a listing. On Windows
+/// it can miss a folder that only a listing marks.
+pub fn is_cloud_only_by_path(metadata: &Metadata) -> bool {
+    #[cfg(target_os = "windows")]
+    return windows_cloud_only_by_path(std::os::windows::fs::MetadataExt::file_attributes(
+        metadata,
+    ));
+
+    #[cfg(not(target_os = "windows"))]
+    is_cloud_only(metadata)
+}
+
 /// `is_cloud_only` for the `st_flags` of a macOS `stat`.
 pub fn macos_cloud_only(st_flags: u32) -> bool {
     const SF_DATALESS: u32 = 0x4000_0000;
@@ -34,8 +46,14 @@ pub fn macos_cloud_only(st_flags: u32) -> bool {
 /// `is_cloud_only` for the file attributes of a Windows folder listing.
 pub fn windows_cloud_only(attributes: u32) -> bool {
     const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    attributes & RECALL_ON_OPEN != 0 || windows_cloud_only_by_path(attributes)
+}
+
+/// `is_cloud_only_by_path` for Windows file attributes: outside a listing the bit of
+/// `RECALL_ON_OPEN` means "has extended attributes".
+pub fn windows_cloud_only_by_path(attributes: u32) -> bool {
     const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-    attributes & (RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+    attributes & RECALL_ON_DATA_ACCESS != 0
 }
 
 /// Forbids macOS to download cloud-only items for the calling thread, until the thread ends:
@@ -92,10 +110,28 @@ mod tests {
     }
 
     #[test]
+    fn windows_by_path_trusts_only_recall_on_data_access() {
+        for (attributes, cloud) in [
+            (0x0040_0010, true),
+            (0x0044_0010, true),
+            (0x0004_0010, false),
+            (0x10, false),
+        ] {
+            assert_eq!(
+                windows_cloud_only_by_path(attributes),
+                cloud,
+                "{attributes:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn a_local_file_and_folder_are_not_cloud_only() {
         let folder = env!("CARGO_MANIFEST_DIR");
         for path in [folder.to_owned(), format!("{folder}/Cargo.toml")] {
-            assert!(!is_cloud_only(&std::fs::metadata(&path).unwrap()), "{path}");
+            let metadata = std::fs::metadata(&path).unwrap();
+            assert!(!is_cloud_only(&metadata), "{path}");
+            assert!(!is_cloud_only_by_path(&metadata), "{path}");
         }
     }
 }
