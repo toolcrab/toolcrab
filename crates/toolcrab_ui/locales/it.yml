@@ -1920,6 +1920,10 @@ launcher:
     files_no_date: "Senza data"
     files_all_times: "Tutte le date"
     files_only_these: "%{heading}. Mostra solo questi"
+    files_number:
+      one: "%{count} file"
+      many: "%{count} file"
+      other: "%{count} file"
     files_month_year: "%{month} %{year}"
     files_month:
       january: "Gennaio"

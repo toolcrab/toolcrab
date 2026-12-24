@@ -236,7 +236,8 @@ impl FileRig {
         self.rig.advance(OPEN_GUARD);
     }
 
-    /// Where the row of the file `name` is drawn, or its `part`: "-text", "-cloud" or "-reveal".
+    /// Where the row of the file `name` is drawn, or its `part`: "-text", "-number", "-folder",
+    /// "-cloud" or "-reveal".
     fn drawn(&mut self, name: &str, part: &str) -> Option<Bounds<Pixels>> {
         let id = self.view(|view| {
             let tile = view.tiles.iter().find(|tile| tile.title == name);
@@ -1771,4 +1772,133 @@ fn the_controls_of_the_times_have_their_names_in_every_language() {
     }
     let only = super::super::files::only_these_label("December, 124", "en");
     assert_eq!(only, "December, 124. Show only these");
+}
+
+/// The number of files [`FileRig::list_mass`] makes.
+const MASS: usize = 24;
+
+impl FileRig {
+    /// Makes `MASS` files of one minute in the folder `name` of the chosen one, lists them under
+    /// the chip `Files` and gives the name of the file their row shows.
+    #[track_caller]
+    fn list_mass(&mut self, name: &str) -> String {
+        std::fs::create_dir_all(self.dir.join("docs").join(name)).unwrap();
+        for number in 0..MASS {
+            self.make_newest(&format!("{name}/Report {number}.png"));
+        }
+        self.refresh_folders();
+        self.settle_disk();
+        self.rig.click_chip(Filter::Files);
+        self.rig.window.simulate_input("report");
+        self.wait("the mass", |rig| rig.mass().is_some());
+        self.settle();
+        self.rig.advance(OPEN_GUARD);
+        assert_eq!(self.titles().len(), 1 + REPORTS.len());
+        self.mass().unwrap()
+    }
+
+    /// The name of the file whose row is drawn as a mass.
+    fn mass(&mut self) -> Option<String> {
+        self.view(|view| {
+            let tile = view.tiles.iter().find(|tile| tile.mass().is_some())?;
+            assert_eq!(tile.mass().unwrap().count, MASS);
+            Some(tile.title.clone())
+        })
+    }
+
+    fn mark_in_cloud(&mut self, name: &str) {
+        let view = self.rig.view.clone();
+        view.update(&mut self.rig.window, |view, cx| {
+            let tile = view.tiles.iter_mut().find(|tile| tile.title == name);
+            if let TileKind::File(file) = &mut tile.expect("listed").kind {
+                Arc::make_mut(file).is_cloud_only = true;
+            }
+            cx.notify();
+        });
+        self.rig.window.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_mass_of_files_has_its_number_and_no_cloud_and_is_a_plain_file_under_all(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-files-mass", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass("clone");
+    rig.mark_in_cloud(&best);
+    let number = rig.drawn(&best, "-number").expect("drawn");
+    let folder = rig.drawn(&best, "-folder").expect("drawn");
+    assert!(number.right() < folder.left() && number.top() == folder.top());
+    assert_eq!(rig.drawn(&best, "-cloud"), None);
+    assert!(rig.drawn(&best, "-reveal").is_some());
+    assert_eq!(rig.drawn(REPORTS[0], "-number"), None);
+
+    rig.rig.click_chip(Filter::All);
+    rig.wait("all matches", |rig| {
+        let titles = rig.titles();
+        titles.contains(&"Reports".into()) && titles.contains(&best)
+    });
+    assert_eq!(rig.mass(), None);
+    rig.mark_in_cloud(&best);
+    assert!(rig.drawn(&best, "-folder").is_some());
+    assert_eq!(rig.drawn(&best, "-number"), None);
+    assert!(rig.drawn(&best, "-cloud").is_some());
+}
+
+#[gpui::test]
+fn a_mass_of_files_keeps_its_height_and_its_number_in_every_language(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-mass-height", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass("long folder ".repeat(12).trim());
+    for language in &i18n::LANGUAGES {
+        let mut widths = Vec::new();
+        for (layout, width) in [
+            (Layout::Grid, 1600.0),
+            (Layout::Grid, 308.0),
+            (Layout::List, 308.0),
+            (Layout::Grid, 80.0),
+        ] {
+            let at = format!("{} in {layout:?} at {width}", language.code);
+            let view = rig.rig.view.clone();
+            view.update(&mut rig.rig.window, |view, cx| {
+                view.layout = layout;
+                cx.set_global(ShownLocale(language.code));
+                cx.notify();
+            });
+            rig.rig.window.simulate_resize(size(px(width), px(700.0)));
+            rig.rig.window.run_until_parked();
+            rig.redraw();
+            let row = rig.drawn(&best, "").expect("drawn");
+            assert_eq!(row.size, size(px(width), px(logic::FILE_HEIGHT)), "{at}");
+            if width < 100.0 {
+                // The icon and the button leave no room for text.
+                continue;
+            }
+            let text = rig.drawn(&best, "-text").expect("drawn");
+            let number = rig.drawn(&best, "-number").expect("drawn");
+            let folder = rig.drawn(&best, "-folder").expect("drawn");
+            for part in [number, folder] {
+                let is_beside = part.left() >= text.left() && part.right() <= text.right();
+                let is_inside = part.top() >= text.top() && part.bottom() <= text.bottom();
+                assert!(is_beside && is_inside, "{at}: {part:?} in {text:?}");
+            }
+            assert!(number.right() < folder.left(), "{at}");
+            assert!(folder.size.width > px(20.0), "{at}: {folder:?}");
+            widths.push(number.size.width);
+        }
+        assert!(widths[0] > px(20.0), "{}", language.code);
+        let is_whole = widths.iter().all(|width| *width == widths[0]);
+        assert!(is_whole, "{}: the path is cut first", language.code);
+    }
+}
+
+#[gpui::test]
+fn enter_on_a_mass_of_files_still_opens_the_file_it_shows(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-mass-open", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass("clone");
+    let path = format!("clone/{best}");
+    rig.select(&best);
+    rig.rig.keys("enter");
+    rig.wait("Enter", |rig| !rig.called(FileCall::Open).is_empty());
+    assert_eq!(rig.called(FileCall::Open), [path], "it does not spread yet");
+    assert_eq!(rig.failure(), None);
 }

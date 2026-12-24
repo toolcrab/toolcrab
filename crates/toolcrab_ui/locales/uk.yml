@@ -1963,6 +1963,11 @@ launcher:
     files_no_date: "Без дати"
     files_all_times: "За весь час"
     files_only_these: "%{heading}. Показати лише ці"
+    files_number:
+      one: "%{count} файл"
+      few: "%{count} файли"
+      many: "%{count} файлів"
+      other: "%{count} файлу"
     files_month_year: "%{month} %{year}"
     files_month:
       january: "Січень"

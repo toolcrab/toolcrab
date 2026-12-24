@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use toolcrab_ui::feature::Action;
 use toolcrab_ui::phrase::Mic;
-use toolcrab_ui::{Lucide, Presentation, t, tokens};
+use toolcrab_ui::{Lucide, Presentation, i18n, key, t, tokens};
 
 use super::card;
 use super::times::{Period, Times};
@@ -16,7 +16,7 @@ use crate::LauncherSettings;
 use crate::service::files::find::{Only, score_paths};
 use crate::service::files::kind::FileKind;
 use crate::service::files::roots::FolderState;
-use crate::service::files::search::{FileResults, FileRow};
+use crate::service::files::search::{FileResults, FileRow, Mass};
 use crate::service::files::service::FolderStatus;
 use crate::service::launcher::{OpenError, Snapshot};
 use crate::service::score::{Query, Score, score_prepared};
@@ -186,6 +186,15 @@ impl Tile {
             TileKind::Action(action) => Some(action),
             TileKind::App | TileKind::File(_) => None,
         }
+    }
+
+    /// The mass of files it is drawn as; `None` where files stand among other matches, as each is
+    /// drawn as itself there.
+    pub fn mass(&self) -> Option<&Mass> {
+        let TileKind::File(file) = &self.kind else {
+            return None;
+        };
+        self.heading.and(file.mass.as_ref())
     }
 
     /// The word under its title: a toggle's state.
@@ -785,8 +794,56 @@ pub fn phrase_height(lines: usize) -> f32 {
     lines as f32 * PHRASE_LINE_HEIGHT
 }
 
+/// What the row of a file shows beside the path of its folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileText {
+    /// The name of the file; of a mass that of its folder.
+    pub name: String,
+    /// How many files a mass has, in words.
+    pub number: Option<String>,
+}
+
+impl FileText {
+    /// That of `file`, the one of `tile`, in `locale`.
+    pub fn of(tile: &Tile, file: &FileRow, locale: &str) -> Self {
+        let Some(mass) = tile.mass() else {
+            return Self {
+                name: file.name.clone(),
+                number: None,
+            };
+        };
+        let key = key!("launcher.section.files_number");
+        Self {
+            name: folder_name(&file.folder).into(),
+            number: Some(i18n::plural_in(locale, key, mass.count as u64, &[])),
+        }
+    }
+
+    /// What assistive tools read.
+    pub fn label(&self) -> String {
+        match &self.number {
+            Some(number) => format!("{}, {number}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// The last part of the path `folder`; the whole of a root, which has no name.
+fn folder_name(folder: &str) -> &str {
+    let name = Path::new(folder).file_name();
+    name.and_then(|name| name.to_str()).unwrap_or(folder)
+}
+
+/// The icon of the row of `file`, the one of `tile`.
+pub fn row_icon(tile: &Tile, file: &FileRow) -> Lucide {
+    match tile.mass() {
+        Some(_) => Lucide::Folder,
+        None => file_icon(file),
+    }
+}
+
 /// The icon of `file`, by what its name and its entry tell.
-pub fn file_icon(file: &FileRow) -> Lucide {
+fn file_icon(file: &FileRow) -> Lucide {
     match file.kind {
         _ if file.is_folder => Lucide::Folder,
         FileKind::Folder => Lucide::Folder,
@@ -941,6 +998,7 @@ mod tests {
     use toolcrab_ui::feature::{Run, Toggle};
 
     use super::*;
+    use crate::service::files::find::MassKey;
     use crate::service::files::kind::FileKind;
     use crate::service::fold::fold;
     use crate::service::score::score_file;
@@ -2481,6 +2539,104 @@ mod tests {
         assert_eq!(package(FileKind::Other), Lucide::Package.path());
         let known = package(FileKind::Document);
         assert_eq!(known, Lucide::FileText.path(), "a known kind says more");
+    }
+
+    /// The answer to "report" with one row, a mass of `count` files in `folder` whose best one is
+    /// "report 7.png".
+    fn mass_answer(folder: &str, count: usize) -> FileAnswer {
+        let mut answer = answer("report", &["report 7.png"]);
+        let row = &mut Arc::make_mut(&mut answer.results).rows[0];
+        row.folder = folder.into();
+        row.kind = FileKind::Image;
+        let key = MassKey {
+            folder: folder.into(),
+            minute: 0,
+        };
+        row.mass = Some(Mass { key, count });
+        answer
+    }
+
+    /// The only tile of `answer` under `filter`, with the texts and the icon of its row.
+    fn only_row(answer: &FileAnswer, filter: Filter, locale: &str) -> (Tile, FileText, Lucide) {
+        let tiles = shown(&[], answer, filter, "report");
+        let tile = tiles.into_iter().find(|tile| tile.group == Group::Files);
+        let tile = tile.expect("a file");
+        let TileKind::File(file) = &tile.kind else {
+            panic!("no file: {tile:?}")
+        };
+        let (text, icon) = (FileText::of(&tile, file, locale), row_icon(&tile, file));
+        (tile, text, icon)
+    }
+
+    #[test]
+    fn a_mass_of_files_is_its_folder_with_their_number_among_files_alone() {
+        let answer = mass_answer("/work/clone", 240);
+        let (tile, text, icon) = only_row(&answer, Filter::Files, "en");
+        assert_eq!(tile.mass().map(|mass| mass.count), Some(240));
+        assert_eq!(text.name, "clone");
+        assert_eq!(text.number.as_deref(), Some("240 files"));
+        assert_eq!(text.label(), "clone, 240 files");
+        assert_eq!(icon.path(), Lucide::Folder.path());
+
+        let (tile, text, icon) = only_row(&answer, Filter::All, "en");
+        assert_eq!(tile.mass(), None);
+        assert_eq!((text.name.as_str(), &text.number), ("report 7.png", &None));
+        assert_eq!(text.label(), "report 7.png");
+        assert_eq!(icon.path(), Lucide::FileImage.path());
+    }
+
+    #[test]
+    fn a_mass_in_a_root_or_in_a_folder_with_an_odd_name_has_a_name() {
+        for (folder, name) in [
+            ("/", "/"),
+            ("/work/clone/", "clone"),
+            ("/work/\u{fffd}\u{fffd}", "\u{fffd}\u{fffd}"),
+            ("", ""),
+        ] {
+            let (_, text, _) = only_row(&mass_answer(folder, 21), Filter::Files, "en");
+            assert_eq!(text.name, name, "{folder:?}");
+            assert_eq!(text.label(), format!("{name}, 21 files"));
+        }
+    }
+
+    #[test]
+    fn the_number_of_a_mass_reads_right_in_every_language() {
+        let number = |locale: &str, count| {
+            let (_, text, _) = only_row(&mass_answer("/d", count), Filter::Files, locale);
+            text.number.expect("a number")
+        };
+        for language in &i18n::LANGUAGES {
+            for count in [1, 2, 5, 21, 240] {
+                let text = number(language.code, count);
+                let word = text.strip_prefix(&count.to_string());
+                let word = word.unwrap_or_else(|| panic!("{}: {text:?}", language.code));
+                let is_word = !word.trim().is_empty() && !word.contains(['%', '_', '.']);
+                assert!(is_word, "{}: {text:?}", language.code);
+            }
+            if language.code != "en" {
+                let text = number(language.code, 240);
+                assert_ne!(text, "240 files", "{}", language.code);
+            }
+        }
+        for (locale, expected) in [
+            (
+                "en",
+                ["1 file", "2 files", "5 files", "21 files", "240 files"],
+            ),
+            (
+                "ru",
+                ["1 файл", "2 файла", "5 файлов", "21 файл", "240 файлов"],
+            ),
+            (
+                "uk",
+                ["1 файл", "2 файли", "5 файлів", "21 файл", "240 файлів"],
+            ),
+        ] {
+            assert_eq!(
+                [1, 2, 5, 21, 240].map(|count| number(locale, count)),
+                expected
+            );
+        }
     }
 
     /// The answer to "report" on 24 December 2026 with these files, best first; each period counts

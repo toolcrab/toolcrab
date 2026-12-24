@@ -1871,6 +1871,9 @@ launcher:
     files_no_date: "Tarihsiz"
     files_all_times: "Tüm zamanlar"
     files_only_these: "%{heading}. Yalnızca bunları göster"
+    files_number:
+      one: "%{count} dosya"
+      other: "%{count} dosya"
     files_month_year: "%{month} %{year}"
     files_month:
       january: "Ocak"

@@ -16,7 +16,9 @@ use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_platform::utc_offset;
 use toolcrab_ui::{Lucide, host, i18n, key, labelled_icon_button, t, tokens};
 
-use super::logic::{self, FileAnswer, FileHeading, FileState, Layout, Row, Tile, TileKind};
+use super::logic::{
+    self, FileAnswer, FileHeading, FileState, FileText, Layout, Row, Tile, TileKind,
+};
 use super::times::{self, Period, Times};
 use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
 use crate::service::files::find::{Only, Spans};
@@ -130,8 +132,8 @@ impl LauncherSection {
         .detach();
     }
 
-    /// The row of the file at `index`, the same in both layouts but for the sizes that match the
-    /// apps beside it. `last`: no row follows.
+    /// The row of the file or the mass of files at `index`, the same in both layouts but for the
+    /// sizes that match the apps beside it. `last`: no row follows.
     pub(super) fn render_file(
         &self,
         index: usize,
@@ -143,6 +145,8 @@ impl LauncherSection {
             return div().into_any_element();
         };
         let id = format!("launcher-{:?}-{}", tile.group, tile.key);
+        let shown = FileText::of(&tile, file, &super::shown_locale(cx));
+        let label = shown.label();
         let theme = cx.theme();
         let (hover, outline) = (theme.list_hover, theme.foreground);
         let (icon_width, name_size, name_line) = match self.layout {
@@ -154,11 +158,11 @@ impl LauncherSection {
             .w(px(icon_width))
             .justify_center()
             .child(
-                Icon::from(logic::file_icon(file))
+                Icon::from(logic::row_icon(&tile, file))
                     .size(px(KIND_ICON_SIZE))
                     .text_color(theme.muted_foreground),
             );
-        let whole = format!("{}\n{}", file.name, file.folder);
+        let whole = format!("{label}\n{}", file.folder);
         let text = v_flex()
             .debug_selector(|| format!("{id}-text"))
             .id(SharedString::from(format!("{id}-text")))
@@ -170,21 +174,38 @@ impl LauncherSection {
                     .line_height(px(name_line))
                     .text_size(px(name_size))
                     .truncate()
-                    .child(file.name.clone()),
+                    .child(shown.name),
             )
             .child(
                 div()
+                    .flex()
+                    .gap_2()
                     .h(px(FOLDER_LINE))
                     .line_height(px(FOLDER_LINE))
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(file.folder.clone()),
+                    .children(shown.number.map(|number| {
+                        div()
+                            .debug_selector(|| format!("{id}-number"))
+                            .flex_none()
+                            .max_w_full()
+                            .truncate()
+                            .child(number)
+                    }))
+                    .child(
+                        div()
+                            .debug_selector(|| format!("{id}-folder"))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(file.folder.clone()),
+                    ),
             )
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&whole)).build(window, cx)
             });
-        let cloud = file.is_cloud_only.then(|| {
+        let has_cloud = file.is_cloud_only && tile.mass().is_none();
+        let cloud = has_cloud.then(|| {
             let (mark, name) = (format!("{id}-cloud"), t!("launcher.section.in_cloud"));
             div()
                 .debug_selector(|| mark.clone())
@@ -205,7 +226,7 @@ impl LauncherSection {
             .debug_selector(|| id.clone())
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
-            .aria_label(tile.label())
+            .aria_label(label)
             .w_full()
             .h(px(logic::FILE_HEIGHT))
             .map(|this| match self.layout {

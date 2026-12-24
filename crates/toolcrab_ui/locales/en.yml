@@ -1898,6 +1898,9 @@ launcher:
     files_no_date: "No date"
     files_all_times: "All times"
     files_only_these: "%{heading}. Show only these"
+    files_number:
+      one: "%{count} file"
+      other: "%{count} files"
     files_month_year: "%{month} %{year}"
     files_month:
       january: "January"
