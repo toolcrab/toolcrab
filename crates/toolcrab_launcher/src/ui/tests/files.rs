@@ -201,7 +201,7 @@ impl FileRig {
         self.wait(&format!("{expected:?}"), |rig| rig.titles() == expected);
     }
 
-    fn view<R>(&mut self, read: impl FnOnce(&LauncherSection) -> R) -> R {
+    pub(super) fn view<R>(&mut self, read: impl FnOnce(&LauncherSection) -> R) -> R {
         self.rig.window.read(|cx| read(self.rig.view.read(cx)))
     }
 
@@ -1452,7 +1452,7 @@ impl FileRig {
 
     /// Whether the shown answer is that to the newest request, made for `period` or for all, and
     /// for the stretch of time that is wanted.
-    fn is_answered(&mut self, period: Option<Period>) -> bool {
+    pub(super) fn is_answered(&mut self, period: Option<Period>) -> bool {
         self.view(|view| {
             let (answer, results) = (&view.answer, &view.answer.results);
             let span = period.and_then(|period| answer.times.span(period));
@@ -4613,7 +4613,7 @@ impl FileRig {
     }
 
     /// Reads the folder again and lets the section take the end of the reading.
-    fn read_new_files(&mut self) {
+    pub(super) fn read_new_files(&mut self) {
         self.refresh_folders();
         self.settle_disk();
         self.settle();
@@ -4838,8 +4838,8 @@ fn without_a_search_a_phrase_chooses_no_time_and_keeps_its_kind(cx: &mut TestApp
 }
 
 const UNDERSTOOD: &str = "launcher-understood";
-const KIND_CHIP: &str = "launcher-understood-kind";
-const TIME_CHIP: &str = "launcher-understood-time";
+pub(super) const KIND_CHIP: &str = "launcher-understood-kind";
+pub(super) const TIME_CHIP: &str = "launcher-understood-time";
 
 impl FileRig {
     /// The text of each chip of what was understood and whether it is filled, from the left; that
@@ -5468,4 +5468,45 @@ fn a_click_on_a_stretch_of_time_takes_its_words_for_a_name(cx: &mut TestAppConte
     assert_eq!(rig.bounds(UNDERSTOOD), None);
     rig.wait("the answer", |rig| rig.is_answered(None));
     assert_eq!(rig.titles(), [named]);
+}
+
+#[gpui::test]
+fn the_way_back_from_a_mass_leads_to_the_stretch_of_time_it_was_chosen_in(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-stretch-mass", cx);
+    std::fs::create_dir(rig.dir.join("docs").join("clone")).unwrap();
+    for number in 0..MASS {
+        rig.make_newer(&format!("clone/Shot {number}.png"), NOW - DAY - 2);
+    }
+    rig.read_new_files();
+    rig.type_stretch(WEEK);
+    rig.rig.advance(OPEN_GUARD);
+    let week = Some(("Past 7 days".into(), true));
+    let stretch = rig.between();
+    let (all, rows, bars) = (rig.titles(), rig.file_rows(), rig.counted_bars());
+    let best = rig.mass().expect("listed");
+    assert_eq!(all, [REPORT_PDF, INVOICE_PDF, REPORT_TXT, &best]);
+    let counts = [
+        (Period::Today, 1, false),
+        (Period::Yesterday, 2 + MASS, false),
+    ];
+    assert_eq!(bars, counts);
+
+    // Its row is below the others, and out of view.
+    rig.select(&best);
+    rig.spread(&best);
+    assert!(rig.titles().iter().all(|title| title.starts_with("Shot ")));
+    let number = rig.view(|view| view.answer.count("", FileHeading::Mass));
+    assert_eq!(number, Some(MASS));
+    assert!(rig.bounds("launcher-heading-Mass-count").is_some());
+    assert_eq!(rig.understood().pop(), week);
+    assert!(rig.bounds(MASS_BACK).is_some());
+    assert_eq!(rig.view(|view| view.way_back_label("en")), "Back");
+    assert_eq!((rig.only(), rig.between()), (None, stretch));
+
+    rig.click_drawn(MASS_BACK);
+    rig.wait("the stretch", |rig| rig.is_answered(None));
+    rig.assert_no_mass("the way back");
+    assert_eq!((rig.titles(), rig.file_rows()), (all, rows));
+    assert_eq!((rig.counted_bars(), rig.between()), (bars, stretch));
+    assert_eq!((rig.understood().pop(), rig.text().as_str()), (week, WEEK));
 }

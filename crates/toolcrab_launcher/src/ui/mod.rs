@@ -1557,6 +1557,7 @@ mod tests {
 
     mod card;
     mod files;
+    mod scenarios;
 
     /// The language of the filter chips and the first-run card in one test.
     pub(super) struct ShownLocale(pub &'static str);
