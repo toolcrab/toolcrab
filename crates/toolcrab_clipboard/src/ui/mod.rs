@@ -1228,14 +1228,24 @@ fn look_at_files<V: 'static>(
     }
 }
 
-/// Opens an entry's file in its default app, or shows several files in the file manager.
+/// Opens an entry's file in its default app, or shows several files in the file manager. On a
+/// thread of its own: the system may take seconds to answer.
 fn open_entry(target: &OpenTarget) {
-    let result = match target {
-        OpenTarget::Open(path) => toolcrab_platform::open_file(path),
-        OpenTarget::Reveal(paths) => toolcrab_platform::reveal_files(paths),
-    };
-    if let Err(error) = result {
-        log::error!("cannot open the entry: {error:#}");
+    let target = target.clone();
+    let started = std::thread::Builder::new()
+        .name("clipboard-open".into())
+        .spawn(move || {
+            let result = match &target {
+                OpenTarget::Open(path) => toolcrab_platform::open_file(path),
+                OpenTarget::Reveal(paths) => toolcrab_platform::reveal_files(paths),
+            };
+            // The error's text may hold a path.
+            if result.is_err() {
+                log::error!("cannot open the entry");
+            }
+        });
+    if let Err(error) = started {
+        log::error!("cannot open the entry: {}", error.kind());
     }
 }
 
