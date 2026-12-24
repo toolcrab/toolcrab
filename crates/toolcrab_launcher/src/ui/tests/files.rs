@@ -145,7 +145,12 @@ impl FileRig {
 
     /// Makes `name` in the chosen folder, newer than `REPORTS`, so it goes first.
     fn make_newest(&self, name: &str) {
-        let date = std::time::UNIX_EPOCH + Duration::from_secs(4_100_000_000);
+        self.make_newer(name, 0);
+    }
+
+    /// As [`FileRig::make_newest`], `minutes` later: many files of one minute share a row.
+    fn make_newer(&self, name: &str, minutes: u64) {
+        let date = std::time::UNIX_EPOCH + Duration::from_secs(4_100_000_000 + 60 * minutes);
         let file = std::fs::File::create(self.dir.join("docs").join(name)).unwrap();
         file.set_modified(date).unwrap();
     }
@@ -1675,7 +1680,7 @@ fn a_heading_with_the_keyboard_that_leaves_the_view_or_the_list_loses_no_key(
 ) {
     let mut rig = FileRig::open("launcher-files-heading-focus", &FEW_APPS, true, false, cx);
     for number in 10..50 {
-        rig.make_newest(&format!("Report {number}.txt"));
+        rig.make_newer(&format!("Report {number}.txt"), number);
     }
     rig.refresh_folders();
     rig.settle_disk();

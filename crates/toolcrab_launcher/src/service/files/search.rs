@@ -14,7 +14,7 @@ use super::super::launcher::Launcher;
 use super::super::rank::weight;
 use super::super::score::Score;
 use super::super::usage::Used;
-use super::find::{Hit, Only, Spans, find, time_of};
+use super::find::{Hit, MassKey, Only, Spans, find, time_of};
 use super::kind::FileKind;
 use super::service::Files;
 use super::{Entry, FileIndex, RootFiles};
@@ -49,6 +49,18 @@ pub struct FileRow {
     pub score: Score,
     /// `None` when it was never opened from Toolcrab.
     pub used: Option<Used>,
+    /// Set when the row stands for a mass of files and shows its best one.
+    pub mass: Option<Mass>,
+}
+
+/// Many matching files of one folder and minute, in one [`FileRow`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mass {
+    /// For [`Only::Mass`], which gives them a row each.
+    pub key: MassKey,
+    /// How many they are, with the one shown. Those opened before are not among them: each has a
+    /// row of its own.
+    pub count: usize,
 }
 
 impl FileRow {
@@ -69,6 +81,7 @@ impl FileRow {
             size: entry.size(),
             score: hit.score,
             used: used.get(path.as_path()).copied(),
+            mass: (hit.mass).and_then(|count| MassKey::of(entry).map(|key| Mass { key, count })),
             path,
         }
     }
@@ -94,15 +107,19 @@ pub struct FileResults {
 }
 
 impl FileResults {
-    /// Takes out the rows of the files that are `gone`, and those files out of the counts.
+    /// Takes out the rows of the files that are `gone`, and those files out of the counts. The row of
+    /// a mass stays, for the files that are left in it.
     fn leave_out(&mut self, gone: impl Fn(&Path) -> bool) {
         let counts = &mut self.counts;
-        self.rows.retain(|row| {
-            let is_gone = gone(&row.path);
-            if is_gone {
-                counts[row.span] -= 1;
+        self.rows.retain_mut(|row| {
+            if !gone(&row.path) {
+                return true;
             }
-            !is_gone
+            counts[row.span] -= 1;
+            if let Some(mass) = &mut row.mass {
+                mass.count -= 1;
+            }
+            row.mass.is_some()
         });
     }
 }
@@ -219,9 +236,10 @@ impl FileSearch {
     }
 
     /// For a file that turned out to be gone (`OpenError::FileGone`): takes its row out of the
-    /// published answer and out of its count; the answer keeps its generation and text because it
-    /// still answers the same request. A file without a row there stays counted in it. Later
-    /// searches leave the file out until its chosen folder has been read again. Looks at no disk.
+    /// published answer and the file out of its count; the answer keeps its generation and text
+    /// because it still answers the same request. A row that stands for a mass stays and counts one
+    /// file less. A file without a row there stays counted in it. Later searches leave the file out
+    /// until its chosen folder has been read again. Looks at no disk.
     pub fn forget(&self, path: &Path) {
         {
             let mut inner = lock(&self.inner);
@@ -237,8 +255,9 @@ impl FileSearch {
                 .filter(|part| path.starts_with(part.root()))
                 .max_by_key(|part| part.root().components().count());
             let part = part.map(Arc::downgrade).unwrap_or_default();
-            inner.gone.insert(path.to_path_buf(), part);
-            if !inner.results.rows.iter().any(|row| row.path == path) {
+            let known = inner.gone.insert(path.to_path_buf(), part);
+            // The row of a mass may still show it.
+            if known.is_some() || !inner.results.rows.iter().any(|row| row.path == path) {
                 return;
             }
             let results = Arc::make_mut(&mut inner.results);

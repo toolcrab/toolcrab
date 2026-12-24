@@ -385,6 +385,7 @@ fn a_row_holds_all_that_the_index_knows() {
         size: Some(7),
         score,
         used: Some(use_),
+        mass: None,
     };
     assert_eq!(file, expected);
     let (folder, _) = row("x folder");
@@ -611,6 +612,113 @@ fn of_requests_for_one_text_the_newest_wins() {
             assert_eq!(rig.take_published(), [last]);
             let results = rig.search.results();
             assert_eq!((names(&results), &*results.counts), (rows.to_vec(), counts));
+        }
+    }
+}
+
+/// A rig with 23 files of one minute in "a", "one 22" the best of them, and "b/one".
+fn massed(name: &str) -> Rig {
+    let rig = Rig::new(name, &["a", "b"], &["a/one 0", "b/one"]);
+    for number in 0..23 {
+        rig.add_dated(&format!("a/one {number}"), DATE / 60 * 60 + number);
+    }
+    rig.read_again();
+    rig
+}
+
+fn masses(results: &FileResults) -> Vec<(&str, Option<usize>)> {
+    let row = |row: &'_ FileRow| row.mass.as_ref().map(|mass| mass.count);
+    let rows = results.rows.iter();
+    rows.map(|file| (file.name.as_str(), row(file))).collect()
+}
+
+#[test]
+fn a_row_of_a_mass_tells_how_to_ask_for_its_files() {
+    let rig = massed("search-mass");
+    let whole = rig.ask("one");
+    assert_eq!(masses(&whole), [("one", None), ("one 22", Some(23))]);
+    assert_eq!(whole.counts, [24]);
+    let key = whole.rows[1].mass.as_ref().unwrap().key.clone();
+    assert_eq!(key.folder, rig.dir.join("a"));
+    assert_eq!(key.minute, DATE as i64 / 60);
+
+    let only = Some(Only::Mass(key));
+    let generation = rig.search.ask("one", &Spans::default(), only.clone());
+    rig.search.probe.wait(Stage::Ended, generation);
+    let members = rig.search.results();
+    assert_eq!((members.generation, &members.only), (generation, &only));
+    assert_eq!((members.rows.len(), &members.counts), (23, &whole.counts));
+    assert!(members.rows.iter().all(|row| row.mass.is_none()));
+
+    rig.open("a/one 5");
+    let opened = rig.ask("one");
+    let expected = [("one", None), ("one 5", None), ("one 22", Some(22))];
+    assert_eq!(masses(&opened), expected);
+}
+
+#[test]
+fn a_forgotten_file_is_no_member_of_a_mass() {
+    let rig = massed("search-mass-forget");
+    rig.ask("one");
+    let best = rig.dir.join("a/one 22");
+    for _ in 0..2 {
+        rig.search.forget(&best);
+        let results = rig.search.results();
+        // The row stands for the files that are left.
+        assert_eq!(masses(&results), [("one", None), ("one 22", Some(22))]);
+        assert_eq!(results.counts, [23], "one file is gone, once");
+    }
+    let next = rig.ask("one");
+    assert_eq!(masses(&next), [("one", None), ("one 21", Some(22))]);
+
+    let generation = rig.ask_held(Stage::Found, "one");
+    rig.search.forget(&rig.dir.join("a/one 21"));
+    rig.search.probe.release();
+    rig.search.probe.wait(Stage::Ended, generation);
+    let late = rig.search.results();
+    assert_eq!(masses(&late), [("one", None), ("one 21", Some(21))]);
+    assert_eq!(late.counts, [22]);
+
+    rig.search.forget(&rig.dir.join("a/one 0"));
+    let next = rig.ask("one");
+    assert_eq!((next.rows.len(), &*next.counts), (21, &[21][..]));
+    assert!(next.rows.iter().all(|row| row.mass.is_none()));
+}
+
+#[test]
+fn of_requests_for_two_masses_the_newest_wins() {
+    let rig = massed("search-mass-newest");
+    for number in 0..21 {
+        rig.add_dated(&format!("a/one more {number}"), DATE + 600);
+    }
+    rig.read_again();
+    let whole = rig.ask("one");
+    let keys: Vec<_> = (whole.rows.iter())
+        .filter_map(|row| Some(row.mass.clone()?.key))
+        .collect();
+    let [first, second] = &keys[..] else {
+        panic!("two masses: {}", keys.len());
+    };
+    let spans = Spans::default();
+    for (before, last) in [(first, second), (second, first)] {
+        for stage in [Stage::Searching, Stage::Found] {
+            let next = rig.search.newest.load(Ordering::Relaxed) + 1;
+            rig.search.probe.hold(stage, next);
+            rig.search
+                .ask("one", &spans, Some(Only::Mass(before.clone())));
+            rig.search.probe.wait(stage, next);
+            rig.take_published();
+            let only = Some(Only::Mass(last.clone()));
+            let last = rig.search.ask("one", &spans, only.clone());
+            rig.search.probe.release();
+            rig.search.probe.wait(Stage::Ended, last);
+            assert_eq!(rig.take_published(), [last]);
+            let results = rig.search.results();
+            assert_eq!(results.only, only);
+            let is_more = |row: &FileRow| row.name.contains("more");
+            let more = only == Some(Only::Mass(whole.rows[1].mass.clone().unwrap().key));
+            assert_eq!(results.rows.len(), if more { 21 } else { 23 });
+            assert!(results.rows.iter().all(|row| is_more(row) == more));
         }
     }
 }

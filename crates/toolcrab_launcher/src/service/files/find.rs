@@ -11,10 +11,12 @@ use frizbee::{CaseMatching, Config, Matcher, Matching, Pattern, PatternConfig, S
 
 use super::super::fold::{fold, words};
 use super::super::score::{Query, Score, match_folder, may_have_typo, score_file, score_folders};
-use super::{BLOCK, Block, Entry, FileIndex, ROOT, RootFiles};
+use super::{BLOCK, Block, Entry, FileIndex, NO_DATE, ROOT, RootFiles, Row};
 
 /// The most files [`find`] gives, not counting those opened before.
 pub const MAX_HITS: usize = 300;
+/// The most matching files of one folder and minute that keep a row each; more are a mass.
+pub const MAX_LOOSE: usize = 20;
 
 /// The most threads of one search.
 const MAX_THREADS: usize = 4;
@@ -64,14 +66,33 @@ impl Spans {
 pub enum Only {
     /// Those in the span of this number; none when there is no such span.
     Span(usize),
+    /// Those of this folder and minute, each a hit of its own, however many there are; without
+    /// those opened before, which are no members.
+    Mass(MassKey),
 }
 
-impl Only {
-    fn allows(&self, span: usize) -> bool {
-        match self {
-            Self::Span(number) => *number == span,
-        }
+/// Tells one mass from the others: more than [`MAX_LOOSE`] matching files that lie directly in one
+/// folder and have their [`time_of`] in one minute.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MassKey {
+    /// The exact path of the folder.
+    pub folder: PathBuf,
+    /// In minutes since 1970, rounded down.
+    pub minute: i64,
+}
+
+impl MassKey {
+    /// `None` for a file without a time, which is in no mass.
+    pub fn of(entry: &Entry) -> Option<Self> {
+        Some(Self {
+            minute: minute_of(entry.row)?,
+            folder: entry.folder(),
+        })
     }
+}
+
+fn minute_of(row: &Row) -> Option<i64> {
+    time_of_row(row).map(|time| time.div_euclid(60))
 }
 
 /// A file that matches.
@@ -82,6 +103,26 @@ pub struct Hit<'a> {
     pub score: Score,
     /// The number of the span that holds its [`time_of`].
     pub span: usize,
+    /// How many files it stands for, itself among them, when it is the best of a mass; the others
+    /// are no hits.
+    pub mass: Option<usize>,
+    /// The place of its part in the index.
+    part: usize,
+}
+
+/// The files that make a mass when they are many: those of one part of the index, by its place, of
+/// one folder there and of one minute.
+type Group = (usize, u32, i64);
+
+fn group_of(part: usize, row: &Row) -> Option<Group> {
+    Some((part, row.parent, minute_of(row)?))
+}
+
+impl Hit<'_> {
+    /// `None` for a file without a time.
+    fn group(&self) -> Option<Group> {
+        group_of(self.part, self.entry.row)
+    }
 }
 
 /// What [`find`] found.
@@ -95,12 +136,17 @@ pub struct Matches<'a> {
 
 /// The later of the two dates of a file; `None` when the system tells neither.
 pub fn time_of(entry: &Entry) -> Option<i64> {
-    entry.modified().max(entry.created())
+    time_of_row(entry.row)
+}
+
+fn time_of_row(row: &Row) -> Option<i64> {
+    // `NO_DATE` is less than any date.
+    Some(row.modified.max(row.created)).filter(|time| *time != NO_DATE)
 }
 
 /// The files whose name matches `text`, best first: by score, then [`time_of`], then name, then
-/// path. At most [`MAX_HITS`], and beside them all that match among the files at the paths
-/// `opened`. Nothing for a blank text. `only` leaves out hits, but changes neither the counts nor
+/// path. A mass ([`MassKey`]) is one hit, its best. At most [`MAX_HITS`], and beside them all that
+/// match among the files at the paths `opened`, which are in no mass. Nothing for a blank text. `only` leaves out hits, but changes neither the counts nor
 /// whether typos are forgiven.
 ///
 /// Every word must stand in the name, or start a word there that is written in the other script,
@@ -121,7 +167,7 @@ pub fn find<'a>(
     wanted: &(dyn Fn() -> bool + Sync),
 ) -> Option<Matches<'a>> {
     let Some(query) = FileQuery::new(text) else {
-        return Some(Best::new(spans).finish());
+        return Some(Best::new(spans, false).finish());
     };
     let mut search = Search {
         query: &query,
@@ -235,6 +281,8 @@ struct Piece<'a> {
     first: usize,
     /// The place of the part in the index.
     place: usize,
+    /// The number of the folder of the one mass that is asked for.
+    mass_folder: Option<u32>,
 }
 
 impl Search<'_> {
@@ -258,6 +306,10 @@ impl Search<'_> {
             .iter()
             .enumerate()
             .flat_map(|(place, part)| {
+                let mass_folder = match self.only {
+                    Some(Only::Mass(key)) => folder_number(part, &key.folder),
+                    _ => None,
+                };
                 part.blocks
                     .iter()
                     .enumerate()
@@ -266,42 +318,85 @@ impl Search<'_> {
                         block,
                         first: number * BLOCK,
                         place,
+                        mass_folder,
                     })
             })
             .collect();
 
         let next = AtomicUsize::new(0);
-        let work = || {
+        let found = in_threads(pieces.len(), || {
             let mut matcher = self.typos.then(|| self.matcher());
-            let mut best = Best::new(self.spans);
-            while let Some(piece) = pieces.get(next.fetch_add(1, atomic::Ordering::Relaxed)) {
+            let mut best = Best::new(self.spans, !matches!(self.only, Some(Only::Mass(_))));
+            loop {
+                let number = next.fetch_add(1, atomic::Ordering::Relaxed);
+                let Some(piece) = pieces.get(number) else {
+                    return Some(best);
+                };
                 if !(self.wanted)() {
                     return None;
                 }
                 let folders = folders.get(piece.place).map(Vec::as_slice);
-                self.search_piece(piece, folders, &opened_names, matcher.as_mut(), &mut best);
+                let members =
+                    self.search_piece(piece, folders, &opened_names, matcher.as_mut(), &mut best);
+                if best.folds && !members.is_empty() {
+                    best.members.push((number, members));
+                }
             }
-            Some(best)
-        };
-        let threads = thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(MAX_THREADS)
-            .min(pieces.len().div_ceil(BLOCKS_PER_THREAD));
-        let found = thread::scope(|scope| {
-            // A thread that cannot start is no loss: the others take its pieces.
-            let others: Vec<_> = (1..threads)
-                .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
-                .collect();
-            let mut found = work();
-            for other in others {
-                let other = other
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-                found = found.zip(other).map(|(found, other)| found.merged(other));
+        })?;
+        let mut best = found.into_iter().reduce(Best::merged)?;
+        best.cut();
+        if best.folds {
+            let members = std::mem::take(&mut best.members);
+            let mut groups: Vec<Group> = best.hits.iter().filter_map(Hit::group).collect();
+            groups.sort_unstable();
+            groups.dedup();
+            let counts = self.count_members(index, &pieces, &members, &groups)?;
+            fold_masses(&mut best.hits, |group, _| {
+                groups
+                    .binary_search(&group)
+                    .map_or(0, |place| counts[place])
+            });
+        }
+        Some(best.finish())
+    }
+
+    /// How many of the `members`, given by the number of their piece and their places in it, are in
+    /// each of the `groups`, which are sorted.
+    fn count_members(
+        &self,
+        index: &FileIndex,
+        pieces: &[Piece],
+        members: &[(usize, Vec<u16>)],
+        groups: &[Group],
+    ) -> Option<Vec<usize>> {
+        let parts = index.parts().iter();
+        let mut has_group: Vec<_> = parts.map(|part| vec![false; part.folders.len()]).collect();
+        for (part, folder, _) in groups {
+            has_group[*part][*folder as usize] = true;
+        }
+        let next = AtomicUsize::new(0);
+        let counted = in_threads(members.len(), || {
+            let mut counts = vec![0; groups.len()];
+            while let Some((number, places)) =
+                members.get(next.fetch_add(1, atomic::Ordering::Relaxed))
+            {
+                if !(self.wanted)() {
+                    return None;
+                }
+                let piece = &pieces[*number];
+                let has_group = &has_group[piece.place];
+                for row in places.iter().map(|at| &piece.block.rows[usize::from(*at)]) {
+                    if has_group[row.parent as usize]
+                        && let Some(group) = group_of(piece.place, row)
+                        && let Ok(found) = groups.binary_search(&group)
+                    {
+                        counts[found] += 1;
+                    }
+                }
             }
-            found
-        });
-        found.map(Best::finish)
+            Some(counts)
+        })?;
+        counted.into_iter().reduce(added)
     }
 
     /// Lets through every name that can match with typos, and more; [`score_file`] decides. Without
@@ -325,6 +420,7 @@ impl Search<'_> {
         Matcher::from_patterns(&patterns, &config)
     }
 
+    /// Gives the places of the files that may be in a mass.
     fn search_piece<'a>(
         &self,
         piece: &Piece<'a>,
@@ -332,8 +428,9 @@ impl Search<'_> {
         opened_names: &HashSet<&OsStr>,
         matcher: Option<&mut Matcher>,
         best: &mut Best<'a>,
-    ) {
+    ) -> Vec<u16> {
         let block = piece.block;
+        let mut members = Vec::new();
         let mut check = |place: usize| {
             let in_folders = match folders {
                 Some(scores) => match scores[block.rows[place].parent as usize] {
@@ -354,13 +451,32 @@ impl Search<'_> {
             }
             let span = self.spans.of(time_of(&entry));
             best.counts[span] += 1;
-            if self.only.is_some_and(|only| !only.allows(span)) {
+            let is_asked_for = match self.only {
+                None => true,
+                Some(Only::Span(number)) => *number == span,
+                Some(Only::Mass(key)) => {
+                    piece.mass_folder == Some(entry.folder_number())
+                        && minute_of(entry.row) == Some(key.minute)
+                }
+            };
+            if !is_asked_for {
                 return;
             }
-            let hit = Hit { entry, score, span };
+            let hit = Hit {
+                entry,
+                score,
+                span,
+                mass: None,
+                part: piece.place,
+            };
             let is_opened = !opened_names.is_empty()
                 && opened_names.contains(entry.name())
                 && self.opened.contains(&entry.path());
+            if !is_opened {
+                members.push(place as u16);
+            } else if matches!(self.only, Some(Only::Mass(_))) {
+                return;
+            }
             if is_opened || best.has_room_for(&hit) {
                 best.add(hit, is_opened);
             }
@@ -375,6 +491,7 @@ impl Search<'_> {
             }
             None => places.for_each(check),
         }
+        members
     }
 
     /// How well the way to each folder of `part` matches, by folder number.
@@ -401,22 +518,81 @@ impl Search<'_> {
     }
 }
 
+/// Runs `work` on as many threads as `pieces` blocks are worth, on this one too, and gives what each
+/// returned; `None` when one of them did.
+fn in_threads<T: Send>(pieces: usize, work: impl Fn() -> Option<T> + Sync) -> Option<Vec<T>> {
+    let threads = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_THREADS)
+        .min(pieces.div_ceil(BLOCKS_PER_THREAD));
+    thread::scope(|scope| {
+        // A thread that cannot start is no loss: the others take its pieces.
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| thread::Builder::new().spawn_scoped(scope, &work).ok())
+            .collect();
+        let own = work();
+        let others = others.into_iter().map(|other| {
+            other
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        std::iter::once(own).chain(others).collect()
+    })
+}
+
+/// The number of the folder at `path` in `part`; `None` when it holds no entries there.
+fn folder_number(part: &RootFiles, path: &Path) -> Option<u32> {
+    let mut names = path.strip_prefix(&part.root).ok()?.iter().peekable();
+    let mut found = ROOT;
+    // A folder always has a higher number than the one it is in.
+    for (number, folder) in part.folders.iter().enumerate().skip(ROOT as usize + 1) {
+        if folder.parent == found && names.next_if(|name| **name == *folder.name).is_some() {
+            found = number as u32;
+        }
+    }
+    names.peek().is_none().then_some(found)
+}
+
+fn added(mut counts: Vec<usize>, others: Vec<usize>) -> Vec<usize> {
+    for (count, other) in counts.iter_mut().zip(others) {
+        *count += other;
+    }
+    counts
+}
+
 /// The best hits so far, and the counts of all.
 struct Best<'a> {
+    /// Whether masses become one hit.
+    folds: bool,
+    /// All that can still be in the answer, and more.
     hits: Vec<Hit<'a>>,
-    /// The last of the best [`MAX_HITS`] when there were that many.
+    /// The number of `hits` at which they are cut next.
+    full: usize,
+    /// The group of the last hits, and the place of the first of them in `hits`. The files of a
+    /// folder mostly come one after another, so most of a mass never fills `hits`.
+    run: Option<(Group, usize)>,
+    /// Whether the run is a mass: then only its best is in `hits`.
+    is_mass: bool,
+    /// No hit after this one can be in the answer.
     last: Option<Hit<'a>>,
     opened: Vec<Hit<'a>>,
     counts: Vec<usize>,
+    /// What may be in a mass, for [`Search::count_members`].
+    members: Vec<(usize, Vec<u16>)>,
 }
 
 impl<'a> Best<'a> {
-    fn new(spans: &Spans) -> Self {
+    fn new(spans: &Spans, folds: bool) -> Self {
         Self {
+            folds,
             hits: Vec::new(),
+            full: 2 * MAX_HITS,
+            run: None,
+            is_mass: false,
             last: None,
             opened: Vec::new(),
             counts: vec![0; spans.count()],
+            members: Vec::new(),
         }
     }
 
@@ -429,19 +605,63 @@ impl<'a> Best<'a> {
             self.opened.push(hit);
             return;
         }
+        if self.folds && self.joins_mass(&hit) {
+            return;
+        }
         self.hits.push(hit);
-        if self.hits.len() == 2 * MAX_HITS {
+        if self.hits.len() == self.full {
+            self.cut();
+            self.full = 2 * self.hits.len().max(MAX_HITS);
+            self.run = None;
+        }
+    }
+
+    /// Whether `hit` belongs to the run and that is a mass: its best is kept then.
+    fn joins_mass(&mut self, hit: &Hit<'a>) -> bool {
+        let group = hit.group();
+        let start = match self.run {
+            Some((of, start)) if group == Some(of) => start,
+            _ => {
+                self.run = group.map(|group| (group, self.hits.len()));
+                self.is_mass = false;
+                return false;
+            }
+        };
+        if !self.is_mass && self.hits.len() - start < MAX_LOOSE {
+            return false;
+        }
+        if !self.is_mass {
+            let best = self.hits.drain(start..).min_by(order);
+            self.hits.extend(best);
+            self.is_mass = true;
+        }
+        if order(hit, &self.hits[start]).is_lt() {
+            self.hits[start] = *hit;
+        }
+        true
+    }
+
+    /// Drops what cannot be in the answer. The best of a group is in it, folded or not, unless
+    /// [`MAX_HITS`] others are better; so what comes after the best of that many groups is not.
+    fn cut(&mut self) {
+        if !self.folds {
             keep_best(&mut self.hits, MAX_HITS);
-            self.last = self.hits.last().copied();
+            self.last = self.hits.get(MAX_HITS - 1).copied();
+            return;
+        }
+        let mut firsts = fold_masses(&mut self.hits, |_, count| count);
+        if firsts.len() >= MAX_HITS {
+            let (_, last, _) = firsts.select_nth_unstable_by(MAX_HITS - 1, order);
+            self.hits.retain(|hit| order(hit, last).is_le());
+            self.last = Some(*last);
         }
     }
 
     fn merged(mut self, other: Self) -> Self {
         self.hits.extend(other.hits);
         self.opened.extend(other.opened);
-        for (count, other) in self.counts.iter_mut().zip(other.counts) {
-            *count += other;
-        }
+        self.counts = added(self.counts, other.counts);
+        self.members.extend(other.members);
         self
     }
 
@@ -454,6 +674,29 @@ impl<'a> Best<'a> {
             counts: self.counts,
         }
     }
+}
+
+/// Leaves of each group with more than [`MAX_LOOSE`] files only the best hit, and gives the best of
+/// every group; a file without a time is one by itself. `count` tells how many files a group has,
+/// from the number of its `hits`.
+fn fold_masses<'a>(hits: &mut Vec<Hit<'a>>, count: impl Fn(Group, usize) -> usize) -> Vec<Hit<'a>> {
+    // Stable, as that is fast for the order of the index.
+    hits.sort_by_key(Hit::group);
+    let mut left = Vec::with_capacity(hits.len());
+    let mut firsts = Vec::new();
+    for hits in hits.chunk_by(|a, b| a.group().is_some() && a.group() == b.group()) {
+        let count = hits[0].group().map_or(0, |group| count(group, hits.len()));
+        let best = hits.iter().copied().min_by(order);
+        firsts.extend(best);
+        if count > MAX_LOOSE {
+            let mass = Some(count);
+            left.extend(best.map(|best| Hit { mass, ..best }));
+        } else {
+            left.extend_from_slice(hits);
+        }
+    }
+    *hits = left;
+    firsts
 }
 
 fn keep_best(hits: &mut Vec<Hit>, count: usize) {
@@ -476,6 +719,7 @@ mod measure;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Arc;
 
     use super::super::kind::FileKind;
@@ -905,10 +1149,10 @@ mod tests {
         );
     }
 
-    /// Enough files for several blocks and threads, most of them alike.
+    /// Enough files for several blocks and threads, most of them alike, but no mass.
     fn many() -> Vec<Found> {
         (0..12 * BLOCK as i64)
-            .map(|n| file(format!("/r/{}/xplan {}", n % 9, n % 50), n % 3))
+            .map(|n| file(format!("/r/{}/xplan {}", n / 18, n % 50), n % 3))
             .collect()
     }
 
@@ -970,7 +1214,7 @@ mod tests {
 
     #[test]
     fn a_file_opened_before_is_not_shown_twice() {
-        let files = (0..2 * MAX_HITS as i64).map(|n| file(format!("/r/plan {n}"), n));
+        let files = (0..2 * MAX_HITS as i64).map(|n| file(format!("/r/plan {n}"), 60 * n));
         let index = index("/r", files);
         let best = paths(&all(&index, "plan"));
         let opened = HashSet::from([PathBuf::from(&best[0])]);
@@ -1081,8 +1325,9 @@ mod tests {
     #[test]
     fn a_search_that_is_no_longer_wanted_stops() {
         let index = index("/r", many());
+        // Once a block in each pass over the names, and in the count of the masses if any matched.
         let pieces = index.len().div_ceil(BLOCK);
-        for (text, asked_in_all) in [("plan", pieces), ("plxn", 2 * pieces)] {
+        for (text, asked_in_all) in [("plan", 2 * pieces), ("plxn", 2 * pieces)] {
             for limit in [0, 1, 5, asked_in_all - 1, asked_in_all] {
                 let asked = AtomicUsize::new(0);
                 let wanted = || asked.fetch_add(1, atomic::Ordering::Relaxed) < limit;
@@ -1095,7 +1340,11 @@ mod tests {
                     &|_| true,
                     &wanted,
                 );
-                assert_eq!(hits.is_some(), limit == asked_in_all, "{text} {limit}");
+                assert_eq!(
+                    hits.is_some(),
+                    limit == asked_in_all,
+                    "{text} {limit} {asked:?}"
+                );
                 let asked = asked.into_inner();
                 assert!(asked <= limit + MAX_THREADS, "{text} {limit}: {asked}");
             }
@@ -1113,7 +1362,7 @@ mod tests {
         let asked_in_all = in_folders + count.div_ceil(BLOCK);
         assert!(in_folders > 1);
         for (text, passes) in [("folder/plan", 1), ("folder/plxn", 2)] {
-            let asked_in_all = passes * asked_in_all;
+            let asked_in_all = passes * asked_in_all + count.div_ceil(BLOCK);
             for limit in [0, 1, in_folders, asked_in_all - 1, asked_in_all] {
                 let asked = AtomicUsize::new(0);
                 let wanted = || asked.fetch_add(1, atomic::Ordering::Relaxed) < limit;
@@ -1320,6 +1569,324 @@ mod tests {
             typo.counts.iter().sum::<usize>(),
             all(&index, "repotr").len()
         );
+    }
+
+    /// `count` files called "plan <number>" in `folder`, in one minute, the last one the best.
+    fn mass(folder: &str, count: usize, minute: i64) -> Vec<Found> {
+        let second = |n| if n + 1 == count { 59 } else { n * 58 / count };
+        let time = |n| minute * 60 + second(n) as i64;
+        (0..count)
+            .map(|n| file(format!("{folder}/plan {n}"), time(n)))
+            .collect()
+    }
+
+    fn key(folder: &str, minute: i64) -> MassKey {
+        MassKey {
+            folder: folder.into(),
+            minute,
+        }
+    }
+
+    fn asked<'a>(
+        index: &'a FileIndex,
+        text: &str,
+        only: Option<Only>,
+        opened: &[&str],
+    ) -> Matches<'a> {
+        let opened = opened.iter().map(PathBuf::from).collect();
+        let (keep, wanted) = (|_: &Entry| true, || true);
+        let spans = Spans::default();
+        find(index, text, &spans, only.as_ref(), &opened, &keep, &wanted).unwrap()
+    }
+
+    /// The hits as their path and the number of files each stands for.
+    fn rows(matches: &Matches) -> Vec<(String, Option<usize>)> {
+        let masses = matches.hits.iter().map(|hit| hit.mass);
+        paths(&matches.hits).into_iter().zip(masses).collect()
+    }
+
+    #[test]
+    fn more_than_twenty_files_of_one_folder_and_minute_are_one_hit() {
+        for (count, expected) in [(MAX_LOOSE, MAX_LOOSE), (MAX_LOOSE + 1, 1), (500, 1)] {
+            let index = index("/r", mass("/r/a", count, 7));
+            let matches = asked(&index, "plan", None, &[]);
+            assert_eq!(matches.hits.len(), expected, "{count}");
+            assert_eq!(matches.counts, [count], "files are counted, not hits");
+            let number = (count > MAX_LOOSE).then_some(count);
+            let best = (format!("/r/a/plan {}", count - 1), number);
+            assert_eq!(rows(&matches)[0], best);
+        }
+    }
+
+    #[test]
+    fn files_of_other_folders_or_minutes_are_no_mass() {
+        let two_folders = (0..40)
+            .map(|n| file(format!("/r/a/{}/plan {n}", n % 2), 0))
+            .collect();
+        let inner = (0..40)
+            .map(|n| file(format!("/r/a/{}plan {n}", ["", "in/"][n % 2]), 0))
+            .collect();
+        let two_minutes = (0..40)
+            .map(|n| file(format!("/r/plan {n}"), 59 + n % 2))
+            .collect();
+        let around_zero = (0..40)
+            .map(|n| file(format!("/r/plan {n}"), -(n % 2)))
+            .collect();
+        let undated = (0..40)
+            .map(|n| Found {
+                modified: None,
+                ..file(format!("/r/plan {n}"), 0)
+            })
+            .collect();
+        for (what, files) in [
+            ("two folders", two_folders),
+            ("a folder and one in it", inner),
+            ("59 s and 60 s", two_minutes),
+            ("before and after 1970", around_zero),
+            ("no time", undated),
+        ] {
+            let files: Vec<Found> = files;
+            let index = index("/r", files);
+            let matches = asked(&index, "plan", None, &[]);
+            assert_eq!(matches.hits.len(), 40, "{what}");
+            assert!(matches.hits.iter().all(|hit| hit.mass.is_none()), "{what}");
+        }
+    }
+
+    #[test]
+    fn any_time_may_be_that_of_a_mass() {
+        for time in [i64::MIN + 1, -61, -60, -1, 0, i64::MAX] {
+            let index = index("/r", (0..21).map(|n| file(format!("/r/plan {n}"), time)));
+            let matches = asked(&index, "plan", None, &[]);
+            assert_eq!(rows(&matches), [("/r/plan 0".into(), Some(21))], "{time}");
+            let key = MassKey::of(&matches.hits[0].entry).unwrap();
+            let all = asked(&index, "plan", Some(Only::Mass(key)), &[]);
+            assert_eq!(all.hits.len(), 21, "{time}");
+        }
+        // The later of the two dates counts.
+        let created = |n: i64| Found {
+            created: Some(600 + n % 60),
+            ..file(format!("/r/plan {n}"), -n * 1000)
+        };
+        let index = index("/r", (0..30).map(created));
+        assert_eq!(asked(&index, "plan", None, &[]).hits[0].mass, Some(30));
+    }
+
+    #[test]
+    fn a_mass_pushes_no_other_file_out() {
+        let mut files = mass("/r/clone", 500, 9);
+        files.extend((0..10).map(|n| file(format!("/r/other/plan {n}"), n)));
+        let index = index("/r", files);
+        let matches = asked(&index, "plan", None, &[]);
+        assert_eq!(matches.hits.len(), 11);
+        assert_eq!(rows(&matches)[0], ("/r/clone/plan 499".into(), Some(500)));
+        assert!(
+            paths(&matches.hits)[1..]
+                .iter()
+                .all(|path| path.starts_with("/r/other"))
+        );
+        assert_eq!(matches.counts, [510]);
+    }
+
+    /// With enough masses of every size that each thread drops hits, and hits that differ in score.
+    #[test]
+    fn the_hits_are_the_best_of_all_after_the_fold() {
+        let sizes = [1, 2, 19, 20, 21, 22, 60, 300];
+        let mut files = Vec::new();
+        for folder in 0..8 * MAX_HITS {
+            let size = sizes[folder % sizes.len()];
+            let name = ["plan", "xplan", "my plan"][folder % 3];
+            let minute = (folder * 7 % 11) as i64;
+            files.extend((0..size).map(|n| {
+                let time = minute * 60 + (n * 31 % 60) as i64;
+                file(format!("/r/{folder}/{name} {n}"), time)
+            }));
+        }
+        let count = files.len();
+        assert!(
+            count > (MAX_THREADS - 1) * BLOCKS_PER_THREAD * BLOCK,
+            "{count}"
+        );
+        // By folder, and so that neighbours in the list go to other blocks and threads.
+        for step in [1, 7919] {
+            assert!(step == 1 || !count.is_multiple_of(step));
+            let files = (0..count).map(|n| files[n * step % count].clone());
+            let index = index("/r", files);
+            let matches = asked(&index, "plan", None, &[]);
+            let expected = folded_one_by_one(&index);
+            assert_eq!(rows(&matches), rows(&expected), "{step}");
+            assert_eq!(matches.counts, [count]);
+            assert!(matches.hits.iter().any(|hit| hit.mass.is_some()));
+            assert!(matches.hits.iter().any(|hit| hit.mass.is_none()));
+        }
+    }
+
+    /// What the search for "plan" is to find, from all files at once.
+    fn folded_one_by_one(index: &FileIndex) -> Matches<'_> {
+        let mut groups: HashMap<MassKey, Vec<Hit>> = HashMap::new();
+        for entry in index.parts()[0].entries() {
+            let score = score_file(&Query::new("plan"), entry.folded(), false).unwrap();
+            let (span, mass) = (0, None);
+            let key = MassKey::of(&entry).unwrap();
+            groups.entry(key).or_default().push(Hit {
+                entry,
+                score,
+                span,
+                mass,
+                part: 0,
+            });
+        }
+        let mut expected = Vec::new();
+        for mut group in groups.into_values() {
+            group.sort_by(order);
+            if group.len() > MAX_LOOSE {
+                group[0].mass = Some(group.len());
+                group.truncate(1);
+            }
+            expected.extend(group);
+        }
+        expected.sort_by(order);
+        expected.truncate(MAX_HITS);
+        Matches {
+            hits: expected,
+            counts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn each_mass_is_told_by_its_minute_and_its_part_of_the_index() {
+        let part = |root: &str, count| {
+            let mut builder = RootFilesBuilder::new(root.into(), usize::MAX);
+            builder.add(mass(&format!("{root}/in"), count, 3));
+            builder.add(mass(&format!("{root}/in"), 25, 5));
+            Arc::new(builder.finish())
+        };
+        let index = FileIndex::default()
+            .with_part(part("/a", 30))
+            .with_part(part("/b", 40))
+            .with_part(part("/c", 12));
+        let matches = asked(&index, "plan", None, &[]);
+        let mut masses: Vec<_> = (matches.hits.iter())
+            .filter_map(|hit| Some((MassKey::of(&hit.entry)?, hit.mass?)))
+            .collect();
+        masses.sort_by(|(a, _), (b, _)| (&a.folder, a.minute).cmp(&(&b.folder, b.minute)));
+        let expected = [
+            (key("/a/in", 3), 30),
+            (key("/a/in", 5), 25),
+            (key("/b/in", 3), 40),
+            (key("/b/in", 5), 25),
+            (key("/c/in", 5), 25),
+        ];
+        assert_eq!(masses, expected);
+        assert_eq!(matches.hits.len(), expected.len() + 12);
+
+        for (key, count) in expected {
+            let members = asked(&index, "plan", Some(Only::Mass(key.clone())), &[]);
+            assert_eq!(members.hits.len(), count);
+            let is_member = |hit: &Hit| MassKey::of(&hit.entry).as_ref() == Some(&key);
+            assert!(members.hits.iter().all(is_member));
+        }
+    }
+
+    #[test]
+    fn a_file_opened_before_is_no_member_of_a_mass() {
+        let index = index("/r", mass("/r/a", 22, 0));
+        let opened = ["/r/a/plan 21", "/r/a/plan 3"];
+        let only = || Some(Only::Mass(key("/r/a", 0)));
+
+        let one = asked(&index, "plan", None, &opened[..1]);
+        let expected = [
+            ("/r/a/plan 21".into(), None),
+            ("/r/a/plan 20".into(), Some(21)),
+        ];
+        assert_eq!(rows(&one), expected);
+        assert_eq!(one.counts, [22]);
+        let members = asked(&index, "plan", only(), &opened[..1]);
+        assert_eq!(members.hits.len(), 21, "as many as the number says");
+        assert!(!paths(&members.hits).contains(&opened[0].to_string()));
+
+        let two = asked(&index, "plan", None, &opened);
+        assert_eq!(two.hits.len(), 22, "the 20 others are no mass");
+        assert!(two.hits.iter().all(|hit| hit.mass.is_none()));
+    }
+
+    #[test]
+    fn the_members_of_one_mass_are_hits_of_their_own() {
+        let mut files = mass("/r/a", 500, 0);
+        files.extend(mass("/r/a", 30, 1));
+        files.extend(mass("/r/a/in", 30, 0));
+        files.push(file("/r/a/other", 0));
+        let index = index("/r", files);
+        let whole = asked(&index, "plan", None, &[]);
+        assert_eq!(whole.hits.len(), 3);
+
+        let members = asked(&index, "plan", Some(Only::Mass(key("/r/a", 0))), &[]);
+        assert_eq!(members.hits.len(), MAX_HITS);
+        assert!(members.hits.is_sorted_by(|a, b| order(a, b).is_le()));
+        assert_eq!(paths(&members.hits)[0], "/r/a/plan 499");
+        assert!(members.hits.iter().all(|hit| hit.mass.is_none()));
+        assert_eq!(members.counts, whole.counts);
+
+        for (folder, minute) in [
+            ("/r/a", 2),
+            ("/r/a", i64::MIN),
+            ("/r/a/in/no", 0),
+            ("/r", 0),
+            ("/r/no", 0),
+            ("/elsewhere", 0),
+            ("", 0),
+        ] {
+            let none = asked(&index, "plan", Some(Only::Mass(key(folder, minute))), &[]);
+            assert!(none.hits.is_empty(), "{folder} {minute}");
+            assert_eq!(none.counts, whole.counts);
+        }
+    }
+
+    #[test]
+    fn typos_are_folded_too() {
+        let index = index("/r", mass("/r/a", 30, 0));
+        let matches = asked(&index, "plxn", None, &[]);
+        assert_eq!(rows(&matches), [("/r/a/plan 29".into(), Some(30))]);
+        let only = |minute| Some(Only::Mass(key("/r/a", minute)));
+        assert_eq!(asked(&index, "plxn", only(0), &[]).hits.len(), 30);
+        let none = asked(&index, "plxn", only(1), &[]);
+        assert_eq!((none.hits.len(), none.counts), (0, vec![30]));
+    }
+
+    #[test]
+    fn masses_of_one_span_are_folded_in_it() {
+        let mut files = mass("/r/new", 30, 10);
+        files.extend(mass("/r/old", 40, 1));
+        files.extend(mass("/r/cut", 50, 4));
+        files.push(file("/r/plan", 0));
+        let index = index("/r", files);
+        // The last mass has files on both sides of the cut.
+        let spans = Spans::new(1000, vec![4 * 60 + 30, 0]);
+        let masses = |only| {
+            let matches = cut(&index, "plan", &spans, only, &[]);
+            assert_eq!(matches.counts, [54, 67, 0]);
+            let hits = matches.hits.iter();
+            let mut masses: Vec<_> = hits.map(|hit| (hit.span, hit.mass)).collect();
+            masses.sort_unstable();
+            masses
+        };
+        let whole = [(0, Some(30)), (0, Some(50)), (1, None), (1, Some(40))];
+        assert_eq!(masses(None), whole);
+        assert_eq!(masses(Some(0)), [(0, Some(24)), (0, Some(30))]);
+        assert_eq!(masses(Some(1)), [(1, None), (1, Some(26)), (1, Some(40))]);
+        assert_eq!(masses(Some(2)), []);
+    }
+
+    #[test]
+    fn a_file_not_to_keep_is_no_member() {
+        let index = index("/r", mass("/r/a", 22, 0));
+        for (left_out, expected) in [(1, 1), (2, 20)] {
+            let keep = |entry: &Entry| (left_out..22).any(|n| entry.text() == format!("plan {n}"));
+            let (spans, opened) = (Spans::default(), HashSet::new());
+            let matches = find(&index, "plan", &spans, None, &opened, &keep, &|| true).unwrap();
+            assert_eq!(matches.hits.len(), expected);
+            assert_eq!(matches.hits[0].mass, (expected == 1).then_some(21));
+        }
     }
 
     #[test]

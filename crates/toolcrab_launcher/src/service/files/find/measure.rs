@@ -499,3 +499,58 @@ fn measure_time_at_a_million_names() {
     let (usual, (slowest, text)) = (times[times.len() / 2].0, times[times.len() - 1]);
     println!("usual {usual:.1?}, slowest {slowest:.1?} ({text})");
 }
+
+/// A million names in folders of `size` files; `date` gives the time of a file by its number and
+/// that of its folder.
+fn in_folders_of(size: usize, date: impl Fn(usize, usize) -> i64) -> FileIndex {
+    let latin: Vec<&str> = LATIN.split_whitespace().collect();
+    let mut random = Random(2);
+    let mut builder = RootFilesBuilder::new("/r".into(), usize::MAX);
+    builder.add((0..1_000_000).map(|number| {
+        let folder = number / size;
+        let name = random.phrase(&[&latin], LATIN_ENDS);
+        Found {
+            path: format!("/r/{folder}/{number} {name}").into(),
+            modified: Some(date(number, folder)),
+            created: None,
+            size: 1,
+            kind: FileKind::Other,
+            is_package: false,
+            cloud_only: false,
+        }
+    }));
+    FileIndex::default().with_part(Arc::new(builder.finish()))
+}
+
+#[test]
+#[ignore = "prints numbers for a person to compare; needs --release"]
+fn measure_time_of_one_letter() {
+    let far = |number: usize| (number * 7919 % 1_000_003) as i64 * 60;
+    for (what, index) in [
+        ("20 a folder", in_folders_of(20, |number, _| far(number))),
+        (
+            "one folder",
+            in_folders_of(1_000_000, |number, _| far(number)),
+        ),
+        ("masses of 100", in_folders_of(100, |_, folder| far(folder))),
+        (
+            "masses of 1000",
+            in_folders_of(1000, |_, folder| far(folder)),
+        ),
+        ("one mass", in_folders_of(1_000_000, |_, _| 0)),
+    ] {
+        for text in ["b", "a"] {
+            let mut count = 0;
+            let run = |_| {
+                let start = Instant::now();
+                let (spans, opened) = (Spans::default(), HashSet::new());
+                let found = find(&index, text, &spans, None, &opened, &|_| true, &|| true);
+                let time = start.elapsed();
+                count = found.unwrap().counts[0];
+                time
+            };
+            let time = (0..5 * RUNS).map(run).min().unwrap();
+            println!("{what}, {text}: {time:.1?} for {count} matches");
+        }
+    }
+}

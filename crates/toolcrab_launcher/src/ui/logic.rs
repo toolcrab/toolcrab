@@ -429,7 +429,9 @@ impl FileAnswer {
     /// for all files.
     fn one_period(&self) -> Option<Period> {
         let of_results = || {
-            let Only::Span(span) = self.results.only.as_ref()?;
+            let Some(Only::Span(span)) = &self.results.only else {
+                return None;
+            };
             Some(self.times.period(*span))
         };
         self.only.or_else(of_results)
@@ -1765,6 +1767,7 @@ mod tests {
             size: Some(2),
             score: found(false).or_else(|| found(true)).expect("a match"),
             used: None,
+            mass: None,
         }
     }
 

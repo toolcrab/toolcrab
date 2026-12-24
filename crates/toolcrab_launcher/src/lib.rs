@@ -351,7 +351,9 @@ mod tests {
     use service::files::roots::FolderState;
     use service::files::service::tests::FakeDisk;
     use service::launcher::tests::{FakeSystem, wait_for};
+    use std::fs::File;
     use std::path::Path;
+    use std::time::{Duration, SystemTime};
     use toolcrab_core::testing::{TempDir, capture_logs, logged};
     use toolcrab_core::{CommandError, ErrorCode, Registry, Settings};
 
@@ -452,8 +454,12 @@ mod tests {
     /// `chosen` gives, and finds it with that text.
     #[track_caller]
     fn an_opened_file_is_found_again(state: &TempDir, chosen: &Path) {
+        // Each in a minute of its own, or they would share one row.
+        let later = SystemTime::now() + Duration::from_secs(3600);
         for number in 0..MAX_HITS + 20 {
-            std::fs::write(chosen.join(format!("note {number:04}.txt")), "").unwrap();
+            let file = File::create(chosen.join(format!("note {number:04}.txt"))).unwrap();
+            let date = later + Duration::from_secs(60 * number as u64);
+            file.set_modified(date).unwrap();
         }
         let mut feature = LauncherFeature::with_system(Box::new(FakeSystem::new(&APPS)));
         feature.dir = Some(state.join("state"));
