@@ -20,16 +20,16 @@ use toolcrab_platform::utc_offset;
 use toolcrab_ui::{Lucide, Presentation, host, i18n, key, labelled_icon_button, t, tokens};
 
 use super::logic::{
-    self, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Filter, Layout, Row, Tile,
-    TileKind,
+    self, Asked, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Filter, Layout, Row,
+    Tile, TileKind,
 };
 use super::strip::{self, Bar};
-use super::times::{self, Period, Times};
+use super::times::{self, Named, Period, Times};
 use super::understand::literal;
 use super::{
     CHIP_OUTLINE, CHIP_PADDING, LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran,
 };
-use crate::service::files::find::{Only, Spans};
+use crate::service::files::find::{Between, Only, Spans};
 use crate::service::files::kind::FileKind;
 use crate::service::files::search::{FileResults, FileRow, RecentFiles};
 use crate::service::launcher::{FileOpening, OpenError};
@@ -72,7 +72,7 @@ pub(super) struct UnderstoodChip {
     pub(super) id: &'static str,
     pub(super) icon: Option<Lucide>,
     pub(super) text: String,
-    /// Whether the files are those of this kind or time now.
+    /// Whether the files are those of this kind or time now, or some of them.
     pub(super) is_in_force: bool,
 }
 
@@ -139,8 +139,9 @@ impl LauncherModel {
         spans: &Spans,
         only: Option<Only>,
         kind: Option<FileKind>,
+        between: Option<Between>,
     ) -> u64 {
-        self.file_search.ask_kind(text, spans, only, kind, None)
+        self.file_search.ask_kind(text, spans, only, kind, between)
     }
 
     /// The last answer, which may be that to another section.
@@ -419,9 +420,10 @@ impl LauncherSection {
         end_drag(&left, window, cx);
     }
 
-    /// Lists the files of `only` alone, or of all times, and no longer those of one mass, as a list
-    /// the user asked for. Every row is held for a moment: others come under the pointer. The field
-    /// gets the keyboard, as after a chip: the control that was pressed goes.
+    /// Lists the files of `only` alone, or of all times (within the stretch of time that the text
+    /// names, if any), and no longer those of one mass, as a list the user asked for. Every row is
+    /// held for a moment: others come under the pointer. The field gets the keyboard, as after a
+    /// chip: the control that was pressed goes.
     pub(super) fn show_only(
         &mut self,
         only: Option<Period>,
@@ -487,9 +489,9 @@ impl LauncherSection {
     }
 
     /// The heading of files by `heading`, with their number once it is known. One of a time is a
-    /// button that lists the files of that time alone; there it has the button back to all times.
-    /// That of a mass has the button back to what was listed before, that of the files to go on with
-    /// the button that ends their offer.
+    /// button that lists the files of that time alone; there it has the button back to all times,
+    /// or to the whole stretch of time that the text names. That of a mass has the button back to
+    /// what was listed before, that of the files to go on with the button that ends their offer.
     pub(super) fn render_file_heading(
         &mut self,
         heading: FileHeading,
@@ -559,10 +561,11 @@ impl LauncherSection {
         }
         let is_mass = heading == FileHeading::Mass;
         let back = focus.map(|focus| {
-            let (id, label) = match is_mass {
-                true => ("launcher-files-back", back_label(&locale)),
-                false => ("launcher-all-times", all_times_label(&locale)),
+            let id = match is_mass {
+                true => "launcher-files-back",
+                false => "launcher-all-times",
             };
+            let label = self.way_back_label(&locale);
             labelled_icon_button(id, Lucide::ArrowLeft, label.clone())
                 .debug_selector(|| id.into())
                 .flex_none()
@@ -595,6 +598,14 @@ impl LauncherSection {
             )
             .children(hide)
             .into_any_element()
+    }
+
+    /// The name of the control that leads back from the files of one mass or time.
+    pub(super) fn way_back_label(&self, locale: &str) -> String {
+        match self.answer.mass.is_some() || self.answer.between.is_some() {
+            true => back_label(locale),
+            false => all_times_label(locale),
+        }
     }
 
     /// The button that turns the setting `launcher.recent` off.
@@ -639,13 +650,15 @@ impl LauncherSection {
             (kind.range.start, chip)
         });
         let time = self.asked.time.as_ref().map(|time| {
-            let is_chosen = self.answer.only == Some(time.value) && self.answer.mass.is_none();
+            let Named { period, between } = time.value;
+            let is_chosen = self.answer.only == Some(period) && self.answer.mass.is_none();
             let chip = UnderstoodChip {
                 part: Part::Time,
                 id: "launcher-understood-time",
                 icon: None,
-                text: super::file_heading_name(FileHeading::Time(time.value), locale),
-                is_in_force: is_chosen,
+                text: super::file_heading_name(FileHeading::Time(period), locale),
+                // Whatever is chosen, it is a part of the whole stretch.
+                is_in_force: between.is_some() || is_chosen,
             };
             (time.range.start, chip)
         });
@@ -901,27 +914,32 @@ impl LauncherSection {
 
     /// Asks for the files that the field asks for, if any, or for those to go on with where
     /// they are listed. The last answer stays until the new one is there, so its files that match
-    /// this text too do not blink. Every request goes out from here, so here the kind that the
-    /// text names becomes the wanted one.
+    /// this text too do not blink. Every request goes out from here, so here the kind and the
+    /// stretch of time that the text names become the wanted ones.
     pub(super) fn ask_files(&mut self, cx: &App) {
         self.follow_offer(cx);
+        let times = Times::at(self.model.read(cx).launcher.unix_now(), utc_offset);
+        // On another day the same words, and the same name of a period, mean another time.
+        let is_same_day = times.today() == self.answer.times.today();
+        if !is_same_day {
+            self.asked = Asked::new(self.filter, &self.query, &times);
+        }
         let kind = self.asked.kind.as_ref().map(|kind| kind.value);
+        let between = (self.asked.time.as_ref()).and_then(|time| time.value.between);
         if self.file_state == FileState::NotSetUp {
             // An old answer must not be matched with a new text.
             self.answer = FileAnswer {
                 kind,
+                between,
                 ..FileAnswer::default()
             };
             return;
         }
-        self.answer.kind = kind;
+        (self.answer.kind, self.answer.between) = (kind, between);
         let asked = &self.asked;
         if asked.asks_files() {
             // Untrimmed: the answer is known by its text too.
             let model = self.model.read(cx);
-            let times = Times::at(model.launcher.unix_now(), utc_offset);
-            // On another day the same name means another time.
-            let is_same_day = times.today() == self.answer.times.today();
             // Without a search a chosen time would only show its heading, over no file.
             let answers = matches!(self.file_state, FileState::Reading | FileState::Ready);
             let only = self.answer.only.filter(|_| is_same_day && answers);
@@ -929,7 +947,7 @@ impl LauncherSection {
             self.answer.mass = self.answer.mass.take().filter(|_| is_same_day);
             self.answer.times = times;
             let (spans, wanted) = (self.answer.times.spans(), self.answer.wanted());
-            self.answer.newest = model.ask_files(&asked.name, spans, wanted, self.answer.kind);
+            self.answer.newest = model.ask_files(&asked.name, spans, wanted, kind, between);
         } else if self.wants_recent() {
             let model = self.model.read(cx);
             self.recent_index = model.index.clone();
@@ -984,9 +1002,10 @@ impl LauncherSection {
     /// new, and the answer that came with the first of several folders lacks those of the others.
     /// The files to go on with are asked for again with each new index, also after a reading that
     /// nothing shows or without a folder that was removed: a blank text has no next letter that
-    /// would ask. Files are asked for too on a new day when they stand under times, when the search
-    /// was turned off while those of one time or one mass were listed, which both lead back to all
-    /// times, and when files to go on with may be offered again.
+    /// would ask. Files are asked for too on a new day when they stand under times or the text
+    /// names a stretch of time, when the search was turned off while those of one time or one mass
+    /// were listed, which both lead back to all times or to that stretch, and when files to go on
+    /// with may be offered again.
     pub(super) fn follow_file_state(&mut self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let (state, readings) = (model.file_state(cx), model.readings);
@@ -1001,12 +1020,15 @@ impl LauncherSection {
         let is_withdrawn = !self.offers_recent && self.tiles.iter().any(is_recent);
         let is_file = |tile: &Tile| matches!(tile.kind, TileKind::File(_));
         let had_mass = self.answer.mass.is_some();
+        let answers = matches!(state, FileState::Reading | FileState::Ready);
+        // Without a search such a list is asked for anew once there is one.
+        let is_of_stretch = answers && self.answer.between.is_some();
         let is_by_time = had_mass
+            || is_of_stretch
             || self.answer.only.is_some()
             || (self.tiles.iter().filter_map(|tile| tile.heading))
                 .any(|heading| heading != FileHeading::Recent);
         let is_outdated = is_by_time && self.answer.times.today() != self.today(cx);
-        let answers = matches!(state, FileState::Reading | FileState::Ready);
         let is_off = !answers && (had_mass || self.answer.only.is_some());
         if is_off {
             (self.answer.only, self.answer.mass) = (None, None);
@@ -1116,7 +1138,7 @@ fn render_chip(
 }
 
 /// The button of `bar`, as wide as its name needs: it lists the files of its time alone, the chosen
-/// one those of all times again.
+/// one those of all times again, or of the whole stretch of time that the text names.
 fn render_bar(
     bar: &Bar,
     focus: &FocusHandle,

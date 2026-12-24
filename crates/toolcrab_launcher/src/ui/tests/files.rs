@@ -7,7 +7,7 @@ use toolcrab_core::testing::TempDir;
 
 use super::*;
 use crate::service::file_key;
-use crate::service::files::find::{MAX_HITS, MassKey, Only};
+use crate::service::files::find::{Between, MAX_HITS, MassKey, Only};
 use crate::service::files::recent::Reason;
 use crate::service::files::roots::FolderState;
 use crate::service::files::search::{RecentFile, RecentFiles};
@@ -1450,13 +1450,15 @@ impl FileRig {
         assert_eq!(self.file_rows(), [best, first, year, second, third]);
     }
 
-    /// Whether the shown answer is that to the newest request, made for `period` or for all.
+    /// Whether the shown answer is that to the newest request, made for `period` or for all, and
+    /// for the stretch of time that is wanted.
     fn is_answered(&mut self, period: Option<Period>) -> bool {
         self.view(|view| {
             let (answer, results) = (&view.answer, &view.answer.results);
             let span = period.and_then(|period| answer.times.span(period));
             answer.only == period
                 && results.generation == answer.newest
+                && results.between == answer.between
                 && results.only == span.map(Only::Span)
         })
     }
@@ -4580,7 +4582,8 @@ impl FileRig {
     /// Whether the text is taken for a plain one, and so are the files that are asked for.
     fn is_plain(&mut self) -> bool {
         self.view(|view| {
-            view.asked == Asked::plain(view.filter, &view.query) && view.answer.kind.is_none()
+            let is_all = view.answer.kind.is_none() && view.answer.between.is_none();
+            view.asked == Asked::plain(view.filter, &view.query) && is_all
         })
     }
 
@@ -4973,7 +4976,7 @@ fn the_height_has_the_row_of_what_was_understood_in_the_launcher_window(cx: &mut
 fn in_a_narrow_section_the_chips_are_cut_and_keep_one_row(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_kinds("launcher-understood-narrow", cx);
     let text = "presentations about the long name from the past week";
-    rig.type_anew(text, Some(Period::PastWeek));
+    rig.type_anew(text, None);
     let kind = "launcher-understood-kind-filled";
     rig.rig.fit(900.0);
     rig.understood();
@@ -5177,4 +5180,235 @@ fn a_chip_does_nothing_while_an_input_method_composes(cx: &mut TestAppContext) {
     compose(&mut rig, "");
     let after = "\"pdf\" report".to_string();
     assert_eq!(press(&mut rig), (after.clone(), after));
+}
+
+const EARLY_PDF: &str = "Early.pdf";
+const WEEK: &str = "files from the past week";
+const MARCH: Period = Period::Month {
+    month: 3,
+    year: None,
+};
+
+impl FileRig {
+    /// [`Self::open_kinds`] with `EARLY_PDF` of the third day of the month too.
+    fn open_stretches(name: &str, cx: &mut TestAppContext) -> Self {
+        let mut rig = Self::open_kinds(name, cx);
+        rig.make_newer(EARLY_PDF, NOW - 10 * DAY);
+        rig.read_new_files();
+        rig
+    }
+
+    /// Types `text`, which names a stretch of time with no bar of its own, and waits for its files.
+    #[track_caller]
+    fn type_stretch(&mut self, text: &str) {
+        self.type_anew(text, None);
+        assert!(self.between().is_some(), "{text}");
+    }
+
+    fn between(&mut self) -> Option<Between> {
+        self.view(|view| view.answer.between)
+    }
+
+    /// The period, the number and whether it is the chosen one, of each bar.
+    fn counted_bars(&mut self) -> Vec<(Period, usize, bool)> {
+        let bars = self.bars().into_iter();
+        bars.map(|bar| (bar.period, bar.count, bar.is_chosen))
+            .collect()
+    }
+
+    fn way_back(&mut self) -> String {
+        assert!(self.bounds(BACK).is_some(), "drawn");
+        self.view(|view| view.way_back_label("en"))
+    }
+}
+
+#[gpui::test]
+fn the_past_week_has_today_and_yesterday_under_their_headings(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_stretches("launcher-stretch-week", cx);
+    rig.type_stretch(WEEK);
+    assert_eq!(rig.titles(), [REPORT_PDF, INVOICE_PDF, REPORT_TXT]);
+    let heading = |period| Row::FileHeading(FileHeading::Time(period));
+    let rows = [
+        heading(Period::Today),
+        Row::File(0),
+        heading(Period::Yesterday),
+        Row::File(1),
+        Row::File(2),
+    ];
+    assert_eq!(rig.file_rows(), rows);
+    let bars = [(Period::Today, 1, false), (Period::Yesterday, 2, false)];
+    assert_eq!(rig.counted_bars(), bars);
+    assert_eq!(rig.bounds(BACK), None);
+    assert_eq!(rig.understood(), [("Past 7 days".into(), true)]);
+}
+
+#[gpui::test]
+fn the_current_month_has_all_its_days(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_stretches("launcher-stretch-month", cx);
+    rig.type_stretch("pdf from march");
+    assert_eq!(rig.titles(), [REPORT_PDF, INVOICE_PDF, EARLY_PDF]);
+    let bars = [
+        (Period::Today, 1, false),
+        (Period::Yesterday, 1, false),
+        (MARCH, 1, false),
+    ];
+    assert_eq!(rig.counted_bars(), bars);
+    let chips = [("pdf".into(), true), ("March".into(), true)];
+    assert_eq!(rig.understood(), chips);
+}
+
+#[gpui::test]
+fn a_month_with_all_its_days_under_its_bar_is_the_chosen_one(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_stretches("launcher-stretch-exact", cx);
+    let december = Period::Month {
+        month: 12,
+        year: Some(2099),
+    };
+    rig.type_anew("pdf from december", Some(december));
+    assert_eq!(rig.between(), None);
+    assert_eq!(rig.titles(), [PLAN_PDF]);
+    assert_eq!(rig.is_drawn_chosen(december), Some(true));
+    assert_eq!(rig.understood()[1], ("December 2099".into(), true));
+    assert_eq!(rig.way_back(), super::super::files::all_times_label("en"));
+    rig.click_drawn(BACK);
+    rig.wait("all times", |rig| rig.is_answered(None));
+    assert_eq!(rig.titles().len(), 4);
+    assert_eq!(rig.understood()[1], ("December 2099".into(), false));
+}
+
+#[gpui::test]
+fn last_month_seen_early_in_a_month_ends_with_its_last_day(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-stretch-last-month", cx);
+    rig.make_newer("February.txt", NOW - 14 * DAY);
+    rig.make_newer("March.txt", NOW - 12 * DAY);
+    rig.read_new_files();
+    rig.set_days(1247);
+    rig.type_stretch("files from last month");
+    assert_eq!(rig.titles(), ["February.txt"]);
+    let heading = Row::FileHeading(FileHeading::Time(Period::PastWeek));
+    assert_eq!(rig.file_rows(), [heading, Row::File(0)]);
+    assert_eq!(rig.counted_bars(), [(Period::PastWeek, 1, false)]);
+    assert_eq!(rig.understood(), [("February".into(), true)]);
+}
+
+#[gpui::test]
+fn a_bar_narrows_a_stretch_of_time_and_each_way_back_leads_to_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_stretches("launcher-stretch-bar", cx);
+    rig.type_stretch(WEEK);
+    let stretch = rig.between();
+    let all = rig.titles();
+    for is_escape in [false, true] {
+        rig.click_drawn(bar_id(Period::Yesterday, ""));
+        rig.wait("yesterday", |rig| rig.is_answered(Some(Period::Yesterday)));
+        assert_eq!(rig.titles(), [INVOICE_PDF, REPORT_TXT]);
+        assert_eq!(rig.is_drawn_chosen(Period::Yesterday), Some(true));
+        assert_eq!(rig.understood(), [("Past 7 days".into(), true)]);
+        assert_eq!((rig.way_back().as_str(), rig.between()), ("Back", stretch));
+        match is_escape {
+            true => rig.rig.keys("escape"),
+            false => rig.click_drawn(BACK),
+        }
+        rig.wait("the stretch", |rig| rig.is_answered(None));
+        assert_eq!((rig.titles(), rig.between()), (all.clone(), stretch));
+        assert_eq!(rig.text(), WEEK);
+    }
+    rig.rig.keys("escape");
+    assert_eq!((rig.text().as_str(), rig.between()), ("", None));
+    assert_eq!(rig.rig.closed.get(), 0);
+}
+
+#[gpui::test]
+fn on_a_new_day_a_stretch_of_time_moves_and_is_asked_for_once(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-stretch-day", cx);
+    let (oldest, talk) = ("Oldest.txt", "Talk.pptx");
+    rig.make_newer(oldest, NOW - 7 * DAY);
+    // Tomorrow counts as today, so it is in the week from the day before its own.
+    rig.make_newer(talk, NOW + 3 * DAY);
+    rig.read_new_files();
+    rig.type_stretch(WEEK);
+    let files = [REPORT_PDF, INVOICE_PDF, REPORT_TXT, oldest];
+    assert_eq!(rig.titles(), files);
+    let next_day = |rig: &mut FileRig, days: u64, expected: &[&str]| {
+        let (newest, before) = (rig.newest(), rig.between());
+        rig.redraw();
+        assert_eq!(rig.newest(), newest, "the same day");
+        rig.set_days(days);
+        rig.redraw();
+        assert_eq!(rig.newest(), newest + 1);
+        assert_ne!(rig.between(), before);
+        rig.wait("the answer of the new day", |rig| rig.is_answered(None));
+        assert_eq!(rig.titles(), expected);
+        rig.redraw();
+        assert_eq!(rig.newest(), newest + 1, "asked once");
+    };
+    next_day(&mut rig, 1258, &files[..3]);
+
+    rig.type_stretch("presentations from the past week");
+    assert!(rig.titles().is_empty());
+    next_day(&mut rig, 1259, &[talk]);
+}
+
+#[gpui::test]
+fn no_file_of_another_stretch_of_time_stands_in(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_stretches("launcher-stretch-late", cx);
+    // The same kind and no name in all of them: only the time differs.
+    for (text, only) in [
+        ("pdf from march", None),
+        ("pdf from yesterday", Some(Period::Yesterday)),
+    ] {
+        rig.type_anew(text, only);
+        assert!(!rig.titles().is_empty(), "{text}");
+        rig.search_held_back("pdf from the past week", None);
+        assert!(rig.titles().is_empty(), "after {text}");
+        let today = FileHeading::Time(Period::Today);
+        assert_eq!(rig.view(|view| view.answer.count("", today)), None);
+        rig.let_through();
+        assert!(rig.is_answered(None) && rig.between().is_some());
+        assert_eq!(rig.titles(), [REPORT_PDF, INVOICE_PDF]);
+    }
+}
+
+#[gpui::test]
+fn a_stretch_of_time_is_kept_while_there_is_no_search(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_stretches("launcher-stretch-off", cx);
+    let docs = rig.dir.join("docs");
+    let files = [REPORT_PDF, INVOICE_PDF, EARLY_PDF];
+    rig.type_stretch("pdf from march");
+    let stretch = rig.between();
+    assert_eq!(rig.titles(), files);
+    let is_back = |rig: &mut FileRig| rig.is_answered(None) && rig.titles() == files;
+
+    rig.set(false, &[&docs]);
+    assert_eq!(rig.file_state(), FileState::Off);
+    assert_eq!(rig.between(), stretch);
+    rig.set(true, &[&docs]);
+    rig.wait("the files again", is_back);
+    assert_eq!(rig.between(), stretch);
+
+    rig.rig
+        .window
+        .update(|_, cx| cx.set_global(TestSettings(Settings::default())));
+    rig.apply();
+    assert_eq!(rig.file_state(), FileState::NotSetUp);
+    rig.rig.window.simulate_input(" ");
+    assert_eq!((rig.between(), rig.newest()), (stretch, 0), "not asked");
+    rig.set(true, &[&docs]);
+    rig.wait("the files once more", is_back);
+    assert_eq!(rig.between(), stretch);
+}
+
+#[gpui::test]
+fn a_click_on_a_stretch_of_time_takes_its_words_for_a_name(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-stretch-literal", cx);
+    let named = "Report march.txt";
+    rig.make_newer(named, 1);
+    rig.read_new_files();
+    rig.type_stretch("report from march");
+    assert_eq!(rig.titles(), [REPORT_PDF, REPORT_TXT]);
+    rig.click_drawn(TIME_CHIP);
+    assert_eq!(rig.text(), "report from \"march\"");
+    assert_eq!((rig.only(), rig.between()), (None, None));
+    assert_eq!(rig.bounds(UNDERSTOOD), None);
+    rig.wait("the answer", |rig| rig.is_answered(None));
+    assert_eq!(rig.titles(), [named]);
 }

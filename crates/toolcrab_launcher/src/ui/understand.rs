@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 use toolcrab_ui::calendar::civil_from_days;
 
-use super::times::{Period, Times};
+use super::times::{Named, Period, Times};
 use crate::service::files::kind::FileKind;
 use crate::service::fold::{fold, is_separator};
 
@@ -36,14 +36,14 @@ pub struct Understood {
     /// Whether `name` lacks words of the text: those of the kind and the time, and glue.
     pub leaves_out: bool,
     pub kind: Option<Found<FileKind>>,
-    /// Always a period that has a span in the `Times` it was understood with.
-    pub time: Option<Found<Period>>,
+    /// Always one that the `Times` it was understood with name.
+    pub time: Option<Found<Named>>,
 }
 
 /// What `text` says: the first kind and the first time in it, but a [`FileKind::Document`] gives
 /// way to the first PDF, spreadsheet or presentation. Words that say the kind or the time again,
 /// or a document beside one of those three, are left out of the name; those of another kind or
-/// time stay in it. A time without a span in `times` counts as none. Words in double quotes
+/// time stay in it. A time that `times` do not name counts as none. Words in double quotes
 /// (`"…"`, `“…”`, `„…“`, `«…»`) or in `「…」` and `『…』` are only ever a name; a quote that is not
 /// closed goes on to the end. So is a word that begins or ends with a slash: it names a folder.
 ///
@@ -64,7 +64,7 @@ pub fn understand(text: &str, times: &Times) -> Understood {
 fn read(text: &str, times: &Times) -> Understood {
     let (words, unquoted) = split(text);
     let mut kind: Option<Found<FileKind>> = None;
-    let mut time: Option<Found<Period>> = None;
+    let mut time: Option<Found<Named>> = None;
     let mut has_glue = false;
     let mut name: Vec<&str> = Vec::new();
     let mut rest = &words[..];
@@ -90,7 +90,7 @@ fn read(text: &str, times: &Times) -> Understood {
                     true
                 }
             },
-            Meaning::Time(when) => match (period(when, times), &time) {
+            Meaning::Time(when) => match (named(when, times), &time) {
                 (None, _) => false,
                 (Some(value), Some(known)) => value == known.value,
                 (Some(value), None) => {
@@ -180,8 +180,8 @@ impl Meaning {
     }
 }
 
-/// The period `when` names, if `times` has a span for it.
-fn period(when: When, times: &Times) -> Option<Period> {
+/// All of the time that `when` means, if `times` name it.
+fn named(when: When, times: &Times) -> Option<Named> {
     let period = match when {
         When::Today => Period::Today,
         When::Yesterday => Period::Yesterday,
@@ -200,12 +200,9 @@ fn period(when: When, times: &Times) -> Option<Period> {
                 }
             }
         }
-        // The spans go from the newest to the oldest.
-        When::Month(number) => (0..times.spans().count())
-            .map(|span| times.period(span))
-            .find(|period| matches!(period, Period::Month { month, .. } if *month == number))?,
+        When::Month(number) => return times.newest_month(number),
     };
-    times.span(period).map(|_| period)
+    times.named(period)
 }
 
 /// A part of the text between blanks and quote marks that has more than punctuation, or a slash.
@@ -417,6 +414,7 @@ mod tests {
     use toolcrab_ui::calendar::days_from_civil;
 
     use super::*;
+    use crate::service::files::find::Between;
 
     const LANGS: [&str; 10] = ["en", "uk", "ru", "de", "es", "fr", "it", "ja", "pt", "tr"];
 
@@ -454,8 +452,8 @@ mod tests {
 
     type Said<'t, T> = Option<(T, &'t str)>;
 
-    /// The name, and the kind and the time, each with the words at its range; also those that one
-    /// word alone would say.
+    /// The name, and the kind and the period of the time, each with the words at its range; also
+    /// those that one word alone would say.
     fn said<'t>(text: &'t str, times: &Times) -> (String, Said<'t, FileKind>, Said<'t, Period>) {
         let read = read(text, times);
         if text.split_whitespace().count() > 1 {
@@ -467,7 +465,7 @@ mod tests {
         (
             name,
             kind.map(|found| (found.value, &text[found.range])),
-            time.map(|found| (found.value, &text[found.range])),
+            time.map(|found| (found.value.period, &text[found.range])),
         )
     }
 
@@ -639,8 +637,8 @@ mod tests {
                 }
                 Meaning::Time(when) => {
                     whens.push((lang, when));
-                    let period = period(when, &times).expect("each has a span on this day");
-                    (None, Some((period, phrase)))
+                    let named = named(when, &times).expect("each is named on any day");
+                    (None, Some((named.period, phrase)))
                 }
                 Meaning::Skip => {
                     check_plain(phrase, phrase);
@@ -935,28 +933,73 @@ mod tests {
     }
 
     #[test]
-    fn a_period_without_a_span_is_not_understood() {
+    fn a_month_that_has_just_begun_is_understood() {
         let early = seen_from(2026, 12, 3);
         assert_eq!(early.span(month(12)), None);
-        let plain = |text: &str| (text.to_string(), None, None);
-        for text in ["the report from december", "за грудень", "отчёт за декабрь"]
-        {
-            assert_eq!(said(text, &early), plain(text));
-        }
         let pdf = Some((FileKind::Pdf, "pdf"));
-        assert_eq!(
-            said("pdf from december", &early),
-            ("december".into(), pdf, None)
-        );
-        assert_eq!(
-            said("december pdf of yesterday", &early),
+        for (text, name, kind, words) in [
+            ("pdf from december", "", pdf, "december"),
+            ("pdf за грудень", "", pdf, "грудень"),
+            ("pdf за декабрь", "", pdf, "декабрь"),
+            ("the report from december", "report", None, "december"),
+            ("december pdf of yesterday", "yesterday", pdf, "december"),
+        ] {
+            let time = Some((month(12), words));
+            assert_eq!(said(text, &early), (name.into(), kind, time), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_time_is_understood_with_all_that_its_words_mean() {
+        let day = |year, month, day| days_from_civil(year, month, day) * 86_400;
+        let between = |first, after: i64| {
+            let last = after - 1;
+            Some(Between { first, last })
+        };
+        let november = between(day(2026, 11, 1), day(2026, 12, 1));
+        for (today, text, period, expected) in [
             (
-                "december".into(),
-                pdf,
-                Some((Period::Yesterday, "yesterday"))
+                (2026, 12, 24),
+                "pdf from december",
+                month(12),
+                between(day(2026, 12, 1), day(2026, 12, 26)),
             ),
-            "a later time that has a span is the first one understood"
-        );
+            (
+                (2026, 12, 24),
+                "photos from the last 7 days",
+                Period::PastWeek,
+                between(day(2026, 12, 17), day(2026, 12, 26)),
+            ),
+            (
+                (2026, 12, 3),
+                "pdf from december",
+                month(12),
+                between(day(2026, 12, 1), day(2026, 12, 5)),
+            ),
+            ((2026, 12, 3), "pdf from last month", month(11), november),
+            ((2026, 12, 20), "pdf from last month", month(11), None),
+            ((2027, 1, 20), "last month", month_of(2026, 12), None),
+            (
+                (2026, 12, 24),
+                "pdf from yesterday",
+                Period::Yesterday,
+                None,
+            ),
+        ] {
+            let times = seen_from(today.0, today.1, today.2);
+            let named = Named {
+                period,
+                between: expected,
+            };
+            let time = read(text, &times).time.map(|found| found.value);
+            assert_eq!(time, Some(named), "{text:?} on {today:?}");
+        }
+    }
+
+    #[test]
+    fn a_time_that_is_not_named_is_not_understood() {
+        let plain = |text: &str| (text.to_string(), None, None);
+        let pdf = Some((FileKind::Pdf, "pdf"));
         assert_eq!(
             said("pdf за неделю", &Times::default()),
             ("за неделю".into(), pdf, None),

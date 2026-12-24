@@ -759,13 +759,16 @@ impl LauncherSection {
         self.rows.to_top();
     }
 
-    /// Understands the text of the field anew. The time it names becomes the chosen one, in place
-    /// of what the user chose for the text or the filter before; one chosen after that stays until
-    /// the next call. To be followed by [`Self::sort`].
+    /// Understands the text of the field anew. The time it names becomes the chosen one when that
+    /// is all of what the words mean, else none is: [`Self::ask_files`] asks for the whole time
+    /// then. Either takes the place of what the user chose for the text or the filter before; one
+    /// chosen after that stays until the next call. To be followed by [`Self::sort`].
     fn read_field(&mut self, cx: &App) {
         let times = Times::at(self.model.read(cx).launcher.unix_now(), utc_offset);
         self.asked = Asked::new(self.filter, &self.query, &times);
-        self.answer.only = self.asked.time.as_ref().map(|time| time.value);
+        let time = self.asked.time.as_ref().map(|time| time.value);
+        let exact = time.filter(|time| time.between.is_none());
+        self.answer.only = exact.map(|time| time.period);
         self.answer.mass = None;
         // Else `ask_files` would take the time for one of an earlier day.
         self.answer.times = times;
@@ -920,8 +923,8 @@ impl LauncherSection {
     }
 
     /// Ends the drag of a file, else the listening, else goes back from the files of one mass to
-    /// those listed before, else from those of one time, also one the text names, to all times,
-    /// else clears the search, else closes.
+    /// those listed before, else from those of one time, also one the text names, to all times or
+    /// to the whole stretch of time it names, else clears the search, else closes.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if files::end_drag(&self.drag, window, cx) {
             cx.notify();

@@ -11,10 +11,10 @@ use toolcrab_ui::phrase::Mic;
 use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
 
 use super::card;
-use super::times::{Period, Times};
+use super::times::{Named, Period, Times};
 use super::understand::{Found, understand};
 use crate::LauncherSettings;
-use crate::service::files::find::{MassKey, Only, has_word, score_paths};
+use crate::service::files::find::{Between, MassKey, Only, has_word, score_paths};
 use crate::service::files::kind::FileKind;
 use crate::service::files::recent::Reason;
 use crate::service::files::roots::FolderState;
@@ -422,6 +422,9 @@ pub struct FileAnswer {
     pub mass: Option<ChosenMass>,
     /// The only kind whose files are wanted now; `None` for every one.
     pub kind: Option<FileKind>,
+    /// The only stretch of time whose files are wanted now, also when `only` or `mass` names some
+    /// of them; `None` for every time.
+    pub between: Option<Between>,
     /// The files to go on with, listed alone while the field is blank.
     pub recent: Arc<RecentFiles>,
 }
@@ -444,7 +447,7 @@ pub struct Asked {
     pub name: String,
     /// The range is one of the field's text, as that of `time`.
     pub kind: Option<Found<FileKind>>,
-    pub time: Option<Found<Period>>,
+    pub time: Option<Found<Named>>,
     is_field_blank: bool,
 }
 
@@ -518,21 +521,24 @@ impl FileAnswer {
         self.results.generation == self.newest && self.results.text == name && self.is_of_wanted()
     }
 
-    /// Whether it was made for the spans, the kind and the files wanted now, for whatever text.
+    /// Whether it was made for the spans, the kind, the stretch of time and the files wanted now,
+    /// for whatever text.
     fn is_of_wanted(&self) -> bool {
         self.results.spans == *self.times.spans()
             && self.results.kind == self.kind
+            && self.results.between == self.between
             && self.results.only == self.wanted()
     }
 
-    /// Whether it was made for this very name and the spans and the kind wanted now, but for
-    /// another period or mass: it stands in until the answer for the wanted ones is there. One made
-    /// for a mass never does, as it lacks all other files.
+    /// Whether it was made for this very name and the spans, the kind and the stretch of time
+    /// wanted now, but for another period or mass: it stands in until the answer for the wanted
+    /// ones is there. One made for a mass never does, as it lacks all other files.
     fn is_of_other_choice(&self, name: &str) -> bool {
         !matches!(self.results.only, Some(Only::Mass(_)))
             && self.results.text == name
             && self.results.spans == *self.times.spans()
             && self.results.kind == self.kind
+            && self.results.between == self.between
             && self.results.only != self.wanted()
     }
 
@@ -584,9 +590,9 @@ impl FileAnswer {
 
 /// The files shown for `asked`, in the order of the answer, each with its score for the name; among
 /// other matches only the first good ones. While `answer` is that of another request or name, those
-/// of its files that match this name too, but none when it was made for other spans or another
-/// kind, or for another name and another choice of files. Of another choice for the same name,
-/// those that are wanted now; for a mass that is the row which stands for it.
+/// of its files that match this name too, but none when it was made for other spans, another kind
+/// or another stretch of time, or for another name and another choice of files. Of another choice
+/// for the same name, those that are wanted now; for a mass that is the row which stands for it.
 fn file_rows<'a>(answer: &'a FileAnswer, asked: &Asked) -> Vec<(&'a FileRow, Score)> {
     let name = &asked.name;
     let is_usable = answer.is_of_wanted() || answer.is_of_other_choice(name);
@@ -2248,7 +2254,10 @@ mod tests {
         };
         let yesterday = |range| {
             Some(Found {
-                value: Period::Yesterday,
+                value: Named {
+                    period: Period::Yesterday,
+                    between: None,
+                },
                 range,
             })
         };
@@ -2497,6 +2506,39 @@ mod tests {
 
             let other_choice = wanting(&answer, Some(Period::PastWeek));
             assert_eq!(other_choice.is_of_other_choice("report"), is_same, "{what}");
+            let rows = file_rows(&other_choice, Filter::Files, "report");
+            assert_eq!(rows.len(), if is_same { 2 } else { 0 }, "{what}");
+            let count = other_choice.count("report", heading);
+            assert_eq!(count, is_same.then_some(102), "{what}");
+        }
+    }
+
+    #[test]
+    fn files_of_an_answer_for_another_stretch_of_time_are_never_shown() {
+        let week = Some(Between { first: 5, last: 9 });
+        let month = Some(Between { first: 1, last: 9 });
+        let heading = FileHeading::Time(Period::PastWeek);
+        for (made, wanted) in [
+            (None, None),
+            (week, week),
+            (None, week),
+            (week, None),
+            (month, week),
+        ] {
+            let is_same = made == wanted;
+            let mut answer = dated(&DATED);
+            Arc::make_mut(&mut answer.results).between = made;
+            answer.between = wanted;
+            let what = format!("made for {made:?}, wanted {wanted:?}");
+            assert_eq!(answer.is_for("report"), is_same, "{what}");
+            // Another text, and the same one asked again.
+            for query in ["repor", "report"] {
+                let late = outdated(answer.clone());
+                let rows = file_rows(&late, Filter::Files, query);
+                assert_eq!(rows.is_empty(), !is_same, "{what}");
+            }
+
+            let other_choice = wanting(&answer, Some(Period::PastWeek));
             let rows = file_rows(&other_choice, Filter::Files, "report");
             assert_eq!(rows.len(), if is_same { 2 } else { 0 }, "{what}");
             let count = other_choice.count("report", heading);
