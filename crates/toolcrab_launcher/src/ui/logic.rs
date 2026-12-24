@@ -11,8 +11,9 @@ use toolcrab_ui::phrase::Mic;
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
 use super::card;
+use super::times::{Period, Times};
 use crate::LauncherSettings;
-use crate::service::files::find::{Only, Spans, score_paths};
+use crate::service::files::find::{Only, score_paths};
 use crate::service::files::kind::FileKind;
 use crate::service::files::roots::FolderState;
 use crate::service::files::search::{FileResults, FileRow};
@@ -126,6 +127,14 @@ impl Group {
     }
 }
 
+/// What a file stands under while files alone are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileHeading {
+    /// The first file of the answer.
+    Best,
+    Time(Period),
+}
+
 /// What a tile stands for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TileKind {
@@ -145,11 +154,13 @@ pub struct Tile {
     pub key: String,
     pub title: String,
     pub kind: TileKind,
+    /// `None` for a tile that stands under the heading of its group.
+    pub heading: Option<FileHeading>,
 }
 
 impl Tile {
-    /// The tile of `row` with `score`, that for the text it is shown for.
-    fn of_file(row: &FileRow, score: Score) -> Self {
+    /// The tile of `row` under `heading` with `score`, that for the text it is shown for.
+    fn of_file(row: &FileRow, score: Score, heading: Option<FileHeading>) -> Self {
         // `Debug` keeps apart the names that are not valid Unicode.
         let key = file_key(&row.path).unwrap_or_else(|| format!("{FILE_KEY}{:?}", row.path));
         Self {
@@ -160,6 +171,7 @@ impl Tile {
                 score,
                 ..row.clone()
             })),
+            heading,
         }
     }
 
@@ -270,11 +282,12 @@ fn in_guard(at: Instant, now: Instant) -> bool {
     now.duration_since(at) < OPEN_GUARD
 }
 
-/// A row of the list: a heading, the tiles at these indexes, the file at this one, the state line,
+/// A row of the list: a heading of a group or of files, the tiles at these indexes, the file at this one, the state line,
 /// or the card that offers `folders` folders to search and says so in `lines` lines of text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Heading(Group),
+    FileHeading(FileHeading),
     Tiles(Range<usize>),
     File(usize),
     State(StateLine),
@@ -287,7 +300,7 @@ impl Row {
         match self {
             Self::Tiles(range) => Some(range.clone()),
             Self::File(tile) => Some(*tile..*tile + 1),
-            Self::Heading(_) | Self::State(_) | Self::Card { .. } => None,
+            Self::Heading(_) | Self::FileHeading(_) | Self::State(_) | Self::Card { .. } => None,
         }
     }
 }
@@ -370,8 +383,8 @@ pub struct FileAnswer {
     pub results: Arc<FileResults>,
     /// What `FileSearch::ask` returned last.
     pub newest: u64,
-    /// The spans the files are wanted by now.
-    pub spans: Spans,
+    /// The periods the files are wanted by now.
+    pub times: Times,
     /// Which files are wanted now.
     pub only: Option<Only>,
 }
@@ -395,7 +408,18 @@ impl FileAnswer {
 
     /// Whether it was made for the spans and the files wanted now, for whatever text.
     fn is_of_wanted(&self) -> bool {
-        self.results.spans == self.spans && self.results.only == self.only
+        self.results.spans == *self.times.spans() && self.results.only == self.only
+    }
+
+    /// How many files match `query` in the period of `heading`, also those without a row; `None`
+    /// for the best match and until the answer for `query` is there.
+    pub fn count(&self, query: &str, heading: FileHeading) -> Option<usize> {
+        let FileHeading::Time(period) = heading else {
+            return None;
+        };
+        let counts = &self.results.counts;
+        let span = self.times.span(period).filter(|_| self.is_for(query))?;
+        counts.get(span).copied()
     }
 }
 
@@ -422,6 +446,24 @@ fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'
     } else {
         matching.collect()
     }
+}
+
+/// The tiles of [`file_rows`], in their order; while files alone are listed those after the first
+/// one by time, the newest first.
+fn file_tiles(answer: &FileAnswer, filter: Filter, query: &str) -> Vec<Tile> {
+    let mut files = file_rows(answer, filter, query);
+    let by_time = filter == Filter::Files;
+    if by_time && let Some((_, others)) = files.split_first_mut() {
+        others.sort_by_key(|(row, _)| row.span);
+    }
+    let heading = |place: usize, row: &FileRow| match place {
+        0 => FileHeading::Best,
+        _ => FileHeading::Time(answer.times.period(row.span)),
+    };
+    let files = files.into_iter().enumerate();
+    let tile =
+        |(place, (row, score))| Tile::of_file(row, score, by_time.then(|| heading(place, row)));
+    files.map(tile).collect()
 }
 
 /// The tiles `filter` lets through for `query` by `usage` at `now` (`Launcher::unix_now`), group
@@ -452,6 +494,7 @@ pub fn tiles(
             Some(action) if item.source == SourceId::Actions => TileKind::Action(action.clone()),
             _ => TileKind::App,
         },
+        heading: None,
     };
     if !query.trim().is_empty() {
         let matches = rank::ranked(query, items, usage, now);
@@ -461,8 +504,7 @@ pub fn tiles(
         let (good, weak) = matches.split_at(good);
         let good = good.iter().map(|item| tile(Group::Matches, item));
         let weak = weak.iter().map(|item| tile(Group::WeakMatches, item));
-        let files = file_rows(answer, filter, query).into_iter();
-        let files = files.map(|(row, score)| Tile::of_file(row, score));
+        let files = file_tiles(answer, filter, query);
         return good.chain(files).chain(weak).collect();
     }
     if filter == Filter::Actions {
@@ -507,6 +549,7 @@ pub fn in_place(
             key: tile.key.clone(),
             title,
             kind,
+            heading: None,
         })
     };
     let mut tiles: Vec<Tile> = old.iter().filter_map(again).collect();
@@ -625,18 +668,21 @@ pub fn settled_line(
 }
 
 /// `tiles` in rows of at most `columns`, a file always in one of its own, then the `state` line;
-/// each group starts a new row, under its heading.
+/// each group starts a new row, under its heading or, of files, under those of the tiles.
 pub fn rows(tiles: &[Tile], columns: usize, state: Option<StateLine>) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut start = 0;
     for group in tiles.chunk_by(|a, b| a.group.joins(b.group)) {
-        if !group[0].group.joins(Group::Matches) {
-            rows.push(Row::Heading(group[0].group));
-        }
         let end = start + group.len();
         if group[0].group == Group::Files {
-            rows.extend((start..end).map(Row::File));
-            start = end;
+            for files in group.chunk_by(|a, b| a.heading == b.heading) {
+                let heading = files[0].heading.map(Row::FileHeading);
+                rows.push(heading.unwrap_or(Row::Heading(Group::Files)));
+                rows.extend((start..start + files.len()).map(Row::File));
+                start += files.len();
+            }
+        } else if !group[0].group.joins(Group::Matches) {
+            rows.push(Row::Heading(group[0].group));
         }
         while start < end {
             let next = (start + columns.max(1)).min(end);
@@ -654,7 +700,7 @@ pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
     let height: f32 = rows
         .iter()
         .map(|row| match row {
-            Row::Heading(_) => HEADING_HEIGHT,
+            Row::Heading(_) | Row::FileHeading(_) => HEADING_HEIGHT,
             Row::Tiles(_) => layout.tile_height() + TILE_GAP,
             Row::File(_) => FILE_HEIGHT + TILE_GAP,
             Row::State(_) => tokens::EMPTY_STATE_HEIGHT,
@@ -881,6 +927,7 @@ mod tests {
                 key: key.to_string(),
                 title: "Siri".into(),
                 kind: TileKind::App,
+                heading: None,
             })
             .collect()
     }
@@ -1216,6 +1263,7 @@ mod tests {
     #[test]
     fn only_a_toggle_has_a_state_word_and_stays() {
         let tile = |kind| Tile {
+            heading: None,
             group: Group::Matches,
             key: "a".into(),
             title: "Alpha".into(),
@@ -1238,6 +1286,7 @@ mod tests {
     #[test]
     fn a_title_gets_the_line_a_state_word_does_not_take() {
         let tile = |kind| Tile {
+            heading: None,
             group: Group::All,
             key: "a".into(),
             title: "Start a timer for 5 minutes".into(),
@@ -1681,7 +1730,7 @@ mod tests {
     }
 
     fn file_tile(row: &FileRow) -> Tile {
-        Tile::of_file(row, row.score)
+        Tile::of_file(row, row.score, None)
     }
 
     /// The answer to the newest request, which was for `text`.
@@ -1889,9 +1938,9 @@ mod tests {
     #[test]
     fn files_of_other_spans_or_another_choice_are_not_shown_as_the_wanted_ones() {
         let made = answer("rep", &["report", "reply"]);
-        let spans = Spans::new(9, vec![5]);
+        let times = Times::at(9, |_| 0);
         let mut cut = made.clone();
-        cut.spans = spans.clone();
+        cut.times = times.clone();
         let mut chosen = made.clone();
         chosen.only = Some(Only::Span(0));
         for other in [&cut, &chosen] {
@@ -1905,7 +1954,7 @@ mod tests {
         }
 
         let results = Arc::make_mut(&mut cut.results);
-        (results.spans, results.only) = (spans, Some(Only::Span(1)));
+        (results.spans, results.only) = (times.spans().clone(), Some(Only::Span(1)));
         assert!(!cut.is_for("rep"), "all are wanted");
         cut.only = Some(Only::Span(0));
         assert!(!cut.is_for("rep"), "another span");
@@ -2390,5 +2439,129 @@ mod tests {
         assert_eq!(package(FileKind::Other), Lucide::Package.path());
         let known = package(FileKind::Document);
         assert_eq!(known, Lucide::FileText.path(), "a known kind says more");
+    }
+
+    /// The answer to "report" on 24 December 2026 with these files, best first; each period counts
+    /// 100 files more than its number.
+    fn dated(files: &[(&str, Period)]) -> FileAnswer {
+        let mut answer = answer(
+            "report",
+            &files.iter().map(|file| file.0).collect::<Vec<_>>(),
+        );
+        let now = 86_400 * toolcrab_ui::calendar::days_from_civil(2026, 12, 24);
+        answer.times = Times::at(now as u64, |_| 0);
+        let results = Arc::make_mut(&mut answer.results);
+        results.spans = answer.times.spans().clone();
+        results.counts = (0..results.spans.count()).map(|span| 100 + span).collect();
+        for (row, (_, period)) in results.rows.iter_mut().zip(files) {
+            row.span = answer.times.span(*period).expect("a period");
+        }
+        answer
+    }
+
+    const NOVEMBER: Period = Period::Month {
+        month: 11,
+        year: None,
+    };
+    const DATED: [(&str, Period); 6] = [
+        ("report 1", Period::PastWeek),
+        ("report 2", NOVEMBER),
+        ("report 3", Period::Today),
+        ("report 4", Period::NoDate),
+        ("report 5", Period::PastWeek),
+        ("report 6", Period::Today),
+    ];
+
+    fn under(period: Period) -> Row {
+        Row::FileHeading(FileHeading::Time(period))
+    }
+
+    const BEST: Row = Row::FileHeading(FileHeading::Best);
+
+    #[test]
+    fn files_alone_stand_under_the_best_match_and_then_by_time_the_newest_first() {
+        let tiles = shown(&[], &dated(&DATED), Filter::Files, "report");
+        let order = [
+            "report 1", "report 3", "report 6", "report 5", "report 2", "report 4",
+        ];
+        assert_eq!(titles(&tiles), order);
+        let expected = [
+            BEST,
+            Row::File(0),
+            under(Period::Today),
+            Row::File(1),
+            Row::File(2),
+            under(Period::PastWeek),
+            Row::File(3),
+            under(NOVEMBER),
+            Row::File(4),
+            under(Period::NoDate),
+            Row::File(5),
+        ];
+        let rows = rows(&tiles, 3, None);
+        assert_eq!(rows, expected);
+        let height = 5.0 * HEADING_HEIGHT + 6.0 * FILE_HEIGHT + 5.0 * TILE_GAP;
+        for layout in [Layout::Grid, Layout::List] {
+            assert_eq!(rows_height(&rows, layout), height);
+        }
+        for tile in 0..5 {
+            assert_eq!(moved(&rows, tile, 0, Step::Down), tile + 1);
+            assert_eq!(moved(&rows, tile + 1, 0, Step::Up), tile);
+        }
+
+        let one = shown(&[], &dated(&DATED[..1]), Filter::Files, "report");
+        assert_eq!(super::rows(&one, 3, None), [BEST, Row::File(0)]);
+    }
+
+    #[test]
+    fn among_all_matches_the_files_keep_their_order_under_one_heading() {
+        let tiles = shown(&[], &dated(&DATED), Filter::All, "report");
+        let files = DATED[..MAX_FILES_IN_ALL].iter().map(|file| file.0);
+        assert_eq!(file_titles(&tiles), files.collect::<Vec<_>>());
+        let rows = rows(&tiles, 3, None);
+        assert!(rows.contains(&Row::Heading(Group::Files)));
+        assert!(!rows.iter().any(|row| matches!(row, Row::FileHeading(_))));
+    }
+
+    #[test]
+    fn a_heading_has_the_number_of_the_answer_and_none_until_that_is_there() {
+        let answer = dated(&DATED);
+        let today = FileHeading::Time(Period::Today);
+        for (heading, number) in [
+            (FileHeading::Best, None),
+            (today, Some(100)),
+            (FileHeading::Time(Period::PastWeek), Some(102)),
+            (FileHeading::Time(NOVEMBER), Some(104)),
+            (FileHeading::Time(Period::NoDate), Some(171)),
+        ] {
+            assert_eq!(answer.count("report", heading), number, "{heading:?}");
+        }
+        assert_eq!(answer.count("repor", today), None, "another text");
+        assert_eq!(outdated(answer.clone()).count("report", today), None);
+        let mut stopped = answer;
+        Arc::make_mut(&mut stopped.results).counts.clear();
+        assert_eq!(stopped.count("report", today), None);
+        assert_eq!(FileAnswer::default().count("", today), None);
+    }
+
+    #[test]
+    fn a_late_answer_holds_the_files_it_moves_and_not_for_a_number() {
+        let list = |answer: &FileAnswer| shown(&[], answer, Filter::Files, "report");
+        let old = dated(&DATED);
+        let before = list(&outdated(old.clone()));
+        assert_eq!(before, list(&old));
+        assert!(keys_to_hold(&before, 0, &list(&old), 3).is_empty());
+
+        let mut files = DATED;
+        files[5].1 = Period::Yesterday;
+        let after = list(&dated(&files));
+        assert_eq!(titles(&after)[..3], titles(&before)[..3], "its index stays");
+        let held: Vec<&str> = after[2..].iter().map(|tile| tile.key.as_str()).collect();
+        assert_eq!(keys_to_hold(&before, 0, &after, 3), held);
+        assert_eq!(kept_selection(&before, 2, &after), 2);
+
+        files[5].1 = Period::NoDate;
+        let after = list(&dated(&files));
+        assert_eq!(kept_selection(&before, 2, &after), 5, "with its file");
     }
 }

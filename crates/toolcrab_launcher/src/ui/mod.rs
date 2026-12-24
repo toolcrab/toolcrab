@@ -11,6 +11,7 @@ pub mod contract;
 mod files;
 mod folders;
 pub mod logic;
+pub mod times;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -44,8 +45,10 @@ use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
 use files::FileUse;
 use logic::{
-    FileAnswer, FileState, Filter, Group, Guard, Layout, Row, StateLine, Step, Tile, TileKind,
+    FileAnswer, FileHeading, FileState, Filter, Group, Guard, Layout, Row, StateLine, Step, Tile,
+    TileKind,
 };
+use times::Period;
 
 const CONTEXT: &str = "LauncherSection";
 const ICON_SIZE: f32 = 32.0;
@@ -803,6 +806,7 @@ impl LauncherSection {
         let last = row + 1 == self.rows.len();
         match self.rows.keys().get(row).cloned() {
             Some(Row::Heading(group)) => heading(group).into_any_element(),
+            Some(Row::FileHeading(heading)) => self.render_file_heading(heading, cx),
             Some(Row::Tiles(tiles)) => self.render_tiles(tiles, last, cx),
             Some(Row::File(tile)) => self.render_file(tile, last, cx),
             Some(Row::State(line)) => self.render_state(line, cx),
@@ -1127,7 +1131,7 @@ fn filter_name(filter: Filter, locale: &str) -> String {
     i18n::text_in(locale, key, &[])
 }
 
-/// The language of the chips and the first-run card.
+/// The language of the chips, the headings of files and the first-run card.
 #[cfg(not(test))]
 fn shown_locale(_: &App) -> String {
     i18n::locale()
@@ -1169,6 +1173,45 @@ fn placeholder(filter: Filter, files: FileState) -> String {
         Filter::Apps => t!("launcher.section.search"),
         Filter::Actions => t!("launcher.section.search_actions"),
         Filter::Files => t!("launcher.section.search_files"),
+    }
+}
+
+/// The text of `heading` in `locale`, without its number.
+fn file_heading_name(heading: FileHeading, locale: &str) -> String {
+    let text = |key| i18n::text_in(locale, key, &[]);
+    match heading {
+        FileHeading::Best => text(key!("launcher.section.files_best")),
+        FileHeading::Time(Period::Today) => text(key!("launcher.section.files_today")),
+        FileHeading::Time(Period::Yesterday) => text(key!("launcher.section.files_yesterday")),
+        FileHeading::Time(Period::PastWeek) => text(key!("launcher.section.files_past_week")),
+        FileHeading::Time(Period::NoDate) => text(key!("launcher.section.files_no_date")),
+        FileHeading::Time(Period::Year(year)) => year.to_string(),
+        FileHeading::Time(Period::Month { month, year }) => {
+            let month = text(month_key(month));
+            let Some(year) = year else {
+                return month;
+            };
+            let key = key!("launcher.section.files_month_year");
+            i18n::text_in(locale, key, &[("month", &month), ("year", &year)])
+        }
+    }
+}
+
+/// The name of month `month` (1 to 12) as it stands alone.
+fn month_key(month: i64) -> &'static str {
+    match month {
+        1 => key!("launcher.section.files_month.january"),
+        2 => key!("launcher.section.files_month.february"),
+        3 => key!("launcher.section.files_month.march"),
+        4 => key!("launcher.section.files_month.april"),
+        5 => key!("launcher.section.files_month.may"),
+        6 => key!("launcher.section.files_month.june"),
+        7 => key!("launcher.section.files_month.july"),
+        8 => key!("launcher.section.files_month.august"),
+        9 => key!("launcher.section.files_month.september"),
+        10 => key!("launcher.section.files_month.october"),
+        11 => key!("launcher.section.files_month.november"),
+        _ => key!("launcher.section.files_month.december"),
     }
 }
 

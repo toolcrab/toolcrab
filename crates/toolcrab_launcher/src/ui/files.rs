@@ -6,13 +6,15 @@ use std::sync::Arc;
 
 use futures::channel::oneshot;
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Role, SharedString, div, px};
+use gpui::{AnyElement, App, Context, FontWeight, Role, SharedString, div, px};
 use gpui_component::button::Button;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
-use toolcrab_ui::{Lucide, host, labelled_icon_button, t, tokens};
+use toolcrab_platform::utc_offset;
+use toolcrab_ui::{Lucide, host, i18n, labelled_icon_button, t, tokens};
 
-use super::logic::{self, FileAnswer, FileState, Layout, Tile, TileKind};
+use super::logic::{self, FileAnswer, FileHeading, FileState, Layout, Tile, TileKind};
+use super::times::{self, Times};
 use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
 use crate::service::files::find::{Only, Spans};
 use crate::service::files::search::{FileResults, FileRow};
@@ -230,6 +232,49 @@ impl LauncherSection {
             .into_any_element()
     }
 
+    /// The heading of files by `heading`, with their number once it is known.
+    pub(super) fn render_file_heading(&self, heading: FileHeading, cx: &App) -> AnyElement {
+        let id = format!("launcher-heading-{heading:?}");
+        let name = super::file_heading_name(heading, &super::shown_locale(cx));
+        let count = self.answer.count(&self.query, heading);
+        let count = count.map(|count| i18n::count(count as u64));
+        let label = match &count {
+            Some(count) => format!("{name}, {count}"),
+            None => name.clone(),
+        };
+        div()
+            .debug_selector(|| id.clone())
+            .id(SharedString::from(id.clone()))
+            .role(Role::Heading)
+            .aria_label(label)
+            .flex()
+            .w_full()
+            .h(px(logic::HEADING_HEIGHT))
+            .gap_2()
+            .text_size(px(tokens::TEXT_BODY))
+            .child(
+                div()
+                    .debug_selector(|| format!("{id}-name"))
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .children(count.map(|count| {
+                div()
+                    .debug_selector(|| format!("{id}-count"))
+                    .flex_none()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(count)
+            }))
+            .into_any_element()
+    }
+
+    /// The local day now, as [`times::today`] gives it.
+    fn today(&self, cx: &App) -> i64 {
+        times::today(self.model.read(cx).launcher.unix_now(), utc_offset)
+    }
+
     /// Asks for the files of the typed text if it asks for any. The last answer stays until the
     /// new one is there, so its files that match this text too do not blink.
     pub(super) fn ask_files(&mut self, cx: &App) {
@@ -240,8 +285,10 @@ impl LauncherSection {
         }
         if logic::asks_files(self.filter, &self.query) {
             // Untrimmed: the answer is known by its text too.
-            let (spans, only) = (&self.answer.spans, self.answer.only.clone());
-            self.answer.newest = self.model.read(cx).ask_files(&self.query, spans, only);
+            let model = self.model.read(cx);
+            self.answer.times = Times::at(model.launcher.unix_now(), utc_offset);
+            let (spans, only) = (self.answer.times.spans(), self.answer.only.clone());
+            self.answer.newest = model.ask_files(&self.query, spans, only);
         }
     }
 
@@ -260,6 +307,7 @@ impl LauncherSection {
     /// again, and the files are asked for again unless some are shown. When a reading the user
     /// waited for ended, or the first one of a folder, they are asked for in any case: files may be
     /// new, and the answer that came with the first of several folders lacks those of the others.
+    /// So they are on a new day when they stand under times.
     pub(super) fn follow_file_state(&mut self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let (state, readings) = (model.file_state(cx), model.readings);
@@ -270,7 +318,9 @@ impl LauncherSection {
         (self.file_state, self.readings) = (state, readings);
         self.has_first_reading = has_first_reading;
         let is_file = |tile: &Tile| matches!(tile.kind, TileKind::File(_));
-        if ended || changed && !self.tiles.iter().any(is_file) {
+        let is_outdated = self.tiles.iter().any(|tile| tile.heading.is_some())
+            && self.answer.times.today() != self.today(cx);
+        if ended || is_outdated || changed && !self.tiles.iter().any(is_file) {
             self.ask_files(cx);
         }
         if line_changed {

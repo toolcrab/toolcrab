@@ -8,7 +8,7 @@ use toolcrab_core::testing::TempDir;
 use super::*;
 use crate::service::files::roots::FolderState;
 use crate::service::files::service::tests::{self as files_tests, FakeDisk};
-use crate::service::launcher::tests::{FileCall, PATIENCE, World, wait_for};
+use crate::service::launcher::tests::{FileCall, PATIENCE, START, World, wait_for};
 
 pub(super) struct FileRig {
     pub(super) rig: Rig,
@@ -795,7 +795,7 @@ fn refresh_has_its_place_in_the_chip_rows_and_moves_no_chip(cx: &mut TestAppCont
             assert_eq!(tops.len(), counted, "{at}: drawn and counted");
             let first = rig.drawn(REPORTS[0], "").expect("drawn");
             let headings = rig.view(|view| {
-                let is_heading = |row: &&Row| matches!(row, Row::Heading(_));
+                let is_heading = |row: &&Row| matches!(row, Row::Heading(_) | Row::FileHeading(_));
                 view.rows.keys().iter().take(1).filter(is_heading).count()
             });
             let top = button.bottom() + px(tokens::GAP + headings as f32 * logic::HEADING_HEIGHT);
@@ -1211,4 +1211,147 @@ fn only_a_file_that_is_still_in_the_cloud_has_the_mark(cx: &mut TestAppContext) 
     let button = rig.drawn(REPORTS[0], "-reveal").expect("drawn");
     assert!(mark.right() < button.left());
     assert_eq!(rig.drawn(REPORTS[1], "-cloud"), None);
+}
+
+impl FileRig {
+    /// Lists `REPORTS` under the chip `Files`, `days` days after the day of their date.
+    #[track_caller]
+    fn list_after_days(&mut self, days: u64) {
+        self.set_days(days);
+        self.list_under_files();
+    }
+
+    fn set_days(&mut self, days: u64) {
+        let clock = 4_000_000_000 - START + days * 86_400;
+        self.rig.system.set(|world| world.clock = clock);
+    }
+
+    fn file_rows(&mut self) -> Vec<Row> {
+        self.view(|view| view.rows.keys().to_vec())
+    }
+}
+
+/// The rows of `REPORTS`, the second one under `period`.
+fn reports_under(period: Period) -> [Row; 4] {
+    [
+        Row::FileHeading(FileHeading::Best),
+        Row::File(0),
+        Row::FileHeading(FileHeading::Time(period)),
+        Row::File(1),
+    ]
+}
+
+#[gpui::test]
+fn on_the_next_day_the_open_list_asks_once_and_moves_its_files(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-day", &FEW_APPS, true, false, cx);
+    rig.list_after_days(0);
+    assert_eq!(rig.file_rows(), reports_under(Period::Today));
+    let newest = rig.newest();
+    let redraw = |rig: &mut FileRig| {
+        rig.rig.window.update(|window, _| window.refresh());
+        rig.rig.window.run_until_parked();
+    };
+    redraw(&mut rig);
+    assert_eq!(rig.newest(), newest, "the same day");
+
+    rig.set_days(1);
+    redraw(&mut rig);
+    assert_eq!(rig.titles(), REPORTS, "they stay until the answer is there");
+    rig.wait("the answer of the new day", |rig| {
+        rig.file_rows() == reports_under(Period::Yesterday)
+    });
+    assert!(!rig.holds(REPORTS[0]) && rig.holds(REPORTS[1]));
+    redraw(&mut rig);
+    assert_eq!(rig.newest(), newest + 1, "asked once");
+    assert_eq!(rig.selected(), REPORTS[0]);
+}
+
+#[gpui::test]
+fn a_heading_of_files_keeps_its_height_and_its_number_in_every_language(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-heading", &FEW_APPS, true, false, cx);
+    // The files are of October 2096.
+    rig.list_after_days(100);
+    let october = Period::Month {
+        month: 10,
+        year: Some(2096),
+    };
+    assert_eq!(rig.file_rows(), reports_under(october));
+    let id = format!("launcher-heading-{:?}", FileHeading::Time(october));
+    let part = |name: &str| -> &'static str { format!("{id}{name}").leak() };
+    let (whole, name, count) = (part(""), part("-name"), part("-count"));
+    for language in &i18n::LANGUAGES {
+        for (width, is_cut) in [(308.0, false), (80.0, true)] {
+            let at = format!("{} at {width}", language.code);
+            rig.rig.window.update(|window, cx| {
+                cx.set_global(ShownLocale(language.code));
+                window.refresh();
+            });
+            rig.rig.window.simulate_resize(size(px(width), px(700.0)));
+            rig.rig.window.run_until_parked();
+            rig.rig.window.update(|window, _| window.refresh());
+            rig.rig.window.run_until_parked();
+            let mut drawn = |id| rig.rig.window.debug_bounds(id).expect("drawn");
+            let (whole, name, count) = (drawn(whole), drawn(name), drawn(count));
+            assert_eq!(
+                whole.size,
+                size(px(width), px(logic::HEADING_HEIGHT)),
+                "{at}"
+            );
+            for part in [name, count] {
+                let is_beside = part.left() >= whole.left() && part.right() <= whole.right();
+                assert!(is_beside && part.top() == whole.top(), "{at}: {part:?}");
+                assert!(part.bottom() <= whole.bottom(), "{at}: {part:?}");
+            }
+            assert!(name.right() < count.left(), "{at}");
+            assert!(count.size.width > px(4.0), "{at}: {count:?}");
+            if is_cut {
+                assert!(
+                    count.right() > px(width - 20.0),
+                    "{at}: the name takes the rest"
+                );
+            }
+        }
+    }
+    let best = format!("launcher-heading-{:?}-count", FileHeading::Best);
+    assert_eq!(rig.rig.window.debug_bounds(best.leak()), None);
+}
+
+#[test]
+fn every_heading_of_files_has_its_text_in_every_language() {
+    let periods = [
+        Period::Today,
+        Period::Yesterday,
+        Period::PastWeek,
+        Period::Year(2024),
+        Period::NoDate,
+    ];
+    let months = (1..=12).flat_map(|month| {
+        [None, Some(2025)].map(|year| FileHeading::Time(Period::Month { month, year }))
+    });
+    let mut headings = vec![FileHeading::Best];
+    headings.extend(periods.map(FileHeading::Time));
+    headings.extend(months);
+    for language in &i18n::LANGUAGES {
+        let names: Vec<String> = headings
+            .iter()
+            .map(|heading| file_heading_name(*heading, language.code))
+            .collect();
+        for name in &names {
+            let is_text = !name.trim().is_empty() && !name.contains(['%', '_']);
+            assert!(is_text, "{}: {name:?}", language.code);
+        }
+        let distinct: std::collections::BTreeSet<&String> = names.iter().collect();
+        assert_eq!(distinct.len(), names.len(), "{}: {names:?}", language.code);
+    }
+    let december = |year| FileHeading::Time(Period::Month { month: 12, year });
+    for (locale, alone, with_year) in [
+        ("en", "December", "December 2025"),
+        ("es-ES", "Diciembre", "Diciembre de 2025"),
+        ("ja", "12月", "2025年12月"),
+        ("ru", "Декабрь", "Декабрь 2025"),
+        ("uk", "Грудень", "Грудень 2025"),
+    ] {
+        assert_eq!(file_heading_name(december(None), locale), alone);
+        assert_eq!(file_heading_name(december(Some(2025)), locale), with_year);
+    }
 }

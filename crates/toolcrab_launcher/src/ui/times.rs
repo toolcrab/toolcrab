@@ -1,0 +1,354 @@
+//! The times the found files stand under: the periods seen from today, and the cut points between
+//! them that the file search counts by. Every cut point is the start of a local day, so all
+//! requests of one day have equal ones.
+
+use toolcrab_ui::calendar::{civil_from_days, days_from_civil, local_day};
+
+use crate::service::files::find::Spans;
+
+const DAY_SECONDS: i64 = 86_400;
+
+/// A period as a heading names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    /// Tomorrow too: the time of a file may be a little in the future.
+    Today,
+    Yesterday,
+    /// The five days before yesterday.
+    PastWeek,
+    /// What is left of a month (1 to 12); `year` when it is not this one.
+    Month {
+        month: i64,
+        year: Option<i64>,
+    },
+    /// What is left of a year.
+    Year(i64),
+    /// No time, one after tomorrow, or one before 1970.
+    NoDate,
+}
+
+/// The periods seen from one day. The default has only [`Period::NoDate`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Times {
+    /// The local day number they are seen from.
+    today: i64,
+    spans: Spans,
+    /// Those of `spans`, without the last one, which is `NoDate`.
+    periods: Vec<Period>,
+}
+
+impl Times {
+    /// Those at `now`, in seconds since 1970; `offset` gives the seconds east of UTC at a time.
+    pub fn at(now: u64, offset: impl Fn(i64) -> i32) -> Self {
+        let (end, starts) = cuts(now, &offset);
+        let (starts, periods) = starts.into_iter().unzip();
+        Self {
+            today: today(now, offset),
+            spans: Spans::new(end, starts),
+            periods,
+        }
+    }
+
+    /// The local day number they are seen from, as [`today`] gives it.
+    pub fn today(&self) -> i64 {
+        self.today
+    }
+
+    /// What to ask the file search with.
+    pub fn spans(&self) -> &Spans {
+        &self.spans
+    }
+
+    /// The period of span `span` of [`Self::spans`].
+    pub fn period(&self, span: usize) -> Period {
+        self.periods.get(span).copied().unwrap_or(Period::NoDate)
+    }
+
+    /// The number of the span of `period`; `None` when no span is that period.
+    pub fn span(&self, period: Period) -> Option<usize> {
+        match period {
+            Period::NoDate => Some(self.periods.len()),
+            _ => self.periods.iter().position(|other| *other == period),
+        }
+    }
+}
+
+/// The local day number at `now`, kept within the years 1970 to 9999: a wrong clock must neither
+/// overflow nor make a year for each of millions.
+pub fn today(now: u64, offset: impl Fn(i64) -> i32) -> i64 {
+    let seconds = i64::try_from(now).unwrap_or(i64::MAX);
+    let day = local_day(now.saturating_mul(1000), offset(seconds));
+    day.clamp(0, days_from_civil(9999, 12, 31))
+}
+
+/// The last second of the first period, and each period but `NoDate` with its first second, the
+/// newest first. None is empty.
+fn cuts(now: u64, offset: &impl Fn(i64) -> i32) -> (i64, Vec<(i64, Period)>) {
+    let today = today(now, offset);
+    let (this_year, this_month, _) = civil_from_days(today);
+    let mut first_days = vec![
+        (today, Period::Today),
+        (today - 1, Period::Yesterday),
+        (today - 7, Period::PastWeek),
+    ];
+    first_days.extend((0..12).map(|back| {
+        let months = this_year * 12 + this_month - 1 - back;
+        let (year, month) = (months.div_euclid(12), months.rem_euclid(12) + 1);
+        let shown_year = (year != this_year).then_some(year);
+        let period = Period::Month {
+            month,
+            year: shown_year,
+        };
+        (days_from_civil(year, month, 1), period)
+    }));
+    let years = (1970..=this_year).rev();
+    first_days.extend(years.map(|year| (days_from_civil(year, 1, 1), Period::Year(year))));
+
+    let mut starts: Vec<(i64, Period)> = Vec::new();
+    for (day, period) in first_days {
+        let start = day_start(day.max(0), offset);
+        if starts.last().is_none_or(|(later, _)| start < *later) {
+            starts.push((start, period));
+        }
+    }
+    (day_start(today + 2, offset) - 1, starts)
+}
+
+/// The first second of the local day `day`, also when the clocks skip or repeat its midnight.
+fn day_start(day: i64, offset: impl Fn(i64) -> i32) -> i64 {
+    let midnight = day * DAY_SECONDS;
+    // The offsets before and after a change of the clocks near this midnight.
+    let around = [midnight - DAY_SECONDS, midnight + DAY_SECONDS];
+    let [one, other] = around.map(|at| midnight - i64::from(offset(at)));
+    let (early, late) = (one.min(other), one.max(other));
+    if early + i64::from(offset(early)) >= midnight {
+        early
+    } else {
+        late
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KYIV_WINTER: i32 = 2 * 3600;
+
+    /// The seconds since 1970 of a UTC date and time.
+    fn utc(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> i64 {
+        days_from_civil(year, month, day) * DAY_SECONDS + hour * 3600 + minute * 60 + second
+    }
+
+    fn noon(year: i64, month: i64, day: i64) -> i64 {
+        utc(year, month, day, 12, 0, 0)
+    }
+
+    /// The period of `time` seen from `now`, by the rule of `Spans`.
+    fn period_at(now: i64, offset: impl Fn(i64) -> i32, time: i64) -> Period {
+        let (end, starts) = cuts(now as u64, &offset);
+        let mut starts = starts.into_iter().filter(|_| time <= end);
+        let found = starts.find(|(start, _)| *start <= time);
+        found.map_or(Period::NoDate, |(_, period)| period)
+    }
+
+    fn month(month: i64) -> Period {
+        Period::Month { month, year: None }
+    }
+
+    fn month_of(year: i64, month: i64) -> Period {
+        let year = Some(year);
+        Period::Month { month, year }
+    }
+
+    #[track_caller]
+    fn check(now: i64, offset: impl Fn(i64) -> i32, expected: &[(i64, Period)]) {
+        for (time, period) in expected {
+            assert_eq!(period_at(now, &offset, *time), *period, "{time}");
+        }
+    }
+
+    #[test]
+    fn each_period_begins_and_ends_at_a_local_midnight() {
+        let now = noon(2026, 12, 24);
+        let midnight = |month, day| utc(2026, month, day, 0, 0, 0) - i64::from(KYIV_WINTER);
+        check(
+            now,
+            |_| KYIV_WINTER,
+            &[
+                (now, Period::Today),
+                (midnight(12, 24), Period::Today),
+                (midnight(12, 24) - 1, Period::Yesterday),
+                (midnight(12, 23), Period::Yesterday),
+                (midnight(12, 23) - 1, Period::PastWeek),
+                (midnight(12, 17), Period::PastWeek),
+                (midnight(12, 17) - 1, month(12)),
+                (midnight(12, 1), month(12)),
+                (midnight(12, 1) - 1, month(11)),
+                (midnight(1, 1), month(1)),
+                (midnight(1, 1) - 1, Period::Year(2025)),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_time_in_the_future_is_today_until_the_end_of_tomorrow() {
+        let end = utc(2026, 12, 26, 0, 0, 0);
+        check(
+            noon(2026, 12, 24),
+            |_| 0,
+            &[
+                (end - 1, Period::Today),
+                (end, Period::NoDate),
+                (i64::MAX, Period::NoDate),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_time_before_1970_has_no_date() {
+        check(
+            noon(2026, 12, 24),
+            |_| 0,
+            &[
+                (0, Period::Year(1970)),
+                (-1, Period::NoDate),
+                (i64::MIN, Period::NoDate),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_day_is_as_long_as_the_clocks_make_it() {
+        // Kyiv: 23 hours on 29 March 2026, 25 hours on 25 October 2026.
+        let (spring, autumn) = (utc(2026, 3, 29, 1, 0, 0), utc(2026, 10, 25, 1, 0, 0));
+        let kyiv = |at| {
+            if (spring..autumn).contains(&at) {
+                10_800
+            } else {
+                7200
+            }
+        };
+        for (day, hours) in [((3, 29), 23), ((10, 25), 25)] {
+            let now = noon(2026, day.0, day.1 + 1);
+            let first = utc(2026, day.0, day.1, 0, 0, 0);
+            let first = first - i64::from(kyiv(first - DAY_SECONDS / 2));
+            let next = first + hours * 3600;
+            check(
+                now,
+                kyiv,
+                &[
+                    (first - 1, Period::PastWeek),
+                    (first, Period::Yesterday),
+                    (next - 1, Period::Yesterday),
+                    (next, Period::Today),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_day_whose_midnight_the_clocks_skip_or_repeat_begins_once() {
+        let first = |change: i64, before: i32, after: i32| {
+            let offset = move |at| if at < change { before } else { after };
+            let (_, starts) = cuts((change + 12 * 3600) as u64, &offset);
+            starts[0]
+        };
+        for zone in [-4 * 3600, 3 * 3600] {
+            let midnight = utc(2026, 4, 5, 0, 0, 0) - i64::from(zone);
+            let skipped = first(midnight, zone, zone + 3600);
+            assert_eq!(skipped, (midnight, Period::Today), "00:00 is 01:00, {zone}");
+            let again = first(midnight, zone, zone - 3600);
+            let later = (midnight + 3600, Period::Today);
+            assert_eq!(again, later, "00:00 is 23:00 again, {zone}");
+            let repeated = first(midnight + 3600, zone, zone - 3600);
+            assert_eq!(
+                repeated,
+                (midnight, Period::Today),
+                "01:00 is 00:00, {zone}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_january_the_months_of_last_year_have_their_year() {
+        check(
+            noon(2027, 1, 2),
+            |_| 0,
+            &[
+                (noon(2027, 1, 1), Period::Yesterday),
+                (noon(2026, 12, 31), Period::PastWeek),
+                (noon(2026, 12, 26), Period::PastWeek),
+                (noon(2026, 12, 25), month_of(2026, 12)),
+                (noon(2026, 2, 1), month_of(2026, 2)),
+                (noon(2026, 1, 31), Period::Year(2026)),
+                (noon(2025, 12, 31), Period::Year(2025)),
+            ],
+        );
+    }
+
+    #[test]
+    fn periods_that_begin_together_leave_no_empty_one() {
+        let now = noon(2028, 3, 1);
+        check(
+            now,
+            |_| 0,
+            &[
+                (noon(2028, 2, 29), Period::Yesterday),
+                (noon(2028, 2, 23), Period::PastWeek),
+                (noon(2028, 2, 22), month(2)),
+                (noon(2028, 1, 31), month(1)),
+                (noon(2027, 4, 1), month_of(2027, 4)),
+                (noon(2027, 3, 31), Period::Year(2027)),
+            ],
+        );
+        for day in 0..800 {
+            let (end, starts) = cuts((now + day * DAY_SECONDS) as u64, &|_| 0);
+            assert_eq!(starts[0].1, Period::Today);
+            assert!(starts[0].0 <= end);
+            assert!(starts.windows(2).all(|two| two[0].0 > two[1].0), "{day}");
+        }
+        let (_, starts) = cuts(now as u64, &|_| 0);
+        assert!(!starts.iter().any(|(_, period)| *period == month(3)));
+    }
+
+    #[test]
+    fn one_day_has_one_set_of_cut_points_and_the_next_day_another() {
+        let at = |time: i64| Times::at(time as u64, |_| KYIV_WINTER);
+        let midnight = utc(2026, 12, 24, 0, 0, 0) - i64::from(KYIV_WINTER);
+        let first = at(midnight);
+        assert_eq!(first, at(midnight + 1));
+        assert_eq!(first, at(midnight + DAY_SECONDS - 1));
+        for other in [at(midnight - 1), at(midnight + DAY_SECONDS)] {
+            assert_ne!(first.spans(), other.spans());
+            assert_ne!(first.today(), other.today());
+        }
+    }
+
+    #[test]
+    fn any_clock_gives_its_periods() {
+        for zone in [-12 * 3600, 0, 14 * 3600] {
+            for now in [0, 1, i64::MAX as u64, u64::MAX] {
+                let (end, starts) = cuts(now, &|_| zone);
+                assert_eq!(starts[0].1, Period::Today, "{now} at {zone}");
+                assert!(starts[0].0 <= end && starts.len() < 9000);
+            }
+            let (_, starts) = cuts(0, &|_| zone);
+            assert_eq!(starts.len(), 1, "nothing before 1970");
+        }
+    }
+
+    #[test]
+    fn each_span_has_its_period() {
+        let times = Times::at(noon(2026, 12, 24) as u64, |_| 0);
+        let count = times.spans().count();
+        // Today, yesterday, the week, 12 months and 1970 to 2025; and no date.
+        assert_eq!(count, 3 + 12 + 56 + 1);
+        for span in 0..count {
+            assert_eq!(times.span(times.period(span)), Some(span));
+        }
+        assert_eq!(times.period(count - 1), Period::NoDate);
+        assert_eq!(times.span(month(13)), None);
+        assert_eq!(Times::default().period(0), Period::NoDate);
+        assert_eq!(Times::default().span(Period::NoDate), Some(0));
+    }
+}
