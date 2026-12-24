@@ -67,6 +67,9 @@ impl Probe {
     }
 }
 
+/// The date of the files of a [`Rig`].
+const DATE: u64 = 2_000_000_000;
+
 struct Rig {
     search: Arc<FileSearch>,
     launcher: Arc<Launcher>,
@@ -116,11 +119,29 @@ impl Rig {
     /// The date is in the future: the later of two dates counts, and that of the creation cannot be
     /// set.
     fn add(&self, path: &str) {
+        self.add_dated(path, DATE);
+    }
+
+    fn add_dated(&self, path: &str, date: u64) {
         let full = self.dir.join(path);
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
         let file = std::fs::File::create(full).unwrap();
-        file.set_modified(UNIX_EPOCH + Duration::from_secs(2_000_000_000))
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(date))
             .unwrap();
+    }
+
+    /// As [`Rig::ask`], with rows for the files of one span only if `only` names it.
+    #[track_caller]
+    fn ask_cut(&self, text: &str, spans: &Spans, only: Option<usize>) -> Arc<FileResults> {
+        let only = only.map(Only::Span);
+        let generation = self.search.ask(text, spans, only.clone());
+        self.search.probe.wait(Stage::Ended, generation);
+        let results = self.search.results();
+        assert_eq!(
+            (results.generation, &results.spans, &results.only),
+            (generation, spans, &only)
+        );
+        results
     }
 
     #[track_caller]
@@ -142,7 +163,7 @@ impl Rig {
     /// Asks and waits until the search is over.
     #[track_caller]
     fn ask(&self, text: &str) -> Arc<FileResults> {
-        let generation = self.search.ask(text);
+        let generation = self.search.ask(text, &Spans::default(), None);
         self.search.probe.wait(Stage::Ended, generation);
         let results = self.search.results();
         assert_eq!((results.generation, &*results.text), (generation, text));
@@ -154,7 +175,7 @@ impl Rig {
     fn ask_held(&self, stage: Stage, text: &str) -> u64 {
         let next = self.search.newest.load(Ordering::Relaxed) + 1;
         self.search.probe.hold(stage, next);
-        assert_eq!(self.search.ask(text), next);
+        assert_eq!(self.search.ask(text, &Spans::default(), None), next);
         self.search.probe.wait(stage, next);
         next
     }
@@ -201,7 +222,7 @@ fn names(results: &FileResults) -> Vec<&str> {
 fn a_newer_request_stops_the_search_that_runs() {
     let rig = Rig::new("search-newer", &["a"], &["a/one", "a/two"]);
     let first = rig.ask_held(Stage::Searching, "one");
-    let second = rig.search.ask("two");
+    let second = rig.search.ask("two", &Spans::default(), None);
     assert!(rig.take_published().is_empty(), "the ask did not wait");
     rig.search.probe.release();
     rig.search.probe.wait(Stage::Ended, second);
@@ -217,8 +238,11 @@ fn a_newer_request_stops_the_search_that_runs() {
 fn a_newer_request_takes_the_place_of_one_that_waits() {
     let rig = Rig::new("search-waiting", &["a"], &["a/one", "a/two"]);
     let first = rig.ask_held(Stage::Searching, "one");
-    let waits = [rig.search.ask("o"), rig.search.ask("on")];
-    let last = rig.search.ask("two");
+    let waits = [
+        rig.search.ask("o", &Spans::default(), None),
+        rig.search.ask("on", &Spans::default(), None),
+    ];
+    let last = rig.search.ask("two", &Spans::default(), None);
     rig.search.probe.release();
     rig.search.probe.wait(Stage::Ended, last);
     assert_eq!(rig.search.probe.searches(), [first, last]);
@@ -230,7 +254,7 @@ fn a_newer_request_takes_the_place_of_one_that_waits() {
 fn a_result_that_is_not_the_newest_is_dropped() {
     let rig = Rig::new("search-late", &["a"], &["a/one", "a/two"]);
     let first = rig.ask_held(Stage::Found, "one");
-    let second = rig.search.ask("two");
+    let second = rig.search.ask("two", &Spans::default(), None);
     rig.search.probe.release();
     rig.search.probe.wait(Stage::Ended, second);
     assert!(rig.search.probe.has_reached(Stage::Ended, first));
@@ -246,12 +270,12 @@ fn generations_only_grow() {
         last = generation;
     };
     for text in ["one", "", "one", "none"] {
-        check(rig.search.ask(text));
+        check(rig.search.ask(text, &Spans::default(), None));
     }
     rig.search.stop();
     check(rig.search.results().generation);
-    check(rig.search.ask("one"));
-    check(rig.search.ask(""));
+    check(rig.search.ask("one", &Spans::default(), None));
+    check(rig.search.ask("", &Spans::default(), None));
     rig.search.start();
     check(rig.ask("one").generation);
 }
@@ -270,7 +294,7 @@ fn each_request_is_published_once_as_a_whole() {
 fn a_search_takes_the_index_and_the_uses_of_its_start() {
     let rig = Rig::new("search-input", &["a"], &["a/note 1", "a/note 2"]);
     rig.ask_held(Stage::Searching, "note");
-    let second = rig.search.ask("note");
+    let second = rig.search.ask("note", &Spans::default(), None);
     rig.add("a/note 3");
     rig.read_again();
     rig.open("a/note 2");
@@ -324,7 +348,17 @@ fn a_row_holds_all_that_the_index_knows() {
         },
     ]);
     let index = FileIndex::default().with_part(Arc::new(builder.finish()));
-    let hits = find(&index, "x", &HashSet::new(), &|_| true, &|| true).unwrap();
+    let hits = find(
+        &index,
+        "x",
+        &Spans::default(),
+        None,
+        &HashSet::new(),
+        &|_| true,
+        &|| true,
+    )
+    .unwrap()
+    .hits;
     let use_ = Used {
         count: 2,
         last_used: 9,
@@ -346,6 +380,8 @@ fn a_row_holds_all_that_the_index_knows() {
         is_cloud_only: true,
         modified: Some(5),
         created: Some(-5),
+        time: Some(5),
+        span: 0,
         size: Some(7),
         score,
         used: Some(use_),
@@ -385,10 +421,10 @@ fn a_blank_text_is_answered_at_once_and_stops_the_search() {
     let rig = Rig::new("search-blank", &["a"], &["a/one"]);
     rig.ask("one");
     let held = rig.ask_held(Stage::Searching, "on");
-    rig.search.ask("o");
+    rig.search.ask("o", &Spans::default(), None);
     rig.take_published();
     for blank in ["", " \t\n"] {
-        let generation = rig.search.ask(blank);
+        let generation = rig.search.ask(blank, &Spans::default(), None);
         let results = rig.search.results();
         assert_eq!((results.generation, &*results.text), (generation, blank));
         assert!(results.rows.is_empty());
@@ -507,6 +543,78 @@ fn a_forgotten_file_belongs_to_the_innermost_folder_read_by_itself() {
     assert_eq!(root("a/one 1"), rig.dir.join("a"));
 }
 
+/// A rig with "one 1" and "one 2" at its date and "one 3" ten seconds later, and spans that hold
+/// "one 3", the other two, and nothing.
+fn dated(name: &str) -> (Rig, Spans) {
+    let rig = Rig::new(name, &["a"], &["a/one 1", "a/one 2"]);
+    rig.add_dated("a/one 3", DATE + 10);
+    rig.read_again();
+    let date = DATE as i64;
+    (rig, Spans::new(date + 10, vec![date + 1, date]))
+}
+
+#[test]
+fn an_answer_counts_all_and_gives_the_rows_asked_for() {
+    let (rig, spans) = dated("search-spans");
+    let all = rig.ask_cut("one", &spans, None);
+    assert_eq!(names(&all), ["one 3", "one 1", "one 2"]);
+    assert_eq!(all.counts, [1, 2, 0]);
+    let date = DATE as i64;
+    let places: Vec<_> = all.rows.iter().map(|row| (row.time, row.span)).collect();
+    let (new, old) = ((Some(date + 10), 0), (Some(date), 1));
+    assert_eq!(places, [new, old, old]);
+    for (only, rows) in [(0, &["one 3"][..]), (1, &["one 1", "one 2"]), (7, &[])] {
+        let results = rig.ask_cut("one", &spans, Some(only));
+        assert_eq!(names(&results), rows, "{only}");
+        assert_eq!(results.counts, all.counts, "{only}");
+    }
+    assert_eq!(rig.ask("one").counts, [3]);
+    rig.search.ask("", &spans, Some(Only::Span(1)));
+    let blank = rig.search.results();
+    assert_eq!((&blank.spans, &*blank.counts), (&spans, &[0, 0, 0][..]));
+    assert_eq!(blank.only, Some(Only::Span(1)));
+}
+
+#[test]
+fn a_forgotten_file_is_not_counted() {
+    let (rig, spans) = dated("search-forget-count");
+    rig.ask_cut("one", &spans, None);
+    rig.search.forget(&rig.dir.join("a/one 1"));
+    assert_eq!(rig.search.results().counts, [1, 1, 0], "in the old answer");
+    assert_eq!(rig.ask_cut("one", &spans, None).counts, [1, 1, 0]);
+    assert_eq!(rig.ask_cut("one", &spans, Some(0)).counts, [1, 1, 0]);
+
+    let generation = rig.ask_held(Stage::Found, "one");
+    rig.search.forget(&rig.dir.join("a/one 2"));
+    rig.search.probe.release();
+    rig.search.probe.wait(Stage::Ended, generation);
+    assert_eq!(rig.search.results().counts, [1], "forgotten meanwhile");
+}
+
+#[test]
+fn of_requests_for_one_text_the_newest_wins() {
+    let (rig, first) = dated("search-newest-cut");
+    let other = Spans::new(DATE as i64, vec![DATE as i64]);
+    for (spans, only, rows, counts) in [
+        (&first, Some(0), &["one 3"][..], &[1, 2, 0][..]),
+        (&other, None, &["one 3", "one 1", "one 2"], &[2, 1]),
+    ] {
+        for stage in [Stage::Searching, Stage::Found] {
+            let next = rig.search.newest.load(Ordering::Relaxed) + 1;
+            rig.search.probe.hold(stage, next);
+            rig.search.ask("one", &first, None);
+            rig.search.probe.wait(stage, next);
+            rig.take_published();
+            let last = rig.search.ask("one", spans, only.map(Only::Span));
+            rig.search.probe.release();
+            rig.search.probe.wait(Stage::Ended, last);
+            assert_eq!(rig.take_published(), [last]);
+            let results = rig.search.results();
+            assert_eq!((names(&results), &*results.counts), (rows.to_vec(), counts));
+        }
+    }
+}
+
 #[test]
 fn a_stop_empties_the_results_and_a_late_search_publishes_nothing() {
     for stage in [Stage::Searching, Stage::Found] {
@@ -520,7 +628,7 @@ fn a_stop_empties_the_results_and_a_late_search_publishes_nothing() {
         assert!(rig.search.results().text.is_empty());
         assert_eq!(rig.take_published().len(), 1);
         for text in ["one", ""] {
-            rig.search.ask(text);
+            rig.search.ask(text, &Spans::default(), None);
         }
         rig.search.forget(&rig.dir.join("a/one"));
         assert!(rig.take_published().is_empty(), "nothing while off");
@@ -553,7 +661,7 @@ fn a_panic_in_the_callback_ends_no_later_search() {
             panic!("a broken callback");
         }
     });
-    let generation = rig.search.ask("one");
+    let generation = rig.search.ask("one", &Spans::default(), None);
     wait_for("the answer", || {
         rig.search.results().generation == generation
     });
@@ -569,7 +677,7 @@ fn no_log_line_holds_a_name_or_the_text() {
         &["a/qzxunlogged 1", "a/qzxunlogged 2"],
     );
     let first = rig.ask_held(Stage::Searching, "qzxunlog");
-    rig.search.ask("qzxunlogge");
+    rig.search.ask("qzxunlogge", &Spans::default(), None);
     rig.search.probe.release();
     rig.search.probe.wait(Stage::Ended, first);
     assert_eq!(rig.ask("qzxunlogged").rows.len(), 2);

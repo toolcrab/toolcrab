@@ -360,11 +360,13 @@ fn pass<'a>(index: &'a FileIndex, text: &str, typos: bool) -> Vec<Hit<'a>> {
     let search = Search {
         query: &query,
         typos,
+        spans: &Spans::default(),
+        only: None,
         opened: &HashSet::new(),
         keep: &|_| true,
         wanted: &|| true,
     };
-    search.run(index).unwrap()
+    search.run(index).unwrap().hits
 }
 
 fn is_right(hits: &[Hit], name: &str) -> bool {
@@ -412,7 +414,17 @@ fn measure_noise_and_right_answers() {
     let missed: Vec<_> = ACROSS
         .iter()
         .filter(|(text, name)| {
-            let hits = find(&index, text, &HashSet::new(), &|_| true, &|| true).unwrap();
+            let hits = find(
+                &index,
+                text,
+                &Spans::default(),
+                None,
+                &HashSet::new(),
+                &|_| true,
+                &|| true,
+            )
+            .unwrap()
+            .hits;
             !is_right(&hits, name)
         })
         .collect();
@@ -467,7 +479,16 @@ fn measure_time_at_a_million_names() {
         .map(|text| {
             let run = |_| {
                 let start = Instant::now();
-                find(&index, text, &HashSet::new(), &|_| true, &|| true).unwrap();
+                find(
+                    &index,
+                    text,
+                    &Spans::default(),
+                    None,
+                    &HashSet::new(),
+                    &|_| true,
+                    &|| true,
+                )
+                .unwrap();
                 start.elapsed()
             };
             // The least of a few, as other programs run at the same time.

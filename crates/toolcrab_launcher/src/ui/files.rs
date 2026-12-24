@@ -14,6 +14,7 @@ use toolcrab_ui::{Lucide, host, labelled_icon_button, t, tokens};
 
 use super::logic::{self, FileAnswer, FileState, Layout, Tile, TileKind};
 use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
+use crate::service::files::find::{Only, Spans};
 use crate::service::files::search::{FileResults, FileRow};
 use crate::service::launcher::{FileOpening, OpenError};
 use crate::{ID, LauncherSettings};
@@ -33,8 +34,8 @@ pub(super) enum FileUse {
 
 impl LauncherModel {
     /// Asks for the files that match `text`; the number of the request (`FileSearch::ask`).
-    pub fn ask_files(&self, text: &str) -> u64 {
-        self.file_search.ask(text)
+    pub fn ask_files(&self, text: &str, spans: &Spans, only: Option<Only>) -> u64 {
+        self.file_search.ask(text, spans, only)
     }
 
     /// The last answer, which may be that to another section.
@@ -239,7 +240,8 @@ impl LauncherSection {
         }
         if logic::asks_files(self.filter, &self.query) {
             // Untrimmed: the answer is known by its text too.
-            self.answer.newest = self.model.read(cx).ask_files(&self.query);
+            let (spans, only) = (&self.answer.spans, self.answer.only.clone());
+            self.answer.newest = self.model.read(cx).ask_files(&self.query, spans, only);
         }
     }
 

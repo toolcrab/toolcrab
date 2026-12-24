@@ -12,7 +12,7 @@ use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
 use super::card;
 use crate::LauncherSettings;
-use crate::service::files::find::score_paths;
+use crate::service::files::find::{Only, Spans, score_paths};
 use crate::service::files::kind::FileKind;
 use crate::service::files::roots::FolderState;
 use crate::service::files::search::{FileResults, FileRow};
@@ -370,6 +370,10 @@ pub struct FileAnswer {
     pub results: Arc<FileResults>,
     /// What `FileSearch::ask` returned last.
     pub newest: u64,
+    /// The spans the files are wanted by now.
+    pub spans: Spans,
+    /// Which files are wanted now.
+    pub only: Option<Only>,
 }
 
 /// Whether the file search is to be asked for `text` under `filter`. Only letters and digits
@@ -384,17 +388,23 @@ pub fn asks_files(filter: Filter, text: &str) -> bool {
 }
 
 impl FileAnswer {
-    /// Whether it answers the newest request and this very text.
+    /// Whether it answers the newest request and this very text, for the files wanted now.
     fn is_for(&self, query: &str) -> bool {
-        self.results.generation == self.newest && self.results.text == query
+        self.results.generation == self.newest && self.results.text == query && self.is_of_wanted()
+    }
+
+    /// Whether it was made for the spans and the files wanted now, for whatever text.
+    fn is_of_wanted(&self) -> bool {
+        self.results.spans == self.spans && self.results.only == self.only
     }
 }
 
 /// The files shown for `query` under `filter`, in the order of the answer, each with its score for
 /// `query`; among other matches only the first good ones. While `answer` is that of another request
-/// or text, those of its files that match `query` too.
+/// or text, those of its files that match `query` too, but none when it was made for other spans or
+/// another choice of files.
 fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'a FileRow, Score)> {
-    if !asks_files(filter, query) {
+    if !asks_files(filter, query) || !answer.is_of_wanted() {
         return Vec::new();
     }
     let rows = &answer.results.rows;
@@ -1662,6 +1672,8 @@ mod tests {
             is_cloud_only: false,
             modified: Some(1),
             created: None,
+            time: Some(1),
+            span: 0,
             size: Some(2),
             score: found(false).or_else(|| found(true)).expect("a match"),
             used: None,
@@ -1678,10 +1690,13 @@ mod tests {
             generation: 7,
             text: text.into(),
             rows: names.iter().map(|name| file(name, text)).collect(),
+            counts: vec![names.len()],
+            ..FileResults::default()
         };
         FileAnswer {
             results: Arc::new(results),
             newest: 7,
+            ..FileAnswer::default()
         }
     }
 
@@ -1869,6 +1884,34 @@ mod tests {
             file_titles(&shown(&[], &weak, Filter::All, "report")),
             ["report"]
         );
+    }
+
+    #[test]
+    fn files_of_other_spans_or_another_choice_are_not_shown_as_the_wanted_ones() {
+        let made = answer("rep", &["report", "reply"]);
+        let spans = Spans::new(9, vec![5]);
+        let mut cut = made.clone();
+        cut.spans = spans.clone();
+        let mut chosen = made.clone();
+        chosen.only = Some(Only::Span(0));
+        for other in [&cut, &chosen] {
+            assert!(made.is_for("rep") && !other.is_for("rep"));
+            // The same text, and one the old files match too.
+            for query in ["rep", "repo"] {
+                for late in [other.clone(), outdated(other.clone())] {
+                    assert!(file_rows(&late, Filter::Files, query).is_empty());
+                }
+            }
+        }
+
+        let results = Arc::make_mut(&mut cut.results);
+        (results.spans, results.only) = (spans, Some(Only::Span(1)));
+        assert!(!cut.is_for("rep"), "all are wanted");
+        cut.only = Some(Only::Span(0));
+        assert!(!cut.is_for("rep"), "another span");
+        cut.only = Some(Only::Span(1));
+        assert!(cut.is_for("rep"));
+        assert_eq!(file_rows(&outdated(cut), Filter::Files, "repo").len(), 1);
     }
 
     #[test]

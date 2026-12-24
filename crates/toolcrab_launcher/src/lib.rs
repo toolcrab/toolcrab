@@ -347,7 +347,7 @@ impl Feature for LauncherFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use service::files::find::MAX_HITS;
+    use service::files::find::{MAX_HITS, Spans};
     use service::files::roots::FolderState;
     use service::files::service::tests::FakeDisk;
     use service::launcher::tests::{FakeSystem, wait_for};
@@ -465,7 +465,7 @@ mod tests {
             files.folders()[0].state == FolderState::Ready
         });
         let ask = || {
-            let generation = search.ask("note");
+            let generation = search.ask("note", &Spans::default(), None);
             wait_for("the answer", || search.results().generation == generation);
             search.results()
         };

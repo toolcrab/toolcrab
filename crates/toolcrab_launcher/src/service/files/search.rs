@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -13,7 +14,7 @@ use super::super::launcher::Launcher;
 use super::super::rank::weight;
 use super::super::score::Score;
 use super::super::usage::Used;
-use super::find::{Hit, find};
+use super::find::{Hit, Only, Spans, find, time_of};
 use super::kind::FileKind;
 use super::service::Files;
 use super::{Entry, FileIndex, RootFiles};
@@ -38,6 +39,10 @@ pub struct FileRow {
     pub modified: Option<i64>,
     /// As `modified`.
     pub created: Option<i64>,
+    /// The later of `modified` and `created`.
+    pub time: Option<i64>,
+    /// The number of the span of [`FileResults::spans`] that holds `time`.
+    pub span: usize,
     /// In bytes; `None` for a folder and a package.
     pub size: Option<u64>,
     /// Compares with that of an app for the same text.
@@ -59,6 +64,8 @@ impl FileRow {
             is_cloud_only: entry.is_cloud_only(),
             modified: entry.modified(),
             created: entry.created(),
+            time: time_of(entry),
+            span: hit.span,
             size: entry.size(),
             score: hit.score,
             used: used.get(path.as_path()).copied(),
@@ -74,9 +81,30 @@ pub struct FileResults {
     pub generation: u64,
     /// The text asked for, as given.
     pub text: String,
+    /// The spans asked for.
+    pub spans: Spans,
+    /// Which files were asked for; it leaves out rows, but no count.
+    pub only: Option<Only>,
     /// The best first: by score, then by the weight of its uses as in `rank`, then in the order of
     /// [`find`]. At most `MAX_HITS`, and beside them all matching files that were opened before.
     pub rows: Vec<FileRow>,
+    /// For each of `spans` the number of all files in it that match, also of those without a row.
+    /// Empty when nothing was asked yet.
+    pub counts: Vec<usize>,
+}
+
+impl FileResults {
+    /// Takes out the rows of the files that are `gone`, and those files out of the counts.
+    fn leave_out(&mut self, gone: impl Fn(&Path) -> bool) {
+        let counts = &mut self.counts;
+        self.rows.retain(|row| {
+            let is_gone = gone(&row.path);
+            if is_gone {
+                counts[row.span] -= 1;
+            }
+            !is_gone
+        });
+    }
 }
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
@@ -84,6 +112,8 @@ type OnChange = Arc<dyn Fn() + Send + Sync>;
 struct Request {
     generation: u64,
     text: String,
+    spans: Spans,
+    only: Option<Only>,
 }
 
 #[derive(Default)]
@@ -140,29 +170,38 @@ impl FileSearch {
         }
     }
 
-    /// Asks for the files that match `text` and returns the generation of this request, larger
-    /// than any before. Its answer is published once, as [`FileSearch::results`], unless a newer
-    /// request or a stop comes first. That of a blank text is empty and is there on return.
-    /// While the feature is off there is no answer.
-    pub fn ask(self: &Arc<Self>, text: &str) -> u64 {
+    /// Asks for the files that match `text`, counted by `spans`, with rows for those that `only`
+    /// allows, and returns the generation of this request, larger than any before. Its answer is
+    /// published once, as [`FileSearch::results`], unless a newer request or a stop comes first.
+    /// That of a blank text is empty and is there on return. While the feature is off there is no
+    /// answer.
+    pub fn ask(self: &Arc<Self>, text: &str, spans: &Spans, only: Option<Only>) -> u64 {
         let mut inner = lock(&self.inner);
         let generation = self.next_generation();
         if !inner.running {
             return generation;
         }
-        let text = text.to_string();
+        let (text, spans) = (text.to_string(), spans.clone());
         if text.trim().is_empty() {
             inner.waiting = None;
             inner.results = Arc::new(FileResults {
                 generation,
                 text,
+                counts: vec![0; spans.count()],
+                spans,
+                only,
                 rows: Vec::new(),
             });
             drop(inner);
             self.notify();
             return generation;
         }
-        inner.waiting = Some(Request { generation, text });
+        inner.waiting = Some(Request {
+            generation,
+            text,
+            spans,
+            only,
+        });
         self.wake(&mut inner);
         generation
     }
@@ -180,9 +219,9 @@ impl FileSearch {
     }
 
     /// For a file that turned out to be gone (`OpenError::FileGone`): takes its row out of the
-    /// published answer, which keeps its generation and text because it still answers the same
-    /// request. Later searches leave the file out until its chosen folder has been read again.
-    /// Looks at no disk.
+    /// published answer and out of its count; the answer keeps its generation and text because it
+    /// still answers the same request. A file without a row there stays counted in it. Later
+    /// searches leave the file out until its chosen folder has been read again. Looks at no disk.
     pub fn forget(&self, path: &Path) {
         {
             let mut inner = lock(&self.inner);
@@ -203,7 +242,7 @@ impl FileSearch {
                 return;
             }
             let results = Arc::make_mut(&mut inner.results);
-            results.rows.retain(|row| row.path != path);
+            results.leave_out(|other| other == path);
         }
         self.notify();
     }
@@ -282,8 +321,8 @@ impl FileSearch {
     }
 
     fn answer(&self, request: Request) {
-        let Request { generation, text } = request;
-        let Some(rows) = self.search(generation, &text) else {
+        let generation = request.generation;
+        let Some(mut results) = self.search(request) else {
             return;
         };
         #[cfg(test)]
@@ -293,28 +332,27 @@ impl FileSearch {
             if !self.is_newest(generation) {
                 return;
             }
-            let mut results = FileResults {
-                generation,
-                text,
-                rows,
-            };
             // What was forgotten during the search.
-            results
-                .rows
-                .retain(|row| !inner.gone.contains_key(&row.path));
+            results.leave_out(|path| inner.gone.contains_key(path));
             inner.results = Arc::new(results);
         }
         self.notify();
     }
 
-    /// `None` when `generation` is not the newest any more.
-    fn search(&self, generation: u64, text: &str) -> Option<Vec<FileRow>> {
+    /// `None` when `request` is not the newest any more.
+    fn search(&self, request: Request) -> Option<FileResults> {
+        let Request {
+            generation,
+            text,
+            spans,
+            only,
+        } = request;
         let (index, gone) = {
             let mut inner = lock(&self.inner);
             // Taken under the lock: an older index than that of a `forget` would drop its path.
             let index = self.files.index();
             inner.gone.retain(|_, part| holds(&index, part));
-            let gone: Vec<PathBuf> = inner.gone.keys().cloned().collect();
+            let gone: HashSet<PathBuf> = inner.gone.keys().cloned().collect();
             (index, gone)
         };
         let snapshot = self.launcher.snapshot();
@@ -324,19 +362,27 @@ impl FileSearch {
             .filter_map(|path| Some((path, usage.get(&file_key(path)?)?)))
             .collect();
         let opened: HashSet<PathBuf> = used.keys().map(|path| path.to_path_buf()).collect();
-        let keep = |entry: &Entry| {
-            !gone
-                .iter()
-                .any(|path| path.file_name() == Some(entry.name()) && *path == entry.path())
-        };
+        // Asked for every match, so a path is put together only for a name that is gone.
+        let gone_names: HashSet<&OsStr> = gone.iter().filter_map(|path| path.file_name()).collect();
+        let keep =
+            |entry: &Entry| !(gone_names.contains(entry.name()) && gone.contains(&entry.path()));
         let wanted = || {
             #[cfg(test)]
             self.probe.reach(tests::Stage::Searching, generation);
             self.is_newest(generation)
         };
-        let hits = find(&index, text, &opened, &keep, &wanted)?;
+        let matches = find(
+            &index,
+            &text,
+            &spans,
+            only.as_ref(),
+            &opened,
+            &keep,
+            &wanted,
+        )?;
 
-        let mut rows: Vec<_> = hits.iter().map(|hit| FileRow::new(hit, &used)).collect();
+        let hits = matches.hits.iter();
+        let mut rows: Vec<_> = hits.map(|hit| FileRow::new(hit, &used)).collect();
         let now = self.launcher.unix_now();
         // Stable, so files of equal weight stay in the order of `find`.
         rows.sort_by_key(|row| {
@@ -344,7 +390,14 @@ impl FileSearch {
             let weight = used.map_or(0, |used| weight(used.count, used.last_used, now));
             Reverse((row.score, weight))
         });
-        Some(rows)
+        Some(FileResults {
+            generation,
+            text,
+            rows,
+            counts: matches.counts,
+            spans,
+            only,
+        })
     }
 }
 

@@ -21,17 +21,87 @@ const MAX_THREADS: usize = 4;
 /// The blocks that are worth one more thread.
 const BLOCKS_PER_THREAD: usize = 8;
 
+/// Spans of time, the newest first, and one more, the last, for the files in none of them. All times
+/// are in seconds since 1970. The default has only that last one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spans {
+    end: i64,
+    /// Each no later than the one before it.
+    starts: Vec<i64>,
+}
+
+impl Spans {
+    /// Span `i` begins at `starts[i]` and ends before the span before it begins; the first one ends
+    /// with `end`, which it includes. Any input is fine: a time that is not after `end` is in the
+    /// first span whose start is not after the time. So a span that starts no earlier than one
+    /// before it, or after `end`, is empty but keeps its number.
+    pub fn new(end: i64, mut starts: Vec<i64>) -> Self {
+        let mut earliest = i64::MAX;
+        for start in &mut starts {
+            earliest = earliest.min(*start);
+            *start = earliest;
+        }
+        Self { end, starts }
+    }
+
+    /// How many there are, with the last one.
+    pub fn count(&self) -> usize {
+        self.starts.len() + 1
+    }
+
+    /// The number of the span that holds `time`: the last one for `None`, for a time after the end
+    /// and for one before every start.
+    fn of(&self, time: Option<i64>) -> usize {
+        match time {
+            Some(time) if time <= self.end => self.starts.partition_point(|start| *start > time),
+            _ => self.starts.len(),
+        }
+    }
+}
+
+/// Which of the matching files are wanted, when not all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Only {
+    /// Those in the span of this number; none when there is no such span.
+    Span(usize),
+}
+
+impl Only {
+    fn allows(&self, span: usize) -> bool {
+        match self {
+            Self::Span(number) => *number == span,
+        }
+    }
+}
+
 /// A file that matches.
 #[derive(Debug, Clone, Copy)]
 pub struct Hit<'a> {
     pub entry: Entry<'a>,
     /// Compares with that of an app for the same text.
     pub score: Score,
+    /// The number of the span that holds its [`time_of`].
+    pub span: usize,
 }
 
-/// The files whose name matches `text`, best first: by score, then the later of the two dates, then
-/// name, then path. At most [`MAX_HITS`], and beside them all that match among the files at the
-/// paths `opened`. Nothing for a blank text.
+/// What [`find`] found.
+#[derive(Debug)]
+pub struct Matches<'a> {
+    /// The best first.
+    pub hits: Vec<Hit<'a>>,
+    /// For each span the number of all files in it that match, also of those not among the hits.
+    pub counts: Vec<usize>,
+}
+
+/// The later of the two dates of a file; `None` when the system tells neither.
+pub fn time_of(entry: &Entry) -> Option<i64> {
+    entry.modified().max(entry.created())
+}
+
+/// The files whose name matches `text`, best first: by score, then [`time_of`], then name, then
+/// path. At most [`MAX_HITS`], and beside them all that match among the files at the paths
+/// `opened`. Nothing for a blank text. `only` leaves out hits, but changes neither the counts nor
+/// whether typos are forgiven.
 ///
 /// Every word must stand in the name, or start a word there that is written in the other script,
 /// Latin or Cyrillic. Only when no file has them all, one typo in each word of 4 letters or more
@@ -44,23 +114,27 @@ pub struct Hit<'a> {
 pub fn find<'a>(
     index: &'a FileIndex,
     text: &str,
+    spans: &Spans,
+    only: Option<&Only>,
     opened: &HashSet<PathBuf>,
     keep: &(dyn Fn(&Entry) -> bool + Sync),
     wanted: &(dyn Fn() -> bool + Sync),
-) -> Option<Vec<Hit<'a>>> {
+) -> Option<Matches<'a>> {
     let Some(query) = FileQuery::new(text) else {
-        return Some(Vec::new());
+        return Some(Best::new(spans).finish());
     };
     let mut search = Search {
         query: &query,
         typos: false,
+        spans,
+        only,
         opened,
         keep,
         wanted,
     };
-    let hits = search.run(index)?;
-    if !hits.is_empty() || !query.may_have_typos() {
-        return Some(hits);
+    let matches = search.run(index)?;
+    if matches.counts.iter().any(|count| *count > 0) || !query.may_have_typos() {
+        return Some(matches);
     }
     search.typos = true;
     search.run(index)
@@ -146,6 +220,8 @@ impl FileQuery {
 struct Search<'s> {
     query: &'s FileQuery,
     typos: bool,
+    spans: &'s Spans,
+    only: Option<&'s Only>,
     opened: &'s HashSet<PathBuf>,
     keep: &'s (dyn Fn(&Entry) -> bool + Sync),
     wanted: &'s (dyn Fn() -> bool + Sync),
@@ -162,7 +238,7 @@ struct Piece<'a> {
 }
 
 impl Search<'_> {
-    fn run<'a>(&self, index: &'a FileIndex) -> Option<Vec<Hit<'a>>> {
+    fn run<'a>(&self, index: &'a FileIndex) -> Option<Matches<'a>> {
         let mut folders = Vec::new();
         if self.query.folders.words().len() > 0 {
             for part in index.parts() {
@@ -197,7 +273,7 @@ impl Search<'_> {
         let next = AtomicUsize::new(0);
         let work = || {
             let mut matcher = self.typos.then(|| self.matcher());
-            let mut best = Best::default();
+            let mut best = Best::new(self.spans);
             while let Some(piece) = pieces.get(next.fetch_add(1, atomic::Ordering::Relaxed)) {
                 if !(self.wanted)() {
                     return None;
@@ -273,11 +349,19 @@ impl Search<'_> {
             let Some(entry) = piece.part.entry(piece.first + place) else {
                 return;
             };
-            let hit = Hit { entry, score };
+            if !(self.keep)(&entry) {
+                return;
+            }
+            let span = self.spans.of(time_of(&entry));
+            best.counts[span] += 1;
+            if self.only.is_some_and(|only| !only.allows(span)) {
+                return;
+            }
+            let hit = Hit { entry, score, span };
             let is_opened = !opened_names.is_empty()
                 && opened_names.contains(entry.name())
                 && self.opened.contains(&entry.path());
-            if (is_opened || best.has_room_for(&hit)) && (self.keep)(&entry) {
+            if is_opened || best.has_room_for(&hit) {
                 best.add(hit, is_opened);
             }
         };
@@ -317,16 +401,25 @@ impl Search<'_> {
     }
 }
 
-/// The best hits so far.
-#[derive(Default)]
+/// The best hits so far, and the counts of all.
 struct Best<'a> {
     hits: Vec<Hit<'a>>,
     /// The last of the best [`MAX_HITS`] when there were that many.
     last: Option<Hit<'a>>,
     opened: Vec<Hit<'a>>,
+    counts: Vec<usize>,
 }
 
 impl<'a> Best<'a> {
+    fn new(spans: &Spans) -> Self {
+        Self {
+            hits: Vec::new(),
+            last: None,
+            opened: Vec::new(),
+            counts: vec![0; spans.count()],
+        }
+    }
+
     fn has_room_for(&self, hit: &Hit) -> bool {
         self.last.is_none_or(|last| order(hit, &last).is_lt())
     }
@@ -346,14 +439,20 @@ impl<'a> Best<'a> {
     fn merged(mut self, other: Self) -> Self {
         self.hits.extend(other.hits);
         self.opened.extend(other.opened);
+        for (count, other) in self.counts.iter_mut().zip(other.counts) {
+            *count += other;
+        }
         self
     }
 
-    fn finish(mut self) -> Vec<Hit<'a>> {
+    fn finish(mut self) -> Matches<'a> {
         keep_best(&mut self.hits, MAX_HITS);
         self.hits.extend(self.opened);
         self.hits.sort_unstable_by(order);
-        self.hits
+        Matches {
+            hits: self.hits,
+            counts: self.counts,
+        }
     }
 }
 
@@ -365,10 +464,7 @@ fn keep_best(hits: &mut Vec<Hit>, count: usize) {
 /// The better hit first. Two files are never equal, so the order does not hang on that of the
 /// walk.
 fn order(a: &Hit, b: &Hit) -> Ordering {
-    let cheap = |hit: &Hit| {
-        let row = hit.entry.row;
-        Reverse((hit.score, row.modified.max(row.created)))
-    };
+    let cheap = |hit: &Hit| Reverse((hit.score, time_of(&hit.entry)));
     cheap(a)
         .cmp(&cheap(b))
         .then_with(|| a.entry.folded().cmp(b.entry.folded()))
@@ -416,7 +512,17 @@ mod tests {
     }
 
     fn all<'a>(index: &'a FileIndex, text: &str) -> Vec<Hit<'a>> {
-        find(index, text, &HashSet::new(), &|_| true, &|| true).unwrap()
+        find(
+            index,
+            text,
+            &Spans::default(),
+            None,
+            &HashSet::new(),
+            &|_| true,
+            &|| true,
+        )
+        .unwrap()
+        .hits
     }
 
     /// Whether `text` finds a file called `name`.
@@ -839,7 +945,19 @@ mod tests {
         let index = index("/r", files);
         let find = |opened: &[&str]| {
             let opened = opened.iter().map(PathBuf::from).collect();
-            paths(&find(&index, "plan", &opened, &|_| true, &|| true).unwrap())
+            paths(
+                &find(
+                    &index,
+                    "plan",
+                    &Spans::default(),
+                    None,
+                    &opened,
+                    &|_| true,
+                    &|| true,
+                )
+                .unwrap()
+                .hits,
+            )
         };
         let best = find(&[]);
         assert!(!best.iter().any(|path| path.ends_with("airplane")));
@@ -856,7 +974,19 @@ mod tests {
         let index = index("/r", files);
         let best = paths(&all(&index, "plan"));
         let opened = HashSet::from([PathBuf::from(&best[0])]);
-        let hits = paths(&find(&index, "plan", &opened, &|_| true, &|| true).unwrap());
+        let hits = paths(
+            &find(
+                &index,
+                "plan",
+                &Spans::default(),
+                None,
+                &opened,
+                &|_| true,
+                &|| true,
+            )
+            .unwrap()
+            .hits,
+        );
         assert_eq!(hits.len(), MAX_HITS + 1);
         assert_eq!(hits[..MAX_HITS], best);
         assert_ne!(hits[MAX_HITS], best[0]);
@@ -870,7 +1000,17 @@ mod tests {
         let mut files = many();
         files.extend(opened.iter().map(|path| file(path, -9)));
         let index = index("/r", files);
-        let hits = find(&index, "plan", &opened, &|_| true, &|| true).unwrap();
+        let hits = find(
+            &index,
+            "plan",
+            &Spans::default(),
+            None,
+            &opened,
+            &|_| true,
+            &|| true,
+        )
+        .unwrap()
+        .hits;
         let is_opened = |hit: &&Hit| opened.contains(&hit.entry.path());
         assert_eq!(hits.iter().filter(is_opened).count(), count);
         assert_eq!(hits.len(), count + MAX_HITS);
@@ -914,10 +1054,28 @@ mod tests {
     fn only_the_files_to_keep_are_found() {
         let index = index("/r", many());
         let keep = |entry: &Entry| entry.text() == "xplan 7";
-        let hits = find(&index, "plan", &HashSet::new(), &keep, &|| true).unwrap();
+        let hits = find(
+            &index,
+            "plan",
+            &Spans::default(),
+            None,
+            &HashSet::new(),
+            &keep,
+            &|| true,
+        )
+        .unwrap()
+        .hits;
         assert!(hits.len() == MAX_HITS && hits.iter().all(|hit| keep(&hit.entry)));
-        let none = find(&index, "plan", &HashSet::new(), &|_| false, &|| true);
-        assert!(none.unwrap().is_empty());
+        let none = find(
+            &index,
+            "plan",
+            &Spans::default(),
+            None,
+            &HashSet::new(),
+            &|_| false,
+            &|| true,
+        );
+        assert!(none.unwrap().hits.is_empty());
     }
 
     #[test]
@@ -928,7 +1086,15 @@ mod tests {
             for limit in [0, 1, 5, asked_in_all - 1, asked_in_all] {
                 let asked = AtomicUsize::new(0);
                 let wanted = || asked.fetch_add(1, atomic::Ordering::Relaxed) < limit;
-                let hits = find(&index, text, &HashSet::new(), &|_| true, &wanted);
+                let hits = find(
+                    &index,
+                    text,
+                    &Spans::default(),
+                    None,
+                    &HashSet::new(),
+                    &|_| true,
+                    &wanted,
+                );
                 assert_eq!(hits.is_some(), limit == asked_in_all, "{text} {limit}");
                 let asked = asked.into_inner();
                 assert!(asked <= limit + MAX_THREADS, "{text} {limit}: {asked}");
@@ -951,7 +1117,15 @@ mod tests {
             for limit in [0, 1, in_folders, asked_in_all - 1, asked_in_all] {
                 let asked = AtomicUsize::new(0);
                 let wanted = || asked.fetch_add(1, atomic::Ordering::Relaxed) < limit;
-                let hits = find(&index, text, &HashSet::new(), &|_| true, &wanted);
+                let hits = find(
+                    &index,
+                    text,
+                    &Spans::default(),
+                    None,
+                    &HashSet::new(),
+                    &|_| true,
+                    &wanted,
+                );
                 assert_eq!(hits.is_some(), limit == asked_in_all, "{text} {limit}");
                 let asked = asked.into_inner();
                 assert!(asked <= limit + MAX_THREADS, "{text} {limit}: {asked}");
@@ -983,6 +1157,169 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_time_is_in_one_span_whatever_the_cut_points() {
+        let (min, max) = (i64::MIN, i64::MAX);
+        for (end, starts, expected) in [
+            (
+                100,
+                &[50, 0, -50][..],
+                &[
+                    (Some(101), 3),
+                    (Some(100), 0),
+                    (Some(50), 0),
+                    (Some(49), 1),
+                    (Some(0), 1),
+                    (Some(-1), 2),
+                    (Some(-50), 2),
+                    (Some(-51), 3),
+                    (Some(min), 3),
+                    (Some(max), 3),
+                    (None, 3),
+                ][..],
+            ),
+            (0, &[], &[(Some(0), 0), (Some(1), 0), (None, 0)]),
+            // The end is before a start.
+            (5, &[10, 3], &[(Some(10), 2), (Some(5), 1), (Some(2), 2)]),
+            // Not sorted, then repeated.
+            (20, &[0, 10], &[(Some(12), 0), (Some(0), 0), (Some(-1), 2)]),
+            (20, &[10, 10, 0], &[(Some(10), 0), (Some(9), 2)]),
+            (
+                max,
+                &[max, min],
+                &[
+                    (Some(max), 0),
+                    (Some(max - 1), 1),
+                    (Some(min), 1),
+                    (None, 2),
+                ],
+            ),
+            (min, &[max, min], &[(Some(min), 1), (Some(min + 1), 2)]),
+        ] {
+            let spans = Spans::new(end, starts.to_vec());
+            assert_eq!(spans.count(), starts.len() + 1);
+            for (time, span) in expected {
+                assert_eq!(spans.of(*time), *span, "{time:?} in {starts:?} to {end}");
+            }
+        }
+    }
+
+    /// What `text` finds in `index` by `spans`, only that of span `only` if given.
+    fn cut<'a>(
+        index: &'a FileIndex,
+        text: &str,
+        spans: &Spans,
+        only: Option<usize>,
+        opened: &[&str],
+    ) -> Matches<'a> {
+        let only = only.map(Only::Span);
+        let opened = opened.iter().map(PathBuf::from).collect();
+        let (keep, wanted) = (|_: &Entry| true, || true);
+        find(index, text, spans, only.as_ref(), &opened, &keep, &wanted).unwrap()
+    }
+
+    #[test]
+    fn matches_are_counted_by_the_later_of_their_dates() {
+        let dated = |name: &str, modified, created| Found {
+            modified,
+            created,
+            ..file(format!("/r/{name}"), 0)
+        };
+        let index = index(
+            "/r",
+            [
+                dated("plan end", Some(100), None),
+                dated("plan start", Some(50), Some(-7)),
+                dated("plan created", Some(-7), Some(60)),
+                dated("plan before", Some(49), None),
+                dated("plan 1969", None, Some(-1)),
+                dated("plan after", Some(101), Some(60)),
+                dated("plan undated", None, None),
+                dated("plan least", Some(i64::MIN), None),
+                dated("plan most", Some(i64::MAX), None),
+                dated("other", Some(60), None),
+            ],
+        );
+        let spans = Spans::new(100, vec![50, 0, -50]);
+        let matches = cut(&index, "plan", &spans, None, &[]);
+        assert_eq!(matches.counts, [3, 1, 1, 4]);
+        for hit in &matches.hits {
+            let expected = match hit.entry.text() {
+                "plan end" | "plan start" | "plan created" => 0,
+                "plan before" => 1,
+                "plan 1969" => 2,
+                _ => 3,
+            };
+            assert_eq!(hit.span, expected, "{}", hit.entry.text());
+        }
+        assert_eq!(cut(&index, " ", &spans, None, &[]).counts, [0; 4]);
+        let one = cut(&index, "plan", &Spans::default(), None, &[]);
+        assert_eq!(one.counts, [9]);
+        assert_eq!(paths(&one.hits), paths(&matches.hits));
+    }
+
+    #[test]
+    fn all_matches_are_counted_not_only_the_hits() {
+        let files = many();
+        let total = files.len();
+        let index = index("/r", files);
+        // The dates are 0, 1 and 2.
+        let spans = Spans::new(2, vec![2, 1]);
+        let matches = cut(&index, "plan", &spans, None, &["/r/0/xplan 0"]);
+        assert_eq!(matches.counts, [total / 3; 3]);
+        assert!(total / 3 > MAX_HITS);
+        let one = cut(&index, "plan", &Spans::default(), None, &[]);
+        assert_eq!((one.hits.len(), one.counts), (MAX_HITS, vec![total]));
+
+        let best = paths(&all(&index, "plan"));
+        assert_eq!(paths(&cut(&index, "plan", &spans, Some(0), &[]).hits), best);
+        for number in 0..3 {
+            let only = cut(&index, "plan", &spans, Some(number), &[]);
+            assert_eq!(only.hits.len(), MAX_HITS, "{number}");
+            assert!(only.hits.iter().all(|hit| hit.span == number));
+            assert!(only.hits.is_sorted_by(|a, b| order(a, b).is_le()));
+            assert_eq!(only.counts, matches.counts);
+        }
+        for number in [3, usize::MAX] {
+            let none = cut(&index, "plan", &spans, Some(number), &["/r/0/xplan 0"]);
+            assert!(none.hits.is_empty());
+            assert_eq!(none.counts, matches.counts);
+        }
+    }
+
+    #[test]
+    fn an_opened_file_is_added_only_in_its_span() {
+        let mut files = many();
+        files.push(file("/r/old/airplane", -9));
+        let index = index("/r", files);
+        let spans = Spans::new(2, vec![1, -10]);
+        let opened = ["/r/old/airplane"];
+        for (number, extra) in [(0, 0), (1, 1), (2, 0)] {
+            let without = cut(&index, "plan", &spans, Some(number), &[]);
+            let with = cut(&index, "plan", &spans, Some(number), &opened);
+            assert_eq!(with.hits.len(), without.hits.len() + extra, "{number}");
+            assert_eq!(with.counts, without.counts, "{number}");
+        }
+    }
+
+    #[test]
+    fn a_match_in_any_span_leaves_no_room_for_typos() {
+        let index = index("/r", [file("/r/report", 5), file("/r/reprot", 1)]);
+        let spans = Spans::new(9, vec![4, 0]);
+        let exact = cut(&index, "report", &spans, Some(1), &[]);
+        assert!(exact.hits.is_empty(), "the exact match is in another span");
+        assert_eq!(exact.counts, [1, 0, 0]);
+
+        let typo = cut(&index, "repart", &spans, Some(0), &[]);
+        assert_eq!(paths(&typo.hits), ["/r/report"]);
+        assert_eq!(typo.counts, [1, 0, 0]);
+        let typo = cut(&index, "repotr", &spans, Some(1), &[]);
+        assert_eq!(
+            typo.counts.iter().sum::<usize>(),
+            all(&index, "repotr").len()
+        );
     }
 
     #[test]
@@ -1026,7 +1363,17 @@ mod tests {
         let path = Path::new("/r").join(OsStr::from_bytes(b"plan \xff.txt"));
         let index = index("/r", [file(path.clone(), 0)]);
         let opened = HashSet::from([path.clone()]);
-        let hits = find(&index, "plan", &opened, &|_| true, &|| true).unwrap();
+        let hits = find(
+            &index,
+            "plan",
+            &Spans::default(),
+            None,
+            &opened,
+            &|_| true,
+            &|| true,
+        )
+        .unwrap()
+        .hits;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].entry.path(), path);
     }
