@@ -30,6 +30,19 @@ pre-release.
 - Launcher: new files show up after you open the launcher again. A large folder is read again when
   its last reading is more than 5 minutes old. Refresh, beside the four choices while Files
   is chosen and in Settings → Launcher, reads all folders at once.
+- Launcher: under Files the best match stands on top, and the other files stand under headings by
+  time, the newest first: Today, Yesterday, Past 7 days, then months and years. A file counts by the
+  later of the dates it was created and changed. Each heading shows how many files match in that
+  time. A click on it lists the best matches of that time alone; the arrow in the heading or Escape
+  goes back.
+- Launcher: when more than 20 files that match lie in one folder and have a date in the same minute,
+  as after unpacking an archive, Files shows them as one row: the folder with their number. A click
+  or Enter lists them; the arrow in the heading or Escape goes back.
+- Launcher: before you type, Files offers up to five files to continue with: those you opened from
+  the launcher, changed or added in the last 30 days, the newest first. Each says why it is there
+  and how long ago that was. Toolcrab takes them from the dates in your chosen folders and from what
+  you opened in the launcher, not from the system's list of recent files. The crossed-out eye beside
+  Continue turns this off, and so does Files to continue with in Settings → Launcher.
 - Launcher: a microphone button in the search field takes one spoken phrase as the search text,
   when Dictation is on and its speech model is downloaded. It opens nothing by itself.
 - Launcher: a button with a magnifying glass opens the launcher window in the centre of the screen.

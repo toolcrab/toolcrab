@@ -275,8 +275,8 @@ samples. Over MCP, `launcher.list` gives an agent the installed apps without how
 them, but an agent that runs `toolcrab launcher list` in a shell counts as you and sees it.
 An agent may open the launcher window, but only your click or Enter there opens an app or a file
 or runs one of the listed actions. The launcher's file search has no command, neither for the CLI
-nor for agents. Over MCP an agent can read `launcher.files` and `launcher.folders`, with the paths
-of the folders, but not change them.
+nor for agents. Over MCP an agent can read `launcher.files`, `launcher.folders`, with the paths
+of the folders, and `launcher.recent`, but not change them.
 Of a reading, an agent may only stop it. An agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
 the app in front. An agent's stop never presses Enter in any other way either: a stop with no
 `ending` that `dictation.after_stop` (`paste_and_send`) would send, and an agent's

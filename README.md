@@ -35,7 +35,7 @@ disconnects the agents itself.
 | Feature | What it does |
 | --- | --- |
 | Clipboard history | Text, links, images and files, newest first, with search and pinned entries. Choosing an entry can paste it into the active app. |
-| Launcher | The installed apps and Toolcrab's own actions (keep awake, a timer, the colour picker) as tiles, the most used first. A few letters find one, also with a small typo; a click or Enter opens or runs it. All / Apps / Actions / Files filter the list, a microphone button takes the search by voice (with Dictation on), and a hotkey opens it in the centre of the screen (Settings → Launcher). It also finds files by name in the folders you choose; see below. |
+| Launcher | The installed apps and Toolcrab's own actions (keep awake, a timer, the colour picker) as tiles, the most used first. A few letters find one, also with a small typo; a click or Enter opens or runs it. All / Apps / Actions / Files filter the list, a microphone button takes the search by voice (with Dictation on), and a hotkey opens it in the centre of the screen (Settings → Launcher). It also finds files by name in the folders you choose, lists them by time and offers the latest ones to continue with; see below. |
 | Audio mixer | Each app that uses audio, with its own volume (0 to 200 %), mute, left/right balance and a live level. A 10-band equalizer with presets, one per app and a master one for every app without its own. Rows or vertical strips in the island and the main window (Settings → Audio); the tray panel always shows rows. |
 | Per-app output | Play one app on a chosen output device; switch the system output device and set its balance. |
 | Mute buttons | Mute all sound (the system output mute) and the microphone. |
@@ -62,11 +62,14 @@ managers skip it.
 **Files in the launcher.** The file search is off by default. Files in the launcher first offers
 your Desktop, Documents and Downloads folders; Settings → Launcher has the switch and the list of
 folders. The search reads the names, dates and sizes of what is in them, never the content, and
-downloads nothing from the cloud. That list is kept in memory only; Toolcrab stores just the paths
-of files you opened from the launcher (at most 500), to put them higher. A click or Enter opens a
-file; one that could run something is shown in its folder instead. Hidden files and some folders,
-such as `node_modules`, are left out; Settings → Launcher lists them. There is no command for it:
-neither the CLI nor an agent can search or open your files through the launcher
+downloads nothing from the cloud. That list is kept in memory only; Toolcrab stores just which
+files you opened from the launcher (at most 500), how often and when last, to put them higher and
+to offer them again. A click or Enter opens a file; one that could run something is shown in its
+folder instead. The best match stands on top, the others under headings by time; a click on a
+heading lists the files of that time alone. Before you type, Files offers up to five files you
+opened, changed or added in the last 30 days; Settings → Launcher turns that off. Hidden files and
+some folders, such as `node_modules`, are left out; Settings → Launcher lists them. There is no
+command for it: neither the CLI nor an agent can search or open your files through the launcher
 ([settings](docs/configuration.md)).
 
 **Dictation.** Press the button or a hotkey, speak, stop. The text is copied, pasted into the
