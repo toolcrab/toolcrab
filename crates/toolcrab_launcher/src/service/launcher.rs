@@ -629,6 +629,8 @@ pub(crate) mod tests {
         /// The calls for a picture under way, and the most there were at once.
         pub pictures: usize,
         pub most_pictures: usize,
+        /// A picture is a real PNG, another one for each file.
+        pub gives_png: bool,
         /// The thread of each call for a picture.
         pub picture_threads: Vec<(thread::ThreadId, Option<String>)>,
         /// Why no file is opened or shown and none has a picture.
@@ -691,6 +693,10 @@ pub(crate) mod tests {
         }
     }
 
+    /// Two pixels, a black and a white one.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01\x08\0\0\0\0\xd1I V\
+        \0\0\0\x0bIDATx\xdac`\xf8\x0f\0\x01\x02\x01\0\xd1\x1a\xcb\x8f\0\0\0\0IEND\xaeB`\x82";
+
     impl System for FakeSystem {
         fn now(&self) -> SystemTime {
             UNIX_EPOCH + Duration::from_secs(START + self.get(|world| world.clock))
@@ -735,7 +741,8 @@ pub(crate) mod tests {
             answer_about(path, &self.file_call(FileCall::Cloud, path).file_in_cloud)
         }
 
-        /// The bytes tell what was asked for.
+        /// The bytes tell what was asked for, after a PNG if `World::gives_png`: a decoder stops at
+        /// its end.
         fn picture(&self, path: &Path, width: f64, height: f64, scale: f64) -> Result<Vec<u8>> {
             let thread = thread::current();
             self.set(|world| {
@@ -746,7 +753,13 @@ pub(crate) mod tests {
             });
             let done = self.act_on_file(FileCall::Picture, path);
             self.set(|world| world.pictures -= 1);
-            done.map(|()| format!("{} {width}x{height}@{scale}", path.display()).into_bytes())
+            let asked = format!("{} {width}x{height}@{scale}", path.display()).into_bytes();
+            let png = if self.get(|world| world.gives_png) {
+                PNG
+            } else {
+                b""
+            };
+            done.map(|()| [png, &asked].concat())
         }
     }
 

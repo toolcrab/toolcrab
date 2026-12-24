@@ -2772,6 +2772,12 @@ impl FileRig {
         self.rig
             .keys(["backspace"; "report".len()].join(" ").as_str());
         assert_eq!(self.rig.state().0, "");
+        self.offer_recent(reasons);
+    }
+
+    /// The end of [`Self::list_recent`], once the search found `REPORTS` and the text is blank.
+    #[track_caller]
+    fn offer_recent(&mut self, reasons: [(Reason, u64); 2]) {
         let view = self.rig.view.clone();
         view.update(&mut self.rig.window, |view, cx| {
             let now = view.model.read(cx).launcher.unix_now();
@@ -3494,6 +3500,7 @@ fn a_picture_that_came_wakes_the_observers_of_the_model(cx: &mut TestAppContext)
 
 const PANE: &str = "launcher-pane";
 const PANE_ICON: &str = "launcher-pane-icon";
+const PANE_IMAGE: &str = "launcher-pane-image";
 const PANE_NAME: &str = "launcher-pane-name";
 
 /// The local date of `time`, in seconds since 1970.
@@ -3522,7 +3529,8 @@ impl FileRig {
     fn pane_text(&mut self) -> Option<(String, Option<String>)> {
         let view = self.rig.view.clone();
         let content = (self.rig.window).read(|cx| view.read(cx).pane_content(cx));
-        assert_eq!(self.bounds(PANE_ICON).is_some(), content.is_some());
+        let is_filled = self.bounds(PANE_ICON).is_some() != self.bounds(PANE_IMAGE).is_some();
+        assert_eq!(is_filled, content.is_some());
         content.map(|(_, text)| (text.name, text.note))
     }
 }
@@ -3748,4 +3756,297 @@ fn the_pane_takes_neither_the_keyboard_nor_a_click(cx: &mut TestAppContext) {
     assert!(!rig.rig.field_focused());
     rig.rig.keys("tab");
     assert!(rig.rig.field_focused());
+}
+
+/// Longer than any rest.
+const LONG: Duration = Duration::from_secs(10);
+
+/// A picture the pane drew: as it came and decoded.
+type Drawn = (Arc<Image>, Arc<gpui::RenderImage>);
+
+impl FileRig {
+    /// [`Self::open_centre`] with a real picture for each file.
+    fn open_with_pictures(name: &str, cx: &mut TestAppContext) -> Self {
+        let rig = Self::open_centre(name, false, cx);
+        rig.rig.system.set(|world| world.gives_png = true);
+        rig
+    }
+
+    fn pass(&mut self, time: Duration) {
+        self.rig.advance(time);
+        self.rig.window.run_until_parked();
+    }
+
+    /// The file and the number of the section's newest request for a picture.
+    fn asked(&mut self) -> Option<(String, u64)> {
+        let (path, number) = self.view(|view| view.asked_picture())?;
+        Some((path.file_name().unwrap().to_str().unwrap().into(), number))
+    }
+
+    /// Waits until the newest request has its answer, and gives whether that is a picture.
+    #[track_caller]
+    fn wait_answer(&mut self) -> bool {
+        let model = self.rig.model.clone();
+        let (_, asked) = self.asked().expect("asked");
+        let answer = move |rig: &mut Self| {
+            let picture = rig.rig.window.read(|cx| model.read(cx).picture())?;
+            (picture.generation == asked).then(|| picture.image.is_ok())
+        };
+        self.wait("the answer", |rig| answer(rig).is_some());
+        answer(self).unwrap()
+    }
+
+    /// Waits until the pane shows the picture of the file `name`, which must be asked for by now.
+    #[track_caller]
+    fn wait_picture(&mut self, name: &str) -> Drawn {
+        assert_eq!(self.asked().expect("asked").0, name);
+        assert!(self.wait_answer());
+        self.wait("the picture", |rig| rig.bounds(PANE_IMAGE).is_some());
+        self.drawn_picture()
+    }
+
+    #[track_caller]
+    fn drawn_picture(&mut self) -> Drawn {
+        assert!(self.bounds(PANE_IMAGE).is_some() && self.bounds(PANE_ICON).is_none());
+        let (image, decoded) = self.view(|view| view.held_picture()).expect("held");
+        let drawn = (image, decoded.expect("decoded"));
+        assert_eq!(self.kept(&drawn), (true, true));
+        drawn
+    }
+
+    /// Whether gpui keeps `drawn` decoded, and in the atlas of the window.
+    fn kept(&mut self, (image, decoded): &Drawn) -> (bool, bool) {
+        self.rig.window.update(|window, cx| {
+            (
+                image.is_asset_cached(cx),
+                window.has_image_atlas_entry(decoded),
+            )
+        })
+    }
+
+    /// Nothing is asked for, held or left in the model.
+    #[track_caller]
+    fn assert_no_picture(&mut self) {
+        assert_eq!(self.asked(), None);
+        assert!(self.view(|view| view.held_picture()).is_none());
+        let model = self.rig.model.clone();
+        let picture = self.rig.window.read(|cx| model.read(cx).picture());
+        assert!(picture.is_none());
+        assert!(self.bounds(PANE_IMAGE).is_none());
+    }
+
+    /// Lists `NEW` and `REPORTS` and waits for the picture of `NEW`, which is selected.
+    #[track_caller]
+    fn show_first_picture(&mut self) -> Drawn {
+        self.list_two_times();
+        assert_eq!(self.selected(), NEW);
+        self.pass(logic::PICTURE_REST);
+        self.wait_picture(NEW)
+    }
+}
+
+#[gpui::test]
+fn the_picture_is_asked_for_once_when_the_selection_rests(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-rest", cx);
+    let first = rig.show_first_picture();
+    let (_, number) = rig.asked().unwrap();
+    let calls = rig.called(FileCall::Picture).len();
+
+    let gap = logic::PICTURE_REST / 4;
+    rig.rig
+        .system
+        .set(|world| world.file_held = Some(FileCall::Picture));
+    for key in ["down", "down", "up"] {
+        rig.rig.keys(key);
+        assert!(rig.bounds(PANE_IMAGE).is_none(), "that of another file");
+        rig.pass(gap);
+    }
+    assert_eq!(
+        rig.asked(),
+        Some((NEW.into(), number)),
+        "three presses inside one rest"
+    );
+    rig.pass(logic::PICTURE_REST - gap - Duration::from_millis(1));
+    assert_eq!(
+        rig.asked(),
+        Some((NEW.into(), number)),
+        "before the rest ended"
+    );
+    rig.pass(Duration::from_millis(1));
+    assert_eq!(rig.asked(), Some((REPORTS[0].into(), number + 1)));
+    rig.pass(LONG);
+    assert_eq!(rig.asked(), Some((REPORTS[0].into(), number + 1)));
+    assert!(rig.pane_text().is_some() && rig.bounds(PANE_IMAGE).is_none());
+    assert_eq!(rig.kept(&first), (false, false), "the replaced one");
+
+    rig.answer(|_| ());
+    let second = rig.wait_picture(REPORTS[0]);
+    assert_ne!(first.0.id(), second.0.id());
+    assert_eq!(rig.called(FileCall::Picture)[calls..], [REPORTS[0]]);
+
+    rig.rig.keys("down");
+    assert!(rig.bounds(PANE_IMAGE).is_none());
+    rig.rig.keys("up");
+    assert!(Arc::ptr_eq(&rig.drawn_picture().0, &second.0), "at once");
+    rig.pass(LONG);
+    assert_eq!(rig.asked(), Some((REPORTS[0].into(), number + 1)));
+}
+
+#[gpui::test]
+fn under_a_blank_text_a_picture_takes_a_move_of_the_selection(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-blank", cx);
+    let reasons = [(Reason::Opened, 60), (Reason::Opened, 120)];
+    rig.list_recent(reasons);
+    let calls = rig.called(FileCall::Picture).len();
+    rig.pass(LONG);
+    rig.assert_no_picture();
+
+    rig.rig.keys("up");
+    rig.pass(LONG);
+    assert_eq!(rig.asked(), None, "nothing moved");
+    rig.rig.keys("down");
+    assert_eq!(rig.asked(), None);
+    rig.pass(logic::PICTURE_REST);
+    rig.wait_picture(REPORTS[1]);
+    assert_eq!(rig.called(FileCall::Picture)[calls..], [REPORTS[1]]);
+
+    rig.rig.reopen();
+    rig.rig.click_chip(Filter::Files);
+    rig.offer_recent(reasons);
+    rig.pass(LONG);
+    rig.assert_no_picture();
+    assert_eq!(rig.called(FileCall::Picture).len(), calls + 1);
+}
+
+#[gpui::test]
+fn a_file_in_the_cloud_has_no_picture_and_says_so(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-cloud", cx);
+    let first = rig.show_first_picture();
+    let calls = rig.called(FileCall::Picture);
+    rig.mark_in_cloud(REPORTS[0]);
+    rig.rig.keys("down");
+    rig.pass(LONG);
+    rig.assert_no_picture();
+    assert_eq!(rig.kept(&first), (false, false));
+
+    rig.rig
+        .system
+        .set(|world| world.file_in_cloud = Some(Ok(true)));
+    rig.rig.keys("down");
+    let in_cloud = Some(t!("launcher.section.in_cloud"));
+    assert_ne!(
+        rig.pane_text().unwrap().1,
+        in_cloud,
+        "its row is not marked"
+    );
+    rig.pass(logic::PICTURE_REST);
+    assert!(!rig.wait_answer());
+    assert_eq!(rig.pane_text(), Some((REPORTS[1].into(), in_cloud)));
+    assert!(rig.bounds(PANE_ICON).is_some());
+    assert_eq!(rig.called(FileCall::Picture), calls);
+}
+
+#[gpui::test]
+fn a_mass_of_files_has_no_picture(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-mass", cx);
+    let best = rig.list_mass("clone");
+    rig.select(&best);
+    rig.pass(LONG);
+    rig.assert_no_picture();
+    assert!(rig.bounds(PANE_ICON).is_some());
+}
+
+#[gpui::test]
+fn no_answer_about_a_picture_moves_anything(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-shift", cx);
+    rig.show_first_picture();
+    let place = |rig: &mut FileRig| (rig.pane(), rig.drawn(NEW, "").expect("drawn"));
+    let before = place(&mut rig);
+    let image = rig.bounds(PANE_IMAGE).unwrap();
+    assert_eq!(image, before.0[1], "the picture has the whole box");
+
+    rig.rig
+        .system
+        .set(|world| world.file_held = Some(FileCall::Picture));
+    rig.rig.keys("down");
+    rig.pass(logic::PICTURE_REST);
+    assert!(rig.bounds(PANE_ICON).is_some());
+    assert_eq!(place(&mut rig), before, "while it is owed");
+    rig.answer(|_| ());
+    rig.wait_picture(REPORTS[0]);
+    assert_eq!(place(&mut rig), before, "with another one");
+
+    let refusals: [fn(&mut World); 2] = [
+        |world| world.file_refusal = Some("no picture"),
+        |world| world.file_in_cloud = Some(Err(std::io::ErrorKind::NotFound.into())),
+    ];
+    for (refuse, key) in refusals.into_iter().zip(["down", "up"]) {
+        rig.rig.system.set(refuse);
+        rig.rig.keys(key);
+        rig.pass(logic::PICTURE_REST);
+        assert!(!rig.wait_answer());
+        let (_, note) = rig.pane_text().unwrap();
+        assert_ne!(note, Some(t!("launcher.section.in_cloud")));
+        assert!(rig.bounds(PANE_ICON).is_some());
+        assert_eq!(place(&mut rig), before, "without one");
+    }
+}
+
+#[gpui::test]
+fn another_chip_and_a_dismissed_section_let_go_of_the_picture(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-release", cx);
+    let drawn = rig.show_first_picture();
+    rig.rig.click_chip(Filter::All);
+    rig.assert_no_picture();
+    assert_eq!(rig.kept(&drawn), (false, false), "another chip");
+
+    rig.rig.click_chip(Filter::Files);
+    rig.pass(logic::PICTURE_REST);
+    let drawn = rig.wait_picture(NEW);
+    let surface = rig.rig.surface.clone();
+    surface.update(&mut rig.rig.window, |surface, cx| {
+        surface.shown = false;
+        cx.notify();
+    });
+    rig.rig.window.run_until_parked();
+    rig.assert_no_picture();
+    assert_eq!(rig.kept(&drawn), (false, false), "dismissed");
+    rig.pass(LONG);
+    rig.assert_no_picture();
+
+    rig.rig.reopen();
+    rig.rig.click_chip(Filter::Files);
+    rig.pass(logic::PICTURE_REST);
+    let drawn = rig.wait_picture(NEW);
+    let model = rig.rig.model.clone();
+    let other = rig.rig.window.update(|window, cx| {
+        let close: CloseSection = Rc::new(|_, _| {});
+        cx.new(|cx| LauncherSection::new(model, close, Presentation::Centre, window, cx))
+    });
+    rig.rig.view = other.clone();
+    surface.update(&mut rig.rig.window, |surface, _| surface.section = other);
+    assert_eq!(rig.kept(&drawn), (false, false), "released");
+    let model = rig.rig.model.clone();
+    assert!(rig.rig.window.read(|cx| model.read(cx).picture()).is_none());
+}
+
+fn asks_for_no_picture(name: &str, shown: Presentation, cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_as(name, &FEW_APPS, true, false, shown, cx);
+    rig.list_two_times();
+    for key in ["down", "down", "up"] {
+        rig.rig.keys(key);
+        rig.pass(LONG);
+        rig.assert_no_picture();
+    }
+    assert_eq!(rig.called(FileCall::Picture), [""; 0]);
+}
+
+#[gpui::test]
+fn the_main_window_asks_for_no_picture(cx: &mut TestAppContext) {
+    asks_for_no_picture("launcher-picture-window", Presentation::Window, cx);
+}
+
+#[gpui::test]
+fn the_popover_asks_for_no_picture(cx: &mut TestAppContext) {
+    asks_for_no_picture("launcher-picture-popover", Presentation::Popover, cx);
 }

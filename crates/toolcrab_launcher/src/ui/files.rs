@@ -8,7 +8,8 @@ use futures::channel::oneshot;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, ExternalDragPayload, FileDragPaths, FocusHandle,
-    FontWeight, MouseButton, Pixels, Point, Role, SharedString, Window, div, phi, point, px,
+    FontWeight, MouseButton, ObjectFit, Pixels, Point, RenderImage, Role, SharedString, Window,
+    div, img, phi, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -596,22 +597,38 @@ impl LauncherSection {
         let TileKind::File(file) = &tile.kind else {
             return None;
         };
-        let text = FileText::in_pane(tile, file, utc_offset, &super::shown_locale(cx));
+        let locale = super::shown_locale(cx);
+        let mut text = FileText::in_pane(tile, file, utc_offset, &locale);
+        if self.is_picture_in_cloud(cx) {
+            let key = key!("launcher.section.in_cloud");
+            text.note = Some(i18n::text_in(&locale, key, &[]));
+        }
         Some((logic::row_icon(tile, file), text))
     }
 
-    /// The pane of the selected file. Each part keeps its place whatever is selected. It has no
-    /// role and no label: assistive tools read the row, and would read the file twice.
-    pub(super) fn render_pane(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The pane of the selected file, with `picture` in place of its icon. Each part keeps its
+    /// place whatever is selected. It has no role and no label: assistive tools read the row, and
+    /// would read the file twice.
+    pub(super) fn render_pane(
+        &self,
+        picture: Option<Arc<RenderImage>>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (icon, text) = self.pane_content(cx).unzip();
         let (name, note) = text.map(|text| (text.name, text.note)).unzip();
-        let icon = icon.map(|icon| {
+        let icon = icon.filter(|_| picture.is_none()).map(|icon| {
             div().debug_selector(|| "launcher-pane-icon".into()).child(
                 Icon::from(icon)
                     .size(px(PANE_ICON_SIZE))
                     .text_color(theme.muted_foreground),
             )
+        });
+        let picture = picture.map(|picture| {
+            img(picture)
+                .debug_selector(|| "launcher-pane-image".into())
+                .size_full()
+                .object_fit(ObjectFit::Contain)
         });
         let picture = h_flex()
             .debug_selector(|| "launcher-pane-picture".into())
@@ -620,7 +637,8 @@ impl LauncherSection {
             .min_h_0()
             .overflow_hidden()
             .justify_center()
-            .children(icon);
+            .children(icon)
+            .children(picture);
         let whole = name.clone();
         let name = div()
             .debug_selector(|| "launcher-pane-name".into())

@@ -59,6 +59,8 @@ pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
 pub const PHRASE_LINES: usize = 2;
 /// How long a [`Guard`] holds a tile.
 pub const OPEN_GUARD: Duration = Duration::from_millis(600);
+/// How long the selection stays on a file before its picture is asked for.
+pub const PICTURE_REST: Duration = Duration::from_millis(150);
 /// The most files among the matches of `Filter::All`.
 pub const MAX_FILES_IN_ALL: usize = 5;
 /// The letters and digits a text needs before `Filter::All` asks for files.

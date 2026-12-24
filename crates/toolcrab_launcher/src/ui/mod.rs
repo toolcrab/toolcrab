@@ -11,6 +11,7 @@ pub mod contract;
 mod files;
 mod folders;
 pub mod logic;
+mod picture;
 pub mod strip;
 pub mod times;
 
@@ -465,6 +466,7 @@ pub struct LauncherSection {
     /// `LauncherModel::readings` when the files were last asked for or that number last looked at.
     readings: u64,
     card: card::Card,
+    picture: picture::PanePicture,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
     selected: usize,
@@ -500,7 +502,8 @@ pub struct LauncherSection {
     phrase_reason: Option<String>,
     /// The lines the phrase's text took when last drawn; 0 without one.
     phrase_lines: usize,
-    /// Ends the listening once the section is no longer drawn (`shown` goes).
+    /// Ends the listening and lets go of the picture once the section is no longer drawn (`shown`
+    /// goes).
     _hidden: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -554,7 +557,10 @@ impl LauncherSection {
             });
             subscriptions.extend(source.observe(on_change, cx));
         }
-        subscriptions.push(cx.on_release(|this, cx| this.phrase.cancel(cx)));
+        subscriptions.push(cx.on_release(|this, cx| {
+            this.phrase.cancel(cx);
+            this.leave_picture(cx);
+        }));
         let width = host::expected_width(cx, presentation, None);
         let layout = Layout::of(presentation);
         let widths = chip_widths(window.text_system(), cx);
@@ -578,6 +584,7 @@ impl LauncherSection {
             has_first_reading: false,
             readings: 0,
             card: card::Card::default(),
+            picture: Default::default(),
             tiles: Vec::new(),
             selected: 0,
             column: 0,
@@ -767,6 +774,7 @@ impl LauncherSection {
 
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
         self.query = query;
+        self.picture.has_moved = false;
         (self.answer.only, self.answer.mass) = (None, None);
         self.phrase_reason = None;
         self.strip_to_start();
@@ -779,6 +787,7 @@ impl LauncherSection {
         self.focus_field(window, cx);
         if filter != self.filter {
             self.filter = filter;
+            self.picture.has_moved = false;
             (self.answer.only, self.answer.mass) = (None, None);
             self.strip_to_start();
             self.sort(cx);
@@ -806,7 +815,9 @@ impl LauncherSection {
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
         let column = logic::column_of(self.rows.keys(), self.selected);
         self.column = column.unwrap_or(self.column);
-        self.selected = logic::moved(self.rows.keys(), self.selected, self.column, step);
+        let selected = logic::moved(self.rows.keys(), self.selected, self.column, step);
+        self.picture.has_moved |= selected != self.selected;
+        self.selected = selected;
         match logic::row_of(self.rows.keys(), self.selected) {
             // The first heading shows with the first row.
             Some(0 | 1) => self.rows.to_top(),
@@ -1328,7 +1339,12 @@ impl Render for LauncherSection {
             self.filter = Filter::default();
             (self.answer.only, self.answer.mass) = (None, None);
             self.end_phrase(cx);
-            self._hidden = Some(cx.observe_release(&shown, |this, _, cx| this.end_phrase(cx)));
+            self.end_picture(Some(window), cx);
+            self.picture.has_moved = false;
+            self._hidden = Some(cx.observe_release(&shown, |this, _, cx| {
+                this.end_phrase(cx);
+                this.leave_picture(cx);
+            }));
             self.sort(cx);
             // For the island, as below.
             window.request_animation_frame();
@@ -1392,6 +1408,7 @@ impl Render for LauncherSection {
             .scrollbar()
             .flex_1()
             .min_h_0();
+        let picture = self.follow_picture(window, cx);
         let body = match self.has_pane() {
             true => div()
                 .flex()
@@ -1399,7 +1416,7 @@ impl Render for LauncherSection {
                 .min_h_0()
                 .gap(px(logic::PANE_GAP))
                 .child(body.min_w_0())
-                .child(self.render_pane(cx))
+                .child(self.render_pane(picture, cx))
                 .into_any_element(),
             false => body.into_any_element(),
         };
