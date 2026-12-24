@@ -18,9 +18,9 @@ pre-release.
   search field choose what is listed. Only you can run an action from the list, never an agent.
 - Launcher: it finds your files by name, in the folders you choose. This is off until you turn it
   on: Files under the search field offers your Desktop, Documents and Downloads folders, and
-  Settings → Launcher has the switch and the list of folders. Toolcrab reads the names and dates
-  there, never what is in a file. All shows up to five files among the other matches, Files shows
-  more. Agents cannot search your files or change the folders.
+  Settings → Launcher has the switch and the list of folders. The search reads the names, dates and
+  sizes there, never what is in a file. All shows up to five files among the other matches, Files
+  shows more. Agents cannot search your files or change the folders.
 - Launcher: a click or Enter opens a file in its usual app. A program or a script is shown in its
   folder instead. The folder button on the row, or Cmd+Enter (Ctrl+Enter on Windows and Linux),
   shows any file in its folder.
@@ -59,7 +59,8 @@ pre-release.
 - Launcher: when you type under Files, a strip of bars above the list shows when the matching files
   are from: one bar for each time that has matches, a taller one for more. A click on a bar, or
   Enter or Space on it, lists the best matches of that time alone; the same bar again lists all
-  times. The strip scrolls sideways, and Tab goes from bar to bar.
+  times, or all of the past 7 days when you typed "last week". The strip scrolls sideways, and Tab
+  goes from bar to bar.
 - Launcher: under Files the launcher window shows the selected file on the right: its name, its date
   and size, and a large picture once the selection rests for a moment. On a Mac the picture comes
   from Quick Look: an image, a page of a PDF, a still of a video or a document. On Linux it shows
@@ -67,6 +68,20 @@ pre-release.
   Before you type, no picture shows until you press an arrow key. A file that is still in the cloud
   has none, as a picture would download it, and neither has a package or a row that stands for many
   files.
+- Launcher: under Files you can type or say a phrase, such as `pdf from last week about the
+  invoice`, `photos from december` or `videos yesterday`. Toolcrab understands one kind of file and
+  one time in it; every other word but small ones such as "from" and "the" must be in the file's
+  name. It understands English, Ukrainian, Russian, German, Spanish, French, Italian, Japanese,
+  Portuguese and Turkish at once, whatever the language of the app. The time is today, yesterday,
+  the past 7 days ("last week" means these too), last month or a month by name, and the list covers
+  all of it. There is no phrase yet for a year, this week, this month, the day before yesterday or
+  the last 30 days, and Japanese needs a space between the words. A word Toolcrab does not know
+  stays a part of the name, so the list can be empty.
+- Launcher: the row Understood, above the bars, shows the kind and the time found in the phrase. The
+  time is outlined instead of filled when it is not what the list shows, as after you chose all
+  times. A click on either one puts its words in quotes in the search field, and they are searched
+  in the names instead. You can type the quotes yourself: `"last week" pdf`. One word alone, such as
+  `december`, is always a name.
 
 ### Fixed
 

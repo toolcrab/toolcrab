@@ -62,20 +62,24 @@ managers skip it.
 **Files in the launcher.** The file search is off by default. Files in the launcher first offers
 your Desktop, Documents and Downloads folders; Settings → Launcher has the switch and the list of
 folders. The search reads the names, dates and sizes of what is in them, never the content, and
-downloads nothing from the cloud. That list is kept in memory only; Toolcrab stores just which
-files you opened from the launcher (at most 500), how often and when last, to put them higher and
-to offer them again. A click or Enter opens a file; one that could run something is shown in its
-folder instead. The best match stands on top, the others under headings by time; a click on a
-heading, or on a bar of the strip above the list, lists the files of that time alone. Before you
-type, Files offers up to five files you opened, changed or added in the last 30 days; Settings →
-Launcher turns that off. On macOS you can drag a file from its row into another app. In the launcher
-window a pane beside the list shows the selected file with its date, its size and a picture. The
-system makes that picture on this computer (Quick Look on macOS; on Linux only one it already has;
-none on Windows), and nothing is sent anywhere. Before you type, it shows only after you press an
-arrow key. The launcher never asks for the picture of a file that is still in the cloud. Hidden
-files and some folders, such as `node_modules`, are left out; Settings → Launcher lists them. There
-is no command for it: neither the CLI nor an agent can search or open your files through the
-launcher ([settings](docs/configuration.md)).
+downloads nothing from the cloud. That list is kept in memory only; Toolcrab stores just which files
+you opened from the launcher (at most 500), how often and when last, to put them higher and to offer
+them again. A click or Enter opens a file; one that could run something is shown in its folder
+instead. The best match stands on top, the others under headings by time; a click on a heading, or
+on a bar of the strip above the list, lists the files of that time alone. Files also understands a
+phrase in any of ten languages, such as `pdf from last week about the invoice`: one kind of file,
+told by its extension, and one time (today, yesterday, the past 7 days, last month or a month by
+name); the other words must be in the name. The row Understood shows both, and a click on one, or
+double quotes around the words, makes them a part of the name again. A word it does not know stays
+in the name, so the list can be empty. Before you type, Files offers up to five files you opened,
+changed or added in the last 30 days; Settings → Launcher turns that off. On macOS you can drag a
+file from its row into another app. In the launcher window a pane beside the list shows the selected
+file with its date, its size and a picture. The system makes that picture on this computer (Quick
+Look on macOS; on Linux only one it already has; none on Windows), and nothing is sent anywhere.
+Before you type, it shows only after you press an arrow key. The launcher never asks for the picture
+of a file that is still in the cloud. Hidden files and some folders, such as `node_modules`, are
+left out; Settings → Launcher lists them. There is no command for it: neither the CLI nor an agent
+can search or open your files through the launcher ([settings](docs/configuration.md)).
 
 **Dictation.** Press the button or a hotkey, speak, stop. The text is copied, pasted into the
 app in front, pasted and sent with Enter, or first shown in a small panel to edit. The list of

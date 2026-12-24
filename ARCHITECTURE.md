@@ -135,7 +135,7 @@ Rules the diagram encodes:
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
 | `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `phrase`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
-| `toolcrab_launcher` | The module "Launcher": the installed apps with a search and the most used first, opened through the platform (`launch_app`). `service` (no gpui): `launcher` (`Launcher`, one thread that scans and opens the apps and a thread per file that is opened, the OS behind its `System` trait), `files` (the index of the files in the chosen folders, in memory only, and `FileSearch`, one thread that searches it for the newest typed text (`find`: the matches counted by spans of time, a mass of files folded into one) and picks the files to go on with (`recent`), and `Pictures`, one thread that gets the picture of one file (`preview`); on and its folders by `[launcher] files` and `folders`, which the Settings page shows with the state of each folder), `score` (how well a query matches: prefix, initials, substring, letters in order, one typo), `rank` (the order: score, then usage, which loses half its weight every 30 days, then name) and `usage` (the opens per app, action and file; at most 500 files). `ui`: the section (search field, the chips All / Apps / Actions / Files, tiles of apps and actions, rows of files under headings by time, whose cut points `times` computes, the strip of these times above them (`strip`), the pane of the selected file with its picture (`picture`), the drag of a file out of its row, the first-run card that offers folders), its hotkey, the attention items of an app or a file that did not open and of an action that failed, and the Settings page. Its rules: section 6, "The launcher" |
+| `toolcrab_launcher` | The module "Launcher": the installed apps with a search and the most used first, opened through the platform (`launch_app`). `service` (no gpui): `launcher` (`Launcher`, one thread that scans and opens the apps and a thread per file that is opened, the OS behind its `System` trait), `files` (the index of the files in the chosen folders, in memory only, and `FileSearch`, one thread that searches it for the newest typed text (`find`: the matches counted by spans of time, a mass of files folded into one) and picks the files to go on with (`recent`), and `Pictures`, one thread that gets the picture of one file (`preview`); on and its folders by `[launcher] files` and `folders`, which the Settings page shows with the state of each folder), `score` (how well a query matches: prefix, initials, substring, letters in order, one typo), `rank` (the order: score, then usage, which loses half its weight every 30 days, then name) and `usage` (the opens per app, action and file; at most 500 files). `ui`: the section (search field, the chips All / Apps / Actions / Files, tiles of apps and actions, rows of files under headings by time, whose cut points `times` computes, the strip of these times above them (`strip`), the kind and the time in a phrase about files (`understand`), the pane of the selected file with its picture (`picture`), the drag of a file out of its row, the first-run card that offers folders), its hotkey, the attention items of an app or a file that did not open and of an action that failed, and the Settings page. Its rules: section 6, "The launcher" |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute; the mixer section in two layouts (`[audio] layout`): rows, and vertical channel strips (`ui/strips.rs`, the default) in the island and the main window (the popover always shows rows, `ui::logic::shown_layout`) |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
@@ -542,13 +542,12 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
 
 - **What it lists.** The chips All / Apps / Actions / Files filter the list; each opening starts
   with All. Play / pause, next track and both mutes are left out (`LEFT_OUT`): their own sections
-  have a button for each.
-  An empty field shows the most used (apps, and actions under All) and then every app, or every
-  action under Actions. A typed text shows the matches, the best first, then the most used, then
-  by title. Titles sort with their numbers by value ("5" before "10"). Under All files need two
-  typed letters or digits, and then at most five good matches stand between the good and the weak
-  matches of the rest, without headings. Under Files one is enough, and all of the answer shows, by
-  time; an empty field shows the files to go on with.
+  have a button for each. An empty field shows the most used (apps, and actions under All) and then
+  every app, or every action under Actions. A typed text shows the matches, the best first, then the
+  most used, then by title. Titles sort with their numbers by value ("5" before "10"). Under All
+  files need two typed letters or digits, and then at most five good matches stand between the good
+  and the weak matches of the rest, without headings. Under Files one is enough, or a kind or a time
+  in words, and all of the answer shows, by time; an empty field shows the files to go on with.
 - **Order.** Tiles keep their places until the text or the filter changes or the section opens
   again; what the user runs meanwhile, a new state or a new title moves none. Only the first list
   of apps, when it comes, is ordered anew.
@@ -577,13 +576,40 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
 - **Files by time** (`ui/times.rs`, `find.rs`). The service knows no calendar. The UI computes the
   cut points from the user's local day (`Times`) and hands them to `ask` as `Spans`; the service
   counts by them. The time of a file is the later of its created and modified dates. The best match
-  stands first, under a heading of its own; the others stand under Today, Yesterday, Past 7 days,
-  this month and the 11 before it, then years. A date up to the end of tomorrow is still Today; a
-  later one, one before 1970 or none is No date. The number in a heading counts all matches of that
-  time, also those without a row: an answer has at most 300 rows (`MAX_HITS`), and beside them every
-  match that was opened before. So a click on a heading asks again, with `Only::Span`, for the best
-  of that time alone. The cut points of all requests of one day are equal; on a new day the section
-  asks again.
+  for a name stands first, under a heading of its own; the others stand under Today, Yesterday, Past
+  7 days, this month and the 11 before it, then years. A date up to the end of tomorrow is still
+  Today; a later one, one before 1970 or none is No date. The number in a heading counts all matches
+  of that time, also those without a row: an answer has at most 300 rows (`MAX_HITS`), and beside
+  them every match that was opened before. So a click on a heading asks again, with `Only::Span`,
+  for the best of that time alone. The cut points of all requests of one day are equal; on a new day
+  the section asks again.
+- **A phrase about files** (`ui/understand.rs`, `ui/understood.tsv`). Only under Files, `Asked::new`
+  takes the text apart into a kind (`FileKind`), a time (`Named`) and the name that is left for the
+  search. `understand` is pure and compares whole words with the phrases of all ten languages at
+  once; the table is built once from the `.tsv`. The first kind and the first time count, but a
+  document gives way to a PDF, a spreadsheet or a presentation. Words of another kind or time stay
+  in the name. Glue ("from", "the") is dropped only beside a kind, a time or words in quotes. An
+  elision (`d'`, `l'`) is a word of its own, but not before a consonant (`l'viv`), unless what
+  follows has no small letter (`l'SMS`). Only ever a name are a text of one word, words in quotes
+  (`closing_marks`), a word with a slash at its edge and the words next to a lone slash. No phrase
+  names a year, this week or this month, and Japanese is understood only between blanks. The kind
+  goes to `ask_kind` as a filter, so the counts leave out files of any other. It comes from the
+  extension, never from the content; only a folder is known as one from the disk. Without a name
+  every file of the kind and the time matches, the newest first, and none is the best.
+- **Row of what was understood** (`understood_chips`, `render_understood`). One chip for the kind,
+  with the user's words, and one for the time, with the name of its heading. A filled chip is in
+  force; that of the time is outlined when the user left the time it chose for another or for all of
+  them, and always filled when the time is a range (next point). A press puts the words in double
+  quotes in the field (`literal`), so they are a name from then on.
+- **The time a phrase names** (`Named`, `Between`). It is all of the calendar time, while the
+  headings do not overlap: Past 7 days lacks today and yesterday, and a month lacks the days that
+  newer headings took. When the span of one heading holds all of it (today, yesterday, most past
+  months), `between` is `None` and the phrase chooses that time, as a click on its bar does. Else
+  (the past 7 days, the month that still runs, last month in the first 7 days of a month) `between`
+  goes to `ask_kind` as a filter and no bar is chosen: the files stand under their own headings, and
+  a bar or a heading narrows the list inside the range. The arrow, then named Back, the chosen bar
+  or Escape leads back to the whole range. On a new day the text is understood anew, so the range
+  moves, and the files are asked for again.
 - **A mass of files** (`Only::Mass`, `MassKey`). More than 20 matches that lie directly in one
   folder and have their time in the same minute come from a program, such as an unpacked archive,
   and would bury the rest. They are one hit, the best of them, with their number. The service folds
@@ -602,28 +628,30 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
 - **Asking for files** (`ui/files.rs`). `FileSearch::ask` gives each request a generation, replaces
   the request before it and stops its search; each answer is published once, as a whole, and a late
   one is dropped. For a typed text the section takes only the answer to its newest request. An
-  answer names its text, its `Spans` and its `Only`, so that one made for another view is never
-  taken for the wanted one. `ask_recent` counts its requests apart: no pick may stop a search, while
-  a typed text goes first and stops a pick. The files to go on with are the same for every section,
-  so there the section takes an answer whose generation is at least the newest it knows, and takes
-  that number over (`follow_answer`). Until the answer to a text comes, the section shows the files
-  of the last answer that match the new text too, and does not say that nothing matches. A file that
-  is gone (`forget`) stays out until its folder has been read again. A new index starts no search
-  for a text, but the files to go on with are asked for again while they are listed: an empty field
-  has no next letter that would ask. The section asks again when a reading the user waits for ended,
-  when a folder's first reading did while others are still read, and when the state of the search
-  changed while no file shows. A section that is not drawn never asks: its request would replace
-  that of the one the user sees.
+  answer names its text, its `Spans`, its `Only`, its kind and its `Between`, so that one made for
+  another view is never taken for the wanted one. `ask_recent` counts its requests apart: no pick
+  may stop a search, while a typed text goes first and stops a pick. The files to go on with are the
+  same for every section, so there the section takes an answer whose generation is at least the
+  newest it knows, and takes that number over (`follow_answer`). Until the answer to a text comes,
+  the section shows the files of the last answer that match the new text too, and does not say that
+  nothing matches. A file that is gone (`forget`) stays out until its folder has been read again. A
+  new index starts no search for a text, but the files to go on with are asked for again while they
+  are listed: an empty field has no next letter that would ask. The section asks again when a
+  reading the user waits for ended, when a folder's first reading did while others are still read,
+  and when the state of the search changed while no file shows. A section that is not drawn never
+  asks: its request would replace that of the one the user sees.
 - **Strip of times** (`ui/strip.rs`). Under Files with a text that asks for files, in every surface:
   one bar for each time with matches, from the counts of the answer, so also for a time without a
   row. The chosen time keeps its bar without a match. The height goes by the logarithm of the count.
   A bar does what the heading of its time does (`show_only`); the chosen one leads back to all
-  times. The strip scrolls by itself only to a bar that got the keyboard or was chosen, and to its
-  start with a new text or filter. It stays when the keyboard leaves a bar: a press takes the
-  keyboard to the field, and a bar that moved before the release would lose the click.
+  times, or to the whole range that a phrase names. The strip scrolls by itself only to a bar that
+  got the keyboard or was chosen, and to its start with a new text or filter. It stays when the
+  keyboard leaves a bar: a press takes the keyboard to the field, and a bar that moved before the
+  release would lose the click.
 - **Room of the strip and the pane** (`has_strip`, `has_pane`). The filter, the text (for the
   strip), the surface (for the pane) and whether the search is on decide it, never what an answer
-  holds or which file is selected. So no answer moves the list.
+  holds or which file is selected. The row of what was understood has its room by the text and the
+  search alone (`has_understood`). So no answer moves the list.
 - **Pane of the selected file** (`render_pane`, `ui/picture.rs`). Only in the launcher window, under
   Files: the picture or else the icon of the kind, the name, and the date and size. The picture is
   asked for once the selection stayed on the file for 150 ms (`PICTURE_REST`). Under a text that
