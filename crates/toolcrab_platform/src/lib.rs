@@ -2856,7 +2856,12 @@ pub fn pick_color(on_done: OnColorPicked) -> Result<()> {
     }
 }
 
-/// Opens a file in its default app (an image in Preview, and so on).
+/// Opens a file in its default app (an image in Preview, and so on). An error when the
+/// system could not open it, such as when no app opens its type; on macOS and Linux it does not
+/// name the file.
+///
+/// Not for the UI thread: it may wait up to two seconds for the system's answer. Without one by
+/// then the file counts as opened.
 pub fn open_file(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::open_file(path);
@@ -2877,8 +2882,11 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
 /// Opens `folder` in the file manager; where `REVEALS_FILES` is false, the way to show a file
 /// is to open its folder.
 pub fn open_folder(folder: &std::path::Path) -> Result<()> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    return open_file(folder);
+    #[cfg(target_os = "macos")]
+    return macos::start_open(folder);
+
+    #[cfg(target_os = "linux")]
+    return linux::start_open(folder);
 
     // The shell's "open" of a folder is Explorer on it.
     #[cfg(target_os = "windows")]
@@ -3002,7 +3010,7 @@ pub fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
 /// `Capabilities::terminal` is.
 pub fn open_terminal() -> Result<()> {
     #[cfg(target_os = "macos")]
-    return open_file(std::path::Path::new(
+    return macos::start_open(std::path::Path::new(
         "/System/Applications/Utilities/Terminal.app",
     ));
 

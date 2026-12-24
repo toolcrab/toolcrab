@@ -75,6 +75,7 @@ pub(crate) use downloads::forbid_downloads_on_this_thread;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
     app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,
+    start_open,
 };
 pub(crate) use item_runs::item_runs;
 #[cfg(test)]

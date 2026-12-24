@@ -115,12 +115,21 @@ pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Opens `path` in its default app. The path is one argument, never parsed by a shell.
-/// Returns once `open` started; it finishes in the background.
+/// Opens `path` in its default app; an error when `open` fails within `OPEN_WAIT`.
 pub(crate) fn open_file(path: &std::path::Path) -> anyhow::Result<()> {
+    crate::spawn_detached_and_check(open_command(path), crate::launch::OPEN_WAIT)
+}
+
+/// Opens a folder or an app. Returns once `open` started; its failure is only logged.
+pub(crate) fn start_open(path: &std::path::Path) -> anyhow::Result<()> {
+    crate::spawn_and_reap(open_command(path))
+}
+
+/// `open path`. The path is one argument, never parsed by a shell.
+fn open_command(path: &std::path::Path) -> std::process::Command {
     let mut command = std::process::Command::new("/usr/bin/open");
     command.arg(path);
-    crate::spawn_and_reap(command)
+    command
 }
 
 /// Shows `paths` selected in Finder. Returns once `open -R` started.
@@ -155,6 +164,18 @@ mod tests {
             let app = AppId::new(kind, "com.apple.finder");
             assert_eq!(crate::installed_app(&app, 32), None, "{kind:?}");
         }
+    }
+
+    /// Nothing shows on the screen: `open` finds no app for the file.
+    #[test]
+    fn a_file_no_app_opens_is_an_error_that_does_not_name_it() {
+        let dir = crate::owner_only::testing::test_dir("open-no-app");
+        let file = dir.join("Secret plan.toolcrab-test-no-such-type");
+        std::fs::write(&file, "x").unwrap();
+        let error = format!("{:?}", open_file(&file).unwrap_err());
+        assert!(error.contains("`open` ended with"), "{error}");
+        assert!(!error.contains("Secret"), "{error}");
+        assert!(!error.contains("open-no-app"), "{error}");
     }
 
     #[test]

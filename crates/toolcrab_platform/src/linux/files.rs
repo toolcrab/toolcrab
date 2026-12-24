@@ -169,8 +169,15 @@ mod os {
     /// The longest a reveal waits for the file manager's answer.
     const SHOW_TIMEOUT: Duration = Duration::from_secs(2);
 
+    /// Opens `path` in its default app; an error when `xdg-open` fails within `OPEN_WAIT`.
     pub(crate) fn open_file(path: &Path) -> Result<()> {
-        super::super::launch(super::xdg_open(path)).context("cannot run `xdg-open`")
+        let command = super::super::in_session(super::xdg_open(path));
+        crate::spawn_detached_and_check(command, crate::launch::OPEN_WAIT)
+    }
+
+    /// Opens a folder. Returns once `xdg-open` started; its failure is only logged.
+    pub(crate) fn start_open(folder: &Path) -> Result<()> {
+        super::super::launch(super::xdg_open(folder)).context("cannot run `xdg-open`")
     }
 
     pub(crate) fn open_url(url: &str) -> Result<()> {
@@ -199,13 +206,13 @@ mod os {
             move || show_items(&uris),
             move |shown| {
                 super::late_reveal(shown, shown_late, || {
-                    super::folders(&owned).into_iter().try_for_each(open_file)
+                    super::folders(&owned).into_iter().try_for_each(start_open)
                 });
             },
         );
         super::log_answer(&answer, SHOW_TIMEOUT);
         if super::reveal_falls_back(&answer) {
-            super::folders(paths).into_iter().try_for_each(open_file)?;
+            super::folders(paths).into_iter().try_for_each(start_open)?;
         }
         Ok(answer.is_some())
     }
@@ -220,7 +227,7 @@ mod os {
     ) -> Result<bool> {
         match crate::reveal_target(path, Path::exists)? {
             RevealTarget::Select(path) => reveal_files_answered(&[path.to_path_buf()], shown_late),
-            RevealTarget::OpenFolder(folder) => open_file(folder).map(|()| true),
+            RevealTarget::OpenFolder(folder) => start_open(folder).map(|()| true),
         }
     }
 
@@ -254,6 +261,7 @@ mod os {
 #[cfg(target_os = "linux")]
 pub(crate) use os::{
     open_file, open_url, reveal_files, reveal_in_file_manager, reveal_in_file_manager_answered,
+    start_open,
 };
 
 #[cfg(test)]

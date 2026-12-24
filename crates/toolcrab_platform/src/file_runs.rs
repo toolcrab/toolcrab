@@ -8,11 +8,13 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 
-/// Runs, or is run by a commonly installed program, on every OS; also Office files with macros.
+/// Runs, or is run by a commonly installed program (Wine for the Windows types), on every OS; also
+/// Office files that can hold macros.
 const ANYWHERE: &[&str] = &[
-    "bash", "bat", "cmd", "csh", "docm", "dotm", "exe", "fish", "jar", "jnlp", "ksh", "msi", "pl",
-    "potm", "ppam", "ppsm", "pptm", "ps1", "py", "pyc", "pyw", "pyz", "pyzw", "rb", "sh", "sldm",
-    "tcl", "url", "xlam", "xll", "xlsm", "xltm", "zsh",
+    "bash", "bat", "cmd", "com", "cpl", "csh", "docm", "dotm", "exe", "fish", "hta", "jar", "jnlp",
+    "ksh", "lnk", "msi", "msp", "pif", "pl", "potm", "ppa", "ppam", "ppsm", "pptm", "ps1", "py",
+    "pyc", "pyw", "pyz", "pyzw", "rb", "reg", "scr", "sh", "sldm", "tcl", "url", "vbe", "vbs",
+    "wsf", "xla", "xlam", "xll", "xlsb", "xlsm", "xltm", "zsh",
 ];
 
 /// macOS packages that hold a program or that the system installs; some exist as a file too.
@@ -83,6 +85,7 @@ const WINDOWS: &[&str] = &[
     "a3x",
     "accdb",
     "accde",
+    "accdr",
     "ahk",
     "appinstaller",
     "application",
@@ -91,14 +94,11 @@ const WINDOWS: &[&str] = &[
     "appxbundle",
     "au3",
     "chm",
-    "com",
-    "cpl",
     "diagcab",
     "diagcfg",
     "diagpkg",
     "gadget",
     "hlp",
-    "hta",
     "inf",
     "ins",
     "isp",
@@ -106,17 +106,14 @@ const WINDOWS: &[&str] = &[
     "js",
     "jse",
     "library-ms",
-    "lnk",
     "mdb",
     "mde",
     "msc",
     "msh",
     "msix",
     "msixbundle",
-    "msp",
     "mst",
     "msu",
-    "pif",
     "ppkg",
     "ps1xml",
     "ps2",
@@ -126,9 +123,7 @@ const WINDOWS: &[&str] = &[
     "psd1",
     "psm1",
     "rdp",
-    "reg",
     "scf",
-    "scr",
     "sct",
     "search-ms",
     "searchconnector-ms",
@@ -136,12 +131,9 @@ const WINDOWS: &[&str] = &[
     "shb",
     "shs",
     "vb",
-    "vbe",
-    "vbs",
     "website",
     "wsb",
     "wsc",
-    "wsf",
     "wsh",
     "xbap",
 ];
@@ -341,6 +333,7 @@ mod tests {
             "a.accde",
             "a.mde",
             "a.accdb",
+            "a.accdr",
             "a.mdb",
         ] {
             assert!(windows(name), "{name}");
@@ -408,7 +401,29 @@ mod tests {
     fn office_files_with_macros_run_on_every_os() {
         for name in [
             "a.docm", "a.XLSM", "a.pptm", "a.dotm", "a.xltm", "a.potm", "a.ppsm", "a.ppam",
-            "a.xlam", "a.sldm", "a.xll",
+            "a.xlam", "a.sldm", "a.xll", "a.xlsb", "a.xla", "a.ppa",
+        ] {
+            assert!(windows(name), "{name}");
+            assert!(macos(name, false), "{name}");
+            assert!(linux(name, false), "{name}");
+        }
+    }
+
+    #[test]
+    fn windows_programs_and_shortcuts_that_wine_opens_run_on_every_os() {
+        for name in [
+            "Invoice.pdf.lnk",
+            "Budget.xlsb",
+            "a.com",
+            "a.cpl",
+            "a.hta",
+            "a.msp",
+            "a.pif",
+            "a.reg",
+            "a.scr",
+            "a.vbe",
+            "a.vbs",
+            "a.wsf",
         ] {
             assert!(windows(name), "{name}");
             assert!(macos(name, false), "{name}");

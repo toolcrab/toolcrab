@@ -63,6 +63,12 @@ pub fn spawn_detached_and_check(command: Command, timeout: Duration) -> anyhow::
     }
 }
 
+/// How long opening a file waits for `open` or `xdg-open` to end. `open` tells in milliseconds that
+/// no app opens the file; `xdg-open` is a slower script, and some of its back ends stay until the
+/// opened app ends.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) const OPEN_WAIT: Duration = Duration::from_secs(2);
+
 /// `command` with null stdio and apart from this process (see `spawn_detached`).
 fn detached(mut command: Command) -> Command {
     command
