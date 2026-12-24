@@ -354,7 +354,7 @@ mod tests {
 
     use super::*;
 
-    const LANGS: [&str; 3] = ["en", "uk", "ru"];
+    const LANGS: [&str; 10] = ["en", "uk", "ru", "de", "es", "fr", "it", "ja", "pt", "tr"];
 
     const KINDS: [FileKind; 10] = [
         FileKind::Folder,
@@ -514,6 +514,48 @@ mod tests {
                 (Presentation, "презентации"),
                 (week, "за неделю"),
             ),
+            (
+                "PDF von letzter Woche über die Rechnung",
+                "Rechnung",
+                (Pdf, "PDF"),
+                (week, "letzter Woche"),
+            ),
+            (
+                "muéstrame las fotos de Ana de la semana pasada",
+                "Ana",
+                (Image, "fotos"),
+                (week, "semana pasada"),
+            ),
+            (
+                "les présentations d'hier pour le client",
+                "client",
+                (Presentation, "présentations"),
+                (Period::Yesterday, "d'hier"),
+            ),
+            (
+                "trova le immagini della settimana scorsa chiamate Roma",
+                "Roma",
+                (Image, "immagini"),
+                (week, "settimana scorsa"),
+            ),
+            (
+                "昨日 の PDF 請求書",
+                "請求書",
+                (Pdf, "PDF"),
+                (Period::Yesterday, "昨日"),
+            ),
+            (
+                "planilhas da semana passada sobre o orçamento",
+                "orçamento",
+                (Spreadsheet, "planilhas"),
+                (week, "semana passada"),
+            ),
+            (
+                "geçen haftaki fatura PDF'leri",
+                "fatura",
+                (Pdf, "PDF'leri"),
+                (week, "geçen haftaki"),
+            ),
         ] {
             check(text, name, Some(kind), Some(time));
         }
@@ -567,28 +609,246 @@ mod tests {
     #[test]
     fn each_time_is_its_period() {
         for (texts, period) in [
-            (["today", "сьогодні", "сегодня"], Period::Today),
-            (["yesterday", "учора", "вчера"], Period::Yesterday),
             (
-                ["past week", "минулому тижні", "прошлой неделе"],
+                [
+                    "today",
+                    "сьогодні",
+                    "сегодня",
+                    "heute",
+                    "hoy",
+                    "aujourd'hui",
+                    "oggi",
+                    "今日",
+                    "hoje",
+                    "bugün",
+                ],
+                Period::Today,
+            ),
+            (
+                [
+                    "yesterday",
+                    "учора",
+                    "вчера",
+                    "gestern",
+                    "ayer",
+                    "hier",
+                    "ieri",
+                    "昨日",
+                    "ontem",
+                    "dün",
+                ],
+                Period::Yesterday,
+            ),
+            (
+                [
+                    "past week",
+                    "минулому тижні",
+                    "прошлой неделе",
+                    "letzten 7 Tagen",
+                    "últimos 7 días",
+                    "7 derniers jours",
+                    "ultimi 7 giorni",
+                    "先週",
+                    "últimos 7 dias",
+                    "son 7 gün",
+                ],
                 Period::PastWeek,
             ),
             (
-                ["last month", "минулого місяця", "прошлом месяце"],
+                [
+                    "last month",
+                    "минулого місяця",
+                    "прошлом месяце",
+                    "letzten Monat",
+                    "mes pasado",
+                    "mois dernier",
+                    "mese scorso",
+                    "先月",
+                    "mês passado",
+                    "geçen ay",
+                ],
                 month(11),
             ),
-            (["january", "січень", "январь"], month(1)),
-            (["february", "лютого", "февраля"], month(2)),
-            (["march", "березні", "марте"], month(3)),
-            (["april", "квітень", "апрель"], month(4)),
-            (["may", "травня", "мая"], month(5)),
-            (["june", "червні", "июне"], month(6)),
-            (["july", "липень", "июль"], month(7)),
-            (["august", "серпня", "августа"], month(8)),
-            (["september", "вересні", "сентябре"], month(9)),
-            (["october", "жовтень", "октябрь"], month(10)),
-            (["november", "листопада", "ноября"], month(11)),
-            (["december", "грудні", "декабре"], month(12)),
+            (
+                [
+                    "january",
+                    "січень",
+                    "январь",
+                    "Januar",
+                    "enero",
+                    "janvier",
+                    "gennaio",
+                    "1月",
+                    "janeiro",
+                    "ocak",
+                ],
+                month(1),
+            ),
+            (
+                [
+                    "february",
+                    "лютого",
+                    "февраля",
+                    "Februar",
+                    "febrero",
+                    "février",
+                    "febbraio",
+                    "2月",
+                    "fevereiro",
+                    "şubatta",
+                ],
+                month(2),
+            ),
+            (
+                [
+                    "march",
+                    "березні",
+                    "марте",
+                    "März",
+                    "marzo",
+                    "mars",
+                    "marzo",
+                    "3月",
+                    "março",
+                    "marttan",
+                ],
+                month(3),
+            ),
+            (
+                [
+                    "april",
+                    "квітень",
+                    "апрель",
+                    "April",
+                    "abril",
+                    "avril",
+                    "aprile",
+                    "4月",
+                    "abril",
+                    "nisandaki",
+                ],
+                month(4),
+            ),
+            (
+                [
+                    "may",
+                    "травня",
+                    "мая",
+                    "Mai",
+                    "mayo",
+                    "mai",
+                    "maggio",
+                    "5月",
+                    "maio",
+                    "mayıs ayında",
+                ],
+                month(5),
+            ),
+            (
+                [
+                    "june",
+                    "червні",
+                    "июне",
+                    "Juni",
+                    "junio",
+                    "juin",
+                    "giugno",
+                    "6月",
+                    "junho",
+                    "haziran",
+                ],
+                month(6),
+            ),
+            (
+                [
+                    "july",
+                    "липень",
+                    "июль",
+                    "Juli",
+                    "julio",
+                    "juillet",
+                    "luglio",
+                    "7月",
+                    "julho",
+                    "temmuzda",
+                ],
+                month(7),
+            ),
+            (
+                [
+                    "august",
+                    "серпня",
+                    "августа",
+                    "August",
+                    "agosto",
+                    "août",
+                    "agosto",
+                    "8月",
+                    "agosto",
+                    "ağustos",
+                ],
+                month(8),
+            ),
+            (
+                [
+                    "september",
+                    "вересні",
+                    "сентябре",
+                    "September",
+                    "septiembre",
+                    "septembre",
+                    "settembre",
+                    "9月",
+                    "setembro",
+                    "eylülde",
+                ],
+                month(9),
+            ),
+            (
+                [
+                    "october",
+                    "жовтень",
+                    "октябрь",
+                    "Oktober",
+                    "octubre",
+                    "octobre",
+                    "ottobre",
+                    "10月",
+                    "outubro",
+                    "ekim",
+                ],
+                month(10),
+            ),
+            (
+                [
+                    "november",
+                    "листопада",
+                    "ноября",
+                    "November",
+                    "noviembre",
+                    "novembre",
+                    "novembre",
+                    "11月",
+                    "novembro",
+                    "kasım",
+                ],
+                month(11),
+            ),
+            (
+                [
+                    "december",
+                    "грудні",
+                    "декабре",
+                    "Dezember",
+                    "diciembre",
+                    "décembre",
+                    "dicembre",
+                    "12月",
+                    "dezembro",
+                    "aralık ayı",
+                ],
+                month(12),
+            ),
         ] {
             for text in texts {
                 check(text, "", None, Some((period, text)));
@@ -818,6 +1078,62 @@ mod tests {
         }
         let decomposed = "Сегодняшнии\u{306}";
         check(decomposed, "", None, Some((Period::Today, decomposed)));
+    }
+
+    #[test]
+    fn the_letters_of_each_script_are_folded_as_in_the_search() {
+        use FileKind::*;
+        for (text, kind) in [
+            ("PRÄSENTATION", Presentation),
+            ("Prasentation", Presentation),
+            ("IMÁGENES", Image),
+            ("imagenes", Image),
+            ("RÉPERTOIRE", Folder),
+            ("repertoire", Folder),
+            ("L’image", Image),
+            ("planilha", Spreadsheet),
+            ("ARŞİV", Archive),
+            ("arsiv", Archive),
+            ("FOTOĞRAFLARI", Image),
+            ("fotograflari", Image),
+            ("PDF’leri", Pdf),
+            ("ＰＤＦ", Pdf),
+            ("フォルタ\u{3099}", Folder),
+        ] {
+            check(text, "", Some((kind, text)), None);
+        }
+        for (text, period) in [
+            ("MÄRZ", month(3)),
+            ("Marz", month(3)),
+            ("Août", month(8)),
+            ("ÚLTIMA SEMANA", Period::PastWeek),
+            ("KASIM", month(11)),
+            ("kasim", month(11)),
+            ("GEÇEN AY", month(11)),
+            ("１２月", month(12)),
+        ] {
+            check(text, "", None, Some((period, text)));
+        }
+        let pdf = Some((Pdf, "PDF"));
+        check("PDF das heißt Straße", "Straße", pdf, None);
+        check("PDF DAS HEISST Straße", "Straße", pdf, None);
+        assert_eq!(key("ＰＤＦ"), "ｐｄｆ", "full width is a letter of its own");
+    }
+
+    #[test]
+    fn japanese_is_understood_only_between_blanks() {
+        let pdf = Some((FileKind::Pdf, "PDF"));
+        for (text, time) in [
+            ("昨日 の PDF 請求書", "昨日"),
+            ("昨日　の　PDF　請求書", "昨日"),
+            ("昨日の PDF 請求書", "昨日の"),
+        ] {
+            let time = Some((Period::Yesterday, time));
+            check(text, "請求書", pdf, time);
+        }
+        for text in ["昨日のPDF", "先週の写真 京都"] {
+            check_plain(text, text);
+        }
     }
 
     #[test]

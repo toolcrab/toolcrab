@@ -615,3 +615,1875 @@ ru	skip	сохранённый
 ru	skip	сохранённые
 ru	skip	изменённый
 ru	skip	изменённые
+de	folder	ordner
+de	folder	ordnern
+de	folder	ordners
+de	folder	verzeichnis
+de	folder	verzeichnisse
+de	folder	verzeichnissen
+de	folder	unterordner
+de	document	dokument
+de	document	dokumente
+de	document	dokumenten
+de	document	dokuments
+de	document	word-dokument
+de	document	word-dokumente
+de	document	word-dokumenten
+de	document	word dokument
+de	document	word dokumente
+de	document	word dokumenten
+de	document	word-datei
+de	document	word-dateien
+de	document	word datei
+de	document	word dateien
+de	document	textdokument
+de	document	textdokumente
+de	pdf	pdf
+de	pdf	pdfs
+de	pdf	pdf-datei
+de	pdf	pdf-dateien
+de	pdf	pdf-dokument
+de	pdf	pdf-dokumente
+de	pdf	pdf-dokumenten
+de	pdf	pdf dokument
+de	pdf	pdf dokumente
+de	pdf	pdf dokumenten
+de	spreadsheet	tabelle
+de	spreadsheet	tabellen
+de	spreadsheet	excel
+de	spreadsheet	excel-tabelle
+de	spreadsheet	excel-tabellen
+de	spreadsheet	excel tabelle
+de	spreadsheet	excel tabellen
+de	spreadsheet	excel-datei
+de	spreadsheet	excel-dateien
+de	spreadsheet	tabellenkalkulation
+de	spreadsheet	tabellenkalkulationen
+de	spreadsheet	arbeitsmappe
+de	spreadsheet	arbeitsmappen
+de	presentation	präsentation
+de	presentation	präsentationen
+de	presentation	praesentation
+de	presentation	praesentationen
+de	presentation	folien
+de	presentation	diashow
+de	presentation	powerpoint
+de	presentation	powerpoint-präsentation
+de	presentation	powerpoint-präsentationen
+de	presentation	powerpoint präsentation
+de	presentation	powerpoint präsentationen
+de	image	bild
+de	image	bilder
+de	image	bildern
+de	image	bildes
+de	image	foto
+de	image	fotos
+de	image	fotografie
+de	image	fotografien
+de	image	grafik
+de	image	grafiken
+de	image	bilddatei
+de	image	bilddateien
+de	audio	audio
+de	audio	audios
+de	audio	musik
+de	audio	lied
+de	audio	lieder
+de	audio	liedern
+de	audio	song
+de	audio	songs
+de	audio	audiodatei
+de	audio	audiodateien
+de	audio	audioaufnahme
+de	audio	audioaufnahmen
+de	audio	tonaufnahme
+de	audio	tonaufnahmen
+de	audio	sprachaufnahme
+de	audio	sprachaufnahmen
+de	video	video
+de	video	videos
+de	video	film
+de	video	filme
+de	video	filmen
+de	video	videodatei
+de	video	videodateien
+de	video	videoaufnahme
+de	video	videoaufnahmen
+de	archive	archiv
+de	archive	archive
+de	archive	archiven
+de	archive	archivs
+de	archive	zip
+de	archive	zip-datei
+de	archive	zip-dateien
+de	archive	zip-archiv
+de	archive	zip-archive
+de	archive	zip archiv
+de	archive	zip archive
+de	code	code
+de	code	quellcode
+de	code	quellcodes
+de	code	quelltext
+de	code	quelltexte
+de	code	programmcode
+de	today	heute
+de	today	heutige
+de	today	heutigen
+de	today	heutiger
+de	today	heutiges
+de	today	heutigem
+de	yesterday	gestern
+de	yesterday	gestrige
+de	yesterday	gestrigen
+de	yesterday	gestriger
+de	yesterday	gestriges
+de	yesterday	gestrigem
+de	past_week	letzte woche
+de	past_week	letzten woche
+de	past_week	letzter woche
+de	past_week	vergangene woche
+de	past_week	vergangenen woche
+de	past_week	vergangener woche
+de	past_week	vorige woche
+de	past_week	vorigen woche
+de	past_week	voriger woche
+de	past_week	vorwoche
+de	past_week	letzte 7 tage
+de	past_week	letzten 7 tage
+de	past_week	letzten 7 tagen
+de	past_week	letzten sieben tage
+de	past_week	letzten sieben tagen
+de	past_week	vergangenen 7 tage
+de	past_week	vergangenen 7 tagen
+de	past_week	vergangenen sieben tage
+de	past_week	vergangenen sieben tagen
+de	last_month	letzter monat
+de	last_month	letzten monat
+de	last_month	letztem monat
+de	last_month	letzten monats
+de	last_month	vergangener monat
+de	last_month	vergangenen monat
+de	last_month	vergangenem monat
+de	last_month	vergangenen monats
+de	last_month	voriger monat
+de	last_month	vorigen monat
+de	last_month	vorigem monat
+de	last_month	vorigen monats
+de	last_month	vormonat
+de	last_month	vormonats
+de	month_1	januar
+de	month_1	jänner
+de	month_2	februar
+de	month_3	märz
+de	month_3	maerz
+de	month_4	april
+de	month_5	mai
+de	month_6	juni
+de	month_7	juli
+de	month_8	august
+de	month_9	september
+de	month_10	oktober
+de	month_11	november
+de	month_12	dezember
+de	skip	der
+de	skip	die
+de	skip	das
+de	skip	den
+de	skip	dem
+de	skip	des
+de	skip	ein
+de	skip	eine
+de	skip	einen
+de	skip	einem
+de	skip	einer
+de	skip	eines
+de	skip	von
+de	skip	vom
+de	skip	aus
+de	skip	über
+de	skip	ueber
+de	skip	für
+de	skip	fuer
+de	skip	in
+de	skip	im
+de	skip	am
+de	skip	an
+de	skip	auf
+de	skip	bei
+de	skip	mit
+de	skip	zu
+de	skip	zum
+de	skip	zur
+de	skip	seit
+de	skip	um
+de	skip	und
+de	skip	wo
+de	skip	ist
+de	skip	sind
+de	skip	wurde
+de	skip	wurden
+de	skip	welche
+de	skip	welcher
+de	skip	welches
+de	skip	ich
+de	skip	habe
+de	skip	mir
+de	skip	mein
+de	skip	meine
+de	skip	meinen
+de	skip	meinem
+de	skip	meiner
+de	skip	meines
+de	skip	alle
+de	skip	allen
+de	skip	aller
+de	skip	alles
+de	skip	datei
+de	skip	dateien
+de	skip	zeig
+de	skip	zeige
+de	skip	zeigen
+de	skip	finde
+de	skip	finden
+de	skip	such
+de	skip	suche
+de	skip	suchen
+de	skip	gib
+de	skip	bitte
+de	skip	namens
+de	skip	genannt
+de	skip	mit dem namen
+de	skip	mit namen
+de	skip	mit dem titel
+de	skip	heißt
+de	skip	heißen
+de	skip	erstellt
+de	skip	erstellte
+de	skip	erstellten
+de	skip	gemacht
+de	skip	gemachte
+de	skip	gemachten
+de	skip	gespeichert
+de	skip	gespeicherte
+de	skip	gespeicherten
+de	skip	bearbeitet
+de	skip	bearbeitete
+de	skip	bearbeiteten
+de	skip	geändert
+de	skip	geänderte
+de	skip	geänderten
+de	skip	als
+de	skip	aufgenommen
+de	skip	aufgenommene
+de	skip	aufgenommenen
+es	folder	carpeta
+es	folder	carpetas
+es	folder	directorio
+es	folder	directorios
+es	document	documento
+es	document	documentos
+es	document	doc
+es	document	docs
+es	document	documento de word
+es	document	documentos de word
+es	document	documento word
+es	document	documentos word
+es	document	archivo de word
+es	document	archivos de word
+es	document	archivo word
+es	document	archivos word
+es	document	fichero de word
+es	document	ficheros de word
+es	pdf	pdf
+es	pdf	pdfs
+es	pdf	documento pdf
+es	pdf	documentos pdf
+es	pdf	documento en pdf
+es	pdf	documentos en pdf
+es	spreadsheet	hoja de cálculo
+es	spreadsheet	hojas de cálculo
+es	spreadsheet	planilla
+es	spreadsheet	planillas
+es	spreadsheet	tabla
+es	spreadsheet	tablas
+es	spreadsheet	excel
+es	spreadsheet	hoja de excel
+es	spreadsheet	hojas de excel
+es	spreadsheet	tabla de excel
+es	spreadsheet	tablas de excel
+es	spreadsheet	planilla de excel
+es	spreadsheet	planillas de excel
+es	spreadsheet	documento de excel
+es	spreadsheet	documentos de excel
+es	presentation	presentación
+es	presentation	presentaciones
+es	presentation	diapositiva
+es	presentation	diapositivas
+es	presentation	powerpoint
+es	presentation	presentación de powerpoint
+es	presentation	presentaciones de powerpoint
+es	image	imagen
+es	image	imágenes
+es	image	foto
+es	image	fotos
+es	image	fotografía
+es	image	fotografías
+es	audio	audio
+es	audio	audios
+es	audio	música
+es	audio	canción
+es	audio	canciones
+es	audio	grabación de audio
+es	audio	grabaciones de audio
+es	audio	grabación de voz
+es	audio	grabaciones de voz
+es	audio	nota de voz
+es	audio	notas de voz
+es	video	video
+es	video	videos
+es	video	película
+es	video	películas
+es	video	film
+es	video	films
+es	archive	zip
+es	archive	archivo comprimido
+es	archive	archivos comprimidos
+es	archive	fichero comprimido
+es	archive	ficheros comprimidos
+es	archive	carpeta comprimida
+es	archive	carpetas comprimidas
+es	code	código
+es	code	código fuente
+es	code	códigos fuente
+es	today	hoy
+es	yesterday	ayer
+es	past_week	semana pasada
+es	past_week	pasada semana
+es	past_week	última semana
+es	past_week	semana anterior
+es	past_week	últimos 7 días
+es	past_week	últimos siete días
+es	last_month	mes pasado
+es	last_month	pasado mes
+es	last_month	último mes
+es	last_month	mes anterior
+es	month_1	enero
+es	month_1	mes de enero
+es	month_2	febrero
+es	month_2	mes de febrero
+es	month_3	marzo
+es	month_3	mes de marzo
+es	month_4	abril
+es	month_4	mes de abril
+es	month_5	mayo
+es	month_5	mes de mayo
+es	month_6	junio
+es	month_6	mes de junio
+es	month_7	julio
+es	month_7	mes de julio
+es	month_8	agosto
+es	month_8	mes de agosto
+es	month_9	septiembre
+es	month_9	mes de septiembre
+es	month_9	setiembre
+es	month_9	mes de setiembre
+es	month_10	octubre
+es	month_10	mes de octubre
+es	month_11	noviembre
+es	month_11	mes de noviembre
+es	month_12	diciembre
+es	month_12	mes de diciembre
+es	skip	el
+es	skip	la
+es	skip	lo
+es	skip	los
+es	skip	las
+es	skip	un
+es	skip	una
+es	skip	unos
+es	skip	unas
+es	skip	de
+es	skip	del
+es	skip	desde
+es	skip	a
+es	skip	al
+es	skip	en
+es	skip	por
+es	skip	para
+es	skip	con
+es	skip	sobre
+es	skip	acerca de
+es	skip	acerca del
+es	skip	y
+es	skip	e
+es	skip	que
+es	skip	donde
+es	skip	es
+es	skip	fue
+es	skip	yo
+es	skip	me
+es	skip	mi
+es	skip	mis
+es	skip	todos
+es	skip	todas
+es	skip	archivo
+es	skip	archivos
+es	skip	fichero
+es	skip	ficheros
+es	skip	muestra
+es	skip	muéstrame
+es	skip	mostrar
+es	skip	mostrame
+es	skip	enseña
+es	skip	enséñame
+es	skip	encuentra
+es	skip	encuéntrame
+es	skip	encontrar
+es	skip	encontrame
+es	skip	busca
+es	skip	búscame
+es	skip	buscar
+es	skip	dame
+es	skip	por favor
+es	skip	llamado
+es	skip	llamada
+es	skip	llamados
+es	skip	llamadas
+es	skip	titulado
+es	skip	titulada
+es	skip	titulados
+es	skip	tituladas
+es	skip	se llama
+es	skip	se llaman
+es	skip	con el nombre
+es	skip	con nombre
+es	skip	que he
+es	skip	hecho
+es	skip	hecha
+es	skip	hechos
+es	skip	hechas
+es	skip	creado
+es	skip	creada
+es	skip	creados
+es	skip	creadas
+es	skip	creé
+es	skip	guardado
+es	skip	guardada
+es	skip	guardados
+es	skip	guardadas
+es	skip	guardé
+es	skip	editado
+es	skip	editada
+es	skip	editados
+es	skip	editadas
+es	skip	edité
+es	skip	modificado
+es	skip	modificada
+es	skip	modificados
+es	skip	modificadas
+es	skip	modifiqué
+es	skip	cambiado
+es	skip	cambiada
+es	skip	cambiados
+es	skip	cambiadas
+es	skip	quiero
+es	skip	ver
+es	skip	tomado
+es	skip	tomada
+es	skip	tomados
+es	skip	tomadas
+es	skip	tomé
+es	skip	grabado
+es	skip	grabada
+es	skip	grabados
+es	skip	grabadas
+es	skip	grabé
+fr	folder	dossier
+fr	folder	dossiers
+fr	folder	répertoire
+fr	folder	répertoires
+fr	document	document
+fr	document	documents
+fr	document	doc
+fr	document	docs
+fr	document	document word
+fr	document	documents word
+fr	document	fichier word
+fr	document	fichiers word
+fr	pdf	pdf
+fr	pdf	pdfs
+fr	pdf	document pdf
+fr	pdf	documents pdf
+fr	pdf	document en pdf
+fr	pdf	documents en pdf
+fr	spreadsheet	tableau
+fr	spreadsheet	tableaux
+fr	spreadsheet	tableur
+fr	spreadsheet	tableurs
+fr	spreadsheet	chiffrier
+fr	spreadsheet	chiffriers
+fr	spreadsheet	classeur
+fr	spreadsheet	classeurs
+fr	spreadsheet	feuille de calcul
+fr	spreadsheet	feuilles de calcul
+fr	spreadsheet	excel
+fr	spreadsheet	tableau excel
+fr	spreadsheet	tableaux excel
+fr	spreadsheet	feuille excel
+fr	spreadsheet	feuilles excel
+fr	spreadsheet	classeur excel
+fr	spreadsheet	classeurs excel
+fr	spreadsheet	document excel
+fr	spreadsheet	documents excel
+fr	presentation	présentation
+fr	presentation	présentations
+fr	presentation	diapositive
+fr	presentation	diapositives
+fr	presentation	diapo
+fr	presentation	diapos
+fr	presentation	diaporama
+fr	presentation	diaporamas
+fr	presentation	powerpoint
+fr	presentation	présentation powerpoint
+fr	presentation	présentations powerpoint
+fr	image	image
+fr	image	images
+fr	image	l'image
+fr	image	d'image
+fr	image	d'images
+fr	image	photo
+fr	image	photos
+fr	image	photographie
+fr	image	photographies
+fr	audio	audio
+fr	audio	audios
+fr	audio	l'audio
+fr	audio	musique
+fr	audio	musiques
+fr	audio	chanson
+fr	audio	chansons
+fr	audio	enregistrement audio
+fr	audio	enregistrements audio
+fr	audio	enregistrement vocal
+fr	audio	enregistrements vocaux
+fr	audio	mémo vocal
+fr	audio	mémos vocaux
+fr	video	vidéo
+fr	video	vidéos
+fr	video	film
+fr	video	films
+fr	archive	archive
+fr	archive	archives
+fr	archive	l'archive
+fr	archive	d'archive
+fr	archive	d'archives
+fr	archive	zip
+fr	archive	fichier compressé
+fr	archive	fichiers compressés
+fr	archive	dossier compressé
+fr	archive	dossiers compressés
+fr	code	code
+fr	code	codes
+fr	code	code source
+fr	code	codes source
+fr	today	aujourd'hui
+fr	today	d'aujourd'hui
+fr	yesterday	hier
+fr	yesterday	d'hier
+fr	past_week	semaine dernière
+fr	past_week	dernière semaine
+fr	past_week	semaine passée
+fr	past_week	semaine précédente
+fr	past_week	7 derniers jours
+fr	past_week	sept derniers jours
+fr	past_week	derniers 7 jours
+fr	past_week	derniers sept jours
+fr	last_month	mois dernier
+fr	last_month	dernier mois
+fr	last_month	mois passé
+fr	last_month	mois précédent
+fr	month_1	janvier
+fr	month_1	mois de janvier
+fr	month_2	février
+fr	month_2	mois de février
+fr	month_3	mars
+fr	month_3	mois de mars
+fr	month_4	avril
+fr	month_4	d'avril
+fr	month_4	mois d'avril
+fr	month_5	mai
+fr	month_5	mois de mai
+fr	month_6	juin
+fr	month_6	mois de juin
+fr	month_7	juillet
+fr	month_7	mois de juillet
+fr	month_8	août
+fr	month_8	d'août
+fr	month_8	mois d'août
+fr	month_9	septembre
+fr	month_9	mois de septembre
+fr	month_10	octobre
+fr	month_10	d'octobre
+fr	month_10	mois d'octobre
+fr	month_11	novembre
+fr	month_11	mois de novembre
+fr	month_12	décembre
+fr	month_12	mois de décembre
+fr	skip	le
+fr	skip	la
+fr	skip	les
+fr	skip	un
+fr	skip	une
+fr	skip	des
+fr	skip	du
+fr	skip	de
+fr	skip	au
+fr	skip	aux
+fr	skip	à
+fr	skip	en
+fr	skip	dans
+fr	skip	sur
+fr	skip	pour
+fr	skip	par
+fr	skip	avec
+fr	skip	depuis
+fr	skip	concernant
+fr	skip	à propos de
+fr	skip	à propos du
+fr	skip	à propos des
+fr	skip	au sujet de
+fr	skip	au sujet du
+fr	skip	au sujet des
+fr	skip	et
+fr	skip	où
+fr	skip	que
+fr	skip	qui
+fr	skip	dont
+fr	skip	est
+fr	skip	sont
+fr	skip	était
+fr	skip	je
+fr	skip	j'ai
+fr	skip	moi
+fr	skip	mon
+fr	skip	ma
+fr	skip	mes
+fr	skip	tous
+fr	skip	toutes
+fr	skip	tout
+fr	skip	toute
+fr	skip	fichier
+fr	skip	fichiers
+fr	skip	montre
+fr	skip	montrer
+fr	skip	montre-moi
+fr	skip	affiche
+fr	skip	afficher
+fr	skip	affiche-moi
+fr	skip	trouve
+fr	skip	trouver
+fr	skip	trouve-moi
+fr	skip	cherche
+fr	skip	chercher
+fr	skip	cherche-moi
+fr	skip	recherche
+fr	skip	rechercher
+fr	skip	donne
+fr	skip	donne-moi
+fr	skip	s'il te plaît
+fr	skip	s'il vous plaît
+fr	skip	svp
+fr	skip	stp
+fr	skip	nommé
+fr	skip	nommée
+fr	skip	nommés
+fr	skip	nommées
+fr	skip	appelé
+fr	skip	appelée
+fr	skip	appelés
+fr	skip	appelées
+fr	skip	intitulé
+fr	skip	intitulée
+fr	skip	intitulés
+fr	skip	intitulées
+fr	skip	s'appelle
+fr	skip	s'appellent
+fr	skip	fait
+fr	skip	faite
+fr	skip	faits
+fr	skip	faites
+fr	skip	créé
+fr	skip	créée
+fr	skip	créés
+fr	skip	créées
+fr	skip	enregistré
+fr	skip	enregistrée
+fr	skip	enregistrés
+fr	skip	enregistrées
+fr	skip	sauvegardé
+fr	skip	sauvegardée
+fr	skip	sauvegardés
+fr	skip	sauvegardées
+fr	skip	modifié
+fr	skip	modifiée
+fr	skip	modifiés
+fr	skip	modifiées
+fr	skip	je veux
+fr	skip	voir
+fr	skip	pris
+fr	skip	prise
+fr	skip	prises
+it	folder	cartella
+it	folder	cartelle
+it	folder	directory
+it	document	documento
+it	document	documenti
+it	document	doc
+it	document	docs
+it	document	documento word
+it	document	documenti word
+it	document	documento di word
+it	document	documenti di word
+it	document	file word
+it	document	file di word
+it	pdf	pdf
+it	pdf	documento pdf
+it	pdf	documenti pdf
+it	pdf	documento in pdf
+it	pdf	documenti in pdf
+it	spreadsheet	foglio di calcolo
+it	spreadsheet	fogli di calcolo
+it	spreadsheet	foglio elettronico
+it	spreadsheet	fogli elettronici
+it	spreadsheet	tabella
+it	spreadsheet	tabelle
+it	spreadsheet	excel
+it	spreadsheet	foglio excel
+it	spreadsheet	fogli excel
+it	spreadsheet	foglio di excel
+it	spreadsheet	fogli di excel
+it	spreadsheet	tabella excel
+it	spreadsheet	tabelle excel
+it	spreadsheet	documento excel
+it	spreadsheet	documenti excel
+it	presentation	presentazione
+it	presentation	presentazioni
+it	presentation	diapositiva
+it	presentation	diapositive
+it	presentation	slide
+it	presentation	slides
+it	presentation	powerpoint
+it	presentation	presentazione powerpoint
+it	presentation	presentazioni powerpoint
+it	image	immagine
+it	image	immagini
+it	image	l'immagine
+it	image	un'immagine
+it	image	dell'immagine
+it	image	foto
+it	image	fotografia
+it	image	fotografie
+it	audio	audio
+it	audio	l'audio
+it	audio	dell'audio
+it	audio	musica
+it	audio	musiche
+it	audio	canzone
+it	audio	canzoni
+it	audio	brano
+it	audio	brani
+it	audio	registrazione audio
+it	audio	registrazioni audio
+it	audio	registrazione vocale
+it	audio	registrazioni vocali
+it	audio	nota vocale
+it	audio	note vocali
+it	video	video
+it	video	film
+it	video	filmato
+it	video	filmati
+it	archive	archivio
+it	archive	archivi
+it	archive	l'archivio
+it	archive	dell'archivio
+it	archive	nell'archivio
+it	archive	zip
+it	archive	file compresso
+it	archive	file compressi
+it	archive	cartella compressa
+it	archive	cartelle compresse
+it	code	codice sorgente
+it	code	codici sorgente
+it	code	codice del programma
+it	today	oggi
+it	today	d'oggi
+it	today	odierno
+it	today	odierna
+it	today	odierni
+it	today	odierne
+it	yesterday	ieri
+it	past_week	settimana scorsa
+it	past_week	scorsa settimana
+it	past_week	ultima settimana
+it	past_week	l'ultima settimana
+it	past_week	dell'ultima settimana
+it	past_week	nell'ultima settimana
+it	past_week	dall'ultima settimana
+it	past_week	settimana passata
+it	past_week	settimana precedente
+it	past_week	ultimi 7 giorni
+it	past_week	ultimi sette giorni
+it	last_month	mese scorso
+it	last_month	scorso mese
+it	last_month	ultimo mese
+it	last_month	l'ultimo mese
+it	last_month	dell'ultimo mese
+it	last_month	nell'ultimo mese
+it	last_month	dall'ultimo mese
+it	last_month	mese passato
+it	last_month	mese precedente
+it	month_1	gennaio
+it	month_1	mese di gennaio
+it	month_2	febbraio
+it	month_2	mese di febbraio
+it	month_3	marzo
+it	month_3	mese di marzo
+it	month_4	aprile
+it	month_4	d'aprile
+it	month_4	mese d'aprile
+it	month_4	mese di aprile
+it	month_5	maggio
+it	month_5	mese di maggio
+it	month_6	giugno
+it	month_6	mese di giugno
+it	month_7	luglio
+it	month_7	mese di luglio
+it	month_8	agosto
+it	month_8	d'agosto
+it	month_8	mese d'agosto
+it	month_8	mese di agosto
+it	month_9	settembre
+it	month_9	mese di settembre
+it	month_10	ottobre
+it	month_10	d'ottobre
+it	month_10	mese d'ottobre
+it	month_10	mese di ottobre
+it	month_11	novembre
+it	month_11	mese di novembre
+it	month_12	dicembre
+it	month_12	mese di dicembre
+it	skip	il
+it	skip	lo
+it	skip	la
+it	skip	i
+it	skip	gli
+it	skip	le
+it	skip	un
+it	skip	uno
+it	skip	una
+it	skip	di
+it	skip	del
+it	skip	dello
+it	skip	della
+it	skip	dei
+it	skip	degli
+it	skip	delle
+it	skip	da
+it	skip	dal
+it	skip	dallo
+it	skip	dalla
+it	skip	dai
+it	skip	dagli
+it	skip	dalle
+it	skip	in
+it	skip	nel
+it	skip	nello
+it	skip	nella
+it	skip	nei
+it	skip	negli
+it	skip	nelle
+it	skip	a
+it	skip	ad
+it	skip	al
+it	skip	allo
+it	skip	alla
+it	skip	agli
+it	skip	alle
+it	skip	su
+it	skip	sul
+it	skip	sullo
+it	skip	sulla
+it	skip	sui
+it	skip	sugli
+it	skip	sulle
+it	skip	con
+it	skip	per
+it	skip	riguardo
+it	skip	riguardante
+it	skip	riguardanti
+it	skip	e
+it	skip	ed
+it	skip	che
+it	skip	dove
+it	skip	sono
+it	skip	mi
+it	skip	mio
+it	skip	mia
+it	skip	miei
+it	skip	mie
+it	skip	tutti
+it	skip	tutte
+it	skip	tutto
+it	skip	tutta
+it	skip	file
+it	skip	mostra
+it	skip	mostrami
+it	skip	mostrare
+it	skip	trova
+it	skip	trovami
+it	skip	trovare
+it	skip	cerca
+it	skip	cercami
+it	skip	cercare
+it	skip	dammi
+it	skip	per favore
+it	skip	per piacere
+it	skip	chiamato
+it	skip	chiamata
+it	skip	chiamati
+it	skip	chiamate
+it	skip	intitolato
+it	skip	intitolata
+it	skip	intitolati
+it	skip	intitolate
+it	skip	si chiama
+it	skip	si chiamano
+it	skip	di nome
+it	skip	dal nome
+it	skip	con nome
+it	skip	con il nome
+it	skip	che ho
+it	skip	fatto
+it	skip	fatta
+it	skip	fatti
+it	skip	fatte
+it	skip	creato
+it	skip	creata
+it	skip	creati
+it	skip	create
+it	skip	salvato
+it	skip	salvata
+it	skip	salvati
+it	skip	salvate
+it	skip	modificato
+it	skip	modificata
+it	skip	modificati
+it	skip	modificate
+it	skip	cambiato
+it	skip	cambiata
+it	skip	cambiati
+it	skip	cambiate
+it	skip	voglio
+it	skip	vorrei
+it	skip	vedere
+it	skip	scattato
+it	skip	scattata
+it	skip	scattati
+it	skip	scattate
+ja	folder	フォルダ
+ja	folder	フォルダを
+ja	folder	フォルダー
+ja	folder	フォルダーを
+ja	folder	ディレクトリ
+ja	folder	ディレクトリを
+ja	document	文書
+ja	document	文書を
+ja	document	書類
+ja	document	書類を
+ja	document	ドキュメント
+ja	document	ドキュメントを
+ja	document	資料
+ja	document	資料を
+ja	document	ワード
+ja	document	ワードを
+ja	document	ワード文書
+ja	document	ワード文書を
+ja	document	word文書
+ja	document	word文書を
+ja	document	wordファイル
+ja	document	wordファイルを
+ja	document	ワードファイル
+ja	document	ワードファイルを
+ja	pdf	pdf
+ja	pdf	pdfを
+ja	pdf	ｐｄｆ
+ja	pdf	ｐｄｆを
+ja	pdf	pdfファイル
+ja	pdf	pdfファイルを
+ja	pdf	pdf文書
+ja	pdf	pdf文書を
+ja	pdf	ピーディーエフ
+ja	pdf	ピーディーエフを
+ja	spreadsheet	スプレッドシート
+ja	spreadsheet	スプレッドシートを
+ja	spreadsheet	表計算
+ja	spreadsheet	表計算を
+ja	spreadsheet	表
+ja	spreadsheet	表を
+ja	spreadsheet	エクセル
+ja	spreadsheet	エクセルを
+ja	spreadsheet	excel
+ja	spreadsheet	excelを
+ja	spreadsheet	エクセルファイル
+ja	spreadsheet	エクセルファイルを
+ja	spreadsheet	excelファイル
+ja	spreadsheet	excelファイルを
+ja	presentation	プレゼンテーション
+ja	presentation	プレゼンテーションを
+ja	presentation	プレゼン
+ja	presentation	プレゼンを
+ja	presentation	プレゼン資料
+ja	presentation	プレゼン資料を
+ja	presentation	スライド
+ja	presentation	スライドを
+ja	presentation	スライドショー
+ja	presentation	スライドショーを
+ja	presentation	パワーポイント
+ja	presentation	パワーポイントを
+ja	presentation	パワポ
+ja	presentation	パワポを
+ja	presentation	powerpoint
+ja	presentation	powerpointを
+ja	image	画像
+ja	image	画像を
+ja	image	写真
+ja	image	写真を
+ja	image	イメージ
+ja	image	イメージを
+ja	image	ピクチャ
+ja	image	ピクチャを
+ja	image	画像ファイル
+ja	image	画像ファイルを
+ja	audio	音声
+ja	audio	音声を
+ja	audio	音楽
+ja	audio	音楽を
+ja	audio	オーディオ
+ja	audio	オーディオを
+ja	audio	曲
+ja	audio	曲を
+ja	audio	歌
+ja	audio	歌を
+ja	audio	録音
+ja	audio	録音を
+ja	audio	音声ファイル
+ja	audio	音声ファイルを
+ja	audio	音楽ファイル
+ja	audio	音楽ファイルを
+ja	video	動画
+ja	video	動画を
+ja	video	ビデオ
+ja	video	ビデオを
+ja	video	映像
+ja	video	映像を
+ja	video	映画
+ja	video	映画を
+ja	video	ムービー
+ja	video	ムービーを
+ja	video	動画ファイル
+ja	video	動画ファイルを
+ja	video	ビデオファイル
+ja	video	ビデオファイルを
+ja	archive	アーカイブ
+ja	archive	アーカイブを
+ja	archive	書庫
+ja	archive	書庫を
+ja	archive	圧縮ファイル
+ja	archive	圧縮ファイルを
+ja	archive	zip
+ja	archive	zipを
+ja	archive	ｚｉｐ
+ja	archive	ｚｉｐを
+ja	archive	zipファイル
+ja	archive	zipファイルを
+ja	code	コード
+ja	code	コードを
+ja	code	ソースコード
+ja	code	ソースコードを
+ja	code	プログラムコード
+ja	code	プログラムコードを
+ja	today	今日
+ja	today	今日の
+ja	today	きょう
+ja	today	きょうの
+ja	today	本日
+ja	today	本日の
+ja	yesterday	昨日
+ja	yesterday	昨日の
+ja	yesterday	きのう
+ja	yesterday	きのうの
+ja	past_week	先週
+ja	past_week	先週の
+ja	past_week	せんしゅう
+ja	past_week	せんしゅうの
+ja	past_week	前週
+ja	past_week	前週の
+ja	past_week	過去7日間
+ja	past_week	過去7日間の
+ja	past_week	過去７日間
+ja	past_week	過去７日間の
+ja	past_week	過去七日間
+ja	past_week	過去七日間の
+ja	past_week	過去1週間
+ja	past_week	過去1週間の
+ja	past_week	過去１週間
+ja	past_week	過去１週間の
+ja	past_week	過去一週間
+ja	past_week	過去一週間の
+ja	past_week	この1週間
+ja	past_week	この1週間の
+ja	past_week	この１週間
+ja	past_week	この１週間の
+ja	past_week	この一週間
+ja	past_week	この一週間の
+ja	past_week	ここ1週間
+ja	past_week	ここ1週間の
+ja	past_week	ここ１週間
+ja	past_week	ここ１週間の
+ja	past_week	ここ一週間
+ja	past_week	ここ一週間の
+ja	past_week	直近7日間
+ja	past_week	直近7日間の
+ja	past_week	直近1週間
+ja	past_week	直近1週間の
+ja	last_month	先月
+ja	last_month	先月の
+ja	last_month	せんげつ
+ja	last_month	せんげつの
+ja	last_month	前月
+ja	last_month	前月の
+ja	month_1	1月
+ja	month_1	1月の
+ja	month_1	１月
+ja	month_1	１月の
+ja	month_1	一月
+ja	month_1	一月の
+ja	month_2	2月
+ja	month_2	2月の
+ja	month_2	２月
+ja	month_2	２月の
+ja	month_2	二月
+ja	month_2	二月の
+ja	month_3	3月
+ja	month_3	3月の
+ja	month_3	３月
+ja	month_3	３月の
+ja	month_3	三月
+ja	month_3	三月の
+ja	month_4	4月
+ja	month_4	4月の
+ja	month_4	４月
+ja	month_4	４月の
+ja	month_4	四月
+ja	month_4	四月の
+ja	month_5	5月
+ja	month_5	5月の
+ja	month_5	５月
+ja	month_5	５月の
+ja	month_5	五月
+ja	month_5	五月の
+ja	month_6	6月
+ja	month_6	6月の
+ja	month_6	６月
+ja	month_6	６月の
+ja	month_6	六月
+ja	month_6	六月の
+ja	month_7	7月
+ja	month_7	7月の
+ja	month_7	７月
+ja	month_7	７月の
+ja	month_7	七月
+ja	month_7	七月の
+ja	month_8	8月
+ja	month_8	8月の
+ja	month_8	８月
+ja	month_8	８月の
+ja	month_8	八月
+ja	month_8	八月の
+ja	month_9	9月
+ja	month_9	9月の
+ja	month_9	９月
+ja	month_9	９月の
+ja	month_9	九月
+ja	month_9	九月の
+ja	month_10	10月
+ja	month_10	10月の
+ja	month_10	１０月
+ja	month_10	１０月の
+ja	month_10	十月
+ja	month_10	十月の
+ja	month_11	11月
+ja	month_11	11月の
+ja	month_11	１１月
+ja	month_11	１１月の
+ja	month_11	十一月
+ja	month_11	十一月の
+ja	month_12	12月
+ja	month_12	12月の
+ja	month_12	１２月
+ja	month_12	１２月の
+ja	month_12	十二月
+ja	month_12	十二月の
+ja	skip	の
+ja	skip	を
+ja	skip	に
+ja	skip	は
+ja	skip	が
+ja	skip	で
+ja	skip	と
+ja	skip	も
+ja	skip	や
+ja	skip	へ
+ja	skip	から
+ja	skip	まで
+ja	skip	という
+ja	skip	という名前
+ja	skip	という名前の
+ja	skip	名前
+ja	skip	名前の
+ja	skip	について
+ja	skip	についての
+ja	skip	に関する
+ja	skip	私
+ja	skip	私の
+ja	skip	全部
+ja	skip	全部の
+ja	skip	全て
+ja	skip	全ての
+ja	skip	すべて
+ja	skip	すべての
+ja	skip	ファイル
+ja	skip	ファイルを
+ja	skip	ファイルの
+ja	skip	見せて
+ja	skip	表示
+ja	skip	表示して
+ja	skip	探して
+ja	skip	探す
+ja	skip	検索
+ja	skip	検索して
+ja	skip	見つけて
+ja	skip	ください
+ja	skip	下さい
+ja	skip	お願い
+ja	skip	お願いします
+ja	skip	ある
+ja	skip	した
+ja	skip	作った
+ja	skip	作成した
+ja	skip	作成された
+ja	skip	保存した
+ja	skip	保存された
+ja	skip	編集した
+ja	skip	編集された
+ja	skip	変更した
+ja	skip	変更された
+ja	skip	更新した
+ja	skip	更新された
+pt	folder	pasta
+pt	folder	pastas
+pt	folder	diretório
+pt	folder	diretórios
+pt	document	documento
+pt	document	documentos
+pt	document	doc
+pt	document	docs
+pt	document	documento do word
+pt	document	documentos do word
+pt	document	documento word
+pt	document	documentos word
+pt	document	arquivo do word
+pt	document	arquivos do word
+pt	document	arquivo word
+pt	document	arquivos word
+pt	pdf	pdf
+pt	pdf	pdfs
+pt	pdf	documento pdf
+pt	pdf	documentos pdf
+pt	pdf	documento em pdf
+pt	pdf	documentos em pdf
+pt	spreadsheet	planilha
+pt	spreadsheet	planilhas
+pt	spreadsheet	tabela
+pt	spreadsheet	tabelas
+pt	spreadsheet	folha de cálculo
+pt	spreadsheet	folhas de cálculo
+pt	spreadsheet	excel
+pt	spreadsheet	planilha do excel
+pt	spreadsheet	planilhas do excel
+pt	spreadsheet	planilha excel
+pt	spreadsheet	planilhas excel
+pt	spreadsheet	planilha de excel
+pt	spreadsheet	planilhas de excel
+pt	spreadsheet	tabela do excel
+pt	spreadsheet	tabelas do excel
+pt	spreadsheet	documento do excel
+pt	spreadsheet	documentos do excel
+pt	presentation	apresentação
+pt	presentation	apresentações
+pt	presentation	slide
+pt	presentation	slides
+pt	presentation	powerpoint
+pt	presentation	apresentação do powerpoint
+pt	presentation	apresentações do powerpoint
+pt	presentation	apresentação de slides
+pt	presentation	apresentações de slides
+pt	image	imagem
+pt	image	imagens
+pt	image	foto
+pt	image	fotos
+pt	image	fotografia
+pt	image	fotografias
+pt	audio	áudio
+pt	audio	áudios
+pt	audio	música
+pt	audio	músicas
+pt	audio	canção
+pt	audio	canções
+pt	audio	gravação de áudio
+pt	audio	gravações de áudio
+pt	audio	gravação de voz
+pt	audio	gravações de voz
+pt	audio	mensagem de voz
+pt	audio	mensagens de voz
+pt	video	vídeo
+pt	video	vídeos
+pt	video	filme
+pt	video	filmes
+pt	archive	zip
+pt	archive	arquivo compactado
+pt	archive	arquivos compactados
+pt	archive	arquivo zipado
+pt	archive	arquivos zipados
+pt	archive	pasta compactada
+pt	archive	pastas compactadas
+pt	archive	pasta zipada
+pt	archive	pastas zipadas
+pt	code	código
+pt	code	código-fonte
+pt	code	códigos-fonte
+pt	code	código fonte
+pt	code	códigos fonte
+pt	today	hoje
+pt	yesterday	ontem
+pt	past_week	semana passada
+pt	past_week	última semana
+pt	past_week	semana anterior
+pt	past_week	últimos 7 dias
+pt	past_week	últimos sete dias
+pt	last_month	mês passado
+pt	last_month	último mês
+pt	last_month	mês anterior
+pt	month_1	janeiro
+pt	month_1	mês de janeiro
+pt	month_2	fevereiro
+pt	month_2	mês de fevereiro
+pt	month_3	março
+pt	month_3	mês de março
+pt	month_4	abril
+pt	month_4	mês de abril
+pt	month_5	maio
+pt	month_5	mês de maio
+pt	month_6	junho
+pt	month_6	mês de junho
+pt	month_7	julho
+pt	month_7	mês de julho
+pt	month_8	agosto
+pt	month_8	mês de agosto
+pt	month_9	setembro
+pt	month_9	mês de setembro
+pt	month_10	outubro
+pt	month_10	mês de outubro
+pt	month_11	novembro
+pt	month_11	mês de novembro
+pt	month_12	dezembro
+pt	month_12	mês de dezembro
+pt	skip	o
+pt	skip	a
+pt	skip	os
+pt	skip	as
+pt	skip	um
+pt	skip	uma
+pt	skip	uns
+pt	skip	umas
+pt	skip	de
+pt	skip	do
+pt	skip	da
+pt	skip	dos
+pt	skip	das
+pt	skip	desde
+pt	skip	em
+pt	skip	no
+pt	skip	na
+pt	skip	nos
+pt	skip	nas
+pt	skip	num
+pt	skip	numa
+pt	skip	ao
+pt	skip	aos
+pt	skip	com
+pt	skip	por
+pt	skip	pelo
+pt	skip	pela
+pt	skip	pelos
+pt	skip	pelas
+pt	skip	para
+pt	skip	pra
+pt	skip	sobre
+pt	skip	e
+pt	skip	que
+pt	skip	onde
+pt	skip	são
+pt	skip	foi
+pt	skip	foram
+pt	skip	eu
+pt	skip	me
+pt	skip	meu
+pt	skip	minha
+pt	skip	meus
+pt	skip	minhas
+pt	skip	todos
+pt	skip	todas
+pt	skip	arquivo
+pt	skip	arquivos
+pt	skip	ficheiro
+pt	skip	ficheiros
+pt	skip	mostra
+pt	skip	mostre
+pt	skip	mostrar
+pt	skip	mostre-me
+pt	skip	encontra
+pt	skip	encontre
+pt	skip	encontrar
+pt	skip	ache
+pt	skip	achar
+pt	skip	busca
+pt	skip	busque
+pt	skip	buscar
+pt	skip	procura
+pt	skip	procure
+pt	skip	procurar
+pt	skip	pesquise
+pt	skip	pesquisar
+pt	skip	por favor
+pt	skip	chamado
+pt	skip	chamada
+pt	skip	chamados
+pt	skip	chamadas
+pt	skip	intitulado
+pt	skip	intitulada
+pt	skip	intitulados
+pt	skip	intituladas
+pt	skip	se chama
+pt	skip	se chamam
+pt	skip	com o nome
+pt	skip	com nome
+pt	skip	feito
+pt	skip	feita
+pt	skip	feitos
+pt	skip	feitas
+pt	skip	criado
+pt	skip	criada
+pt	skip	criados
+pt	skip	criadas
+pt	skip	criei
+pt	skip	salvo
+pt	skip	salva
+pt	skip	salvos
+pt	skip	salvas
+pt	skip	salvei
+pt	skip	editado
+pt	skip	editada
+pt	skip	editados
+pt	skip	editadas
+pt	skip	editei
+pt	skip	modificado
+pt	skip	modificada
+pt	skip	modificados
+pt	skip	modificadas
+pt	skip	alterado
+pt	skip	alterada
+pt	skip	alterados
+pt	skip	alteradas
+pt	skip	quero
+pt	skip	ver
+pt	skip	tirado
+pt	skip	tirada
+pt	skip	tirados
+pt	skip	tiradas
+pt	skip	tirei
+pt	skip	gravado
+pt	skip	gravada
+pt	skip	gravados
+pt	skip	gravadas
+pt	skip	gravei
+tr	folder	klasör
+tr	folder	klasörler
+tr	folder	klasörü
+tr	folder	klasörleri
+tr	folder	klasörüm
+tr	folder	klasörlerim
+tr	folder	klasörde
+tr	folder	klasördeki
+tr	folder	klasörden
+tr	folder	dizin
+tr	folder	dizinler
+tr	folder	dizini
+tr	folder	dizinleri
+tr	document	belge
+tr	document	belgeler
+tr	document	belgeyi
+tr	document	belgeleri
+tr	document	belgesi
+tr	document	belgem
+tr	document	belgelerim
+tr	document	belgelerimi
+tr	document	doküman
+tr	document	dokümanlar
+tr	document	dokümanı
+tr	document	dokümanları
+tr	document	evrak
+tr	document	evraklar
+tr	document	evrakı
+tr	document	evrakları
+tr	document	word belgesi
+tr	document	word belgeleri
+tr	document	word dosyası
+tr	document	word dosyaları
+tr	pdf	pdf
+tr	pdf	pdf'i
+tr	pdf	pdf'ler
+tr	pdf	pdf'leri
+tr	pdf	pdf'lerim
+tr	pdf	pdf'lerimi
+tr	pdf	pdfler
+tr	pdf	pdfleri
+tr	pdf	pdf belgesi
+tr	pdf	pdf belgeleri
+tr	spreadsheet	tablo
+tr	spreadsheet	tablolar
+tr	spreadsheet	tabloyu
+tr	spreadsheet	tabloları
+tr	spreadsheet	tablosu
+tr	spreadsheet	e-tablo
+tr	spreadsheet	e-tablolar
+tr	spreadsheet	e-tabloyu
+tr	spreadsheet	e-tabloları
+tr	spreadsheet	elektronik tablo
+tr	spreadsheet	elektronik tablolar
+tr	spreadsheet	elektronik tabloyu
+tr	spreadsheet	elektronik tabloları
+tr	spreadsheet	hesap tablosu
+tr	spreadsheet	hesap tabloları
+tr	spreadsheet	excel
+tr	spreadsheet	excel'i
+tr	spreadsheet	excel'ler
+tr	spreadsheet	excel'leri
+tr	spreadsheet	excel tablosu
+tr	spreadsheet	excel tabloları
+tr	presentation	sunum
+tr	presentation	sunumlar
+tr	presentation	sunumu
+tr	presentation	sunumları
+tr	presentation	sunumlarım
+tr	presentation	sunumlarımı
+tr	presentation	sunu
+tr	presentation	sunular
+tr	presentation	slayt
+tr	presentation	slaytlar
+tr	presentation	slaytı
+tr	presentation	slaytları
+tr	presentation	slayt gösterisi
+tr	presentation	slayt gösterileri
+tr	presentation	powerpoint
+tr	presentation	powerpoint sunumu
+tr	presentation	powerpoint sunumları
+tr	image	resim
+tr	image	resimler
+tr	image	resimleri
+tr	image	resimlerim
+tr	image	resimlerimi
+tr	image	foto
+tr	image	fotolar
+tr	image	fotoları
+tr	image	fotoğraf
+tr	image	fotoğraflar
+tr	image	fotoğrafı
+tr	image	fotoğrafları
+tr	image	fotoğraflarım
+tr	image	fotoğraflarımı
+tr	image	görsel
+tr	image	görseller
+tr	image	görseli
+tr	image	görselleri
+tr	image	görüntü
+tr	image	görüntüler
+tr	image	görüntüleri
+tr	audio	müzik
+tr	audio	müzikler
+tr	audio	müziği
+tr	audio	müzikleri
+tr	audio	müziklerim
+tr	audio	müziklerimi
+tr	audio	şarkı
+tr	audio	şarkılar
+tr	audio	şarkıyı
+tr	audio	şarkıları
+tr	audio	şarkılarım
+tr	audio	şarkılarımı
+tr	audio	ses dosyası
+tr	audio	ses dosyaları
+tr	audio	ses kaydı
+tr	audio	ses kayıtları
+tr	audio	ses kayıtlarım
+tr	video	video
+tr	video	videolar
+tr	video	videoyu
+tr	video	videoları
+tr	video	videosu
+tr	video	videolarım
+tr	video	videolarımı
+tr	video	film
+tr	video	filmler
+tr	video	filmi
+tr	video	filmleri
+tr	video	video kaydı
+tr	video	video kayıtları
+tr	archive	arşiv
+tr	archive	arşivler
+tr	archive	arşivi
+tr	archive	arşivleri
+tr	archive	zip
+tr	archive	sıkıştırılmış dosya
+tr	archive	sıkıştırılmış dosyalar
+tr	archive	sıkıştırılmış dosyayı
+tr	archive	sıkıştırılmış dosyaları
+tr	archive	sıkıştırılmış klasör
+tr	archive	sıkıştırılmış klasörler
+tr	code	kod
+tr	code	kodlar
+tr	code	kodu
+tr	code	kodları
+tr	code	kodlarım
+tr	code	kaynak kod
+tr	code	kaynak kodu
+tr	code	kaynak kodlar
+tr	code	kaynak kodları
+tr	today	bugün
+tr	today	bugünkü
+tr	today	bugünden
+tr	today	bugünün
+tr	yesterday	dün
+tr	yesterday	dünkü
+tr	yesterday	dünden
+tr	yesterday	dünün
+tr	past_week	geçen hafta
+tr	past_week	geçen haftaki
+tr	past_week	geçen haftadan
+tr	past_week	geçen haftanın
+tr	past_week	geçtiğimiz hafta
+tr	past_week	geçtiğimiz haftaki
+tr	past_week	geçtiğimiz haftadan
+tr	past_week	geçtiğimiz haftanın
+tr	past_week	önceki hafta
+tr	past_week	önceki haftaki
+tr	past_week	önceki haftadan
+tr	past_week	önceki haftanın
+tr	past_week	son hafta
+tr	past_week	son haftaki
+tr	past_week	son haftanın
+tr	past_week	son bir hafta
+tr	past_week	son bir haftadaki
+tr	past_week	son bir haftanın
+tr	past_week	son 7 gün
+tr	past_week	son 7 günde
+tr	past_week	son 7 gündeki
+tr	past_week	son 7 günden
+tr	past_week	son 7 günün
+tr	past_week	son yedi gün
+tr	past_week	son yedi günde
+tr	past_week	son yedi gündeki
+tr	past_week	son yedi günden
+tr	past_week	son yedi günün
+tr	last_month	geçen ay
+tr	last_month	geçen ayki
+tr	last_month	geçen aydan
+tr	last_month	geçen ayın
+tr	last_month	geçtiğimiz ay
+tr	last_month	geçtiğimiz ayki
+tr	last_month	geçtiğimiz aydan
+tr	last_month	geçtiğimiz ayın
+tr	last_month	önceki ay
+tr	last_month	önceki ayki
+tr	last_month	önceki aydan
+tr	last_month	önceki ayın
+tr	month_1	ocak
+tr	month_1	ocakta
+tr	month_1	ocaktan
+tr	month_1	ocaktaki
+tr	month_1	ocak ayı
+tr	month_1	ocak ayında
+tr	month_1	ocak ayından
+tr	month_1	ocak ayındaki
+tr	month_1	ocak ayının
+tr	month_2	şubat
+tr	month_2	şubatta
+tr	month_2	şubattan
+tr	month_2	şubattaki
+tr	month_2	şubat ayı
+tr	month_2	şubat ayında
+tr	month_2	şubat ayından
+tr	month_2	şubat ayındaki
+tr	month_2	şubat ayının
+tr	month_3	mart
+tr	month_3	martta
+tr	month_3	marttan
+tr	month_3	marttaki
+tr	month_3	mart ayı
+tr	month_3	mart ayında
+tr	month_3	mart ayından
+tr	month_3	mart ayındaki
+tr	month_3	mart ayının
+tr	month_4	nisan
+tr	month_4	nisanda
+tr	month_4	nisandan
+tr	month_4	nisandaki
+tr	month_4	nisan ayı
+tr	month_4	nisan ayında
+tr	month_4	nisan ayından
+tr	month_4	nisan ayındaki
+tr	month_4	nisan ayının
+tr	month_5	mayıs
+tr	month_5	mayısta
+tr	month_5	mayıstan
+tr	month_5	mayıstaki
+tr	month_5	mayıs ayı
+tr	month_5	mayıs ayında
+tr	month_5	mayıs ayından
+tr	month_5	mayıs ayındaki
+tr	month_5	mayıs ayının
+tr	month_6	haziran
+tr	month_6	haziranda
+tr	month_6	hazirandan
+tr	month_6	hazirandaki
+tr	month_6	haziran ayı
+tr	month_6	haziran ayında
+tr	month_6	haziran ayından
+tr	month_6	haziran ayındaki
+tr	month_6	haziran ayının
+tr	month_7	temmuz
+tr	month_7	temmuzda
+tr	month_7	temmuzdan
+tr	month_7	temmuzdaki
+tr	month_7	temmuz ayı
+tr	month_7	temmuz ayında
+tr	month_7	temmuz ayından
+tr	month_7	temmuz ayındaki
+tr	month_7	temmuz ayının
+tr	month_8	ağustos
+tr	month_8	ağustosta
+tr	month_8	ağustostan
+tr	month_8	ağustostaki
+tr	month_8	ağustos ayı
+tr	month_8	ağustos ayında
+tr	month_8	ağustos ayından
+tr	month_8	ağustos ayındaki
+tr	month_8	ağustos ayının
+tr	month_9	eylül
+tr	month_9	eylülde
+tr	month_9	eylülden
+tr	month_9	eylüldeki
+tr	month_9	eylül ayı
+tr	month_9	eylül ayında
+tr	month_9	eylül ayından
+tr	month_9	eylül ayındaki
+tr	month_9	eylül ayının
+tr	month_10	ekim
+tr	month_10	ekimde
+tr	month_10	ekimden
+tr	month_10	ekimdeki
+tr	month_10	ekim ayı
+tr	month_10	ekim ayında
+tr	month_10	ekim ayından
+tr	month_10	ekim ayındaki
+tr	month_10	ekim ayının
+tr	month_11	kasım
+tr	month_11	kasımda
+tr	month_11	kasımdan
+tr	month_11	kasımdaki
+tr	month_11	kasım ayı
+tr	month_11	kasım ayında
+tr	month_11	kasım ayından
+tr	month_11	kasım ayındaki
+tr	month_11	kasım ayının
+tr	month_12	aralık
+tr	month_12	aralıkta
+tr	month_12	aralıktan
+tr	month_12	aralıktaki
+tr	month_12	aralık ayı
+tr	month_12	aralık ayında
+tr	month_12	aralık ayından
+tr	month_12	aralık ayındaki
+tr	month_12	aralık ayının
+tr	skip	ve
+tr	skip	ile
+tr	skip	için
+tr	skip	hakkında
+tr	skip	hakkındaki
+tr	skip	ilgili
+tr	skip	bir
+tr	skip	bana
+tr	skip	benim
+tr	skip	da
+tr	skip	de
+tr	skip	ki
+tr	skip	tüm
+tr	skip	bütün
+tr	skip	hepsi
+tr	skip	hepsini
+tr	skip	dosya
+tr	skip	dosyalar
+tr	skip	dosyayı
+tr	skip	dosyaları
+tr	skip	dosyası
+tr	skip	dosyam
+tr	skip	dosyamı
+tr	skip	dosyalarım
+tr	skip	dosyalarımı
+tr	skip	göster
+tr	skip	bul
+tr	skip	ara
+tr	skip	getir
+tr	skip	ver
+tr	skip	lütfen
+tr	skip	adlı
+tr	skip	isimli
+tr	skip	adında
+tr	skip	başlıklı
+tr	skip	olan
+tr	skip	yapılan
+tr	skip	yaptığım
+tr	skip	oluşturulan
+tr	skip	oluşturduğum
+tr	skip	kaydedilen
+tr	skip	kaydettiğim
+tr	skip	düzenlenen
+tr	skip	düzenlediğim
+tr	skip	değiştirilen
+tr	skip	değiştirdiğim
+tr	skip	dosyasını
+tr	skip	adı
+tr	skip	ismi
+tr	skip	çekilen
+tr	skip	çektiğim
+tr	skip	istiyorum
