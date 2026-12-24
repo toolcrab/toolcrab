@@ -76,7 +76,7 @@ features:
       macos: "macOS lässt Apps keine Titelinfos lesen. Toolcrab kann Wiedergabe/Pause, Weiter und Zurück wie die Medientasten senden."
       others: "Toolcrab kann Wiedergabe/Pause, Weiter und Zurück wie die Medientasten senden."
   launcher:
-    name: "Apps"
+    name: "Starter"
     description: "Eine installierte App über ein paar Buchstaben finden und öffnen; die meistgenutzten stehen zuerst."
   monitor:
     name: "Systemmonitor"
@@ -398,7 +398,7 @@ settings:
     agents: "Agenten"
     clipboard: "Zwischenablage"
     selection: "Auswahl"
-    launcher: "Apps"
+    launcher: "Starter"
     audio: "Audio"
     island: "Island"
     color: "Farbe"
@@ -1847,7 +1847,7 @@ launcher:
     tooltip: "Startfenster öffnen (%{key})"
     tooltip_no_hotkey: "Startfenster öffnen. Tastenkürzel in den Einstellungen festlegen"
   section:
-    title: "Apps"
+    title: "Starter"
     search: "Apps durchsuchen"
     search_all: "Apps, Aktionen und Dateien durchsuchen"
     search_all_without_files: "Apps und Aktionen durchsuchen"

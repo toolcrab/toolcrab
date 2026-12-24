@@ -82,7 +82,7 @@ features:
       macos: macOS non permette alle app di leggere i dettagli dei brani. Toolcrab può inviare riproduci / pausa, successivo e precedente come i tasti multimediali.
       others: "Toolcrab può inviare riproduci / pausa, successivo e precedente come i tasti multimediali."
   launcher:
-    name: "App"
+    name: "Avvio"
     description: "Trova un’app installata con poche lettere e aprila; le più usate vengono per prime."
   monitor:
     name: Monitoraggio sistema
@@ -404,7 +404,7 @@ settings:
     agents: Agenti
     clipboard: Appunti
     selection: "Selezione"
-    launcher: "App"
+    launcher: "Avvio"
     audio: Audio
     island: Isola
     color: Colore
@@ -1896,7 +1896,7 @@ launcher:
     tooltip: "Apri la finestra di avvio (%{key})"
     tooltip_no_hotkey: "Apri la finestra di avvio. Imposta una scorciatoia in Impostazioni"
   section:
-    title: "App"
+    title: "Avvio"
     search: "Cerca app"
     search_all: "Cerca app, azioni e file"
     search_all_without_files: "Cerca app e azioni"

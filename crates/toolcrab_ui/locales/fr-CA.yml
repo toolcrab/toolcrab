@@ -82,7 +82,7 @@ features:
       macos: "macOS ne permet pas aux apps de lire les détails des morceaux. Toolcrab peut envoyer lecture / pause, suivant et précédent comme les touches multimédias."
       others: "Toolcrab peut envoyer lecture / pause, suivant et précédent comme les touches multimédias."
   launcher:
-    name: "Apps"
+    name: "Lanceur"
     description: "Trouve une app installée à partir de quelques lettres et l’ouvre, les plus utilisées en premier."
   monitor:
     name: "Moniteur système"
@@ -404,7 +404,7 @@ settings:
     agents: "Agents"
     clipboard: "Presse-papiers"
     selection: "Sélection"
-    launcher: "Apps"
+    launcher: "Lanceur"
     audio: "Audio"
     island: "Îlot"
     color: "Couleur"
@@ -1893,7 +1893,7 @@ launcher:
     tooltip: "Ouvrir le lanceur (%{key})"
     tooltip_no_hotkey: "Ouvrir le lanceur. Définissez un raccourci dans Réglages"
   section:
-    title: "Apps"
+    title: "Lanceur"
     search: "Rechercher une app"
     search_all: "Rechercher une app, une action ou un fichier"
     search_all_without_files: "Rechercher une app ou une action"

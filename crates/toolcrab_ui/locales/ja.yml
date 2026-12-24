@@ -70,7 +70,7 @@ features:
       macos: "macOSではアプリが曲の詳細を読み取れません。Toolcrabはメディアキーと同様に、再生／一時停止、次へ、前へを送信できます。"
       others: "Toolcrabはメディアキーと同様に、再生／一時停止、次へ、前へを送信できます。"
   launcher:
-    name: "アプリ"
+    name: "ランチャー"
     description: "インストール済みのアプリを数文字で検索して開きます。よく使うアプリが先頭に表示されます。"
   monitor:
     name: "システムモニタ"
@@ -392,7 +392,7 @@ settings:
     agents: "エージェント"
     clipboard: "クリップボード"
     selection: "選択"
-    launcher: "アプリ"
+    launcher: "ランチャー"
     audio: "オーディオ"
     island: "アイランド"
     color: "カラー"
@@ -1801,7 +1801,7 @@ launcher:
     tooltip: "ランチャーを開く（%{key}）"
     tooltip_no_hotkey: "ランチャーを開く。ショートカットは設定で指定できます"
   section:
-    title: "アプリ"
+    title: "ランチャー"
     search: "アプリを検索"
     search_all: "アプリ、操作、ファイルを検索"
     search_all_without_files: "アプリと操作を検索"

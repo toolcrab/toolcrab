@@ -43,7 +43,7 @@ toolcrab clipboard list --limit 5                  # the five newest entries
 toolcrab clipboard app-rule com.apple.Notes never  # stop saving what is copied in Notes
 toolcrab clipboard get <id> --reveal               # show a likely password (masked in list and get)
 
-# Apps
+# Launcher
 toolcrab launcher list                             # the installed apps, the most used first (never Toolcrab's actions)
 toolcrab launcher list saf --limit 5               # the five best matches for "saf", each with its id
 toolcrab launcher open com.apple.Safari            # open an app by its id (on macOS a running one comes to the front)

@@ -82,7 +82,7 @@ features:
       macos: "O macOS não permite que apps leiam os dados da faixa. O Toolcrab pode enviar reproduzir/pausar, próxima e anterior como as teclas de mídia."
       others: "O Toolcrab pode enviar reproduzir/pausar, próxima e anterior como as teclas de mídia."
   launcher:
-    name: "Apps"
+    name: "Lançador"
     description: "Encontra um app instalado com poucas letras e o abre; os mais usados aparecem primeiro."
   monitor:
     name: "Monitor do sistema"
@@ -404,7 +404,7 @@ settings:
     agents: "Agentes"
     clipboard: "Área de Transferência"
     selection: "Seleção"
-    launcher: "Apps"
+    launcher: "Lançador"
     audio: "Áudio"
     island: "Ilha"
     color: "Cor"
@@ -1893,7 +1893,7 @@ launcher:
     tooltip: "Abrir o lançador (%{key})"
     tooltip_no_hotkey: "Abrir o lançador. Defina um atalho em Ajustes"
   section:
-    title: "Apps"
+    title: "Lançador"
     search: "Buscar apps"
     search_all: "Buscar apps, ações e arquivos"
     search_all_without_files: "Buscar apps e ações"

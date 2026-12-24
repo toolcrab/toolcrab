@@ -1,6 +1,6 @@
-//! The "Apps" section (gpui + gpui-component): a search field over a grid of tiles, the same in
-//! the popover, the island and the main window; in the launcher window each tile has a row of its
-//! own (`Layout`). A click on an app's tile opens it through
+//! The "Launcher" section (gpui + gpui-component): a search field over a grid of tiles, the same
+//! in the popover, the island and the main window; in the launcher window each tile has a row of
+//! its own (`Layout`). A click on an app's tile opens it through
 //! `Launcher`, one on a tile of Toolcrab's own actions runs it through the `UiRegistry`; the keys
 //! are optional extras. The microphone button in the field fills it with one spoken phrase
 //! (`Phrase`), which opens nothing by itself. Only the rows in view are built, and only their

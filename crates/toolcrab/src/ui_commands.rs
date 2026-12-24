@@ -157,7 +157,7 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
             LAUNCHER_WINDOW_OPEN,
             "Open the launcher window, as its hotkey does. It shows in the centre of the screen, \
              where the user finds an app or an action; opening it starts neither. Fails while \
-             the Apps module is off.",
+             the Launcher module is off.",
             Effect::Idempotent,
         )
         .logs(LogArgs::All),

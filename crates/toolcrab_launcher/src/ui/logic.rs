@@ -1,5 +1,5 @@
-//! The pure rules of the "Apps" section: which tiles it shows, how they fall into rows, how the
-//! keyboard selection moves, and the line shown instead of tiles.
+//! The pure rules of the "Launcher" section: which tiles it shows, how they fall into rows, how
+//! the keyboard selection moves, and the line shown instead of tiles.
 
 use std::ops::Range;
 use std::path::Path;

@@ -1,6 +1,6 @@
 //! App launcher: finds an installed app by a few typed letters and puts the most used ones
 //! first. The usage is stored under `<state>/launcher/`. `service` holds the logic and must not
-//! import gpui; `ui` is the "Apps" section with its hotkey and settings page.
+//! import gpui; `ui` is the "Launcher" section with its hotkey and settings page.
 
 pub mod service;
 pub mod ui;
@@ -83,7 +83,7 @@ pub fn settings() -> Vec<SettingSpec> {
                     "Opens or closes the launcher window from any app, such as \"ctrl+opt+cmd+a\"; empty for none."
                 ),
             )
-            .page("Apps"),
+            .page("Launcher"),
         ),
         SettingSpec::new(
             ID,
@@ -93,7 +93,7 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.files),
             "Search the names of the files in the chosen folders too. Off: no folder is read.",
         )
-        .page("Apps")
+        .page("Launcher")
         .user_only(),
         SettingSpec::new(
             ID,
@@ -104,7 +104,7 @@ pub fn settings() -> Vec<SettingSpec> {
             "The folders whose files are searched, as absolute paths: one path, or a JSON list of \
              them.",
         )
-        .page("Apps")
+        .page("Launcher")
         .user_only(),
     ]
 }
@@ -304,7 +304,7 @@ impl Feature for LauncherFeature {
     }
 
     fn name(&self) -> &'static str {
-        "Apps"
+        "Launcher"
     }
 
     fn description(&self) -> &'static str {

@@ -82,7 +82,7 @@ features:
       macos: macOS does not let apps read track details. Toolcrab can send play / pause, next and previous like the media keys.
       others: "Toolcrab can send play / pause, next and previous like the media keys."
   launcher:
-    name: "Apps"
+    name: "Launcher"
     description: "Find an installed app by a few letters and open it; the most used ones come first."
   monitor:
     name: System monitor
@@ -406,7 +406,7 @@ settings:
     agents: Agents
     clipboard: Clipboard
     selection: "Selection"
-    launcher: "Apps"
+    launcher: "Launcher"
     audio: Audio
     island: Island
     color: Colour
@@ -1874,7 +1874,7 @@ launcher:
     tooltip: "Open the launcher (%{key})"
     tooltip_no_hotkey: "Open the launcher. Set a hotkey in Settings"
   section:
-    title: "Apps"
+    title: "Launcher"
     search: "Search apps"
     search_all: "Search apps, actions and files"
     search_all_without_files: "Search apps and actions"

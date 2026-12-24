@@ -76,7 +76,7 @@ features:
       macos: "macOS, uygulamaların parça bilgilerini okumasına izin vermez. Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
       others: "Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
   launcher:
-    name: "Uygulamalar"
+    name: "Başlatıcı"
     description: "Yüklü bir uygulamayı birkaç harfle bulun ve açın; en çok kullanılanlar önce gelir."
   monitor:
     name: "Sistem monitörü"
@@ -398,7 +398,7 @@ settings:
     agents: "Ajanlar"
     clipboard: "Pano"
     selection: "Seçim"
-    launcher: "Uygulamalar"
+    launcher: "Başlatıcı"
     audio: "Ses"
     island: "Ada"
     color: "Renk"
@@ -1847,7 +1847,7 @@ launcher:
     tooltip: "Başlatıcıyı aç (%{key})"
     tooltip_no_hotkey: "Başlatıcıyı aç. Ayarlar'da bir kısayol belirle"
   section:
-    title: "Uygulamalar"
+    title: "Başlatıcı"
     search: "Uygulama ara"
     search_all: "Uygulama, eylem ve dosya ara"
     search_all_without_files: "Uygulama ve eylem ara"

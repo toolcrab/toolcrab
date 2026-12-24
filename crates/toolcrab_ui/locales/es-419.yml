@@ -82,7 +82,7 @@ features:
       macos: "macOS no permite que las apps lean los datos de la pista. Toolcrab puede enviar reproducir / pausa, siguiente y anterior como las teclas multimedia."
       others: "Toolcrab puede enviar reproducir / pausa, siguiente y anterior como las teclas multimedia."
   launcher:
-    name: "Apps"
+    name: "Lanzador"
     description: "Encuentra una app instalada con unas pocas letras y la abre; las más usadas aparecen primero."
   monitor:
     name: "Monitor del sistema"
@@ -404,7 +404,7 @@ settings:
     agents: "Agentes"
     clipboard: "Portapapeles"
     selection: "Selección"
-    launcher: "Apps"
+    launcher: "Lanzador"
     audio: "Audio"
     island: "Isla"
     color: "Color"
@@ -1893,7 +1893,7 @@ launcher:
     tooltip: "Abrir el lanzador (%{key})"
     tooltip_no_hotkey: "Abrir el lanzador. Define un atajo en Configuración"
   section:
-    title: "Apps"
+    title: "Lanzador"
     search: "Buscar apps"
     search_all: "Buscar apps, acciones y archivos"
     search_all_without_files: "Buscar apps y acciones"
