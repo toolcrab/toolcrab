@@ -413,11 +413,11 @@ impl LauncherSection {
             _ => super::file_heading_name(heading, &locale),
         };
         let count = self.answer.count(&self.query, heading);
-        let count = count.map(|count| i18n::count(count as u64));
-        let label = match &count {
-            Some(count) => format!("{name}, {count}"),
+        let label = match count {
+            Some(count) => numbered(&name, count),
             None => name.clone(),
         };
+        let count = count.map(|count| i18n::count(count as u64));
         let content = div()
             .flex()
             .size_full()
@@ -658,6 +658,11 @@ impl LauncherSection {
         }
         line_changed || is_withdrawn
     }
+}
+
+/// The name of a heading with its number, for assistive technology.
+pub(super) fn numbered(name: &str, count: usize) -> String {
+    format!("{name}, {}", i18n::count(count as u64))
 }
 
 /// The name of a heading of time as a control, in `locale`; `heading` is its name with its number.

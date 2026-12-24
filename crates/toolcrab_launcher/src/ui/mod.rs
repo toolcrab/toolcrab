@@ -11,6 +11,7 @@ pub mod contract;
 mod files;
 mod folders;
 pub mod logic;
+pub mod strip;
 pub mod times;
 
 use std::cell::Cell;
