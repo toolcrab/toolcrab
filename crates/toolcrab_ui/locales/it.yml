@@ -1923,6 +1923,8 @@ launcher:
     files_no_date: "Senza data"
     files_all_times: "Tutte le date"
     files_only_these: "%{heading}. Mostra solo questi"
+    files_understood: "Riconosciuto:"
+    files_in_name_instead: "%{words}. Cerca invece queste parole nel nome"
     files_back: "Indietro"
     files_show_them: "%{name}. Mostrali"
     files_recent: "Continua"

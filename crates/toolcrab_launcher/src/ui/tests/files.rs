@@ -7,7 +7,7 @@ use toolcrab_core::testing::TempDir;
 
 use super::*;
 use crate::service::file_key;
-use crate::service::files::find::{MAX_HITS, Only};
+use crate::service::files::find::{MAX_HITS, MassKey, Only};
 use crate::service::files::recent::Reason;
 use crate::service::files::roots::FolderState;
 use crate::service::files::search::{RecentFile, RecentFiles};
@@ -1547,12 +1547,17 @@ impl FileRig {
         self.rig.window.debug_bounds(id)
     }
 
-    /// The room of the strip, which must stand between the chips and the list.
+    /// The room of the strip, which must stand between the chips, with the row of what was
+    /// understood if there is one, and the list.
     #[track_caller]
     fn strip(&mut self) -> Bounds<Pixels> {
         let strip = self.bounds(STRIP).expect("the room of the strip");
         let chips = self.view(|view| view.chip_rows) as f32 * (logic::CHIP_HEIGHT + tokens::GAP);
-        let top = logic::SEARCH_HEIGHT + tokens::GAP + chips;
+        let understood = match self.bounds(UNDERSTOOD) {
+            Some(_) => logic::CHIP_HEIGHT + tokens::GAP,
+            None => 0.0,
+        };
+        let top = logic::SEARCH_HEIGHT + tokens::GAP + chips + understood;
         assert_eq!(strip.top(), px(top));
         assert_eq!(strip.size.height, px(logic::STRIP_HEIGHT));
         strip
@@ -1585,7 +1590,14 @@ fn the_strip_has_its_room_only_under_files_with_a_text_and_the_search_on(cx: &mu
     let height = |rig: &mut FileRig| rig.view(|view| view.height());
     let rows_height = |rig: &mut FileRig| {
         rig.view(|view| {
-            logic::section_height(view.rows.keys(), view.layout, view.chip_rows, false, 0)
+            logic::section_height(
+                view.rows.keys(),
+                view.layout,
+                view.chip_rows,
+                false,
+                false,
+                0,
+            )
         })
     };
     rig.list_two_times();
@@ -3857,7 +3869,7 @@ fn the_pane_stands_right_of_the_list_under_the_strip(cx: &mut TestAppContext) {
     assert_eq!(rig.view(|view| view.width.get()), f32::from(CENTRE.width));
     let (height, plain, chip_rows) = rig.view(|view| {
         let (rows, layout) = (view.rows.keys(), view.layout);
-        let plain = logic::section_height(rows, layout, view.chip_rows, true, 0);
+        let plain = logic::section_height(rows, layout, view.chip_rows, false, true, 0);
         (view.height(), plain, view.chip_rows)
     });
     assert_eq!((height, chip_rows), (plain, 1));
@@ -4699,4 +4711,233 @@ fn without_a_search_a_phrase_chooses_no_time_and_keeps_its_kind(cx: &mut TestApp
     assert!(kind.is_some() && kind == rig.view(|view| view.asked.kind.as_ref().map(|k| k.value)));
     rig.set(true, &[&docs]);
     rig.wait_titles(&PDFS);
+}
+
+const UNDERSTOOD: &str = "launcher-understood";
+const KIND_CHIP: &str = "launcher-understood-kind";
+const TIME_CHIP: &str = "launcher-understood-time";
+
+impl FileRig {
+    /// The text of each chip of what was understood and whether it is filled, from the left; that
+    /// they are drawn so, in one row between the chips and the strip, is checked.
+    #[track_caller]
+    fn understood(&mut self) -> Vec<(String, bool)> {
+        let chips = self.view(|view| view.understood_chips("en"));
+        let row = self.bounds(UNDERSTOOD).expect("the row");
+        // The refresh button may have gone on in a row of its own.
+        let filters = self.bounds("launcher-refresh").expect("drawn");
+        assert_eq!(row.top(), filters.bottom() + px(tokens::GAP));
+        assert_eq!(self.strip().top(), row.bottom() + px(tokens::GAP));
+        assert_eq!(row.size.height, px(logic::CHIP_HEIGHT));
+        let mut left = self.bounds("launcher-understood-name").unwrap().right();
+        for id in [KIND_CHIP, TIME_CHIP] {
+            let is_shown = chips.iter().any(|chip| chip.id == id);
+            assert_eq!(self.bounds(id).is_some(), is_shown, "{id}");
+        }
+        for chip in &chips {
+            let drawn = self.bounds(chip.id).unwrap();
+            assert_eq!(drawn.left(), left + px(tokens::GAP), "{}", chip.id);
+            assert_eq!((drawn.top(), drawn.bottom()), (row.top(), row.bottom()));
+            assert!(drawn.right() <= row.right(), "{}", chip.id);
+            left = drawn.right();
+            let mut is_drawn = |state| self.bounds(format!("{}-{state}", chip.id).leak()).is_some();
+            let (filled, outlined) = (is_drawn("filled"), is_drawn("outlined"));
+            assert_eq!((filled, outlined), (chip.is_in_force, !chip.is_in_force));
+        }
+        chips
+            .into_iter()
+            .map(|chip| (chip.text, chip.is_in_force))
+            .collect()
+    }
+
+    /// The height of the section without its list, and that at which the list is drawn.
+    fn heights_above_list(&mut self) -> (f32, f32) {
+        let above =
+            self.view(|view| view.height() - logic::rows_height(view.rows.keys(), view.layout));
+        (above, f32::from(self.strip().bottom()) + tokens::GAP)
+    }
+}
+
+#[gpui::test]
+fn the_kind_and_the_time_understood_are_shown_in_the_order_of_their_words(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-understood-order", cx);
+    let yesterday = Some(Period::Yesterday);
+    rig.type_anew("pdf report", None);
+    assert_eq!(rig.understood(), [("pdf".into(), true)]);
+    let chips = rig.view(|view| view.understood_chips("en"));
+    assert_eq!(chips[0].icon, Some(Lucide::FileType));
+    rig.type_anew("report from yesterday", yesterday);
+    assert_eq!(rig.understood(), [("Yesterday".into(), true)]);
+    rig.type_anew("yesterday pdf report", yesterday);
+    let (pdf, time) = (("pdf".into(), true), ("Yesterday".into(), true));
+    assert_eq!(rig.understood(), [time, pdf]);
+    let labels = rig.view(|view| {
+        let chips = view.understood_chips("en");
+        chips
+            .iter()
+            .map(|chip| chip.label("en"))
+            .collect::<Vec<_>>()
+    });
+    let expected = [
+        "Yesterday. Search for these words in the name instead",
+        "pdf. Search for these words in the name instead",
+    ];
+    assert_eq!(labels, expected);
+}
+
+#[gpui::test]
+fn the_time_understood_is_outlined_while_another_or_none_is_chosen(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-understood-choice", cx);
+    let chips = |is_filled| [("Yesterday".to_string(), is_filled), ("pdf".into(), true)];
+    let places =
+        |rig: &mut FileRig| [UNDERSTOOD, STRIP, TIME_CHIP, KIND_CHIP].map(|id| rig.bounds(id));
+    rig.type_anew("yesterday pdf", Some(Period::Yesterday));
+    assert_eq!(rig.understood(), chips(true));
+    let before = places(&mut rig);
+    rig.click_drawn(bar_id(Period::Today, ""));
+    rig.wait("today", |rig| rig.is_answered(Some(Period::Today)));
+    assert_eq!(rig.understood(), chips(false));
+    assert_eq!(places(&mut rig), before, "another bar");
+
+    rig.click_drawn(bar_id(Period::Yesterday, ""));
+    rig.wait("yesterday", |rig| rig.is_answered(Some(Period::Yesterday)));
+    assert_eq!(rig.understood(), chips(true));
+    let view = rig.rig.view.clone();
+    let mut set_mass = |mass: Option<logic::ChosenMass>| {
+        rig.rig
+            .window
+            .update(|_, cx| view.update(cx, |view, _| view.answer.mass = mass));
+        rig.redraw();
+        rig.understood()
+    };
+    let mass = logic::ChosenMass {
+        key: MassKey {
+            folder: "/d".into(),
+            minute: 0,
+        },
+        name: "d".into(),
+        count: 1,
+    };
+    assert_eq!(set_mass(Some(mass)), chips(false), "a mass");
+    assert_eq!(set_mass(None), chips(true));
+
+    rig.rig.keys("escape");
+    rig.wait("all times", |rig| rig.is_answered(None));
+    assert_eq!(rig.understood(), chips(false));
+    assert_eq!(places(&mut rig), before, "all times");
+}
+
+#[gpui::test]
+fn nothing_understood_has_no_row(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-understood-none", cx);
+    let drawn = |rig: &mut FileRig| [UNDERSTOOD, KIND_CHIP, TIME_CHIP].map(|id| rig.bounds(id));
+    assert_eq!(drawn(&mut rig), [None; 3], "a blank field");
+    for text in ["pdf", "report one", "\"pdf\" report"] {
+        rig.type_anew(text, None);
+        assert_eq!(drawn(&mut rig), [None; 3], "{text}");
+    }
+    rig.type_anew("pdf from yesterday", Some(Period::Yesterday));
+    assert_eq!(rig.understood().len(), 2);
+    rig.rig.click_chip(Filter::All);
+    assert_eq!(drawn(&mut rig), [None; 3], "under All");
+    rig.rig.click_chip(Filter::Files);
+    assert_eq!(rig.understood().len(), 2);
+
+    let docs = rig.dir.join("docs");
+    let height = |rig: &mut FileRig| {
+        rig.view(|view| {
+            let plain = logic::section_height(
+                view.rows.keys(),
+                view.layout,
+                view.chip_rows,
+                false,
+                false,
+                0,
+            );
+            (view.height(), plain)
+        })
+    };
+    let check = |rig: &mut FileRig, why: &str| {
+        assert!(rig.view(|view| view.asked.kind.is_some()), "{why}");
+        assert_eq!(drawn(rig), [None; 3], "{why}");
+        let (height, plain) = height(rig);
+        assert_eq!(height, plain, "{why}");
+    };
+    rig.set(false, &[&docs]);
+    check(&mut rig, "the search off");
+    rig.rig
+        .window
+        .update(|_, cx| cx.set_global(TestSettings(Settings::default())));
+    rig.apply();
+    assert_eq!(rig.file_state(), FileState::NotSetUp);
+    check(&mut rig, "not set up");
+}
+
+#[gpui::test]
+fn what_was_understood_has_its_room_before_any_answer(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-understood-shift", cx);
+    rig.search_held_back("pdf report", None);
+    assert!(rig.titles().is_empty() && rig.bars().is_empty());
+    assert_eq!(rig.understood(), [("pdf".into(), true)]);
+    let (row, strip) = (rig.bounds(UNDERSTOOD), rig.strip());
+    let (_, list) = rig.heights_above_list();
+    rig.let_through();
+    assert_eq!(rig.titles(), [REPORT_PDF]);
+    assert_eq!((rig.bounds(UNDERSTOOD), rig.strip()), (row, strip));
+    let first = rig.drawn(REPORT_PDF, "").expect("drawn");
+    assert_eq!(first.top(), px(list + logic::HEADING_HEIGHT));
+
+    rig.search_held_back("pdf report ", None);
+    assert_eq!(rig.drawn(REPORT_PDF, ""), Some(first), "before the answer");
+    rig.let_through();
+    assert_eq!(rig.drawn(REPORT_PDF, ""), Some(first), "after the answer");
+}
+
+#[gpui::test]
+fn the_height_has_the_row_of_what_was_understood_in_the_launcher_window(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_centre("launcher-understood-centre", false, cx);
+    rig.rig.click_chip(Filter::Files);
+    rig.type_anew("pdf report", None);
+    assert_eq!(rig.understood().len(), 1);
+    let (above, drawn) = rig.heights_above_list();
+    assert_eq!(above, drawn);
+    let pane = rig.pane()[0];
+    assert_eq!((pane.top(), pane.bottom()), (px(drawn), CENTRE.height));
+}
+
+#[gpui::test]
+fn in_a_narrow_section_the_chips_are_cut_and_keep_one_row(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-understood-narrow", cx);
+    let text = "presentations about the long name from the past week";
+    rig.type_anew(text, Some(Period::PastWeek));
+    let kind = "launcher-understood-kind-filled";
+    rig.rig.fit(900.0);
+    rig.understood();
+    let whole = rig.bounds(kind).expect("drawn");
+    for language in i18n::LANGUAGES {
+        rig.rig
+            .window
+            .update(|_, cx| cx.set_global(ShownLocale(language.code)));
+        rig.rig.fit(308.0);
+        let chips = rig.understood();
+        assert_eq!(chips[0].0, "presentations");
+        let (above, drawn) = rig.heights_above_list();
+        assert_eq!(above, drawn, "{}", language.code);
+        if language.code == "en" {
+            let cut = rig.bounds(kind).expect("drawn");
+            assert!(cut.size.width < whole.size.width, "{cut:?}, {whole:?}");
+            assert!(cut.size.width > px(40.0), "{cut:?}");
+            assert_eq!(cut.size.height, whole.size.height, "one line");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_chips_of_what_was_understood_are_no_tab_stops(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-understood-tab", cx);
+    rig.type_anew("pdf from yesterday", Some(Period::Yesterday));
+    // Past the filter chips and the refresh button comes the first bar, that of today.
+    let keys = "tab ".repeat(Filter::ALL.len() + 2) + "space";
+    rig.rig.keys(&keys);
+    assert_eq!(rig.only(), Some(Period::Today));
 }

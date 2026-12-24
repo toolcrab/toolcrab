@@ -1874,6 +1874,8 @@ launcher:
     files_no_date: "Ohne Datum"
     files_all_times: "Alle Zeiten"
     files_only_these: "%{heading}. Nur diese zeigen"
+    files_understood: "Verstanden:"
+    files_in_name_instead: "%{words}. Diese Wörter stattdessen im Namen suchen"
     files_back: "Zurück"
     files_show_them: "%{name}. Diese zeigen"
     files_recent: "Weitermachen"

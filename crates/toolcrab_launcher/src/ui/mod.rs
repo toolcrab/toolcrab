@@ -341,7 +341,7 @@ impl LauncherModel {
         let rows = logic::rows(&tiles, layout.columns(width), state);
         let widths = chip_widths(&WindowTextSystem::new(cx.text_system().clone()), cx);
         let chip_rows = logic::chip_rows(&widths, tokens::GAP, width);
-        logic::section_height(&rows, layout, chip_rows, false, 0)
+        logic::section_height(&rows, layout, chip_rows, false, false, 0)
     }
 
     /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
@@ -623,6 +623,7 @@ impl LauncherSection {
             self.rows.keys(),
             self.layout,
             self.chip_rows,
+            self.has_understood(),
             self.has_strip(),
             self.phrase_lines,
         )
@@ -1506,6 +1507,7 @@ impl Render for LauncherSection {
             )
             .children(self.render_phrase_line(mic, cx))
             .child(self.render_chips(&chip_widths, cx))
+            .children(self.render_understood(cx))
             .children(strip)
             .child(body)
     }

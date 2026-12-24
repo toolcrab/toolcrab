@@ -1828,6 +1828,8 @@ launcher:
     files_no_date: "日付なし"
     files_all_times: "すべての期間"
     files_only_these: "%{heading}。これだけを表示"
+    files_understood: "認識した条件："
+    files_in_name_instead: "%{words}。代わりにこの言葉を名前で検索"
     files_back: "戻る"
     files_show_them: "%{name}。これらを表示"
     files_recent: "続ける"

@@ -1966,6 +1966,8 @@ launcher:
     files_no_date: "Без даты"
     files_all_times: "За всё время"
     files_only_these: "%{heading}. Показать только эти"
+    files_understood: "Распознано:"
+    files_in_name_instead: "%{words}. Вместо этого искать эти слова в названии"
     files_back: "Назад"
     files_show_them: "%{name}. Показать их"
     files_recent: "Продолжить"

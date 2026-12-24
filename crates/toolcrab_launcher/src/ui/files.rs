@@ -24,7 +24,9 @@ use super::logic::{
 };
 use super::strip::{self, Bar};
 use super::times::{self, Period, Times};
-use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
+use super::{
+    CHIP_OUTLINE, CHIP_PADDING, LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran,
+};
 use crate::service::files::find::{Only, Spans};
 use crate::service::files::kind::FileKind;
 use crate::service::files::search::{FileResults, FileRow, RecentFiles};
@@ -43,6 +45,7 @@ const DRAGGED_WIDTH: f32 = 240.0;
 const BAR_MIN_WIDTH: f32 = 48.0;
 /// A bar without matches is still a line.
 const BAR_MIN_HEIGHT: f32 = 2.0;
+const UNDERSTOOD_ICON_SIZE: f32 = 16.0;
 const HIDE_RECENT: &str = "launcher-recent-hide";
 
 /// What the user does with a file.
@@ -51,6 +54,24 @@ pub(super) enum FileUse {
     Open,
     /// Show it in its folder.
     Reveal,
+}
+
+/// A chip for a kind or a time that was understood in the text of the field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct UnderstoodChip {
+    pub(super) id: &'static str,
+    pub(super) icon: Option<Lucide>,
+    pub(super) text: String,
+    /// Whether the files are those of this kind or time now.
+    pub(super) is_in_force: bool,
+}
+
+impl UnderstoodChip {
+    /// Its name for assistive technology and its tooltip, in `locale`: what its press does.
+    pub(super) fn label(&self, locale: &str) -> String {
+        let key = key!("launcher.section.files_in_name_instead");
+        i18n::text_in(locale, key, &[("words", &self.text)])
+    }
 }
 
 /// The file a drag carries.
@@ -588,6 +609,68 @@ impl LauncherSection {
             })
     }
 
+    /// Whether the row of what was understood in the text has its room: never by an answer or by
+    /// the chosen time, so that neither moves the strip or the list.
+    pub(super) fn has_understood(&self) -> bool {
+        matches!(self.file_state, FileState::Reading | FileState::Ready)
+            && (self.asked.kind.is_some() || self.asked.time.is_some())
+    }
+
+    /// The chips of what was understood, in the order of their words in the text.
+    pub(super) fn understood_chips(&self, locale: &str) -> Vec<UnderstoodChip> {
+        let kind = self.asked.kind.as_ref().map(|kind| {
+            let chip = UnderstoodChip {
+                id: "launcher-understood-kind",
+                icon: Some(logic::kind_icon(kind.value)),
+                text: self.query[kind.range.clone()].to_string(),
+                is_in_force: true,
+            };
+            (kind.range.start, chip)
+        });
+        let time = self.asked.time.as_ref().map(|time| {
+            let is_chosen = self.answer.only == Some(time.value) && self.answer.mass.is_none();
+            let chip = UnderstoodChip {
+                id: "launcher-understood-time",
+                icon: None,
+                text: super::file_heading_name(FileHeading::Time(time.value), locale),
+                is_in_force: is_chosen,
+            };
+            (time.range.start, chip)
+        });
+        let mut chips: Vec<_> = kind.into_iter().chain(time).collect();
+        chips.sort_by_key(|(start, _)| *start);
+        chips.into_iter().map(|(_, chip)| chip).collect()
+    }
+
+    /// The row of what was understood in the text, in its room: always one row, its chips cut.
+    pub(super) fn render_understood(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.has_understood().then(|| {
+            let locale = super::shown_locale(cx);
+            let name = i18n::text_in(&locale, key!("launcher.section.files_understood"), &[]);
+            let chips = self.understood_chips(&locale);
+            let chips = chips.into_iter().map(|chip| render_chip(chip, &locale));
+            h_flex()
+                .debug_selector(|| "launcher-understood".into())
+                .id("launcher-understood")
+                .role(Role::Group)
+                .aria_label(name.clone())
+                .flex_none()
+                .w_full()
+                .h(px(logic::CHIP_HEIGHT))
+                .gap(px(tokens::GAP))
+                .child(
+                    div()
+                        .debug_selector(|| "launcher-understood-name".into())
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_size(px(tokens::TEXT_BODY))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(name),
+                )
+                .children(chips)
+        })
+    }
+
     /// Whether the strip of times has its room: never by what an answer holds, so that none moves
     /// the list.
     pub(super) fn has_strip(&self) -> bool {
@@ -926,6 +1009,41 @@ pub(super) fn back_label(locale: &str) -> String {
 /// technology.
 pub(super) fn hide_recent_label(locale: &str) -> String {
     i18n::text_in(locale, key!("launcher.section.files_recent_hide"), &[])
+}
+
+/// `chip`, filled while it is in force and outlined otherwise, as wide in both.
+fn render_chip(chip: UnderstoodChip, locale: &str) -> Button {
+    let label = chip.label(locale);
+    let UnderstoodChip {
+        id,
+        icon,
+        text,
+        is_in_force,
+    } = chip;
+    let icon = icon.map(|icon| Icon::from(icon).size(px(UNDERSTOOD_ICON_SIZE)).flex_none());
+    let text = div()
+        .debug_selector(|| match is_in_force {
+            true => format!("{id}-filled"),
+            false => format!("{id}-outlined"),
+        })
+        .min_w_0()
+        .truncate()
+        .child(text);
+    let button = Button::new(id)
+        .debug_selector(|| id.into())
+        .large()
+        .h(px(logic::CHIP_HEIGHT))
+        .min_w_0()
+        .flex_shrink(1.0)
+        .accessibility_label(label.clone())
+        .tooltip(toolcrab_ui::tooltip::text(label))
+        .tab_stop(false)
+        .children(icon)
+        .child(text);
+    match is_in_force {
+        true => button.primary().px(px(CHIP_PADDING + CHIP_OUTLINE)),
+        false => button.outline().px(px(CHIP_PADDING)),
+    }
 }
 
 /// The button of `bar`, as wide as its name needs: it lists the files of its time alone, the chosen

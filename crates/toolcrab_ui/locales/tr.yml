@@ -1874,6 +1874,8 @@ launcher:
     files_no_date: "Tarihsiz"
     files_all_times: "Tüm zamanlar"
     files_only_these: "%{heading}. Yalnızca bunları göster"
+    files_understood: "Anlaşılan:"
+    files_in_name_instead: "%{words}. Bunun yerine bu sözcükleri adda ara"
     files_back: "Geri"
     files_show_them: "%{name}. Bunları göster"
     files_recent: "Devam et"

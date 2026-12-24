@@ -924,12 +924,14 @@ pub fn chip_rows(widths: &[f32], gap: f32, available: f32) -> usize {
 }
 
 /// The section's height with these `rows` of `layout` under the search field and `chip_rows` rows
-/// of chips, with the strip of times if it `has_strip`, and with `phrase_lines` lines of the text
-/// of a spoken phrase (0: it does not show).
+/// of chips, with the row of what was understood if it `has_understood`, with the strip of times if
+/// it `has_strip`, and with `phrase_lines` lines of the text of a spoken phrase (0: it does not
+/// show).
 pub fn section_height(
     rows: &[Row],
     layout: Layout,
     chip_rows: usize,
+    has_understood: bool,
     has_strip: bool,
     phrase_lines: usize,
 ) -> f32 {
@@ -938,11 +940,16 @@ pub fn section_height(
         lines => phrase_height(lines) + tokens::GAP,
     };
     let chips = chip_rows as f32 * (CHIP_HEIGHT + tokens::GAP);
+    let understood = match has_understood {
+        true => CHIP_HEIGHT + tokens::GAP,
+        false => 0.0,
+    };
     let strip = match has_strip {
         true => STRIP_HEIGHT + tokens::GAP,
         false => 0.0,
     };
-    SEARCH_HEIGHT + tokens::GAP + phrase + chips + strip + rows_height(rows, layout)
+    let above = SEARCH_HEIGHT + tokens::GAP + phrase + chips + understood + strip;
+    above + rows_height(rows, layout)
 }
 
 /// The height of `lines` lines of the text of a spoken phrase.
@@ -1049,6 +1056,14 @@ pub fn row_icon(tile: &Tile, file: &FileRow) -> Lucide {
 fn file_icon(file: &FileRow) -> Lucide {
     match file.kind {
         _ if file.is_folder => Lucide::Folder,
+        FileKind::Other if file.is_package => Lucide::Package,
+        kind => kind_icon(kind),
+    }
+}
+
+/// The icon of the files of `kind`.
+pub fn kind_icon(kind: FileKind) -> Lucide {
+    match kind {
         FileKind::Folder => Lucide::Folder,
         FileKind::Document => Lucide::FileText,
         FileKind::Pdf => Lucide::FileType,
@@ -1059,7 +1074,6 @@ fn file_icon(file: &FileRow) -> Lucide {
         FileKind::Video => Lucide::FilePlay,
         FileKind::Archive => Lucide::FileArchive,
         FileKind::Code => Lucide::FileCode,
-        FileKind::Other if file.is_package => Lucide::Package,
         FileKind::Other => Lucide::File,
     }
 }
@@ -1750,12 +1764,13 @@ mod tests {
                     Layout::Grid,
                     chip_rows,
                     false,
+                    false,
                     0
                 ),
                 head + tokens::EMPTY_STATE_HEIGHT
             );
             assert_eq!(
-                section_height(&home, Layout::Grid, chip_rows, false, 0),
+                section_height(&home, Layout::Grid, chip_rows, false, false, 0),
                 head + rows_height(&home, Layout::Grid)
             );
         }
@@ -2065,12 +2080,19 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_of_times_adds_its_height_and_one_gap() {
+    fn the_strip_and_what_was_understood_add_their_heights_and_one_gap_each() {
         for rows in [vec![], vec![Row::Heading(Group::Files), Row::File(0)]] {
             for phrase_lines in [0, PHRASE_LINES] {
-                let height =
-                    |has_strip| section_height(&rows, Layout::List, 1, has_strip, phrase_lines);
-                assert_eq!(height(true) - height(false), STRIP_HEIGHT + tokens::GAP);
+                let height = |has_understood, has_strip| {
+                    let layout = Layout::List;
+                    section_height(&rows, layout, 1, has_understood, has_strip, phrase_lines)
+                };
+                for other in [false, true] {
+                    let strip = height(other, true) - height(other, false);
+                    assert_eq!(strip, STRIP_HEIGHT + tokens::GAP);
+                    let understood = height(true, other) - height(false, other);
+                    assert_eq!(understood, CHIP_HEIGHT + tokens::GAP);
+                }
             }
         }
     }
@@ -2078,7 +2100,7 @@ mod tests {
     #[test]
     fn the_phrases_text_adds_its_lines_and_one_gap() {
         for rows in [vec![], vec![Row::Heading(Group::All), Row::Tiles(0..1)]] {
-            let height = |lines| section_height(&rows, Layout::Grid, 1, false, lines);
+            let height = |lines| section_height(&rows, Layout::Grid, 1, false, false, lines);
             for lines in [1, PHRASE_LINES] {
                 let more = height(lines) - height(0);
                 assert_eq!(more, lines as f32 * PHRASE_LINE_HEIGHT + tokens::GAP);
@@ -2678,8 +2700,8 @@ mod tests {
         for layout in [Layout::Grid, Layout::List] {
             let height = 2.0 * FILE_HEIGHT + TILE_GAP;
             assert_eq!(rows_height(&files, layout), height, "no gap at the end");
-            let more = section_height(&files, layout, 1, false, 0)
-                - section_height(&[], layout, 1, false, 0);
+            let more = section_height(&files, layout, 1, false, false, 0)
+                - section_height(&[], layout, 1, false, false, 0);
             assert_eq!(more, height);
         }
     }

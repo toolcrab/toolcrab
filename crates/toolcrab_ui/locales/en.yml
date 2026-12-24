@@ -1901,6 +1901,8 @@ launcher:
     files_no_date: "No date"
     files_all_times: "All times"
     files_only_these: "%{heading}. Show only these"
+    files_understood: "Understood:"
+    files_in_name_instead: "%{words}. Search for these words in the name instead"
     files_back: "Back"
     files_show_them: "%{name}. Show them"
     files_recent: "Continue"
