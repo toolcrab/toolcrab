@@ -1026,8 +1026,10 @@ pub fn selection_replaced(old: &[Tile], selected: usize, new: &[Tile]) -> bool {
 
 /// The `Tile::key`s to hold ([`Guard::hold_replaced`]) when the tiles `old`, in rows of `columns`
 /// with the one at `selected` selected, become `new` without the user's doing: of the tiles the
-/// user has not seen at their places, and of the one a [`selection_replaced`] lands on. Not to be
-/// asked for a list the user made by typing or by a filter.
+/// user has not seen at their places, or saw there as a mass of files that is a plain file now or
+/// the other way round, as a click does another thing then, and of the one a
+/// [`selection_replaced`] lands on. Not to be asked for a list the user made by typing or by a
+/// filter.
 pub fn keys_to_hold<'a>(
     old: &[Tile],
     selected: usize,
@@ -1044,7 +1046,9 @@ pub fn keys_to_hold<'a>(
     };
     let landed = selection_replaced(old, selected, new).then(|| kept_selection(old, selected, new));
     let is_seen = |place: usize, tile: &Tile| {
-        old.get(place).is_some_and(|before| before.is(tile)) && stays(place)
+        let is_same =
+            |before: &Tile| before.is(tile) && before.mass().is_some() == tile.mass().is_some();
+        old.get(place).is_some_and(is_same) && stays(place)
     };
     new.iter()
         .enumerate()
@@ -3085,6 +3089,26 @@ mod tests {
             rows[row].mass = Some(Mass { key, count });
         }
         answer
+    }
+
+    #[test]
+    fn a_mass_that_becomes_a_file_at_its_place_is_held_and_so_the_other_way_round() {
+        let list = |answer: &FileAnswer| shown(&[], answer, Filter::Files, "report");
+        let (folded, plain) = (list(&with_masses()), list(&dated(&DATED)));
+        assert_eq!(titles(&folded), titles(&plain));
+        let masses = folded.iter().filter(|tile| tile.mass().is_some());
+        let changed: Vec<&str> = masses.map(|tile| tile.key.as_str()).collect();
+        assert_eq!(changed.len(), 2);
+        assert_eq!(keys_to_hold(&folded, 0, &plain, 3), changed);
+        assert_eq!(keys_to_hold(&plain, 0, &folded, 3), changed);
+
+        let mut fewer = with_masses();
+        for row in &mut Arc::make_mut(&mut fewer.results).rows {
+            if let Some(mass) = &mut row.mass {
+                mass.count -= 1;
+            }
+        }
+        assert!(keys_to_hold(&folded, 0, &list(&fewer), 3).is_empty());
     }
 
     /// The answer made for `mass` alone. One of its rows says that it stands for a mass.

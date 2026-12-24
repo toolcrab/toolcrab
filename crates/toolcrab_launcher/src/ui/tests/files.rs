@@ -1427,6 +1427,18 @@ impl FileRig {
         self.click_at(at.center());
     }
 
+    /// Enter, a click and the release of a long press on the first row, all in no time.
+    #[track_caller]
+    fn try_first_row(&mut self) {
+        self.rig.keys("enter");
+        let first = self.titles()[0].clone();
+        self.click_file(&first);
+        let row = self.drawn(&first, "").expect("drawn").center();
+        let (x, y) = (row.x.into(), row.y.into());
+        self.rig.press_and_release(1, 0, x, y);
+        self.rig.work();
+    }
+
     /// Clicks the heading of `OF_2096` and waits for the answer.
     #[track_caller]
     fn narrow(&mut self) {
@@ -1493,7 +1505,6 @@ fn a_click_on_a_heading_of_time_lists_the_files_of_that_time_alone(cx: &mut Test
     assert_eq!(rig.selected(), REPORTS[0]);
     assert_eq!(rig.number(), Some(2));
     assert!(rig.rig.field_focused());
-    assert!(!rig.holds(REPORTS[0]) && !rig.holds(REPORTS[1]), "seen");
     rig.click_drawn(heading_id(OF_2096));
     assert_eq!(rig.newest(), newest + 1, "nothing more to choose");
 
@@ -1503,6 +1514,26 @@ fn a_click_on_a_heading_of_time_lists_the_files_of_that_time_alone(cx: &mut Test
     assert_eq!(rig.selected(), NEW);
     assert!(rig.rig.field_focused());
     assert!(rig.rig.launched().is_empty() && rig.called(FileCall::Look).is_empty());
+}
+
+#[gpui::test]
+fn the_files_of_a_time_are_held_for_a_moment_in_both_ways(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-narrow-hold", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    for (id, only) in [(heading_id(OF_2096), Some(OF_2096)), (BACK, None)] {
+        rig.click_drawn(id);
+        rig.try_first_row();
+        assert_eq!((rig.only(), rig.is_opening()), (only, false), "{only:?}");
+        rig.wait("the answer", |rig| rig.is_answered(only));
+        rig.rig.advance(OPEN_GUARD);
+    }
+    assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
+
+    rig.narrow();
+    rig.rig.advance(OPEN_GUARD);
+    rig.rig.keys("enter");
+    rig.wait("Enter", |rig| !rig.called(FileCall::Open).is_empty());
+    assert_eq!(rig.called(FileCall::Open), [REPORTS[0]]);
 }
 
 #[gpui::test]
@@ -2039,6 +2070,24 @@ fn a_click_and_enter_on_a_mass_list_its_files_under_its_name(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_files_of_a_mass_are_held_for_a_moment(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-spread-hold", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass("clone");
+    rig.click_file(&best);
+    rig.try_first_row();
+    let chosen = Some(("clone".into(), MASS));
+    assert_eq!((rig.chosen(), rig.is_opening()), (chosen, false));
+    rig.wait_spread();
+    rig.rig.advance(OPEN_GUARD);
+    assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
+
+    let first = rig.titles()[0].clone();
+    rig.rig.keys("enter");
+    rig.wait("Enter", |rig| !rig.called(FileCall::Open).is_empty());
+    assert_eq!(rig.called(FileCall::Open), [format!("clone/{first}")]);
+}
+
+#[gpui::test]
 fn enter_and_a_click_on_a_file_of_a_spread_mass_open_it(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-spread-open", &FEW_APPS, true, false, cx);
     let best = rig.list_mass("clone");
@@ -2306,6 +2355,9 @@ impl FileRig {
     /// place of what the search answers.
     #[track_caller]
     fn list_recent(&mut self, reasons: [(Reason, u64); 2]) {
+        // An index that came later would ask the search again.
+        self.settle_disk();
+        self.settle();
         self.rig.click_chip(Filter::Files);
         self.rig.window.simulate_input("report");
         self.wait_titles(&REPORTS);
@@ -2614,6 +2666,115 @@ fn the_files_to_go_on_with_are_asked_for_again_when_a_reading_ended(cx: &mut Tes
     assert_eq!(rig.asked_recent(), asked + 1);
 }
 
+impl FileRig {
+    /// Makes `name` in the chosen folder, newer than `REPORTS` and not after the day of
+    /// [`Self::list_offered`].
+    fn make_offered(&self, name: &str) {
+        let file = std::fs::File::create(self.dir.join("docs").join(name)).unwrap();
+        let date = std::time::UNIX_EPOCH + Duration::from_secs(4_000_000_060);
+        file.set_modified(date).unwrap();
+    }
+
+    /// Reads the folders as an opening does, and waits until the section has drawn after it.
+    #[track_caller]
+    fn read_quietly(&mut self) {
+        let index = |rig: &mut Self| {
+            rig.rig
+                .window
+                .read(|cx| rig.rig.model.read(cx).index.clone())
+        };
+        let readings = |rig: &mut Self| rig.rig.window.read(|cx| rig.rig.model.read(cx).readings);
+        self.settle_disk();
+        self.settle();
+        let before = (index(self), readings(self));
+        let told = Rc::new(Cell::new(false));
+        let (model, tells) = (self.rig.model.clone(), told.clone());
+        let watch = self
+            .rig
+            .window
+            .update(|_, cx| cx.observe(&model, move |_, _| tells.set(true)));
+        self.age_folders();
+        self.files.refresh();
+        self.wait("the new index", |rig| !Weak::ptr_eq(&index(rig), &before.0));
+        self.settle();
+        drop(watch);
+        assert!(
+            told.get(),
+            "the section is woken, whatever the number of files"
+        );
+        assert_eq!(readings(self), before.1, "nobody waited for it");
+    }
+}
+
+#[gpui::test]
+fn the_files_to_go_on_with_follow_a_reading_that_shows_nothing(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-quiet", &FEW_APPS, true, false, cx);
+    rig.list_offered();
+    let asked = rig.asked_recent();
+    rig.make_offered("Newer.txt");
+    rig.age_folders();
+    rig.files.refresh();
+    rig.wait_titles(&["Newer.txt", REPORTS[0], REPORTS[1]]);
+    assert!(rig.holds("Newer.txt"), "it came by itself");
+    rig.rig.keys("enter");
+    assert!(!rig.is_opening(), "held");
+    rig.settle();
+    rig.redraw();
+    assert_eq!(rig.asked_recent(), asked + 1, "asked once");
+
+    // The folder has as many files as before.
+    std::fs::remove_file(rig.dir.join("docs/Newer.txt")).unwrap();
+    rig.make_offered("Other.txt");
+    rig.read_quietly();
+    rig.wait_titles(&["Other.txt", REPORTS[0], REPORTS[1]]);
+    rig.settle();
+    rig.redraw();
+    assert_eq!(rig.asked_recent(), asked + 2, "asked once");
+}
+
+#[gpui::test]
+fn a_new_index_asks_for_nothing_where_no_file_to_go_on_with_is_listed(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-none", &FEW_APPS, true, false, cx);
+    rig.list_offered();
+    let asked = |rig: &mut FileRig| (rig.newest(), rig.asked_recent());
+    for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+        rig.rig.click_chip(filter);
+        let before = asked(&mut rig);
+        rig.read_quietly();
+        assert_eq!(asked(&mut rig), before, "{filter:?}");
+    }
+    rig.rig.click_chip(Filter::Files);
+    rig.wait_offered();
+    rig.rig.window.simulate_input("report");
+    rig.wait_titles(&REPORTS);
+    let before = asked(&mut rig);
+    rig.read_quietly();
+    assert_eq!(asked(&mut rig), before, "a text");
+    rig.rig
+        .keys(["backspace"; "report".len()].join(" ").as_str());
+    rig.wait_offered();
+    rig.offer(false);
+    let before = asked(&mut rig);
+    rig.read_quietly();
+    assert_eq!(asked(&mut rig), before, "the setting is off");
+}
+
+#[gpui::test]
+fn the_files_of_a_folder_that_was_removed_are_not_offered(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-removed", &FEW_APPS, true, false, cx);
+    let (docs, more) = (rig.dir.join("docs"), rig.dir.join("more"));
+    std::fs::create_dir_all(&more).unwrap();
+    rig.make_offered("Newer.txt");
+    std::fs::rename(docs.join("Newer.txt"), more.join("Newer.txt")).unwrap();
+    rig.list_offered();
+    rig.set(true, &[&docs, &more]);
+    rig.wait_titles(&["Newer.txt", REPORTS[0], REPORTS[1]]);
+    rig.settle_disk();
+    rig.settle();
+    rig.set(true, &[&docs]);
+    rig.wait_offered();
+}
+
 #[gpui::test]
 fn a_new_day_asks_for_no_file_to_go_on_with(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-offer-day", &FEW_APPS, true, false, cx);
@@ -2640,6 +2801,19 @@ fn only_the_newest_answer_changes_the_files_to_go_on_with(cx: &mut TestAppContex
     let model = rig.rig.model.clone();
     model.update(&mut rig.rig.window, |_, cx| cx.notify());
     rig.wait_titles(&REPORTS[1..]);
+}
+
+#[gpui::test]
+fn the_answer_to_another_section_changes_the_files_to_go_on_with_too(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-other", &FEW_APPS, true, false, cx);
+    rig.list_offered();
+    let of_other = rig.search.ask_recent();
+    assert_eq!(of_other, rig.asked_recent() + 1);
+    let search = rig.search.clone();
+    wait_for("its answer", || search.recent().generation == of_other);
+    rig.search.forget(&rig.dir.join("docs").join(REPORTS[0]));
+    rig.wait_titles(&REPORTS[1..]);
+    assert_eq!(rig.asked_recent(), of_other);
 }
 
 #[gpui::test]

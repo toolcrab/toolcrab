@@ -2,7 +2,7 @@
 //! a file's row looks, and how a file is opened or shown in its folder.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use futures::channel::oneshot;
 use gpui::prelude::*;
@@ -275,8 +275,8 @@ impl LauncherSection {
     }
 
     /// Lists the files of `only` alone, or of all times, and no longer those of one mass, as a list
-    /// the user asked for. The field gets the keyboard, as after a chip: the control that was
-    /// pressed goes.
+    /// the user asked for. Every row is held for a moment: others come under the pointer. The field
+    /// gets the keyboard, as after a chip: the control that was pressed goes.
     pub(super) fn show_only(
         &mut self,
         only: Option<Period>,
@@ -287,6 +287,7 @@ impl LauncherSection {
         self.answer.only = only;
         self.answer.mass = None;
         self.sort(cx);
+        self.guard.hold_every(cx.background_executor().now());
         cx.notify();
     }
 
@@ -308,6 +309,7 @@ impl LauncherSection {
             count: mass.count,
         });
         self.sort(cx);
+        self.guard.hold_every(cx.background_executor().now());
         cx.notify();
         true
     }
@@ -467,11 +469,8 @@ impl LauncherSection {
                 }
                 // Stored outside of an update of the view: the host may look at any section.
                 host::store("launcher.recent", json!(false), cx);
-                let _ = view.update(cx, |this, cx| {
-                    this.focus_field(window, cx);
-                    this.follow_file_state(cx);
-                    cx.notify();
-                });
+                // The draw after a stored setting takes the files away.
+                let _ = view.update(cx, |this, cx| this.focus_field(window, cx));
             })
     }
 
@@ -503,7 +502,9 @@ impl LauncherSection {
             let (spans, wanted) = (self.answer.times.spans(), self.answer.wanted());
             self.answer.newest = model.ask_files(&self.query, spans, wanted);
         } else if self.wants_recent() {
-            self.newest_recent = self.model.read(cx).ask_recent_files();
+            let model = self.model.read(cx);
+            self.recent_index = model.index.clone();
+            self.newest_recent = model.ask_recent_files();
         }
     }
 
@@ -523,19 +524,21 @@ impl LauncherSection {
     }
 
     /// Shows the files of a new answer to the newest request, also when a file was only taken out of
-    /// it; any other answer changes nothing.
+    /// it; any other answer changes nothing. That for the files to go on with may be for a newer
+    /// request of another section, which took the place of this one's: it is the same for all.
     pub(super) fn follow_answer(&mut self, cx: &App) {
         let model = self.model.read(cx);
         let (results, recent) = (model.file_results(), model.recent_files());
         let has_results = results.generation == self.answer.newest
             && !Arc::ptr_eq(&results, &self.answer.results);
         let has_recent = self.wants_recent()
-            && recent.generation == self.newest_recent
+            && recent.generation >= self.newest_recent
             && !Arc::ptr_eq(&recent, &self.answer.recent);
         if has_results {
             self.answer.results = results;
         }
         if has_recent {
+            self.newest_recent = recent.generation;
             self.answer.recent = recent;
         }
         if !has_results && !has_recent {
@@ -548,11 +551,13 @@ impl LauncherSection {
     /// Takes how far the file search is now, and whether files to go on with may be offered; true
     /// when that changed a line or took those files away. Then the state line is made again, and
     /// the files are asked for again unless some are shown. When a reading the user waited for
-    /// ended, or the first one of a folder, they are asked for in any case: files may be new, and
-    /// the answer that came with the first of several folders lacks those of the others. So they
-    /// are on a new day when they stand under times, when the search was turned off while those of
-    /// one time or one mass were listed, which both lead back to all times, and when files to go on
-    /// with may be offered again.
+    /// ended, or the first one of a folder, those of a text are asked for in any case: files may be
+    /// new, and the answer that came with the first of several folders lacks those of the others.
+    /// The files to go on with are asked for again with each new index, also after a reading that
+    /// nothing shows or without a folder that was removed: a blank text has no next letter that
+    /// would ask. Files are asked for too on a new day when they stand under times, when the search
+    /// was turned off while those of one time or one mass were listed, which both lead back to all
+    /// times, and when files to go on with may be offered again.
     pub(super) fn follow_file_state(&mut self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let (state, readings) = (model.file_state(cx), model.readings);
@@ -577,9 +582,13 @@ impl LauncherSection {
         if is_off {
             (self.answer.only, self.answer.mass) = (None, None);
         }
+        let is_new = match self.wants_recent() {
+            true => !Weak::ptr_eq(&self.model.read(cx).index, &self.recent_index),
+            false => ended,
+        };
         let is_offered = offer_changed && self.wants_recent();
         let is_without = changed && !self.tiles.iter().any(is_file);
-        if ended || is_outdated || is_off || is_offered || is_without {
+        if is_new || is_outdated || is_off || is_offered || is_without {
             self.ask_files(cx);
         }
         if had_mass && self.answer.mass.is_none() {

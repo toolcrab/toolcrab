@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -40,6 +40,7 @@ use toolcrab_ui::{
     CloseSection, Lucide, Presentation, Section, host, i18n, key, labelled_icon_button, t, tokens,
 };
 
+use crate::service::files::FileIndex;
 use crate::service::files::search::FileSearch;
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
@@ -137,7 +138,8 @@ struct Failure {
 }
 
 /// The launcher as a GPUI entity: it wakes its observers when the list, an icon, the last
-/// failure or the state of a folder of the file search changed, or an answer of that search came.
+/// failure, the state of a folder of the file search or its index changed, or an answer of that
+/// search came.
 /// It is the one owner of `Files::on_change` and `FileSearch::on_change`.
 pub struct LauncherModel {
     launcher: Arc<Launcher>,
@@ -152,6 +154,8 @@ pub struct LauncherModel {
     /// Grows when `is_reading` ended, and when the first reading of a folder did while others are
     /// still read: a section then asks for its files again.
     readings: u64,
+    /// `Files::index` as last looked at, also after a reading that no state shows.
+    index: Weak<FileIndex>,
     /// What the first-run card offers to search; none until `offer_folders`.
     offered: Vec<std::path::PathBuf>,
     /// Whether the last try to open the system's folder window failed.
@@ -189,6 +193,7 @@ impl LauncherModel {
                 read_before: Default::default(),
                 is_reading: false,
                 readings: 0,
+                index: Weak::new(),
                 offered: Vec::new(),
                 picker_failed: false,
                 icons: HashMap::new(),
@@ -211,10 +216,15 @@ impl LauncherModel {
         model
     }
 
-    /// Takes the folders' states from the service; true when one changed or a reading ended.
+    /// Takes the folders' states and the index from the service; true when one changed or a reading
+    /// ended.
     fn take_folders(&mut self) -> bool {
         use crate::service::files::roots::FolderState::{Reading, Waiting};
         let now = self.files.folders();
+        // After the states: with the end of a reading its index is seen too.
+        let index = Arc::downgrade(&self.files.index());
+        let is_new_index = !Weak::ptr_eq(&index, &self.index);
+        self.index = index;
         let is_reading = now
             .iter()
             .any(|status| matches!(status.state, Waiting | Reading));
@@ -231,7 +241,7 @@ impl LauncherModel {
         self.is_reading = is_reading;
         self.readings += u64::from(ended || !read.is_subset(&self.read_before));
         if now == self.folders {
-            return ended;
+            return ended || is_new_index;
         }
         self.read_before = read;
         self.folders = now;
@@ -414,8 +424,11 @@ pub struct LauncherSection {
     usage: Usage,
     /// The last answer to a request of this section, and the number of its newest request.
     answer: FileAnswer,
-    /// The number of its newest request for the files to go on with.
+    /// The number of its newest request for the files to go on with, or of a newer one of another
+    /// section whose answer it took.
     newest_recent: u64,
+    /// `LauncherModel::index` at its newest request for them.
+    recent_index: Weak<FileIndex>,
     /// Whether files to go on with may be offered, by the settings and `file_state`, as last looked
     /// at. While they may not, `answer` holds none.
     offers_recent: bool,
@@ -442,7 +455,8 @@ pub struct LauncherSection {
     /// The state gpui keeps while the section is drawn frame after frame; another one tells
     /// that the section was opened, also by the pointer or by going back to its tab.
     shown: Option<EntityId>,
-    /// The tiles held after the last open or action, or after the list changed by itself.
+    /// The tiles held after the last open or action, after the user asked for the files of a time
+    /// or a mass, or after the list changed by itself.
     guard: Guard,
     /// The last key-down of Enter, until its release.
     enter_down_at: Option<Instant>,
@@ -524,6 +538,7 @@ impl LauncherSection {
             usage: Usage::default(),
             answer: FileAnswer::default(),
             newest_recent: 0,
+            recent_index: Weak::new(),
             offers_recent: false,
             file_state,
             has_first_reading: false,

@@ -559,8 +559,9 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   first tile. Files that come by themselves (the answer for a text, the files of a mass, those to go
   on with) are held the same way, each that was not seen at its place, so a click or Enter opens
   none the user has not seen. A new text or filter ends that hold at once, but never the one after a
-  run. A file's row stays held until its opening ended, as a slow disk may answer late. A failure
-  becomes an attention item.
+  run. The list the user asks for by a heading of time or the row of a mass, and the way back from
+  it, is held whole for as long, as other rows come under the pointer. A file's row stays held until
+  its opening ended, as a slow disk may answer late. A failure becomes an attention item.
 - **Microphone.** A heard phrase becomes the search text and opens nothing by itself. Typing ends
   the phrase, and so does closing the section.
 - **Opening a file** (`Launcher::open_file`, `reveal`). Only the user's click or Enter opens a
@@ -605,10 +606,12 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   `ask_recent` counts its requests apart: no pick may stop a search, while a typed text goes first
   and stops a pick. Until the answer to a text comes, the section shows the files of the last answer
   that match the new text too, and does not say that nothing matches. A file that is gone (`forget`)
-  stays out until its folder has been read again. A new index starts no search. The section asks
-  again when a reading the user waits for ended, when a folder's first reading did while others are
-  still read, and when the state of the search changed while no file shows. A section that is not
-  drawn never asks: its request would replace that of the one the user sees.
+  stays out until its folder has been read again. A new index starts no search for a text, but the
+  files to go on with are asked for again while they are listed: an empty field has no next letter
+  that would ask. The section asks again when a reading the user waits for ended, when a folder's
+  first reading did while others are still read, and when the state of the search changed while no
+  file shows. A section that is not drawn never asks: its request would replace that of the one the
+  user sees.
 - **Choosing folders.** While `[launcher] folders` is absent, Files shows a card (`ui/card.rs`)
   with the user's Desktop, Documents and Downloads folders. Until its button is pressed nothing is
   stored and no folder is read; then it stores the checked folders first and `files` after them, so
