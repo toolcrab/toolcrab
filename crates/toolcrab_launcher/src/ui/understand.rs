@@ -1,0 +1,778 @@
+//! What a phrase about files says: the kind and the time of the files, and the words left over
+//! for the search in their names.
+//! Pure; whole words of the text against the phrases of `understood.tsv`, in every language at
+//! once. The file has one `lang<TAB>meaning<TAB>phrase` per line; `parse` knows the meanings.
+//! `skip` is a glue word, which says nothing beside a kind or a time.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::OnceLock;
+
+use toolcrab_ui::calendar::civil_from_days;
+
+use super::times::{Period, Times};
+use crate::service::files::kind::FileKind;
+use crate::service::fold::{fold, is_separator};
+
+const PHRASES: &str = include_str!("understood.tsv");
+
+/// A value and the words that said it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found<T> {
+    pub value: T,
+    /// The bytes of the text from the first of the words to the end of the last.
+    pub range: Range<usize>,
+}
+
+/// A phrase about files, taken apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Understood {
+    /// What to look for in the names. With a kind or a time: the words left over, as written,
+    /// with one space between them. With neither: the whole text, without its outer blanks and
+    /// its quote marks.
+    pub name: String,
+    pub kind: Option<Found<FileKind>>,
+    /// Always a period that has a span in the `Times` it was understood with.
+    pub time: Option<Found<Period>>,
+}
+
+/// What `text` says: the first kind and the first time in it. A time without a span in `times`
+/// counts as none. Words in double quotes (`"…"`, `“…”`, `„…“`, `«…»`) are only ever a name; a
+/// quote that is not closed goes on to the end.
+pub fn understand(text: &str, times: &Times) -> Understood {
+    let (words, unquoted) = split(text);
+    let mut kind = None;
+    let mut time = None;
+    let mut name: Vec<&str> = Vec::new();
+    let mut rest = &words[..];
+    while let Some(first) = rest.first() {
+        let Some((count, meaning)) = phrase_at(rest, table()) else {
+            name.push(first.written);
+            rest = &rest[1..];
+            continue;
+        };
+        let (said, after) = rest.split_at(count);
+        rest = after;
+        let range = first.range.start..said[count - 1].range.end;
+        let is_used = match meaning {
+            Meaning::Skip => true,
+            Meaning::Kind(value) if kind.is_none() => {
+                kind = Some(Found { value, range });
+                true
+            }
+            Meaning::Time(when) if time.is_none() => {
+                time = period(when, times).map(|value| Found { value, range });
+                time.is_some()
+            }
+            Meaning::Kind(_) | Meaning::Time(_) => false,
+        };
+        if !is_used {
+            name.extend(said.iter().map(|word| word.written));
+        }
+    }
+    let name = if kind.is_none() && time.is_none() {
+        unquoted.trim().to_string()
+    } else {
+        name.join(" ")
+    };
+    Understood { name, kind, time }
+}
+
+/// `text` with the words of `range`, a range that [`understand`] found in it, in double quotes:
+/// they are a part of the name from then on.
+pub fn literal(text: &str, range: Range<usize>) -> String {
+    let (before, said, after) = (
+        &text[..range.start],
+        &text[range.clone()],
+        &text[range.end..],
+    );
+    format!("{before}\"{said}\"{after}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meaning {
+    Kind(FileKind),
+    Time(When),
+    Skip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum When {
+    Today,
+    Yesterday,
+    PastWeek,
+    LastMonth,
+    /// The newest month of this number, 1 to 12.
+    Month(i64),
+}
+
+impl Meaning {
+    /// The meaning `key` of the phrase file.
+    fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "folder" => Meaning::Kind(FileKind::Folder),
+            "document" => Meaning::Kind(FileKind::Document),
+            "pdf" => Meaning::Kind(FileKind::Pdf),
+            "spreadsheet" => Meaning::Kind(FileKind::Spreadsheet),
+            "presentation" => Meaning::Kind(FileKind::Presentation),
+            "image" => Meaning::Kind(FileKind::Image),
+            "audio" => Meaning::Kind(FileKind::Audio),
+            "video" => Meaning::Kind(FileKind::Video),
+            "archive" => Meaning::Kind(FileKind::Archive),
+            "code" => Meaning::Kind(FileKind::Code),
+            "today" => Meaning::Time(When::Today),
+            "yesterday" => Meaning::Time(When::Yesterday),
+            "past_week" => Meaning::Time(When::PastWeek),
+            "last_month" => Meaning::Time(When::LastMonth),
+            "skip" => Meaning::Skip,
+            _ => {
+                let month = key.strip_prefix("month_")?.parse().ok()?;
+                (1..=12)
+                    .contains(&month)
+                    .then_some(Meaning::Time(When::Month(month)))?
+            }
+        })
+    }
+}
+
+/// The period `when` names, if `times` has a span for it.
+fn period(when: When, times: &Times) -> Option<Period> {
+    let period = match when {
+        When::Today => Period::Today,
+        When::Yesterday => Period::Yesterday,
+        When::PastWeek => Period::PastWeek,
+        When::LastMonth => {
+            let (this_year, this_month, _) = civil_from_days(times.today());
+            if this_month == 1 {
+                Period::Month {
+                    month: 12,
+                    year: Some(this_year - 1),
+                }
+            } else {
+                Period::Month {
+                    month: this_month - 1,
+                    year: None,
+                }
+            }
+        }
+        // The spans go from the newest to the oldest.
+        When::Month(number) => (0..times.spans().count())
+            .map(|span| times.period(span))
+            .find(|period| matches!(period, Period::Month { month, .. } if *month == number))?,
+    };
+    times.span(period).map(|_| period)
+}
+
+/// A part of the text between blanks and quote marks that has more than punctuation.
+struct Word<'t> {
+    written: &'t str,
+    /// Its bytes in the text without the punctuation around it.
+    range: Range<usize>,
+    /// What phrases are compared with; punctuation inside it stays, so that a file name such as
+    /// `march-report.pdf` is one word and says nothing.
+    key: String,
+    is_quoted: bool,
+}
+
+impl<'t> Word<'t> {
+    fn new(text: &'t str, whole: Range<usize>, is_quoted: bool) -> Option<Self> {
+        let written = &text[whole.clone()];
+        let bare = written.trim_start_matches(is_separator);
+        let start = whole.end - bare.len();
+        let bare = bare.trim_end_matches(is_separator);
+        (!bare.is_empty()).then(|| Self {
+            written,
+            range: start..start + bare.len(),
+            key: key(bare),
+            is_quoted,
+        })
+    }
+}
+
+/// The form in which one word of a text and of a phrase are compared.
+fn key(word: &str) -> String {
+    fold(word).replace('’', "'")
+}
+
+/// The words of `text`, and `text` without its quote marks; one between two letters leaves a
+/// space there, so that they do not become one word.
+fn split(text: &str) -> (Vec<Word<'_>>, String) {
+    let mut words = Vec::new();
+    let mut unquoted = String::with_capacity(text.len());
+    // The mark that ends the quote the scan is in.
+    let mut closing = None;
+    let mut start = 0;
+    for (at, c) in text.char_indices() {
+        let is_mark = match closing {
+            Some(mark) => c == mark,
+            None => closing_mark(c).is_some(),
+        };
+        if !is_mark {
+            unquoted.push(c);
+        }
+        if !is_mark && !c.is_whitespace() {
+            continue;
+        }
+        words.extend(Word::new(text, start..at, closing.is_some()));
+        start = at + c.len_utf8();
+        if is_mark {
+            closing = match closing {
+                Some(_) => None,
+                None => closing_mark(c),
+            };
+            if unquoted.ends_with(char::is_alphanumeric)
+                && text[start..].starts_with(char::is_alphanumeric)
+            {
+                unquoted.push(' ');
+            }
+        }
+    }
+    words.extend(Word::new(text, start..text.len(), closing.is_some()));
+    (words, unquoted)
+}
+
+/// The mark that ends a quote begun with `opening`; `None` when that begins no quote.
+fn closing_mark(opening: char) -> Option<char> {
+    match opening {
+        '"' => Some('"'),
+        '“' => Some('”'),
+        '„' => Some('“'),
+        '«' => Some('»'),
+        _ => None,
+    }
+}
+
+/// The phrase `words` begin with, as its number of words and its meaning: the longest kind or
+/// time, else the longest glue.
+fn phrase_at(words: &[Word], table: &Table) -> Option<(usize, Meaning)> {
+    let mut joined = String::new();
+    let mut found = None;
+    let open = words
+        .iter()
+        .take(table.longest)
+        .take_while(|w| !w.is_quoted);
+    for (i, word) in open.enumerate() {
+        if i > 0 {
+            joined.push(' ');
+        }
+        joined.push_str(&word.key);
+        match (table.meanings.get(&joined), found) {
+            (None, _) | (Some(Meaning::Skip), Some((_, Meaning::Kind(_) | Meaning::Time(_)))) => {}
+            (Some(meaning), _) => found = Some((i + 1, *meaning)),
+        }
+    }
+    found
+}
+
+struct Table {
+    /// By the phrase, each word as [`key`] gives it.
+    meanings: HashMap<String, Meaning>,
+    /// The most words in one phrase.
+    longest: usize,
+}
+
+impl Table {
+    /// That of the lines of `phrases`, which must parse.
+    fn new(phrases: &str) -> Self {
+        let mut meanings = HashMap::new();
+        let mut longest = 0;
+        for (_, meaning, phrase) in parse(phrases).expect("the phrases parse") {
+            longest = longest.max(phrase.split_whitespace().count());
+            let known = meanings.entry(phrase_key(phrase)).or_insert(meaning);
+            if *known == Meaning::Skip {
+                *known = meaning;
+            }
+        }
+        Self { meanings, longest }
+    }
+}
+
+fn table() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| Table::new(PHRASES))
+}
+
+fn phrase_key(phrase: &str) -> String {
+    let words: Vec<String> = phrase.split_whitespace().map(key).collect();
+    words.join(" ")
+}
+
+/// The language, the meaning and the phrase of each line of `text`, empty lines skipped; the
+/// number of the first line that is not `lang<TAB>meaning<TAB>phrase` with a known meaning.
+fn parse(text: &str) -> Result<Vec<(&str, Meaning, &str)>, usize> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.is_empty())
+        .map(|(i, line)| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            match (
+                &fields[..],
+                fields.get(1).and_then(|key| Meaning::from_key(key)),
+            ) {
+                (&[lang, _, phrase], Some(meaning))
+                    if !lang.is_empty() && !phrase.trim().is_empty() =>
+                {
+                    Ok((lang, meaning, phrase))
+                }
+                _ => Err(i + 1),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use toolcrab_ui::calendar::days_from_civil;
+
+    use super::*;
+
+    const LANGS: [&str; 3] = ["en", "uk", "ru"];
+
+    const KINDS: [FileKind; 10] = [
+        FileKind::Folder,
+        FileKind::Document,
+        FileKind::Pdf,
+        FileKind::Spreadsheet,
+        FileKind::Presentation,
+        FileKind::Image,
+        FileKind::Audio,
+        FileKind::Video,
+        FileKind::Archive,
+        FileKind::Code,
+    ];
+
+    /// The periods seen from noon of a day.
+    fn seen_from(year: i64, month: i64, day: i64) -> Times {
+        let noon = days_from_civil(year, month, day) * 86_400 + 43_200;
+        Times::at(noon as u64, |_| 0)
+    }
+
+    fn times() -> Times {
+        seen_from(2026, 12, 24)
+    }
+
+    fn month(month: i64) -> Period {
+        Period::Month { month, year: None }
+    }
+
+    fn month_of(year: i64, month: i64) -> Period {
+        let year = Some(year);
+        Period::Month { month, year }
+    }
+
+    type Said<'t, T> = Option<(T, &'t str)>;
+
+    /// The name, and the kind and the time, each with the words at its range.
+    fn said<'t>(text: &'t str, times: &Times) -> (String, Said<'t, FileKind>, Said<'t, Period>) {
+        let Understood { name, kind, time } = understand(text, times);
+        (
+            name,
+            kind.map(|found| (found.value, &text[found.range])),
+            time.map(|found| (found.value, &text[found.range])),
+        )
+    }
+
+    #[track_caller]
+    fn check(text: &str, name: &str, kind: Said<FileKind>, time: Said<Period>) {
+        assert_eq!(said(text, &times()), (name.into(), kind, time), "{text:?}");
+    }
+
+    #[track_caller]
+    fn check_plain(text: &str, name: &str) {
+        check(text, name, None, None);
+    }
+
+    #[test]
+    fn a_kind_a_time_and_a_name_are_told_apart_in_each_language() {
+        use FileKind::*;
+        let week = Period::PastWeek;
+        for (text, name, kind, time) in [
+            (
+                "pdf from last week about the invoice",
+                "invoice",
+                (Pdf, "pdf"),
+                (week, "last week"),
+            ),
+            (
+                "show me all my photos of Anna from the last 7 days",
+                "Anna",
+                (Image, "photos"),
+                (week, "last 7 days"),
+            ),
+            (
+                "yesterday's slide deck called Q3 Plan",
+                "Q3 Plan",
+                (Presentation, "slide deck"),
+                (Period::Yesterday, "yesterday's"),
+            ),
+            (
+                "pdf за минулий тиждень про рахунок",
+                "рахунок",
+                (Pdf, "pdf"),
+                (week, "минулий тиждень"),
+            ),
+            (
+                "знайди мені таблиці з минулого тижня під назвою Бюджет",
+                "Бюджет",
+                (Spreadsheet, "таблиці"),
+                (week, "минулого тижня"),
+            ),
+            (
+                "вчорашні картинки з Києва",
+                "Києва",
+                (Image, "картинки"),
+                (Period::Yesterday, "вчорашні"),
+            ),
+            (
+                "pdf за прошлую неделю про счёт",
+                "счёт",
+                (Pdf, "pdf"),
+                (week, "прошлую неделю"),
+            ),
+            (
+                "покажи фотографии с прошлой недели из Львова",
+                "Львова",
+                (Image, "фотографии"),
+                (week, "прошлой недели"),
+            ),
+            (
+                "презентации за неделю для клиента",
+                "клиента",
+                (Presentation, "презентации"),
+                (week, "за неделю"),
+            ),
+        ] {
+            check(text, name, Some(kind), Some(time));
+        }
+    }
+
+    #[test]
+    fn every_phrase_of_the_file_says_its_meaning_alone_and_between_other_words() {
+        let times = times();
+        let mut kinds = HashSet::new();
+        let mut whens = Vec::new();
+        for (lang, meaning, phrase) in parse(PHRASES).unwrap() {
+            let between = format!("Zed, {phrase}. Quux");
+            let (kind, time) = match meaning {
+                Meaning::Kind(kind) => {
+                    kinds.insert((lang, kind));
+                    (Some((kind, phrase)), None)
+                }
+                Meaning::Time(when) => {
+                    whens.push((lang, when));
+                    let period = period(when, &times).expect("each has a span on this day");
+                    (None, Some((period, phrase)))
+                }
+                Meaning::Skip => {
+                    check_plain(phrase, phrase);
+                    check_plain(&between, &between);
+                    let beside = format!("pdf Zed {phrase} Quux");
+                    let kind = Some((FileKind::Pdf, "pdf"));
+                    check(&beside, "Zed Quux", kind, None);
+                    continue;
+                }
+            };
+            check(phrase, "", kind, time);
+            check(&between, "Zed, Quux", kind, time);
+        }
+        for lang in LANGS {
+            for kind in KINDS {
+                assert!(kinds.contains(&(lang, kind)), "{lang} {kind:?}");
+            }
+            let named = [
+                When::Today,
+                When::Yesterday,
+                When::PastWeek,
+                When::LastMonth,
+            ];
+            for when in named.into_iter().chain((1..=12).map(When::Month)) {
+                assert!(whens.contains(&(lang, when)), "{lang} {when:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_time_is_its_period() {
+        for (texts, period) in [
+            (["today", "сьогодні", "сегодня"], Period::Today),
+            (["yesterday", "учора", "вчера"], Period::Yesterday),
+            (
+                ["past week", "минулому тижні", "прошлой неделе"],
+                Period::PastWeek,
+            ),
+            (
+                ["last month", "минулого місяця", "прошлом месяце"],
+                month(11),
+            ),
+            (["january", "січень", "январь"], month(1)),
+            (["february", "лютого", "февраля"], month(2)),
+            (["march", "березні", "марте"], month(3)),
+            (["april", "квітень", "апрель"], month(4)),
+            (["may", "травня", "мая"], month(5)),
+            (["june", "червні", "июне"], month(6)),
+            (["july", "липень", "июль"], month(7)),
+            (["august", "серпня", "августа"], month(8)),
+            (["september", "вересні", "сентябре"], month(9)),
+            (["october", "жовтень", "октябрь"], month(10)),
+            (["november", "листопада", "ноября"], month(11)),
+            (["december", "грудні", "декабре"], month(12)),
+        ] {
+            for text in texts {
+                check(text, "", None, Some((period, text)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_month_is_the_newest_one_there_is() {
+        let january = seen_from(2027, 1, 20);
+        for (text, period) in [
+            ("last month", month_of(2026, 12)),
+            ("december", month_of(2026, 12)),
+            ("february", month_of(2026, 2)),
+            ("january", month(1)),
+        ] {
+            let (_, _, time) = said(text, &january);
+            assert_eq!(time, Some((period, text)));
+        }
+    }
+
+    #[test]
+    fn a_period_without_a_span_is_not_understood() {
+        let early = seen_from(2026, 12, 3);
+        assert_eq!(early.span(month(12)), None);
+        let plain = |text: &str| (text.to_string(), None, None);
+        for text in ["the report from december", "за грудень", "отчёт за декабрь"]
+        {
+            assert_eq!(said(text, &early), plain(text));
+        }
+        let pdf = Some((FileKind::Pdf, "pdf"));
+        assert_eq!(
+            said("pdf from december", &early),
+            ("december".into(), pdf, None)
+        );
+        assert_eq!(
+            said("december pdf of yesterday", &early),
+            (
+                "december".into(),
+                pdf,
+                Some((Period::Yesterday, "yesterday"))
+            ),
+            "a later time that has a span is the first one understood"
+        );
+        assert_eq!(
+            said("pdf за неделю", &Times::default()),
+            ("за неделю".into(), pdf, None),
+            "its glue word stays too"
+        );
+        assert_eq!(said("last month", &Times::default()), plain("last month"));
+    }
+
+    #[test]
+    fn the_first_kind_and_the_first_time_win() {
+        check(
+            "photos and videos",
+            "videos",
+            Some((FileKind::Image, "photos")),
+            None,
+        );
+        check(
+            "yesterday or last week in today",
+            "or last week today",
+            None,
+            Some((Period::Yesterday, "yesterday")),
+        );
+        check(
+            "pdf сегодня документы за неделю",
+            "документы за неделю",
+            Some((FileKind::Pdf, "pdf")),
+            Some((Period::Today, "сегодня")),
+        );
+    }
+
+    #[test]
+    fn a_text_with_no_kind_and_no_time_stays_as_it_is() {
+        for text in [
+            "",
+            "the invoice for my files",
+            "звіт про все",
+            "файлы для  Анны",
+            "draw.io,  C++ (beta) – 2",
+            "this week",
+            "this month",
+            "this year",
+            "2025",
+            "monday",
+        ] {
+            check_plain(text, text);
+        }
+        check_plain("  all of the files\t", "all of the files");
+    }
+
+    #[test]
+    fn the_words_left_over_are_as_written_with_one_space_between() {
+        let pdf = Some((FileKind::Pdf, "pdf"));
+        check(
+            " (pdf),  Draw.io -  C++  Їжак ",
+            "Draw.io C++ Їжак",
+            pdf,
+            None,
+        );
+        check("december 2025", "2025", None, Some((month(12), "december")));
+    }
+
+    #[test]
+    fn the_longest_phrase_wins() {
+        let document = Some((FileKind::Document, "word document"));
+        check("word document plan", "plan", document, None);
+        let code = Some((FileKind::Code, "source code"));
+        check("source code", "", code, None);
+        let week = Some((Period::PastWeek, "за тиждень"));
+        check("звіт за тиждень", "звіт", None, week);
+    }
+
+    #[test]
+    fn a_kind_or_a_time_wins_over_glue() {
+        let table = Table::new("en\tskip\tpdf of\nen\tpdf\tpdf\nuk\tskip\tmay\nen\tmonth_5\tmay");
+        let at = |text| phrase_at(&split(text).0, &table);
+        let pdf = Meaning::Kind(FileKind::Pdf);
+        assert_eq!(at("pdf of"), Some((1, pdf)), "also over a longer one");
+        assert_eq!(at("may"), Some((1, Meaning::Time(When::Month(5)))));
+    }
+
+    #[test]
+    fn quoted_words_are_only_a_name() {
+        let pdf = Some((FileKind::Pdf, "pdf"));
+        for quoted in [
+            "\"the photos  yesterday\"",
+            "“the photos yesterday”",
+            "„the photos yesterday“",
+            "«the photos yesterday»",
+            "\"the photos yesterday",
+            "“the photos yesterday",
+            "„the photos yesterday",
+            "«the photos yesterday",
+        ] {
+            let text = format!("pdf from {quoted}");
+            check(&text, "the photos yesterday", pdf, None);
+        }
+        check_plain("the \"pdf\" «за вчора»", "the pdf за вчора");
+        check_plain("a\"pdf\"b", "a pdf b");
+        check_plain("last \"week\"", "last week");
+        check_plain("\"\" \"", "");
+        check(
+            "„the“ pdf “my” last week «files»",
+            "the my files",
+            pdf,
+            Some((Period::PastWeek, "last week")),
+        );
+    }
+
+    #[test]
+    fn a_literal_reading_leaves_the_other_words_understood() {
+        let times = times();
+        let text = "invoice (pdf) from last week";
+        let Understood { kind, time, .. } = understand(text, &times);
+
+        let no_kind = literal(text, kind.unwrap().range);
+        assert_eq!(no_kind, "invoice (\"pdf\") from last week");
+        let week = Some((Period::PastWeek, "last week"));
+        check(&no_kind, "invoice pdf", None, week);
+
+        let no_time = literal(text, time.unwrap().range);
+        assert_eq!(no_time, "invoice (pdf) from \"last week\"");
+        let pdf = Some((FileKind::Pdf, "pdf"));
+        check(&no_time, "invoice last week", pdf, None);
+
+        let range = understand(&no_kind, &times).time.unwrap().range;
+        check_plain(&literal(&no_kind, range), "invoice (pdf) from last week");
+        assert_eq!(literal("pdf invoice", 0..3), "\"pdf\" invoice");
+    }
+
+    #[test]
+    fn a_part_of_a_longer_word_says_nothing() {
+        for text in [
+            "pdfx",
+            "картинка2",
+            "2pdf",
+            "mypdf",
+            "report.pdf",
+            "march-report_today",
+            "todays",
+            "вчерашка",
+        ] {
+            check_plain(text, text);
+        }
+    }
+
+    #[test]
+    fn case_accents_and_apostrophes_do_not_matter() {
+        let image = |text| Some((FileKind::Image, text));
+        let pdf = |text| Some((FileKind::Pdf, text));
+        check("PDF", "", pdf("PDF"), None);
+        check("Pdf-Файлы Ёлка", "Ёлка", pdf("Pdf-Файлы"), None);
+        check("Vidéo", "", Some((FileKind::Video, "Vidéo")), None);
+        check("Сьогодні", "", None, Some((Period::Today, "Сьогодні")));
+        check("фото моё", "", image("фото"), None);
+        check("фото мое", "", image("фото"), None);
+        for text in ["Today's", "Today’s"] {
+            check(text, "", None, Some((Period::Today, text)));
+        }
+        let decomposed = "Сегодняшнии\u{306}";
+        check(decomposed, "", None, Some((Period::Today, decomposed)));
+    }
+
+    #[test]
+    fn the_phrase_file_is_clean() {
+        let lines =
+            parse(PHRASES).unwrap_or_else(|line| panic!("line {line} is not a phrase line"));
+        let mut seen = HashSet::new();
+        for (lang, _, phrase) in lines {
+            assert!(LANGS.contains(&lang), "{lang}");
+            assert_eq!(
+                phrase.split_whitespace().collect::<Vec<_>>().join(" "),
+                phrase,
+                "spaced once, trimmed"
+            );
+            for word in phrase.split(' ') {
+                assert_eq!(
+                    word.trim_matches(is_separator),
+                    word,
+                    "never found: {phrase}"
+                );
+            }
+            assert!(seen.insert((lang, phrase_key(phrase))), "twice: {phrase}");
+        }
+        for broken in [
+            "en\tpdf",
+            "en\tpdf\t ",
+            "\tpdf\tpdf",
+            "en\tother\tthing",
+            "en\tmonth_13\tundecimber",
+            "en\tpdf\tpdf\tpdf",
+        ] {
+            assert_eq!(
+                parse(&format!("en\tpdf\tpdf\n\n{broken}")),
+                Err(3),
+                "{broken}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_phrase_means_one_thing_in_every_language() {
+        // A phrase that may differ, with the reason.
+        const ALLOWED: [(&str, &str); 0] = [];
+        let mut meanings = HashMap::new();
+        for (lang, meaning, phrase) in parse(PHRASES).unwrap() {
+            let key = phrase_key(phrase);
+            let first = *meanings.entry(key.clone()).or_insert(meaning);
+            assert!(
+                first == meaning || ALLOWED.iter().any(|(allowed, _)| *allowed == key),
+                "{lang} {phrase}: {first:?} and {meaning:?}"
+            );
+        }
+    }
+}

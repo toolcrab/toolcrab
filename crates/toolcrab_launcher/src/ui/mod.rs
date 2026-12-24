@@ -14,6 +14,7 @@ pub mod logic;
 mod picture;
 pub mod strip;
 pub mod times;
+pub mod understand;
 
 use std::cell::Cell;
 use std::collections::HashMap;

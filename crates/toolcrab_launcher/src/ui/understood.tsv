@@ -1,0 +1,617 @@
+en	folder	folder
+en	folder	folders
+en	folder	directory
+en	folder	directories
+en	document	document
+en	document	documents
+en	document	doc
+en	document	docs
+en	document	word document
+en	document	word documents
+en	pdf	pdf
+en	pdf	pdfs
+en	spreadsheet	spreadsheet
+en	spreadsheet	spreadsheets
+en	spreadsheet	excel
+en	presentation	presentation
+en	presentation	presentations
+en	presentation	slides
+en	presentation	slide deck
+en	presentation	slide decks
+en	presentation	slideshow
+en	presentation	slideshows
+en	presentation	powerpoint
+en	presentation	power point
+en	image	image
+en	image	images
+en	image	picture
+en	image	pictures
+en	image	photo
+en	image	photos
+en	image	photograph
+en	image	photographs
+en	image	pic
+en	image	pics
+en	audio	audio
+en	audio	music
+en	audio	song
+en	audio	songs
+en	video	video
+en	video	videos
+en	video	movie
+en	video	movies
+en	video	film
+en	video	films
+en	archive	archive
+en	archive	archives
+en	code	code
+en	code	source code
+en	today	today
+en	today	today's
+en	yesterday	yesterday
+en	yesterday	yesterday's
+en	past_week	last week
+en	past_week	last week's
+en	past_week	past week
+en	past_week	previous week
+en	past_week	last 7 days
+en	past_week	last seven days
+en	past_week	past 7 days
+en	past_week	past seven days
+en	last_month	last month
+en	last_month	last month's
+en	last_month	previous month
+en	month_1	january
+en	month_2	february
+en	month_3	march
+en	month_4	april
+en	month_5	may
+en	month_6	june
+en	month_7	july
+en	month_8	august
+en	month_9	september
+en	month_10	october
+en	month_11	november
+en	month_12	december
+en	skip	a
+en	skip	an
+en	skip	the
+en	skip	from
+en	skip	about
+en	skip	of
+en	skip	for
+en	skip	in
+en	skip	on
+en	skip	at
+en	skip	by
+en	skip	to
+en	skip	with
+en	skip	and
+en	skip	that
+en	skip	which
+en	skip	where
+en	skip	is
+en	skip	are
+en	skip	was
+en	skip	were
+en	skip	i
+en	skip	me
+en	skip	my
+en	skip	all
+en	skip	any
+en	skip	some
+en	skip	named
+en	skip	called
+en	skip	titled
+en	skip	file
+en	skip	files
+en	skip	show
+en	skip	find
+en	skip	search
+en	skip	get
+en	skip	give
+en	skip	please
+en	skip	made
+en	skip	created
+en	skip	saved
+en	skip	edited
+en	skip	modified
+en	skip	changed
+uk	folder	папка
+uk	folder	папки
+uk	folder	папку
+uk	folder	папці
+uk	folder	папок
+uk	folder	папках
+uk	folder	тека
+uk	folder	теки
+uk	folder	теку
+uk	folder	теці
+uk	folder	теках
+uk	document	документ
+uk	document	документи
+uk	document	документа
+uk	document	документу
+uk	document	документі
+uk	document	документів
+uk	document	документах
+uk	document	word документ
+uk	document	word документи
+uk	document	документ word
+uk	document	документи word
+uk	pdf	pdf
+uk	pdf	пдф
+uk	pdf	pdf-ка
+uk	pdf	pdf-ки
+uk	pdf	pdf-ку
+uk	pdf	пдфка
+uk	pdf	пдфки
+uk	pdf	пдфку
+uk	pdf	pdf-файл
+uk	pdf	pdf-файли
+uk	pdf	pdf-файлів
+uk	pdf	pdf-документ
+uk	pdf	pdf-документи
+uk	spreadsheet	таблиця
+uk	spreadsheet	таблиці
+uk	spreadsheet	таблицю
+uk	spreadsheet	таблиць
+uk	spreadsheet	таблицях
+uk	spreadsheet	табличка
+uk	spreadsheet	таблички
+uk	spreadsheet	табличку
+uk	spreadsheet	електронна таблиця
+uk	spreadsheet	електронні таблиці
+uk	spreadsheet	електронну таблицю
+uk	spreadsheet	електронних таблиць
+uk	spreadsheet	excel
+uk	spreadsheet	ексель
+uk	presentation	презентація
+uk	presentation	презентації
+uk	presentation	презентацію
+uk	presentation	презентацій
+uk	presentation	презентаціях
+uk	presentation	слайди
+uk	presentation	слайдів
+uk	presentation	powerpoint
+uk	image	картинка
+uk	image	картинки
+uk	image	картинку
+uk	image	картинок
+uk	image	картинках
+uk	image	зображення
+uk	image	зображень
+uk	image	зображеннях
+uk	image	фото
+uk	image	фотографія
+uk	image	фотографії
+uk	image	фотографію
+uk	image	фотографій
+uk	image	фотографіях
+uk	image	фотка
+uk	image	фотки
+uk	image	фотку
+uk	image	фоток
+uk	image	світлина
+uk	image	світлини
+uk	image	світлину
+uk	image	світлин
+uk	audio	аудіо
+uk	audio	музика
+uk	audio	музики
+uk	audio	музику
+uk	audio	пісня
+uk	audio	пісні
+uk	audio	пісню
+uk	audio	пісень
+uk	audio	аудіозапис
+uk	audio	аудіозаписи
+uk	audio	аудіозапису
+uk	audio	аудіозаписів
+uk	audio	аудіофайл
+uk	audio	аудіофайли
+uk	audio	аудіофайлів
+uk	video	відео
+uk	video	відеозапис
+uk	video	відеозаписи
+uk	video	відеозапису
+uk	video	відеозаписів
+uk	video	відеофайл
+uk	video	відеофайли
+uk	video	відеофайлів
+uk	video	відеоролик
+uk	video	відеоролики
+uk	video	відеороликів
+uk	video	фільм
+uk	video	фільми
+uk	video	фільму
+uk	video	фільмів
+uk	video	кіно
+uk	archive	архів
+uk	archive	архіви
+uk	archive	архіву
+uk	archive	архіві
+uk	archive	архівів
+uk	archive	архівах
+uk	code	код
+uk	code	коду
+uk	code	кодом
+uk	code	вихідний код
+uk	code	програмний код
+uk	today	сьогодні
+uk	today	сьогоднішній
+uk	today	сьогоднішня
+uk	today	сьогоднішнє
+uk	today	сьогоднішні
+uk	today	сьогоднішнього
+uk	today	сьогоднішньої
+uk	today	сьогоднішню
+uk	today	сьогоднішніх
+uk	yesterday	вчора
+uk	yesterday	учора
+uk	yesterday	вчорашній
+uk	yesterday	вчорашня
+uk	yesterday	вчорашнє
+uk	yesterday	вчорашні
+uk	yesterday	вчорашнього
+uk	yesterday	вчорашньої
+uk	yesterday	вчорашню
+uk	yesterday	вчорашніх
+uk	yesterday	учорашній
+uk	yesterday	учорашня
+uk	yesterday	учорашнє
+uk	yesterday	учорашні
+uk	yesterday	учорашнього
+uk	yesterday	учорашньої
+uk	yesterday	учорашню
+uk	yesterday	учорашніх
+uk	past_week	минулий тиждень
+uk	past_week	минулого тижня
+uk	past_week	минулому тижні
+uk	past_week	попередній тиждень
+uk	past_week	попереднього тижня
+uk	past_week	останній тиждень
+uk	past_week	останнього тижня
+uk	past_week	за тиждень
+uk	past_week	останні 7 днів
+uk	past_week	останніх 7 днів
+uk	past_week	останні сім днів
+uk	past_week	останніх семи днів
+uk	last_month	минулий місяць
+uk	last_month	минулого місяця
+uk	last_month	минулому місяці
+uk	last_month	попередній місяць
+uk	last_month	попереднього місяця
+uk	month_1	січень
+uk	month_1	січня
+uk	month_1	січні
+uk	month_2	лютий
+uk	month_2	лютого
+uk	month_2	лютому
+uk	month_3	березень
+uk	month_3	березня
+uk	month_3	березні
+uk	month_4	квітень
+uk	month_4	квітня
+uk	month_4	квітні
+uk	month_5	травень
+uk	month_5	травня
+uk	month_5	травні
+uk	month_6	червень
+uk	month_6	червня
+uk	month_6	червні
+uk	month_7	липень
+uk	month_7	липня
+uk	month_7	липні
+uk	month_8	серпень
+uk	month_8	серпня
+uk	month_8	серпні
+uk	month_9	вересень
+uk	month_9	вересня
+uk	month_9	вересні
+uk	month_10	жовтень
+uk	month_10	жовтня
+uk	month_10	жовтні
+uk	month_11	листопад
+uk	month_11	листопада
+uk	month_11	листопаді
+uk	month_12	грудень
+uk	month_12	грудня
+uk	month_12	грудні
+uk	skip	з
+uk	skip	із
+uk	skip	зі
+uk	skip	від
+uk	skip	про
+uk	skip	щодо
+uk	skip	для
+uk	skip	в
+uk	skip	у
+uk	skip	на
+uk	skip	за
+uk	skip	по
+uk	skip	і
+uk	skip	й
+uk	skip	та
+uk	skip	файл
+uk	skip	файли
+uk	skip	файлу
+uk	skip	файлі
+uk	skip	файлів
+uk	skip	файлах
+uk	skip	мій
+uk	skip	моя
+uk	skip	моє
+uk	skip	мої
+uk	skip	мою
+uk	skip	мого
+uk	skip	моєї
+uk	skip	моїх
+uk	skip	всі
+uk	skip	усі
+uk	skip	все
+uk	skip	усе
+uk	skip	всіх
+uk	skip	усіх
+uk	skip	мені
+uk	skip	який
+uk	skip	яка
+uk	skip	яке
+uk	skip	які
+uk	skip	де
+uk	skip	покажи
+uk	skip	показати
+uk	skip	знайди
+uk	skip	знайти
+uk	skip	шукай
+uk	skip	шукати
+uk	skip	будь ласка
+uk	skip	під назвою
+uk	skip	з назвою
+uk	skip	назвою
+uk	skip	створений
+uk	skip	створені
+uk	skip	збережений
+uk	skip	збережені
+uk	skip	змінений
+uk	skip	змінені
+ru	folder	папка
+ru	folder	папки
+ru	folder	папку
+ru	folder	папке
+ru	folder	папок
+ru	folder	папках
+ru	folder	директория
+ru	folder	директории
+ru	folder	директорию
+ru	document	документ
+ru	document	документы
+ru	document	документа
+ru	document	документе
+ru	document	документов
+ru	document	документах
+ru	document	word документ
+ru	document	word документы
+ru	document	документ word
+ru	document	документы word
+ru	pdf	pdf
+ru	pdf	пдф
+ru	pdf	pdf-ка
+ru	pdf	pdf-ки
+ru	pdf	pdf-ку
+ru	pdf	пдфка
+ru	pdf	пдфки
+ru	pdf	пдфку
+ru	pdf	pdf-файл
+ru	pdf	pdf-файлы
+ru	pdf	pdf-файлов
+ru	pdf	pdf-документ
+ru	pdf	pdf-документы
+ru	spreadsheet	таблица
+ru	spreadsheet	таблицы
+ru	spreadsheet	таблицу
+ru	spreadsheet	таблице
+ru	spreadsheet	таблиц
+ru	spreadsheet	таблицах
+ru	spreadsheet	табличка
+ru	spreadsheet	таблички
+ru	spreadsheet	табличку
+ru	spreadsheet	электронная таблица
+ru	spreadsheet	электронные таблицы
+ru	spreadsheet	электронную таблицу
+ru	spreadsheet	электронных таблиц
+ru	spreadsheet	excel
+ru	spreadsheet	эксель
+ru	presentation	презентация
+ru	presentation	презентации
+ru	presentation	презентацию
+ru	presentation	презентаций
+ru	presentation	презентациях
+ru	presentation	слайды
+ru	presentation	слайдов
+ru	presentation	powerpoint
+ru	image	картинка
+ru	image	картинки
+ru	image	картинку
+ru	image	картинок
+ru	image	картинках
+ru	image	изображение
+ru	image	изображения
+ru	image	изображений
+ru	image	изображениях
+ru	image	фото
+ru	image	фотография
+ru	image	фотографии
+ru	image	фотографию
+ru	image	фотографий
+ru	image	фотографиях
+ru	image	фотка
+ru	image	фотки
+ru	image	фотку
+ru	image	фоток
+ru	audio	аудио
+ru	audio	музыка
+ru	audio	музыки
+ru	audio	музыку
+ru	audio	песня
+ru	audio	песни
+ru	audio	песню
+ru	audio	песен
+ru	audio	аудиозапись
+ru	audio	аудиозаписи
+ru	audio	аудиозаписей
+ru	audio	аудиофайл
+ru	audio	аудиофайлы
+ru	audio	аудиофайлов
+ru	video	видео
+ru	video	видеозапись
+ru	video	видеозаписи
+ru	video	видеозаписей
+ru	video	видеофайл
+ru	video	видеофайлы
+ru	video	видеофайлов
+ru	video	видеоролик
+ru	video	видеоролики
+ru	video	видеороликов
+ru	video	фильм
+ru	video	фильмы
+ru	video	фильма
+ru	video	фильмов
+ru	video	кино
+ru	archive	архив
+ru	archive	архивы
+ru	archive	архива
+ru	archive	архиве
+ru	archive	архивов
+ru	archive	архивах
+ru	code	код
+ru	code	кода
+ru	code	кодом
+ru	code	исходный код
+ru	code	программный код
+ru	today	сегодня
+ru	today	сегодняшний
+ru	today	сегодняшняя
+ru	today	сегодняшнее
+ru	today	сегодняшние
+ru	today	сегодняшнего
+ru	today	сегодняшней
+ru	today	сегодняшнюю
+ru	today	сегодняшних
+ru	yesterday	вчера
+ru	yesterday	вчерашний
+ru	yesterday	вчерашняя
+ru	yesterday	вчерашнее
+ru	yesterday	вчерашние
+ru	yesterday	вчерашнего
+ru	yesterday	вчерашней
+ru	yesterday	вчерашнюю
+ru	yesterday	вчерашних
+ru	past_week	прошлая неделя
+ru	past_week	прошлую неделю
+ru	past_week	прошлой недели
+ru	past_week	прошлой неделе
+ru	past_week	предыдущая неделя
+ru	past_week	предыдущую неделю
+ru	past_week	предыдущей недели
+ru	past_week	последняя неделя
+ru	past_week	последнюю неделю
+ru	past_week	последней недели
+ru	past_week	за неделю
+ru	past_week	последние 7 дней
+ru	past_week	последних 7 дней
+ru	past_week	последние семь дней
+ru	past_week	последних семи дней
+ru	last_month	прошлый месяц
+ru	last_month	прошлого месяца
+ru	last_month	прошлом месяце
+ru	last_month	предыдущий месяц
+ru	last_month	предыдущего месяца
+ru	month_1	январь
+ru	month_1	января
+ru	month_1	январе
+ru	month_2	февраль
+ru	month_2	февраля
+ru	month_2	феврале
+ru	month_3	март
+ru	month_3	марта
+ru	month_3	марте
+ru	month_4	апрель
+ru	month_4	апреля
+ru	month_4	апреле
+ru	month_5	май
+ru	month_5	мая
+ru	month_5	мае
+ru	month_6	июнь
+ru	month_6	июня
+ru	month_6	июне
+ru	month_7	июль
+ru	month_7	июля
+ru	month_7	июле
+ru	month_8	август
+ru	month_8	августа
+ru	month_8	августе
+ru	month_9	сентябрь
+ru	month_9	сентября
+ru	month_9	сентябре
+ru	month_10	октябрь
+ru	month_10	октября
+ru	month_10	октябре
+ru	month_11	ноябрь
+ru	month_11	ноября
+ru	month_11	ноябре
+ru	month_12	декабрь
+ru	month_12	декабря
+ru	month_12	декабре
+ru	skip	из
+ru	skip	с
+ru	skip	со
+ru	skip	от
+ru	skip	про
+ru	skip	о
+ru	skip	об
+ru	skip	для
+ru	skip	в
+ru	skip	во
+ru	skip	на
+ru	skip	за
+ru	skip	по
+ru	skip	и
+ru	skip	файл
+ru	skip	файлы
+ru	skip	файла
+ru	skip	файле
+ru	skip	файлов
+ru	skip	файлах
+ru	skip	мой
+ru	skip	моя
+ru	skip	моё
+ru	skip	мои
+ru	skip	мою
+ru	skip	моего
+ru	skip	моей
+ru	skip	моих
+ru	skip	все
+ru	skip	всех
+ru	skip	мне
+ru	skip	который
+ru	skip	которая
+ru	skip	которое
+ru	skip	которые
+ru	skip	где
+ru	skip	покажи
+ru	skip	показать
+ru	skip	найди
+ru	skip	найти
+ru	skip	ищи
+ru	skip	искать
+ru	skip	пожалуйста
+ru	skip	под названием
+ru	skip	с названием
+ru	skip	названием
+ru	skip	созданный
+ru	skip	созданные
+ru	skip	сохранённый
+ru	skip	сохранённые
+ru	skip	изменённый
+ru	skip	изменённые
