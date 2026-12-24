@@ -146,8 +146,9 @@ fn time_of_row(row: &Row) -> Option<i64> {
 
 /// The files whose name matches `text`, best first: by score, then [`time_of`], then name, then
 /// path. A mass ([`MassKey`]) is one hit, its best. At most [`MAX_HITS`], and beside them all that
-/// match among the files at the paths `opened`, which are in no mass. Nothing for a blank text.
-/// `only` leaves out hits, but changes neither the counts nor whether typos are forgiven.
+/// match among the files at the paths `opened`, which are in no mass. A text without a word
+/// ([`has_word`]) matches every file with [`Score::NONE`], so the newest come first. `only` leaves
+/// out hits, but changes neither the counts nor whether typos are forgiven.
 ///
 /// Every word must stand in the name, or start a word there that is written in the other script,
 /// Latin or Cyrillic. Only when no file has them all, one typo in each word of 4 letters or more
@@ -166,9 +167,7 @@ pub fn find<'a>(
     keep: &(dyn Fn(&Entry) -> bool + Sync),
     wanted: &(dyn Fn() -> bool + Sync),
 ) -> Option<Matches<'a>> {
-    let Some(query) = FileQuery::new(text) else {
-        return Some(Best::new(spans, false).finish());
-    };
+    let query = FileQuery::new(text);
     let mut search = Search {
         query: &query,
         typos: false,
@@ -187,11 +186,13 @@ pub fn find<'a>(
 }
 
 /// The score that [`find`] gives each of the files at `paths` for `text` in an index of these files
-/// alone: with typos only when none matches without. Looks at no disk.
+/// alone: with typos only when none matches without, and [`Score::NONE`] for a text without a word.
+/// Looks at no disk.
 pub(crate) fn score_paths(text: &str, paths: &[&Path]) -> Vec<Option<Score>> {
-    let Some(query) = FileQuery::new(text) else {
-        return vec![None; paths.len()];
-    };
+    let query = FileQuery::new(text);
+    if !query.has_word() {
+        return vec![Some(Score::NONE); paths.len()];
+    }
     let score = |typos| -> Vec<Option<Score>> {
         let scores = paths.iter().map(|path| query.score_path(path, typos));
         scores.collect()
@@ -203,6 +204,12 @@ pub(crate) fn score_paths(text: &str, paths: &[&Path]) -> Vec<Option<Score>> {
     score(true)
 }
 
+/// Whether [`find`] reads a word in `text`, for the name or for the folders. Punctuation alone can
+/// be one, as in "++", but a slash is none.
+pub fn has_word(text: &str) -> bool {
+    FileQuery::new(text).has_word()
+}
+
 /// A typed text as [`find`] reads it.
 struct FileQuery {
     name: Query,
@@ -211,20 +218,21 @@ struct FileQuery {
 }
 
 impl FileQuery {
-    /// `None` for a text without a word.
-    fn new(text: &str) -> Option<Self> {
+    fn new(text: &str) -> Self {
         let (folders, name) = match text.rfind(is_separator) {
             Some(end) => (&text[..end], &text[end..]),
             None => ("", text),
         };
         // Only punctuation, as in "~/report" and "../report", names no folder.
         let folders = words(folders).next().map_or("", |_| folders);
-        let query = Self {
+        Self {
             name: Query::new(name.trim_start_matches(is_separator)),
             folders: Query::new(folders),
-        };
-        let is_blank = query.words().next().is_none();
-        (!is_blank).then_some(query)
+        }
+    }
+
+    fn has_word(&self) -> bool {
+        self.words().next().is_some()
     }
 
     fn words(&self) -> impl Iterator<Item = &str> {
@@ -824,10 +832,10 @@ mod tests {
             ("r old/rep", 2),
             ("nowhere/report", 0),
             ("~/report", 2),
-            ("../", 0),
+            ("../", 5),
             ("rprt", 0),
-            ("", 0),
-            ("  ", 0),
+            ("", 5),
+            ("  ", 5),
             ("++", 0),
         ] {
             let hits = all(&index, text);
@@ -1503,7 +1511,7 @@ mod tests {
             };
             assert_eq!(hit.span, expected, "{}", hit.entry.text());
         }
-        assert_eq!(cut(&index, " ", &spans, None, &[]).counts, [0; 4]);
+        assert_eq!(cut(&index, " ", &spans, None, &[]).counts, [4, 1, 1, 4]);
         let one = cut(&index, "plan", &Spans::default(), None, &[]);
         assert_eq!(one.counts, [9]);
         assert_eq!(paths(&one.hits), paths(&matches.hits));
@@ -1890,10 +1898,64 @@ mod tests {
     }
 
     #[test]
+    fn a_text_without_a_word_finds_every_file_the_newest_first() {
+        // Each in a minute of its own, the odd ones in the later half of all times.
+        let total = 2 * MAX_HITS as i64 + 20;
+        let time = |n: i64| 60 * (n / 2 + if n % 2 == 1 { total } else { 0 });
+        let mut files: Vec<_> = (0..total)
+            .map(|n| file(format!("/r/{n}"), time(n)))
+            .collect();
+        files.extend(mass("/r/mass", 30, 2 * total));
+        let index = index("/r", files);
+        let spans = Spans::new(i64::MAX, vec![60 * total, 0]);
+        let counts = [total as usize / 2 + 30, total as usize / 2, 0];
+
+        for text in ["", " ", "/"] {
+            let found = cut(&index, text, &spans, None, &["/r/0"]);
+            assert_eq!(found.counts, counts);
+            assert_eq!(found.hits.len(), MAX_HITS + 1);
+            assert!(found.hits.iter().all(|hit| hit.score == Score::NONE));
+            assert!(
+                found
+                    .hits
+                    .is_sorted_by_key(|hit| Reverse(time_of(&hit.entry)))
+            );
+            let newest = ("/r/mass/plan 29".to_string(), Some(30));
+            assert_eq!(rows(&found)[0], newest);
+            let last = &paths(&found.hits)[MAX_HITS];
+            assert_eq!(last, "/r/0", "opened before, so not cut off");
+        }
+
+        let old = cut(&index, "", &spans, Some(1), &[]);
+        assert_eq!((old.hits.len(), &old.counts[..]), (MAX_HITS, &counts[..]));
+        assert_eq!(paths(&old.hits)[0], format!("/r/{}", total - 2));
+        assert!(old.hits.iter().all(|hit| hit.span == 1));
+
+        let only = Some(Only::Mass(key("/r/mass", 2 * total)));
+        let members = asked(&index, "", only, &[]);
+        assert_eq!(members.hits.len(), 30);
+        assert!(members.hits.iter().all(|hit| hit.mass.is_none()));
+        assert_eq!(members.counts, [total as usize + 30]);
+    }
+
+    #[test]
+    fn without_a_word_every_path_has_the_score_of_no_match() {
+        let known = [Path::new("/r/a.pdf"), Path::new("/r/b/c"), Path::new("/")];
+        for text in ["", "  ", "/", "~/"] {
+            assert_eq!(
+                score_paths(text, &known),
+                [Some(Score::NONE); 3],
+                "{text:?}"
+            );
+        }
+        assert_eq!(score_paths("++", &known), [None; 3], "a word");
+    }
+
+    #[test]
     fn odd_texts_do_not_panic() {
         let index = named(&["a", "++", "🦀🦀🦀🦀🦀", "\u{200e}", " ", "c++ notes", "ж"]);
-        for blank in ["", " ", "\t\n\u{a0}", "/", " // ", "\u{200e}"] {
-            assert!(all(&index, blank).is_empty(), "{blank:?}");
+        for blank in ["", " ", "\t\n\u{a0}", "/", " // ", "~/", "\u{200e}"] {
+            assert_eq!(all(&index, blank).len(), index.len(), "{blank:?}");
         }
         assert_eq!(paths(&all(&index, "++")).len(), 2);
         assert_eq!(all(&index, "🦀").len(), 1);
@@ -1907,7 +1969,6 @@ mod tests {
         }
         for (text, expected) in [
             ("...", &[][..]),
-            ("~/", &[]),
             ("-/-", &[]),
             ("+/+", &["/r/++", "/r/c++ notes"]),
             ("🦀🦀x🦀🦀", &["/r/🦀🦀🦀🦀🦀"]),

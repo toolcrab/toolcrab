@@ -26,6 +26,7 @@ use super::strip::{self, Bar};
 use super::times::{self, Period, Times};
 use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
 use crate::service::files::find::{Only, Spans};
+use crate::service::files::kind::FileKind;
 use crate::service::files::search::{FileResults, FileRow, RecentFiles};
 use crate::service::launcher::{FileOpening, OpenError};
 use crate::{ID, LauncherSettings};
@@ -100,9 +101,15 @@ pub(super) fn end_drag(drag: &WeakEntity<DraggedName>, window: &mut Window, cx: 
 }
 
 impl LauncherModel {
-    /// Asks for the files that match `text`; the number of the request (`FileSearch::ask`).
-    pub fn ask_files(&self, text: &str, spans: &Spans, only: Option<Only>) -> u64 {
-        self.file_search.ask(text, spans, only)
+    /// Asks for the files that match `text`; the number of the request (`FileSearch::ask_kind`).
+    pub fn ask_files(
+        &self,
+        text: &str,
+        spans: &Spans,
+        only: Option<Only>,
+        kind: Option<FileKind>,
+    ) -> u64 {
+        self.file_search.ask_kind(text, spans, only, kind)
     }
 
     /// The last answer, which may be that to another section.
@@ -775,7 +782,7 @@ impl LauncherSection {
             self.answer.mass = self.answer.mass.take().filter(|_| is_same_day);
             self.answer.times = times;
             let (spans, wanted) = (self.answer.times.spans(), self.answer.wanted());
-            self.answer.newest = model.ask_files(&self.query, spans, wanted);
+            self.answer.newest = model.ask_files(&self.query, spans, wanted, self.answer.kind);
         } else if self.wants_recent() {
             let model = self.model.read(cx);
             self.recent_index = model.index.clone();

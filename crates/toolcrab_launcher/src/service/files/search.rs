@@ -15,7 +15,7 @@ use super::super::launcher::Launcher;
 use super::super::rank::weight;
 use super::super::score::Score;
 use super::super::usage::{Usage, Used};
-use super::find::{Hit, MassKey, Only, Spans, find, time_of};
+use super::find::{Hit, MassKey, Only, Spans, find, has_word, time_of};
 use super::kind::FileKind;
 use super::recent::{Reason, Recent, recent};
 use super::service::Files;
@@ -100,10 +100,10 @@ impl FileRow {
     }
 }
 
-/// The answer to one [`FileSearch::ask`].
+/// The answer to one [`FileSearch::ask_kind`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileResults {
-    /// What `ask` returned for it.
+    /// What `ask_kind` returned for it.
     pub generation: u64,
     /// The text asked for, as given.
     pub text: String,
@@ -111,8 +111,11 @@ pub struct FileResults {
     pub spans: Spans,
     /// Which files were asked for; it leaves out rows, but no count.
     pub only: Option<Only>,
+    /// The kind asked for, `None` for every one; files of another are in no row and no count.
+    pub kind: Option<FileKind>,
     /// The best first: by score, then by the weight of its uses as in `rank`, then in the order of
-    /// [`find`]. At most `MAX_HITS`, and beside them all matching files that were opened before.
+    /// [`find`]; for a text without a word the newest first, whatever was used. At most `MAX_HITS`,
+    /// and beside them all matching files that were opened before.
     pub rows: Vec<FileRow>,
     /// For each of `spans` the number of all files in it that match, also of those without a row.
     /// Empty when nothing was asked yet.
@@ -164,6 +167,7 @@ struct Request {
     text: String,
     spans: Spans,
     only: Option<Only>,
+    kind: Option<FileKind>,
 }
 
 /// What the search thread does next.
@@ -200,8 +204,8 @@ struct Inner {
 ///
 /// Only the newest request of each kind counts: it takes the place of one that waits and stops the
 /// work for one before. A typed text comes first: it stops a pick, and no pick stops a search. Only
-/// [`FileSearch::ask`] starts a search and only [`FileSearch::ask_recent`] a pick; new files in the
-/// index do neither.
+/// [`FileSearch::ask_kind`] starts a search and only [`FileSearch::ask_recent`] a pick; new files
+/// in the index do neither.
 pub struct FileSearch {
     launcher: Arc<Launcher>,
     files: Arc<Files>,
@@ -236,19 +240,32 @@ impl FileSearch {
         }
     }
 
-    /// Asks for the files that match `text`, counted by `spans`, with rows for those that `only`
-    /// allows, and returns the generation of this request, larger than any before. Its answer is
-    /// published once, as [`FileSearch::results`], unless a newer request or a stop comes first.
-    /// That of a blank text is empty and is there on return. While the feature is off there is no
-    /// answer.
+    /// [`FileSearch::ask_kind`] for files of every kind.
     pub fn ask(self: &Arc<Self>, text: &str, spans: &Spans, only: Option<Only>) -> u64 {
+        self.ask_kind(text, spans, only, None)
+    }
+
+    /// Asks for the files of `kind`, or of every kind, that match `text`, counted by `spans`, with
+    /// rows for those that `only` allows, and returns the generation of this request, larger than
+    /// any before. Its answer is published once, as [`FileSearch::results`], unless a newer request
+    /// or a stop comes first. A text without a word ([`has_word`]) matches every file; but when
+    /// neither `only` nor `kind` is given, its answer is empty and is there on return. While the
+    /// feature is off there is no answer.
+    pub fn ask_kind(
+        self: &Arc<Self>,
+        text: &str,
+        spans: &Spans,
+        only: Option<Only>,
+        kind: Option<FileKind>,
+    ) -> u64 {
+        let asks_nothing = only.is_none() && kind.is_none() && !has_word(text);
         let mut inner = lock(&self.inner);
         let generation = self.next_generation();
         if !inner.running {
             return generation;
         }
         let (text, spans) = (text.to_string(), spans.clone());
-        if text.trim().is_empty() {
+        if asks_nothing {
             inner.waiting = None;
             inner.results = Arc::new(FileResults {
                 generation,
@@ -256,6 +273,7 @@ impl FileSearch {
                 counts: vec![0; spans.count()],
                 spans,
                 only,
+                kind,
                 rows: Vec::new(),
             });
             drop(inner);
@@ -267,6 +285,7 @@ impl FileSearch {
             text,
             spans,
             only,
+            kind,
         });
         self.wake(&mut inner);
         generation
@@ -281,9 +300,9 @@ impl FileSearch {
     /// Asks for the files to go on with ([`recent`]) and returns the generation of this request,
     /// larger than that of any `ask_recent` before. Its answer is published once, as
     /// [`FileSearch::recent`], also when there is no such file. It is never published when a newer
-    /// `ask_recent` or a stop comes first, and may not be when an [`FileSearch::ask`] with a text
-    /// comes while the files are picked: ask again when they are still wanted. While the feature is
-    /// off there is no answer.
+    /// `ask_recent` or a stop comes first, and may not be when a search is asked for while the
+    /// files are picked: ask again when they are still wanted. While the feature is off there is no
+    /// answer.
     pub fn ask_recent(self: &Arc<Self>) -> u64 {
         let mut inner = lock(&self.inner);
         inner.newest_recent += 1;
@@ -303,8 +322,8 @@ impl FileSearch {
     }
 
     /// Sets the one callback that runs after [`FileSearch::results`] or [`FileSearch::recent`]
-    /// changed: on the search thread, or on that of the caller for a blank text, for
-    /// [`FileSearch::forget`] and at a stop.
+    /// changed: on the search thread, or on that of the caller for an answer that is there on
+    /// return, for [`FileSearch::forget`] and at a stop.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *lock(&self.on_change) = Some(Arc::new(callback));
     }
@@ -448,12 +467,14 @@ impl FileSearch {
             text,
             spans,
             only,
+            kind,
         } = request;
         let (index, gone) = self.index_and_gone();
         let snapshot = self.launcher.snapshot();
         let used = used_files(&snapshot.usage);
         let opened: HashSet<PathBuf> = used.keys().map(|path| path.to_path_buf()).collect();
-        let keep = is_there(&gone);
+        let is_there = is_there(&gone);
+        let keep = |entry: &Entry| kind.is_none_or(|kind| entry.kind() == kind) && is_there(entry);
         let wanted = || {
             #[cfg(test)]
             self.probe.reach(tests::Stage::Searching, generation);
@@ -471,13 +492,15 @@ impl FileSearch {
 
         let hits = matches.hits.iter();
         let mut rows: Vec<_> = hits.map(|hit| FileRow::new(hit, &used)).collect();
-        let now = self.launcher.unix_now();
-        // Stable, so files of equal weight stay in the order of `find`.
-        rows.sort_by_key(|row| {
-            let used = row.used;
-            let weight = used.map_or(0, |used| weight(used.count, used.last_used, now));
-            Reverse((row.score, weight))
-        });
+        if has_word(&text) {
+            let now = self.launcher.unix_now();
+            // Stable, so files of equal weight stay in the order of `find`.
+            rows.sort_by_key(|row| {
+                let used = row.used;
+                let weight = used.map_or(0, |used| weight(used.count, used.last_used, now));
+                Reverse((row.score, weight))
+            });
+        }
         Some(FileResults {
             generation,
             text,
@@ -485,6 +508,7 @@ impl FileSearch {
             counts: matches.counts,
             spans,
             only,
+            kind,
         })
     }
 

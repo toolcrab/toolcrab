@@ -410,7 +410,7 @@ pub fn file_state(
 pub struct FileAnswer {
     /// `FileSearch::results`.
     pub results: Arc<FileResults>,
-    /// What `FileSearch::ask` returned last.
+    /// What `FileSearch::ask_kind` returned last.
     pub newest: u64,
     /// The periods the files are wanted by now.
     pub times: Times,
@@ -419,6 +419,8 @@ pub struct FileAnswer {
     /// The only mass whose files are wanted now, whatever `only` is: that is what is listed again
     /// after it. It counts only while files alone are listed.
     pub mass: Option<ChosenMass>,
+    /// The only kind whose files are wanted now; `None` for every one.
+    pub kind: Option<FileKind>,
     /// The files to go on with, listed alone while the text is blank.
     pub recent: Arc<RecentFiles>,
 }
@@ -462,18 +464,21 @@ impl FileAnswer {
         self.results.generation == self.newest && self.results.text == query && self.is_of_wanted()
     }
 
-    /// Whether it was made for the spans and the files wanted now, for whatever text.
+    /// Whether it was made for the spans, the kind and the files wanted now, for whatever text.
     fn is_of_wanted(&self) -> bool {
-        self.results.spans == *self.times.spans() && self.results.only == self.wanted()
+        self.results.spans == *self.times.spans()
+            && self.results.kind == self.kind
+            && self.results.only == self.wanted()
     }
 
-    /// Whether it was made for this very text and the spans wanted now, but for another choice of
-    /// files: it stands in until the answer for the wanted ones is there. One made for a mass never
-    /// does, as it lacks all other files.
+    /// Whether it was made for this very text and the spans and the kind wanted now, but for
+    /// another period or mass: it stands in until the answer for the wanted ones is there. One made
+    /// for a mass never does, as it lacks all other files.
     fn is_of_other_choice(&self, query: &str) -> bool {
         !matches!(self.results.only, Some(Only::Mass(_)))
             && self.results.text == query
             && self.results.spans == *self.times.spans()
+            && self.results.kind == self.kind
             && self.results.only != self.wanted()
     }
 
@@ -525,9 +530,9 @@ impl FileAnswer {
 
 /// The files shown for `query` under `filter`, in the order of the answer, each with its score for
 /// `query`; among other matches only the first good ones. While `answer` is that of another request
-/// or text, those of its files that match `query` too, but none when it was made for other spans,
-/// or for another text and another choice of files. Of another choice for the same text, those that
-/// are wanted now; for a mass that is the row which stands for it.
+/// or text, those of its files that match `query` too, but none when it was made for other spans
+/// or another kind, or for another text and another choice of files. Of another choice for the same
+/// text, those that are wanted now; for a mass that is the row which stands for it.
 fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'a FileRow, Score)> {
     let is_usable = answer.is_of_wanted() || answer.is_of_other_choice(query);
     if !asks_files(filter, query) || !is_usable {
@@ -2233,6 +2238,44 @@ mod tests {
         cut.only = Some(times.period(1));
         assert!(cut.is_for("rep"));
         assert_eq!(file_rows(&outdated(cut), Filter::Files, "repo").len(), 1);
+    }
+
+    #[test]
+    fn files_of_an_answer_for_another_kind_are_never_shown() {
+        let pdf = Some(FileKind::Pdf);
+        let heading = FileHeading::Time(Period::PastWeek);
+        let of_kind = |made, wanted| {
+            let mut answer = dated(&DATED);
+            Arc::make_mut(&mut answer.results).kind = made;
+            answer.kind = wanted;
+            answer
+        };
+        for (made, wanted) in [
+            (None, None),
+            (pdf, pdf),
+            (None, pdf),
+            (pdf, None),
+            (Some(FileKind::Image), pdf),
+        ] {
+            let is_same = made == wanted;
+            let answer = of_kind(made, wanted);
+            let what = format!("made for {made:?}, wanted {wanted:?}");
+            assert_eq!(answer.is_for("report"), is_same, "{what}");
+            assert_eq!(answer.is_of_wanted(), is_same, "{what}");
+            // Another text, and the same one asked again.
+            for query in ["repor", "report"] {
+                let late = outdated(answer.clone());
+                let rows = file_rows(&late, Filter::Files, query);
+                assert_eq!(rows.is_empty(), !is_same, "{what}");
+            }
+
+            let other_choice = wanting(&answer, Some(Period::PastWeek));
+            assert_eq!(other_choice.is_of_other_choice("report"), is_same, "{what}");
+            let rows = file_rows(&other_choice, Filter::Files, "report");
+            assert_eq!(rows.len(), if is_same { 2 } else { 0 }, "{what}");
+            let count = other_choice.count("report", heading);
+            assert_eq!(count, is_same.then_some(102), "{what}");
+        }
     }
 
     #[test]

@@ -500,6 +500,51 @@ fn measure_time_at_a_million_names() {
     println!("usual {usual:.1?}, slowest {slowest:.1?} ({text})");
 }
 
+#[test]
+#[ignore = "prints numbers for a person to compare; needs --release"]
+fn measure_time_without_a_word() {
+    let far = |number: usize| (number * 7919 % 1_000_003) as i64 * 60;
+    // The first span holds a hundredth of the files, the next the rest of the newer half.
+    let spans = Spans::new(60_000_180, vec![59_400_000, 30_000_000, 0]);
+    let pdf = |entry: &Entry| entry.kind() == FileKind::Pdf;
+    let every = |_: &Entry| true;
+    for (what, index) in [
+        ("20 a folder", in_folders_of(20, |number, _| far(number))),
+        (
+            "one folder",
+            in_folders_of(1_000_000, |number, _| far(number)),
+        ),
+        ("masses of 100", in_folders_of(100, |_, folder| far(folder))),
+        ("one mass", in_folders_of(1_000_000, |_, _| 0)),
+    ] {
+        type Keep<'a> = &'a (dyn Fn(&Entry) -> bool + Sync);
+        let asked: [(&str, &str, Option<Only>, Keep); 5] = [
+            ("the letter a", "a", None, &every),
+            (
+                "the letter a in a short span",
+                "a",
+                Some(Only::Span(0)),
+                &every,
+            ),
+            ("no word, a short span", "", Some(Only::Span(0)), &every),
+            ("no word, a long span", "", Some(Only::Span(1)), &every),
+            ("no word, one kind", "", None, &pdf),
+        ];
+        for (request, text, only, keep) in asked {
+            let mut found = 0;
+            let run = |_| {
+                let (start, opened) = (Instant::now(), HashSet::new());
+                let matches = find(&index, text, &spans, only.as_ref(), &opened, keep, &|| true);
+                let time = start.elapsed();
+                found = matches.unwrap().counts.iter().sum();
+                time
+            };
+            let time = (0..5 * RUNS).map(run).min().unwrap();
+            println!("{what}, {request}: {time:.1?} for {found} matches");
+        }
+    }
+}
+
 /// A million names in folders of `size` files; `date` gives the time of a file by its number and
 /// that of its folder.
 fn in_folders_of(size: usize, date: impl Fn(usize, usize) -> i64) -> FileIndex {
@@ -510,11 +555,11 @@ fn in_folders_of(size: usize, date: impl Fn(usize, usize) -> i64) -> FileIndex {
         let folder = number / size;
         let name = random.phrase(&[&latin], LATIN_ENDS);
         Found {
+            kind: FileKind::of_file(Path::new(&name)),
             path: format!("/r/{folder}/{number} {name}").into(),
             modified: Some(date(number, folder)),
             created: None,
             size: 1,
-            kind: FileKind::Other,
             is_package: false,
             cloud_only: false,
         }

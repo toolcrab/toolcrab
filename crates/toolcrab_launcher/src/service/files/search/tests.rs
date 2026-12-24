@@ -154,6 +154,23 @@ impl Rig {
         results
     }
 
+    /// As [`Rig::ask`], for the files of `kind`.
+    #[track_caller]
+    fn ask_kind(
+        &self,
+        text: &str,
+        spans: &Spans,
+        only: Option<Only>,
+        kind: Option<FileKind>,
+    ) -> Arc<FileResults> {
+        let generation = self.search.ask_kind(text, spans, only.clone(), kind);
+        self.search.probe.wait(Stage::Ended, generation);
+        let results = self.search.results();
+        assert_eq!((results.generation, &*results.text), (generation, text));
+        assert_eq!((&results.only, results.kind), (&only, kind));
+        results
+    }
+
     #[track_caller]
     fn wait_read(&self) {
         wait_for("the folders are read", || {
@@ -618,10 +635,9 @@ fn an_answer_counts_all_and_gives_the_rows_asked_for() {
         assert_eq!(results.counts, all.counts, "{only}");
     }
     assert_eq!(rig.ask("one").counts, [3]);
-    rig.search.ask("", &spans, Some(Only::Span(1)));
+    rig.search.ask("", &spans, None);
     let blank = rig.search.results();
     assert_eq!((&blank.spans, &*blank.counts), (&spans, &[0, 0, 0][..]));
-    assert_eq!(blank.only, Some(Only::Span(1)));
 }
 
 #[test]
@@ -661,6 +677,171 @@ fn of_requests_for_one_text_the_newest_wins() {
             let results = rig.search.results();
             assert_eq!((names(&results), &*results.counts), (rows.to_vec(), counts));
         }
+    }
+}
+
+/// A rig with "note 1.pdf" and "note 2.txt" at its date and "note 3.pdf" ten seconds later, and
+/// spans that hold the last, the other two, and nothing.
+fn of_two_kinds(name: &str) -> (Rig, Spans) {
+    let rig = Rig::new(name, &["a"], &["a/note 1.pdf", "a/note 2.txt"]);
+    rig.add_dated("a/note 3.pdf", DATE + 10);
+    rig.read_again();
+    let date = DATE as i64;
+    (rig, Spans::new(date + 10, vec![date + 1, date]))
+}
+
+const PDF: Option<FileKind> = Some(FileKind::Pdf);
+
+#[test]
+fn only_files_of_the_kind_asked_for_are_found_and_counted() {
+    let (rig, spans) = of_two_kinds("search-kind");
+    for text in ["note", ""] {
+        let pdf = rig.ask_kind(text, &spans, None, PDF);
+        assert_eq!(names(&pdf), ["note 3.pdf", "note 1.pdf"], "{text:?}");
+        assert_eq!(pdf.counts, [1, 1, 0]);
+        let old = rig.ask_kind(text, &spans, Some(Only::Span(1)), PDF);
+        assert_eq!(names(&old), ["note 1.pdf"], "{text:?}");
+        assert_eq!(old.counts, [1, 1, 0]);
+        let none = rig.ask_kind(text, &spans, None, Some(FileKind::Image));
+        assert!(none.rows.is_empty());
+        assert_eq!(none.counts, [0; 3]);
+    }
+    let every = rig.ask_kind("note", &spans, None, None);
+    assert_eq!(names(&every), ["note 3.pdf", "note 1.pdf", "note 2.txt"]);
+    assert_eq!(every.counts, [1, 2, 0]);
+
+    rig.search.forget(&rig.dir.join("a/note 3.pdf"));
+    let left = rig.ask_kind("", &spans, None, PDF);
+    assert_eq!(
+        (names(&left), &*left.counts),
+        (vec!["note 1.pdf"], &[0, 1, 0][..])
+    );
+}
+
+#[test]
+fn a_typo_is_forgiven_when_no_file_of_the_kind_matches_without() {
+    let rig = Rig::new(
+        "search-kind-typo",
+        &["a"],
+        &["a/reprot.txt", "a/report.pdf"],
+    );
+    let spans = Spans::default();
+    let pdf = rig.ask_kind("reprot", &spans, None, PDF);
+    assert_eq!((names(&pdf), &*pdf.counts), (vec!["report.pdf"], &[1][..]));
+    let every = rig.ask_kind("reprot", &spans, None, None);
+    assert_eq!(names(&every), ["reprot.txt"]);
+}
+
+#[test]
+fn a_mass_has_only_files_of_the_kind_asked_for() {
+    let rig = Rig::new("search-kind-mass", &["a"], &["a/note 0.pdf"]);
+    for number in 0..22 {
+        let second = DATE / 60 * 60 + number;
+        rig.add_dated(&format!("a/note {number}.pdf"), second);
+        rig.add_dated(&format!("a/note {number}.txt"), second);
+    }
+    rig.read_again();
+    let spans = Spans::default();
+    for text in ["note", ""] {
+        let pdf = rig.ask_kind(text, &spans, None, PDF);
+        assert_eq!(masses(&pdf), [("note 21.pdf", Some(22))], "{text:?}");
+        assert_eq!(pdf.counts, [22]);
+        let only = Only::Mass(pdf.rows[0].mass.as_ref().unwrap().key.clone());
+        let members = rig.ask_kind(text, &spans, Some(only.clone()), PDF);
+        assert_eq!((members.rows.len(), &*members.counts), (22, &[22][..]));
+        assert!(members.rows.iter().all(|row| row.kind == FileKind::Pdf));
+        let every = rig.ask_kind(text, &spans, Some(only), None);
+        assert_eq!((every.rows.len(), &*every.counts), (44, &[44][..]));
+    }
+}
+
+#[test]
+fn without_a_word_the_newest_is_first_whatever_was_opened() {
+    let (rig, spans) = of_two_kinds("search-no-word-order");
+    rig.open("a/note 1.pdf");
+    let newest_first = ["note 3.pdf", "note 1.pdf"];
+    for text in ["", " ", "/"] {
+        assert_eq!(names(&rig.ask_kind(text, &spans, None, PDF)), newest_first);
+    }
+    let opened_first = ["note 1.pdf", "note 3.pdf"];
+    for text in ["note", "a/"] {
+        assert_eq!(names(&rig.ask_kind(text, &spans, None, PDF)), opened_first);
+    }
+}
+
+#[test]
+fn without_a_word_a_span_alone_is_a_request_too() {
+    let (rig, spans) = of_two_kinds("search-no-word-span");
+    for (only, rows) in [
+        (0, &["note 3.pdf"][..]),
+        (1, &["note 1.pdf", "note 2.txt"]),
+        (2, &[]),
+    ] {
+        let results = rig.ask_cut("", &spans, Some(only));
+        assert_eq!(
+            (names(&results), &*results.counts),
+            (rows.to_vec(), &[1, 2, 0][..])
+        );
+        assert!(results.rows.iter().all(|row| row.score == Score::NONE));
+    }
+}
+
+#[test]
+fn a_text_is_answered_at_once_exactly_when_the_search_reads_no_word_in_it() {
+    let rig = Rig::new("search-no-word", &["a"], &["a/one"]);
+    let mut builder = RootFilesBuilder::new("/r".into(), 9);
+    builder.add([Found {
+        path: "/r/zzz".into(),
+        modified: None,
+        created: None,
+        size: 0,
+        kind: FileKind::Other,
+        is_package: false,
+        cloud_only: false,
+    }]);
+    let index = FileIndex::default().with_part(Arc::new(builder.finish()));
+    for (text, has_word) in [
+        ("", false),
+        (" \t\n", false),
+        ("/", false),
+        (" // ", false),
+        ("~/", false),
+        ("../", false),
+        ("\u{200e}", false),
+        ("++", true),
+        (" - ", true),
+        ("...", true),
+        ("one", true),
+        ("one/", true),
+    ] {
+        let next = rig.search.newest.load(Ordering::Relaxed) + 1;
+        rig.search.probe.hold(Stage::Searching, next);
+        rig.search.ask(text, &Spans::default(), None);
+        let is_answered = rig.search.results().generation == next;
+        rig.search.probe.release();
+        assert_eq!(is_answered, !has_word, "{text:?}");
+
+        let (spans, opened) = (Spans::default(), HashSet::new());
+        let found = find(&index, text, &spans, None, &opened, &|_| true, &|| true);
+        assert_eq!(found.unwrap().hits.is_empty(), has_word, "{text:?}");
+    }
+}
+
+#[test]
+fn a_newer_request_stops_one_without_a_word() {
+    let (rig, spans) = of_two_kinds("search-no-word-newer");
+    for (only, kind) in [(None, PDF), (Some(Only::Span(0)), None)] {
+        rig.take_published();
+        let next = rig.search.newest.load(Ordering::Relaxed) + 1;
+        rig.search.probe.hold(Stage::Searching, next);
+        rig.search.ask_kind("", &spans, only, kind);
+        rig.search.probe.wait(Stage::Searching, next);
+        let last = rig.search.ask("note 2", &spans, None);
+        rig.search.probe.release();
+        rig.search.probe.wait(Stage::Ended, last);
+        assert!(!rig.search.probe.has_reached(Stage::Found, next));
+        assert_eq!(rig.take_published(), [last]);
+        assert_eq!(names(&rig.search.results()), ["note 2.txt"]);
     }
 }
 
