@@ -1392,6 +1392,17 @@ impl Render for LauncherSection {
             .scrollbar()
             .flex_1()
             .min_h_0();
+        let body = match self.has_pane() {
+            true => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap(px(logic::PANE_GAP))
+                .child(body.min_w_0())
+                .child(self.render_pane(cx))
+                .into_any_element(),
+            false => body.into_any_element(),
+        };
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.step(Step::Left, cx)))

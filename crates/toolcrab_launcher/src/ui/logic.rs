@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use toolcrab_ui::feature::Action;
 use toolcrab_ui::phrase::Mic;
-use toolcrab_ui::{Lucide, Presentation, i18n, key, t, tokens};
+use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
 
 use super::card;
 use super::times::{Period, Times};
@@ -45,6 +45,9 @@ pub const CHIP_HEIGHT: f32 = 28.0;
 /// The strip of times, the same with bars or without: a full bar, the gap and the name under it,
 /// and the padding of the button around them.
 pub const STRIP_HEIGHT: f32 = BAR_HEIGHT + BAR_GAP + BAR_NAME_LINE + 2.0 * BAR_PADDING;
+/// The pane of the selected file beside the list, and the gap between them.
+pub const PANE_WIDTH: f32 = 288.0;
+pub const PANE_GAP: f32 = 12.0;
 /// The bar with the most matches.
 pub const BAR_HEIGHT: f32 = 28.0;
 pub const BAR_GAP: f32 = 4.0;
@@ -880,12 +883,14 @@ pub fn phrase_height(lines: usize) -> f32 {
     lines as f32 * PHRASE_LINE_HEIGHT
 }
 
-/// What the row of a file shows beside the path of its folder.
+/// What the row of a file shows beside the path of its folder, or what the pane beside the list
+/// tells of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileText {
     /// The name of the file; of a mass that of its folder.
     pub name: String,
-    /// How many files a mass has, or why and when a file is one to go on with, in words.
+    /// In words: how many files a mass has; in a row why and when a file is one to go on with; in
+    /// the pane its date and size, or that it is still in the cloud.
     pub note: Option<String>,
 }
 
@@ -906,6 +911,32 @@ impl FileText {
         }
     }
 
+    /// That of `file`, the one of `tile`, in the pane; `offset` as for [`times::today`].
+    ///
+    /// [`times::today`]: super::times::today
+    pub fn in_pane(tile: &Tile, file: &FileRow, offset: impl Fn(i64) -> i32, locale: &str) -> Self {
+        if tile.mass().is_some() {
+            return Self::of(tile, file, None, locale);
+        }
+        let note = match file.is_cloud_only {
+            true => Some(i18n::text_in(
+                locale,
+                key!("launcher.section.in_cloud"),
+                &[],
+            )),
+            false => {
+                let date = file.time.and_then(|time| date_text(time, offset));
+                let parts: Vec<String> =
+                    date.into_iter().chain(file.size.map(i18n::bytes)).collect();
+                (!parts.is_empty()).then(|| parts.join(" · "))
+            }
+        };
+        Self {
+            name: file.name.clone(),
+            note,
+        }
+    }
+
     /// What assistive tools read.
     pub fn label(&self) -> String {
         match &self.note {
@@ -913,6 +944,14 @@ impl FileText {
             None => self.name.clone(),
         }
     }
+}
+
+/// The local date of `time`, in seconds since 1970; `None` before that year.
+fn date_text(time: i64, offset: impl Fn(i64) -> i32) -> Option<String> {
+    let milliseconds = u64::try_from(time).ok()?.saturating_mul(1000);
+    let day = calendar::local_day(milliseconds, offset(time));
+    let (year, month, day) = (day >= 0).then(|| calendar::civil_from_days(day))?;
+    Some(calendar::date_text(year, month, day))
 }
 
 /// That a file was opened, changed or added so many `seconds` ago, in `locale`.
@@ -2900,6 +2939,53 @@ mod tests {
         let (alone, ..) = only_row(&answer, Filter::All, "en");
         let offer = Some((PathBuf::from("/d/report 7.png"), false));
         assert_eq!(drag_offer(&alone, false), offer);
+    }
+
+    #[test]
+    fn the_pane_tells_the_date_a_file_stands_under_and_its_size() {
+        const DAY: i64 = 86_400;
+        const KYIV: i32 = 2 * 3600;
+        let note = |change: &dyn Fn(&mut FileRow), offset: i32| {
+            let mut row = file("report", "report");
+            (row.modified, row.created) = (Some(DAY), Some(20_000 * DAY));
+            (row.time, row.size) = (row.created, Some(3 << 29));
+            change(&mut row);
+            let text = FileText::in_pane(&file_tile(&row), &row, |_| offset, "en");
+            assert_eq!(text.name, "report");
+            text.note
+        };
+        let says = |text: &str| Some(text.to_string());
+        assert_eq!(note(&|_| {}, 0), says("2024-10-04 · 1.5 GB"));
+        assert_eq!(note(&|_| {}, -1), says("2024-10-03 · 1.5 GB"));
+        let late = |row: &mut FileRow| row.time = Some(20_001 * DAY - 3600);
+        assert_eq!(note(&late, 0), says("2024-10-04 · 1.5 GB"));
+        assert_eq!(note(&late, KYIV), says("2024-10-05 · 1.5 GB"));
+        assert_eq!(note(&|row| row.size = None, 0), says("2024-10-04"));
+        assert_eq!(note(&|row| row.time = None, 0), says("1.5 GB"));
+        assert_eq!(note(&|row| row.time = Some(-1), KYIV), says("1.5 GB"));
+        assert_eq!(note(&|row| row.time = Some(0), -3600), says("1.5 GB"));
+        let unknown = |row: &mut FileRow| (row.time, row.size) = (None, None);
+        assert_eq!(note(&unknown, 0), None);
+        assert_eq!(
+            note(&|row| row.is_cloud_only = true, 0),
+            says("Still in the cloud")
+        );
+    }
+
+    #[test]
+    fn the_pane_tells_of_a_mass_what_its_row_does() {
+        let answer = mass_answer("/d/clone", 214);
+        let (tile, row_text, _) = only_row(&answer, Filter::Files, "en");
+        let TileKind::File(file) = &tile.kind else {
+            panic!("no file: {tile:?}")
+        };
+        let text = FileText::in_pane(&tile, file, |_| 0, "en");
+        assert_eq!(text, row_text);
+        assert_eq!(text.name, "clone");
+        let (tile, ..) = only_row(&answer, Filter::All, "en");
+        let text = FileText::in_pane(&tile, file, |_| 0, "en");
+        assert_eq!(text.name, "report 7.png", "a plain file among all matches");
+        assert_eq!(text.note.as_deref(), Some("1970-01-01 · 2 B"));
     }
 
     #[test]

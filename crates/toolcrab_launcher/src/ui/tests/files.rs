@@ -32,6 +32,8 @@ impl Drop for FileRig {
 }
 
 const REPORTS: [&str; 2] = ["Report one.txt", "Report two.txt"];
+/// The section's size in a launcher window of 640 × 524 points.
+const CENTRE: gpui::Size<Pixels> = size(px(616.0), px(500.0));
 /// A good match of "report" and a weak one.
 const FEW_APPS: [(&str, &str); 3] = [
     ("good", "Reports"),
@@ -60,6 +62,26 @@ impl FileRig {
         stuck: bool,
         cx: &mut TestAppContext,
     ) -> Self {
+        Self::open_as(name, apps, on, stuck, Presentation::Window, cx)
+    }
+
+    /// [`Self::open`] in the launcher window, as wide as the section is there.
+    fn open_centre(name: &str, stuck: bool, cx: &mut TestAppContext) -> Self {
+        let mut rig = Self::open_as(name, &FEW_APPS, true, stuck, Presentation::Centre, cx);
+        rig.rig.window.simulate_resize(CENTRE);
+        rig.redraw();
+        assert_eq!(rig.view(|view| view.width.get()), f32::from(CENTRE.width));
+        rig
+    }
+
+    fn open_as(
+        name: &str,
+        apps: &[(&'static str, &'static str)],
+        on: bool,
+        stuck: bool,
+        presentation: Presentation,
+        cx: &mut TestAppContext,
+    ) -> Self {
         cx.executor().allow_parking();
         let (disk, dir) = (FakeDisk::default(), TempDir::new(&format!("{name}-files")));
         if stuck {
@@ -78,8 +100,8 @@ impl FileRig {
         files.start();
         let settings = settings(on, &[&docs]);
         let system = FakeSystem::new(apps);
-        let (shown, files_too) = (Presentation::Window, files.clone());
-        let mut rig = Rig::open_with(name, system, files_too, settings, shown, cx);
+        let files_too = files.clone();
+        let mut rig = Rig::open_with(name, system, files_too, settings, presentation, cx);
         let search = rig.window.read(|cx| rig.model.read(cx).file_search.clone());
         search.start();
         rig.work();
@@ -3468,4 +3490,262 @@ fn a_picture_that_came_wakes_the_observers_of_the_model(cx: &mut TestAppContext)
     rig.window.read(|cx| model.read(cx).forget_picture());
     assert!(rig.window.read(|cx| model.read(cx).picture()).is_none());
     assert!(ask(&mut rig) > asked);
+}
+
+const PANE: &str = "launcher-pane";
+const PANE_ICON: &str = "launcher-pane-icon";
+const PANE_NAME: &str = "launcher-pane-name";
+
+/// The local date of `time`, in seconds since 1970.
+fn date(time: u64) -> String {
+    let offset = toolcrab_platform::utc_offset(time as i64);
+    let day = toolcrab_ui::calendar::local_day(time * 1000, offset);
+    let (year, month, day) = toolcrab_ui::calendar::civil_from_days(day);
+    toolcrab_ui::calendar::date_text(year, month, day)
+}
+
+impl FileRig {
+    /// Where the pane, the box of its picture, its name and its note are drawn.
+    #[track_caller]
+    fn pane(&mut self) -> [Bounds<Pixels>; 4] {
+        let parts = [
+            PANE,
+            "launcher-pane-picture",
+            PANE_NAME,
+            "launcher-pane-note",
+        ];
+        parts.map(|part| self.bounds(part).expect(part))
+    }
+
+    /// The name and the note the pane shows, and none while it is blank.
+    #[track_caller]
+    fn pane_text(&mut self) -> Option<(String, Option<String>)> {
+        let view = self.rig.view.clone();
+        let content = (self.rig.window).read(|cx| view.read(cx).pane_content(cx));
+        assert_eq!(self.bounds(PANE_ICON).is_some(), content.is_some());
+        content.map(|(_, text)| (text.name, text.note))
+    }
+}
+
+#[gpui::test]
+fn the_pane_has_its_room_only_under_files_with_the_search_on(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_centre("launcher-pane-room", false, cx);
+    let docs = rig.dir.join("docs");
+    assert_eq!(rig.bounds(PANE), None, "at the opening");
+    rig.rig.click_chip(Filter::Files);
+    let blank = rig.pane();
+    rig.rig.window.simulate_input("report");
+    rig.wait_titles(&REPORTS);
+    assert_ne!(rig.pane(), blank, "the strip stands over it");
+
+    for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+        rig.rig.click_chip(filter);
+        assert_eq!(rig.bounds(PANE), None, "{filter:?}");
+    }
+    rig.rig.click_chip(Filter::Files);
+    rig.pane();
+    rig.set(false, &[&docs]);
+    assert_eq!(rig.bounds(PANE), None, "the search off");
+    rig.set(true, &[]);
+    assert_eq!(rig.bounds(PANE), None, "no folder");
+    rig.set(true, &[&docs]);
+    rig.pane();
+}
+
+#[gpui::test]
+fn the_pane_has_its_room_while_the_folders_are_read_for_the_first_time(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_centre("launcher-pane-reading", true, cx);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("report");
+    let reading = Some(StateLine::ReadingFolders);
+    rig.wait("the reading", |rig| rig.rig.line() == reading);
+    let before = rig.pane();
+    assert_eq!(rig.pane_text(), None);
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait_titles(&REPORTS);
+    assert_eq!(rig.pane(), before);
+    assert_eq!(rig.pane_text().expect("a file").0, REPORTS[0]);
+}
+
+#[gpui::test]
+fn the_main_window_has_no_pane(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-pane-window", &FEW_APPS, true, false, cx);
+    rig.rig.window.simulate_resize(CENTRE);
+    rig.list_two_times();
+    assert_eq!(rig.bounds(PANE), None);
+    let row = rig.drawn(NEW, "").expect("drawn");
+    assert_eq!(row.size.width, CENTRE.width);
+}
+
+#[gpui::test]
+fn the_pane_stands_right_of_the_list_under_the_strip(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_centre("launcher-pane-place", false, cx);
+    rig.rig.click_chip(Filter::Files);
+    let chips = rig.rig.chip(Filter::Files);
+    assert_eq!(rig.pane()[0].top(), chips.bottom() + px(tokens::GAP));
+
+    rig.list_two_times();
+    let strip = rig.strip();
+    assert_eq!((strip.left(), strip.right()), (px(0.0), CENTRE.width));
+    let [pane, picture, name, note] = rig.pane();
+    assert_eq!(pane.size.width, px(logic::PANE_WIDTH));
+    assert_eq!(pane.right(), CENTRE.width);
+    assert_eq!(pane.top(), strip.bottom() + px(tokens::GAP));
+    assert_eq!(pane.bottom(), CENTRE.height);
+    let row = rig.drawn(NEW, "").expect("drawn");
+    assert_eq!(row.left(), px(0.0));
+    assert_eq!(row.right(), pane.left() - px(logic::PANE_GAP));
+    assert_eq!(row.top(), pane.top() + px(logic::HEADING_HEIGHT));
+
+    assert_eq!((picture.top(), note.bottom()), (pane.top(), pane.bottom()));
+    assert_eq!(picture.size.width, pane.size.width);
+    assert!(picture.bottom() < name.top() && name.bottom() < note.top());
+    let icon = rig.bounds(PANE_ICON).expect("drawn");
+    assert_eq!(icon.center(), picture.center());
+
+    assert_eq!(rig.view(|view| view.width.get()), f32::from(CENTRE.width));
+    let (height, plain, chip_rows) = rig.view(|view| {
+        let (rows, layout) = (view.rows.keys(), view.layout);
+        let plain = logic::section_height(rows, layout, view.chip_rows, true, 0);
+        (view.height(), plain, view.chip_rows)
+    });
+    assert_eq!((height, chip_rows), (plain, 1));
+}
+
+/// The list must end where the pane does: a row that is cut there is reached by scrolling.
+#[gpui::test]
+fn the_list_beside_the_pane_is_as_high_as_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_centre("launcher-pane-scroll", false, cx);
+    for minute in 0..15 {
+        rig.make_newer(&format!("Report {minute}.txt"), minute);
+    }
+    rig.refresh_folders();
+    rig.settle_disk();
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| {
+        rig.is_answered(None) && rig.titles().len() == 15 + REPORTS.len()
+    });
+    let last = rig.titles().pop().unwrap();
+    for _ in 1..rig.titles().len() {
+        rig.rig.keys("down");
+    }
+    assert_eq!(rig.selected(), last);
+    let row = rig.drawn(&last, "").expect("drawn");
+    let bottom = rig.pane()[0].bottom();
+    assert_eq!((row.bottom(), bottom), (CENTRE.height, CENTRE.height));
+    assert_eq!(rig.pane_text().expect("a file").0, last);
+}
+
+#[gpui::test]
+fn no_answer_moves_the_pane_or_the_list_beside_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_centre("launcher-pane-shift", false, cx);
+    rig.rig.click_chip(Filter::Files);
+    rig.type_held_back("report");
+    let room = rig.pane();
+    rig.let_through();
+    assert_eq!(rig.titles(), REPORTS);
+    assert_eq!(rig.pane(), room, "the first answer");
+
+    rig.rig.keys("escape");
+    rig.list_two_times();
+    let first = rig.drawn(NEW, "").expect("drawn");
+    assert_eq!(rig.pane(), room);
+    rig.type_held_back("report ");
+    assert_eq!(rig.drawn(NEW, ""), Some(first), "before the answer");
+    assert_eq!(rig.pane(), room, "before the answer");
+    rig.let_through();
+    assert_eq!(rig.drawn(NEW, ""), Some(first), "after the answer");
+    assert_eq!(rig.pane(), room, "after the answer");
+
+    rig.type_held_back("reportless");
+    assert_eq!(rig.pane(), room);
+    rig.let_through();
+    assert!(rig.titles().is_empty());
+    assert_eq!(rig.pane(), room, "without a match");
+    assert_eq!(rig.pane_text(), None);
+}
+
+#[gpui::test]
+fn the_pane_tells_of_the_selected_file_and_no_text_moves_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_centre("launcher-pane-text", false, cx);
+    let docs = rig.dir.join("docs");
+    let long = format!("Report {}.txt", "of a long name ".repeat(14));
+    let folder = "Report folder";
+    std::fs::create_dir(docs.join(folder)).unwrap();
+    let modified = std::fs::metadata(docs.join(folder)).unwrap().modified();
+    let made = modified.unwrap().duration_since(std::time::UNIX_EPOCH);
+    std::fs::write(docs.join(NEW), [0; 2048]).unwrap();
+    rig.make_newest(&long);
+    let file = std::fs::File::options().write(true).open(docs.join(NEW));
+    let newest = std::time::UNIX_EPOCH + Duration::from_secs(4_100_000_000);
+    file.unwrap().set_modified(newest).unwrap();
+    rig.refresh_folders();
+    rig.settle_disk();
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| {
+        rig.is_answered(None) && rig.titles().len() == 5
+    });
+    rig.settle();
+    rig.mark_in_cloud(REPORTS[1]);
+
+    let notes = [
+        (NEW, format!("{} · 2 KB", date(4_100_000_000))),
+        (&long, format!("{} · 0 B", date(4_100_000_000))),
+        (REPORTS[0], format!("{} · 0 B", date(4_000_000_000))),
+        (REPORTS[1], t!("launcher.section.in_cloud")),
+        (folder, date(made.unwrap().as_secs())),
+    ];
+    let room = rig.pane();
+    for (index, title) in rig.titles().into_iter().enumerate() {
+        if index > 0 {
+            rig.rig.keys("down");
+        }
+        let (_, note) = notes.iter().find(|(name, _)| *name == title).unwrap();
+        assert_eq!(rig.pane_text(), Some((title.clone(), Some(note.clone()))));
+        assert_eq!(rig.pane(), room, "{title}");
+        let text = rig.bounds("launcher-pane-name-text").expect("drawn");
+        let line = room[2].size.height / 2.0;
+        let lines = if title == long { 2.0 } else { 1.0 };
+        assert_eq!(text.size.height, line * lines, "{title}");
+    }
+}
+
+#[gpui::test]
+fn the_pane_tells_of_a_mass_of_files_what_its_row_does(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_centre("launcher-pane-mass", false, cx);
+    let best = rig.list_mass("clone");
+    rig.mark_in_cloud(&best);
+    rig.select(&best);
+    let number = format!("{MASS} files");
+    assert_eq!(rig.pane_text(), Some(("clone".into(), Some(number))));
+}
+
+#[gpui::test]
+fn the_pane_takes_neither_the_keyboard_nor_a_click(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_centre("launcher-pane-keys", false, cx);
+    rig.list_two_times();
+    for part in rig.pane() {
+        rig.rig.window.update(|window, cx| window.blur(cx));
+        assert!(!rig.rig.field_focused());
+        rig.click_at(part.center());
+        assert!(rig.rig.field_focused());
+    }
+    assert_eq!(rig.called(FileCall::Look), [""; 0]);
+    assert_eq!(rig.selected(), NEW);
+    assert_eq!(rig.rig.closed.get(), 0);
+
+    let to_heading = rig.tabs_to_heading();
+    rig.rig.keys(&format!("{to_heading}enter"));
+    rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
+
+    // Nothing is listed, so past the chips and the refresh button only the pane could stop it.
+    rig.type_held_back("reportless");
+    rig.let_through();
+    rig.pane();
+    rig.rig.keys(&["tab"; Filter::ALL.len() + 1].join(" "));
+    assert!(!rig.rig.field_focused());
+    rig.rig.keys("tab");
+    assert!(rig.rig.field_focused());
 }

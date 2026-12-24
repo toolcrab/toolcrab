@@ -15,10 +15,11 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_platform::utc_offset;
-use toolcrab_ui::{Lucide, host, i18n, key, labelled_icon_button, t, tokens};
+use toolcrab_ui::{Lucide, Presentation, host, i18n, key, labelled_icon_button, t, tokens};
 
 use super::logic::{
-    self, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Layout, Row, Tile, TileKind,
+    self, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Filter, Layout, Row, Tile,
+    TileKind,
 };
 use super::strip::{self, Bar};
 use super::times::{self, Period, Times};
@@ -32,6 +33,9 @@ const KIND_ICON_SIZE: f32 = 24.0;
 const CLOUD_SIZE: f32 = 16.0;
 const REVEAL_SIZE: f32 = 28.0;
 const FOLDER_LINE: f32 = 14.0;
+const PANE_ICON_SIZE: f32 = 48.0;
+const PANE_NAME_LINE: f32 = 18.0;
+const PANE_NAME_LINES: usize = 2;
 const DRAGGED_WIDTH: f32 = 240.0;
 /// Wide enough to hit under a short name.
 const BAR_MIN_WIDTH: f32 = 48.0;
@@ -576,6 +580,86 @@ impl LauncherSection {
                 .children(bars)
                 .into_any_element()
         })
+    }
+
+    /// Whether the pane of the selected file has its room beside the list: never by what an answer
+    /// holds or what is selected, so that neither moves the list.
+    pub(super) fn has_pane(&self) -> bool {
+        self.presentation == Presentation::Centre
+            && self.filter == Filter::Files
+            && matches!(self.file_state, FileState::Reading | FileState::Ready)
+    }
+
+    /// The icon and the text of the pane; `None` while no file is selected.
+    pub(super) fn pane_content(&self, cx: &App) -> Option<(Lucide, FileText)> {
+        let tile = self.tiles.get(self.selected)?;
+        let TileKind::File(file) = &tile.kind else {
+            return None;
+        };
+        let text = FileText::in_pane(tile, file, utc_offset, &super::shown_locale(cx));
+        Some((logic::row_icon(tile, file), text))
+    }
+
+    /// The pane of the selected file. Each part keeps its place whatever is selected. It has no
+    /// role and no label: assistive tools read the row, and would read the file twice.
+    pub(super) fn render_pane(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (icon, text) = self.pane_content(cx).unzip();
+        let (name, note) = text.map(|text| (text.name, text.note)).unzip();
+        let icon = icon.map(|icon| {
+            div().debug_selector(|| "launcher-pane-icon".into()).child(
+                Icon::from(icon)
+                    .size(px(PANE_ICON_SIZE))
+                    .text_color(theme.muted_foreground),
+            )
+        });
+        let picture = h_flex()
+            .debug_selector(|| "launcher-pane-picture".into())
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .justify_center()
+            .children(icon);
+        let whole = name.clone();
+        let name = div()
+            .debug_selector(|| "launcher-pane-name".into())
+            .id("launcher-pane-name")
+            .flex_none()
+            .h(px(PANE_NAME_LINES as f32 * PANE_NAME_LINE))
+            .line_height(px(PANE_NAME_LINE))
+            .text_size(px(tokens::TEXT_BODY))
+            .overflow_hidden()
+            .children(name.map(|name| {
+                div()
+                    .debug_selector(|| "launcher-pane-name-text".into())
+                    .line_clamp(PANE_NAME_LINES)
+                    .text_ellipsis()
+                    .child(name)
+            }))
+            .when_some(whole, |this, whole| {
+                this.tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(&whole)).build(window, cx)
+                })
+            });
+        let note = div()
+            .debug_selector(|| "launcher-pane-note".into())
+            .flex_none()
+            .h(px(FOLDER_LINE))
+            .line_height(px(FOLDER_LINE))
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_color(theme.muted_foreground)
+            .truncate()
+            .children(note.flatten());
+        v_flex()
+            .debug_selector(|| "launcher-pane".into())
+            .flex_none()
+            .w(px(logic::PANE_WIDTH))
+            .min_h_0()
+            .gap(px(tokens::GAP))
+            .child(picture)
+            .child(name)
+            .child(note)
     }
 
     /// Gives each of `bars` its focus, and scrolls the one that got the keyboard or was chosen into
