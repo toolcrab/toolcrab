@@ -1831,7 +1831,9 @@ impl FileRig {
         self.settle_disk();
         self.rig.click_chip(Filter::Files);
         self.rig.window.simulate_input("report");
-        self.wait("the mass", |rig| rig.mass().is_some());
+        self.wait("the mass", |rig| {
+            rig.is_answered(None) && rig.mass().is_some()
+        });
         self.settle();
         self.rig.advance(OPEN_GUARD);
         assert_eq!(self.titles().len(), 1 + REPORTS.len());
@@ -1877,7 +1879,8 @@ fn a_mass_of_files_has_its_number_and_no_cloud_and_is_a_plain_file_under_all(
     rig.rig.click_chip(Filter::All);
     rig.wait("all matches", |rig| {
         let titles = rig.titles();
-        titles.contains(&"Reports".into()) && titles.contains(&best)
+        let has_both = titles.contains(&"Reports".into()) && titles.contains(&best);
+        rig.is_answered(None) && has_both
     });
     assert_eq!(rig.mass(), None);
     rig.mark_in_cloud(&best);
@@ -2101,13 +2104,19 @@ fn enter_and_a_click_on_a_file_of_a_spread_mass_open_it(cx: &mut TestAppContext)
     rig.wait("the end", |rig| !rig.is_opening());
 
     // A file that was opened has a row of its own.
-    rig.wait("the use", |rig| rig.is_used(&second));
+    rig.wait("the use", |rig| {
+        // The thread of the file may hand the use over only now.
+        rig.rig.work();
+        rig.is_used(&second)
+    });
     rig.rig.window.simulate_input("report");
     let row = |view: &LauncherSection| {
         let tile = view.tiles.iter().find(|tile| tile.mass().is_some())?;
         (tile.mass()?.count == MASS - 1).then(|| tile.title.clone())
     };
-    rig.wait("the others", |rig| rig.view(row).is_some());
+    rig.wait("the others", |rig| {
+        rig.is_answered(None) && rig.view(row).is_some()
+    });
     rig.rig.advance(OPEN_GUARD);
     let best = rig.view(row).unwrap();
     rig.click_file(&best);
@@ -2416,6 +2425,8 @@ fn the_files_to_go_on_with_stand_under_continue_and_enter_opens_the_first(cx: &m
     assert_eq!(rig.called(FileCall::Open), [REPORTS[0]]);
     let key = file_key(&rig.dir.join("docs").join(REPORTS[0])).unwrap();
     rig.wait("the use", |rig| {
+        // The thread of the file may hand the use over only now.
+        rig.rig.work();
         let model = rig.rig.model.clone();
         let snapshot = |cx: &App| model.read(cx).launcher.snapshot();
         rig.rig.window.read(snapshot).usage.get(&key).is_some()
