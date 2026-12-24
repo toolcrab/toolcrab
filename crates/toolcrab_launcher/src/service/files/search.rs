@@ -321,15 +321,7 @@ impl FileSearch {
             if !inner.running {
                 return;
             }
-            let index = self.files.index();
-            // A chosen folder inside another one has a part of its own only when the walk of the
-            // outer one does not enter it.
-            let part = index
-                .parts()
-                .iter()
-                .filter(|part| path.starts_with(part.root()))
-                .max_by_key(|part| part.root().components().count());
-            let part = part.map(Arc::downgrade).unwrap_or_default();
+            let part = self.files.part_around(path);
             let known = inner.gone.insert(path.to_path_buf(), part);
             // The row of a mass may still show a file that is known to be gone.
             let has_row = known.is_none() && inner.results.rows.iter().any(|row| row.path == path);

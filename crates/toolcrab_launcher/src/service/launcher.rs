@@ -20,8 +20,9 @@ use super::{Item, SourceId, action_key, file_key};
 pub const FRESH: Duration = Duration::from_secs(30);
 
 /// The clock and the OS calls. All but `now` block: only the service thread calls `apps` and
-/// `launch`, and only the thread of a file opening the others. A system that does not implement
-/// those neither opens nor shows any file.
+/// `launch`, only the thread of [`Pictures`](super::files::preview::Pictures) `is_cloud_only` and
+/// `picture`, and only the thread of a file opening the others. A system that does not implement
+/// those about files neither opens nor shows any, nor gives a picture.
 pub trait System: Send + Sync {
     fn now(&self) -> SystemTime;
     /// The installed apps, in any order.
@@ -39,6 +40,16 @@ pub trait System: Send + Sync {
     /// Shows `path` in the file manager.
     fn reveal(&self, _path: &Path) -> Result<()> {
         anyhow::bail!("shows no files")
+    }
+    /// Whether the content of `path` is still in the cloud, without downloading it; an error of
+    /// kind `NotFound` when it is gone.
+    fn is_cloud_only(&self, _path: &Path) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// A PNG of `path` that fits in `width` × `height` points at `scale` pixels per point. May
+    /// download the file.
+    fn picture(&self, _path: &Path, _width: f64, _height: f64, _scale: f64) -> Result<Vec<u8>> {
+        anyhow::bail!("gives no pictures")
     }
 }
 
@@ -68,6 +79,14 @@ impl System for RealSystem {
 
     fn reveal(&self, path: &Path) -> Result<()> {
         toolcrab_platform::reveal_in_file_manager(path)
+    }
+
+    fn is_cloud_only(&self, path: &Path) -> io::Result<bool> {
+        std::fs::metadata(path).map(|file| toolcrab_platform::is_cloud_only_by_path(&file))
+    }
+
+    fn picture(&self, path: &Path, width: f64, height: f64, scale: f64) -> Result<Vec<u8>> {
+        toolcrab_platform::file_thumbnail(path, width, height, scale)
     }
 }
 
@@ -197,6 +216,11 @@ impl Launcher {
             on_change: Mutex::default(),
             is_deleted: OnceLock::new(),
         }
+    }
+
+    /// For the calls that need no run of the service.
+    pub(crate) fn system(&self) -> &dyn System {
+        &*self.system
     }
 
     /// The current state; cheap (a shared pointer). It does not change: take a new one after
@@ -600,7 +624,14 @@ pub(crate) mod tests {
         pub held: bool,
         /// The answer about every file: it runs, or the kind of the error.
         pub file_runs: Option<io::Result<bool>>,
-        /// Why no file is opened or shown.
+        /// The answer about every file: it is in the cloud, or the kind of the error.
+        pub file_in_cloud: Option<io::Result<bool>>,
+        /// The calls for a picture under way, and the most there were at once.
+        pub pictures: usize,
+        pub most_pictures: usize,
+        /// The thread of each call for a picture.
+        pub picture_threads: Vec<(thread::ThreadId, Option<String>)>,
+        /// Why no file is opened or shown and none has a picture.
         pub file_refusal: Option<&'static str>,
         /// The calls about files, those that failed too.
         pub file_calls: Vec<(FileCall, PathBuf)>,
@@ -615,6 +646,8 @@ pub(crate) mod tests {
         Look,
         Open,
         Reveal,
+        Cloud,
+        Picture,
     }
 
     pub(crate) const START: u64 = 1_800_000_000;
@@ -687,14 +720,7 @@ pub(crate) mod tests {
         }
 
         fn file_runs(&self, path: &Path) -> io::Result<bool> {
-            match &self.file_call(FileCall::Look, path).file_runs {
-                None => Ok(false),
-                Some(Ok(runs)) => Ok(*runs),
-                Some(Err(error)) => {
-                    let text = format!("{}: {error}", path.display());
-                    Err(io::Error::new(error.kind(), text))
-                }
-            }
+            answer_about(path, &self.file_call(FileCall::Look, path).file_runs)
         }
 
         fn open_file(&self, path: &Path) -> Result<()> {
@@ -703,6 +729,36 @@ pub(crate) mod tests {
 
         fn reveal(&self, path: &Path) -> Result<()> {
             self.act_on_file(FileCall::Reveal, path)
+        }
+
+        fn is_cloud_only(&self, path: &Path) -> io::Result<bool> {
+            answer_about(path, &self.file_call(FileCall::Cloud, path).file_in_cloud)
+        }
+
+        /// The bytes tell what was asked for.
+        fn picture(&self, path: &Path, width: f64, height: f64, scale: f64) -> Result<Vec<u8>> {
+            let thread = thread::current();
+            self.set(|world| {
+                world.pictures += 1;
+                world.most_pictures = world.most_pictures.max(world.pictures);
+                let name = thread.name().map(str::to_string);
+                world.picture_threads.push((thread.id(), name));
+            });
+            let done = self.act_on_file(FileCall::Picture, path);
+            self.set(|world| world.pictures -= 1);
+            done.map(|()| format!("{} {width}x{height}@{scale}", path.display()).into_bytes())
+        }
+    }
+
+    /// `false` without an `answer`; an error names the file, as those of a system can.
+    fn answer_about(path: &Path, answer: &Option<io::Result<bool>>) -> io::Result<bool> {
+        match answer {
+            None => Ok(false),
+            Some(Ok(answer)) => Ok(*answer),
+            Some(Err(error)) => {
+                let text = format!("{}: {error}", path.display());
+                Err(io::Error::new(error.kind(), text))
+            }
         }
     }
 

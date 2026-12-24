@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -426,6 +426,25 @@ impl Files {
     /// The known files; cheap (a shared pointer). It does not change: a new one is another `Arc`.
     pub fn index(&self) -> Arc<FileIndex> {
         lock(&self.inner).index.clone()
+    }
+
+    /// [`Files::index`] for the UI thread, which must not come to hold the last `Arc`: freeing a
+    /// large index takes long.
+    pub fn index_weak(&self) -> Weak<FileIndex> {
+        Arc::downgrade(&lock(&self.inner).index)
+    }
+
+    /// The part of the index that holds the files at and under `path`, weak as in
+    /// [`Files::index_weak`]; one without a part when no folder that was read is around it.
+    pub(crate) fn part_around(&self, path: &Path) -> Weak<RootFiles> {
+        let inner = lock(&self.inner);
+        // A chosen folder inside another one has a part of its own only when the walk of the
+        // outer one does not enter it.
+        let parts = inner.index.parts().iter();
+        let part = parts
+            .filter(|part| path.starts_with(part.root()))
+            .max_by_key(|part| part.root().components().count());
+        part.map(Arc::downgrade).unwrap_or_default()
     }
 
     /// One for each chosen folder, in the given order; none while the search for files is off.

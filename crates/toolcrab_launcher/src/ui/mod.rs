@@ -42,6 +42,7 @@ use toolcrab_ui::{
 };
 
 use crate::service::files::FileIndex;
+use crate::service::files::preview::{Picture, Pictures};
 use crate::service::files::search::FileSearch;
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
@@ -140,12 +141,13 @@ struct Failure {
 
 /// The launcher as a GPUI entity: it wakes its observers when the list, an icon, the last
 /// failure, the state of a folder of the file search or its index changed, or an answer of that
-/// search came.
-/// It is the one owner of `Files::on_change` and `FileSearch::on_change`.
+/// search or the picture of a file came.
+/// It is the one owner of `Files::on_change`, `FileSearch::on_change` and `Pictures::on_change`.
 pub struct LauncherModel {
     launcher: Arc<Launcher>,
     files: Arc<crate::service::files::service::Files>,
     file_search: Arc<FileSearch>,
+    pictures: Pictures,
     /// As `Files::folders` gave them last.
     folders: Vec<crate::service::files::service::FolderStatus>,
     /// Those of `folders` that were read before (`folders::was_read`).
@@ -176,12 +178,16 @@ impl LauncherModel {
         cx: &mut App,
     ) -> Entity<Self> {
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
-        let answered = sender.clone();
+        let (answered, pictured) = (sender.clone(), sender.clone());
         launcher.on_change(move || {
             let _ = sender.unbounded_send(());
         });
         file_search.on_change(move || {
             let _ = answered.unbounded_send(());
+        });
+        let pictures = Pictures::new(launcher.clone());
+        pictures.on_change(move || {
+            let _ = pictured.unbounded_send(());
         });
         let (on_folders, folder_changes) = toolcrab_ui::follow::changes();
         files.on_change(move || on_folders());
@@ -190,6 +196,7 @@ impl LauncherModel {
                 launcher,
                 files,
                 file_search,
+                pictures,
                 folders: Vec::new(),
                 read_before: Default::default(),
                 is_reading: false,
@@ -223,7 +230,7 @@ impl LauncherModel {
         use crate::service::files::roots::FolderState::{Reading, Waiting};
         let now = self.files.folders();
         // After the states: with the end of a reading its index is seen too.
-        let index = Arc::downgrade(&self.files.index());
+        let index = self.files.index_weak();
         let is_new_index = !Weak::ptr_eq(&index, &self.index);
         self.index = index;
         let is_reading = now
@@ -247,6 +254,24 @@ impl LauncherModel {
         self.read_before = read;
         self.folders = now;
         true
+    }
+
+    /// Asks for a picture of the file at `path` that fits in `width` × `height` points at `scale`
+    /// pixels per point; gives the `Picture::generation` of the answer ([`Pictures::ask`]).
+    pub fn ask_picture(&self, path: &std::path::Path, width: f64, height: f64, scale: f64) -> u64 {
+        self.pictures.ask(path, width, height, scale)
+    }
+
+    /// The last answer to `ask_picture`, also while a newer one is awaited; none after
+    /// `forget_picture`.
+    pub fn picture(&self) -> Option<Arc<Picture>> {
+        self.pictures.latest()
+    }
+
+    /// Frees the last picture and drops the one awaited. To be called when no picture is shown any
+    /// more, also when the module is turned off. Wakes no observer.
+    pub fn forget_picture(&self) {
+        self.pictures.forget();
     }
 
     /// One for each folder of the file search; none while it or the module is off.

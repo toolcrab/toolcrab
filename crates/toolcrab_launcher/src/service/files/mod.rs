@@ -3,6 +3,7 @@
 
 pub mod find;
 pub mod kind;
+pub mod preview;
 pub mod recent;
 pub mod roots;
 pub mod search;

@@ -3437,3 +3437,35 @@ fn a_press_on_the_button_that_moves_drags_nothing(cx: &mut TestAppContext) {
     assert_eq!(rig.called(FileCall::Reveal), [REPORTS[0]]);
     assert!(rig.called(FileCall::Open).is_empty());
 }
+
+#[gpui::test]
+fn a_picture_that_came_wakes_the_observers_of_the_model(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (system, shown) = (FakeSystem::new(&FEW_APPS), Presentation::Window);
+    let mut rig = Rig::open("launcher-picture", system, shown, cx);
+    rig.work();
+    let (model, woken) = (rig.model.clone(), Rc::new(Cell::new(0)));
+    let count = woken.clone();
+    let _observer = rig
+        .window
+        .update(|_, cx| cx.observe(&model, move |_, _| count.set(count.get() + 1)));
+    let path = Path::new("/a/one.png");
+    let ask = |rig: &mut Rig| {
+        let model = rig.model.clone();
+        rig.window
+            .read(|cx| model.read(cx).ask_picture(path, 320.0, 200.0, 2.0))
+    };
+    let asked = ask(&mut rig);
+    wait_for("the observers wake", || {
+        rig.window.run_until_parked();
+        woken.get() > 0
+    });
+    let picture = rig.window.read(|cx| model.read(cx).picture()).unwrap();
+    assert_eq!((picture.generation, &*picture.path), (asked, path));
+    assert!(picture.image.is_ok());
+    assert_eq!(woken.get(), 1);
+
+    rig.window.read(|cx| model.read(cx).forget_picture());
+    assert!(rig.window.read(|cx| model.read(cx).picture()).is_none());
+    assert!(ask(&mut rig) > asked);
+}
