@@ -223,7 +223,12 @@ fn line(i: usize, path: PathBuf, state: Option<String>, stops: bool, cx: &App) -
             )
             .debug_selector(move || format!("launcher-folder-remove-{i}"))
             .flex_none()
-            .on_click(move |_, _, cx| remove(&path, cx)),
+            .on_click(move |event, _, cx| {
+                // On a double click the next folder is already here. 0 is a first click too.
+                if event.click_count() <= 1 {
+                    remove(&path, cx);
+                }
+            }),
         )
         .into_any_element()
 }
@@ -302,7 +307,10 @@ pub(super) mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use gpui::{Context, Global, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{
+        Context, Global, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+        VisualTestContext,
+    };
     use serde_json::Value;
     use toolcrab_core::testing::TempDir;
     use toolcrab_core::{Settings, setting};
@@ -617,6 +625,38 @@ pub(super) mod tests {
         click("launcher-folder-remove-0", cx);
         assert!(rig.files.folders().is_empty());
         assert!(!shows("launcher-folders-refresh", cx));
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_remove_removes_one_folder(cx: &mut TestAppContext) {
+        let (_rig, cx) = Rig::open("folders-double-click", &[], &["/first", "/second"], cx);
+        assert!(shows("launcher-folder-remove-0", cx));
+        let position = cx
+            .debug_bounds("launcher-folder-remove-0")
+            .unwrap()
+            .center();
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            // The next folder is drawn in the place of the removed one.
+            assert!(shows("launcher-folder-remove-0", cx), "{click_count}");
+            let place = cx.debug_bounds("launcher-folder-remove-0").unwrap();
+            assert!(place.contains(&position));
+            let left = cx.update(|_, cx| chosen(cx));
+            assert_eq!(left, [PathBuf::from("/second")], "{click_count}");
+        }
+        click("launcher-folder-remove-0", cx);
+        assert!(cx.update(|_, cx| chosen(cx)).is_empty());
     }
 
     #[cfg(unix)]

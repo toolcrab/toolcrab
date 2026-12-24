@@ -507,6 +507,69 @@ fn the_first_reading_shows_its_line_and_then_the_files(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn each_folder_is_searched_as_soon_as_its_first_reading_ends(cx: &mut TestAppContext) {
+    use FolderState::{NotConnected, Reading, Ready, Waiting};
+    let mut rig = FileRig::open("launcher-files-in-turn", &FEW_APPS, false, false, cx);
+    let folders = ["small", "middle", "large"].map(|name| rig.dir.join(name));
+    for (folder, file) in folders.iter().zip(["Notes.txt", "Report.pdf", "Plan.txt"]) {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join(file), "").unwrap();
+    }
+    let wait_states = |rig: &mut FileRig, expected: [FolderState; 3]| {
+        rig.wait(&format!("{expected:?}"), |rig| {
+            rig.rig.window.read(|cx| {
+                let folders = rig.rig.model.read(cx).folders().iter();
+                folders.map(|status| &status.state).eq(&expected)
+            })
+        });
+        rig.settle();
+    };
+    let reading = Some(StateLine::ReadingFolders);
+    rig.disk
+        .set(|world| world.stuck_walks = vec!["middle", "large"]);
+    rig.rig.click_chip(Filter::Files);
+    rig.set(true, &folders.each_ref().map(PathBuf::as_path));
+    wait_states(&mut rig, [Ready, Reading, Waiting]);
+    assert_eq!(rig.rig.line(), Some(StateLine::TypeForFiles));
+    rig.rig.window.simulate_input("report");
+    rig.wait("the answer of the first folder", |rig| {
+        rig.view(|view| view.answer.results.generation == view.answer.newest)
+    });
+    assert!(rig.titles().is_empty());
+    assert_eq!(rig.rig.line(), reading);
+
+    let newest = rig.newest();
+    rig.disk.set(|world| world.stuck_walks = vec!["large"]);
+    rig.wait_titles(&["Report.pdf"]);
+    assert!(rig.holds("Report.pdf"), "it came by itself");
+    rig.rig.advance(OPEN_GUARD);
+    assert!(!rig.holds("Report.pdf"));
+    wait_states(&mut rig, [Ready, Ready, Reading]);
+    assert_eq!(rig.newest(), newest + 1, "asked once");
+    assert_eq!(rig.rig.line(), None);
+
+    rig.rig.window.simulate_input("zzz");
+    rig.wait("the answer without a file", |rig| {
+        rig.view(|view| view.answer.results.generation == view.answer.newest)
+    });
+    assert_eq!(rig.rig.line(), reading);
+    // The last folder goes while it is read, so its reading ends without a file.
+    std::fs::remove_dir_all(&folders[2]).unwrap();
+    rig.disk.set(|world| world.stuck_walks.clear());
+    wait_states(&mut rig, [Ready, Ready, NotConnected]);
+    let no_match = Some(StateLine::NoMatch(Filter::Files));
+    rig.wait("the last line", |rig| rig.rig.line() == no_match);
+
+    let late = rig.dir.join("late");
+    std::fs::create_dir_all(&late).unwrap();
+    rig.disk.set(|world| world.stuck_walks = vec!["late"]);
+    rig.set(true, &[&folders[0], &late]);
+    rig.wait("the line of a folder added later", |rig| {
+        rig.rig.line() == reading
+    });
+}
+
+#[gpui::test]
 fn a_new_file_shows_held_when_the_reading_the_user_asked_for_ends(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-refresh", &FEW_APPS, true, false, cx);
     rig.rig.click_chip(Filter::Files);

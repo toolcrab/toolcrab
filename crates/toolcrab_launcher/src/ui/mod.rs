@@ -145,7 +145,8 @@ pub struct LauncherModel {
     read_before: std::collections::HashSet<std::path::PathBuf>,
     /// Whether a reading the user waits for has not ended, as last seen.
     is_reading: bool,
-    /// How many times `is_reading` ended: a section asks for its files again when it grew.
+    /// Grows when `is_reading` ended, and when the first reading of a folder did while others are
+    /// still read: a section then asks for its files again.
     readings: u64,
     /// What the first-run card offers to search; none until `offer_folders`.
     offered: Vec<std::path::PathBuf>,
@@ -218,16 +219,17 @@ impl LauncherModel {
             now.iter()
                 .any(|status| status.chosen == old.chosen && status.added != old.added)
         });
-        let ended = (self.is_reading || is_anew) && !is_reading;
-        self.is_reading = is_reading;
-        self.readings += u64::from(ended);
-        if now == self.folders {
-            return ended;
-        }
         let read = now
             .iter()
             .filter(|status| folders::was_read(self.read_before.contains(&status.chosen), status));
-        self.read_before = read.map(|status| status.chosen.clone()).collect();
+        let read: std::collections::HashSet<_> = read.map(|status| status.chosen.clone()).collect();
+        let ended = (self.is_reading || is_anew) && !is_reading;
+        self.is_reading = is_reading;
+        self.readings += u64::from(ended || !read.is_subset(&self.read_before));
+        if now == self.folders {
+            return ended;
+        }
+        self.read_before = read;
         self.folders = now;
         true
     }
@@ -251,6 +253,12 @@ impl LauncherModel {
                 && matches!(status.state, Waiting | Reading)
                 && !self.read_before.contains(chosen)
         })
+    }
+
+    /// Whether the first reading of any folder waits or runs.
+    fn has_first_reading(&self) -> bool {
+        let mut folders = self.folders.iter();
+        folders.any(|status| self.is_first_reading(&status.chosen))
     }
 
     fn set_picker_failed(&mut self, failed: bool, cx: &mut Context<Self>) {
@@ -404,6 +412,8 @@ pub struct LauncherSection {
     answer: FileAnswer,
     /// As last looked at.
     file_state: FileState,
+    /// `LauncherModel::has_first_reading` as last looked at.
+    has_first_reading: bool,
     /// `LauncherModel::readings` when the files were last asked for or that number last looked at.
     readings: u64,
     card: card::Card,
@@ -503,6 +513,7 @@ impl LauncherSection {
             usage: Usage::default(),
             answer: FileAnswer::default(),
             file_state,
+            has_first_reading: false,
             readings: 0,
             card: card::Card::default(),
             tiles: Vec::new(),
@@ -638,6 +649,7 @@ impl LauncherSection {
         self.snapshot = self.model.read(cx).launcher.snapshot();
         self.usage = self.snapshot.usage.clone();
         self.file_state = self.model.read(cx).file_state(cx);
+        self.has_first_reading = self.model.read(cx).has_first_reading();
         self.readings = self.model.read(cx).readings;
         self.ask_files(cx);
         self.tiles = self.fresh_tiles(cx);
@@ -662,7 +674,12 @@ impl LauncherSection {
 
     fn lay_out(&mut self) {
         let count = self.tiles.len();
-        let (files, filter, query) = (self.file_state, self.filter, &self.query);
+        let (filter, query) = (self.filter, &self.query);
+        let files = match self.file_state {
+            // A file that is not found may be in a folder that is still read.
+            FileState::Ready if self.has_first_reading => FileState::Reading,
+            state => state,
+        };
         let state = logic::state_line(&self.snapshot, files, filter, query, count);
         let state = logic::settled_line(state, files, &self.answer, filter, query);
         let mut rows = logic::rows(&self.tiles, self.columns, state);

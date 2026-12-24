@@ -256,22 +256,25 @@ impl LauncherSection {
 
     /// Takes how far the file search is now; true when that changed. Then the state line is made
     /// again, and the files are asked for again unless some are shown. When a reading the user
-    /// waited for ended they are asked for in any case: files may be new, and the answer that came
-    /// with the first of several folders lacks those of the others.
+    /// waited for ended, or the first one of a folder, they are asked for in any case: files may be
+    /// new, and the answer that came with the first of several folders lacks those of the others.
     pub(super) fn follow_file_state(&mut self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let (state, readings) = (model.file_state(cx), model.readings);
+        let has_first_reading = model.has_first_reading();
         let changed = state != self.file_state;
+        let line_changed = changed || has_first_reading != self.has_first_reading;
         let ended = readings != self.readings;
         (self.file_state, self.readings) = (state, readings);
+        self.has_first_reading = has_first_reading;
         let is_file = |tile: &Tile| matches!(tile.kind, TileKind::File(_));
         if ended || changed && !self.tiles.iter().any(is_file) {
             self.ask_files(cx);
         }
-        if changed {
+        if line_changed {
             self.lay_out();
         }
-        changed
+        line_changed
     }
 }
 
