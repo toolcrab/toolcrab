@@ -40,12 +40,11 @@ impl FolderState {
 
     fn of_error_on(os: Os, error: &io::Error) -> Self {
         const EPERM: i32 = 1;
-        const EDEADLK: i32 = 11;
-        match error.raw_os_error() {
-            Some(EPERM) if os == Os::Mac => return Self::PrivacyRefused,
-            // The answer on a thread that must not download.
-            Some(EDEADLK) if os == Os::Mac => return Self::NotDownloaded,
-            _ => {}
+        if os == Os::Mac && error.raw_os_error() == Some(EPERM) {
+            return Self::PrivacyRefused;
+        }
+        if is_not_downloaded_on(os, error) {
+            return Self::NotDownloaded;
         }
         match error.kind() {
             io::ErrorKind::PermissionDenied => Self::NoRights,
@@ -53,6 +52,20 @@ impl FolderState {
             _ => Self::NotConnected,
         }
     }
+}
+
+/// Whether a look at an item failed as the listing of a folder is still in the cloud: the answer of
+/// macOS on a thread that must not download.
+pub fn is_not_downloaded(error: &io::Error) -> bool {
+    is_not_downloaded_on(Os::HERE, error)
+}
+
+fn is_not_downloaded_on(os: Os, error: &io::Error) -> bool {
+    const EDEADLK: i32 = 11;
+    // An error with a text of its own has the kind alone.
+    let is_deadlock =
+        error.raw_os_error() == Some(EDEADLK) || error.kind() == io::ErrorKind::Deadlock;
+    os == Os::Mac && is_deadlock
 }
 
 /// Whether the connection to the disk broke, so that the item may well be readable later. Only the
@@ -472,6 +485,19 @@ mod tests {
             (io::ErrorKind::TimedOut, FolderState::NotConnected),
         ] {
             assert_eq!(FolderState::of_error(&kind.into()), state, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn only_macos_tells_of_a_folder_in_the_cloud_with_an_error() {
+        let code = |code| io::Error::from_raw_os_error(code);
+        for (os, expected) in [(Os::Mac, true), (Os::Linux, false), (Os::Windows, false)] {
+            assert_eq!(is_not_downloaded_on(os, &code(11)), expected, "{os:?}");
+            let kind = io::ErrorKind::Deadlock.into();
+            assert_eq!(is_not_downloaded_on(os, &kind), expected, "{os:?}");
+            for other in [1, 2, 5, 13] {
+                assert!(!is_not_downloaded_on(os, &code(other)), "{os:?} {other}");
+            }
         }
     }
 

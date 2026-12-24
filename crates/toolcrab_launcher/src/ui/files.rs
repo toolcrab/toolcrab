@@ -746,7 +746,7 @@ impl LauncherSection {
     /// Scrolls the strip back to the newest time.
     pub(super) fn strip_to_start(&mut self) {
         self.strip_scroll.set_offset(point(px(0.0), px(0.0)));
-        (self.focused_bar, self.chosen_bar) = (None, None);
+        (self.focused_bar, self.focused_bar_index, self.chosen_bar) = (None, None, None);
     }
 
     /// The strip of times in its room, with a bar for each time that has matches.
@@ -876,8 +876,8 @@ impl LauncherSection {
             .child(note)
     }
 
-    /// Gives each of `bars` its focus, and scrolls into view the one that got the keyboard or,
-    /// while none has it, the chosen one when it was chosen or a new answer gave it another index.
+    /// Gives each of `bars` its focus, and scrolls into view the one with the keyboard or, while
+    /// none has it, the chosen one, when it became that or a new answer gave it another index.
     /// It scrolls to none when the keyboard leaves: a press on a bar takes it to the field, and a
     /// bar that moved before the release would get no click. When the bar with the keyboard went,
     /// the field gets it: else no key would reach the section.
@@ -898,11 +898,14 @@ impl LauncherSection {
         let chosen = bars.iter().position(|bar| bar.is_chosen);
         let chosen = chosen.map(|index| (bars[index].period, index));
         let focused = focused.filter(|period| place(*period).is_some());
-        let got_keyboard = focused.filter(|_| focused != self.focused_bar);
+        let focused_index = focused.and_then(place);
+        let got_keyboard = focused_index
+            .filter(|_| (focused, focused_index) != (self.focused_bar, self.focused_bar_index));
         let got_chosen = chosen.filter(|_| focused.is_none() && chosen != self.chosen_bar);
-        let got_chosen = got_chosen.map(|(period, _)| period);
-        (self.focused_bar, self.chosen_bar) = (focused, chosen);
-        if let Some(index) = got_keyboard.or(got_chosen).and_then(place) {
+        let got_chosen = got_chosen.map(|(_, index)| index);
+        (self.focused_bar, self.focused_bar_index) = (focused, focused_index);
+        self.chosen_bar = chosen;
+        if let Some(index) = got_keyboard.or(got_chosen) {
             self.strip_scroll.scroll_to_item(index);
         }
     }

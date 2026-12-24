@@ -1978,6 +1978,42 @@ fn a_chosen_bar_that_an_answer_moves_comes_into_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_bar_with_the_keyboard_that_an_answer_moves_comes_into_view(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-pushed", &FEW_APPS, true, false, cx);
+    // 20 August 2100, with files of the days before it but none of today or yesterday.
+    let now = NOW + 160 * DAY;
+    for days in [3, 15, 40, 70, 100, 130, 160, 190] {
+        rig.make_newer(&format!("Report {days}.txt"), now - days * DAY);
+    }
+    rig.read_new_files();
+    rig.set_days(1257 + 160);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.fit(308.0);
+    rig.type_anew("report", None);
+    rig.redraw();
+    let bars: Vec<Period> = rig.bars().iter().map(|bar| bar.period).collect();
+    let in_view = bars.iter().filter(|period| rig.is_in_strip(**period));
+    let in_view = in_view.count();
+    assert!(0 < in_view && in_view < bars.len());
+    let last = bars[in_view - 1];
+
+    // Past the chips and the refresh button.
+    let to_last = "tab ".repeat(Filter::ALL.len() + 1 + in_view);
+    rig.rig.keys(&to_last);
+    rig.redraw();
+    assert_eq!(rig.view(|view| view.focused_bar), Some(last));
+    assert!(rig.is_in_strip(last) && !rig.is_in_strip(bars[in_view]));
+
+    rig.make_newer("Report late.txt", now - 1);
+    rig.read_new_files();
+    rig.wait("one bar more", |rig| rig.bars().len() == bars.len() + 1);
+    rig.redraw();
+    assert_eq!(rig.bars()[0].period, Period::Today);
+    assert_eq!(rig.view(|view| view.focused_bar), Some(last));
+    assert!(rig.is_in_strip(last), "after the answer");
+}
+
+#[gpui::test]
 fn no_name_under_a_bar_is_cut_in_any_language(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-strip-names", &FEW_APPS, true, false, cx);
     rig.list_two_times();
@@ -4528,6 +4564,27 @@ fn the_row_of_a_file_found_in_the_cloud_has_the_mark_while_selected(cx: &mut Tes
     rig.rig.keys("down");
     assert_eq!(marks(&mut rig), [false; 3]);
     assert_eq!(rows(&mut rig), before);
+}
+
+// Elsewhere the error has another meaning.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_file_of_a_folder_in_the_cloud_is_marked_and_not_dragged(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-cloud-folder", cx);
+    rig.set_drag_out(true);
+    let told = Err(std::io::Error::from_raw_os_error(11));
+    (rig.rig.system).set(|world| world.file_in_cloud = Some(told));
+    rig.list_two_times();
+    rig.select(REPORTS[0]);
+    assert!(rig.drawn(REPORTS[0], "-cloud").is_none());
+    rig.pass(logic::PICTURE_REST);
+    assert!(!rig.wait_answer());
+    assert!(rig.drawn(REPORTS[0], "-cloud").is_some());
+    let in_cloud = Some(t!("launcher.section.in_cloud"));
+    assert_eq!(rig.pane_text(), Some((REPORTS[0].into(), in_cloud)));
+    assert_eq!(rig.called(FileCall::Picture), [""; 0]);
+    rig.pull(REPORTS[0]);
+    assert!(!rig.is_dragging());
 }
 
 const REPORT_PDF: &str = "Report.pdf";

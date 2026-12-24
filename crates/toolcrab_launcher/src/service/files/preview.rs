@@ -8,12 +8,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use super::super::launcher::Launcher;
-use super::walk;
+use super::{roots, walk};
 
 /// Why there is no picture of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoPicture {
-    /// The file is not downloaded, and a picture would download it.
+    /// The file or the listing of its folder is not downloaded, and a picture would download it.
     InCloud,
     /// The file was not found: it was deleted, or its disk is not connected.
     Gone,
@@ -185,6 +185,7 @@ impl Shared {
             Ok(false) => {}
             Ok(true) => return Err(NoPicture::InCloud),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NoPicture::Gone),
+            Err(error) if roots::is_not_downloaded(&error) => return Err(NoPicture::InCloud),
             // It may be in the cloud, so no picture is asked for.
             Err(error) => {
                 log::debug!("cannot look at a file for its picture: {}", error.kind());

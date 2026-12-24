@@ -479,9 +479,10 @@ pub struct LauncherSection {
     /// The focus of each bar in the strip of times as last drawn.
     bar_focus: Vec<(Period, FocusHandle)>,
     strip_scroll: ScrollHandle,
-    /// The bar with the keyboard and the chosen one with its index, as last drawn. While neither
-    /// changes the strip stays where the user scrolled it.
+    /// The bar with the keyboard and the chosen one, each with its index, as last drawn. While none
+    /// of it changes the strip stays where the user scrolled it.
     focused_bar: Option<Period>,
+    focused_bar_index: Option<usize>,
     chosen_bar: Option<(Period, usize)>,
     columns: usize,
     /// The rows the filter chips take at `width`.
@@ -601,6 +602,7 @@ impl LauncherSection {
             bar_focus: Vec::new(),
             strip_scroll: ScrollHandle::new(),
             focused_bar: None,
+            focused_bar_index: None,
             chosen_bar: None,
             columns: layout.columns(width),
             chip_rows: logic::chip_rows(&widths, tokens::GAP, width),
