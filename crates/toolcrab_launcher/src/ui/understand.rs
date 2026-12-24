@@ -664,6 +664,326 @@ mod tests {
     }
 
     #[test]
+    fn an_everyday_request_leaves_only_its_subject_in_the_name() {
+        use FileKind::*;
+        let (today, yesterday, week) = (Period::Today, Period::Yesterday, Period::PastWeek);
+        let last_month = month(11);
+        let mut wrong = Vec::new();
+        for (lang, text, name, kind, period) in [
+            ("en", "photos taken yesterday", "", Image, yesterday),
+            (
+                "en",
+                "I want to see photos from yesterday",
+                "",
+                Image,
+                yesterday,
+            ),
+            ("en", "pdf over the last 7 days", "", Pdf, week),
+            (
+                "en",
+                "Can you open the documents we edited last week?",
+                "",
+                Document,
+                week,
+            ),
+            (
+                "en",
+                "I need the spreadsheets I received yesterday",
+                "",
+                Spreadsheet,
+                yesterday,
+            ),
+            (
+                "en",
+                "I'm looking for the videos we recorded over the past week",
+                "",
+                Video,
+                week,
+            ),
+            (
+                "en",
+                "bring up the presentations that Anna sent me last month",
+                "Anna",
+                Presentation,
+                last_month,
+            ),
+            ("uk", "фото, зроблені вчора", "", Image, yesterday),
+            (
+                "uk",
+                "покажи, будь ласка, документи, які я редагував минулого тижня",
+                "",
+                Document,
+                week,
+            ),
+            (
+                "uk",
+                "хочу побачити відео, зняті вчора",
+                "",
+                Video,
+                yesterday,
+            ),
+            (
+                "uk",
+                "відкрий таблиці, що ми отримали сьогодні",
+                "",
+                Spreadsheet,
+                today,
+            ),
+            (
+                "uk",
+                "мені потрібні презентації, які Анна надіслала минулого місяця",
+                "Анна",
+                Presentation,
+                last_month,
+            ),
+            ("ru", "фото сделанные вчера", "", Image, yesterday),
+            (
+                "ru",
+                "можешь показать документы, которые я редактировал на прошлой неделе",
+                "",
+                Document,
+                week,
+            ),
+            (
+                "ru",
+                "хочу посмотреть видео, снятые вчера",
+                "",
+                Video,
+                yesterday,
+            ),
+            (
+                "ru",
+                "открой таблицы, что мы получили сегодня",
+                "",
+                Spreadsheet,
+                today,
+            ),
+            (
+                "ru",
+                "мне нужны презентации, которые Анна прислала в прошлом месяце",
+                "Анна",
+                Presentation,
+                last_month,
+            ),
+            (
+                "de",
+                "ich möchte die Fotos von gestern sehen",
+                "",
+                Image,
+                yesterday,
+            ),
+            (
+                "de",
+                "Kannst du mir die Dokumente zeigen, die wir letzte Woche geschrieben haben?",
+                "",
+                Document,
+                week,
+            ),
+            (
+                "de",
+                "öffne die Tabellen, die ich heute erhalten habe",
+                "",
+                Spreadsheet,
+                today,
+            ),
+            (
+                "de",
+                "suche nach Videos, die ich während der letzten 7 Tage heruntergeladen habe",
+                "",
+                Video,
+                week,
+            ),
+            (
+                "de",
+                "ich brauche die Präsentationen, die Anna mir letzten Monat geschickt hat",
+                "Anna",
+                Presentation,
+                last_month,
+            ),
+            ("es", "las fotos que hice ayer", "", Image, yesterday),
+            (
+                "es",
+                "¿Puedes mostrarme los documentos que modificamos la semana pasada?",
+                "",
+                Document,
+                week,
+            ),
+            (
+                "es",
+                "necesito las hojas de cálculo que recibí ayer",
+                "",
+                Spreadsheet,
+                yesterday,
+            ),
+            (
+                "es",
+                "abre los videos descargados durante los últimos 7 días",
+                "",
+                Video,
+                week,
+            ),
+            (
+                "es",
+                "me gustaría ver las presentaciones que Ana me envió el mes pasado",
+                "Ana",
+                Presentation,
+                last_month,
+            ),
+            (
+                "fr",
+                "je voudrais voir les photos que nous avons prises hier",
+                "",
+                Image,
+                yesterday,
+            ),
+            (
+                "fr",
+                "Peux-tu ouvrir les documents que j'ai reçus la semaine dernière ?",
+                "",
+                Document,
+                week,
+            ),
+            (
+                "fr",
+                "j'ai besoin des tableaux téléchargés aujourd'hui",
+                "",
+                Spreadsheet,
+                today,
+            ),
+            (
+                "fr",
+                "montrez-moi les vidéos filmées pendant les 7 derniers jours",
+                "",
+                Video,
+                week,
+            ),
+            (
+                "it",
+                "puoi mostrarmi le foto che abbiamo scattato ieri",
+                "",
+                Image,
+                yesterday,
+            ),
+            (
+                "it",
+                "ho bisogno dei documenti ricevuti la settimana scorsa",
+                "",
+                Document,
+                week,
+            ),
+            (
+                "it",
+                "apri i video registrati durante gli ultimi 7 giorni",
+                "",
+                Video,
+                week,
+            ),
+            (
+                "it",
+                "fammi vedere le presentazioni scaricate oggi",
+                "",
+                Presentation,
+                today,
+            ),
+            (
+                "ja",
+                "昨日 撮った 写真 を 見せてください",
+                "",
+                Image,
+                yesterday,
+            ),
+            ("ja", "先週 私が 書いた 書類を 開いて", "", Document, week),
+            (
+                "ja",
+                "今日 ダウンロードした 動画を 見たい",
+                "",
+                Video,
+                today,
+            ),
+            (
+                "ja",
+                "先月 受け取った エクセルを 探してください",
+                "",
+                Spreadsheet,
+                last_month,
+            ),
+            (
+                "pt",
+                "Mostra-me as fotos da semana passada",
+                "",
+                Image,
+                week,
+            ),
+            (
+                "pt",
+                "você pode abrir os documentos que recebi ontem?",
+                "",
+                Document,
+                yesterday,
+            ),
+            (
+                "pt",
+                "preciso das planilhas baixadas durante os últimos 7 dias",
+                "",
+                Spreadsheet,
+                week,
+            ),
+            (
+                "pt",
+                "gostaria de ver os vídeos que gravamos na semana passada",
+                "",
+                Video,
+                week,
+            ),
+            ("tr", "geçen haftaki PDF dosyalarını göster", "", Pdf, week),
+            (
+                "tr",
+                "geçen haftaki düğün fotoğraflarını göster",
+                "düğün",
+                Image,
+                week,
+            ),
+            (
+                "tr",
+                "geçen ayki toplantı sunumlarını görmek istiyorum",
+                "toplantı",
+                Presentation,
+                last_month,
+            ),
+            (
+                "tr",
+                "dün indirdiğim proje belgelerini açar mısın",
+                "proje",
+                Document,
+                yesterday,
+            ),
+            (
+                "tr",
+                "son 7 gün içinde kaydettiğimiz tatil videolarını bulabilir misin",
+                "tatil",
+                Video,
+                week,
+            ),
+        ] {
+            let (left, found, time) = said(text, &times());
+            let read = (
+                left.as_str(),
+                found.map(|(kind, _)| kind),
+                time.map(|(period, _)| period),
+            );
+            if read != (name, Some(kind), Some(period)) {
+                wrong.push(format!("{lang} {text:?}: {read:?}"));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    #[test]
     fn every_phrase_of_the_file_says_its_meaning_alone_and_between_other_words() {
         let times = times();
         let mut kinds = HashSet::new();

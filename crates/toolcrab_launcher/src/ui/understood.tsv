@@ -121,6 +121,56 @@ en	skip	saved
 en	skip	edited
 en	skip	modified
 en	skip	changed
+en	skip	display
+en	skip	list
+en	skip	open
+en	skip	bring up
+en	skip	pull up
+en	skip	look for
+en	skip	looking for
+en	skip	where's
+en	skip	want
+en	skip	need
+en	skip	would like
+en	skip	i'd like
+en	skip	i'm
+en	skip	can you
+en	skip	could you
+en	skip	would you
+en	skip	can i
+en	skip	could i
+en	skip	let me
+en	skip	see
+en	skip	view
+en	skip	look at
+en	skip	looking at
+en	skip	taken
+en	skip	took
+en	skip	shot
+en	skip	filmed
+en	skip	written
+en	skip	wrote
+en	skip	recorded
+en	skip	scanned
+en	skip	downloaded
+en	skip	received
+en	skip	sent
+en	skip	added
+en	skip	has
+en	skip	have
+en	skip	been
+en	skip	i've
+en	skip	we've
+en	skip	i got
+en	skip	we got
+en	skip	we
+en	skip	our
+en	skip	of mine
+en	skip	of ours
+en	skip	who
+en	skip	over
+en	skip	during
+en	skip	within
 uk	folder	папка
 uk	folder	папки
 uk	folder	папку
@@ -440,6 +490,203 @@ uk	skip	збережений
 uk	skip	збережені
 uk	skip	змінений
 uk	skip	змінені
+uk	skip	покажіть
+uk	skip	відобрази
+uk	skip	відобразити
+uk	skip	відкрий
+uk	skip	відкрийте
+uk	skip	відкрити
+uk	skip	виведи
+uk	skip	вивести
+uk	skip	дай
+uk	skip	дайте
+uk	skip	знайдіть
+uk	skip	шукаю
+uk	skip	пошукай
+uk	skip	відшукай
+uk	skip	відшукати
+uk	skip	хочу
+uk	skip	хочемо
+uk	skip	хотів би
+uk	skip	хотіла б
+uk	skip	хотіла би
+uk	skip	потрібен
+uk	skip	потрібна
+uk	skip	потрібне
+uk	skip	потрібні
+uk	skip	треба
+uk	skip	можеш
+uk	skip	можете
+uk	skip	чи можеш
+uk	skip	чи можете
+uk	skip	можна
+uk	skip	чи можна
+uk	skip	бачити
+uk	skip	побачити
+uk	skip	подивитися
+uk	skip	подивитись
+uk	skip	глянути
+uk	skip	переглянути
+uk	skip	зроблений
+uk	skip	зроблена
+uk	skip	зроблене
+uk	skip	зроблені
+uk	skip	зроблених
+uk	skip	створена
+uk	skip	створене
+uk	skip	створених
+uk	skip	збережена
+uk	skip	збережене
+uk	skip	збережених
+uk	skip	змінена
+uk	skip	змінене
+uk	skip	змінених
+uk	skip	редагований
+uk	skip	редагована
+uk	skip	редаговане
+uk	skip	редаговані
+uk	skip	редагованих
+uk	skip	відредагований
+uk	skip	відредагована
+uk	skip	відредаговане
+uk	skip	відредаговані
+uk	skip	відредагованих
+uk	skip	написаний
+uk	skip	написана
+uk	skip	написане
+uk	skip	написані
+uk	skip	написаних
+uk	skip	записаний
+uk	skip	записана
+uk	skip	записане
+uk	skip	записані
+uk	skip	записаних
+uk	skip	знятий
+uk	skip	знята
+uk	skip	зняте
+uk	skip	зняті
+uk	skip	знятих
+uk	skip	відсканований
+uk	skip	відсканована
+uk	skip	відскановане
+uk	skip	відскановані
+uk	skip	відсканованих
+uk	skip	завантажений
+uk	skip	завантажена
+uk	skip	завантажене
+uk	skip	завантажені
+uk	skip	завантажених
+uk	skip	скачаний
+uk	skip	скачана
+uk	skip	скачане
+uk	skip	скачані
+uk	skip	скачаних
+uk	skip	отриманий
+uk	skip	отримана
+uk	skip	отримане
+uk	skip	отримані
+uk	skip	отриманих
+uk	skip	надісланий
+uk	skip	надіслана
+uk	skip	надіслане
+uk	skip	надіслані
+uk	skip	надісланих
+uk	skip	відправлений
+uk	skip	відправлена
+uk	skip	відправлене
+uk	skip	відправлені
+uk	skip	відправлених
+uk	skip	доданий
+uk	skip	додана
+uk	skip	додане
+uk	skip	додані
+uk	skip	доданих
+uk	skip	зробив
+uk	skip	зробила
+uk	skip	зробили
+uk	skip	створив
+uk	skip	створила
+uk	skip	створили
+uk	skip	змінив
+uk	skip	змінила
+uk	skip	змінили
+uk	skip	редагував
+uk	skip	редагувала
+uk	skip	редагували
+uk	skip	відредагував
+uk	skip	відредагувала
+uk	skip	відредагували
+uk	skip	написав
+uk	skip	написала
+uk	skip	написали
+uk	skip	записав
+uk	skip	записала
+uk	skip	записали
+uk	skip	зняв
+uk	skip	зняла
+uk	skip	зняли
+uk	skip	відсканував
+uk	skip	відсканувала
+uk	skip	відсканували
+uk	skip	завантажив
+uk	skip	завантажила
+uk	skip	завантажили
+uk	skip	скачав
+uk	skip	скачала
+uk	skip	скачали
+uk	skip	отримав
+uk	skip	отримала
+uk	skip	отримали
+uk	skip	надіслав
+uk	skip	надіслала
+uk	skip	надіслали
+uk	skip	прислав
+uk	skip	прислала
+uk	skip	прислали
+uk	skip	відправив
+uk	skip	відправила
+uk	skip	відправили
+uk	skip	додав
+uk	skip	додала
+uk	skip	додали
+uk	skip	робив
+uk	skip	робила
+uk	skip	робили
+uk	skip	зберіг
+uk	skip	зберегла
+uk	skip	зберегли
+uk	skip	був
+uk	skip	була
+uk	skip	було
+uk	skip	були
+uk	skip	я
+uk	skip	ми
+uk	skip	мною
+uk	skip	нами
+uk	skip	нам
+uk	skip	наш
+uk	skip	наша
+uk	skip	наше
+uk	skip	наші
+uk	skip	нашу
+uk	skip	нашого
+uk	skip	нашої
+uk	skip	наших
+uk	skip	у мене
+uk	skip	у нас
+uk	skip	що
+uk	skip	яку
+uk	skip	якого
+uk	skip	яких
+uk	skip	хто
+uk	skip	протягом
+uk	skip	упродовж
+uk	skip	впродовж
+uk	skip	під час
+uk	skip	файлом
+uk	skip	файлами
+uk	skip	файлам
+uk	skip	файлові
 ru	folder	папка
 ru	folder	папки
 ru	folder	папку
@@ -731,6 +978,189 @@ ru	skip	сохранённый
 ru	skip	сохранённые
 ru	skip	изменённый
 ru	skip	изменённые
+ru	skip	покажите
+ru	skip	отобрази
+ru	skip	отобразить
+ru	skip	открой
+ru	skip	откройте
+ru	skip	открыть
+ru	skip	выведи
+ru	skip	вывести
+ru	skip	дай
+ru	skip	дайте
+ru	skip	найдите
+ru	skip	ищу
+ru	skip	поищи
+ru	skip	отыщи
+ru	skip	отыскать
+ru	skip	хочу
+ru	skip	хотим
+ru	skip	хотел бы
+ru	skip	хотела бы
+ru	skip	нужен
+ru	skip	нужна
+ru	skip	нужно
+ru	skip	нужны
+ru	skip	надо
+ru	skip	можешь
+ru	skip	можете
+ru	skip	можно
+ru	skip	не мог бы ты
+ru	skip	не могла бы ты
+ru	skip	не могли бы вы
+ru	skip	видеть
+ru	skip	увидеть
+ru	skip	посмотреть
+ru	skip	просмотреть
+ru	skip	глянуть
+ru	skip	взглянуть
+ru	skip	сделанный
+ru	skip	сделанная
+ru	skip	сделанное
+ru	skip	сделанные
+ru	skip	сделанных
+ru	skip	созданная
+ru	skip	созданное
+ru	skip	созданных
+ru	skip	сохранённая
+ru	skip	сохранённое
+ru	skip	сохранённых
+ru	skip	изменённая
+ru	skip	изменённое
+ru	skip	изменённых
+ru	skip	отредактированный
+ru	skip	отредактированная
+ru	skip	отредактированное
+ru	skip	отредактированные
+ru	skip	отредактированных
+ru	skip	написанный
+ru	skip	написанная
+ru	skip	написанное
+ru	skip	написанные
+ru	skip	написанных
+ru	skip	записанный
+ru	skip	записанная
+ru	skip	записанное
+ru	skip	записанные
+ru	skip	записанных
+ru	skip	снятый
+ru	skip	снятая
+ru	skip	снятое
+ru	skip	снятые
+ru	skip	снятых
+ru	skip	отсканированный
+ru	skip	отсканированная
+ru	skip	отсканированное
+ru	skip	отсканированные
+ru	skip	отсканированных
+ru	skip	скачанный
+ru	skip	скачанная
+ru	skip	скачанное
+ru	skip	скачанные
+ru	skip	скачанных
+ru	skip	загруженный
+ru	skip	загруженная
+ru	skip	загруженное
+ru	skip	загруженные
+ru	skip	загруженных
+ru	skip	полученный
+ru	skip	полученная
+ru	skip	полученное
+ru	skip	полученные
+ru	skip	полученных
+ru	skip	присланный
+ru	skip	присланная
+ru	skip	присланное
+ru	skip	присланные
+ru	skip	присланных
+ru	skip	отправленный
+ru	skip	отправленная
+ru	skip	отправленное
+ru	skip	отправленные
+ru	skip	отправленных
+ru	skip	добавленный
+ru	skip	добавленная
+ru	skip	добавленное
+ru	skip	добавленные
+ru	skip	добавленных
+ru	skip	сделал
+ru	skip	сделала
+ru	skip	сделали
+ru	skip	создал
+ru	skip	создала
+ru	skip	создали
+ru	skip	сохранил
+ru	skip	сохранила
+ru	skip	сохранили
+ru	skip	изменил
+ru	skip	изменила
+ru	skip	изменили
+ru	skip	редактировал
+ru	skip	редактировала
+ru	skip	редактировали
+ru	skip	отредактировал
+ru	skip	отредактировала
+ru	skip	отредактировали
+ru	skip	написал
+ru	skip	написала
+ru	skip	написали
+ru	skip	записал
+ru	skip	записала
+ru	skip	записали
+ru	skip	снял
+ru	skip	сняла
+ru	skip	сняли
+ru	skip	отсканировал
+ru	skip	отсканировала
+ru	skip	отсканировали
+ru	skip	скачал
+ru	skip	скачала
+ru	skip	скачали
+ru	skip	загрузил
+ru	skip	загрузила
+ru	skip	загрузили
+ru	skip	получил
+ru	skip	получила
+ru	skip	получили
+ru	skip	прислал
+ru	skip	прислала
+ru	skip	прислали
+ru	skip	отправил
+ru	skip	отправила
+ru	skip	отправили
+ru	skip	добавил
+ru	skip	добавила
+ru	skip	добавили
+ru	skip	был
+ru	skip	была
+ru	skip	было
+ru	skip	были
+ru	skip	я
+ru	skip	мы
+ru	skip	мной
+ru	skip	нами
+ru	skip	нам
+ru	skip	наш
+ru	skip	наша
+ru	skip	наше
+ru	skip	наши
+ru	skip	нашу
+ru	skip	нашего
+ru	skip	нашей
+ru	skip	наших
+ru	skip	у меня
+ru	skip	у нас
+ru	skip	что
+ru	skip	которую
+ru	skip	которого
+ru	skip	которых
+ru	skip	кто
+ru	skip	в течение
+ru	skip	во время
+ru	skip	файлу
+ru	skip	файлом
+ru	skip	файлами
+ru	skip	файлам
 de	folder	ordner
 de	folder	ordnern
 de	folder	ordners
@@ -992,6 +1422,140 @@ de	skip	als
 de	skip	aufgenommen
 de	skip	aufgenommene
 de	skip	aufgenommenen
+de	skip	zeigt
+de	skip	anzeigen
+de	skip	öffne
+de	skip	öffnen
+de	skip	hol mir
+de	skip	hole mir
+de	skip	gib mir
+de	skip	suche nach
+de	skip	such nach
+de	skip	suchen nach
+de	skip	möchte
+de	skip	möchten
+de	skip	ich will
+de	skip	will ich
+de	skip	wir wollen
+de	skip	brauche
+de	skip	brauchen
+de	skip	benötige
+de	skip	hätte gern
+de	skip	hätte gerne
+de	skip	würde gern
+de	skip	würde gerne
+de	skip	kannst
+de	skip	kannst du
+de	skip	können sie
+de	skip	könntest du
+de	skip	könnten sie
+de	skip	kann ich
+de	skip	können wir
+de	skip	sehen
+de	skip	ansehen
+de	skip	anschauen
+de	skip	anzusehen
+de	skip	erstellter
+de	skip	erstelltes
+de	skip	gemachter
+de	skip	gemachtes
+de	skip	gespeicherter
+de	skip	gespeichertes
+de	skip	bearbeiteter
+de	skip	bearbeitetes
+de	skip	geänderter
+de	skip	geändertes
+de	skip	aufgenommener
+de	skip	aufgenommenes
+de	skip	geschossen
+de	skip	geschossene
+de	skip	geschossenen
+de	skip	geschossener
+de	skip	geschossenes
+de	skip	geschrieben
+de	skip	geschriebene
+de	skip	geschriebenen
+de	skip	geschriebener
+de	skip	geschriebenes
+de	skip	gescannt
+de	skip	gescannte
+de	skip	gescannten
+de	skip	gescannter
+de	skip	gescanntes
+de	skip	eingescannt
+de	skip	eingescannte
+de	skip	eingescannten
+de	skip	eingescannter
+de	skip	eingescanntes
+de	skip	heruntergeladen
+de	skip	heruntergeladene
+de	skip	heruntergeladenen
+de	skip	heruntergeladener
+de	skip	heruntergeladenes
+de	skip	empfangen
+de	skip	empfangene
+de	skip	empfangenen
+de	skip	empfangener
+de	skip	empfangenes
+de	skip	gesendet
+de	skip	gesendete
+de	skip	gesendeten
+de	skip	gesendeter
+de	skip	gesendetes
+de	skip	geschickt
+de	skip	geschickte
+de	skip	geschickten
+de	skip	geschickter
+de	skip	geschicktes
+de	skip	hinzugefügt
+de	skip	hinzugefügte
+de	skip	hinzugefügten
+de	skip	hinzugefügter
+de	skip	hinzugefügtes
+de	skip	gedreht
+de	skip	gedrehte
+de	skip	gedrehten
+de	skip	gedrehter
+de	skip	gedrehtes
+de	skip	gefilmt
+de	skip	gefilmte
+de	skip	gefilmten
+de	skip	gefilmter
+de	skip	gefilmtes
+de	skip	erhalten
+de	skip	erhaltene
+de	skip	erhaltenen
+de	skip	erhaltener
+de	skip	erhaltenes
+de	skip	bekommen
+de	skip	haben
+de	skip	worden
+de	skip	gemacht hat
+de	skip	erstellt hat
+de	skip	gespeichert hat
+de	skip	bearbeitet hat
+de	skip	geändert hat
+de	skip	aufgenommen hat
+de	skip	geschrieben hat
+de	skip	gescannt hat
+de	skip	heruntergeladen hat
+de	skip	gesendet hat
+de	skip	geschickt hat
+de	skip	hinzugefügt hat
+de	skip	wir
+de	skip	uns
+de	skip	unser
+de	skip	unsere
+de	skip	unseren
+de	skip	unserem
+de	skip	unserer
+de	skip	unseres
+de	skip	von mir
+de	skip	von uns
+de	skip	wer
+de	skip	während
+de	skip	innerhalb
+de	skip	binnen
 es	folder	carpeta
 es	folder	carpetas
 es	folder	directorio
@@ -1214,6 +1778,128 @@ es	skip	grabada
 es	skip	grabados
 es	skip	grabadas
 es	skip	grabé
+es	skip	muestre
+es	skip	muéstreme
+es	skip	muéstranos
+es	skip	mostrarme
+es	skip	mostrarnos
+es	skip	enseñar
+es	skip	enseñarme
+es	skip	abre
+es	skip	abrir
+es	skip	abra
+es	skip	ábreme
+es	skip	listar
+es	skip	visualizar
+es	skip	encuentre
+es	skip	busco
+es	skip	busque
+es	skip	dónde está
+es	skip	dónde están
+es	skip	queremos
+es	skip	quisiera
+es	skip	me gustaría
+es	skip	nos gustaría
+es	skip	necesito
+es	skip	necesitamos
+es	skip	puedes
+es	skip	puede
+es	skip	puedo
+es	skip	podrías
+es	skip	podría
+es	skip	podés
+es	skip	mirar
+es	skip	sacado
+es	skip	sacada
+es	skip	sacados
+es	skip	sacadas
+es	skip	escrito
+es	skip	escrita
+es	skip	escritos
+es	skip	escritas
+es	skip	escaneado
+es	skip	escaneada
+es	skip	escaneados
+es	skip	escaneadas
+es	skip	descargado
+es	skip	descargada
+es	skip	descargados
+es	skip	descargadas
+es	skip	recibido
+es	skip	recibida
+es	skip	recibidos
+es	skip	recibidas
+es	skip	enviado
+es	skip	enviada
+es	skip	enviados
+es	skip	enviadas
+es	skip	añadido
+es	skip	añadida
+es	skip	añadidos
+es	skip	añadidas
+es	skip	agregado
+es	skip	agregada
+es	skip	agregados
+es	skip	agregadas
+es	skip	filmado
+es	skip	filmada
+es	skip	filmados
+es	skip	filmadas
+es	skip	hice
+es	skip	hicimos
+es	skip	creamos
+es	skip	guardamos
+es	skip	editamos
+es	skip	modificamos
+es	skip	cambié
+es	skip	cambiamos
+es	skip	tomamos
+es	skip	saqué
+es	skip	sacamos
+es	skip	grabamos
+es	skip	filmamos
+es	skip	escribí
+es	skip	escribimos
+es	skip	escaneé
+es	skip	escaneamos
+es	skip	descargué
+es	skip	descargamos
+es	skip	recibí
+es	skip	recibimos
+es	skip	envié
+es	skip	enviamos
+es	skip	me envió
+es	skip	nos envió
+es	skip	me enviaron
+es	skip	nos enviaron
+es	skip	me mandó
+es	skip	nos mandó
+es	skip	me mandaron
+es	skip	nos mandaron
+es	skip	mandé
+es	skip	añadí
+es	skip	añadimos
+es	skip	agregué
+es	skip	agregamos
+es	skip	hemos
+es	skip	me ha
+es	skip	nos ha
+es	skip	me han
+es	skip	nos han
+es	skip	fueron
+es	skip	nosotros
+es	skip	nos
+es	skip	nuestro
+es	skip	nuestra
+es	skip	nuestros
+es	skip	nuestras
+es	skip	mío
+es	skip	mía
+es	skip	míos
+es	skip	mías
+es	skip	quien
+es	skip	durante
+es	skip	dentro de
 fr	folder	dossier
 fr	folder	dossiers
 fr	folder	répertoire
@@ -1460,6 +2146,105 @@ fr	skip	voir
 fr	skip	pris
 fr	skip	prise
 fr	skip	prises
+fr	skip	montrez
+fr	skip	montrez-moi
+fr	skip	montre-nous
+fr	skip	affichez
+fr	skip	ouvre
+fr	skip	ouvrir
+fr	skip	ouvrez
+fr	skip	ouvre-moi
+fr	skip	lister
+fr	skip	donnez-moi
+fr	skip	trouvez
+fr	skip	trouvez-moi
+fr	skip	cherchez
+fr	skip	veux
+fr	skip	voudrais
+fr	skip	voudrions
+fr	skip	voulons
+fr	skip	aimerais
+fr	skip	aimerions
+fr	skip	besoin
+fr	skip	peux-tu
+fr	skip	peux tu
+fr	skip	tu peux
+fr	skip	pourrais-tu
+fr	skip	pourrais tu
+fr	skip	pouvez-vous
+fr	skip	pouvez vous
+fr	skip	vous pouvez
+fr	skip	pourriez-vous
+fr	skip	pourriez vous
+fr	skip	puis-je
+fr	skip	est-ce que
+fr	skip	regarder
+fr	skip	visualiser
+fr	skip	consulter
+fr	skip	écrit
+fr	skip	écrite
+fr	skip	écrits
+fr	skip	écrites
+fr	skip	numérisé
+fr	skip	numérisée
+fr	skip	numérisés
+fr	skip	numérisées
+fr	skip	scanné
+fr	skip	scannée
+fr	skip	scannés
+fr	skip	scannées
+fr	skip	téléchargé
+fr	skip	téléchargée
+fr	skip	téléchargés
+fr	skip	téléchargées
+fr	skip	envoyé
+fr	skip	envoyée
+fr	skip	envoyés
+fr	skip	envoyées
+fr	skip	ajouté
+fr	skip	ajoutée
+fr	skip	ajoutés
+fr	skip	ajoutées
+fr	skip	édité
+fr	skip	éditée
+fr	skip	édités
+fr	skip	éditées
+fr	skip	filmée
+fr	skip	filmées
+fr	skip	j'ai filmé
+fr	skip	j'ai filmés
+fr	skip	avons filmé
+fr	skip	avons filmés
+fr	skip	changée
+fr	skip	changées
+fr	skip	j'ai changé
+fr	skip	j'ai changés
+fr	skip	avons changé
+fr	skip	avons changés
+fr	skip	reçue
+fr	skip	reçues
+fr	skip	j'ai reçu
+fr	skip	j'ai reçus
+fr	skip	avons reçu
+fr	skip	avons reçus
+fr	skip	on a reçu
+fr	skip	on a reçus
+fr	skip	avons
+fr	skip	ont
+fr	skip	ont été
+fr	skip	a été
+fr	skip	étaient
+fr	skip	nous
+fr	skip	on
+fr	skip	notre
+fr	skip	nos
+fr	skip	à moi
+fr	skip	à nous
+fr	skip	durant
+fr	skip	pendant le
+fr	skip	pendant la
+fr	skip	pendant les
+fr	skip	au cours
 it	folder	cartella
 it	folder	cartelle
 it	folder	directory
@@ -1733,6 +2518,94 @@ it	skip	scattato
 it	skip	scattata
 it	skip	scattati
 it	skip	scattate
+it	skip	mostrarmi
+it	skip	mostratemi
+it	skip	mostraci
+it	skip	fammi
+it	skip	fai vedere
+it	skip	apri
+it	skip	aprire
+it	skip	aprimi
+it	skip	elenca
+it	skip	elencare
+it	skip	visualizza
+it	skip	visualizzare
+it	skip	trovarmi
+it	skip	cerco
+it	skip	sto cercando
+it	skip	si trova
+it	skip	si trovano
+it	skip	vogliamo
+it	skip	vorremmo
+it	skip	ho bisogno
+it	skip	bisogno
+it	skip	mi serve
+it	skip	mi servono
+it	skip	puoi
+it	skip	può
+it	skip	potresti
+it	skip	potrebbe
+it	skip	posso
+it	skip	guardare
+it	skip	guarda
+it	skip	registrato
+it	skip	registrata
+it	skip	registrati
+it	skip	registrate
+it	skip	scritto
+it	skip	scritta
+it	skip	scritti
+it	skip	scritte
+it	skip	scansionato
+it	skip	scansionata
+it	skip	scansionati
+it	skip	scansionate
+it	skip	scannerizzato
+it	skip	scannerizzata
+it	skip	scannerizzati
+it	skip	scannerizzate
+it	skip	scaricato
+it	skip	scaricata
+it	skip	scaricati
+it	skip	scaricate
+it	skip	inviato
+it	skip	inviata
+it	skip	inviati
+it	skip	inviate
+it	skip	aggiunto
+it	skip	aggiunta
+it	skip	aggiunti
+it	skip	aggiunte
+it	skip	girato
+it	skip	girata
+it	skip	girati
+it	skip	girate
+it	skip	ricevuto
+it	skip	ricevuti
+it	skip	che ho ricevuta
+it	skip	che ho ricevute
+it	skip	abbiamo ricevuta
+it	skip	abbiamo ricevute
+it	skip	abbiamo
+it	skip	mi ha
+it	skip	ci ha
+it	skip	mi hanno
+it	skip	ci hanno
+it	skip	mi ha mandato
+it	skip	che ho mandato
+it	skip	è stato
+it	skip	è stata
+it	skip	sono stati
+it	skip	sono state
+it	skip	io
+it	skip	noi
+it	skip	nostro
+it	skip	nostra
+it	skip	nostri
+it	skip	nostre
+it	skip	chi
+it	skip	durante
+it	skip	nel corso
 ja	folder	フォルダ
 ja	folder	フォルダを
 ja	folder	フォルダー
@@ -2033,6 +2906,93 @@ ja	skip	変更した
 ja	skip	変更された
 ja	skip	更新した
 ja	skip	更新された
+ja	skip	見せてください
+ja	skip	見せて下さい
+ja	skip	表示する
+ja	skip	表示してください
+ja	skip	表示して下さい
+ja	skip	一覧表示して
+ja	skip	開いて
+ja	skip	開く
+ja	skip	開いてください
+ja	skip	開いて下さい
+ja	skip	出して
+ja	skip	出してください
+ja	skip	探してください
+ja	skip	探して下さい
+ja	skip	探しています
+ja	skip	検索する
+ja	skip	検索してください
+ja	skip	見つける
+ja	skip	見つけてください
+ja	skip	どこ
+ja	skip	どこに
+ja	skip	どこですか
+ja	skip	どこにありますか
+ja	skip	見たい
+ja	skip	見たいです
+ja	skip	開きたい
+ja	skip	探したい
+ja	skip	欲しい
+ja	skip	欲しいです
+ja	skip	ほしい
+ja	skip	ほしいです
+ja	skip	必要
+ja	skip	必要です
+ja	skip	見せてくれる
+ja	skip	見せてくれますか
+ja	skip	見せてもらえますか
+ja	skip	開いてくれますか
+ja	skip	探してくれますか
+ja	skip	見る
+ja	skip	閲覧する
+ja	skip	確認したい
+ja	skip	撮った
+ja	skip	撮影した
+ja	skip	撮影された
+ja	skip	作られた
+ja	skip	書いた
+ja	skip	書かれた
+ja	skip	変えた
+ja	skip	修正した
+ja	skip	録音した
+ja	skip	録画した
+ja	skip	記録した
+ja	skip	スキャンした
+ja	skip	スキャンされた
+ja	skip	ダウンロードした
+ja	skip	ダウンロードされた
+ja	skip	受け取った
+ja	skip	受信した
+ja	skip	もらった
+ja	skip	送った
+ja	skip	送信した
+ja	skip	送られた
+ja	skip	送られてきた
+ja	skip	送ってくれた
+ja	skip	追加した
+ja	skip	追加された
+ja	skip	私が
+ja	skip	私は
+ja	skip	僕
+ja	skip	僕が
+ja	skip	僕の
+ja	skip	自分
+ja	skip	自分が
+ja	skip	自分の
+ja	skip	私たち
+ja	skip	私たちが
+ja	skip	私たちの
+ja	skip	誰が
+ja	skip	間
+ja	skip	間に
+ja	skip	の間
+ja	skip	の間に
+ja	skip	以内
+ja	skip	以内に
+ja	skip	以内の
+ja	skip	ファイルが
+ja	skip	ファイルは
 pt	folder	pasta
 pt	folder	pastas
 pt	folder	diretório
@@ -2270,6 +3230,123 @@ pt	skip	gravada
 pt	skip	gravados
 pt	skip	gravadas
 pt	skip	gravei
+pt	skip	mostra-me
+pt	skip	mostrar-me
+pt	skip	mostre-nos
+pt	skip	abre
+pt	skip	abra
+pt	skip	abrir
+pt	skip	exibe
+pt	skip	exiba
+pt	skip	exibir
+pt	skip	listar
+pt	skip	visualizar
+pt	skip	dá-me
+pt	skip	dê-me
+pt	skip	encontra-me
+pt	skip	encontre-me
+pt	skip	procuro
+pt	skip	procurando
+pt	skip	estou procurando
+pt	skip	estou à procura
+pt	skip	onde está
+pt	skip	onde estão
+pt	skip	queremos
+pt	skip	queria
+pt	skip	gostaria
+pt	skip	gostaríamos
+pt	skip	gostava
+pt	skip	preciso
+pt	skip	precisamos
+pt	skip	pode
+pt	skip	podes
+pt	skip	poderia
+pt	skip	você
+pt	skip	posso
+pt	skip	olhar
+pt	skip	veja
+pt	skip	guardado
+pt	skip	guardada
+pt	skip	guardados
+pt	skip	guardadas
+pt	skip	filmado
+pt	skip	filmada
+pt	skip	filmados
+pt	skip	filmadas
+pt	skip	escrito
+pt	skip	escrita
+pt	skip	escritos
+pt	skip	escritas
+pt	skip	digitalizado
+pt	skip	digitalizada
+pt	skip	digitalizados
+pt	skip	digitalizadas
+pt	skip	escaneado
+pt	skip	escaneada
+pt	skip	escaneados
+pt	skip	escaneadas
+pt	skip	baixado
+pt	skip	baixada
+pt	skip	baixados
+pt	skip	baixadas
+pt	skip	descarregado
+pt	skip	descarregada
+pt	skip	descarregados
+pt	skip	descarregadas
+pt	skip	recebido
+pt	skip	recebida
+pt	skip	recebidos
+pt	skip	recebidas
+pt	skip	enviado
+pt	skip	enviada
+pt	skip	enviados
+pt	skip	enviadas
+pt	skip	adicionado
+pt	skip	adicionada
+pt	skip	adicionados
+pt	skip	adicionadas
+pt	skip	fiz
+pt	skip	fizemos
+pt	skip	criamos
+pt	skip	salvamos
+pt	skip	guardei
+pt	skip	guardamos
+pt	skip	editamos
+pt	skip	modifiquei
+pt	skip	modificamos
+pt	skip	alterei
+pt	skip	alteramos
+pt	skip	tiramos
+pt	skip	gravamos
+pt	skip	filmei
+pt	skip	filmamos
+pt	skip	escrevi
+pt	skip	escrevemos
+pt	skip	digitalizei
+pt	skip	digitalizamos
+pt	skip	escaneei
+pt	skip	baixei
+pt	skip	baixamos
+pt	skip	descarreguei
+pt	skip	descarregamos
+pt	skip	recebi
+pt	skip	recebemos
+pt	skip	enviei
+pt	skip	enviamos
+pt	skip	enviou
+pt	skip	enviaram
+pt	skip	mandou
+pt	skip	mandaram
+pt	skip	adicionei
+pt	skip	adicionamos
+pt	skip	nosso
+pt	skip	nossa
+pt	skip	nossos
+pt	skip	nossas
+pt	skip	quem
+pt	skip	durante
+pt	skip	dentro de
+pt	skip	ao longo
 tr	folder	klasör
 tr	folder	klasörler
 tr	folder	klasörü
@@ -2283,6 +3360,12 @@ tr	folder	dizin
 tr	folder	dizinler
 tr	folder	dizini
 tr	folder	dizinleri
+tr	folder	klasörünü
+tr	folder	klasörlerini
+tr	folder	klasörlerimi
+tr	folder	klasörlerimizi
+tr	folder	dizinini
+tr	folder	dizinlerini
 tr	document	belge
 tr	document	belgeler
 tr	document	belgeyi
@@ -2303,6 +3386,20 @@ tr	document	word belgesi
 tr	document	word belgeleri
 tr	document	word dosyası
 tr	document	word dosyaları
+tr	document	belgesini
+tr	document	belgelerini
+tr	document	belgelerimiz
+tr	document	belgelerimizi
+tr	document	dokümanını
+tr	document	dokümanlarını
+tr	document	dokümanlarım
+tr	document	dokümanlarımı
+tr	document	evrakını
+tr	document	evraklarını
+tr	document	word belgesini
+tr	document	word belgelerini
+tr	document	word dosyasını
+tr	document	word dosyalarını
 tr	pdf	pdf
 tr	pdf	pdf'i
 tr	pdf	pdf'ler
@@ -2313,6 +3410,11 @@ tr	pdf	pdfler
 tr	pdf	pdfleri
 tr	pdf	pdf belgesi
 tr	pdf	pdf belgeleri
+tr	pdf	pdf'ini
+tr	pdf	pdf'lerini
+tr	pdf	pdflerini
+tr	pdf	pdf belgesini
+tr	pdf	pdf belgelerini
 tr	spreadsheet	tablo
 tr	spreadsheet	tablolar
 tr	spreadsheet	tabloyu
@@ -2334,6 +3436,21 @@ tr	spreadsheet	excel'ler
 tr	spreadsheet	excel'leri
 tr	spreadsheet	excel tablosu
 tr	spreadsheet	excel tabloları
+tr	spreadsheet	tablosunu
+tr	spreadsheet	tablolarını
+tr	spreadsheet	tablolarım
+tr	spreadsheet	tablolarımı
+tr	spreadsheet	tablolarımızı
+tr	spreadsheet	e-tablosunu
+tr	spreadsheet	e-tablolarını
+tr	spreadsheet	elektronik tablosunu
+tr	spreadsheet	elektronik tablolarını
+tr	spreadsheet	hesap tablosunu
+tr	spreadsheet	hesap tablolarını
+tr	spreadsheet	excel'ini
+tr	spreadsheet	excel'lerini
+tr	spreadsheet	excel tablosunu
+tr	spreadsheet	excel tablolarını
 tr	presentation	sunum
 tr	presentation	sunumlar
 tr	presentation	sunumu
@@ -2351,6 +3468,19 @@ tr	presentation	slayt gösterileri
 tr	presentation	powerpoint
 tr	presentation	powerpoint sunumu
 tr	presentation	powerpoint sunumları
+tr	presentation	sunumunu
+tr	presentation	sunumlarını
+tr	presentation	sunumlarımız
+tr	presentation	sunumlarımızı
+tr	presentation	sunuyu
+tr	presentation	sunuları
+tr	presentation	sunularını
+tr	presentation	slaytını
+tr	presentation	slaytlarını
+tr	presentation	slayt gösterisini
+tr	presentation	slayt gösterilerini
+tr	presentation	powerpoint sunumunu
+tr	presentation	powerpoint sunumlarını
 tr	image	resim
 tr	image	resimler
 tr	image	resimleri
@@ -2372,6 +3502,21 @@ tr	image	görselleri
 tr	image	görüntü
 tr	image	görüntüler
 tr	image	görüntüleri
+tr	image	resmini
+tr	image	resimlerini
+tr	image	resimlerimiz
+tr	image	resimlerimizi
+tr	image	fotoyu
+tr	image	fotosunu
+tr	image	fotolarını
+tr	image	fotoğrafını
+tr	image	fotoğraflarını
+tr	image	fotoğraflarımız
+tr	image	fotoğraflarımızı
+tr	image	görselini
+tr	image	görsellerini
+tr	image	görüntüsünü
+tr	image	görüntülerini
 tr	audio	müzik
 tr	audio	müzikler
 tr	audio	müziği
@@ -2389,6 +3534,14 @@ tr	audio	ses dosyaları
 tr	audio	ses kaydı
 tr	audio	ses kayıtları
 tr	audio	ses kayıtlarım
+tr	audio	müziğini
+tr	audio	müziklerini
+tr	audio	şarkısını
+tr	audio	şarkılarını
+tr	audio	ses dosyasını
+tr	audio	ses dosyalarını
+tr	audio	ses kaydını
+tr	audio	ses kayıtlarını
 tr	video	video
 tr	video	videolar
 tr	video	videoyu
@@ -2402,6 +3555,14 @@ tr	video	filmi
 tr	video	filmleri
 tr	video	video kaydı
 tr	video	video kayıtları
+tr	video	videosunu
+tr	video	videolarını
+tr	video	videolarımız
+tr	video	videolarımızı
+tr	video	filmini
+tr	video	filmlerini
+tr	video	video kaydını
+tr	video	video kayıtlarını
 tr	archive	arşiv
 tr	archive	arşivler
 tr	archive	arşivi
@@ -2413,6 +3574,12 @@ tr	archive	sıkıştırılmış dosyayı
 tr	archive	sıkıştırılmış dosyaları
 tr	archive	sıkıştırılmış klasör
 tr	archive	sıkıştırılmış klasörler
+tr	archive	arşivini
+tr	archive	arşivlerini
+tr	archive	sıkıştırılmış dosyasını
+tr	archive	sıkıştırılmış dosyalarını
+tr	archive	sıkıştırılmış klasörü
+tr	archive	sıkıştırılmış klasörleri
 tr	code	kod
 tr	code	kodlar
 tr	code	kodu
@@ -2422,6 +3589,10 @@ tr	code	kaynak kod
 tr	code	kaynak kodu
 tr	code	kaynak kodlar
 tr	code	kaynak kodları
+tr	code	kodunu
+tr	code	kodlarını
+tr	code	kaynak kodunu
+tr	code	kaynak kodlarını
 tr	today	bugün
 tr	today	bugünkü
 tr	today	bugünden
@@ -2630,3 +3801,75 @@ tr	skip	ismi
 tr	skip	çekilen
 tr	skip	çektiğim
 tr	skip	istiyorum
+tr	skip	gösterin
+tr	skip	gösterir
+tr	skip	gösterebilir
+tr	skip	görüntüle
+tr	skip	listele
+tr	skip	aç
+tr	skip	açar
+tr	skip	açabilir
+tr	skip	verir
+tr	skip	bulun
+tr	skip	bulur
+tr	skip	bulabilir
+tr	skip	arar
+tr	skip	arıyorum
+tr	skip	arıyoruz
+tr	skip	nerede
+tr	skip	neredeler
+tr	skip	istiyoruz
+tr	skip	isterim
+tr	skip	lazım
+tr	skip	gerekiyor
+tr	skip	ihtiyacım var
+tr	skip	misin
+tr	skip	misiniz
+tr	skip	musun
+tr	skip	musunuz
+tr	skip	miyim
+tr	skip	görmek
+tr	skip	görebilir
+tr	skip	görüntülemek
+tr	skip	bakmak
+tr	skip	yaptığımız
+tr	skip	oluşturduğumuz
+tr	skip	kaydettiğimiz
+tr	skip	düzenlediğimiz
+tr	skip	değiştirdiğimiz
+tr	skip	çektiğimiz
+tr	skip	yazılan
+tr	skip	yazdığım
+tr	skip	yazdığımız
+tr	skip	taranan
+tr	skip	taradığım
+tr	skip	taradığımız
+tr	skip	indirilen
+tr	skip	indirdiğim
+tr	skip	indirdiğimiz
+tr	skip	alınan
+tr	skip	aldığım
+tr	skip	aldığımız
+tr	skip	gelen
+tr	skip	gönderilen
+tr	skip	gönderdiğim
+tr	skip	gönderdiğimiz
+tr	skip	gönderdiği
+tr	skip	eklenen
+tr	skip	eklediğim
+tr	skip	eklediğimiz
+tr	skip	biz
+tr	skip	bizim
+tr	skip	hangi
+tr	skip	içinde
+tr	skip	içindeki
+tr	skip	boyunca
+tr	skip	sırasında
+tr	skip	dosyalarını
+tr	skip	dosyalarından
+tr	skip	dosyanın
+tr	skip	dosyaların
+tr	skip	dosyadan
+tr	skip	dosyamız
+tr	skip	dosyalarımız
+tr	skip	dosyalarımızı
