@@ -4,8 +4,9 @@
 //! once. The file has one `lang<TAB>meaning<TAB>phrase` per line; `parse` knows the meanings.
 //! `skip` is a glue word, which says nothing beside a kind, a time or words in quotes. One that
 //! ends with an apostrophe (`d'`) is an elision: it is a word of its own also when the next one
-//! follows without a blank. Of several kinds the first counts, but a document gives way to a PDF,
-//! a spreadsheet or a presentation; of several times the first.
+//! follows without a blank, unless that begins with a consonant (`l'viv`). Of several kinds the
+//! first counts, but a document gives way to a PDF, a spreadsheet or a presentation; of several
+//! times the first.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -43,9 +44,10 @@ pub struct Understood {
 /// What `text` says: the first kind and the first time in it, but a [`FileKind::Document`] gives
 /// way to the first PDF, spreadsheet or presentation. Words that say the kind or the time again,
 /// or a document beside one of those three, are left out of the name; those of another kind or
-/// time stay in it. A time that `times` do not name counts as none. Words in double quotes
-/// (`"…"`, `“…”`, `„…“`, `«…»`) or in `「…」` and `『…』` are only ever a name; a quote that is not
-/// closed goes on to the end. So is a word that begins or ends with a slash: it names a folder.
+/// time stay in it, without the glue among them. A time that `times` do not name counts as none.
+/// Words in double quotes (`"…"`, `“…”`, `„…“`, `„…”`, `«…»`, `»…«`) or in `「…」` and `『…』` are
+/// only ever a name; a quote that is not closed goes on to the end. So is a word that begins or
+/// ends with a slash, or stands next to a lone one: it names a folder.
 ///
 /// A text of one word between blanks says neither: the list must not turn to documents at the
 /// `doc` of `docker`, and `documents` is the name of a folder too.
@@ -100,7 +102,13 @@ fn read(text: &str, times: &Times) -> Understood {
             },
         };
         if !is_used {
-            name.extend(said.iter().filter(|w| !w.is_elision()).map(|w| w.written));
+            for word in said {
+                if word.is_glue() {
+                    has_glue = true;
+                } else {
+                    name.push(word.written);
+                }
+            }
         }
     }
     let has_quoted = words.iter().any(|word| word.is_quoted);
@@ -214,7 +222,7 @@ struct Word<'t> {
     range: Range<usize>,
     /// What phrases are compared with; punctuation inside it stays, so that a file name such as
     /// `march-report.pdf` is one word and says nothing. `None` for a word that is only ever a
-    /// name: a quoted one, or one with a slash at its edge.
+    /// name: a quoted one, or one with a slash at its edge or next to a lone slash.
     key: Option<String>,
     is_quoted: bool,
 }
@@ -236,19 +244,17 @@ impl<'t> Word<'t> {
         })
     }
 
-    /// The words of the part `whole` of `text`: none, one, or an elision and the rest.
-    fn of_part(
-        text: &'t str,
-        whole: Range<usize>,
-        is_quoted: bool,
-    ) -> impl Iterator<Item = Self> + use<'t> {
-        let elision = Self::new(text, whole.clone(), is_quoted)
-            .filter(|word| word.key.is_some())
-            .and_then(|word| Self::elision(text, whole.start, word.range.start..whole.end));
-        let rest = elision.as_ref().map_or(whole.start, |word| word.range.end);
-        elision
-            .into_iter()
-            .chain(Self::new(text, rest..whole.end, is_quoted))
+    /// The words of this one, the part `whole` of `text`: itself, or an elision and the rest.
+    fn cut(self, text: &'t str, whole: Range<usize>) -> impl Iterator<Item = Self> + use<'t> {
+        let elision = match self.key {
+            Some(_) => Self::elision(text, whole.start, self.range.start..whole.end),
+            None => None,
+        };
+        let rest = match &elision {
+            Some(elision) => Self::new(text, elision.range.end..whole.end, false),
+            None => Some(self),
+        };
+        elision.into_iter().chain(rest)
     }
 
     /// The elision that `range` of `text` begins with, written from `start` on.
@@ -258,7 +264,9 @@ impl<'t> Word<'t> {
             .find(|(_, c)| matches!(c, '\'' | '’'))?;
         let end = range.start + at + apostrophe.len_utf8();
         let key = key(&text[range.start..end]);
-        (table().meanings.get(&key) == Some(&Meaning::Skip)).then(|| Self {
+        let is_elision = table().meanings.get(&key) == Some(&Meaning::Skip)
+            && can_follow_elision(&text[end..range.end]);
+        is_elision.then(|| Self {
             written: &text[start..end],
             range: range.start..end,
             key: Some(key),
@@ -266,10 +274,25 @@ impl<'t> Word<'t> {
         })
     }
 
-    fn is_elision(&self) -> bool {
-        // The key of any other word has no punctuation at its end.
-        self.key.as_ref().is_some_and(|key| key.ends_with('\''))
+    /// Whether the word says nothing by itself.
+    fn is_glue(&self) -> bool {
+        let key = self.key.as_ref();
+        key.is_some_and(|key| table().meanings.get(key) == Some(&Meaning::Skip))
     }
+
+    fn is_lone_slash(&self) -> bool {
+        self.written == "/" && !self.is_quoted
+    }
+}
+
+/// Whether an apostrophe before `rest` may end an elision: not before a Latin consonant, as in
+/// `Dell's` and `l'viv`. An `h` may be silent, and the name of a letter may begin with a vowel
+/// (`l'SMS`).
+fn can_follow_elision(rest: &str) -> bool {
+    let is_vowel_or_h = |c| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'h');
+    let begins_with_consonant =
+        fold(rest).starts_with(|c: char| c.is_ascii_alphabetic() && !is_vowel_or_h(c));
+    !begins_with_consonant || !rest.contains(char::is_lowercase)
 }
 
 /// The form in which one word of a text and of a phrase are compared.
@@ -280,15 +303,18 @@ fn key(word: &str) -> String {
 /// The words of `text`, and `text` without its quote marks; one between two letters leaves a
 /// space there, so that they do not become one word.
 fn split(text: &str) -> (Vec<Word<'_>>, String) {
-    let mut words = Vec::new();
+    let mut parts = Vec::new();
+    let mut add = |whole: Range<usize>, is_quoted| {
+        parts.extend(Word::new(text, whole.clone(), is_quoted).map(|word| (whole, word)));
+    };
     let mut unquoted = String::with_capacity(text.len());
-    // The mark that ends the quote the scan is in.
-    let mut closing = None;
+    // The marks that end the quote the scan is in.
+    let mut closing: Option<&[char]> = None;
     let mut start = 0;
     for (at, c) in text.char_indices() {
         let is_mark = match closing {
-            Some(mark) => c == mark,
-            None => closing_mark(c).is_some(),
+            Some(marks) => marks.contains(&c),
+            None => closing_marks(c).is_some(),
         };
         if !is_mark {
             unquoted.push(c);
@@ -296,12 +322,12 @@ fn split(text: &str) -> (Vec<Word<'_>>, String) {
         if !is_mark && !c.is_whitespace() {
             continue;
         }
-        words.extend(Word::of_part(text, start..at, closing.is_some()));
+        add(start..at, closing.is_some());
         start = at + c.len_utf8();
         if is_mark {
             closing = match closing {
                 Some(_) => None,
-                None => closing_mark(c),
+                None => closing_marks(c),
             };
             if unquoted.ends_with(char::is_alphanumeric)
                 && text[start..].starts_with(char::is_alphanumeric)
@@ -310,19 +336,33 @@ fn split(text: &str) -> (Vec<Word<'_>>, String) {
             }
         }
     }
-    words.extend(Word::of_part(text, start..text.len(), closing.is_some()));
+    add(start..text.len(), closing.is_some());
+
+    for i in 0..parts.len() {
+        if parts[i].1.is_lone_slash() {
+            let end = parts.len().min(i + 2);
+            for (_, word) in &mut parts[i.saturating_sub(1)..end] {
+                word.key = None;
+            }
+        }
+    }
+    let words = parts
+        .into_iter()
+        .flat_map(|(whole, word)| word.cut(text, whole))
+        .collect();
     (words, unquoted)
 }
 
-/// The mark that ends a quote begun with `opening`; `None` when that begins no quote.
-fn closing_mark(opening: char) -> Option<char> {
+/// The marks that end a quote begun with `opening`; `None` when that begins no quote.
+fn closing_marks(opening: char) -> Option<&'static [char]> {
     match opening {
-        '"' => Some('"'),
-        '“' => Some('”'),
-        '„' => Some('“'),
-        '«' => Some('»'),
-        '「' => Some('」'),
-        '『' => Some('』'),
+        '"' => Some(&['"']),
+        '“' => Some(&['”']),
+        '„' => Some(&['“', '”']),
+        '«' => Some(&['»']),
+        '»' => Some(&['«']),
+        '「' => Some(&['」']),
+        '『' => Some(&['』']),
         _ => None,
     }
 }
@@ -1002,8 +1042,8 @@ mod tests {
         let pdf = Some((FileKind::Pdf, "pdf"));
         assert_eq!(
             said("pdf за неделю", &Times::default()),
-            ("за неделю".into(), pdf, None),
-            "its glue word stays too"
+            ("неделю".into(), pdf, None),
+            "its glue word is still glue"
         );
         assert_eq!(said("last month", &Times::default()), plain("last month"));
     }
@@ -1024,10 +1064,14 @@ mod tests {
         );
         check(
             "pdf сегодня документы за неделю",
-            "за неделю",
+            "неделю",
             Some((FileKind::Pdf, "pdf")),
             Some((Period::Today, "сегодня")),
         );
+        let image = Some((FileKind::Image, "image"));
+        check("image file word cloud", "word cloud", image, None);
+        let unnamed = said("\"Anna\" за неделю", &Times::default());
+        assert_eq!(unnamed, ("Anna неделю".into(), None, None));
     }
 
     #[test]
@@ -1268,14 +1312,24 @@ mod tests {
             "“the photos yesterday”",
             "„the photos yesterday“",
             "«the photos yesterday»",
+            "„the photos yesterday”",
+            "»the photos yesterday«",
             "\"the photos yesterday",
             "“the photos yesterday",
             "„the photos yesterday",
             "«the photos yesterday",
+            "»the photos yesterday",
         ] {
             let text = format!("pdf from {quoted}");
             check(&text, "the photos yesterday", pdf, None);
         }
+        let gestern = Some((Period::Yesterday, "gestern"));
+        for text in ["»Rechnung« PDF von gestern", "„Rechnung” PDF von gestern"] {
+            check(text, "Rechnung", Some((FileKind::Pdf, "PDF")), gestern);
+        }
+        check("«за вчора» pdf", "за вчора", pdf, None);
+        check("pdf «photos« today", "photos« today", pdf, None);
+        check("pdf »photos» today", "photos» today", pdf, None);
         check_plain("the \"pdf\" «за вчора»", "pdf за вчора");
         check_plain("c\"pdf\"b", "c pdf b");
         check_plain("last \"week\"", "last week");
@@ -1351,6 +1405,11 @@ mod tests {
             "last week/",
             "last / week",
             "the photos/",
+            "Photos / Anna",
+            "Documents / report",
+            "pdf / report",
+            "Photos  /  d'Anna",
+            "d'Anna / yesterday",
         ] {
             check_plain(text, text);
         }
@@ -1358,7 +1417,10 @@ mod tests {
             ("pdf Work / Reports", "Work / Reports"),
             ("pdf photos/anna", "photos/anna"),
             ("pdf photos/ the anna", "photos/ anna"),
-            ("pdf / report", "/ report"),
+            ("pdf Work / the photos", "Work / the photos"),
+            ("pdf d'Anna / d'Yves", "d'Anna / d'Yves"),
+            ("pdf \"Work\" / photos", "Work / photos"),
+            ("\"Work /\" pdf", "Work /"),
             ("pdf report /", "report /"),
             ("pdf d'Anna/ - x", "d'Anna/ x"),
             ("pdf \"photos\"/ anna", "photos / anna"),
@@ -1412,6 +1474,18 @@ mod tests {
             ("pdf (d'Anna) l'.", "Anna)", pdf, None),
             // No elision of the lists.
             ("pdf don't", "don't", pdf, None),
+            // A consonant follows, so it is none.
+            ("pdf Dell's", "Dell's", pdf, None),
+            ("pdf C'deki", "C'deki", pdf, None),
+            ("photos l'viv", "l'viv", Some((Image, "photos")), None),
+            ("pdf l'ß", "l'ß", pdf, None),
+            ("pdf d'Yves", "Yves", pdf, None),
+            ("pdf l'hôtel", "hôtel", pdf, None),
+            ("pdf l'œuvre", "œuvre", pdf, None),
+            ("pdf l'Æon", "Æon", pdf, None),
+            ("pdf l'8 marzo", "8", pdf, Some((month(3), "marzo"))),
+            ("pdf dell'FBI", "FBI", pdf, None),
+            ("pdf l'SMS", "SMS", pdf, None),
             ("pdf Ankara'dan", "Ankara'dan", pdf, None),
             ("fatura PDF'leri", "fatura", Some((Pdf, "PDF'leri")), None),
             ("pdf \"d'hier\"", "d'hier", pdf, None),
@@ -1425,6 +1499,15 @@ mod tests {
     }
 
     #[test]
+    fn a_phrase_with_an_apostrophe_before_a_consonant_is_found() {
+        let table = Table::new("fr\timage\tl'photo\nfr\timage\tl'photo de");
+        let image = Meaning::Kind(FileKind::Image);
+        for (text, count) in [("l'photo", 1), ("L’Photo de Anna", 2)] {
+            assert_eq!(phrase_at(&split(text).0, &table), Some((count, image)));
+        }
+    }
+
+    #[test]
     fn an_elision_is_cut_at_the_borders_of_letters() {
         let pdf = Some((FileKind::Pdf, "pdf"));
         for (text, name) in [
@@ -1434,12 +1517,22 @@ mod tests {
             ("pdf D’Élodie", "Élodie"),
             ("pdf d'E\u{301}lodie", "E\u{301}lodie"),
             ("pdf d’写真集", "写真集"),
+            ("pdf L’Şişli", "L’Şişli"),
+            ("pdf l’s\u{327}is\u{327}li", "l’s\u{327}is\u{327}li"),
         ] {
             check(text, name, pdf, None);
         }
         let excel = Some((FileKind::Spreadsheet, "Excel"));
         let hier = Some((Period::Yesterday, "D’HIER"));
         check("L’Excel D’HIER", "", excel, hier);
+
+        for (text, no_kind) in [
+            ("L’viv PDF", "L’viv \"PDF\""),
+            ("Dell's (PDF)", "Dell's (\"PDF\")"),
+        ] {
+            let kind = understand(text, &times()).kind.unwrap();
+            assert_eq!(literal(text, kind.range), no_kind);
+        }
     }
 
     #[test]
