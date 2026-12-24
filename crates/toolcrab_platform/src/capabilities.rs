@@ -92,6 +92,9 @@ pub struct Capabilities {
     /// (`system_selection`): copy on select and the buttons at a selection. Offered on macOS and
     /// on Windows where UI Automation starts.
     pub selection_copy: Support,
+    /// Dragging a file out of one of the app's windows into another app: gpui hands the drag to
+    /// the system.
+    pub drag_out: Support,
     /// A GPU the app's local models run on (Metal on Apple silicon): a fact of the build, never
     /// probed.
     pub model_gpu: Support,
@@ -133,12 +136,13 @@ pub enum Capability {
     AppList,
     SystemSound,
     SelectionCopy,
+    DragOut,
     ModelGpu,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 33] = [
+    pub const ALL: [Capability; 34] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -171,6 +175,7 @@ impl Capability {
         Capability::AppList,
         Capability::SystemSound,
         Capability::SelectionCopy,
+        Capability::DragOut,
         Capability::ModelGpu,
     ];
 
@@ -209,6 +214,7 @@ impl Capability {
             Capability::AppList => "app_list",
             Capability::SystemSound => "system_sound",
             Capability::SelectionCopy => "selection_copy",
+            Capability::DragOut => "drag_out",
             Capability::ModelGpu => "model_gpu",
         }
     }
@@ -364,6 +370,8 @@ fn probe() -> Capabilities {
             source_app: crate::linux::source_app_support(pasteboard),
             // Held to macOS and Windows until the selection features work well on Linux.
             selection_copy: Support::Absent,
+            // gpui drags out on native Wayland too, but that is untried; on X11 it cannot.
+            drag_out: Support::Absent,
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
             gpu_sample: crate::linux::gpu::support(),
@@ -417,6 +425,7 @@ fn probe() -> Capabilities {
         app_list: Support::Available,
         system_sound: crate::windows::sound_support(),
         selection_copy: crate::windows::selection::support(),
+        drag_out: Support::Absent,
         ..Capabilities::NONE
     };
 
@@ -464,6 +473,7 @@ impl Capabilities {
             app_list: support,
             system_sound: support,
             selection_copy: support,
+            drag_out: support,
             model_gpu: support,
         }
     }
@@ -503,6 +513,7 @@ impl Capabilities {
             Capability::AppList => self.app_list,
             Capability::SystemSound => self.system_sound,
             Capability::SelectionCopy => self.selection_copy,
+            Capability::DragOut => self.drag_out,
             Capability::ModelGpu => self.model_gpu,
         }
     }
@@ -551,6 +562,7 @@ impl Capabilities {
             Capability::AppList => &mut self.app_list,
             Capability::SystemSound => &mut self.system_sound,
             Capability::SelectionCopy => &mut self.selection_copy,
+            Capability::DragOut => &mut self.drag_out,
             Capability::ModelGpu => &mut self.model_gpu,
         };
         *field = support;
@@ -558,7 +570,7 @@ impl Capabilities {
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 33] {
+    pub fn entries(&self) -> [(&'static str, Support); 34] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -593,6 +605,7 @@ impl Capabilities {
             app_list,
             system_sound,
             selection_copy,
+            drag_out,
             model_gpu,
         } = *self;
         [
@@ -628,6 +641,7 @@ impl Capabilities {
             ("app_list", app_list),
             ("system_sound", system_sound),
             ("selection_copy", selection_copy),
+            ("drag_out", drag_out),
             ("model_gpu", model_gpu),
         ]
     }

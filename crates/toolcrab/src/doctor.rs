@@ -419,6 +419,7 @@ Capabilities:
   app_list          available
   system_sound      available
   selection_copy    available
+  drag_out          available
   model_gpu         available
 
 Permissions (of this process):
@@ -475,6 +476,7 @@ Directories:
             "app_list": "available",
             "system_sound": "available",
             "selection_copy": "available",
+            "drag_out": "available",
             "model_gpu": "available",
         });
         assert_eq!(
@@ -526,7 +528,7 @@ Directories:
         ];
         assert!(
             text(&facts).contains(
-                "  selection_copy    available\n  model_gpu         available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
+                "  drag_out          available\n  model_gpu         available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
             ),
             "{}",
             text(&facts)

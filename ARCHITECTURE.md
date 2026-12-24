@@ -881,12 +881,13 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Backup exclusion | `NSURLIsExcludedFromBackupKey` (`backup.rs`) | absent | absent |
 | Selection read (`selection_copy`) | a global mouse monitor feeds `select_gesture::pump_gestures`; Accessibility reads the text, else the app's Copy is pressed (`selection.rs`, `ax.rs`) | absent; the X11 reader (`primary.rs`) waits for its return | a `WH_MOUSE_LL` hook thread feeds `pump_gestures_except`; UI Automation's text pattern reads the text; no permission, never the app's Copy, no password field, no app with higher rights (`selection.rs`, rules in `selection_model.rs`) |
 | Key, Escape and app watches | key-down monitors, need Accessibility (`modifier_taps.rs`); the workspace's activation notice (`overlay.rs`) | absent | one `WH_KEYBOARD_LL` hook on the `toolcrab-keys` thread; a WinEvent foreground hook (`watches.rs`, rules in `watch_model.rs`) |
+| Dragging a file out of a window (`drag_out`) | gpui hands the drag to the system (`capabilities.rs`) | absent; gpui could on native Wayland, untried | absent |
 | GPU for the local models (`model_gpu`) | Metal on Apple silicon, absent on Intel (`capabilities.rs`) | absent | absent |
 
 macOS offers every function except per-app playback, the output level and `delayed_boost`
 (and `model_gpu` on an Intel Mac).
-Linux has no capture hiding, caret position, `delayed_boost` or `app_equalizer`. Windows has no
-Homebrew, no terminal opening and no `app_equalizer`. Reading selections in other apps (`selection_copy`: the quick actions and
+Linux has no capture hiding, caret position, `delayed_boost`, `app_equalizer` or `drag_out`.
+Windows has no Homebrew, no terminal opening, no `app_equalizer` and no `drag_out`. Reading selections in other apps (`selection_copy`: the quick actions and
 the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
 Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also
 needs `global_pointer`. Linux answers it absent until the selection features work well on
