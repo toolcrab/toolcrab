@@ -163,11 +163,26 @@ impl Rig {
         only: Option<Only>,
         kind: Option<FileKind>,
     ) -> Arc<FileResults> {
-        let generation = self.search.ask_kind(text, spans, only.clone(), kind);
+        self.ask_between(text, spans, only, kind, None)
+    }
+
+    /// As [`Rig::ask_kind`], for the files with their time in `between`.
+    #[track_caller]
+    fn ask_between(
+        &self,
+        text: &str,
+        spans: &Spans,
+        only: Option<Only>,
+        kind: Option<FileKind>,
+        between: Option<Between>,
+    ) -> Arc<FileResults> {
+        let search = &self.search;
+        let generation = search.ask_kind(text, spans, only.clone(), kind, between);
         self.search.probe.wait(Stage::Ended, generation);
         let results = self.search.results();
         assert_eq!((results.generation, &*results.text), (generation, text));
         assert_eq!((&results.only, results.kind), (&only, kind));
+        assert_eq!(results.between, between);
         results
     }
 
@@ -745,6 +760,88 @@ fn a_mass_has_only_files_of_the_kind_asked_for() {
     }
 }
 
+/// The stretch of time from `first` to `last` seconds after [`DATE`].
+fn after_date(first: i64, last: i64) -> Option<Between> {
+    let date = DATE as i64;
+    Some(Between {
+        first: date + first,
+        last: date + last,
+    })
+}
+
+#[test]
+fn only_files_of_the_time_asked_for_are_found_and_counted() {
+    let rig = Rig::new("search-between", &["a"], &["a/note 0.pdf"]);
+    for (name, second) in [("1.txt", 1), ("2.pdf", 2), ("3.pdf", 3), ("4.txt", 4)] {
+        rig.add_dated(&format!("a/note {name}"), DATE + second);
+    }
+    rig.read_again();
+    // They hold the seconds 3 and 4, and 0 to 2.
+    let date = DATE as i64;
+    let spans = Spans::new(date + 10, vec![date + 3, date]);
+    let middle = after_date(1, 3);
+    for text in ["note", ""] {
+        let found = rig.ask_between(text, &spans, None, None, middle);
+        let expected = ["note 3.pdf", "note 2.pdf", "note 1.txt"];
+        assert_eq!(names(&found), expected, "{text:?}");
+        assert_eq!(found.counts, [1, 2, 0]);
+        let old = rig.ask_between(text, &spans, Some(Only::Span(1)), None, middle);
+        assert_eq!(names(&old), ["note 2.pdf", "note 1.txt"], "{text:?}");
+        assert_eq!(old.counts, [1, 2, 0]);
+        let pdf = rig.ask_between(text, &spans, None, PDF, middle);
+        assert_eq!(names(&pdf), ["note 3.pdf", "note 2.pdf"], "{text:?}");
+        assert_eq!(pdf.counts, [1, 1, 0]);
+        let none = rig.ask_between(text, &spans, None, None, after_date(5, 9));
+        assert!(none.rows.is_empty());
+        assert_eq!(none.counts, [0; 3]);
+        let every = rig.ask_between(text, &spans, None, None, None);
+        assert_eq!((every.rows.len(), &*every.counts), (5, &[2, 3, 0][..]));
+    }
+
+    rig.search.forget(&rig.dir.join("a/note 2.pdf"));
+    let left = rig.ask_between("note", &spans, None, None, middle);
+    assert_eq!(names(&left), ["note 3.pdf", "note 1.txt"]);
+    assert_eq!(left.counts, [1, 1, 0]);
+}
+
+#[test]
+fn a_typo_is_forgiven_when_no_file_of_the_time_matches_without() {
+    let rig = Rig::new("search-between-typo", &["a"], &["a/reprot.pdf"]);
+    rig.add_dated("a/report.pdf", DATE + 10);
+    rig.read_again();
+    let spans = Spans::default();
+    let late = rig.ask_between("reprot", &spans, None, None, after_date(1, 10));
+    assert_eq!(
+        (names(&late), &*late.counts),
+        (vec!["report.pdf"], &[1][..])
+    );
+    let every = rig.ask_between("reprot", &spans, None, None, after_date(0, 10));
+    assert_eq!(names(&every), ["reprot.pdf"]);
+}
+
+#[test]
+fn a_mass_has_only_files_of_the_time_asked_for() {
+    let minute = DATE / 60 * 60;
+    let rig = Rig::new("search-between-mass", &["a"], &["a/note 0"]);
+    for number in 0..30 {
+        rig.add_dated(&format!("a/note {number}"), minute + number);
+    }
+    rig.read_again();
+    let spans = Spans::default();
+    let first = minute as i64 + 3;
+    let between = |last| Some(Between { first, last });
+    for text in ["note", ""] {
+        let found = rig.ask_between(text, &spans, None, None, between(first + 21));
+        assert_eq!(masses(&found), [("note 24", Some(22))], "{text:?}");
+        assert_eq!(found.counts, [22]);
+        let only = Only::Mass(found.rows[0].mass.as_ref().unwrap().key.clone());
+        let members = rig.ask_between(text, &spans, Some(only), None, between(first + 21));
+        assert_eq!((members.rows.len(), &*members.counts), (22, &[22][..]));
+        let few = rig.ask_between(text, &spans, None, None, between(first + 19));
+        assert_eq!((few.rows.len(), &*few.counts), (20, &[20][..]), "{text:?}");
+    }
+}
+
 #[test]
 fn without_a_word_the_newest_is_first_whatever_was_opened() {
     let (rig, spans) = of_two_kinds("search-no-word-order");
@@ -820,7 +917,7 @@ fn a_newer_request_stops_one_without_a_word() {
         rig.take_published();
         let next = rig.search.newest.load(Ordering::Relaxed) + 1;
         rig.search.probe.hold(Stage::Searching, next);
-        rig.search.ask_kind("", &spans, only, kind);
+        rig.search.ask_kind("", &spans, only, kind, None);
         rig.search.probe.wait(Stage::Searching, next);
         let last = rig.search.ask("note 2", &spans, None);
         rig.search.probe.release();

@@ -140,7 +140,7 @@ impl LauncherModel {
         only: Option<Only>,
         kind: Option<FileKind>,
     ) -> u64 {
-        self.file_search.ask_kind(text, spans, only, kind)
+        self.file_search.ask_kind(text, spans, only, kind, None)
     }
 
     /// The last answer, which may be that to another section.

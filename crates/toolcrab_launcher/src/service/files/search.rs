@@ -15,7 +15,7 @@ use super::super::launcher::Launcher;
 use super::super::rank::weight;
 use super::super::score::Score;
 use super::super::usage::{Usage, Used};
-use super::find::{Hit, MassKey, Only, Spans, find, has_word, time_of};
+use super::find::{Between, Hit, MassKey, Only, Spans, find, has_word, time_of};
 use super::kind::FileKind;
 use super::recent::{Reason, Recent, recent};
 use super::service::Files;
@@ -113,6 +113,9 @@ pub struct FileResults {
     pub only: Option<Only>,
     /// The kind asked for, `None` for every one; files of another are in no row and no count.
     pub kind: Option<FileKind>,
+    /// The stretch of time asked for, `None` for any time; files outside it are in no row and no
+    /// count.
+    pub between: Option<Between>,
     /// The best first: by score, then by the weight of its uses as in `rank`, then in the order of
     /// [`find`]; for a text without a word the newest first, whatever was used. At most `MAX_HITS`,
     /// and beside them all matching files that were opened before.
@@ -168,6 +171,7 @@ struct Request {
     spans: Spans,
     only: Option<Only>,
     kind: Option<FileKind>,
+    between: Option<Between>,
 }
 
 /// What the search thread does next.
@@ -240,22 +244,24 @@ impl FileSearch {
         }
     }
 
-    /// [`FileSearch::ask_kind`] for files of every kind.
+    /// [`FileSearch::ask_kind`] for files of every kind and time.
     pub fn ask(self: &Arc<Self>, text: &str, spans: &Spans, only: Option<Only>) -> u64 {
-        self.ask_kind(text, spans, only, None)
+        self.ask_kind(text, spans, only, None, None)
     }
 
-    /// Asks for the files of `kind`, or of every kind, that match `text`, counted by `spans`, with
-    /// rows for those that `only` allows, and returns the generation of this request, larger than
-    /// any before. Its answer is published once, as [`FileSearch::results`], unless a newer request
-    /// or a stop comes first. A text without a word ([`has_word`]) matches every file, also when
-    /// neither `only` nor `kind` is given. While the feature is off there is no answer.
+    /// Asks for the files that match `text`, counted by `spans`, with rows for those that `only`
+    /// allows, and returns the generation of this request, larger than any before. A `kind` leaves
+    /// out the files of every other one, a `between` those whose [`time_of`] it does not hold. The
+    /// answer is published once, as [`FileSearch::results`], unless a newer request or a stop comes
+    /// first. A text without a word ([`has_word`]) matches every file, also when none of `only`,
+    /// `kind` and `between` is given. While the feature is off there is no answer.
     pub fn ask_kind(
         self: &Arc<Self>,
         text: &str,
         spans: &Spans,
         only: Option<Only>,
         kind: Option<FileKind>,
+        between: Option<Between>,
     ) -> u64 {
         let mut inner = lock(&self.inner);
         let generation = self.next_generation();
@@ -268,6 +274,7 @@ impl FileSearch {
             spans: spans.clone(),
             only,
             kind,
+            between,
         });
         self.wake(&mut inner);
         generation
@@ -450,13 +457,18 @@ impl FileSearch {
             spans,
             only,
             kind,
+            between,
         } = request;
         let (index, gone) = self.index_and_gone();
         let snapshot = self.launcher.snapshot();
         let used = used_files(&snapshot.usage);
         let opened: HashSet<PathBuf> = used.keys().map(|path| path.to_path_buf()).collect();
         let is_there = is_there(&gone);
-        let keep = |entry: &Entry| kind.is_none_or(|kind| entry.kind() == kind) && is_there(entry);
+        let keep = |entry: &Entry| {
+            kind.is_none_or(|kind| entry.kind() == kind)
+                && between.is_none_or(|between| between.holds(time_of(entry)))
+                && is_there(entry)
+        };
         let wanted = || {
             #[cfg(test)]
             self.probe.reach(tests::Stage::Searching, generation);
@@ -491,6 +503,7 @@ impl FileSearch {
             spans,
             only,
             kind,
+            between,
         })
     }
 

@@ -61,6 +61,20 @@ impl Spans {
     }
 }
 
+/// A stretch of time in seconds since 1970, with both its ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Between {
+    pub first: i64,
+    pub last: i64,
+}
+
+impl Between {
+    /// `None`, the time of a file without a date, is in no stretch.
+    pub fn holds(&self, time: Option<i64>) -> bool {
+        time.is_some_and(|time| (self.first..=self.last).contains(&time))
+    }
+}
+
 /// Which of the matching files are wanted, when not all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Only {
@@ -1461,6 +1475,20 @@ mod tests {
                 assert_eq!(spans.of(*time), *span, "{time:?} in {starts:?} to {end}");
             }
         }
+    }
+
+    #[test]
+    fn a_stretch_of_time_holds_both_its_ends_and_no_missing_date() {
+        let between = Between { first: -5, last: 7 };
+        for (time, is_in) in [(-6, false), (-5, true), (0, true), (7, true), (8, false)] {
+            assert_eq!(between.holds(Some(time)), is_in, "{time}");
+        }
+        let all = Between {
+            first: i64::MIN,
+            last: i64::MAX,
+        };
+        assert!(all.holds(Some(i64::MIN)) && all.holds(Some(i64::MAX)));
+        assert!(!all.holds(None));
     }
 
     /// What `text` finds in `index` by `spans`, only that of span `only` if given.
