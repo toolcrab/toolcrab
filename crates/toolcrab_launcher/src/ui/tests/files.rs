@@ -1917,6 +1917,65 @@ fn the_keyboard_that_leaves_the_strip_moves_no_bar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_chosen_bar_that_an_answer_moves_comes_into_view(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-moved", &FEW_APPS, true, false, cx);
+    // 20 August 2100, and the days before it: one in each time down to February but yesterday.
+    let now = NOW + 160 * DAY;
+    for days in [0, 3, 15, 40, 70, 100, 130, 160, 190] {
+        rig.make_newer(&format!("Report {days}.txt"), now - days * DAY);
+    }
+    rig.read_new_files();
+    rig.set_days(1257 + 160);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.fit(308.0);
+    let february = Period::Month {
+        month: 2,
+        year: None,
+    };
+    let periods =
+        |rig: &mut FileRig| -> Vec<Period> { rig.bars().iter().map(|bar| bar.period).collect() };
+    rig.type_anew("zzz", None);
+    rig.search_held_back("report from february", Some(february));
+    rig.redraw();
+    assert_eq!(periods(&mut rig), [february]);
+    assert!(rig.is_in_strip(february), "before the answer");
+    rig.let_through();
+    rig.wait("the answer", |rig| rig.is_answered(Some(february)));
+    rig.redraw();
+    let bars = periods(&mut rig);
+    assert_eq!(bars.iter().position(|period| *period == february), Some(8));
+    assert!(rig.is_in_strip(february), "after the answer");
+
+    let position = rig.strip().center();
+    rig.rig.window.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(5000.0))),
+        ..Default::default()
+    });
+    rig.redraw();
+    assert!(rig.is_in_strip(Period::Today) && !rig.is_in_strip(february));
+    let newest = rig.newest();
+    rig.make_newer("Report late.txt", now - 1);
+    rig.read_new_files();
+    rig.wait("the same bars", |rig| {
+        rig.newest() > newest && rig.is_answered(Some(february)) && rig.bars()[0].count == 2
+    });
+    rig.redraw();
+    assert_eq!(periods(&mut rig), bars);
+    assert!(rig.is_in_strip(Period::Today) && !rig.is_in_strip(february));
+
+    // Past the chips, the refresh button and the chip of the time.
+    rig.rig.keys(&"tab ".repeat(Filter::ALL.len() + 3));
+    rig.redraw();
+    assert_eq!(rig.view(|view| view.focused_bar), Some(Period::Today));
+    rig.make_newer("Report yesterday.txt", now - DAY);
+    rig.read_new_files();
+    rig.wait("one bar more", |rig| rig.bars().len() == bars.len() + 1);
+    rig.redraw();
+    assert!(rig.is_in_strip(Period::Today), "it has the keyboard");
+}
+
+#[gpui::test]
 fn no_name_under_a_bar_is_cut_in_any_language(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-strip-names", &FEW_APPS, true, false, cx);
     rig.list_two_times();

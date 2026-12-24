@@ -863,10 +863,11 @@ impl LauncherSection {
             .child(note)
     }
 
-    /// Gives each of `bars` its focus, and scrolls the one that got the keyboard or was chosen into
-    /// view. It scrolls to none when the keyboard leaves: a press on a bar takes it to the field,
-    /// and a bar that moved before the release would get no click. When the bar with the keyboard
-    /// went, the field gets it: else no key would reach the section.
+    /// Gives each of `bars` its focus, and scrolls into view the one that got the keyboard or,
+    /// while none has it, the chosen one when it was chosen or a new answer gave it another index.
+    /// It scrolls to none when the keyboard leaves: a press on a bar takes it to the field, and a
+    /// bar that moved before the release would get no click. When the bar with the keyboard went,
+    /// the field gets it: else no key would reach the section.
     fn follow_bars(&mut self, bars: &[Bar], window: &mut Window, cx: &mut Context<Self>) {
         let mut known = std::mem::take(&mut self.bar_focus);
         let focused = known.iter().find(|(_, focus)| focus.is_focused(window));
@@ -881,10 +882,12 @@ impl LauncherSection {
                 None => (bar.period, cx.focus_handle()),
             }
         }));
-        let chosen = bars.iter().find(|bar| bar.is_chosen).map(|bar| bar.period);
+        let chosen = bars.iter().position(|bar| bar.is_chosen);
+        let chosen = chosen.map(|index| (bars[index].period, index));
         let focused = focused.filter(|period| place(*period).is_some());
         let got_keyboard = focused.filter(|_| focused != self.focused_bar);
-        let got_chosen = chosen.filter(|_| chosen != self.chosen_bar);
+        let got_chosen = chosen.filter(|_| focused.is_none() && chosen != self.chosen_bar);
+        let got_chosen = got_chosen.map(|(period, _)| period);
         (self.focused_bar, self.chosen_bar) = (focused, chosen);
         if let Some(index) = got_keyboard.or(got_chosen).and_then(place) {
             self.strip_scroll.scroll_to_item(index);
