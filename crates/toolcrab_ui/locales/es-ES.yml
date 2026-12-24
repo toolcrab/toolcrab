@@ -1922,6 +1922,10 @@ launcher:
     files_only_these: "%{heading}. Mostrar solo estos"
     files_back: "Atrás"
     files_show_them: "%{name}. Mostrarlos"
+    files_recent: "Continuar"
+    files_opened: "Se abrió %{ago}"
+    files_changed: "Se modificó %{ago}"
+    files_added: "Se añadió %{ago}"
     files_number:
       one: "%{count} archivo"
       many: "%{count} archivos"

@@ -15,8 +15,9 @@ use super::times::{Period, Times};
 use crate::LauncherSettings;
 use crate::service::files::find::{MassKey, Only, score_paths};
 use crate::service::files::kind::FileKind;
+use crate::service::files::recent::Reason;
 use crate::service::files::roots::FolderState;
-use crate::service::files::search::{FileResults, FileRow, Mass};
+use crate::service::files::search::{FileResults, FileRow, Mass, RecentFiles};
 use crate::service::files::service::FolderStatus;
 use crate::service::launcher::{OpenError, Snapshot};
 use crate::service::score::{Query, Score, score_prepared};
@@ -135,6 +136,8 @@ pub enum FileHeading {
     Time(Period),
     /// The files of [`FileAnswer::mass`].
     Mass,
+    /// The files of [`FileAnswer::recent`].
+    Recent,
 }
 
 /// What a tile stands for.
@@ -403,6 +406,8 @@ pub struct FileAnswer {
     /// The only mass whose files are wanted now, whatever `only` is: that is what is listed again
     /// after it. It counts only while files alone are listed.
     pub mass: Option<ChosenMass>,
+    /// The files to go on with, listed alone while the text is blank.
+    pub recent: Arc<RecentFiles>,
 }
 
 /// A mass of files that is listed file by file, as its row was when it was chosen.
@@ -470,11 +475,12 @@ impl FileAnswer {
     }
 
     /// How many files match `query` in the period of `heading`, also those without a row; `None`
-    /// for the best match and until an answer for `query` is there, of whatever choice of files but
-    /// a mass. For the heading of the mass the number it was chosen with.
+    /// for the best match, for the files to go on with and until an answer for `query` is there, of
+    /// whatever choice of files but a mass. For the heading of the mass the number it was chosen
+    /// with.
     pub fn count(&self, query: &str, heading: FileHeading) -> Option<usize> {
         let period = match heading {
-            FileHeading::Best => return None,
+            FileHeading::Best | FileHeading::Recent => return None,
             FileHeading::Mass => return self.mass.as_ref().map(|mass| mass.count),
             FileHeading::Time(period) => period,
         };
@@ -482,6 +488,20 @@ impl FileAnswer {
         let is_known = self.is_for(query) || self.is_of_other_choice(query);
         let span = self.times.span(period).filter(|_| is_known)?;
         counts.get(span).copied()
+    }
+
+    /// Why `tile` is among the files to go on with, and how many seconds before `now` that
+    /// happened; `None` under any other heading, also for a file that is among them.
+    pub fn reason_of(&self, tile: &Tile, now: u64) -> Option<(Reason, u64)> {
+        let TileKind::File(row) = &tile.kind else {
+            return None;
+        };
+        if tile.heading != Some(FileHeading::Recent) {
+            return None;
+        }
+        let file = (self.recent.files.iter()).find(|file| file.row.path == row.path)?;
+        let seconds = now.saturating_add_signed(file.moment.saturating_neg());
+        Some((file.reason, seconds))
     }
 }
 
@@ -552,7 +572,8 @@ fn file_tiles(answer: &FileAnswer, filter: Filter, query: &str) -> Vec<Tile> {
 
 /// The tiles `filter` lets through for `query` by `usage` at `now` (`Launcher::unix_now`), group
 /// after group: the good matches in rank order, the files of `answer`, the weak matches; for a
-/// blank query the most used and then every app, or every action in the order of `actions`.
+/// blank query the most used and then every app, or every action in the order of `actions`, or
+/// the files of `answer` to go on with.
 pub fn tiles(
     snapshot: &Snapshot,
     actions: &[Action],
@@ -593,6 +614,13 @@ pub fn tiles(
     }
     if filter == Filter::Actions {
         return items.map(|item| tile(Group::Actions, item)).collect();
+    }
+    if filter == Filter::Files {
+        let recent = answer.recent.files.iter().map(|file| &file.row);
+        let heading = Some(FileHeading::Recent);
+        return recent
+            .map(|row| Tile::of_file(row, row.score, heading))
+            .collect();
     }
     let home = rank::home(items, usage, now);
     let most_used = home
@@ -833,33 +861,44 @@ pub fn phrase_height(lines: usize) -> f32 {
 pub struct FileText {
     /// The name of the file; of a mass that of its folder.
     pub name: String,
-    /// How many files a mass has, in words.
-    pub number: Option<String>,
+    /// How many files a mass has, or why and when a file is one to go on with, in words.
+    pub note: Option<String>,
 }
 
 impl FileText {
-    /// That of `file`, the one of `tile`, in `locale`.
-    pub fn of(tile: &Tile, file: &FileRow, locale: &str) -> Self {
+    /// That of `file`, the one of `tile`, in `locale`; `reason` is what
+    /// [`FileAnswer::reason_of`] gives for the tile.
+    pub fn of(tile: &Tile, file: &FileRow, reason: Option<(Reason, u64)>, locale: &str) -> Self {
         let Some(mass) = tile.mass() else {
             return Self {
                 name: file.name.clone(),
-                number: None,
+                note: reason.map(|(reason, seconds)| reason_text(reason, seconds, locale)),
             };
         };
         let key = key!("launcher.section.files_number");
         Self {
             name: folder_name(&file.folder).into(),
-            number: Some(i18n::plural_in(locale, key, mass.count as u64, &[])),
+            note: Some(i18n::plural_in(locale, key, mass.count as u64, &[])),
         }
     }
 
     /// What assistive tools read.
     pub fn label(&self) -> String {
-        match &self.number {
-            Some(number) => format!("{}, {number}", self.name),
+        match &self.note {
+            Some(note) => format!("{}, {note}", self.name),
             None => self.name.clone(),
         }
     }
+}
+
+/// That a file was opened, changed or added so many `seconds` ago, in `locale`.
+fn reason_text(reason: Reason, seconds: u64, locale: &str) -> String {
+    let key = match reason {
+        Reason::Opened => key!("launcher.section.files_opened"),
+        Reason::Changed => key!("launcher.section.files_changed"),
+        Reason::Added => key!("launcher.section.files_added"),
+    };
+    i18n::text_in(locale, key, &[("ago", &i18n::ago_in(locale, seconds))])
 }
 
 /// The last part of the path `folder`; the whole of a root, which has no name.
@@ -1033,6 +1072,7 @@ mod tests {
 
     use super::*;
     use crate::service::files::kind::FileKind;
+    use crate::service::files::search::RecentFile;
     use crate::service::fold::fold;
     use crate::service::score::score_file;
     use crate::service::tests::item;
@@ -2574,6 +2614,170 @@ mod tests {
         assert_eq!(known, Lucide::FileText.path(), "a known kind says more");
     }
 
+    /// The time the rows are drawn at.
+    const NOW: u64 = 1_000_000;
+
+    /// `answer` with these files to go on with, each with the seconds since its moment.
+    fn with_recent(answer: FileAnswer, files: &[(&str, Reason, i64)]) -> FileAnswer {
+        let file = |(name, reason, ago): &(&str, Reason, i64)| RecentFile {
+            row: Arc::new(FileRow {
+                score: Score::NONE,
+                ..file(name, name)
+            }),
+            reason: *reason,
+            moment: NOW as i64 - ago,
+        };
+        FileAnswer {
+            recent: Arc::new(RecentFiles {
+                generation: 3,
+                files: files.iter().map(file).collect(),
+            }),
+            ..answer
+        }
+    }
+
+    const RECENT: [(&str, Reason, i64); 3] = [
+        ("report 2", Reason::Opened, 5 * 60),
+        ("notes", Reason::Changed, 2 * 3600),
+        ("a photo", Reason::Added, 3 * 86_400),
+    ];
+
+    #[test]
+    fn the_files_to_go_on_with_show_under_files_with_a_blank_text_alone() {
+        let answer = with_recent(answer("report", &["report 1", "report 2"]), &RECENT);
+        for blank in ["", "   "] {
+            let tiles = shown(&[], &answer, Filter::Files, blank);
+            assert_eq!(titles(&tiles), ["report 2", "notes", "a photo"]);
+            for (tile, recent) in tiles.iter().zip(&answer.recent.files) {
+                assert_eq!(tile.group, Group::Files);
+                assert_eq!(tile.heading, Some(FileHeading::Recent));
+                assert_eq!(tile.kind, TileKind::File(recent.row.clone()));
+                assert_eq!(tile.key, file_key(&recent.row.path).unwrap());
+                assert_eq!(tile.mass(), None);
+            }
+            let rows = rows(&tiles, 3, None);
+            let heading = Row::FileHeading(FileHeading::Recent);
+            assert_eq!(rows, [heading, Row::File(0), Row::File(1), Row::File(2)]);
+        }
+        assert_eq!(answer.count("", FileHeading::Recent), None);
+
+        let is_recent = |tile: &Tile| tile.heading == Some(FileHeading::Recent);
+        let items = [item("zed", "Zed", &[])];
+        let without = FileAnswer {
+            recent: Arc::default(),
+            ..answer.clone()
+        };
+        for filter in Filter::ALL {
+            for text in ["", "  ", "r", "report", "notes", "++"] {
+                if filter == Filter::Files && text.trim().is_empty() {
+                    continue;
+                }
+                let tiles = shown(&items, &answer, filter, text);
+                assert!(!tiles.iter().any(is_recent), "{filter:?} {text:?}");
+                assert_eq!(tiles, shown(&items, &without, filter, text));
+            }
+        }
+        assert!(shown(&items, &without, Filter::Files, "").is_empty());
+    }
+
+    #[test]
+    fn no_line_shows_beside_the_files_to_go_on_with() {
+        let listed = scanned(&[]);
+        let line = |answer: &FileAnswer, files| {
+            let count = shown(&[], answer, Filter::Files, "").len();
+            state_line(&listed, files, Filter::Files, "", count)
+        };
+        let answer = with_recent(FileAnswer::default(), &RECENT);
+        for files in [FileState::Ready, FileState::Reading] {
+            assert_eq!(line(&answer, files), None);
+            let none = line(&FileAnswer::default(), files);
+            assert_eq!(none, Some(StateLine::TypeForFiles));
+        }
+    }
+
+    #[test]
+    fn new_files_to_go_on_with_take_the_place_of_the_old_ones() {
+        let listed = |files| {
+            let answer = with_recent(FileAnswer::default(), files);
+            shown(&[], &answer, Filter::Files, "")
+        };
+        let (old, fresh) = (listed(&RECENT[..2]), listed(&RECENT[1..]));
+        assert_eq!(titles(&old), ["report 2", "notes"]);
+        assert_eq!(with_files_of(&old, fresh.clone()), fresh);
+        assert_eq!(with_files_of(&[], fresh.clone()), fresh);
+        assert!(with_files_of(&old, Vec::new()).is_empty());
+        let placed = in_place(&old, fresh.clone(), &scanned(&[]), &[]);
+        assert_eq!(placed, fresh, "the one that is gone leaves");
+    }
+
+    /// The text of the row of `file`, the only one to go on with, in `locale`.
+    fn recent_text(file: (&str, Reason, i64), locale: &str) -> FileText {
+        let answer = with_recent(FileAnswer::default(), &[file]);
+        let tiles = shown(&[], &answer, Filter::Files, "");
+        let TileKind::File(row) = &tiles[0].kind else {
+            panic!("no file: {tiles:?}")
+        };
+        FileText::of(&tiles[0], row, answer.reason_of(&tiles[0], NOW), locale)
+    }
+
+    #[test]
+    fn a_file_to_go_on_with_says_why_and_when() {
+        for (reason, ago, expected) in [
+            (Reason::Opened, 0, "Opened just now"),
+            (Reason::Opened, 5 * 60, "Opened 5 min ago"),
+            (Reason::Changed, 2 * 3600, "Changed 2 h ago"),
+            (Reason::Added, 3 * 86_400, "Added 3 d ago"),
+            (Reason::Added, -3600, "Added just now"),
+        ] {
+            let text = recent_text(("notes", reason, ago), "en");
+            assert_eq!(text.name, "notes");
+            assert_eq!(text.note.as_deref(), Some(expected));
+            assert_eq!(text.label(), format!("notes, {expected}"));
+        }
+
+        let answer = with_recent(answer("report", &["report 2"]), &RECENT);
+        for filter in [Filter::Files, Filter::All] {
+            let (tile, text, _) = only_row(&answer, filter, "en");
+            assert_eq!(tile.title, "report 2");
+            assert_eq!(text.note, None, "{filter:?}: listed for the text");
+        }
+        let mass = with_recent(
+            mass_answer("/work/clone", 240),
+            &[("report 7.png", Reason::Opened, 0)],
+        );
+        let (_, text, _) = only_row(&mass, Filter::Files, "en");
+        assert_eq!(text.note.as_deref(), Some("240 files"));
+    }
+
+    #[test]
+    fn why_a_file_is_one_to_go_on_with_reads_in_every_language() {
+        // The text without its time.
+        let word = |locale: &str, reason, seconds: i64| {
+            let note = recent_text(("notes", reason, seconds), locale).note;
+            let text = note.expect("a reason");
+            assert!(!text.contains(['%', '_']), "{locale}: {text:?}");
+            let ago = i18n::ago_in(locale, seconds as u64);
+            let parts = text.split_once(&ago);
+            let (before, after) = parts.unwrap_or_else(|| panic!("{locale}: {text:?}"));
+            format!("{before}{after}").trim().to_string()
+        };
+        for language in &i18n::LANGUAGES {
+            for seconds in [0, 5 * 60, 2 * 3600, 3 * 86_400] {
+                let words = |locale| {
+                    [Reason::Opened, Reason::Changed, Reason::Added]
+                        .map(|reason| word(locale, reason, seconds))
+                };
+                let own = words(language.code);
+                for (own, english) in own.iter().zip(words("en")) {
+                    assert!(own.chars().count() > 1, "{}: {own:?}", language.code);
+                    assert_eq!(*own == english, language.code == "en", "{own:?}");
+                }
+                let [opened, changed, added] = &own;
+                assert!(opened != changed && changed != added && opened != added);
+            }
+        }
+    }
+
     /// The answer to "report" with one row, a mass of `count` files in `folder` whose best one is
     /// "report 7.png".
     fn mass_answer(folder: &str, count: usize) -> FileAnswer {
@@ -2597,7 +2801,10 @@ mod tests {
         let TileKind::File(file) = &tile.kind else {
             panic!("no file: {tile:?}")
         };
-        let (text, icon) = (FileText::of(&tile, file, locale), row_icon(&tile, file));
+        let (text, icon) = (
+            FileText::of(&tile, file, answer.reason_of(&tile, NOW), locale),
+            row_icon(&tile, file),
+        );
         (tile, text, icon)
     }
 
@@ -2607,13 +2814,13 @@ mod tests {
         let (tile, text, icon) = only_row(&answer, Filter::Files, "en");
         assert_eq!(tile.mass().map(|mass| mass.count), Some(240));
         assert_eq!(text.name, "clone");
-        assert_eq!(text.number.as_deref(), Some("240 files"));
+        assert_eq!(text.note.as_deref(), Some("240 files"));
         assert_eq!(text.label(), "clone, 240 files");
         assert_eq!(icon.path(), Lucide::Folder.path());
 
         let (tile, text, icon) = only_row(&answer, Filter::All, "en");
         assert_eq!(tile.mass(), None);
-        assert_eq!((text.name.as_str(), &text.number), ("report 7.png", &None));
+        assert_eq!((text.name.as_str(), &text.note), ("report 7.png", &None));
         assert_eq!(text.label(), "report 7.png");
         assert_eq!(icon.path(), Lucide::FileImage.path());
     }
@@ -2636,7 +2843,7 @@ mod tests {
     fn the_number_of_a_mass_reads_right_in_every_language() {
         let number = |locale: &str, count| {
             let (_, text, _) = only_row(&mass_answer("/d", count), Filter::Files, locale);
-            text.number.expect("a number")
+            text.note.expect("a number")
         };
         for language in &i18n::LANGUAGES {
             for count in [1, 2, 5, 21, 240] {
@@ -2928,7 +3135,7 @@ mod tests {
             assert!(before.is_for("report"));
             let late = outdated(spreading(before, &mass));
             let (tile, text, icon) = only_row(&late, Filter::Files, "en");
-            assert_eq!((text.name.as_str(), text.number), ("report 5", None));
+            assert_eq!((text.name.as_str(), text.note), ("report 5", None));
             assert_eq!(icon.path(), Lucide::File.path());
             // The other mass is of the same folder.
             assert_eq!(rows(&[tile], 3, None), [MASS, Row::File(0)]);

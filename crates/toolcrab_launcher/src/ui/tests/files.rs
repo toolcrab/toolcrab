@@ -8,7 +8,9 @@ use toolcrab_core::testing::TempDir;
 use super::*;
 use crate::service::file_key;
 use crate::service::files::find::Only;
+use crate::service::files::recent::Reason;
 use crate::service::files::roots::FolderState;
+use crate::service::files::search::{RecentFile, RecentFiles};
 use crate::service::files::service::tests::{self as files_tests, FakeDisk};
 use crate::service::launcher::tests::{FileCall, PATIENCE, START, World, wait_for};
 
@@ -237,7 +239,7 @@ impl FileRig {
         self.rig.advance(OPEN_GUARD);
     }
 
-    /// Where the row of the file `name` is drawn, or its `part`: "-text", "-number", "-folder",
+    /// Where the row of the file `name` is drawn, or its `part`: "-text", "-note", "-folder",
     /// "-cloud" or "-reveal".
     fn drawn(&mut self, name: &str, part: &str) -> Option<Bounds<Pixels>> {
         let id = self.view(|view| {
@@ -1336,7 +1338,7 @@ fn every_heading_of_files_has_its_text_in_every_language() {
     let months = (1..=12).flat_map(|month| {
         [None, Some(2025)].map(|year| FileHeading::Time(Period::Month { month, year }))
     });
-    let mut headings = vec![FileHeading::Best];
+    let mut headings = vec![FileHeading::Best, FileHeading::Recent];
     headings.extend(periods.map(FileHeading::Time));
     headings.extend(months);
     for language in &i18n::LANGUAGES {
@@ -1350,6 +1352,11 @@ fn every_heading_of_files_has_its_text_in_every_language() {
         }
         let distinct: std::collections::BTreeSet<&String> = names.iter().collect();
         assert_eq!(distinct.len(), names.len(), "{}: {names:?}", language.code);
+    }
+    let recent = |locale| file_heading_name(FileHeading::Recent, locale);
+    assert_eq!(recent("en"), "Continue");
+    for language in i18n::LANGUAGES.iter().filter(|other| other.code != "en") {
+        assert_ne!(recent(language.code), recent("en"), "{}", language.code);
     }
     let december = |year| FileHeading::Time(Period::Month { month: 12, year });
     for (locale, alone, with_year) in [
@@ -1827,12 +1834,12 @@ fn a_mass_of_files_has_its_number_and_no_cloud_and_is_a_plain_file_under_all(
     let mut rig = FileRig::open("launcher-files-mass", &FEW_APPS, true, false, cx);
     let best = rig.list_mass("clone");
     rig.mark_in_cloud(&best);
-    let number = rig.drawn(&best, "-number").expect("drawn");
+    let number = rig.drawn(&best, "-note").expect("drawn");
     let folder = rig.drawn(&best, "-folder").expect("drawn");
     assert!(number.right() < folder.left() && number.top() == folder.top());
     assert_eq!(rig.drawn(&best, "-cloud"), None);
     assert!(rig.drawn(&best, "-reveal").is_some());
-    assert_eq!(rig.drawn(REPORTS[0], "-number"), None);
+    assert_eq!(rig.drawn(REPORTS[0], "-note"), None);
 
     rig.rig.click_chip(Filter::All);
     rig.wait("all matches", |rig| {
@@ -1842,7 +1849,7 @@ fn a_mass_of_files_has_its_number_and_no_cloud_and_is_a_plain_file_under_all(
     assert_eq!(rig.mass(), None);
     rig.mark_in_cloud(&best);
     assert!(rig.drawn(&best, "-folder").is_some());
-    assert_eq!(rig.drawn(&best, "-number"), None);
+    assert_eq!(rig.drawn(&best, "-note"), None);
     assert!(rig.drawn(&best, "-cloud").is_some());
 }
 
@@ -1875,7 +1882,7 @@ fn a_mass_of_files_keeps_its_height_and_its_number_in_every_language(cx: &mut Te
                 continue;
             }
             let text = rig.drawn(&best, "-text").expect("drawn");
-            let number = rig.drawn(&best, "-number").expect("drawn");
+            let number = rig.drawn(&best, "-note").expect("drawn");
             let folder = rig.drawn(&best, "-folder").expect("drawn");
             for part in [number, folder] {
                 let is_beside = part.left() >= text.left() && part.right() <= text.right();
@@ -2007,7 +2014,7 @@ fn a_click_and_enter_on_a_mass_list_its_files_under_its_name(cx: &mut TestAppCon
         assert!(!titles.iter().any(|title| rig.is_used(title)));
         assert_eq!(rig.selected(), titles[0]);
         assert_eq!(rig.mass(), None, "each is drawn as itself");
-        assert_eq!(rig.drawn(&titles[0], "-number"), None);
+        assert_eq!(rig.drawn(&titles[0], "-note"), None);
         assert!(rig.drawn(&titles[0], "-reveal").is_some());
         for part in ["-name", "-count"] {
             let id = format!("{MASS_HEADING}{part}").leak();
@@ -2287,4 +2294,130 @@ fn the_controls_of_a_mass_have_their_names_in_every_language() {
     let row = show_them_label("clone, 240 files", "en");
     assert_eq!(row, "clone, 240 files. Show them");
     assert_eq!(back_label("en"), "Back");
+}
+
+const CONTINUE: &str = "launcher-heading-Recent";
+
+impl FileRig {
+    /// Lists `REPORTS` as the files to go on with, each for its reason and so many seconds ago.
+    #[track_caller]
+    fn list_recent(&mut self, reasons: [(Reason, u64); 2]) {
+        self.rig.click_chip(Filter::Files);
+        self.rig.window.simulate_input("report");
+        self.wait_titles(&REPORTS);
+        let view = self.rig.view.clone();
+        view.update(&mut self.rig.window, |view, cx| {
+            let now = view.model.read(cx).launcher.unix_now();
+            let rows = &view.answer.results.rows;
+            let files = REPORTS.iter().zip(reasons).map(|(name, (reason, ago))| {
+                let row = rows.iter().find(|row| row.name == *name);
+                RecentFile {
+                    row: Arc::new(row.expect("found").clone()),
+                    reason,
+                    moment: (now - ago) as i64,
+                }
+            });
+            view.answer.recent = Arc::new(RecentFiles {
+                generation: 1,
+                files: files.collect(),
+            });
+        });
+        self.rig
+            .keys(["backspace"; "report".len()].join(" ").as_str());
+        assert_eq!(self.rig.state().0, "");
+        self.rig.advance(OPEN_GUARD);
+        self.redraw();
+        let heading = Row::FileHeading(FileHeading::Recent);
+        assert_eq!(self.file_rows(), [heading, Row::File(0), Row::File(1)]);
+    }
+}
+
+#[gpui::test]
+fn the_files_to_go_on_with_stand_under_continue_and_enter_opens_the_first(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-recent", &FEW_APPS, true, false, cx);
+    rig.list_recent([(Reason::Opened, 5 * 60), (Reason::Added, 3 * 86_400)]);
+    assert_eq!(rig.titles(), REPORTS);
+    assert_eq!(rig.selected(), REPORTS[0]);
+    let heading = rig.rig.window.debug_bounds(CONTINUE).expect("drawn");
+    let count = format!("{CONTINUE}-count").leak();
+    assert_eq!(rig.rig.window.debug_bounds(count), None);
+    for name in REPORTS {
+        let row = rig.drawn(name, "").expect("drawn");
+        assert!(row.top() >= heading.bottom());
+        let text = rig.drawn(name, "-text").expect("drawn");
+        let note = rig.drawn(name, "-note").expect("the reason");
+        let folder = rig.drawn(name, "-folder").expect("drawn");
+        assert!(note.size.width > px(20.0) && note.top() > text.top());
+        assert!(note.right() < folder.left() && note.top() == folder.top());
+        assert!(rig.drawn(name, "-reveal").is_some());
+    }
+
+    rig.rig.keys("enter");
+    rig.wait("Enter", |rig| !rig.called(FileCall::Open).is_empty());
+    assert_eq!(rig.called(FileCall::Open), [REPORTS[0]]);
+    let key = file_key(&rig.dir.join("docs").join(REPORTS[0])).unwrap();
+    rig.wait("the use", |rig| {
+        let model = rig.rig.model.clone();
+        let snapshot = |cx: &App| model.read(cx).launcher.snapshot();
+        rig.rig.window.read(snapshot).usage.get(&key).is_some()
+    });
+    assert_eq!(rig.failure(), None);
+}
+
+#[gpui::test]
+fn the_files_to_go_on_with_keep_their_heights_in_every_language(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-recent-height", &FEW_APPS, true, false, cx);
+    // The longest texts: two digits, and the reason with the longest word in most languages.
+    rig.list_recent([(Reason::Changed, 59 * 60), (Reason::Opened, 23 * 3600)]);
+    let name = format!("{CONTINUE}-name").leak();
+    for language in &i18n::LANGUAGES {
+        let mut widths = Vec::new();
+        for (layout, width) in [
+            (Layout::Grid, 1600.0),
+            (Layout::Grid, 308.0),
+            (Layout::List, 308.0),
+            (Layout::Grid, 80.0),
+        ] {
+            let at = format!("{} in {layout:?} at {width}", language.code);
+            let view = rig.rig.view.clone();
+            view.update(&mut rig.rig.window, |view, cx| {
+                view.layout = layout;
+                cx.set_global(ShownLocale(language.code));
+                cx.notify();
+            });
+            rig.rig.window.simulate_resize(size(px(width), px(700.0)));
+            rig.rig.window.run_until_parked();
+            rig.redraw();
+            let mut drawn = |id| rig.rig.window.debug_bounds(id).expect("drawn");
+            let (heading, name) = (drawn(CONTINUE), drawn(name));
+            let height = px(logic::HEADING_HEIGHT);
+            assert_eq!(heading.size, size(px(width), height), "{at}");
+            assert!(name.right() <= heading.right(), "{at}");
+            assert!(name.bottom() <= heading.bottom(), "{at}");
+            for (place, file) in REPORTS.into_iter().enumerate() {
+                let row = rig.drawn(file, "").expect("drawn");
+                assert_eq!(row.size, size(px(width), px(logic::FILE_HEIGHT)), "{at}");
+                if width < 100.0 {
+                    // The icon and the button leave no room for text.
+                    continue;
+                }
+                let text = rig.drawn(file, "-text").expect("drawn");
+                let note = rig.drawn(file, "-note").expect("the reason");
+                let folder = rig.drawn(file, "-folder").expect("drawn");
+                for part in [note, folder] {
+                    let is_beside = part.left() >= text.left() && part.right() <= text.right();
+                    let is_inside = part.top() >= text.top() && part.bottom() <= text.bottom();
+                    assert!(is_beside && is_inside, "{at}: {part:?} in {text:?}");
+                }
+                assert!(note.right() < folder.left(), "{at}");
+                assert!(folder.size.width > px(20.0), "{at}: {folder:?}");
+                widths.push((place, note.size.width));
+            }
+        }
+        for (place, width) in &widths {
+            let widest = widths[*place].1;
+            assert!(widest > px(20.0), "{}", language.code);
+            assert_eq!(*width, widest, "{}: the path is cut first", language.code);
+        }
+    }
 }

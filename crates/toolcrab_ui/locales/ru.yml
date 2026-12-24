@@ -1968,6 +1968,10 @@ launcher:
     files_only_these: "%{heading}. Показать только эти"
     files_back: "Назад"
     files_show_them: "%{name}. Показать их"
+    files_recent: "Продолжить"
+    files_opened: "Открывали %{ago}"
+    files_changed: "Меняли %{ago}"
+    files_added: "Добавили %{ago}"
     files_number:
       one: "%{count} файл"
       few: "%{count} файла"

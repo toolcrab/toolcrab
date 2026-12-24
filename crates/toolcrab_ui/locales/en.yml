@@ -1903,6 +1903,10 @@ launcher:
     files_only_these: "%{heading}. Show only these"
     files_back: "Back"
     files_show_them: "%{name}. Show them"
+    files_recent: "Continue"
+    files_opened: "Opened %{ago}"
+    files_changed: "Changed %{ago}"
+    files_added: "Added %{ago}"
     files_number:
       one: "%{count} file"
       other: "%{count} files"

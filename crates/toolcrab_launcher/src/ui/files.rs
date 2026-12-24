@@ -146,7 +146,8 @@ impl LauncherSection {
         };
         let id = format!("launcher-{:?}-{}", tile.group, tile.key);
         let locale = super::shown_locale(cx);
-        let shown = FileText::of(&tile, file, &locale);
+        let now = self.model.read(cx).launcher.unix_now();
+        let shown = FileText::of(&tile, file, self.answer.reason_of(&tile, now), &locale);
         let label = shown.label();
         let control = match tile.mass() {
             Some(_) => show_them_label(&label, &locale),
@@ -189,13 +190,13 @@ impl LauncherSection {
                     .line_height(px(FOLDER_LINE))
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(theme.muted_foreground)
-                    .children(shown.number.map(|number| {
+                    .children(shown.note.map(|note| {
                         div()
-                            .debug_selector(|| format!("{id}-number"))
+                            .debug_selector(|| format!("{id}-note"))
                             .flex_none()
                             .max_w_full()
                             .truncate()
-                            .child(number)
+                            .child(note)
                     }))
                     .child(
                         div()
@@ -291,7 +292,7 @@ impl LauncherSection {
         self.focus_field(window, cx);
         self.answer.mass = Some(ChosenMass {
             key: mass.key.clone(),
-            name: FileText::of(tile, file, &super::shown_locale(cx)).name,
+            name: FileText::of(tile, file, None, &super::shown_locale(cx)).name,
             count: mass.count,
         });
         self.sort(cx);
@@ -369,7 +370,7 @@ impl LauncherSection {
                     .child(count)
             }));
         let focus = match heading {
-            FileHeading::Best => None,
+            FileHeading::Best | FileHeading::Recent => None,
             FileHeading::Time(_) | FileHeading::Mass => Some(self.heading_focus(heading, cx)),
         };
         let narrows_to = match heading {
@@ -492,7 +493,8 @@ impl LauncherSection {
         let had_mass = self.answer.mass.is_some();
         let is_by_time = had_mass
             || self.answer.only.is_some()
-            || self.tiles.iter().any(|tile| tile.heading.is_some());
+            || (self.tiles.iter().filter_map(|tile| tile.heading))
+                .any(|heading| heading != FileHeading::Recent);
         let is_outdated = is_by_time && self.answer.times.today() != self.today(cx);
         let answers = matches!(state, FileState::Reading | FileState::Ready);
         let is_off = !answers && (had_mass || self.answer.only.is_some());

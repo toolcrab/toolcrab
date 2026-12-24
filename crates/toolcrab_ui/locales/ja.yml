@@ -1830,6 +1830,10 @@ launcher:
     files_only_these: "%{heading}。これだけを表示"
     files_back: "戻る"
     files_show_them: "%{name}。これらを表示"
+    files_recent: "続ける"
+    files_opened: "開いた：%{ago}"
+    files_changed: "変更：%{ago}"
+    files_added: "追加：%{ago}"
     files_number:
       other: "%{count}個のファイル"
     files_month_year: "%{year}年%{month}"

@@ -1876,6 +1876,10 @@ launcher:
     files_only_these: "%{heading}. Yalnızca bunları göster"
     files_back: "Geri"
     files_show_them: "%{name}. Bunları göster"
+    files_recent: "Devam et"
+    files_opened: "%{ago} açıldı"
+    files_changed: "%{ago} değiştirildi"
+    files_added: "%{ago} eklendi"
     files_number:
       one: "%{count} dosya"
       other: "%{count} dosya"

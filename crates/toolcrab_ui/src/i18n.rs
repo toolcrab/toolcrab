@@ -13,7 +13,7 @@
 //!
 //! Tests must not change the current locale (it is one global for every test thread): they
 //! assert through English, the locale until something sets another one, or name a locale with
-//! [`text_in`] / [`plural_in`].
+//! [`text_in`] / [`plural_in`] / [`ago_in`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
@@ -574,12 +574,18 @@ pub fn minutes(count: u64) -> String {
 /// How long ago, from `seconds`: "just now" under a minute, then whole minutes, hours and
 /// days.
 pub fn ago(seconds: u64) -> String {
-    match seconds {
-        0..60 => crate::t!("format.ago.just_now"),
-        60..3600 => crate::tn!("format.ago.minutes", seconds / 60),
-        3600..86_400 => crate::tn!("format.ago.hours", seconds / 3600),
-        _ => crate::tn!("format.ago.days", seconds / 86_400),
-    }
+    ago_in(&locale(), seconds)
+}
+
+/// [`ago`] in `locale`.
+pub fn ago_in(locale: &str, seconds: u64) -> String {
+    let (key, count) = match seconds {
+        0..60 => return text_in(locale, crate::key!("format.ago.just_now"), &[]),
+        60..3600 => (crate::key!("format.ago.minutes"), seconds / 60),
+        3600..86_400 => (crate::key!("format.ago.hours"), seconds / 3600),
+        _ => (crate::key!("format.ago.days"), seconds / 86_400),
+    };
+    plural_in(locale, key, count, &[])
 }
 
 /// A bare count (a badge, a number beside a label).
@@ -1178,6 +1184,20 @@ mod tests {
             (400 * 86_400, "400 d ago"),
         ] {
             assert_eq!(ago(seconds), want, "{seconds}");
+            assert_eq!(ago_in(&locale(), seconds), want, "{seconds}");
+        }
+        for (locale, texts) in [
+            (
+                "de",
+                ["gerade eben", "vor 5 Min.", "vor 2 Std.", "vor 3 T."],
+            ),
+            (
+                "ru",
+                ["только что", "5 мин назад", "2 ч назад", "3 дн. назад"],
+            ),
+        ] {
+            let shown = [0, 5 * 60, 2 * 3600, 3 * 86_400].map(|seconds| ago_in(locale, seconds));
+            assert_eq!(shown, texts);
         }
         assert_eq!(percent_fine(0.0), "0.0%");
         assert_eq!(percent_fine(0.44), "0.4%");

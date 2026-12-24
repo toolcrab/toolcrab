@@ -1206,6 +1206,7 @@ fn file_heading_name(heading: FileHeading, locale: &str) -> String {
     match heading {
         FileHeading::Mass => String::new(),
         FileHeading::Best => text(key!("launcher.section.files_best")),
+        FileHeading::Recent => text(key!("launcher.section.files_recent")),
         FileHeading::Time(Period::Today) => text(key!("launcher.section.files_today")),
         FileHeading::Time(Period::Yesterday) => text(key!("launcher.section.files_yesterday")),
         FileHeading::Time(Period::PastWeek) => text(key!("launcher.section.files_past_week")),
