@@ -270,13 +270,14 @@ impl FeatureUi for LauncherFeatureUi {
         match key {
             "hotkey" => Some(toolcrab_ui::hotkeys::rebind),
             "files" | "folders" => Some(apply_folders),
+            "recent" => Some(|_| {}),
             _ => None,
         }
     }
 }
 
 /// The `[launcher]` settings: the hotkey, where Toolcrab can have global ones, and the file
-/// search with its folders.
+/// search with its folders and the files to continue with.
 fn page_groups(settings: &Settings) -> Vec<Group> {
     let current = host::read_section::<LauncherSettings>(settings, ID)
         .0
@@ -315,6 +316,15 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                 )
                 .description(Text::Key(key!("settings.launcher.folders_description")))
                 .vertical(),
+            )
+            .row(
+                Row::new(
+                    Text::SettingLabel("launcher.recent"),
+                    Control::switch("launcher.recent", |cx| {
+                        host::section::<LauncherSettings>(cx, ID).recent
+                    }),
+                )
+                .description(Text::SettingDescription("launcher.recent")),
             ),
     ]
 }
@@ -410,6 +420,56 @@ mod tests {
         files.stop();
     }
 
+    #[gpui::test]
+    fn the_page_switches_the_files_to_continue_with(cx: &mut gpui::TestAppContext) {
+        use toolcrab_ui::testing::TestSettings;
+        cx.update(|cx| {
+            cx.set_global(TestSettings(Settings::default()));
+            cx.set_global(folders::tests::storing_host());
+            let mut rows = (page_groups(host::settings(cx)).into_iter()).flat_map(|g| g.rows);
+            let row = rows.find(|row| row.setting() == Some("launcher.recent"));
+            let row = row.expect("the page has the switch");
+            assert_eq!(
+                row.description,
+                Some(Text::SettingDescription("launcher.recent"))
+            );
+            let Control::Switch {
+                setting,
+                read,
+                write,
+            } = row.control
+            else {
+                panic!("not a switch");
+            };
+            assert!(read(cx), "on by default");
+            for on in [false, true] {
+                host::store(setting, write(on, cx), cx);
+                assert_eq!(read(cx), on);
+                assert_eq!(host::section::<LauncherSettings>(cx, ID).recent, on);
+            }
+        });
+    }
+
+    #[test]
+    fn the_files_to_continue_with_are_explained_in_every_language() {
+        use toolcrab_ui::i18n::{LANGUAGES, messages};
+        let texts = |language: &str| {
+            let messages = messages(language);
+            ["label", "description"].map(|part| {
+                let key = format!("settings.specs.launcher.recent.{part}");
+                let text = messages.get(&key).cloned().unwrap_or_default();
+                assert!(!text.is_empty(), "{key} in {language}");
+                text
+            })
+        };
+        let english = texts("en");
+        for language in LANGUAGES.iter().filter(|language| language.code != "en") {
+            let own = texts(language.code);
+            assert!(own[0] != english[0] && own[1] != english[1], "{own:?}");
+            assert!(own[1].contains('5'), "{}", own[1]);
+        }
+    }
+
     #[test]
     fn the_hotkey_row_goes_where_there_are_no_global_hotkeys() {
         use toolcrab_platform::{Capabilities, Support};
@@ -420,6 +480,6 @@ mod tests {
         let left = offered(groups(), &without);
         assert_eq!(left.len(), count - 1);
         let settings = left.iter().flat_map(|group| &group.rows).map(Row::setting);
-        assert!(settings.eq([Some("launcher.files"), Some("launcher.folders")]));
+        assert!(settings.eq(["launcher.files", "launcher.folders", "launcher.recent"].map(Some)));
     }
 }

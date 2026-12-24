@@ -203,6 +203,9 @@ settings:
       files:
         label: "Buscar arquivos"
         description: "Busca também nos nomes dos arquivos das pastas escolhidas. Desativado: nenhuma pasta é lida."
+      recent:
+        label: "Arquivos para continuar"
+        description: "Com o campo vazio, Arquivos no lançador oferece até 5 arquivos que você abriu, alterou ou adicionou recentemente. Desativado: nenhum arquivo é oferecido até você digitar."
       folders:
         label: "Pastas"
     selection:

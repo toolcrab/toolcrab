@@ -1989,6 +1989,7 @@ pub(crate) mod tests {
             "update.move_declined",
             "launcher.files",
             "launcher.folders",
+            "launcher.recent",
         ];
         assert_eq!(of(Protection::UserOnly), user_only.map(String::from).into());
     }
@@ -2060,6 +2061,7 @@ pub(crate) mod tests {
         for (name, value) in [
             ("launcher.files", json!(false)),
             ("launcher.folders", json!(["/Users/a/Docs"])),
+            ("launcher.recent", json!(true)),
         ] {
             let rows = listed.as_array().unwrap();
             let row = rows.iter().find(|row| row["name"] == name).unwrap();

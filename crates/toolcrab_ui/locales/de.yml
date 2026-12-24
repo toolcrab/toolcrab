@@ -197,6 +197,9 @@ settings:
       files:
         label: "Dateien durchsuchen"
         description: "Auch die Namen der Dateien in den ausgewählten Ordnern durchsuchen. Aus: Es wird kein Ordner gelesen."
+      recent:
+        label: "Dateien zum Weitermachen"
+        description: "Bei leerem Feld bietet „Dateien“ im Starter bis zu 5 Dateien an, die du kürzlich geöffnet, geändert oder hinzugefügt hast. Aus: Es wird keine Datei angeboten, bis du etwas eingibst."
       folders:
         label: "Ordner"
     selection:

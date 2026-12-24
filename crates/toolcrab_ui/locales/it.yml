@@ -203,6 +203,9 @@ settings:
       files:
         label: "Cerca file"
         description: "Cerca anche nei nomi dei file delle cartelle scelte. Disattivato: nessuna cartella viene letta."
+      recent:
+        label: "File da cui riprendere"
+        description: "Con il campo vuoto, File nella finestra di avvio propone fino a 5 file che hai aperto, modificato o aggiunto di recente. Disattivato: nessun file viene proposto finché non scrivi."
       folders:
         label: "Cartelle"
     selection:

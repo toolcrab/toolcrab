@@ -203,6 +203,9 @@ settings:
       files:
         label: "Rechercher des fichiers"
         description: "Rechercher aussi dans les noms des fichiers des dossiers choisis. Désactivé : aucun dossier n’est lu."
+      recent:
+        label: "Fichiers à reprendre"
+        description: "Quand le champ est vide, Fichiers dans le lanceur propose jusqu’à 5 fichiers que vous avez ouverts, modifiés ou ajoutés récemment. Désactivé : aucun fichier n’est proposé avant que vous tapiez du texte."
       folders:
         label: "Dossiers"
     selection:

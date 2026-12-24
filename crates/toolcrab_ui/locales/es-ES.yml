@@ -203,6 +203,9 @@ settings:
       files:
         label: "Buscar archivos"
         description: "Busca también en los nombres de los archivos de las carpetas elegidas. Desactivado: no se lee ninguna carpeta."
+      recent:
+        label: "Archivos para continuar"
+        description: "Con el campo vacío, Archivos en el lanzador ofrece hasta 5 archivos que has abierto, cambiado o añadido hace poco. Desactivado: no se ofrece ningún archivo hasta que escribas."
       folders:
         label: "Carpetas"
     selection:

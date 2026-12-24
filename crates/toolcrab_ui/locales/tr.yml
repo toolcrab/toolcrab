@@ -197,6 +197,9 @@ settings:
       files:
         label: "Dosya ara"
         description: "Seçilen klasörlerdeki dosyaların adlarında da ara. Kapalıyken hiçbir klasör okunmaz."
+      recent:
+        label: "Devam edilecek dosyalar"
+        description: "Alan boşken başlatıcıdaki Dosyalar, son zamanlarda açtığınız, değiştirdiğiniz veya eklediğiniz en fazla 5 dosyayı önerir. Kapalıyken siz yazana kadar hiçbir dosya önerilmez."
       folders:
         label: "Klasörler"
     selection:

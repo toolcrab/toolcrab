@@ -205,6 +205,9 @@ settings:
       files:
         label: "Search files"
         description: "Search the names of the files in the chosen folders too. Off: no folder is read."
+      recent:
+        label: "Files to continue with"
+        description: "With an empty field, Files in the launcher offers up to 5 files that you opened, changed or added lately. Off: no file is offered until you type."
       folders:
         label: "Folders"
     selection:

@@ -155,6 +155,9 @@ folders = ["/Users/me/Documents"]   # those folders, as absolute paths, with the
                                # can be read. On Windows write paths in single quotes:
                                # 'C:\Users\me\Documents'. An agent can read both settings
                                # but not change them
+recent = true                  # with an empty field, Files in the launcher offers up to 5 files
+                               # you opened, changed or added lately; false: none until you
+                               # type. An agent can read it but not change it
 
 [popover]
 quick = ["launcher.window", "audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]

@@ -30,7 +30,7 @@ const DEFAULT_LIMIT: u64 = 50;
 const MAX_OPENINGS: usize = 32;
 
 /// The `[launcher]` section of the config.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 pub struct LauncherSettings {
     /// System-wide hotkey that opens or closes the launcher window, e.g. `"ctrl+opt+cmd+a"`; empty
@@ -42,6 +42,19 @@ pub struct LauncherSettings {
     /// does not fit, which does not mean that the user removed them all.
     #[serde(deserialize_with = "folder_list")]
     pub folders: Option<Vec<PathBuf>>,
+    /// Whether files used lately are offered under `Files` while the field is empty.
+    pub recent: bool,
+}
+
+impl Default for LauncherSettings {
+    fn default() -> Self {
+        Self {
+            hotkey: String::new(),
+            files: false,
+            folders: None,
+            recent: true,
+        }
+    }
 }
 
 /// Its error does not repeat the value, which would be a path in the log.
@@ -103,6 +116,17 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.folders.unwrap_or_default()),
             "The folders whose files are searched, as absolute paths: one path, or a JSON list of \
              them.",
+        )
+        .page("Launcher")
+        .user_only(),
+        SettingSpec::new(
+            ID,
+            "recent",
+            "Files to continue with",
+            Kind::Bool,
+            json!(defaults.recent),
+            "With an empty field, Files in the launcher offers up to 5 files that you opened, \
+             changed or added lately. Off: no file is offered until you type.",
         )
         .page("Launcher")
         .user_only(),
@@ -713,6 +737,26 @@ mod tests {
             .collect();
         assert_eq!(chosen, paths);
         wait_for("the first folder", || rig.states()[0] == Ready);
+    }
+
+    #[test]
+    fn the_files_to_continue_with_are_offered_unless_the_config_says_no() {
+        assert!(LauncherSettings::default().recent);
+        let dir = TempDir::new("launcher-recent");
+        for (line, expected, wrong) in [
+            ("", true, 0),
+            ("recent = true", true, 0),
+            ("recent = false", false, 0),
+            ("recent = \"no\"", true, 1),
+        ] {
+            let config = dir.join("config.toml");
+            std::fs::write(&config, format!("[launcher]\nfiles = true\n{line}\n")).unwrap();
+            let settings = Settings::load(&config).unwrap();
+            let (read, problems) =
+                toolcrab_ui::host::read_section::<LauncherSettings>(&settings, ID);
+            assert_eq!((read.files, read.recent), (true, expected), "{line}");
+            assert_eq!(problems.len(), wrong, "{line}: {problems:?}");
+        }
     }
 
     #[test]
