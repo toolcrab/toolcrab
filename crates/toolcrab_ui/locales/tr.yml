@@ -1874,6 +1874,8 @@ launcher:
     files_no_date: "Tarihsiz"
     files_all_times: "Tüm zamanlar"
     files_only_these: "%{heading}. Yalnızca bunları göster"
+    files_back: "Geri"
+    files_show_them: "%{name}. Bunları göster"
     files_number:
       one: "%{count} dosya"
       other: "%{count} dosya"

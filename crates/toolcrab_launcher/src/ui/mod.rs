@@ -427,8 +427,8 @@ pub struct LauncherSection {
     /// The column of the last selected tile that had one: the arrows go on in it past the files.
     column: usize,
     rows: Rows<Row>,
-    /// The focus of the control in each heading of time drawn so far.
-    heading_focus: Vec<(Period, FocusHandle)>,
+    /// The focus of the control in each heading of files that has one, of those drawn so far.
+    heading_focus: Vec<(FileHeading, FocusHandle)>,
     columns: usize,
     /// The rows the filter chips take at `width`.
     chip_rows: usize,
@@ -693,16 +693,20 @@ impl LauncherSection {
         if logic::shows_card(files, filter, count) {
             rows.push(self.card.row());
         }
-        // Its control leads back to all times, also when no file is left in it.
-        if let Some(period) = self.answer.only.filter(|_| count == 0) {
-            rows.insert(0, Row::FileHeading(FileHeading::Time(period)));
+        // Its control leads back, also when no file is left under it.
+        let chosen = match self.answer.mass {
+            Some(_) => Some(FileHeading::Mass),
+            None => self.answer.only.map(FileHeading::Time),
+        };
+        if let Some(heading) = chosen.filter(|_| count == 0) {
+            rows.insert(0, Row::FileHeading(heading));
         }
         self.rows.sync(rows);
     }
 
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
         self.query = query;
-        self.answer.only = None;
+        (self.answer.only, self.answer.mass) = (None, None);
         self.phrase_reason = None;
         self.sort(cx);
         cx.notify();
@@ -713,7 +717,7 @@ impl LauncherSection {
         self.focus_field(window, cx);
         if filter != self.filter {
             self.filter = filter;
-            self.answer.only = None;
+            (self.answer.only, self.answer.mass) = (None, None);
             self.sort(cx);
             cx.notify();
         }
@@ -750,14 +754,18 @@ impl LauncherSection {
     }
 
     /// Opens `tile`'s app, does `file_use` with its file or runs its action, unless the guard holds
-    /// it. A panel closes first, the main window stays; a toggle leaves everything as it is, so it
-    /// holds only itself. Nothing for [`FileUse::Reveal`] on a tile that is not a file.
+    /// it; to open a mass of files is to list them. A panel closes first, the main window stays; a
+    /// toggle leaves everything as it is, so it holds only itself. Nothing for [`FileUse::Reveal`]
+    /// on a tile that is not a file.
     fn open(&mut self, tile: Tile, file_use: FileUse, window: &mut Window, cx: &mut Context<Self>) {
         if file_use == FileUse::Reveal && !matches!(tile.kind, TileKind::File(_)) {
             return;
         }
         let now = cx.background_executor().now();
         if self.guard.holds(&tile.key, now) {
+            return;
+        }
+        if file_use == FileUse::Open && self.spread(&tile, window, cx) {
             return;
         }
         let stays = tile.stays();
@@ -800,12 +808,14 @@ impl LauncherSection {
         !is_repeat(is_held, last, now)
     }
 
-    /// Ends the listening, else lists the files of all times again, else clears the search, else
-    /// closes.
+    /// Ends the listening, else goes back from the files of one mass to those listed before, else
+    /// from those of one time to all times, else clears the search, else closes.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.phrase.mic(cx), Mic::Listening | Mic::Decoding) {
             self.end_phrase(cx);
             cx.notify();
+        } else if self.answer.mass.is_some() {
+            self.show_only(self.answer.only, window, cx);
         } else if self.answer.only.is_some() {
             self.show_only(None, window, cx);
         } else if self.query.is_empty() {
@@ -1252,7 +1262,7 @@ impl Render for LauncherSection {
             self.model.read(cx).launcher.refresh();
             self.model.read(cx).refresh_old_folders();
             self.filter = Filter::default();
-            self.answer.only = None;
+            (self.answer.only, self.answer.mass) = (None, None);
             self.end_phrase(cx);
             self._hidden = Some(cx.observe_release(&shown, |this, _, cx| this.end_phrase(cx)));
             self.sort(cx);

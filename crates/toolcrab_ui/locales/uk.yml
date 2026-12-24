@@ -1966,6 +1966,8 @@ launcher:
     files_no_date: "Без дати"
     files_all_times: "За весь час"
     files_only_these: "%{heading}. Показати лише ці"
+    files_back: "Назад"
+    files_show_them: "%{name}. Показати їх"
     files_number:
       one: "%{count} файл"
       few: "%{count} файли"

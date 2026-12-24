@@ -17,7 +17,7 @@ use toolcrab_platform::utc_offset;
 use toolcrab_ui::{Lucide, host, i18n, key, labelled_icon_button, t, tokens};
 
 use super::logic::{
-    self, FileAnswer, FileHeading, FileState, FileText, Layout, Row, Tile, TileKind,
+    self, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Layout, Row, Tile, TileKind,
 };
 use super::times::{self, Period, Times};
 use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
@@ -145,8 +145,13 @@ impl LauncherSection {
             return div().into_any_element();
         };
         let id = format!("launcher-{:?}-{}", tile.group, tile.key);
-        let shown = FileText::of(&tile, file, &super::shown_locale(cx));
+        let locale = super::shown_locale(cx);
+        let shown = FileText::of(&tile, file, &locale);
         let label = shown.label();
+        let control = match tile.mass() {
+            Some(_) => show_them_label(&label, &locale),
+            None => label.clone(),
+        };
         let theme = cx.theme();
         let (hover, outline) = (theme.list_hover, theme.foreground);
         let (icon_width, name_size, name_line) = match self.layout {
@@ -226,7 +231,7 @@ impl LauncherSection {
             .debug_selector(|| id.clone())
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(control)
             .w_full()
             .h(px(logic::FILE_HEIGHT))
             .map(|this| match self.layout {
@@ -256,8 +261,9 @@ impl LauncherSection {
             .into_any_element()
     }
 
-    /// Lists the files of `only` alone, or of all times, as a list the user asked for. The field
-    /// gets the keyboard, as after a chip: the control that was pressed goes.
+    /// Lists the files of `only` alone, or of all times, and no longer those of one mass, as a list
+    /// the user asked for. The field gets the keyboard, as after a chip: the control that was
+    /// pressed goes.
     pub(super) fn show_only(
         &mut self,
         only: Option<Period>,
@@ -266,18 +272,41 @@ impl LauncherSection {
     ) {
         self.focus_field(window, cx);
         self.answer.only = only;
+        self.answer.mass = None;
         self.sort(cx);
         cx.notify();
     }
 
-    /// The focus of the control in the heading of `period`.
-    fn heading_focus(&mut self, period: Period, cx: &App) -> FocusHandle {
-        let known = self.heading_focus.iter().find(|(of, _)| *of == period);
+    /// Lists the files of the mass that `tile` is drawn as, each with its own row, as
+    /// [`Self::show_only`] does those of a time; false when it is drawn as no mass.
+    pub(super) fn spread(
+        &mut self,
+        tile: &Tile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (TileKind::File(file), Some(mass)) = (&tile.kind, tile.mass()) else {
+            return false;
+        };
+        self.focus_field(window, cx);
+        self.answer.mass = Some(ChosenMass {
+            key: mass.key.clone(),
+            name: FileText::of(tile, file, &super::shown_locale(cx)).name,
+            count: mass.count,
+        });
+        self.sort(cx);
+        cx.notify();
+        true
+    }
+
+    /// The focus of the control in `heading`.
+    fn heading_focus(&mut self, heading: FileHeading, cx: &App) -> FocusHandle {
+        let known = self.heading_focus.iter().find(|(of, _)| *of == heading);
         if let Some((_, focus)) = known {
             return focus.clone();
         }
         let focus = cx.focus_handle();
-        self.heading_focus.push((period, focus.clone()));
+        self.heading_focus.push((heading, focus.clone()));
         focus
     }
 
@@ -286,11 +315,11 @@ impl LauncherSection {
     pub(super) fn follow_heading_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut known = self.heading_focus.iter();
         let focused = known.find(|(_, focus)| focus.is_focused(window)).cloned();
-        let Some((period, focus)) = focused else {
+        let Some((heading, focus)) = focused else {
             self.rows.keep_focused(None);
             return;
         };
-        let heading = Row::FileHeading(FileHeading::Time(period));
+        let heading = Row::FileHeading(heading);
         match self.rows.keys().iter().position(|row| *row == heading) {
             Some(row) => self.rows.keep_focused(Some((row, focus))),
             None => self.focus_field(window, cx),
@@ -299,6 +328,7 @@ impl LauncherSection {
 
     /// The heading of files by `heading`, with their number once it is known. One of a time is a
     /// button that lists the files of that time alone; there it has the button back to all times.
+    /// That of a mass has the button back to what was listed before.
     pub(super) fn render_file_heading(
         &mut self,
         heading: FileHeading,
@@ -338,12 +368,15 @@ impl LauncherSection {
                     .text_color(cx.theme().muted_foreground)
                     .child(count)
             }));
-        let period = match heading {
-            FileHeading::Time(period) => Some((period, self.heading_focus(period, cx))),
-            FileHeading::Best | FileHeading::Mass => None,
+        let focus = match heading {
+            FileHeading::Best => None,
+            FileHeading::Time(_) | FileHeading::Mass => Some(self.heading_focus(heading, cx)),
         };
-        let is_narrowed = self.answer.only.is_some();
-        if let Some((period, focus)) = period.clone().filter(|_| !is_narrowed) {
+        let narrows_to = match heading {
+            FileHeading::Time(period) if self.answer.only.is_none() => Some(period),
+            _ => None,
+        };
+        if let (Some(period), Some(focus)) = (narrows_to, &focus) {
             return Button::new(SharedString::from(id.clone()))
                 .debug_selector(|| id)
                 .ghost()
@@ -352,7 +385,7 @@ impl LauncherSection {
                 .h(px(logic::HEADING_HEIGHT))
                 .px_0()
                 .accessibility_label(only_these_label(&label, &locale))
-                .track_focus(&focus)
+                .track_focus(focus)
                 .tab_stop(true)
                 .child(content)
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -363,17 +396,22 @@ impl LauncherSection {
                 }))
                 .into_any_element();
         }
-        let back = period.map(|(_, focus)| {
-            let label = all_times_label(&locale);
-            labelled_icon_button("launcher-all-times", Lucide::ArrowLeft, label.clone())
-                .debug_selector(|| "launcher-all-times".into())
+        let is_mass = heading == FileHeading::Mass;
+        let back = focus.map(|focus| {
+            let (id, label) = match is_mass {
+                true => ("launcher-files-back", back_label(&locale)),
+                false => ("launcher-all-times", all_times_label(&locale)),
+            };
+            labelled_icon_button(id, Lucide::ArrowLeft, label.clone())
+                .debug_selector(|| id.into())
                 .flex_none()
                 .tooltip(toolcrab_ui::tooltip::text(label))
                 .track_focus(&focus)
                 .tab_stop(true)
-                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.click_count() <= 1 {
-                        this.show_only(None, window, cx);
+                        let only = this.answer.only.filter(|_| is_mass);
+                        this.show_only(only, window, cx);
                     }
                 }))
         });
@@ -417,6 +455,7 @@ impl LauncherSection {
             let is_same_day = times.today() == self.answer.times.today();
             let only = self.answer.only.filter(|_| is_same_day);
             self.answer.only = only.filter(|period| times.span(*period).is_some());
+            self.answer.mass = self.answer.mass.take().filter(|_| is_same_day);
             self.answer.times = times;
             let (spans, wanted) = (self.answer.times.spans(), self.answer.wanted());
             self.answer.newest = model.ask_files(&self.query, spans, wanted);
@@ -439,7 +478,7 @@ impl LauncherSection {
     /// waited for ended, or the first one of a folder, they are asked for in any case: files may be
     /// new, and the answer that came with the first of several folders lacks those of the others.
     /// So they are on a new day when they stand under times, and when the search was turned off
-    /// while those of one time were listed; both lead back to all times.
+    /// while those of one time or one mass were listed; both lead back to all times.
     pub(super) fn follow_file_state(&mut self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let (state, readings) = (model.file_state(cx), model.readings);
@@ -450,15 +489,23 @@ impl LauncherSection {
         (self.file_state, self.readings) = (state, readings);
         self.has_first_reading = has_first_reading;
         let is_file = |tile: &Tile| matches!(tile.kind, TileKind::File(_));
-        let is_by_time =
-            self.answer.only.is_some() || self.tiles.iter().any(|tile| tile.heading.is_some());
+        let had_mass = self.answer.mass.is_some();
+        let is_by_time = had_mass
+            || self.answer.only.is_some()
+            || self.tiles.iter().any(|tile| tile.heading.is_some());
         let is_outdated = is_by_time && self.answer.times.today() != self.today(cx);
         let answers = matches!(state, FileState::Reading | FileState::Ready);
-        let is_off = !answers && self.answer.only.take().is_some();
+        let is_off = !answers && (had_mass || self.answer.only.is_some());
+        if is_off {
+            (self.answer.only, self.answer.mass) = (None, None);
+        }
         if ended || is_outdated || is_off || changed && !self.tiles.iter().any(is_file) {
             self.ask_files(cx);
         }
-        if line_changed || is_outdated {
+        if had_mass && self.answer.mass.is_none() {
+            // The heading of the old tiles has lost its name.
+            self.replace_tiles(self.fresh_tiles(cx), cx);
+        } else if line_changed || is_outdated {
             self.lay_out();
         }
         line_changed
@@ -474,6 +521,17 @@ pub(super) fn only_these_label(heading: &str, locale: &str) -> String {
 /// The tooltip of the control that lists all times again, and its name for assistive technology.
 pub(super) fn all_times_label(locale: &str) -> String {
     i18n::text_in(locale, key!("launcher.section.files_all_times"), &[])
+}
+
+/// The name of the row of a mass as a control, in `locale`; `row` is its name with its number.
+pub(super) fn show_them_label(row: &str, locale: &str) -> String {
+    let key = key!("launcher.section.files_show_them");
+    i18n::text_in(locale, key, &[("name", &row)])
+}
+
+/// The tooltip of the control that ends the list of a mass, and its name for assistive technology.
+pub(super) fn back_label(locale: &str) -> String {
+    i18n::text_in(locale, key!("launcher.section.files_back"), &[])
 }
 
 /// The button that shows the file of `tile`, whose row has `id`, in its folder. Not a tab stop:

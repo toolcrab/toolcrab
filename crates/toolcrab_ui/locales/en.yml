@@ -1901,6 +1901,8 @@ launcher:
     files_no_date: "No date"
     files_all_times: "All times"
     files_only_these: "%{heading}. Show only these"
+    files_back: "Back"
+    files_show_them: "%{name}. Show them"
     files_number:
       one: "%{count} file"
       other: "%{count} files"

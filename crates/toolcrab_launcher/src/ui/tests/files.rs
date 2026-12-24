@@ -6,6 +6,7 @@ use std::thread;
 use toolcrab_core::testing::TempDir;
 
 use super::*;
+use crate::service::file_key;
 use crate::service::files::find::Only;
 use crate::service::files::roots::FolderState;
 use crate::service::files::service::tests::{self as files_tests, FakeDisk};
@@ -1891,14 +1892,399 @@ fn a_mass_of_files_keeps_its_height_and_its_number_in_every_language(cx: &mut Te
     }
 }
 
+const MASS_BACK: &str = "launcher-files-back";
+const MASS_HEADING: &str = "launcher-heading-Mass";
+
+/// The rows of a mass that is listed file by file.
+fn rows_of_mass() -> Vec<Row> {
+    let heading = Row::FileHeading(FileHeading::Mass);
+    let files = (0..MASS).map(Row::File);
+    std::iter::once(heading).chain(files).collect()
+}
+
+impl FileRig {
+    /// As [`Self::list_mass`], on a later day and with the time of the mass chosen.
+    #[track_caller]
+    fn list_mass_in_time(&mut self) -> String {
+        self.set_days(1257);
+        self.list_mass("clone");
+        self.narrow_to_mass()
+    }
+
+    /// Chooses the time of the mass and gives the name of the file its row shows.
+    #[track_caller]
+    fn narrow_to_mass(&mut self) -> String {
+        let time = self.view(|view| {
+            let mass = view.tiles.iter().find(|tile| tile.mass().is_some());
+            let TileKind::File(file) = &mass.expect("listed").kind else {
+                unreachable!()
+            };
+            view.answer.times.period(file.span)
+        });
+        // The best match stands under no heading of time that could be clicked.
+        let view = self.rig.view.clone();
+        self.rig.window.update(|window, cx| {
+            view.update(cx, |view, cx| view.show_only(Some(time), window, cx));
+        });
+        self.wait("the time", |rig| rig.is_answered(Some(time)));
+        self.rig.advance(OPEN_GUARD);
+        self.mass().expect("under its time")
+    }
+
+    /// The name and the number of the mass that is listed file by file.
+    fn chosen(&mut self) -> Option<(String, usize)> {
+        self.view(|view| {
+            let mass = view.answer.mass.as_ref()?;
+            Some((mass.name.clone(), mass.count))
+        })
+    }
+
+    #[track_caller]
+    fn wait_spread(&mut self) {
+        self.wait("the files of the mass", |rig| {
+            rig.view(|view| {
+                let (answer, results) = (&view.answer, &view.answer.results);
+                results.generation == answer.newest
+                    && matches!(&results.only, Some(Only::Mass(key))
+                        if answer.mass.as_ref().is_some_and(|mass| mass.key == *key))
+            })
+        });
+    }
+
+    /// Clicks the row of the mass, that of the file `name`, and waits for its files.
+    #[track_caller]
+    fn spread(&mut self, name: &str) {
+        self.click_file(name);
+        self.wait_spread();
+        self.rig.advance(OPEN_GUARD);
+        assert_eq!(self.file_rows(), rows_of_mass());
+    }
+
+    /// Whether the use of `file`, one of the folder "clone", is recorded.
+    fn is_used(&mut self, file: &str) -> bool {
+        let path = self.dir.join("docs").join("clone").join(file);
+        let key = file_key(&path).expect("valid Unicode");
+        let model = self.rig.model.clone();
+        let snapshot = |cx: &App| model.read(cx).launcher.snapshot();
+        self.rig.window.read(snapshot).usage.get(&key).is_some()
+    }
+
+    fn forget_shown(&mut self) {
+        for file in self.titles() {
+            let path = self.dir.join("docs").join("clone").join(file);
+            self.search.forget(&path);
+        }
+        self.wait("no file", |rig| rig.titles().is_empty());
+    }
+
+    #[track_caller]
+    fn assert_no_mass(&mut self, after: &str) {
+        assert_eq!(self.chosen(), None, "{after}");
+        let is_wanted = self.view(|view| matches!(view.answer.wanted(), Some(Only::Mass(_))));
+        assert!(!is_wanted, "{after}");
+        let heading = Row::FileHeading(FileHeading::Mass);
+        assert!(!self.file_rows().contains(&heading), "{after}: no name");
+    }
+}
+
 #[gpui::test]
-fn enter_on_a_mass_of_files_still_opens_the_file_it_shows(cx: &mut TestAppContext) {
-    let mut rig = FileRig::open("launcher-files-mass-open", &FEW_APPS, true, false, cx);
+fn a_click_and_enter_on_a_mass_list_its_files_under_its_name(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-spread", &FEW_APPS, true, false, cx);
     let best = rig.list_mass("clone");
-    let path = format!("clone/{best}");
-    rig.select(&best);
-    rig.rig.keys("enter");
+    for by_key in [false, true] {
+        let newest = rig.newest();
+        rig.select(&best);
+        match by_key {
+            true => rig.rig.keys("enter"),
+            false => rig.click_file(&best),
+        }
+        assert_eq!(rig.chosen(), Some(("clone".into(), MASS)));
+        assert_eq!(rig.newest(), newest + 1, "asked once");
+        rig.wait_spread();
+        assert_eq!(rig.file_rows(), rows_of_mass());
+        let titles = rig.titles();
+        assert!(titles.iter().all(|title| title.ends_with(".png")));
+        assert!(!titles.iter().any(|title| rig.is_used(title)));
+        assert_eq!(rig.selected(), titles[0]);
+        assert_eq!(rig.mass(), None, "each is drawn as itself");
+        assert_eq!(rig.drawn(&titles[0], "-number"), None);
+        assert!(rig.drawn(&titles[0], "-reveal").is_some());
+        for part in ["-name", "-count"] {
+            let id = format!("{MASS_HEADING}{part}").leak();
+            assert!(rig.rig.window.debug_bounds(id).is_some(), "{part}");
+        }
+        assert!(rig.rig.field_focused());
+        assert_eq!(rig.view(|view| view.query.clone()), "report");
+
+        rig.click_drawn(MASS_BACK);
+        assert_eq!((rig.chosen(), rig.newest()), (None, newest + 2));
+        rig.wait("all times", |rig| {
+            rig.is_answered(None) && rig.mass().is_some()
+        });
+        assert_eq!(rig.titles().len(), 1 + REPORTS.len());
+        assert!(rig.rig.field_focused());
+        rig.rig.advance(OPEN_GUARD);
+    }
+    assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
+    assert_eq!((rig.rig.panels_closed(), rig.failure()), (0, None));
+}
+
+#[gpui::test]
+fn enter_and_a_click_on_a_file_of_a_spread_mass_open_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-spread-open", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass("clone");
+    rig.spread(&best);
+    let second = rig.titles()[1].clone();
+    rig.rig.keys("down enter");
     rig.wait("Enter", |rig| !rig.called(FileCall::Open).is_empty());
-    assert_eq!(rig.called(FileCall::Open), [path], "it does not spread yet");
+    let mut opened = vec![format!("clone/{second}")];
+    assert_eq!(rig.called(FileCall::Open), opened);
+    rig.assert_no_mass("the opening clears the text");
+    rig.wait("the end", |rig| !rig.is_opening());
+
+    // A file that was opened has a row of its own.
+    rig.wait("the use", |rig| rig.is_used(&second));
+    rig.rig.window.simulate_input("report");
+    let row = |view: &LauncherSection| {
+        let tile = view.tiles.iter().find(|tile| tile.mass().is_some())?;
+        (tile.mass()?.count == MASS - 1).then(|| tile.title.clone())
+    };
+    rig.wait("the others", |rig| rig.view(row).is_some());
+    rig.rig.advance(OPEN_GUARD);
+    let best = rig.view(row).unwrap();
+    rig.click_file(&best);
+    rig.wait_spread();
+    rig.rig.advance(OPEN_GUARD);
+    let third = rig.titles()[2].clone();
+    rig.click_file(&third);
+    rig.wait("the click", |rig| rig.called(FileCall::Open).len() == 2);
+    opened.push(format!("clone/{third}"));
+    assert_eq!(rig.called(FileCall::Open), opened);
     assert_eq!(rig.failure(), None);
+}
+
+#[gpui::test]
+fn the_button_of_a_mass_still_shows_its_file_in_the_folder(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-mass-reveal", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass("clone");
+    rig.click_reveal(&best);
+    rig.wait("the folder", |rig| !rig.called(FileCall::Reveal).is_empty());
+    assert_eq!(rig.called(FileCall::Reveal), [format!("clone/{best}")]);
+    rig.assert_no_mass("the button");
+}
+
+#[gpui::test]
+fn the_way_back_from_a_mass_leads_to_the_time_it_was_chosen_in(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-spread-back", &FEW_APPS, true, false, cx);
+    let mut best = rig.list_mass_in_time();
+    let time = rig.only().unwrap();
+    let query = |rig: &mut FileRig| rig.view(|view| view.query.clone());
+    for by_key in [false, true] {
+        rig.spread(&best);
+        assert_eq!(rig.only(), Some(time));
+        assert_eq!(rig.rig.window.debug_bounds(BACK), None);
+        match by_key {
+            true => rig.rig.keys("escape"),
+            false => rig.click_drawn(MASS_BACK),
+        }
+        assert_eq!((rig.chosen(), rig.only()), (None, Some(time)));
+        let heading = Row::FileHeading(FileHeading::Time(time));
+        assert_eq!(rig.file_rows()[0], heading);
+        assert!(rig.rig.window.debug_bounds(BACK).is_some());
+        assert_eq!(query(&mut rig), "report");
+        rig.wait("its time", |rig| rig.is_answered(Some(time)));
+        rig.rig.advance(OPEN_GUARD);
+        best = rig.mass().expect("listed again");
+    }
+    rig.rig.keys("escape");
+    assert_eq!((rig.only(), query(&mut rig).as_str()), (None, "report"));
+    rig.wait("all times", |rig| rig.is_answered(None));
+    rig.rig.advance(OPEN_GUARD);
+
+    let best = rig.mass().unwrap();
+    rig.spread(&best);
+    rig.rig.keys("escape");
+    assert_eq!((rig.chosen(), rig.only()), (None, None));
+    assert_eq!(query(&mut rig), "report");
+    assert_eq!(rig.rig.panels_closed(), 0);
+    rig.rig.keys("escape");
+    assert_eq!(query(&mut rig), "");
+}
+
+#[gpui::test]
+fn a_text_a_chip_an_opening_a_day_and_the_search_off_end_a_mass(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-spread-end", &FEW_APPS, true, false, cx);
+    let docs = rig.dir.join("docs");
+    let best = rig.list_mass_in_time();
+    let again = |rig: &mut FileRig| {
+        rig.wait("all times", |rig| {
+            rig.is_answered(None) && rig.mass().is_some()
+        });
+        rig.settle();
+        rig.rig.advance(OPEN_GUARD);
+        let best = rig.narrow_to_mass();
+        rig.spread(&best);
+    };
+
+    rig.spread(&best);
+    rig.rig.window.simulate_input("s");
+    rig.assert_no_mass("a text");
+    rig.rig.keys("backspace");
+
+    again(&mut rig);
+    rig.rig.click_chip(Filter::All);
+    rig.assert_no_mass("a chip");
+    rig.rig.click_chip(Filter::Files);
+
+    again(&mut rig);
+    rig.rig.reopen();
+    rig.assert_no_mass("an opening");
+    rig.rig.click_chip(Filter::Files);
+
+    again(&mut rig);
+    let newest = rig.newest();
+    rig.set_days(1258);
+    let view = rig.rig.view.clone();
+    view.update(&mut rig.rig.window, |view, cx| view.follow_file_state(cx));
+    rig.assert_no_mass("a day, before the answer");
+    rig.redraw();
+    rig.assert_no_mass("a day");
+    assert_eq!((rig.newest(), rig.only()), (newest + 1, None), "asked once");
+
+    again(&mut rig);
+    rig.set(false, &[&docs]);
+    rig.assert_no_mass("the search off");
+    assert_eq!(rig.only(), None);
+    rig.wait("the line", |rig| {
+        rig.rig.line() == Some(StateLine::FilesOff)
+    });
+}
+
+#[gpui::test]
+fn a_mass_whose_last_file_went_keeps_its_way_back(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-spread-gone", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass_in_time();
+    let time = rig.only().unwrap();
+    rig.spread(&best);
+    rig.forget_shown();
+    let of_mass = Row::FileHeading(FileHeading::Mass);
+    let line = Row::State(StateLine::NoMatch(Filter::Files));
+    assert_eq!(rig.file_rows(), [of_mass, line.clone()]);
+    rig.click_drawn(MASS_BACK);
+    assert_eq!((rig.chosen(), rig.only()), (None, Some(time)));
+    rig.wait("its time", |rig| rig.is_answered(Some(time)));
+    let of_time = Row::FileHeading(FileHeading::Time(time));
+    assert_eq!(rig.file_rows(), [of_time, line]);
+}
+
+#[gpui::test]
+fn a_new_day_ends_a_mass_of_all_times_without_files(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-spread-day", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass("clone");
+    rig.spread(&best);
+    rig.forget_shown();
+    let of_mass = Row::FileHeading(FileHeading::Mass);
+    let line = Row::State(StateLine::NoMatch(Filter::Files));
+    assert_eq!(rig.file_rows(), [of_mass, line]);
+    rig.set_days(1257);
+    rig.redraw();
+    rig.assert_no_mass("a day");
+    rig.wait_titles(&REPORTS);
+}
+
+#[gpui::test]
+fn the_way_back_from_a_mass_takes_the_keyboard_and_loses_no_key(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-spread-focus", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass("clone");
+    // The four chips and the refresh button come first.
+    let to_back = "tab tab tab tab tab tab";
+    for key in ["enter", "space"] {
+        rig.spread(&best);
+        rig.rig.keys(to_back);
+        assert!(!rig.rig.field_focused());
+        rig.rig.keys(key);
+        assert_eq!(rig.chosen(), None, "{key}");
+        assert!(rig.rig.field_focused());
+        rig.wait("all times", |rig| {
+            rig.is_answered(None) && rig.mass().is_some()
+        });
+        rig.rig.advance(OPEN_GUARD);
+    }
+
+    rig.spread(&best);
+    rig.rig.keys(to_back);
+    let downs = vec!["down"; MASS - 1].join(" ");
+    rig.rig.keys(&downs);
+    let last = rig.titles().pop().unwrap();
+    assert_eq!(rig.selected(), last, "every key came");
+    assert!(!rig.rig.field_focused());
+    rig.set_days(1257);
+    rig.redraw();
+    rig.assert_no_mass("a day");
+    assert!(rig.rig.field_focused());
+    assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
+}
+
+#[gpui::test]
+fn a_spread_mass_keeps_its_heights_in_every_language(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-spread-height", &FEW_APPS, true, false, cx);
+    let best = rig.list_mass("long folder ".repeat(12).trim());
+    rig.spread(&best);
+    let first = rig.titles()[0].clone();
+    let part = |name: &str| -> &'static str { format!("{MASS_HEADING}{name}").leak() };
+    let (name, count) = (part("-name"), part("-count"));
+    for language in &i18n::LANGUAGES {
+        for (layout, width) in [
+            (Layout::Grid, 308.0),
+            (Layout::List, 308.0),
+            (Layout::Grid, 80.0),
+        ] {
+            let at = format!("{} in {layout:?} at {width}", language.code);
+            let view = rig.rig.view.clone();
+            view.update(&mut rig.rig.window, |view, cx| {
+                view.layout = layout;
+                cx.set_global(ShownLocale(language.code));
+                cx.notify();
+            });
+            rig.rig.window.simulate_resize(size(px(width), px(700.0)));
+            rig.rig.window.run_until_parked();
+            rig.redraw();
+            let row = rig.drawn(&first, "").expect("drawn");
+            assert_eq!(row.size, size(px(width), px(logic::FILE_HEIGHT)), "{at}");
+            let mut drawn = |id| rig.rig.window.debug_bounds(id).expect("drawn");
+            let (whole, back) = (drawn(MASS_HEADING), drawn(MASS_BACK));
+            let (name, count) = (drawn(name), drawn(count));
+            let height = px(logic::HEADING_HEIGHT);
+            assert_eq!(whole.size, size(px(width), height), "{at}");
+            assert!(back.right() < name.left(), "{at}");
+            assert!(name.right() < count.left(), "{at}");
+            assert!(count.right() <= whole.right(), "{at}");
+            for part in [back, name, count] {
+                let is_inside = part.top() >= whole.top() && part.bottom() <= whole.bottom();
+                assert!(is_inside, "{at}: {part:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_controls_of_a_mass_have_their_names_in_every_language() {
+    use super::super::files::{back_label, show_them_label};
+    for language in &i18n::LANGUAGES {
+        let back = back_label(language.code);
+        let row = show_them_label("clone, 240", language.code);
+        for name in [&back, &row] {
+            let is_text = !name.trim().is_empty() && !name.contains(['%', '_']);
+            assert!(is_text, "{}: {name:?}", language.code);
+        }
+        let more = row.strip_prefix("clone, 240").expect("the name first");
+        assert!(more.chars().count() > 3, "{}: {row:?}", language.code);
+        if language.code != "en" {
+            assert_ne!(back, back_label("en"));
+            assert_ne!(row, show_them_label("clone, 240", "en"));
+        }
+    }
+    let row = show_them_label("clone, 240 files", "en");
+    assert_eq!(row, "clone, 240 files. Show them");
+    assert_eq!(back_label("en"), "Back");
 }

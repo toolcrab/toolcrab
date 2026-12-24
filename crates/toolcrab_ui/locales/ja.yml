@@ -1828,6 +1828,8 @@ launcher:
     files_no_date: "日付なし"
     files_all_times: "すべての期間"
     files_only_these: "%{heading}。これだけを表示"
+    files_back: "戻る"
+    files_show_them: "%{name}。これらを表示"
     files_number:
       other: "%{count}個のファイル"
     files_month_year: "%{year}年%{month}"

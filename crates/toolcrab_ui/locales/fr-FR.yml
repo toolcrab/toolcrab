@@ -1920,6 +1920,8 @@ launcher:
     files_no_date: "Sans date"
     files_all_times: "Toutes les dates"
     files_only_these: "%{heading}. Afficher seulement ceux-ci"
+    files_back: "Retour"
+    files_show_them: "%{name}. Les afficher"
     files_number:
       one: "%{count} fichier"
       many: "%{count} fichiers"
