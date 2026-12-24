@@ -120,8 +120,8 @@ pub struct FileResults {
 }
 
 impl FileResults {
-    /// Takes out the rows of the files that are `gone`, and those files out of the counts. The row of
-    /// a mass stays, for the files that are left in it.
+    /// Takes out the rows of the files that are `gone`, and those files out of the counts. The row
+    /// of a mass stays, for the files that are left in it.
     fn leave_out(&mut self, gone: impl Fn(&Path) -> bool) {
         let counts = &mut self.counts;
         self.rows.retain_mut(|row| {
@@ -209,7 +209,8 @@ pub struct FileSearch {
     inner: Mutex<Inner>,
     /// Goes with `inner`: a request waits or the run is over.
     changed: Condvar,
-    /// The last generation given out by `ask`. Changes only under `inner`; a search reads it without.
+    /// The last generation given out by `ask`. Changes only under `inner`; a search reads it
+    /// without.
     newest: AtomicU64,
     on_change: Mutex<Option<OnChange>>,
     #[cfg(test)]
@@ -280,8 +281,9 @@ impl FileSearch {
     /// Asks for the files to go on with ([`recent`]) and returns the generation of this request,
     /// larger than that of any `ask_recent` before. Its answer is published once, as
     /// [`FileSearch::recent`], also when there is no such file. It is never published when a newer
-    /// `ask_recent` or a stop comes first, or an [`FileSearch::ask`] with a text while the files are
-    /// picked. While the feature is off there is no answer.
+    /// `ask_recent` or a stop comes first, and may not be when an [`FileSearch::ask`] with a text
+    /// comes while the files are picked: ask again when they are still wanted. While the feature is
+    /// off there is no answer.
     pub fn ask_recent(self: &Arc<Self>) -> u64 {
         let mut inner = lock(&self.inner);
         inner.newest_recent += 1;
@@ -310,9 +312,9 @@ impl FileSearch {
     /// For a file that turned out to be gone (`OpenError::FileGone`): takes its row out of the
     /// published answer and the file out of its count; the answer keeps its generation and text
     /// because it still answers the same request. A row that stands for a mass stays and counts one
-    /// file less. A file without a row there stays counted in it. Takes the file out of the files to go
-    /// on with, too. Later answers leave the file out until its chosen folder has been read again.
-    /// Looks at no disk.
+    /// file less. A file without a row there stays counted in it. Takes the file out of the files
+    /// to go on with, too. Later answers leave the file out until its chosen folder has been read
+    /// again. Looks at no disk.
     pub fn forget(&self, path: &Path) {
         {
             let mut inner = lock(&self.inner);

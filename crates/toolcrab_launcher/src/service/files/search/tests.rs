@@ -125,8 +125,9 @@ impl Rig {
         rig
     }
 
-    /// The date is in the future: the later of two dates counts, and that of the creation cannot be
-    /// set.
+    /// Modified at [`DATE`], created on the real day of the run, which cannot be set. A search
+    /// takes the later date. The files to go on with take none after the clock: at [`START`] only
+    /// the day of the run may count, so a test that asks for them uses [`Rig::lately`].
     fn add(&self, path: &str) {
         self.add_dated(path, DATE);
     }
@@ -826,7 +827,7 @@ fn a_panic_in_the_callback_ends_no_later_search() {
 #[test]
 fn no_log_line_holds_a_name_or_the_text() {
     capture_logs();
-    let rig = Rig::new(
+    let rig = Rig::lately(
         "search-log",
         &["a"],
         &["a/qzxunlogged 1", "a/qzxunlogged 2"],
@@ -837,7 +838,7 @@ fn no_log_line_holds_a_name_or_the_text() {
     rig.search.probe.wait(Stage::Ended, first);
     assert_eq!(rig.ask("qzxunlogged").rows.len(), 2);
     rig.open("a/qzxunlogged 1");
-    assert_eq!(rig.ask_recent().files.len(), 1);
+    assert_eq!(rig.ask_recent().files.len(), 2);
     rig.search.forget(&rig.dir.join("a/qzxunlogged 1"));
     assert_eq!(rig.ask("qzxunlogged").rows.len(), 1);
     rig.search.stop();

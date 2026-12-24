@@ -41,8 +41,9 @@ pub struct Recent<'a> {
 /// the newest first, those of the same second in the order of the index.
 ///
 /// `opened` tells when each file was opened last. `now` and these times are Unix seconds. A folder
-/// is given only if it was opened. Files that changed in a mass, more than 20 of one part in one
-/// minute, are given only if they were opened.
+/// is given only if it was opened. A date of a file after `now` does not count, but its other date
+/// still does. Files that changed in a mass, more than 20 of one part in one minute, are given
+/// only if they were opened.
 ///
 /// `keep` tells which entries count at all. `wanted` is asked again and again: once it says no,
 /// the search stops and the answer is `None`.
@@ -71,7 +72,7 @@ pub fn recent<'a>(
             if number.is_multiple_of(BLOCK) && !wanted() {
                 return None;
             }
-            let changed = time_of(&entry)
+            let changed = date_of(&entry, now)
                 .filter(|time| lately.contains(time) && !entry.is_folder())
                 .filter(|time| !minutes.is_mass(*time));
             let opened = opened_names
@@ -87,7 +88,7 @@ pub fn recent<'a>(
             }
             let reason = if opened == Some(moment) {
                 Reason::Opened
-            } else if entry.created() >= entry.modified() {
+            } else if entry.created() == Some(moment) {
                 Reason::Added
             } else {
                 Reason::Changed
@@ -107,6 +108,16 @@ pub fn recent<'a>(
     Some(best)
 }
 
+/// The later of the dates of a file that are not after `now`.
+fn date_of(entry: &Entry, now: i64) -> Option<i64> {
+    let later = time_of(entry)?;
+    if later <= now {
+        return Some(later);
+    }
+    let earlier = entry.modified().min(entry.created());
+    earlier.filter(|date| *date <= now)
+}
+
 fn seconds(unix: u64) -> i64 {
     i64::try_from(unix).unwrap_or(i64::MAX)
 }
@@ -120,7 +131,8 @@ struct Minutes {
 
 impl Minutes {
     /// Counts the first and the last minute of `lately` whole, so that a mass at an end is not
-    /// taken for a few files. `None` when no longer `wanted`.
+    /// taken for a few files: a file without a date in `lately` counts by one just after it, too.
+    /// `None` when no longer `wanted`.
     fn count(
         part: &RootFiles,
         lately: &RangeInclusive<i64>,
@@ -137,7 +149,10 @@ impl Minutes {
             if number.is_multiple_of(BLOCK) && !wanted() {
                 return None;
             }
-            let Some(place) = time_of(&entry).and_then(|time| minutes.place(time)) else {
+            let place = date_of(&entry, *lately.end())
+                .and_then(|date| minutes.place(date))
+                .or_else(|| minutes.place(time_of(&entry)?));
+            let Some(place) = place else {
                 continue;
             };
             if !entry.is_folder() && keep(&entry) {

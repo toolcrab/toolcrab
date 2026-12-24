@@ -219,6 +219,54 @@ fn only_the_last_30_days_up_to_now_count() {
 }
 
 #[test]
+fn a_date_after_now_does_not_hide_the_other_date() {
+    let (past, ahead) = (NOW - 5 * MINUTE, NOW + 2 * HOUR);
+    for (modified, created, reason) in
+        [(ahead, past, Reason::Added), (past, ahead, Reason::Changed)]
+    {
+        let index = index([dated("/r/a", Some(modified), Some(created))]);
+        assert_eq!(pick(&index, &[]), [row("/r/a", reason, past)]);
+    }
+}
+
+#[test]
+fn a_file_with_both_dates_after_now_is_given_only_when_opened() {
+    let index = index([dated("/r/a", Some(NOW + 2 * HOUR), Some(NOW + HOUR))]);
+    assert_eq!(pick(&index, &[]), []);
+    assert_eq!(
+        pick(&index, &[("/r/a", NOW - DAY)]),
+        [row("/r/a", Reason::Opened, NOW - DAY)]
+    );
+}
+
+#[test]
+fn files_added_in_a_mass_with_a_date_after_now_are_left_out() {
+    let files = |count| {
+        let mut files = mass("/r", count, NOW + 2 * HOUR);
+        for file in &mut files {
+            file.created = Some(NOW - HOUR);
+        }
+        index(files)
+    };
+    assert_eq!(pick(&files(20), &[]).len(), 5);
+    assert_eq!(pick(&files(21), &[]), []);
+    assert_eq!(
+        pick(&files(21), &[("/r/0/3/m3", NOW - DAY)]),
+        [row("/r/0/3/m3", Reason::Opened, NOW - DAY)]
+    );
+}
+
+#[test]
+fn old_files_changed_just_after_now_still_belong_to_a_mass() {
+    let mut files = mass("/r/a", 11, NOW);
+    files.extend(mass("/r/b", 10, NOW + 1));
+    for file in &mut files {
+        file.created = Some(NOW - 300 * DAY);
+    }
+    assert_eq!(pick(&index(files), &[]), []);
+}
+
+#[test]
 fn a_file_opened_after_now_counts_as_opened_now() {
     let index = index([file("/r/a", 0), file("/r/b", NOW)]);
     assert_eq!(

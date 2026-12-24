@@ -23,8 +23,8 @@ const MAX_THREADS: usize = 4;
 /// The blocks that are worth one more thread.
 const BLOCKS_PER_THREAD: usize = 8;
 
-/// Spans of time, the newest first, and one more, the last, for the files in none of them. All times
-/// are in seconds since 1970. The default has only that last one.
+/// Spans of time, the newest first, and one more, the last, for the files in none of them. All
+/// times are in seconds since 1970. The default has only that last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Spans {
     end: i64,
@@ -66,8 +66,8 @@ impl Spans {
 pub enum Only {
     /// Those in the span of this number; none when there is no such span.
     Span(usize),
-    /// Those of this folder and minute, each a hit of its own, however many there are; without
-    /// those opened before, which are no members.
+    /// Those of this folder and minute, each a hit of its own, at most [`MAX_HITS`]; without those
+    /// opened before, which are no members.
     Mass(MassKey),
 }
 
@@ -146,17 +146,17 @@ fn time_of_row(row: &Row) -> Option<i64> {
 
 /// The files whose name matches `text`, best first: by score, then [`time_of`], then name, then
 /// path. A mass ([`MassKey`]) is one hit, its best. At most [`MAX_HITS`], and beside them all that
-/// match among the files at the paths `opened`, which are in no mass. Nothing for a blank text. `only` leaves out hits, but changes neither the counts nor
-/// whether typos are forgiven.
+/// match among the files at the paths `opened`, which are in no mass. Nothing for a blank text.
+/// `only` leaves out hits, but changes neither the counts nor whether typos are forgiven.
 ///
 /// Every word must stand in the name, or start a word there that is written in the other script,
 /// Latin or Cyrillic. Only when no file has them all, one typo in each word of 4 letters or more
-/// that is no number is forgiven, but then only in the script it is typed in. When `text` holds a `/` (on Windows
-/// also a `\`), what follows the last one is searched in the name and what comes before it in the
-/// names of the folders on the way to the file, from the top of the disk.
+/// that is no number is forgiven, but then only in the script it is typed in. When `text`
+/// holds a `/` (on Windows also a `\`), what follows the last one is searched in the name and what
+/// comes before it in the names of the folders on the way to the file, from the top of the disk.
 ///
-/// `keep` tells which files may be found at all. `wanted` is asked again and again, from several threads:
-/// once it says no, the search stops and the answer is `None`.
+/// `keep` tells which files may be found at all. `wanted` is asked again and again, from several
+/// threads: once it says no, the search stops and the answer is `None`.
 pub fn find<'a>(
     index: &'a FileIndex,
     text: &str,
@@ -518,8 +518,8 @@ impl Search<'_> {
     }
 }
 
-/// Runs `work` on as many threads as `pieces` blocks are worth, on this one too, and gives what each
-/// returned; `None` when one of them did.
+/// Runs `work` on as many threads as `pieces` blocks are worth, on this one too, and gives what
+/// each returned; `None` when one of them did.
 fn in_threads<T: Send>(pieces: usize, work: impl Fn() -> Option<T> + Sync) -> Option<Vec<T>> {
     let threads = thread::available_parallelism()
         .map_or(1, usize::from)
