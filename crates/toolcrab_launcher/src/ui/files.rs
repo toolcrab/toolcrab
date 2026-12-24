@@ -8,7 +8,7 @@ use futures::channel::oneshot;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, ExternalDragPayload, FileDragPaths, FocusHandle,
-    FontWeight, MouseButton, Pixels, Point, Role, SharedString, Window, div, phi, px,
+    FontWeight, MouseButton, Pixels, Point, Role, SharedString, Window, div, phi, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -20,6 +20,7 @@ use toolcrab_ui::{Lucide, host, i18n, key, labelled_icon_button, t, tokens};
 use super::logic::{
     self, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Layout, Row, Tile, TileKind,
 };
+use super::strip::{self, Bar};
 use super::times::{self, Period, Times};
 use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
 use crate::service::files::find::{Only, Spans};
@@ -32,6 +33,10 @@ const CLOUD_SIZE: f32 = 16.0;
 const REVEAL_SIZE: f32 = 28.0;
 const FOLDER_LINE: f32 = 14.0;
 const DRAGGED_WIDTH: f32 = 240.0;
+/// Wide enough to hit under a short name.
+const BAR_MIN_WIDTH: f32 = 48.0;
+/// A bar without matches is still a line.
+const BAR_MIN_HEIGHT: f32 = 2.0;
 const HIDE_RECENT: &str = "launcher-recent-hide";
 
 /// What the user does with a file.
@@ -530,6 +535,76 @@ impl LauncherSection {
             })
     }
 
+    /// Whether the strip of times has its room: never by what an answer holds, so that none moves
+    /// the list.
+    pub(super) fn has_strip(&self) -> bool {
+        matches!(self.file_state, FileState::Reading | FileState::Ready)
+            && strip::shows_strip(self.filter, &self.query)
+    }
+
+    /// Scrolls the strip back to the newest time.
+    pub(super) fn strip_to_start(&mut self) {
+        self.strip_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.revealed_bar = None;
+    }
+
+    /// The strip of times in its room, with a bar for each time that has matches.
+    pub(super) fn render_strip(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let has_strip = self.has_strip();
+        let bars = match has_strip {
+            true => strip::bars(&self.answer, self.filter, &self.query),
+            false => Vec::new(),
+        };
+        self.follow_bars(&bars, window, cx);
+        has_strip.then(|| {
+            let locale = super::shown_locale(cx);
+            let bars = bars.iter().zip(&self.bar_focus);
+            let bars = bars.map(|(bar, (_, focus))| render_bar(bar, focus, &locale, cx));
+            h_flex()
+                .debug_selector(|| "launcher-strip".into())
+                .id("launcher-strip")
+                .flex_none()
+                .w_full()
+                .h(px(logic::STRIP_HEIGHT))
+                .gap_1()
+                .overflow_x_scroll()
+                .track_scroll(&self.strip_scroll)
+                .children(bars)
+                .into_any_element()
+        })
+    }
+
+    /// Gives each of `bars` its focus, and scrolls the one that got the keyboard or was chosen into
+    /// view. When the bar with the keyboard went, the field gets it: else no key would reach the
+    /// section.
+    fn follow_bars(&mut self, bars: &[Bar], window: &mut Window, cx: &mut Context<Self>) {
+        let mut known = std::mem::take(&mut self.bar_focus);
+        let focused = known.iter().find(|(_, focus)| focus.is_focused(window));
+        let focused = focused.map(|(period, _)| *period);
+        let place = |period: Period| bars.iter().position(|bar| bar.period == period);
+        if focused.is_some_and(|period| place(period).is_none()) {
+            self.focus_field(window, cx);
+        }
+        self.bar_focus.extend(bars.iter().map(|bar| {
+            match known.iter().position(|(period, _)| *period == bar.period) {
+                Some(index) => known.swap_remove(index),
+                None => (bar.period, cx.focus_handle()),
+            }
+        }));
+        let chosen = bars.iter().find(|bar| bar.is_chosen).map(|bar| bar.period);
+        let revealed = focused.filter(|period| place(*period).is_some()).or(chosen);
+        if revealed != self.revealed_bar {
+            self.revealed_bar = revealed;
+            if let Some(index) = revealed.and_then(place) {
+                self.strip_scroll.scroll_to_item(index);
+            }
+        }
+    }
+
     /// The local day now, as [`times::today`] gives it.
     fn today(&self, cx: &App) -> i64 {
         times::today(self.model.read(cx).launcher.unix_now(), utc_offset)
@@ -691,6 +766,66 @@ pub(super) fn back_label(locale: &str) -> String {
 /// technology.
 pub(super) fn hide_recent_label(locale: &str) -> String {
     i18n::text_in(locale, key!("launcher.section.files_recent_hide"), &[])
+}
+
+/// The button of `bar`, as wide as its name needs: it lists the files of its time alone, the chosen
+/// one those of all times again.
+fn render_bar(
+    bar: &Bar,
+    focus: &FocusHandle,
+    locale: &str,
+    cx: &Context<LauncherSection>,
+) -> Button {
+    let id = format!("launcher-strip-{:?}", bar.period);
+    let name = bar.name(locale);
+    let tooltip = toolcrab_ui::tooltip::text(numbered(&name, bar.count));
+    let only = (!bar.is_chosen).then_some(bar.period);
+    let theme = cx.theme();
+    let (color, name_color, state) = match bar.is_chosen {
+        true => (theme.primary, theme.foreground, "chosen"),
+        false => (theme.muted_foreground, theme.muted_foreground, "bar"),
+    };
+    let content = v_flex()
+        .w_full()
+        .gap(px(logic::BAR_GAP))
+        .child(
+            v_flex().h(px(logic::BAR_HEIGHT)).justify_end().child(
+                div()
+                    .debug_selector(|| format!("{id}-{state}"))
+                    .w_full()
+                    .h(px((bar.height * logic::BAR_HEIGHT).max(BAR_MIN_HEIGHT)))
+                    .rounded_t(px(2.0))
+                    .bg(color),
+            ),
+        )
+        .child(
+            div()
+                .debug_selector(|| format!("{id}-name"))
+                .h(px(logic::BAR_NAME_LINE))
+                .line_height(px(logic::BAR_NAME_LINE))
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(name_color)
+                .text_center()
+                .child(name),
+        );
+    Button::new(SharedString::from(id.clone()))
+        .debug_selector(|| id)
+        .ghost()
+        .min_w(px(BAR_MIN_WIDTH))
+        .h(px(logic::STRIP_HEIGHT))
+        .px_2()
+        .accessibility_label(bar.spoken_name(locale))
+        .toggled(bar.is_chosen)
+        .tooltip(tooltip)
+        .track_focus(focus)
+        .tab_stop(true)
+        .child(content)
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            // The second click of a double click may land on another control.
+            if event.click_count() <= 1 {
+                this.show_only(only, window, cx);
+            }
+        }))
 }
 
 /// The button that shows the file of `tile`, whose row has `id`, in its folder. Not a tab stop:

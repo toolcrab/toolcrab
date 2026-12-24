@@ -7,7 +7,7 @@ use toolcrab_core::testing::TempDir;
 
 use super::*;
 use crate::service::file_key;
-use crate::service::files::find::Only;
+use crate::service::files::find::{MAX_HITS, Only};
 use crate::service::files::recent::Reason;
 use crate::service::files::roots::FolderState;
 use crate::service::files::search::{RecentFile, RecentFiles};
@@ -810,8 +810,9 @@ fn refresh_has_its_place_in_the_chip_rows_and_moves_no_chip(cx: &mut TestAppCont
                 let is_heading = |row: &&Row| matches!(row, Row::Heading(_) | Row::FileHeading(_));
                 view.rows.keys().iter().take(1).filter(is_heading).count()
             });
-            let top = button.bottom() + px(tokens::GAP + headings as f32 * logic::HEADING_HEIGHT);
-            assert_eq!(first.top(), top, "{at}");
+            let strip = logic::STRIP_HEIGHT + tokens::GAP;
+            let above = tokens::GAP + strip + headings as f32 * logic::HEADING_HEIGHT;
+            assert_eq!(first.top(), button.bottom() + px(above), "{at}");
             let end = rig.drawn(REPORTS[1], "").expect("drawn").bottom();
             assert_eq!(end, px(rig.rig.height()), "{at}: neither cut nor spare");
         }
@@ -1397,6 +1398,22 @@ impl FileRig {
         self.rig.advance(OPEN_GUARD);
     }
 
+    /// Lists `NEW`, `REPORTS` and the older files, which are of `times` times in all.
+    #[track_caller]
+    fn list_many_times(&mut self, times: usize) {
+        self.make_newest(NEW);
+        self.refresh_folders();
+        self.settle_disk();
+        self.set_days(1257);
+        self.rig.click_chip(Filter::Files);
+        self.rig.window.simulate_input("report");
+        self.wait("the times", |rig| {
+            rig.is_answered(None) && rig.bars().len() == times
+        });
+        self.settle();
+        self.rig.advance(OPEN_GUARD);
+    }
+
     /// Waits for the answer to the newest request, and for its rows of all times.
     #[track_caller]
     fn wait_all_times(&mut self) {
@@ -1486,6 +1503,366 @@ fn heading_id(period: Period) -> &'static str {
 }
 
 const BACK: &str = "launcher-all-times";
+const STRIP: &str = "launcher-strip";
+
+/// The bar of `period`, or its `part`: "-name", and "-bar" or, of the chosen one, "-chosen".
+fn bar_id(period: Period, part: &str) -> &'static str {
+    format!("launcher-strip-{period:?}{part}").leak()
+}
+
+impl FileRig {
+    fn bars(&mut self) -> Vec<strip::Bar> {
+        self.view(|view| strip::bars(&view.answer, view.filter, &view.query))
+    }
+
+    /// The keys from the field to the first heading with a control: past the chips, the refresh
+    /// button and the bars.
+    fn tabs_to_heading(&mut self) -> String {
+        "tab ".repeat(Filter::ALL.len() + 1 + self.bars().len() + 1)
+    }
+
+    fn bounds(&mut self, id: &'static str) -> Option<Bounds<Pixels>> {
+        self.rig.window.debug_bounds(id)
+    }
+
+    /// The room of the strip, which must stand between the chips and the list.
+    #[track_caller]
+    fn strip(&mut self) -> Bounds<Pixels> {
+        let strip = self.bounds(STRIP).expect("the room of the strip");
+        let chips = self.view(|view| view.chip_rows) as f32 * (logic::CHIP_HEIGHT + tokens::GAP);
+        let top = logic::SEARCH_HEIGHT + tokens::GAP + chips;
+        assert_eq!(strip.top(), px(top));
+        assert_eq!(strip.size.height, px(logic::STRIP_HEIGHT));
+        strip
+    }
+
+    /// Whether the bar of `period` is drawn, and as the chosen one.
+    fn is_drawn_chosen(&mut self, period: Period) -> Option<bool> {
+        let chosen = self.bounds(bar_id(period, "-chosen")).is_some();
+        let plain = self.bounds(bar_id(period, "-bar")).is_some();
+        assert!(!(chosen && plain));
+        (chosen || plain).then_some(chosen)
+    }
+
+    /// Makes a file that matches "report" in each of `years`.
+    fn make_in_years(&self, years: std::ops::Range<u64>) {
+        for year in years {
+            let days = (year - 1970) * 365 + (year - 1969) / 4 + 180;
+            let date = std::time::UNIX_EPOCH + Duration::from_secs(days * 86_400);
+            let path = self.dir.join("docs").join(format!("Report {year}.txt"));
+            let file = std::fs::File::create(path).unwrap();
+            file.set_modified(date).unwrap();
+        }
+    }
+}
+
+#[gpui::test]
+fn the_strip_has_its_room_only_under_files_with_a_text_and_the_search_on(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-room", &FEW_APPS, true, false, cx);
+    let docs = rig.dir.join("docs");
+    let height = |rig: &mut FileRig| rig.view(|view| view.height());
+    let rows_height = |rig: &mut FileRig| {
+        rig.view(|view| {
+            logic::section_height(view.rows.keys(), view.layout, view.chip_rows, false, 0)
+        })
+    };
+    rig.list_two_times();
+    rig.strip();
+    let more = logic::STRIP_HEIGHT + tokens::GAP;
+    assert_eq!(height(&mut rig), rows_height(&mut rig) + more);
+
+    for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+        rig.rig.click_chip(filter);
+        assert_eq!(rig.bounds(STRIP), None, "{filter:?}");
+        assert_eq!(height(&mut rig), rows_height(&mut rig), "{filter:?}");
+    }
+    rig.rig.click_chip(Filter::Files);
+    rig.strip();
+    rig.rig.keys("escape");
+    assert_eq!(rig.bounds(STRIP), None, "a blank text");
+    rig.rig.window.simulate_input("report");
+    rig.strip();
+    rig.set(false, &[&docs]);
+    assert_eq!(rig.bounds(STRIP), None, "the search off");
+    rig.set(true, &[]);
+    assert_eq!(rig.bounds(STRIP), None, "no folder");
+    rig.set(true, &[&docs]);
+    rig.strip();
+}
+
+#[gpui::test]
+fn no_answer_moves_the_list_under_the_strip(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-shift", &FEW_APPS, true, false, cx);
+    rig.rig.click_chip(Filter::Files);
+    rig.type_held_back("report");
+    assert!(rig.bars().is_empty(), "no answer yet");
+    let room = rig.strip();
+    rig.let_through();
+    assert_eq!(rig.bars().len(), 1);
+    assert_eq!(rig.strip(), room, "the first answer");
+
+    let heading = |rig: &mut FileRig| rig.bounds(heading_id(OF_2096)).map(|row| row.top());
+    rig.rig.keys("escape");
+    rig.list_two_times();
+    let year = heading(&mut rig).expect("drawn");
+    let first = rig.drawn(NEW, "").expect("drawn");
+    let list_top = room.bottom() + px(tokens::GAP + logic::HEADING_HEIGHT);
+    assert_eq!(first.top(), list_top);
+    rig.type_held_back("report ");
+    assert_eq!(rig.drawn(NEW, ""), Some(first), "before the answer");
+    rig.let_through();
+    assert_eq!(rig.drawn(NEW, ""), Some(first), "after the answer");
+    assert_eq!(heading(&mut rig), Some(year));
+    assert_eq!(rig.strip(), room);
+
+    rig.type_held_back("reportless");
+    assert_eq!(rig.strip(), room);
+    rig.let_through();
+    assert!(rig.titles().is_empty() && rig.bars().is_empty());
+    assert_eq!(rig.strip(), room, "without a match");
+}
+
+#[gpui::test]
+fn each_time_has_its_bar_and_more_matches_a_taller_one(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-bars", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    let bars = rig.bars();
+    let counts: Vec<usize> = bars.iter().map(|bar| bar.count).collect();
+    assert_eq!((counts.as_slice(), bars[1].period), (&[1, 2][..], OF_2096));
+    let strip = rig.strip();
+    let [new, year] = [0, 1].map(|index| {
+        let period = bars[index].period;
+        let button = rig.bounds(bar_id(period, "")).expect("drawn");
+        let bar = rig.bounds(bar_id(period, "-bar")).expect("drawn");
+        let name = rig.bounds(bar_id(period, "-name")).expect("drawn");
+        assert!(button.top() == strip.top() && button.bottom() == strip.bottom());
+        assert!(name.top() > bar.bottom() && name.bottom() < button.bottom());
+        (button, bar)
+    });
+    assert!(new.0.left() == strip.left() && year.0.left() > new.0.right());
+    assert_eq!(new.1.bottom(), year.1.bottom());
+    assert_eq!(year.1.size.height, px(logic::BAR_HEIGHT));
+    assert!(new.1.size.height < year.1.size.height && new.1.size.height > px(2.0));
+}
+
+#[gpui::test]
+fn a_click_on_a_bar_lists_its_time_alone_and_on_the_chosen_one_all(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-click", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    let newest = rig.newest();
+    let (bars, room) = (rig.bars(), rig.strip());
+    let year = bar_id(OF_2096, "");
+    let place = rig.bounds(year);
+    assert_eq!(rig.is_drawn_chosen(OF_2096), Some(false));
+
+    rig.click_drawn(year);
+    assert_eq!(rig.is_drawn_chosen(OF_2096), Some(true), "at once");
+    rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
+    assert_eq!((rig.newest(), rig.number()), (newest + 1, Some(2)));
+    assert_eq!(
+        (rig.file_rows(), rig.selected()),
+        (rows_of_2096(), REPORTS[0].into())
+    );
+    assert!(rig.rig.field_focused());
+    assert_eq!(rig.is_drawn_chosen(OF_2096), Some(true));
+    assert_eq!(rig.is_drawn_chosen(bars[0].period), Some(false), "it stays");
+    assert_eq!((rig.bounds(year), rig.strip()), (place, room));
+
+    // From one time to another.
+    rig.click_drawn(bar_id(bars[0].period, ""));
+    assert_eq!(rig.only(), Some(bars[0].period));
+    rig.wait("the other time", |rig| {
+        rig.is_answered(Some(bars[0].period))
+    });
+    assert_eq!(rig.titles(), [NEW]);
+
+    rig.click_drawn(bar_id(bars[0].period, ""));
+    assert_eq!((rig.only(), rig.newest()), (None, newest + 3));
+    rig.wait_all_times();
+    assert_eq!(rig.bars(), bars);
+    assert_eq!(rig.is_drawn_chosen(bars[0].period), Some(false));
+    assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
+}
+
+#[gpui::test]
+fn a_double_click_on_a_bar_does_one_step(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-twice", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    for only in [Some(OF_2096), None] {
+        let at = rig.bounds(bar_id(OF_2096, "")).expect("drawn").center();
+        rig.click_at(at);
+        rig.rig.click_number(2, at.x.into(), at.y.into());
+        assert_eq!(rig.only(), only);
+        rig.wait("the answer", |rig| rig.is_answered(only));
+    }
+}
+
+#[gpui::test]
+fn a_time_without_a_row_has_its_bar_and_its_files_behind_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-no-row", &FEW_APPS, true, false, cx);
+    for number in 0..MAX_HITS as u64 {
+        rig.make_newer(&format!("Report {number}.txt"), number);
+    }
+    rig.refresh_folders();
+    rig.settle_disk();
+    rig.set_days(1257);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| {
+        rig.is_answered(None) && rig.bars().iter().any(|bar| bar.count >= MAX_HITS)
+    });
+    rig.settle();
+    let heading = Row::FileHeading(FileHeading::Time(OF_2096));
+    assert!(!rig.file_rows().contains(&heading), "no row");
+    rig.click_drawn(bar_id(OF_2096, ""));
+    rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
+    assert_eq!(rig.file_rows(), rows_of_2096());
+}
+
+#[gpui::test]
+fn tab_reaches_the_bars_and_enter_and_space_do_what_a_click_does(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-keys", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    // Past the chips, the refresh button and the first bar; the headings come later.
+    let to_year = &"tab ".repeat(Filter::ALL.len() + 3);
+    let focused = |rig: &mut FileRig| {
+        let view = rig.rig.view.clone();
+        rig.rig.window.update(|window, cx| {
+            let bars = &view.read(cx).bar_focus;
+            let bar = bars.iter().find(|(_, focus)| focus.is_focused(window));
+            bar.map(|(period, _)| *period)
+        })
+    };
+    for (key, only) in [
+        ("enter", Some(OF_2096)),
+        ("enter", None),
+        ("space", Some(OF_2096)),
+        ("space", None),
+    ] {
+        rig.rig.keys(to_year);
+        assert_eq!(focused(&mut rig), Some(OF_2096), "{key}");
+        rig.rig.keys("shift-tab");
+        assert!(focused(&mut rig).is_some_and(|period| period != OF_2096));
+        rig.rig.keys("tab");
+        rig.rig.keys(key);
+        assert_eq!(rig.only(), only, "{key}");
+        assert!(rig.rig.field_focused(), "{key}");
+        rig.wait("the answer", |rig| rig.is_answered(only));
+    }
+    assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
+
+    // A bar with the keyboard that goes with a new day loses no key.
+    rig.rig.keys(to_year);
+    assert!(!rig.rig.field_focused());
+    let newest_bar = rig.bars()[0].period;
+    rig.rig.keys("shift-tab");
+    assert_eq!(focused(&mut rig), Some(newest_bar));
+    rig.set_days(1257 + 800);
+    rig.redraw();
+    rig.wait("the new day", |rig| {
+        rig.is_answered(None) && rig.bars().iter().all(|bar| bar.period != newest_bar)
+    });
+    rig.redraw();
+    assert!(rig.rig.field_focused());
+}
+
+#[gpui::test]
+fn many_bars_stay_in_one_line_and_the_last_one_is_reached(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-many", &FEW_APPS, true, false, cx);
+    rig.make_in_years(2070..2096);
+    rig.list_many_times(28);
+    let (room, last) = (rig.strip(), Period::Year(2070));
+    assert_eq!(rig.bars().last().map(|bar| bar.period), Some(last));
+    let is_inside = |rig: &mut FileRig, period| {
+        let bar = rig.bounds(bar_id(period, "")).expect("drawn");
+        assert_eq!((bar.top(), bar.size.height), (room.top(), room.size.height));
+        bar.left() >= room.left() && bar.right() <= room.right()
+    };
+    let first = rig.bars()[0].period;
+    assert!(is_inside(&mut rig, first) && !is_inside(&mut rig, last));
+
+    let to_last = "tab ".repeat(Filter::ALL.len() + 1 + 28);
+    rig.rig.keys(&to_last);
+    assert!(is_inside(&mut rig, last) && !is_inside(&mut rig, first));
+    rig.rig.keys("enter");
+    assert_eq!(rig.only(), Some(last));
+    rig.wait("the last time", |rig| rig.is_answered(Some(last)));
+    assert!(is_inside(&mut rig, last), "the chosen one stays in view");
+
+    // The user scrolls the chosen bar away: it does not come back by itself.
+    let scroll = |rig: &mut FileRig, y: f32| {
+        let position = room.center();
+        let delta = gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(y)));
+        rig.rig.window.simulate_event(gpui::ScrollEvent {
+            position,
+            delta,
+            ..Default::default()
+        });
+        rig.redraw();
+    };
+    scroll(&mut rig, 5000.0);
+    assert!(is_inside(&mut rig, first) && !is_inside(&mut rig, last));
+
+    // A time chosen by its heading.
+    rig.click_drawn(BACK);
+    rig.wait("all times", |rig| rig.is_answered(None));
+    let view = rig.rig.view.clone();
+    rig.rig.window.update(|window, cx| {
+        view.update(cx, |view, cx| view.show_only(Some(last), window, cx));
+    });
+    rig.redraw();
+    assert!(is_inside(&mut rig, last));
+    rig.wait("the last time", |rig| rig.is_answered(Some(last)));
+
+    rig.rig.window.simulate_input(" ");
+    rig.redraw();
+    assert!(
+        is_inside(&mut rig, first),
+        "a new text starts at the newest"
+    );
+}
+
+#[gpui::test]
+fn no_name_under_a_bar_is_cut_in_any_language(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-names", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    let december = |year| Period::Month { month: 12, year };
+    // The day of `NEW` and later ones.
+    let days = [
+        (1157, Period::Today),
+        (1158, Period::Yesterday),
+        (1160, Period::PastWeek),
+        (1180, december(None)),
+        (1257, december(Some(2099))),
+    ];
+    for language in &i18n::LANGUAGES {
+        let code = language.code;
+        rig.rig
+            .window
+            .update(|_, cx| cx.set_global(ShownLocale(code)));
+        for (days, newest) in days {
+            rig.set_days(days);
+            rig.redraw();
+            rig.wait("the day", |rig| {
+                rig.is_answered(None) && rig.bars().len() == 2
+            });
+            assert_eq!(rig.bars()[0].period, newest);
+            for bar in rig.bars() {
+                let name = bar.name(code);
+                let needed = rig.rig.window.update(|window, cx| {
+                    let font = gpui::font(cx.theme().font_family.clone());
+                    toolcrab_ui::line_width(&name, font, px(tokens::TEXT_SMALL), window)
+                });
+                let button = rig.bounds(bar_id(bar.period, "")).expect("drawn");
+                let drawn = rig.bounds(bar_id(bar.period, "-name")).expect("drawn");
+                assert!(drawn.size.width >= px(needed - 1.0), "{code}: {name}");
+                assert!(drawn.left() > button.left() && drawn.right() < button.right());
+                assert!(button.size.width >= px(48.0), "{code}: {name}");
+            }
+            rig.strip();
+        }
+    }
+}
 
 #[gpui::test]
 fn a_click_on_a_heading_of_time_lists_the_files_of_that_time_alone(cx: &mut TestAppContext) {
@@ -1694,8 +2071,8 @@ fn a_time_whose_last_file_went_keeps_its_way_back(cx: &mut TestAppContext) {
 fn enter_and_space_on_a_heading_do_what_a_click_does(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-narrow-keys", &FEW_APPS, true, false, cx);
     rig.list_two_times();
-    // The four chips and the refresh button come first; "Best match" is no stop.
-    let to_heading = "tab tab tab tab tab tab";
+    // "Best match" is no stop.
+    let to_heading = &rig.tabs_to_heading();
     for key in ["enter", "space"] {
         rig.rig.keys(to_heading);
         assert!(!rig.rig.field_focused());
@@ -1731,7 +2108,8 @@ fn a_heading_with_the_keyboard_that_leaves_the_view_or_the_list_loses_no_key(
     rig.rig.window.simulate_input("report");
     rig.wait("the files", |rig| rig.titles().len() == 42);
     rig.settle();
-    rig.rig.keys("tab tab tab tab tab tab");
+    let to_heading = rig.tabs_to_heading();
+    rig.rig.keys(&to_heading);
     let downs = ["down"; 41].join(" ");
     rig.rig.keys(&downs);
     let last = rig.titles().pop().unwrap();
@@ -2263,8 +2641,7 @@ fn a_new_day_ends_a_mass_of_all_times_without_files(cx: &mut TestAppContext) {
 fn the_way_back_from_a_mass_takes_the_keyboard_and_loses_no_key(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-spread-focus", &FEW_APPS, true, false, cx);
     let best = rig.list_mass("clone");
-    // The four chips and the refresh button come first.
-    let to_back = "tab tab tab tab tab tab";
+    let to_back = &rig.tabs_to_heading();
     for key in ["enter", "space"] {
         rig.spread(&best);
         rig.rig.keys(to_back);

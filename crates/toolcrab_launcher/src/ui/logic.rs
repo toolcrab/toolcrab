@@ -42,6 +42,14 @@ pub const HEADING_HEIGHT: f32 = 24.0;
 pub const SEARCH_HEIGHT: f32 = 32.0;
 /// The height of a filter chip, the same in every row of them ([`chip_rows`]).
 pub const CHIP_HEIGHT: f32 = 28.0;
+/// The strip of times, the same with bars or without: a full bar, the gap and the name under it,
+/// and the padding of the button around them.
+pub const STRIP_HEIGHT: f32 = BAR_HEIGHT + BAR_GAP + BAR_NAME_LINE + 2.0 * BAR_PADDING;
+/// The bar with the most matches.
+pub const BAR_HEIGHT: f32 = 28.0;
+pub const BAR_GAP: f32 = 4.0;
+pub const BAR_NAME_LINE: f32 = 14.0;
+pub const BAR_PADDING: f32 = 5.0;
 /// The height of one line of the text under the search field that tells of a spoken phrase.
 pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
 /// The most lines of that text; the tooltip has all of a longer one.
@@ -846,14 +854,25 @@ pub fn chip_rows(widths: &[f32], gap: f32, available: f32) -> usize {
 }
 
 /// The section's height with these `rows` of `layout` under the search field and `chip_rows` rows
-/// of chips, and with `phrase_lines` lines of the text of a spoken phrase (0: it does not show).
-pub fn section_height(rows: &[Row], layout: Layout, chip_rows: usize, phrase_lines: usize) -> f32 {
+/// of chips, with the strip of times if it `has_strip`, and with `phrase_lines` lines of the text
+/// of a spoken phrase (0: it does not show).
+pub fn section_height(
+    rows: &[Row],
+    layout: Layout,
+    chip_rows: usize,
+    has_strip: bool,
+    phrase_lines: usize,
+) -> f32 {
     let phrase = match phrase_lines {
         0 => 0.0,
         lines => phrase_height(lines) + tokens::GAP,
     };
     let chips = chip_rows as f32 * (CHIP_HEIGHT + tokens::GAP);
-    SEARCH_HEIGHT + tokens::GAP + phrase + chips + rows_height(rows, layout)
+    let strip = match has_strip {
+        true => STRIP_HEIGHT + tokens::GAP,
+        false => 0.0,
+    };
+    SEARCH_HEIGHT + tokens::GAP + phrase + chips + strip + rows_height(rows, layout)
 }
 
 /// The height of `lines` lines of the text of a spoken phrase.
@@ -1577,11 +1596,17 @@ mod tests {
             let chips = chip_rows as f32 * (CHIP_HEIGHT + tokens::GAP);
             let head = SEARCH_HEIGHT + tokens::GAP + chips;
             assert_eq!(
-                section_height(std::slice::from_ref(&state), Layout::Grid, chip_rows, 0),
+                section_height(
+                    std::slice::from_ref(&state),
+                    Layout::Grid,
+                    chip_rows,
+                    false,
+                    0
+                ),
                 head + tokens::EMPTY_STATE_HEIGHT
             );
             assert_eq!(
-                section_height(&home, Layout::Grid, chip_rows, 0),
+                section_height(&home, Layout::Grid, chip_rows, false, 0),
                 head + rows_height(&home, Layout::Grid)
             );
         }
@@ -1891,9 +1916,20 @@ mod tests {
     }
 
     #[test]
+    fn the_strip_of_times_adds_its_height_and_one_gap() {
+        for rows in [vec![], vec![Row::Heading(Group::Files), Row::File(0)]] {
+            for phrase_lines in [0, PHRASE_LINES] {
+                let height =
+                    |has_strip| section_height(&rows, Layout::List, 1, has_strip, phrase_lines);
+                assert_eq!(height(true) - height(false), STRIP_HEIGHT + tokens::GAP);
+            }
+        }
+    }
+
+    #[test]
     fn the_phrases_text_adds_its_lines_and_one_gap() {
         for rows in [vec![], vec![Row::Heading(Group::All), Row::Tiles(0..1)]] {
-            let height = |lines| section_height(&rows, Layout::Grid, 1, lines);
+            let height = |lines| section_height(&rows, Layout::Grid, 1, false, lines);
             for lines in [1, PHRASE_LINES] {
                 let more = height(lines) - height(0);
                 assert_eq!(more, lines as f32 * PHRASE_LINE_HEIGHT + tokens::GAP);
@@ -2371,7 +2407,8 @@ mod tests {
         for layout in [Layout::Grid, Layout::List] {
             let height = 2.0 * FILE_HEIGHT + TILE_GAP;
             assert_eq!(rows_height(&files, layout), height, "no gap at the end");
-            let more = section_height(&files, layout, 1, 0) - section_height(&[], layout, 1, 0);
+            let more = section_height(&files, layout, 1, false, 0)
+                - section_height(&[], layout, 1, false, 0);
             assert_eq!(more, height);
         }
     }

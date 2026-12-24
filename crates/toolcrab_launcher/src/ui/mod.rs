@@ -26,8 +26,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle,
     Focusable, FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers,
-    MouseButton, NoAction, ObjectFit, Role, SharedString, Subscription, Window, WindowTextSystem,
-    actions, canvas, div, img, px,
+    MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription, Window,
+    WindowTextSystem, actions, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -319,7 +319,7 @@ impl LauncherModel {
         let rows = logic::rows(&tiles, layout.columns(width), state);
         let widths = chip_widths(&WindowTextSystem::new(cx.text_system().clone()), cx);
         let chip_rows = logic::chip_rows(&widths, tokens::GAP, width);
-        logic::section_height(&rows, layout, chip_rows, 0)
+        logic::section_height(&rows, layout, chip_rows, false, 0)
     }
 
     /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
@@ -448,6 +448,12 @@ pub struct LauncherSection {
     rows: Rows<Row>,
     /// The focus of the control in each heading of files that has one, of those drawn so far.
     heading_focus: Vec<(FileHeading, FocusHandle)>,
+    /// The focus of each bar in the strip of times as last drawn.
+    bar_focus: Vec<(Period, FocusHandle)>,
+    strip_scroll: ScrollHandle,
+    /// The bar last scrolled into view: the one with the keyboard, else the chosen one. While it
+    /// stays the same the user may scroll it away.
+    revealed_bar: Option<Period>,
     columns: usize,
     /// The rows the filter chips take at `width`.
     chip_rows: usize,
@@ -552,6 +558,9 @@ impl LauncherSection {
             column: 0,
             rows: Rows::new(px(layout.tile_height() + logic::TILE_GAP)),
             heading_focus: Vec::new(),
+            bar_focus: Vec::new(),
+            strip_scroll: ScrollHandle::new(),
+            revealed_bar: None,
             columns: layout.columns(width),
             chip_rows: logic::chip_rows(&widths, tokens::GAP, width),
             width: Rc::new(Cell::new(width)),
@@ -574,6 +583,7 @@ impl LauncherSection {
             self.rows.keys(),
             self.layout,
             self.chip_rows,
+            self.has_strip(),
             self.phrase_lines,
         )
     }
@@ -734,6 +744,7 @@ impl LauncherSection {
         self.query = query;
         (self.answer.only, self.answer.mass) = (None, None);
         self.phrase_reason = None;
+        self.strip_to_start();
         self.sort(cx);
         cx.notify();
     }
@@ -744,6 +755,7 @@ impl LauncherSection {
         if filter != self.filter {
             self.filter = filter;
             (self.answer.only, self.answer.mass) = (None, None);
+            self.strip_to_start();
             self.sort(cx);
             cx.notify();
         }
@@ -1319,6 +1331,7 @@ impl Render for LauncherSection {
             window.request_animation_frame();
         }
         self.follow_heading_focus(window, cx);
+        let strip = self.render_strip(window, cx);
         let columns = self.layout.columns(self.width.get());
         if columns != self.columns {
             self.columns = columns;
@@ -1410,6 +1423,7 @@ impl Render for LauncherSection {
             )
             .children(self.render_phrase_line(mic, cx))
             .child(self.render_chips(&chip_widths, cx))
+            .children(strip)
             .child(body)
     }
 }
