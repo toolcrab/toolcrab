@@ -35,7 +35,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
-use toolcrab_platform::AppId;
+use toolcrab_platform::{AppId, utc_offset};
 use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
 use toolcrab_ui::phrase::{self, Mic, Phrase};
 use toolcrab_ui::rows::Rows;
@@ -53,7 +53,7 @@ use logic::{
     Asked, FileAnswer, FileHeading, FileState, Filter, Group, Guard, Layout, Row, StateLine, Step,
     Tile, TileKind,
 };
-use times::Period;
+use times::{Period, Times};
 
 const CONTEXT: &str = "LauncherSection";
 const ICON_SIZE: f32 = 32.0;
@@ -438,7 +438,10 @@ pub struct LauncherSection {
     /// language changes.
     placeholder: String,
     filter: Filter,
+    /// The text of the field.
     query: String,
+    /// What `query` asks for under `filter`, as [`Self::read_field`] last understood it.
+    asked: Asked,
     /// What `tiles` was made from, with `actions`.
     snapshot: Arc<Snapshot>,
     actions: Vec<Action>,
@@ -574,6 +577,7 @@ impl LauncherSection {
             placeholder,
             filter: Filter::default(),
             query: String::new(),
+            asked: Asked::plain(Filter::default(), ""),
             snapshot: Arc::default(),
             actions: offered(cx),
             usage: Usage::default(),
@@ -609,6 +613,7 @@ impl LauncherSection {
             _hidden: None,
             _subscriptions: subscriptions,
         };
+        section.read_field(cx);
         section.sort(cx);
         section
     }
@@ -740,9 +745,16 @@ impl LauncherSection {
         self.rows.to_top();
     }
 
-    /// What the field asks for, its text taken as a plain one.
-    fn asked(&self) -> Asked {
-        Asked::plain(self.filter, &self.query)
+    /// Understands the text of the field anew. The time it names becomes the chosen one, in place
+    /// of what the user chose for the text or the filter before; one chosen after that stays until
+    /// the next call. To be followed by [`Self::sort`].
+    fn read_field(&mut self, cx: &App) {
+        let times = Times::at(self.model.read(cx).launcher.unix_now(), utc_offset);
+        self.asked = Asked::new(self.filter, &self.query, &times);
+        self.answer.only = self.asked.time.as_ref().map(|time| time.value);
+        self.answer.mass = None;
+        // Else `ask_files` would take the time for one of an earlier day.
+        self.answer.times = times;
     }
 
     fn fresh_tiles(&self, cx: &App) -> Vec<Tile> {
@@ -752,21 +764,21 @@ impl LauncherSection {
             &self.actions,
             &self.answer,
             &self.usage,
-            &self.asked(),
+            &self.asked,
             now,
         )
     }
 
     fn lay_out(&mut self) {
         let count = self.tiles.len();
-        let asked = self.asked();
+        let asked = &self.asked;
         let files = match self.file_state {
             // A file that is not found may be in a folder that is still read.
             FileState::Ready if self.has_first_reading => FileState::Reading,
             state => state,
         };
-        let state = logic::state_line(&self.snapshot, files, &asked, count);
-        let state = logic::settled_line(state, files, &self.answer, &asked);
+        let state = logic::state_line(&self.snapshot, files, asked, count);
+        let state = logic::settled_line(state, files, &self.answer, asked);
         let mut rows = logic::rows(&self.tiles, self.columns, state);
         if logic::shows_card(files, asked.filter, count) {
             rows.push(self.card.row());
@@ -782,23 +794,25 @@ impl LauncherSection {
         self.rows.sync(rows);
     }
 
+    /// Lists what `query`, the new text of the field, asks for.
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
         self.query = query;
+        self.read_field(cx);
         self.picture.has_moved = false;
-        (self.answer.only, self.answer.mass) = (None, None);
         self.phrase_reason = None;
         self.strip_to_start();
         self.sort(cx);
         cx.notify();
     }
 
-    /// Lists what `filter` lets through, for the same query, and gives the field the keyboard.
+    /// Lists what `filter` lets through, for the same query, which may say more or less under it,
+    /// and gives the field the keyboard.
     fn choose(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_field(window, cx);
         if filter != self.filter {
             self.filter = filter;
+            self.read_field(cx);
             self.picture.has_moved = false;
-            (self.answer.only, self.answer.mass) = (None, None);
             self.strip_to_start();
             self.sort(cx);
             cx.notify();
@@ -892,8 +906,8 @@ impl LauncherSection {
     }
 
     /// Ends the drag of a file, else the listening, else goes back from the files of one mass to
-    /// those listed before, else from those of one time to all times, else clears the search, else
-    /// closes.
+    /// those listed before, else from those of one time, also one the text names, to all times,
+    /// else clears the search, else closes.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if files::end_drag(&self.drag, window, cx) {
             cx.notify();
@@ -1351,7 +1365,7 @@ impl Render for LauncherSection {
             self.model.read(cx).launcher.refresh();
             self.model.read(cx).refresh_old_folders();
             self.filter = Filter::default();
-            (self.answer.only, self.answer.mass) = (None, None);
+            self.read_field(cx);
             self.end_phrase(cx);
             self.end_picture(Some(window), cx);
             self.picture.has_moved = false;

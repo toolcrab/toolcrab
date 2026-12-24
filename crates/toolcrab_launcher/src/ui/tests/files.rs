@@ -1534,7 +1534,7 @@ fn bar_id(period: Period, part: &str) -> &'static str {
 
 impl FileRig {
     fn bars(&mut self) -> Vec<strip::Bar> {
-        self.view(|view| strip::bars(&view.answer, &view.asked()))
+        self.view(|view| strip::bars(&view.answer, &view.asked))
     }
 
     /// The keys from the field to the first heading with a control: past the chips, the refresh
@@ -4450,4 +4450,253 @@ fn the_row_of_a_file_found_in_the_cloud_has_the_mark_while_selected(cx: &mut Tes
     rig.rig.keys("down");
     assert_eq!(marks(&mut rig), [false; 3]);
     assert_eq!(rows(&mut rig), before);
+}
+
+const REPORT_PDF: &str = "Report.pdf";
+const INVOICE_PDF: &str = "Invoice.pdf";
+const REPORT_TXT: &str = "Report.txt";
+const PLAN_PDF: &str = "Old plan.pdf";
+const PDFS: [&str; 3] = [REPORT_PDF, INVOICE_PDF, PLAN_PDF];
+/// [`FileRig::make_newer`]'s minute of the day that [`FileRig::open_kinds`] sets, a few seconds
+/// before its time.
+const NOW: u64 = 143_413;
+const DAY: u64 = 1440;
+
+impl FileRig {
+    /// Lists files alone, over `REPORT_PDF` of today, `INVOICE_PDF` and `REPORT_TXT` of yesterday,
+    /// `PLAN_PDF` of months ago and `REPORTS` of `OF_2096`, the newest first.
+    fn open_kinds(name: &str, cx: &mut TestAppContext) -> Self {
+        let mut rig = Self::open(name, &FEW_APPS, true, false, cx);
+        rig.make_newer(REPORT_PDF, NOW);
+        rig.make_newer(INVOICE_PDF, NOW - DAY);
+        rig.make_newer(REPORT_TXT, NOW - DAY - 1);
+        rig.make_newer(PLAN_PDF, 0);
+        rig.read_new_files();
+        rig.set_days(1257);
+        rig.rig.click_chip(Filter::Files);
+        rig
+    }
+
+    /// Reads the folder again and lets the section take the end of the reading.
+    fn read_new_files(&mut self) {
+        self.refresh_folders();
+        self.settle_disk();
+        self.settle();
+    }
+
+    /// Types `text` in place of the one before and waits for the answer, made for `only`.
+    #[track_caller]
+    fn type_anew(&mut self, text: &str, only: Option<Period>) {
+        let view = self.rig.view.clone();
+        self.rig
+            .window
+            .update(|window, cx| view.update(cx, |view, cx| view.clear(window, cx)));
+        self.rig.window.simulate_input(text);
+        self.wait(text, |rig| rig.is_answered(only));
+    }
+
+    /// Searches for `text` with its answer held back until [`Self::let_through`].
+    #[track_caller]
+    fn search_held_back(&mut self, text: &str, only: Option<Period>) {
+        self.hold_back(only, |view, _, cx| view.search_for(text.into(), cx));
+    }
+
+    /// Whether the text is taken for a plain one, and so are the files that are asked for.
+    fn is_plain(&mut self) -> bool {
+        self.view(|view| {
+            view.asked == Asked::plain(view.filter, &view.query) && view.answer.kind.is_none()
+        })
+    }
+
+    fn has_best(&mut self) -> bool {
+        let best = Row::FileHeading(FileHeading::Best);
+        self.file_rows().contains(&best)
+    }
+}
+
+#[gpui::test]
+fn a_kind_in_the_text_lists_its_files_alone(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-asked-kind", cx);
+    rig.type_anew("all pdf", None);
+    assert_eq!(rig.titles(), PDFS);
+    assert!(!rig.has_best());
+    rig.type_anew("pdf report", None);
+    assert_eq!(rig.titles(), [REPORT_PDF]);
+    assert!(rig.has_best());
+
+    rig.type_anew("\"pdf\" report", None);
+    assert!(rig.is_plain());
+    rig.type_anew("all pdf", None);
+    rig.rig.click_chip(Filter::All);
+    assert!(rig.is_plain());
+    rig.wait("the answer", |rig| rig.is_answered(None));
+    let titles = rig.titles();
+    assert!(!PDFS.iter().any(|name| titles.contains(&name.to_string())));
+}
+
+#[gpui::test]
+fn a_time_in_the_text_is_the_chosen_one(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-asked-time", cx);
+    rig.type_anew("report from yesterday", Some(Period::Yesterday));
+    assert_eq!(rig.titles(), [REPORT_TXT]);
+    assert_eq!(rig.is_drawn_chosen(Period::Yesterday), Some(true));
+    assert_eq!(rig.is_drawn_chosen(Period::Today), Some(false));
+}
+
+#[gpui::test]
+fn a_text_of_one_word_is_only_a_name(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-asked-word", cx);
+    std::fs::create_dir(rig.dir.join("docs").join("Documents")).unwrap();
+    rig.make_newer("Yesterday.txt", 1);
+    rig.read_new_files();
+    for (text, first) in [("documents", "Documents"), ("yesterday", "Yesterday.txt")] {
+        rig.type_anew(text, None);
+        assert!(rig.is_plain(), "{text}");
+        assert_eq!(rig.titles(), [first]);
+        assert!(rig.has_best(), "{text}");
+    }
+    rig.type_anew("pdf", None);
+    assert!(rig.is_plain() && rig.has_best());
+    let mut titles = rig.titles();
+    titles.sort();
+    assert_eq!(titles, [INVOICE_PDF, PLAN_PDF, REPORT_PDF]);
+}
+
+#[gpui::test]
+fn only_a_new_text_or_chip_brings_the_time_of_the_text_back(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-asked-again", cx);
+    let (today, yesterday) = (Some(Period::Today), Some(Period::Yesterday));
+    let choose_today = |rig: &mut FileRig| {
+        rig.click_drawn(bar_id(Period::Today, ""));
+        rig.wait("today", |rig| rig.is_answered(today));
+        assert_eq!(rig.titles()[0], REPORT_PDF);
+    };
+    rig.type_anew("report from yesterday", yesterday);
+    choose_today(&mut rig);
+    rig.rig.window.simulate_input(" ");
+    assert_eq!(rig.only(), yesterday, "a new text");
+    rig.wait("the answer", |rig| rig.is_answered(yesterday));
+
+    choose_today(&mut rig);
+    rig.rig.click_chip(Filter::All);
+    assert_eq!(rig.only(), None);
+    rig.rig.click_chip(Filter::Files);
+    assert_eq!(rig.only(), yesterday, "a chip");
+    rig.wait("the answer", |rig| rig.is_answered(yesterday));
+
+    choose_today(&mut rig);
+    let newest = rig.newest();
+    rig.make_newer("Report late.txt", NOW - 1);
+    rig.read_new_files();
+    rig.wait("the new file", |rig| {
+        rig.titles() == [REPORT_PDF, "Report late.txt"]
+    });
+    assert!(rig.newest() > newest && rig.is_answered(today));
+
+    rig.rig.keys("escape");
+    let newest = rig.newest();
+    rig.read_new_files();
+    rig.wait("all times", |rig| {
+        rig.newest() > newest && rig.is_answered(None)
+    });
+}
+
+#[gpui::test]
+fn a_new_opening_takes_the_text_for_a_plain_one(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-asked-opening", cx);
+    let text = "pdf from yesterday";
+    rig.type_anew(text, Some(Period::Yesterday));
+    assert_eq!(rig.titles(), [INVOICE_PDF]);
+    rig.rig.reopen();
+    assert_eq!((rig.rig.filter(), rig.only()), (Filter::All, None));
+    assert_eq!(rig.view(|view| view.query.clone()), text);
+    assert!(rig.is_plain());
+    rig.wait("the answer", |rig| rig.is_answered(None));
+    assert!(!rig.titles().contains(&INVOICE_PDF.to_string()));
+}
+
+#[gpui::test]
+fn escape_leads_from_the_time_of_the_text_to_all_files_and_a_blank_field(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-asked-escape", cx);
+    rig.type_anew("files from yesterday", Some(Period::Yesterday));
+    let yesterday = Row::FileHeading(FileHeading::Time(Period::Yesterday));
+    assert_eq!(rig.titles(), [INVOICE_PDF, REPORT_TXT]);
+    assert_eq!(rig.file_rows(), [yesterday, Row::File(0), Row::File(1)]);
+    assert_eq!(rig.is_drawn_chosen(Period::Yesterday), Some(true));
+
+    rig.rig.keys("escape");
+    rig.wait("every file", |rig| rig.is_answered(None));
+    let all = [
+        REPORT_PDF,
+        INVOICE_PDF,
+        REPORT_TXT,
+        PLAN_PDF,
+        REPORTS[0],
+        REPORTS[1],
+    ];
+    assert_eq!(rig.titles(), all);
+    let bars = rig.bars();
+    let headings: Vec<Row> = (bars.iter())
+        .map(|bar| Row::FileHeading(FileHeading::Time(bar.period)))
+        .collect();
+    let mut rows = rig.file_rows();
+    rows.retain(|row| matches!(row, Row::FileHeading(_)));
+    assert_eq!((rows, bars.len()), (headings, 4));
+    assert!(!bars.iter().any(|bar| bar.is_chosen));
+
+    rig.rig.keys("escape");
+    assert_eq!(rig.rig.state().0, "");
+    assert_eq!(rig.rig.closed.get(), 0);
+    rig.offer_recent([(Reason::Opened, 60), (Reason::Added, 60)]);
+    rig.rig.keys("escape");
+    assert_eq!(rig.rig.closed.get(), 1);
+}
+
+#[gpui::test]
+fn no_answer_to_a_phrase_moves_the_list(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-asked-shift", cx);
+    // The first request of the section, so no earlier one told it the day.
+    rig.search_held_back("files from yesterday", Some(Period::Yesterday));
+    assert!(rig.titles().is_empty() && rig.bars().is_empty());
+    let room = rig.strip();
+    let id = heading_id(Period::Yesterday);
+    let heading = rig.bounds(id).expect("drawn");
+    rig.let_through();
+    assert_eq!(rig.titles(), [INVOICE_PDF, REPORT_TXT]);
+    assert_eq!(rig.strip(), room);
+    assert_eq!(rig.bounds(id).expect("drawn").top(), heading.top());
+
+    rig.search_held_back("all pdf", None);
+    rig.let_through();
+    assert_eq!(rig.titles(), PDFS);
+    let row = rig.drawn(REPORT_PDF, "").expect("drawn");
+    rig.search_held_back("all pdf r", None);
+    assert_eq!(rig.titles(), [REPORT_PDF]);
+    assert_eq!(rig.drawn(REPORT_PDF, ""), Some(row), "before the answer");
+    rig.let_through();
+    assert_eq!(rig.titles(), [REPORT_PDF]);
+    assert_eq!(rig.drawn(REPORT_PDF, ""), Some(row), "after the answer");
+}
+
+#[gpui::test]
+fn without_a_search_a_phrase_chooses_no_time_and_keeps_its_kind(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-asked-off", cx);
+    let docs = rig.dir.join("docs");
+    rig.set(false, &[&docs]);
+    rig.rig.window.simulate_input("pdf from yesterday");
+    assert_eq!((rig.only(), rig.titles().len()), (None, 0));
+    let is_heading = |row: &Row| matches!(row, Row::FileHeading(_));
+    assert!(!rig.file_rows().iter().any(is_heading));
+    assert_eq!(rig.rig.line(), Some(StateLine::FilesOff));
+
+    rig.rig
+        .window
+        .update(|_, cx| cx.set_global(TestSettings(Settings::default())));
+    rig.apply();
+    assert_eq!(rig.file_state(), FileState::NotSetUp);
+    rig.rig.window.simulate_input(" ");
+    let kind = rig.view(|view| view.answer.kind);
+    assert!(kind.is_some() && kind == rig.view(|view| view.asked.kind.as_ref().map(|k| k.value)));
+    rig.set(true, &[&docs]);
+    rig.wait_titles(&PDFS);
 }

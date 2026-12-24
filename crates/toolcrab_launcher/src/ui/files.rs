@@ -470,7 +470,7 @@ impl LauncherSection {
             (FileHeading::Mass, Some(mass)) => mass.name.clone(),
             _ => super::file_heading_name(heading, &locale),
         };
-        let count = self.answer.count(&self.asked().name, heading);
+        let count = self.answer.count(&self.asked.name, heading);
         let label = match count {
             Some(count) => numbered(&name, count),
             None => name.clone(),
@@ -592,7 +592,7 @@ impl LauncherSection {
     /// the list.
     pub(super) fn has_strip(&self) -> bool {
         matches!(self.file_state, FileState::Reading | FileState::Ready)
-            && strip::shows_strip(&self.asked())
+            && strip::shows_strip(&self.asked)
     }
 
     /// Scrolls the strip back to the newest time.
@@ -609,7 +609,7 @@ impl LauncherSection {
     ) -> Option<AnyElement> {
         let has_strip = self.has_strip();
         let bars = match has_strip {
-            true => strip::bars(&self.answer, &self.asked()),
+            true => strip::bars(&self.answer, &self.asked),
             false => Vec::new(),
         };
         self.follow_bars(&bars, window, cx);
@@ -763,22 +763,30 @@ impl LauncherSection {
 
     /// Asks for the files that the field asks for, if any, or for those to go on with where
     /// they are listed. The last answer stays until the new one is there, so its files that match
-    /// this text too do not blink.
+    /// this text too do not blink. Every request goes out from here, so here the kind that the
+    /// text names becomes the wanted one.
     pub(super) fn ask_files(&mut self, cx: &App) {
         self.follow_offer(cx);
+        let kind = self.asked.kind.as_ref().map(|kind| kind.value);
         if self.file_state == FileState::NotSetUp {
             // An old answer must not be matched with a new text.
-            self.answer = FileAnswer::default();
+            self.answer = FileAnswer {
+                kind,
+                ..FileAnswer::default()
+            };
             return;
         }
-        let asked = self.asked();
+        self.answer.kind = kind;
+        let asked = &self.asked;
         if asked.asks_files() {
             // Untrimmed: the answer is known by its text too.
             let model = self.model.read(cx);
             let times = Times::at(model.launcher.unix_now(), utc_offset);
             // On another day the same name means another time.
             let is_same_day = times.today() == self.answer.times.today();
-            let only = self.answer.only.filter(|_| is_same_day);
+            // Without a search a chosen time would only show its heading, over no file.
+            let answers = matches!(self.file_state, FileState::Reading | FileState::Ready);
+            let only = self.answer.only.filter(|_| is_same_day && answers);
             self.answer.only = only.filter(|period| times.span(*period).is_some());
             self.answer.mass = self.answer.mass.take().filter(|_| is_same_day);
             self.answer.times = times;
@@ -792,7 +800,7 @@ impl LauncherSection {
     }
 
     fn wants_recent(&self) -> bool {
-        self.offers_recent && self.asked().lists_recent()
+        self.offers_recent && self.asked.lists_recent()
     }
 
     /// Takes whether files to go on with may be offered now, and lets go of those held when they
