@@ -8,6 +8,10 @@ en	document	doc
 en	document	docs
 en	document	word document
 en	document	word documents
+en	document	word doc
+en	document	word docs
+en	document	word file
+en	document	word files
 en	pdf	pdf
 en	pdf	pdfs
 en	spreadsheet	spreadsheet
@@ -139,6 +143,58 @@ uk	document	word документ
 uk	document	word документи
 uk	document	документ word
 uk	document	документи word
+uk	document	word документа
+uk	document	word документу
+uk	document	word документі
+uk	document	word документів
+uk	document	word документах
+uk	document	документа word
+uk	document	документу word
+uk	document	документі word
+uk	document	документів word
+uk	document	документах word
+uk	document	ворд документ
+uk	document	ворд документи
+uk	document	ворд документів
+uk	document	документ ворд
+uk	document	документи ворд
+uk	document	документів ворд
+uk	document	word-документ
+uk	document	word-документи
+uk	document	word-документів
+uk	document	вордівський документ
+uk	document	вордівські документи
+uk	document	вордівських документів
+uk	document	вордовський документ
+uk	document	вордовські документи
+uk	document	вордовських документів
+uk	document	word файл
+uk	document	word файли
+uk	document	word файлу
+uk	document	word файлі
+uk	document	word файлів
+uk	document	word файлах
+uk	document	файл word
+uk	document	файли word
+uk	document	файлу word
+uk	document	файлі word
+uk	document	файлів word
+uk	document	файлах word
+uk	document	ворд файл
+uk	document	ворд файли
+uk	document	ворд файлів
+uk	document	файл ворд
+uk	document	файли ворд
+uk	document	файлів ворд
+uk	document	word-файл
+uk	document	word-файли
+uk	document	word-файлів
+uk	document	вордівський файл
+uk	document	вордівські файли
+uk	document	вордівських файлів
+uk	document	вордовський файл
+uk	document	вордовські файли
+uk	document	вордовських файлів
 uk	pdf	pdf
 uk	pdf	пдф
 uk	pdf	pdf-ка
@@ -270,18 +326,27 @@ uk	past_week	минулого тижня
 uk	past_week	минулому тижні
 uk	past_week	попередній тиждень
 uk	past_week	попереднього тижня
+uk	past_week	попередньому тижні
 uk	past_week	останній тиждень
 uk	past_week	останнього тижня
+uk	past_week	останньому тижні
 uk	past_week	за тиждень
 uk	past_week	останні 7 днів
 uk	past_week	останніх 7 днів
 uk	past_week	останні сім днів
 uk	past_week	останніх семи днів
+uk	past_week	останніх сім днів
+uk	past_week	минулі 7 днів
+uk	past_week	минулих 7 днів
+uk	past_week	минулі сім днів
+uk	past_week	минулих семи днів
+uk	past_week	минулих сім днів
 uk	last_month	минулий місяць
 uk	last_month	минулого місяця
 uk	last_month	минулому місяці
 uk	last_month	попередній місяць
 uk	last_month	попереднього місяця
+uk	last_month	попередньому місяці
 uk	month_1	січень
 uk	month_1	січня
 uk	month_1	січні
@@ -394,6 +459,50 @@ ru	document	word документ
 ru	document	word документы
 ru	document	документ word
 ru	document	документы word
+ru	document	word документа
+ru	document	word документе
+ru	document	word документов
+ru	document	word документах
+ru	document	документа word
+ru	document	документе word
+ru	document	документов word
+ru	document	документах word
+ru	document	ворд документ
+ru	document	ворд документы
+ru	document	ворд документов
+ru	document	документ ворд
+ru	document	документы ворд
+ru	document	документов ворд
+ru	document	word-документ
+ru	document	word-документы
+ru	document	word-документов
+ru	document	вордовский документ
+ru	document	вордовские документы
+ru	document	вордовских документов
+ru	document	word файл
+ru	document	word файлы
+ru	document	word файла
+ru	document	word файле
+ru	document	word файлов
+ru	document	word файлах
+ru	document	файл word
+ru	document	файлы word
+ru	document	файла word
+ru	document	файле word
+ru	document	файлов word
+ru	document	файлах word
+ru	document	ворд файл
+ru	document	ворд файлы
+ru	document	ворд файлов
+ru	document	файл ворд
+ru	document	файлы ворд
+ru	document	файлов ворд
+ru	document	word-файл
+ru	document	word-файлы
+ru	document	word-файлов
+ru	document	вордовский файл
+ru	document	вордовские файлы
+ru	document	вордовских файлов
 ru	pdf	pdf
 ru	pdf	пдф
 ru	pdf	pdf-ка
@@ -514,19 +623,26 @@ ru	past_week	прошлой неделе
 ru	past_week	предыдущая неделя
 ru	past_week	предыдущую неделю
 ru	past_week	предыдущей недели
+ru	past_week	предыдущей неделе
 ru	past_week	последняя неделя
 ru	past_week	последнюю неделю
 ru	past_week	последней недели
+ru	past_week	последней неделе
 ru	past_week	за неделю
 ru	past_week	последние 7 дней
 ru	past_week	последних 7 дней
 ru	past_week	последние семь дней
 ru	past_week	последних семи дней
+ru	past_week	прошлые 7 дней
+ru	past_week	прошлых 7 дней
+ru	past_week	прошлые семь дней
+ru	past_week	прошлых семи дней
 ru	last_month	прошлый месяц
 ru	last_month	прошлого месяца
 ru	last_month	прошлом месяце
 ru	last_month	предыдущий месяц
 ru	last_month	предыдущего месяца
+ru	last_month	предыдущем месяце
 ru	month_1	январь
 ru	month_1	января
 ru	month_1	январе

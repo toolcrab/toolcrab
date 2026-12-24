@@ -2,7 +2,9 @@
 //! for the search in their names.
 //! Pure; whole words of the text against the phrases of `understood.tsv`, in every language at
 //! once. The file has one `lang<TAB>meaning<TAB>phrase` per line; `parse` knows the meanings.
-//! `skip` is a glue word, which says nothing beside a kind, a time or words in quotes.
+//! `skip` is a glue word, which says nothing beside a kind, a time or words in quotes. Of several
+//! kinds the first counts, but a document gives way to a PDF, a spreadsheet or a presentation; of
+//! several times the first.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -37,9 +39,12 @@ pub struct Understood {
     pub time: Option<Found<Period>>,
 }
 
-/// What `text` says: the first kind and the first time in it. A time without a span in `times`
-/// counts as none. Words in double quotes (`"…"`, `“…”`, `„…“`, `«…»`) are only ever a name; a
-/// quote that is not closed goes on to the end.
+/// What `text` says: the first kind and the first time in it, but a [`FileKind::Document`] gives
+/// way to the first PDF, spreadsheet or presentation. Words that say the kind or the time again,
+/// or a document beside one of those three, are left out of the name; those of another kind or
+/// time stay in it. A time without a span in `times` counts as none. Words in double quotes
+/// (`"…"`, `“…”`, `„…“`, `«…»`) are only ever a name; a quote that is not closed goes on to the
+/// end.
 ///
 /// A text of one word between blanks says neither: the list must not turn to documents at the
 /// `doc` of `docker`, and `documents` is the name of a folder too.
@@ -57,8 +62,8 @@ pub fn understand(text: &str, times: &Times) -> Understood {
 /// [`understand`] for a text of any number of words.
 fn read(text: &str, times: &Times) -> Understood {
     let (words, unquoted) = split(text);
-    let mut kind = None;
-    let mut time = None;
+    let mut kind: Option<Found<FileKind>> = None;
+    let mut time: Option<Found<Period>> = None;
     let mut has_glue = false;
     let mut name: Vec<&str> = Vec::new();
     let mut rest = &words[..];
@@ -76,15 +81,22 @@ fn read(text: &str, times: &Times) -> Understood {
                 has_glue = true;
                 true
             }
-            Meaning::Kind(value) if kind.is_none() => {
-                kind = Some(Found { value, range });
-                true
-            }
-            Meaning::Time(when) if time.is_none() => {
-                time = period(when, times).map(|value| Found { value, range });
-                time.is_some()
-            }
-            Meaning::Kind(_) | Meaning::Time(_) => false,
+            Meaning::Kind(value) => match kind.as_ref().map(|found| found.value) {
+                Some(known) if known == value || narrows(known, value) => true,
+                Some(known) if !narrows(value, known) => false,
+                _ => {
+                    kind = Some(Found { value, range });
+                    true
+                }
+            },
+            Meaning::Time(when) => match (period(when, times), &time) {
+                (None, _) => false,
+                (Some(value), Some(known)) => value == known.value,
+                (Some(value), None) => {
+                    time = Some(Found { value, range });
+                    true
+                }
+            },
         };
         if !is_used {
             name.extend(said.iter().map(|word| word.written));
@@ -102,6 +114,12 @@ fn read(text: &str, times: &Times) -> Understood {
         kind,
         time,
     }
+}
+
+/// Whether `kind` is one that people also call `general`: a PDF is a document to them.
+fn narrows(kind: FileKind, general: FileKind) -> bool {
+    use FileKind::*;
+    general == Document && matches!(kind, Pdf | Spreadsheet | Presentation)
 }
 
 /// `text` with the words of `range`, a range that [`understand`] found in it, in double quotes:
@@ -917,10 +935,190 @@ mod tests {
         );
         check(
             "pdf сегодня документы за неделю",
-            "документы за неделю",
+            "за неделю",
             Some((FileKind::Pdf, "pdf")),
             Some((Period::Today, "сегодня")),
         );
+    }
+
+    #[test]
+    fn a_second_word_for_the_kind_says_nothing() {
+        use FileKind::*;
+        for (text, name, kind, said) in [
+            ("excel spreadsheets", "", Spreadsheet, "excel"),
+            (
+                "powerpoint presentation about sales",
+                "sales",
+                Presentation,
+                "powerpoint",
+            ),
+            ("таблиця excel", "", Spreadsheet, "таблиця"),
+            ("photos and pictures of Anna", "Anna", Image, "photos"),
+            ("pdf documents", "", Pdf, "pdf"),
+            // Whole phrases of the French list.
+            ("documents pdf", "", Pdf, "documents pdf"),
+            ("documents excel", "", Spreadsheet, "documents excel"),
+            ("docs pdf", "", Pdf, "pdf"),
+            ("documents and pdf", "", Pdf, "pdf"),
+            ("документы pdf", "", Pdf, "pdf"),
+            ("excel documents", "", Spreadsheet, "excel"),
+            ("docs excel", "", Spreadsheet, "excel"),
+            ("documents powerpoint", "", Presentation, "powerpoint"),
+            ("docs pdf docs", "", Pdf, "pdf"),
+            ("docs pdf excel", "excel", Pdf, "pdf"),
+            ("pdf docs excel", "excel", Pdf, "pdf"),
+            ("word docs", "", Document, "word docs"),
+            ("word files", "", Document, "word files"),
+            ("файли word", "", Document, "файли word"),
+            ("вордовские файлы", "", Document, "вордовские файлы"),
+            ("word report pdf", "word report", Pdf, "pdf"),
+            ("photos and videos", "videos", Image, "photos"),
+            ("photos documents pdf", "documents pdf", Image, "photos"),
+            ("documents photos pdf", "photos", Pdf, "pdf"),
+            ("\"pdf\" documents", "pdf", Document, "documents"),
+            ("documents \"pdf\"", "pdf", Document, "documents"),
+            ("pdf \"documents\"", "documents", Pdf, "pdf"),
+            ("Dokumente PDF", "", Pdf, "PDF"),
+            ("PDF Dokumente", "", Pdf, "PDF Dokumente"),
+            ("Excel Dokumente", "", Spreadsheet, "Excel"),
+            ("documentos pdf", "", Pdf, "documentos pdf"),
+            ("pdf documentos", "", Pdf, "pdf"),
+            ("documentos excel", "", Spreadsheet, "excel"),
+            (
+                "présentation powerpoint",
+                "",
+                Presentation,
+                "présentation powerpoint",
+            ),
+            ("powerpoint présentation", "", Presentation, "powerpoint"),
+            (
+                "documents powerpoint du client",
+                "client",
+                Presentation,
+                "powerpoint",
+            ),
+            ("documenti powerpoint", "", Presentation, "powerpoint"),
+            ("pdf documenti", "", Pdf, "pdf"),
+            ("apresentação powerpoint", "", Presentation, "apresentação"),
+            ("excel planilhas", "", Spreadsheet, "excel"),
+            ("belgeler pdf", "", Pdf, "pdf"),
+            ("pdf belgeler", "", Pdf, "pdf"),
+            ("書類 PDF", "", Pdf, "PDF"),
+            ("PDF の 書類 請求書", "請求書", Pdf, "PDF"),
+        ] {
+            check(text, name, Some((kind, said)), None);
+            let dated = format!("{text} from yesterday");
+            let yesterday = Some((Period::Yesterday, "yesterday"));
+            check(&dated, name, Some((kind, said)), yesterday);
+        }
+        let week = Some((Period::PastWeek, "last week"));
+        check("pdf documents from last week", "", Some((Pdf, "pdf")), week);
+        check(
+            "word docs from last week",
+            "",
+            Some((Document, "word docs")),
+            week,
+        );
+        check(
+            "word files from last week",
+            "",
+            Some((Document, "word files")),
+            week,
+        );
+        let sheet = Some((Spreadsheet, "таблиця"));
+        check(
+            "таблиця excel за вчора",
+            "",
+            sheet,
+            Some((Period::Yesterday, "вчора")),
+        );
+        let sheets = Some((Spreadsheet, "documentos de excel"));
+        check(
+            "documentos de excel de ayer",
+            "",
+            sheets,
+            Some((Period::Yesterday, "ayer")),
+        );
+    }
+
+    #[test]
+    fn the_same_time_again_says_nothing() {
+        let yesterday = Some((Period::Yesterday, "yesterday"));
+        check("yesterday files from yesterday", "", None, yesterday);
+        check("yesterday вчорашні звіти", "звіти", None, yesterday);
+        let last = Some((month(11), "last month"));
+        check("last month in november", "", None, last);
+        check("last month in october", "october", None, last);
+    }
+
+    #[test]
+    fn each_case_of_a_time_is_understood() {
+        let pdf = Some((FileKind::Pdf, "pdf"));
+        for (period, phrases) in [
+            (
+                Period::PastWeek,
+                &[
+                    "за минулий тиждень",
+                    "з минулого тижня",
+                    "на минулому тижні",
+                    "за попередній тиждень",
+                    "від попереднього тижня",
+                    "на попередньому тижні",
+                    "за останній тиждень",
+                    "із останнього тижня",
+                    "на останньому тижні",
+                    "за останні 7 днів",
+                    "з останніх 7 днів",
+                    "за останні сім днів",
+                    "з останніх семи днів",
+                    "за останніх сім днів",
+                    "за минулі 7 днів",
+                    "з минулих 7 днів",
+                    "за минулі сім днів",
+                    "з минулих семи днів",
+                    "за минулих сім днів",
+                    "за прошлую неделю",
+                    "с прошлой недели",
+                    "на прошлой неделе",
+                    "за предыдущую неделю",
+                    "от предыдущей недели",
+                    "на предыдущей неделе",
+                    "за последнюю неделю",
+                    "из последней недели",
+                    "на последней неделе",
+                    "за последние 7 дней",
+                    "из последних 7 дней",
+                    "за последние семь дней",
+                    "из последних семи дней",
+                    "за прошлые 7 дней",
+                    "из прошлых 7 дней",
+                    "за прошлые семь дней",
+                    "из прошлых семи дней",
+                ][..],
+            ),
+            (
+                month(11),
+                &[
+                    "за минулий місяць",
+                    "з минулого місяця",
+                    "у минулому місяці",
+                    "за попередній місяць",
+                    "від попереднього місяця",
+                    "в попередньому місяці",
+                    "за прошлый месяц",
+                    "с прошлого месяца",
+                    "в прошлом месяце",
+                    "за предыдущий месяц",
+                    "от предыдущего месяца",
+                    "в предыдущем месяце",
+                ][..],
+            ),
+        ] {
+            for phrase in phrases {
+                let (_, time) = phrase.split_once(' ').unwrap();
+                check(&format!("pdf {phrase}"), "", pdf, Some((period, time)));
+            }
+        }
     }
 
     #[test]
@@ -1045,6 +1243,12 @@ mod tests {
         let range = understand(&no_kind, &times).time.unwrap().range;
         check_plain(&literal(&no_kind, range), "invoice pdf last week");
         assert_eq!(literal("pdf invoice", 0..3), "\"pdf\" invoice");
+
+        let text = "docs pdf";
+        let no_pdf = literal(text, understand(text, &times).kind.unwrap().range);
+        assert_eq!(no_pdf, "docs \"pdf\"");
+        let document = Some((FileKind::Document, "docs"));
+        check(&no_pdf, "pdf", document, None);
     }
 
     #[test]
