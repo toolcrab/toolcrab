@@ -13,7 +13,7 @@ use toolcrab_ui::{Lucide, Presentation, i18n, key, t, tokens};
 use super::card;
 use super::times::{Period, Times};
 use crate::LauncherSettings;
-use crate::service::files::find::{Only, score_paths};
+use crate::service::files::find::{MassKey, Only, score_paths};
 use crate::service::files::kind::FileKind;
 use crate::service::files::roots::FolderState;
 use crate::service::files::search::{FileResults, FileRow, Mass};
@@ -133,6 +133,8 @@ pub enum FileHeading {
     /// The first file of the answer.
     Best,
     Time(Period),
+    /// The files of [`FileAnswer::mass`].
+    Mass,
 }
 
 /// What a tile stands for.
@@ -188,13 +190,14 @@ impl Tile {
         }
     }
 
-    /// The mass of files it is drawn as; `None` where files stand among other matches, as each is
-    /// drawn as itself there.
+    /// The mass of files it is drawn as; `None` where files stand among other matches or under the
+    /// heading of their mass, as each is drawn as itself there.
     pub fn mass(&self) -> Option<&Mass> {
         let TileKind::File(file) = &self.kind else {
             return None;
         };
-        self.heading.and(file.mass.as_ref())
+        let heading = self.heading.filter(|heading| *heading != FileHeading::Mass);
+        heading.and(file.mass.as_ref())
     }
 
     /// The word under its title: a toggle's state.
@@ -397,6 +400,18 @@ pub struct FileAnswer {
     pub times: Times,
     /// The only period whose files are wanted now; `None` for all.
     pub only: Option<Period>,
+    /// The only mass whose files are wanted now, whatever `only` is: that is what is listed again
+    /// after it. It counts only while files alone are listed.
+    pub mass: Option<ChosenMass>,
+}
+
+/// A mass of files that is listed file by file, as its row was when it was chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenMass {
+    pub key: MassKey,
+    /// The name of its folder, to show.
+    pub name: String,
+    pub count: usize,
 }
 
 /// Whether the file search is to be asked for `text` under `filter`. Only letters and digits
@@ -411,8 +426,11 @@ pub fn asks_files(filter: Filter, text: &str) -> bool {
 }
 
 impl FileAnswer {
-    /// `only` as the file search is asked for it.
+    /// `mass`, else `only`, as the file search is asked for it.
     pub fn wanted(&self) -> Option<Only> {
+        if let Some(mass) = &self.mass {
+            return Some(Only::Mass(mass.key.clone()));
+        }
         self.times.span(self.only?).map(Only::Span)
     }
 
@@ -427,30 +445,38 @@ impl FileAnswer {
     }
 
     /// Whether it was made for this very text and the spans wanted now, but for another choice of
-    /// files: it stands in until the answer for the wanted ones is there.
+    /// files: it stands in until the answer for the wanted ones is there. One made for a mass never
+    /// does, as it lacks all other files.
     fn is_of_other_choice(&self, query: &str) -> bool {
-        self.results.text == query
+        !matches!(self.results.only, Some(Only::Mass(_)))
+            && self.results.text == query
             && self.results.spans == *self.times.spans()
             && self.results.only != self.wanted()
     }
 
-    /// The period all its shown files are of: the wanted one, or that of an answer which stands in
-    /// for all files.
-    fn one_period(&self) -> Option<Period> {
+    /// The heading all its shown files are under: that of the wanted mass or period, or that of an
+    /// answer for a period which stands in for all files.
+    fn one_heading(&self) -> Option<FileHeading> {
+        if self.mass.is_some() {
+            return Some(FileHeading::Mass);
+        }
         let of_results = || {
             let Some(Only::Span(span)) = &self.results.only else {
                 return None;
             };
             Some(self.times.period(*span))
         };
-        self.only.or_else(of_results)
+        self.only.or_else(of_results).map(FileHeading::Time)
     }
 
     /// How many files match `query` in the period of `heading`, also those without a row; `None`
-    /// for the best match and until an answer for `query` is there, of whatever choice of files.
+    /// for the best match and until an answer for `query` is there, of whatever choice of files but
+    /// a mass. For the heading of the mass the number it was chosen with.
     pub fn count(&self, query: &str, heading: FileHeading) -> Option<usize> {
-        let FileHeading::Time(period) = heading else {
-            return None;
+        let period = match heading {
+            FileHeading::Best => return None,
+            FileHeading::Mass => return self.mass.as_ref().map(|mass| mass.count),
+            FileHeading::Time(period) => period,
         };
         let counts = &self.results.counts;
         let is_known = self.is_for(query) || self.is_of_other_choice(query);
@@ -463,13 +489,20 @@ impl FileAnswer {
 /// `query`; among other matches only the first good ones. While `answer` is that of another request
 /// or text, those of its files that match `query` too, but none when it was made for other spans,
 /// or for another text and another choice of files. Of another choice for the same text, those that
-/// are wanted now.
+/// are wanted now; for a mass that is the row which stands for it.
 fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'a FileRow, Score)> {
     let is_usable = answer.is_of_wanted() || answer.is_of_other_choice(query);
     if !asks_files(filter, query) || !is_usable {
         return Vec::new();
     }
     let wanted = answer.wanted();
+    let is_wanted = |row: &FileRow| match &wanted {
+        None => true,
+        Some(Only::Span(span)) => *span == row.span,
+        Some(Only::Mass(key)) => {
+            answer.is_of_wanted() || row.mass.as_ref().is_some_and(|mass| mass.key == *key)
+        }
+    };
     let rows = &answer.results.rows;
     let scores = if answer.is_for(query) {
         rows.iter().map(|row| Some(row.score)).collect()
@@ -479,11 +512,7 @@ fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'
     };
     let matching = rows.iter().zip(scores);
     let matching = matching
-        .filter(|(row, _)| {
-            wanted
-                .as_ref()
-                .is_none_or(|only| *only == Only::Span(row.span))
-        })
+        .filter(|(row, _)| is_wanted(row))
         .filter_map(|(row, score)| Some((row, score?)));
     if filter == Filter::All {
         let good = matching.filter(|(_, score)| score.is_good());
@@ -494,25 +523,30 @@ fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'
 }
 
 /// The tiles of [`file_rows`], in their order; while files alone are listed those after the first
-/// one by time, the newest first, but the files of one period alone all under it.
+/// one by time, the newest first, but the files of one period or one mass alone all under it.
 fn file_tiles(answer: &FileAnswer, filter: Filter, query: &str) -> Vec<Tile> {
+    let is_alone = filter == Filter::Files;
+    let without_mass = (!is_alone && answer.mass.is_some()).then(|| FileAnswer {
+        mass: None,
+        ..answer.clone()
+    });
+    let answer = without_mass.as_ref().unwrap_or(answer);
     let mut files = file_rows(answer, filter, query);
-    let by_time = filter == Filter::Files;
-    let one_period = answer.one_period();
-    if by_time
-        && one_period.is_none()
+    let one_heading = answer.one_heading();
+    if is_alone
+        && one_heading.is_none()
         && let Some((_, others)) = files.split_first_mut()
     {
         others.sort_by_key(|(row, _)| row.span);
     }
-    let heading = |place: usize, row: &FileRow| match (one_period, place) {
-        (Some(period), _) => FileHeading::Time(period),
+    let heading = |place: usize, row: &FileRow| match (one_heading, place) {
+        (Some(heading), _) => heading,
         (None, 0) => FileHeading::Best,
         (None, _) => FileHeading::Time(answer.times.period(row.span)),
     };
     let files = files.into_iter().enumerate();
     let tile =
-        |(place, (row, score))| Tile::of_file(row, score, by_time.then(|| heading(place, row)));
+        |(place, (row, score))| Tile::of_file(row, score, is_alone.then(|| heading(place, row)));
     files.map(tile).collect()
 }
 
@@ -998,7 +1032,6 @@ mod tests {
     use toolcrab_ui::feature::{Run, Toggle};
 
     use super::*;
-    use crate::service::files::find::MassKey;
     use crate::service::files::kind::FileKind;
     use crate::service::fold::fold;
     use crate::service::score::score_file;
@@ -2810,5 +2843,132 @@ mod tests {
         let among_all = shown(&[], &back, Filter::All, "report");
         assert_eq!(file_titles(&among_all), ["report 1", "report 5"]);
         assert!(among_all.iter().all(|tile| tile.heading.is_none()));
+    }
+
+    /// The mass of `minute` in "/work/clone", chosen when its row said 240 files.
+    fn chosen(minute: i64) -> ChosenMass {
+        ChosenMass {
+            key: MassKey {
+                folder: "/work/clone".into(),
+                minute,
+            },
+            name: "clone".into(),
+            count: 240,
+        }
+    }
+
+    fn spreading(answer: &FileAnswer, mass: &ChosenMass) -> FileAnswer {
+        FileAnswer {
+            mass: Some(mass.clone()),
+            ..answer.clone()
+        }
+    }
+
+    /// [`DATED`], where "report 5" and "report 1" stand for the masses of the minutes 5 and 6.
+    fn with_masses() -> FileAnswer {
+        let mut answer = dated(&DATED);
+        let rows = &mut Arc::make_mut(&mut answer.results).rows;
+        for (row, minute) in [(4, 5), (0, 6)] {
+            let ChosenMass { key, count, .. } = chosen(minute);
+            rows[row].mass = Some(Mass { key, count });
+        }
+        answer
+    }
+
+    /// The answer made for `mass` alone. One of its rows says that it stands for a mass.
+    fn of_mass(mass: &ChosenMass) -> FileAnswer {
+        let mut answer = with_masses();
+        let results = Arc::make_mut(&mut answer.results);
+        results.only = Some(Only::Mass(mass.key.clone()));
+        answer
+    }
+
+    const MASS: Row = Row::FileHeading(FileHeading::Mass);
+
+    #[test]
+    fn a_chosen_mass_is_wanted_before_the_period() {
+        let mass = chosen(5);
+        let week = Some(Period::PastWeek);
+        let all = dated(&DATED);
+        let of_week = all.times.span(Period::PastWeek).map(Only::Span);
+        assert!(of_week.is_some());
+        for (only, without) in [(None, None), (week, of_week)] {
+            let answer = wanting(&all, only);
+            assert_eq!(answer.wanted(), without);
+            let of_mass = Some(Only::Mass(mass.key.clone()));
+            assert_eq!(spreading(&answer, &mass).wanted(), of_mass, "{only:?}");
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_chosen_mass_stand_in_the_order_of_the_answer_under_it_alone() {
+        let mass = chosen(5);
+        for only in [None, Some(Period::PastWeek)] {
+            let answer = spreading(&wanting(&of_mass(&mass), only), &mass);
+            assert!(answer.is_for("report"));
+            for answer in [&answer, &outdated(answer.clone())] {
+                let tiles = shown(&[], answer, Filter::Files, "report");
+                assert_eq!(titles(&tiles), DATED.map(|file| file.0), "{only:?}");
+                let mut expected = vec![MASS];
+                expected.extend((0..DATED.len()).map(Row::File));
+                assert_eq!(rows(&tiles, 3, None), expected);
+                assert!(tiles.iter().all(|tile| tile.mass().is_none()));
+                assert_eq!(answer.count("report", FileHeading::Mass), Some(240));
+            }
+        }
+    }
+
+    #[test]
+    fn until_the_files_of_a_chosen_mass_are_there_its_row_stands_for_them_as_a_file() {
+        let mass = chosen(5);
+        let all = with_masses();
+        let week = Period::PastWeek;
+        let of_week = of_period(wanting(&all, Some(week)), week);
+        for (before, what) in [(&all, "all times"), (&of_week, "a period")] {
+            assert!(before.is_for("report"));
+            let late = outdated(spreading(before, &mass));
+            let (tile, text, icon) = only_row(&late, Filter::Files, "en");
+            assert_eq!((text.name.as_str(), text.number), ("report 5", None));
+            assert_eq!(icon.path(), Lucide::File.path());
+            // The other mass is of the same folder.
+            assert_eq!(rows(&[tile], 3, None), [MASS, Row::File(0)]);
+            let tiles = shown(&[], &late, Filter::Files, "report");
+            assert_eq!(titles(&tiles), ["report 5"], "{what}");
+            assert_eq!(late.count("report", FileHeading::Mass), Some(240));
+
+            let other = outdated(spreading(before, &chosen(6)));
+            let tiles = shown(&[], &other, Filter::Files, "report");
+            assert_eq!(titles(&tiles), ["report 1"], "{what}");
+            let gone = outdated(spreading(before, &chosen(7)));
+            assert!(shown(&[], &gone, Filter::Files, "report").is_empty());
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_mass_stand_in_for_no_others() {
+        let mass = chosen(5);
+        let made = of_mass(&mass);
+        for only in [None, Some(Period::PastWeek)] {
+            let back = wanting(&made, only);
+            for answer in [&back, &spreading(&back, &chosen(6))] {
+                assert!(!answer.is_of_other_choice("report"));
+                for answer in [answer, &outdated(answer.clone())] {
+                    for filter in [Filter::Files, Filter::All] {
+                        for query in ["report", "repor"] {
+                            let tiles = shown(&[], answer, filter, query);
+                            assert!(file_titles(&tiles).is_empty(), "{only:?} {query:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_chosen_mass_changes_nothing_among_all_matches() {
+        let all = with_masses();
+        let list = |answer: &FileAnswer| shown(&[], answer, Filter::All, "report");
+        assert_eq!(file_titles(&list(&all)).len(), MAX_FILES_IN_ALL);
+        assert_eq!(list(&spreading(&all, &chosen(5))), list(&all));
     }
 }

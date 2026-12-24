@@ -306,7 +306,10 @@ impl LauncherSection {
     ) -> AnyElement {
         let id = format!("launcher-heading-{heading:?}");
         let locale = super::shown_locale(cx);
-        let name = super::file_heading_name(heading, &locale);
+        let name = match (heading, &self.answer.mass) {
+            (FileHeading::Mass, Some(mass)) => mass.name.clone(),
+            _ => super::file_heading_name(heading, &locale),
+        };
         let count = self.answer.count(&self.query, heading);
         let count = count.map(|count| i18n::count(count as u64));
         let label = match &count {
@@ -337,7 +340,7 @@ impl LauncherSection {
             }));
         let period = match heading {
             FileHeading::Time(period) => Some((period, self.heading_focus(period, cx))),
-            FileHeading::Best => None,
+            FileHeading::Best | FileHeading::Mass => None,
         };
         let is_narrowed = self.answer.only.is_some();
         if let Some((period, focus)) = period.clone().filter(|_| !is_narrowed) {

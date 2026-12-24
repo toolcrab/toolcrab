@@ -1189,10 +1189,12 @@ fn placeholder(filter: Filter, files: FileState) -> String {
     }
 }
 
-/// The text of `heading` in `locale`, without its number.
+/// The text of `heading` in `locale`, without its number; empty for a mass, whose name is in
+/// [`FileAnswer::mass`].
 fn file_heading_name(heading: FileHeading, locale: &str) -> String {
     let text = |key| i18n::text_in(locale, key, &[]);
     match heading {
+        FileHeading::Mass => String::new(),
         FileHeading::Best => text(key!("launcher.section.files_best")),
         FileHeading::Time(Period::Today) => text(key!("launcher.section.files_today")),
         FileHeading::Time(Period::Yesterday) => text(key!("launcher.section.files_yesterday")),
