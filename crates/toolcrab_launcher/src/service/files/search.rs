@@ -1,4 +1,5 @@
-//! Finds the files for what the user types, on one thread, and keeps the last answer for the UI.
+//! Finds the files for what the user types and those to go on with, on one thread, and keeps the
+//! last answer of each kind for the UI.
 //! No log line holds a name, a path or the typed text.
 
 use std::cmp::Reverse;
@@ -13,13 +14,14 @@ use super::super::file_key;
 use super::super::launcher::Launcher;
 use super::super::rank::weight;
 use super::super::score::Score;
-use super::super::usage::Used;
+use super::super::usage::{Usage, Used};
 use super::find::{Hit, MassKey, Only, Spans, find, time_of};
 use super::kind::FileKind;
+use super::recent::{Reason, Recent, recent};
 use super::service::Files;
 use super::{Entry, FileIndex, RootFiles};
 
-/// A file that matches, with all that is needed to show and to open it.
+/// A file that matches or is to go on with, with all that is needed to show and to open it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRow {
     /// The exact path, for `Launcher::open_file`, `Launcher::reveal` and [`FileSearch::forget`].
@@ -65,7 +67,18 @@ pub struct Mass {
 
 impl FileRow {
     fn new(hit: &Hit, used: &HashMap<&Path, Used>) -> Self {
-        let entry = &hit.entry;
+        let mass =
+            (hit.mass).and_then(|count| MassKey::of(&hit.entry).map(|key| Mass { key, count }));
+        Self {
+            span: hit.span,
+            score: hit.score,
+            mass,
+            ..Self::unmatched(&hit.entry, used)
+        }
+    }
+
+    /// The row of a file that no text was matched with.
+    fn unmatched(entry: &Entry, used: &HashMap<&Path, Used>) -> Self {
         let path = entry.path();
         Self {
             name: entry.text().into(),
@@ -77,11 +90,11 @@ impl FileRow {
             modified: entry.modified(),
             created: entry.created(),
             time: time_of(entry),
-            span: hit.span,
+            span: 0,
             size: entry.size(),
-            score: hit.score,
+            score: Score::NONE,
             used: used.get(path.as_path()).copied(),
-            mass: (hit.mass).and_then(|count| MassKey::of(entry).map(|key| Mass { key, count })),
+            mass: None,
             path,
         }
     }
@@ -124,6 +137,26 @@ impl FileResults {
     }
 }
 
+/// The answer to one [`FileSearch::ask_recent`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecentFiles {
+    /// What `ask_recent` returned for it; 0 when nothing was asked yet.
+    pub generation: u64,
+    /// In the order of [`recent`], at most `MAX_RECENT`.
+    pub files: Vec<RecentFile>,
+}
+
+/// A file to go on with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentFile {
+    /// Its `score` and `span` mean nothing: no text was matched.
+    pub row: Arc<FileRow>,
+    /// The latest thing that happened to it.
+    pub reason: Reason,
+    /// When that was, in Unix seconds.
+    pub moment: i64,
+}
+
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
 struct Request {
@@ -131,6 +164,13 @@ struct Request {
     text: String,
     spans: Spans,
     only: Option<Only>,
+}
+
+/// What the search thread does next.
+enum Job {
+    Search(Request),
+    /// Pick the files to go on with, for the request of this generation.
+    Pick(u64),
 }
 
 #[derive(Default)]
@@ -144,16 +184,24 @@ struct Inner {
     /// The newest request, until its search starts.
     waiting: Option<Request>,
     results: Arc<FileResults>,
+    /// The last generation given out by `ask_recent`, counted apart from `FileSearch::newest`: no
+    /// such request may stop a search. Never goes back, not even at a stop.
+    newest_recent: u64,
+    /// The newest request for the files to go on with, until its pick starts.
+    waiting_recent: Option<u64>,
+    recent: Arc<RecentFiles>,
     /// The files known to be gone, each with the part of the index that may still hold it. It is
     /// left out for as long as that part is in the index.
     gone: HashMap<PathBuf, Weak<RootFiles>>,
 }
 
-/// The search for files by a typed text. Every public method may be called on any thread and
-/// returns at once.
+/// The search for files by a typed text, and the pick of the files to go on with. Every public
+/// method may be called on any thread and returns at once.
 ///
-/// Only the newest request counts: it takes the place of one that waits and stops the search of
-/// one before. Only [`FileSearch::ask`] starts a search; new files in the index do not.
+/// Only the newest request of each kind counts: it takes the place of one that waits and stops the
+/// work for one before. A typed text comes first: it stops a pick, and no pick stops a search. Only
+/// [`FileSearch::ask`] starts a search and only [`FileSearch::ask_recent`] a pick; new files in the
+/// index do neither.
 pub struct FileSearch {
     launcher: Arc<Launcher>,
     files: Arc<Files>,
@@ -161,7 +209,7 @@ pub struct FileSearch {
     inner: Mutex<Inner>,
     /// Goes with `inner`: a request waits or the run is over.
     changed: Condvar,
-    /// The last generation given out. Changes only under `inner`; a search reads it without.
+    /// The last generation given out by `ask`. Changes only under `inner`; a search reads it without.
     newest: AtomicU64,
     on_change: Mutex<Option<OnChange>>,
     #[cfg(test)]
@@ -229,8 +277,32 @@ impl FileSearch {
         lock(&self.inner).results.clone()
     }
 
-    /// Sets the one callback that runs after [`FileSearch::results`] changed: on the search
-    /// thread, or on that of the caller for a blank text, for [`FileSearch::forget`] and at a stop.
+    /// Asks for the files to go on with ([`recent`]) and returns the generation of this request,
+    /// larger than that of any `ask_recent` before. Its answer is published once, as
+    /// [`FileSearch::recent`], also when there is no such file. It is never published when a newer
+    /// `ask_recent` or a stop comes first, or an [`FileSearch::ask`] with a text while the files are
+    /// picked. While the feature is off there is no answer.
+    pub fn ask_recent(self: &Arc<Self>) -> u64 {
+        let mut inner = lock(&self.inner);
+        inner.newest_recent += 1;
+        let generation = inner.newest_recent;
+        if inner.running {
+            inner.waiting_recent = Some(generation);
+            self.wake(&mut inner);
+        }
+        generation
+    }
+
+    /// The last published answer to [`FileSearch::ask_recent`]; cheap (a shared pointer). It can be
+    /// that of an earlier request than the newest. Without files before the first one and while the
+    /// feature is off.
+    pub fn recent(&self) -> Arc<RecentFiles> {
+        lock(&self.inner).recent.clone()
+    }
+
+    /// Sets the one callback that runs after [`FileSearch::results`] or [`FileSearch::recent`]
+    /// changed: on the search thread, or on that of the caller for a blank text, for
+    /// [`FileSearch::forget`] and at a stop.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *lock(&self.on_change) = Some(Arc::new(callback));
     }
@@ -238,8 +310,9 @@ impl FileSearch {
     /// For a file that turned out to be gone (`OpenError::FileGone`): takes its row out of the
     /// published answer and the file out of its count; the answer keeps its generation and text
     /// because it still answers the same request. A row that stands for a mass stays and counts one
-    /// file less. A file without a row there stays counted in it. Later searches leave the file out
-    /// until its chosen folder has been read again. Looks at no disk.
+    /// file less. A file without a row there stays counted in it. Takes the file out of the files to go
+    /// on with, too. Later answers leave the file out until its chosen folder has been read again.
+    /// Looks at no disk.
     pub fn forget(&self, path: &Path) {
         {
             let mut inner = lock(&self.inner);
@@ -256,12 +329,19 @@ impl FileSearch {
                 .max_by_key(|part| part.root().components().count());
             let part = part.map(Arc::downgrade).unwrap_or_default();
             let known = inner.gone.insert(path.to_path_buf(), part);
-            // The row of a mass may still show it.
-            if known.is_some() || !inner.results.rows.iter().any(|row| row.path == path) {
+            // The row of a mass may still show a file that is known to be gone.
+            let has_row = known.is_none() && inner.results.rows.iter().any(|row| row.path == path);
+            let is_recent = inner.recent.files.iter().any(|file| file.row.path == path);
+            if has_row {
+                Arc::make_mut(&mut inner.results).leave_out(|other| other == path);
+            }
+            if is_recent {
+                let recent = Arc::make_mut(&mut inner.recent);
+                recent.files.retain(|file| file.row.path != path);
+            }
+            if !has_row && !is_recent {
                 return;
             }
-            let results = Arc::make_mut(&mut inner.results);
-            results.leave_out(|other| other == path);
         }
         self.notify();
     }
@@ -274,13 +354,19 @@ impl FileSearch {
         self.spawn(&mut inner);
     }
 
-    /// Empties the results and ends the thread without waiting for a search under way, which
+    /// Empties both answers and ends the thread without waiting for the work under way, which
     /// publishes nothing any more.
     pub(crate) fn stop(&self) {
         {
             let mut inner = lock(&self.inner);
+            let newest_recent = inner.newest_recent + 1;
             *inner = Inner {
                 run: inner.run + 1,
+                newest_recent,
+                recent: Arc::new(RecentFiles {
+                    generation: newest_recent,
+                    files: Vec::new(),
+                }),
                 results: Arc::new(FileResults {
                     generation: self.next_generation(),
                     ..FileResults::default()
@@ -327,16 +413,19 @@ impl FileSearch {
         }
     }
 
-    /// The next request of `run`; `None` when that is over.
-    fn next(&self, run: u64) -> Option<Request> {
+    /// The next job of `run`, a search before a pick; `None` when the run is over.
+    fn next(&self, run: u64) -> Option<Job> {
         let inner = lock(&self.inner);
-        let idle = |inner: &mut Inner| inner.run == run && inner.waiting.is_none();
+        let idle = |inner: &mut Inner| {
+            inner.run == run && inner.waiting.is_none() && inner.waiting_recent.is_none()
+        };
         let waited = self.changed.wait_while(inner, idle);
         let mut inner = waited.unwrap_or_else(PoisonError::into_inner);
         if inner.run != run {
             return None;
         }
-        inner.waiting.take()
+        let search = inner.waiting.take().map(Job::Search);
+        search.or_else(|| inner.waiting_recent.take().map(Job::Pick))
     }
 
     fn answer(&self, request: Request) {
@@ -366,25 +455,11 @@ impl FileSearch {
             spans,
             only,
         } = request;
-        let (index, gone) = {
-            let mut inner = lock(&self.inner);
-            // Taken under the lock: an older index than that of a `forget` would drop its path.
-            let index = self.files.index();
-            inner.gone.retain(|_, part| holds(&index, part));
-            let gone: HashSet<PathBuf> = inner.gone.keys().cloned().collect();
-            (index, gone)
-        };
+        let (index, gone) = self.index_and_gone();
         let snapshot = self.launcher.snapshot();
-        let usage = &snapshot.usage;
-        let used: HashMap<&Path, Used> = usage
-            .files()
-            .filter_map(|path| Some((path, usage.get(&file_key(path)?)?)))
-            .collect();
+        let used = used_files(&snapshot.usage);
         let opened: HashSet<PathBuf> = used.keys().map(|path| path.to_path_buf()).collect();
-        // Asked for every match, so a path is put together only for a name that is gone.
-        let gone_names: HashSet<&OsStr> = gone.iter().filter_map(|path| path.file_name()).collect();
-        let keep =
-            |entry: &Entry| !(gone_names.contains(entry.name()) && gone.contains(&entry.path()));
+        let keep = is_there(&gone);
         let wanted = || {
             #[cfg(test)]
             self.probe.reach(tests::Stage::Searching, generation);
@@ -418,6 +493,71 @@ impl FileSearch {
             only,
         })
     }
+
+    fn answer_recent(&self, generation: u64) {
+        let Some(mut files) = self.pick(generation) else {
+            return;
+        };
+        #[cfg(test)]
+        self.probe.reach(tests::Stage::Picked, generation);
+        {
+            let mut inner = lock(&self.inner);
+            if inner.newest_recent != generation {
+                return;
+            }
+            // What was forgotten during the pick.
+            files.retain(|file| !inner.gone.contains_key(&file.row.path));
+            inner.recent = Arc::new(RecentFiles { generation, files });
+        }
+        self.notify();
+    }
+
+    /// `None` when a text waits, or when `generation` is not the newest any more, as after a stop.
+    fn pick(&self, generation: u64) -> Option<Vec<RecentFile>> {
+        let (index, gone) = self.index_and_gone();
+        let snapshot = self.launcher.snapshot();
+        let used = used_files(&snapshot.usage);
+        let opened = used.iter().map(|(path, used)| (*path, used.last_used));
+        let wanted = || {
+            #[cfg(test)]
+            self.probe.reach(tests::Stage::Picking, generation);
+            let inner = lock(&self.inner);
+            inner.waiting.is_none() && inner.newest_recent == generation
+        };
+        let now = self.launcher.unix_now();
+        let files = recent(&index, &opened.collect(), now, &is_there(&gone), &wanted)?;
+        let file = |file: &Recent| RecentFile {
+            row: Arc::new(FileRow::unmatched(&file.entry, &used)),
+            reason: file.reason,
+            moment: file.moment,
+        };
+        Some(files.iter().map(file).collect())
+    }
+
+    /// The index of now, and the files known to be gone that it may still hold.
+    fn index_and_gone(&self) -> (Arc<FileIndex>, HashSet<PathBuf>) {
+        let mut inner = lock(&self.inner);
+        // Taken under the lock: an older index than that of a `forget` would drop its path.
+        let index = self.files.index();
+        inner.gone.retain(|_, part| holds(&index, part));
+        let gone = inner.gone.keys().cloned().collect();
+        (index, gone)
+    }
+}
+
+/// The files that were opened from Toolcrab.
+fn used_files(usage: &Usage) -> HashMap<&Path, Used> {
+    let files = usage.files();
+    files
+        .filter_map(|path| Some((path, usage.get(&file_key(path)?)?)))
+        .collect()
+}
+
+/// Tells whether an entry is not `gone`.
+fn is_there(gone: &HashSet<PathBuf>) -> impl Fn(&Entry) -> bool {
+    // Asked for very many entries, so a path is put together only for a name that is gone.
+    let names: HashSet<&OsStr> = gone.iter().filter_map(|path| path.file_name()).collect();
+    move |entry| !(names.contains(entry.name()) && gone.contains(&entry.path()))
 }
 
 /// Whether `part` is one of the parts of `index`.
@@ -435,12 +575,18 @@ struct Worker {
 
 impl Worker {
     fn work(self) {
-        while let Some(request) = self.search.next(self.run) {
+        while let Some(job) = self.search.next(self.run) {
             #[cfg(test)]
-            let generation = request.generation;
-            self.search.answer(request);
+            let end = match &job {
+                Job::Search(request) => (tests::Stage::Ended, request.generation),
+                Job::Pick(generation) => (tests::Stage::PickEnded, *generation),
+            };
+            match job {
+                Job::Search(request) => self.search.answer(request),
+                Job::Pick(generation) => self.search.answer_recent(generation),
+            }
             #[cfg(test)]
-            self.search.probe.reach(tests::Stage::Ended, generation);
+            self.search.probe.reach(end.0, end.1);
         }
     }
 }

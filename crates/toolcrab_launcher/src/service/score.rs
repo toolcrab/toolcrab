@@ -91,6 +91,9 @@ impl Query {
 }
 
 impl Score {
+    /// Stands for "no match was made"; as low as that of a blank query.
+    pub const NONE: Self = Self { worst: 0, sum: 0 };
+
     /// The score of a query from the [`level`]s of its words; `None` when a word has none.
     fn of(levels: impl IntoIterator<Item = Option<u8>>) -> Option<Self> {
         let mut total: Option<Self> = None;

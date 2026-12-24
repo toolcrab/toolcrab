@@ -6,7 +6,7 @@ use super::super::roots::FolderState;
 use super::super::service::tests::{FakeDisk, slow_files};
 use super::super::{Found, RootFilesBuilder};
 use super::*;
-use crate::service::launcher::tests::{FakeSystem, wait_for};
+use crate::service::launcher::tests::{FakeSystem, START, wait_for};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {
@@ -16,6 +16,10 @@ pub(super) enum Stage {
     Found,
     /// The thread is done with the request.
     Ended,
+    /// As the three above, for the files to go on with. Their generations are counted apart.
+    Picking,
+    Picked,
+    PickEnded,
 }
 
 /// Tells how far the searches came, and holds one of them there.
@@ -78,6 +82,8 @@ struct Rig {
     disk: FakeDisk,
     /// What was there at each call of the callback.
     published: Arc<Mutex<Vec<Arc<FileResults>>>>,
+    /// As `published`, of the files to go on with.
+    published_recent: Arc<Mutex<Vec<Arc<RecentFiles>>>>,
     dir: TempDir,
 }
 
@@ -94,6 +100,7 @@ impl Rig {
             files,
             disk,
             published: Arc::default(),
+            published_recent: Arc::default(),
             dir: TempDir::new(name),
         };
         for path in paths {
@@ -108,9 +115,11 @@ impl Rig {
         rig.files.set_folders(true, chosen.collect());
         rig.wait_read();
         let (search, published) = (Arc::downgrade(&rig.search), rig.published.clone());
+        let published_recent = rig.published_recent.clone();
         rig.search.on_change(move || {
-            let results = search.upgrade().unwrap().results();
-            lock(&published).push(results);
+            let search = search.upgrade().unwrap();
+            lock(&published).push(search.results());
+            lock(&published_recent).push(search.recent());
         });
         rig.search.start();
         rig
@@ -202,6 +211,39 @@ impl Rig {
         let published = std::mem::take(&mut *lock(&self.published));
         published.iter().map(|results| results.generation).collect()
     }
+
+    /// As [`Rig::new`], a minute after the date of the files.
+    fn lately(name: &str, chosen: &[&str], paths: &[&str]) -> Self {
+        let rig = Self::new(name, chosen, paths);
+        rig.system.set(|world| world.clock = DATE - START + 60);
+        rig
+    }
+
+    /// Asks for the files to go on with and waits until the pass is over.
+    #[track_caller]
+    fn ask_recent(&self) -> Arc<RecentFiles> {
+        let generation = self.search.ask_recent();
+        self.search.probe.wait(Stage::PickEnded, generation);
+        let recent = self.search.recent();
+        assert_eq!(recent.generation, generation);
+        recent
+    }
+
+    /// Asks for the files to go on with and waits until the pass stands still at `stage`.
+    #[track_caller]
+    fn ask_recent_held(&self, stage: Stage) -> u64 {
+        let next = lock(&self.search.inner).newest_recent + 1;
+        self.search.probe.hold(stage, next);
+        assert_eq!(self.search.ask_recent(), next);
+        self.search.probe.wait(stage, next);
+        next
+    }
+
+    /// The generations of the files to go on with at each call of the callback since the last time.
+    fn take_published_recent(&self) -> Vec<u64> {
+        let published = std::mem::take(&mut *lock(&self.published_recent));
+        published.iter().map(|recent| recent.generation).collect()
+    }
 }
 
 impl Drop for Rig {
@@ -216,6 +258,11 @@ impl Drop for Rig {
 
 fn names(results: &FileResults) -> Vec<&str> {
     results.rows.iter().map(|row| row.name.as_str()).collect()
+}
+
+fn recent_names(recent: &RecentFiles) -> Vec<&str> {
+    let files = recent.files.iter();
+    files.map(|file| file.row.name.as_str()).collect()
 }
 
 #[test]
@@ -790,8 +837,254 @@ fn no_log_line_holds_a_name_or_the_text() {
     rig.search.probe.wait(Stage::Ended, first);
     assert_eq!(rig.ask("qzxunlogged").rows.len(), 2);
     rig.open("a/qzxunlogged 1");
+    assert_eq!(rig.ask_recent().files.len(), 1);
     rig.search.forget(&rig.dir.join("a/qzxunlogged 1"));
     assert_eq!(rig.ask("qzxunlogged").rows.len(), 1);
     rig.search.stop();
     assert!(logged().iter().all(|line| !line.contains("qzxunlog")));
+}
+
+#[test]
+fn the_files_to_go_on_with_are_published_once_the_newest_first() {
+    let rig = Rig::lately("recent-once", &["a", "b"], &["a/old", "a/opened", "b/new"]);
+    rig.add_dated("b/new", DATE + 9);
+    rig.read_again();
+    rig.open("a/opened");
+    assert_eq!(*rig.search.recent(), RecentFiles::default());
+    let recent = rig.ask_recent();
+    let files = recent.files.iter();
+    let files: Vec<_> = files
+        .map(|file| (file.row.name.as_str(), file.reason, file.moment))
+        .collect();
+    let date = DATE as i64;
+    let expected = [
+        ("opened", Reason::Opened, date + 60),
+        ("new", Reason::Changed, date + 9),
+        ("old", Reason::Changed, date),
+    ];
+    assert_eq!(files, expected);
+    let used = Used {
+        count: 1,
+        last_used: DATE + 60,
+    };
+    let row = &recent.files[0].row;
+    assert_eq!(row.path, rig.dir.join("a/opened"));
+    assert_eq!((row.used, row.time), (Some(used), Some(date)));
+    assert_eq!((row.score, row.span, &row.mass), (Score::NONE, 0, &None));
+    assert_eq!(recent.files[1].row.used, None);
+    assert_eq!(rig.take_published_recent(), [recent.generation]);
+}
+
+#[test]
+fn the_newest_request_for_the_files_to_go_on_with_wins() {
+    let rig = Rig::lately("recent-newest", &["a"], &["a/one"]);
+    for stage in [Stage::Picking, Stage::Picked] {
+        let first = rig.ask_recent_held(stage);
+        let waits = rig.search.ask_recent();
+        let last = rig.search.ask_recent();
+        assert!(rig.take_published_recent().is_empty());
+        rig.search.probe.release();
+        rig.search.probe.wait(Stage::PickEnded, last);
+        let probe = &rig.search.probe;
+        assert!(probe.has_reached(Stage::PickEnded, first));
+        let was_picked = stage == Stage::Picked;
+        assert_eq!(probe.has_reached(Stage::Picked, first), was_picked);
+        assert!(!probe.has_reached(Stage::PickEnded, waits), "never started");
+        assert_eq!(rig.take_published_recent(), [last], "{stage:?}");
+    }
+}
+
+#[test]
+fn a_request_for_the_files_to_go_on_with_stops_no_search() {
+    for stage in [Stage::Searching, Stage::Found] {
+        let rig = Rig::lately("recent-beside", &["a"], &["a/one", "a/two"]);
+        let search = rig.ask_held(stage, "one");
+        let pick = rig.search.ask_recent();
+        rig.search.probe.release();
+        rig.search.probe.wait(Stage::PickEnded, pick);
+        assert_eq!(names(&rig.search.results()), ["one"]);
+        assert_eq!(rig.search.results().generation, search);
+        assert_eq!(rig.search.recent().generation, pick);
+        assert_eq!(rig.search.recent().files.len(), 2);
+        assert_eq!(rig.take_published(), [search, search]);
+        assert_eq!(rig.take_published_recent(), [0, pick]);
+    }
+}
+
+#[test]
+fn a_text_that_waits_is_searched_before_the_files_to_go_on_with() {
+    let rig = Rig::lately("recent-second", &["a"], &["a/one"]);
+    rig.ask_held(Stage::Searching, "o");
+    let pick = rig.search.ask_recent();
+    let search = rig.search.ask("one", &Spans::default(), None);
+    rig.search.probe.release();
+    rig.search.probe.wait(Stage::PickEnded, pick);
+    assert_eq!(rig.take_published(), [search, search]);
+    assert_eq!(rig.take_published_recent(), [0, pick]);
+}
+
+#[test]
+fn a_typed_text_stops_the_pick_which_is_not_done_again() {
+    let rig = Rig::lately("recent-gives-way", &["a"], &["a/one"]);
+    let before = rig.ask_recent();
+    let held = rig.ask_recent_held(Stage::Picking);
+    rig.take_published();
+    let search = rig.search.ask("one", &Spans::default(), None);
+    rig.search.probe.release();
+    rig.search.probe.wait(Stage::Ended, search);
+    assert_eq!(names(&rig.search.results()), ["one"]);
+    // The thread takes a waiting pick before it comes to this.
+    rig.ask("on");
+    assert!(!rig.search.probe.has_reached(Stage::Picked, held));
+    assert!(Arc::ptr_eq(&rig.search.recent(), &before));
+    assert_eq!(rig.take_published(), [search, search + 1]);
+    assert!(rig.ask_recent().generation > held);
+}
+
+#[test]
+fn a_blank_text_does_not_stop_the_pick() {
+    let rig = Rig::lately("recent-blank", &["a"], &["a/one"]);
+    let held = rig.ask_recent_held(Stage::Picking);
+    rig.search.ask("", &Spans::default(), None);
+    rig.search.probe.release();
+    rig.search.probe.wait(Stage::PickEnded, held);
+    assert_eq!(rig.search.recent().generation, held);
+    assert_eq!(recent_names(&rig.search.recent()), ["one"]);
+}
+
+#[test]
+fn the_two_kinds_of_request_are_counted_apart() {
+    let rig = Rig::lately("recent-counters", &["a"], &["a/one"]);
+    let search = rig.ask("one").generation;
+    let first = rig.ask_recent().generation;
+    let second = rig.ask_recent().generation;
+    assert!(second > first);
+    assert!(rig.search.is_newest(search));
+    assert_eq!(rig.ask("on").generation, search + 1);
+    assert_eq!(rig.ask_recent().generation, second + 1);
+}
+
+#[test]
+fn a_forgotten_file_leaves_the_files_to_go_on_with() {
+    let rig = Rig::lately("recent-forget", &["a"], &["a/one", "a/two"]);
+    let before = rig.ask_recent();
+    rig.take_published_recent();
+    let path = rig.dir.join("a/one");
+    rig.search.forget(&path);
+    let after = rig.search.recent();
+    assert_eq!(recent_names(&after), ["two"]);
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(before.files.len(), 2, "a published answer never changes");
+    assert_eq!(rig.take_published_recent(), [after.generation]);
+    rig.search.forget(&path);
+    assert!(rig.take_published_recent().is_empty(), "nothing changed");
+    assert_eq!(recent_names(&rig.ask_recent()), ["two"]);
+
+    // The file is there after all.
+    rig.read_again();
+    assert_eq!(rig.ask_recent().files.len(), 2);
+}
+
+#[test]
+fn a_forgotten_file_leaves_both_answers_at_once() {
+    let rig = Rig::lately("recent-forget-both", &["a"], &["a/one", "a/two"]);
+    rig.ask("one");
+    rig.ask_recent();
+    rig.take_published();
+    rig.search.forget(&rig.dir.join("a/one"));
+    assert!(rig.search.results().rows.is_empty());
+    assert_eq!(recent_names(&rig.search.recent()), ["two"]);
+    assert_eq!(rig.take_published().len(), 1);
+}
+
+#[test]
+fn a_file_forgotten_during_the_pick_is_not_in_its_answer() {
+    let rig = Rig::lately("recent-forget-late", &["a"], &["a/one", "a/two"]);
+    for stage in [Stage::Picking, Stage::Picked] {
+        rig.read_again();
+        assert_eq!(rig.ask_recent().files.len(), 2);
+        let generation = rig.ask_recent_held(stage);
+        rig.search.forget(&rig.dir.join("a/one"));
+        rig.search.probe.release();
+        rig.search.probe.wait(Stage::PickEnded, generation);
+        let recent = rig.search.recent();
+        assert_eq!(recent.generation, generation);
+        assert_eq!(recent_names(&recent), ["two"], "{stage:?}");
+    }
+}
+
+#[test]
+fn a_stop_empties_the_files_to_go_on_with_and_a_late_pick_publishes_nothing() {
+    for stage in [Stage::Picking, Stage::Picked] {
+        let rig = Rig::lately("recent-stop", &["a"], &["a/one"]);
+        assert_eq!(rig.ask_recent().files.len(), 1);
+        let old = rig.ask_recent_held(stage);
+        rig.take_published_recent();
+        rig.search.stop();
+        let stopped = rig.search.recent();
+        assert!(stopped.files.is_empty());
+        assert!(stopped.generation > old);
+        assert_eq!(rig.take_published_recent(), [stopped.generation]);
+        let off = rig.search.ask_recent();
+        assert!(off > stopped.generation);
+        assert!(!lock(&rig.search.inner).working, "no thread while off");
+        assert!(rig.take_published_recent().is_empty(), "nothing while off");
+
+        rig.search.start();
+        let new = rig.ask_recent();
+        assert_eq!(recent_names(&new), ["one"]);
+        rig.search.probe.release();
+        rig.search.probe.wait(Stage::PickEnded, old);
+        assert!(!rig.search.probe.has_reached(Stage::PickEnded, off));
+        assert!(Arc::ptr_eq(&rig.search.recent(), &new));
+        assert_eq!(rig.take_published_recent(), [new.generation]);
+    }
+}
+
+#[test]
+fn nothing_to_go_on_with_is_an_answer_too() {
+    let empty = Rig::lately("recent-empty", &[], &[]);
+    let long_ago = Rig::new("recent-long-ago", &["a"], &["a/one"]);
+    let month = 31 * 24 * 60 * 60;
+    (long_ago.system).set(|world| world.clock = DATE - START + month);
+    for rig in [empty, long_ago] {
+        let recent = rig.ask_recent();
+        assert!(recent.generation > 0 && recent.files.is_empty());
+        assert_eq!(rig.take_published_recent(), [recent.generation]);
+    }
+}
+
+#[test]
+fn a_panic_in_the_callback_ends_no_later_pick() {
+    let rig = Rig::lately("recent-panic", &["a"], &["a/one"]);
+    let failing = Mutex::new(true);
+    rig.search.on_change(move || {
+        if std::mem::take(&mut *lock(&failing)) {
+            panic!("a broken callback");
+        }
+    });
+    let generation = rig.search.ask_recent();
+    wait_for("the answer", || {
+        rig.search.recent().generation == generation
+    });
+    assert_eq!(recent_names(&rig.ask_recent()), ["one"]);
+    assert!(!rig.search.probe.has_reached(Stage::PickEnded, generation));
+}
+
+#[test]
+fn a_new_index_or_use_starts_no_pick() {
+    let rig = Rig::lately("recent-index", &["a"], &["a/one"]);
+    let before = rig.ask_recent();
+    rig.take_published_recent();
+    rig.add("a/two");
+    rig.read_again();
+    rig.open("a/one");
+    assert_eq!(rig.files.index().len(), 2);
+    // Were a pick waiting, the thread would have done it by the end of the second search.
+    rig.ask("one");
+    rig.ask("two");
+    assert!(Arc::ptr_eq(&rig.search.recent(), &before));
+    let next = rig.ask_recent();
+    assert_eq!(next.generation, before.generation + 1);
+    assert_eq!(next.files.len(), 2);
 }
