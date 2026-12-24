@@ -414,6 +414,11 @@ pub struct LauncherSection {
     usage: Usage,
     /// The last answer to a request of this section, and the number of its newest request.
     answer: FileAnswer,
+    /// The number of its newest request for the files to go on with.
+    newest_recent: u64,
+    /// Whether files to go on with may be offered, by the settings and `file_state`, as last looked
+    /// at. While they may not, `answer` holds none.
+    offers_recent: bool,
     /// As last looked at.
     file_state: FileState,
     /// `LauncherModel::has_first_reading` as last looked at.
@@ -518,6 +523,8 @@ impl LauncherSection {
             actions: offered(cx),
             usage: Usage::default(),
             answer: FileAnswer::default(),
+            newest_recent: 0,
+            offers_recent: false,
             file_state,
             has_first_reading: false,
             readings: 0,

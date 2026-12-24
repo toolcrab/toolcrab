@@ -1,4 +1,4 @@
-//! The files in the section: when their search is asked, what its answer and its state change, how
+//! The files in the section: when their search is asked, what its answers and its state change, how
 //! a file's row looks, and how a file is opened or shown in its folder.
 
 use std::path::PathBuf;
@@ -12,7 +12,8 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
+use serde_json::json;
 use toolcrab_platform::utc_offset;
 use toolcrab_ui::{Lucide, host, i18n, key, labelled_icon_button, t, tokens};
 
@@ -22,7 +23,7 @@ use super::logic::{
 use super::times::{self, Period, Times};
 use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
 use crate::service::files::find::{Only, Spans};
-use crate::service::files::search::{FileResults, FileRow};
+use crate::service::files::search::{FileResults, FileRow, RecentFiles};
 use crate::service::launcher::{FileOpening, OpenError};
 use crate::{ID, LauncherSettings};
 
@@ -30,6 +31,7 @@ const KIND_ICON_SIZE: f32 = 24.0;
 const CLOUD_SIZE: f32 = 16.0;
 const REVEAL_SIZE: f32 = 28.0;
 const FOLDER_LINE: f32 = 14.0;
+const HIDE_RECENT: &str = "launcher-recent-hide";
 
 /// What the user does with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +50,16 @@ impl LauncherModel {
     /// The last answer, which may be that to another section.
     pub fn file_results(&self) -> Arc<FileResults> {
         self.file_search.results()
+    }
+
+    /// Asks for the files to go on with; the number of the request (`FileSearch::ask_recent`).
+    pub fn ask_recent_files(&self) -> u64 {
+        self.file_search.ask_recent()
+    }
+
+    /// The last answer to that, which may be that to another section.
+    pub fn recent_files(&self) -> Arc<RecentFiles> {
+        self.file_search.recent()
     }
 
     /// How far the search for files is, by the settings and the states of the folders.
@@ -329,7 +341,8 @@ impl LauncherSection {
 
     /// The heading of files by `heading`, with their number once it is known. One of a time is a
     /// button that lists the files of that time alone; there it has the button back to all times.
-    /// That of a mass has the button back to what was listed before.
+    /// That of a mass has the button back to what was listed before, that of the files to go on with
+    /// the button that ends their offer.
     pub(super) fn render_file_heading(
         &mut self,
         heading: FileHeading,
@@ -416,6 +429,7 @@ impl LauncherSection {
                     }
                 }))
         });
+        let hide = (heading == FileHeading::Recent).then(|| self.render_hide_recent(&locale, cx));
         h_flex()
             .debug_selector(|| id.clone())
             .w_full()
@@ -432,7 +446,33 @@ impl LauncherSection {
                     .h_full()
                     .child(content),
             )
+            .children(hide)
             .into_any_element()
+    }
+
+    /// The button that turns the setting `launcher.recent` off.
+    fn render_hide_recent(&mut self, locale: &str, cx: &Context<Self>) -> Button {
+        let label = hide_recent_label(locale);
+        let focus = self.heading_focus(FileHeading::Recent, cx);
+        let view = cx.weak_entity();
+        labelled_icon_button(HIDE_RECENT, IconName::EyeOff, label.clone())
+            .debug_selector(|| HIDE_RECENT.into())
+            .flex_none()
+            .tooltip(toolcrab_ui::tooltip::text(label))
+            .track_focus(&focus)
+            .tab_stop(true)
+            .on_click(move |event: &ClickEvent, window, cx| {
+                if event.click_count() > 1 {
+                    return;
+                }
+                // Stored outside of an update of the view: the host may look at any section.
+                host::store("launcher.recent", json!(false), cx);
+                let _ = view.update(cx, |this, cx| {
+                    this.focus_field(window, cx);
+                    this.follow_file_state(cx);
+                    cx.notify();
+                });
+            })
     }
 
     /// The local day now, as [`times::today`] gives it.
@@ -440,9 +480,11 @@ impl LauncherSection {
         times::today(self.model.read(cx).launcher.unix_now(), utc_offset)
     }
 
-    /// Asks for the files of the typed text if it asks for any. The last answer stays until the
-    /// new one is there, so its files that match this text too do not blink.
+    /// Asks for the files of the typed text if it asks for any, or for those to go on with where
+    /// they are listed. The last answer stays until the new one is there, so its files that match
+    /// this text too do not blink.
     pub(super) fn ask_files(&mut self, cx: &App) {
+        self.follow_offer(cx);
         if self.file_state == FileState::NotSetUp {
             // An old answer must not be matched with a new text.
             self.answer = FileAnswer::default();
@@ -460,26 +502,57 @@ impl LauncherSection {
             self.answer.times = times;
             let (spans, wanted) = (self.answer.times.spans(), self.answer.wanted());
             self.answer.newest = model.ask_files(&self.query, spans, wanted);
+        } else if self.wants_recent() {
+            self.newest_recent = self.model.read(cx).ask_recent_files();
         }
     }
 
-    /// Shows the files of a new answer to the newest request; any other answer changes nothing.
+    fn wants_recent(&self) -> bool {
+        self.offers_recent && logic::lists_recent(self.filter, &self.query)
+    }
+
+    /// Takes whether files to go on with may be offered now, and lets go of those held when they
+    /// may not; true when that changed. The tiles stay as they are.
+    fn follow_offer(&mut self, cx: &App) -> bool {
+        let answers = matches!(self.file_state, FileState::Reading | FileState::Ready);
+        let offers = answers && host::section::<LauncherSettings>(cx, ID).recent;
+        if !offers {
+            self.answer.recent = Arc::default();
+        }
+        std::mem::replace(&mut self.offers_recent, offers) != offers
+    }
+
+    /// Shows the files of a new answer to the newest request, also when a file was only taken out of
+    /// it; any other answer changes nothing.
     pub(super) fn follow_answer(&mut self, cx: &App) {
-        let results = self.model.read(cx).file_results();
-        if results.generation != self.answer.newest || Arc::ptr_eq(&results, &self.answer.results) {
+        let model = self.model.read(cx);
+        let (results, recent) = (model.file_results(), model.recent_files());
+        let has_results = results.generation == self.answer.newest
+            && !Arc::ptr_eq(&results, &self.answer.results);
+        let has_recent = self.wants_recent()
+            && recent.generation == self.newest_recent
+            && !Arc::ptr_eq(&recent, &self.answer.recent);
+        if has_results {
+            self.answer.results = results;
+        }
+        if has_recent {
+            self.answer.recent = recent;
+        }
+        if !has_results && !has_recent {
             return;
         }
-        self.answer.results = results;
         let tiles = logic::with_files_of(&self.tiles, self.fresh_tiles(cx));
         self.replace_tiles(tiles, cx);
     }
 
-    /// Takes how far the file search is now; true when that changed. Then the state line is made
-    /// again, and the files are asked for again unless some are shown. When a reading the user
-    /// waited for ended, or the first one of a folder, they are asked for in any case: files may be
-    /// new, and the answer that came with the first of several folders lacks those of the others.
-    /// So they are on a new day when they stand under times, and when the search was turned off
-    /// while those of one time or one mass were listed; both lead back to all times.
+    /// Takes how far the file search is now, and whether files to go on with may be offered; true
+    /// when that changed a line or took those files away. Then the state line is made again, and
+    /// the files are asked for again unless some are shown. When a reading the user waited for
+    /// ended, or the first one of a folder, they are asked for in any case: files may be new, and
+    /// the answer that came with the first of several folders lacks those of the others. So they
+    /// are on a new day when they stand under times, when the search was turned off while those of
+    /// one time or one mass were listed, which both lead back to all times, and when files to go on
+    /// with may be offered again.
     pub(super) fn follow_file_state(&mut self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let (state, readings) = (model.file_state(cx), model.readings);
@@ -489,6 +562,9 @@ impl LauncherSection {
         let ended = readings != self.readings;
         (self.file_state, self.readings) = (state, readings);
         self.has_first_reading = has_first_reading;
+        let offer_changed = self.follow_offer(cx);
+        let is_recent = |tile: &Tile| tile.heading == Some(FileHeading::Recent);
+        let is_withdrawn = !self.offers_recent && self.tiles.iter().any(is_recent);
         let is_file = |tile: &Tile| matches!(tile.kind, TileKind::File(_));
         let had_mass = self.answer.mass.is_some();
         let is_by_time = had_mass
@@ -501,16 +577,21 @@ impl LauncherSection {
         if is_off {
             (self.answer.only, self.answer.mass) = (None, None);
         }
-        if ended || is_outdated || is_off || changed && !self.tiles.iter().any(is_file) {
+        let is_offered = offer_changed && self.wants_recent();
+        let is_without = changed && !self.tiles.iter().any(is_file);
+        if ended || is_outdated || is_off || is_offered || is_without {
             self.ask_files(cx);
         }
         if had_mass && self.answer.mass.is_none() {
             // The heading of the old tiles has lost its name.
             self.replace_tiles(self.fresh_tiles(cx), cx);
+        } else if is_withdrawn {
+            let tiles = logic::with_files_of(&self.tiles, self.fresh_tiles(cx));
+            self.replace_tiles(tiles, cx);
         } else if line_changed || is_outdated {
             self.lay_out();
         }
-        line_changed
+        line_changed || is_withdrawn
     }
 }
 
@@ -534,6 +615,12 @@ pub(super) fn show_them_label(row: &str, locale: &str) -> String {
 /// The tooltip of the control that ends the list of a mass, and its name for assistive technology.
 pub(super) fn back_label(locale: &str) -> String {
     i18n::text_in(locale, key!("launcher.section.files_back"), &[])
+}
+
+/// The tooltip of the control that ends the offer of files to go on with, and its name for assistive
+/// technology.
+pub(super) fn hide_recent_label(locale: &str) -> String {
+    i18n::text_in(locale, key!("launcher.section.files_recent_hide"), &[])
 }
 
 /// The button that shows the file of `tile`, whose row has `id`, in its folder. Not a tab stop:

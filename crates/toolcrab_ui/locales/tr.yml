@@ -1880,6 +1880,7 @@ launcher:
     files_opened: "%{ago} açıldı"
     files_changed: "%{ago} değiştirildi"
     files_added: "%{ago} eklendi"
+    files_recent_hide: "Devam edilecek dosyaları önerme"
     files_number:
       one: "%{count} dosya"
       other: "%{count} dosya"

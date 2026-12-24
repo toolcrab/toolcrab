@@ -430,6 +430,11 @@ pub fn asks_files(filter: Filter, text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() >= least
 }
 
+/// Whether the files to go on with are what `filter` lists for `text`.
+pub fn lists_recent(filter: Filter, text: &str) -> bool {
+    filter == Filter::Files && text.trim().is_empty()
+}
+
 impl FileAnswer {
     /// `mass`, else `only`, as the file search is asked for it.
     pub fn wanted(&self) -> Option<Only> {
@@ -615,7 +620,7 @@ pub fn tiles(
     if filter == Filter::Actions {
         return items.map(|item| tile(Group::Actions, item)).collect();
     }
-    if filter == Filter::Files {
+    if lists_recent(filter, query) {
         let recent = answer.recent.files.iter().map(|file| &file.row);
         let heading = Some(FileHeading::Recent);
         return recent

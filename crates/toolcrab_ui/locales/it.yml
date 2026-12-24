@@ -1929,6 +1929,7 @@ launcher:
     files_opened: "Apertura: %{ago}"
     files_changed: "Modifica: %{ago}"
     files_added: "Aggiunta: %{ago}"
+    files_recent_hide: "Non proporre file da cui riprendere"
     files_number:
       one: "%{count} file"
       many: "%{count} file"

@@ -67,10 +67,10 @@ impl FileRig {
         }
         let docs = dir.join("docs");
         std::fs::create_dir_all(&docs).unwrap();
-        for file in REPORTS {
-            // One date for all, as the newer goes first; in the future, as the later of the dates of
-            // creation and change counts.
-            let date = std::time::UNIX_EPOCH + Duration::from_secs(4_000_000_000);
+        for (file, date) in REPORTS.into_iter().zip([4_000_000_000, 3_999_999_999]) {
+            // The newer goes first; in the future, as the later of the dates of creation and change
+            // counts.
+            let date = std::time::UNIX_EPOCH + Duration::from_secs(date);
             let file = std::fs::File::create(docs.join(file)).unwrap();
             file.set_modified(date).unwrap();
         }
@@ -535,6 +535,8 @@ fn each_folder_is_searched_as_soon_as_its_first_reading_ends(cx: &mut TestAppCon
         rig.settle();
     };
     let reading = Some(StateLine::ReadingFolders);
+    // Long after the date of the files: none of them is offered while the text is blank.
+    rig.set_days(0);
     rig.disk
         .set(|world| world.stuck_walks = vec!["middle", "large"]);
     rig.rig.click_chip(Filter::Files);
@@ -2297,14 +2299,19 @@ fn the_controls_of_a_mass_have_their_names_in_every_language() {
 }
 
 const CONTINUE: &str = "launcher-heading-Recent";
+const HIDE: &str = "launcher-recent-hide";
 
 impl FileRig {
-    /// Lists `REPORTS` as the files to go on with, each for its reason and so many seconds ago.
+    /// Lists `REPORTS` as the files to go on with, each for its reason and so many seconds ago, in
+    /// place of what the search answers.
     #[track_caller]
     fn list_recent(&mut self, reasons: [(Reason, u64); 2]) {
         self.rig.click_chip(Filter::Files);
         self.rig.window.simulate_input("report");
         self.wait_titles(&REPORTS);
+        self.rig
+            .keys(["backspace"; "report".len()].join(" ").as_str());
+        assert_eq!(self.rig.state().0, "");
         let view = self.rig.view.clone();
         view.update(&mut self.rig.window, |view, cx| {
             let now = view.model.read(cx).launcher.unix_now();
@@ -2317,14 +2324,14 @@ impl FileRig {
                     moment: (now - ago) as i64,
                 }
             });
+            // No answer of the search takes their place.
+            view.newest_recent += 1;
             view.answer.recent = Arc::new(RecentFiles {
-                generation: 1,
+                generation: view.newest_recent,
                 files: files.collect(),
             });
+            view.replace_tiles(view.fresh_tiles(cx), cx);
         });
-        self.rig
-            .keys(["backspace"; "report".len()].join(" ").as_str());
-        assert_eq!(self.rig.state().0, "");
         self.rig.advance(OPEN_GUARD);
         self.redraw();
         let heading = Row::FileHeading(FileHeading::Recent);
@@ -2392,8 +2399,14 @@ fn the_files_to_go_on_with_keep_their_heights_in_every_language(cx: &mut TestApp
             let (heading, name) = (drawn(CONTINUE), drawn(name));
             let height = px(logic::HEADING_HEIGHT);
             assert_eq!(heading.size, size(px(width), height), "{at}");
-            assert!(name.right() <= heading.right(), "{at}");
-            assert!(name.bottom() <= heading.bottom(), "{at}");
+            let hide = drawn(HIDE);
+            assert!(name.right() < hide.left(), "{at}");
+            assert!(hide.right() <= heading.right(), "{at}");
+            assert!(hide.right() > heading.right() - px(2.0), "{at}: at the end");
+            for part in [name, hide] {
+                let is_inside = part.top() >= heading.top() && part.bottom() <= heading.bottom();
+                assert!(is_inside, "{at}: {part:?}");
+            }
             for (place, file) in REPORTS.into_iter().enumerate() {
                 let row = rig.drawn(file, "").expect("drawn");
                 assert_eq!(row.size, size(px(width), px(logic::FILE_HEIGHT)), "{at}");
@@ -2418,6 +2431,266 @@ fn the_files_to_go_on_with_keep_their_heights_in_every_language(cx: &mut TestApp
             let widest = widths[*place].1;
             assert!(widest > px(20.0), "{}", language.code);
             assert_eq!(*width, widest, "{}: the path is cut first", language.code);
+        }
+    }
+}
+
+impl FileRig {
+    /// Lists `REPORTS` as the search offers them the day after their date, with nothing held.
+    #[track_caller]
+    fn list_offered(&mut self) {
+        self.set_days(1);
+        self.rig.click_chip(Filter::Files);
+        self.wait_offered();
+        self.settle();
+        self.rig.advance(OPEN_GUARD);
+        self.redraw();
+    }
+
+    #[track_caller]
+    fn wait_offered(&mut self) {
+        self.wait("the files to go on with", |rig| {
+            rig.is_offering() && rig.titles() == REPORTS
+        });
+    }
+
+    fn is_offering(&mut self) -> bool {
+        self.file_rows()
+            .contains(&Row::FileHeading(FileHeading::Recent))
+    }
+
+    /// The number of the newest request for the files to go on with.
+    fn asked_recent(&mut self) -> u64 {
+        self.view(|view| view.newest_recent)
+    }
+
+    /// Turns the setting `launcher.recent` on or off, as from the Settings window.
+    fn offer(&mut self, on: bool) {
+        self.rig.window.update(|_, cx| {
+            let settings = &mut cx.global_mut::<TestSettings>().0;
+            settings.set_key(crate::ID, "recent", on);
+        });
+        self.apply();
+    }
+
+    fn is_offer_on(&mut self) -> bool {
+        let read = |cx: &App| host::section::<crate::LauncherSettings>(cx, crate::ID).recent;
+        self.rig.window.read(read)
+    }
+
+    #[track_caller]
+    fn assert_withdrawn(&mut self, line: StateLine) {
+        assert!(self.titles().is_empty());
+        assert_eq!(self.file_rows().len(), 1, "no heading");
+        assert_eq!(self.rig.line(), Some(line));
+        assert!(self.view(|view| view.answer.recent.files.is_empty()));
+    }
+
+    fn first_reason(&mut self) -> Option<(Reason, u64)> {
+        let model = self.rig.model.clone();
+        let now = |cx: &App| model.read(cx).launcher.unix_now();
+        let now = self.rig.window.read(now);
+        self.view(|view| view.answer.reason_of(&view.tiles[0], now))
+    }
+}
+
+#[gpui::test]
+fn files_with_a_blank_text_asks_once_for_the_files_to_go_on_with_and_holds_them(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-files-offer", &FEW_APPS, true, false, cx);
+    rig.set_days(1);
+    let asked = rig.asked_recent();
+    rig.rig.click_chip(Filter::Files);
+    rig.wait_offered();
+    assert!(rig.holds(REPORTS[0]) && rig.holds(REPORTS[1]));
+    rig.rig.keys("enter");
+    assert!(!rig.is_opening(), "held");
+    rig.settle();
+    assert_eq!(rig.asked_recent(), asked + 1);
+    assert_eq!(rig.first_reason(), Some((Reason::Changed, 86_400)));
+
+    rig.rig.advance(OPEN_GUARD);
+    rig.rig.keys("enter");
+    rig.wait("Enter", |rig| !rig.called(FileCall::Open).is_empty());
+    assert_eq!(rig.called(FileCall::Open), [REPORTS[0]]);
+    rig.wait("the end of the opening", |rig| !rig.is_opening());
+    rig.rig.click_chip(Filter::All);
+    rig.rig.click_chip(Filter::Files);
+    assert_eq!(rig.asked_recent(), asked + 2);
+    rig.wait("the use", |rig| {
+        rig.first_reason() == Some((Reason::Opened, 0))
+    });
+    assert_eq!(rig.titles(), REPORTS);
+}
+
+#[gpui::test]
+fn a_text_takes_the_place_of_the_files_to_go_on_with_until_it_is_blank(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-text", &FEW_APPS, true, false, cx);
+    rig.list_offered();
+    let asked = rig.asked_recent();
+    rig.rig.window.simulate_input("report");
+    assert!(!rig.is_offering());
+    rig.wait_titles(&REPORTS);
+    rig.settle();
+    assert!(!rig.is_offering());
+    assert_eq!(rig.asked_recent(), asked);
+    rig.rig
+        .keys(["backspace"; "report".len()].join(" ").as_str());
+    assert_eq!(rig.asked_recent(), asked + 1);
+    rig.wait_offered();
+}
+
+#[gpui::test]
+fn no_file_to_go_on_with_is_asked_for_under_another_chip_or_with_the_setting_off(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-files-offer-chips", &FEW_APPS, true, false, cx);
+    rig.list_offered();
+    let asked = rig.asked_recent();
+    for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+        rig.rig.click_chip(filter);
+        rig.settle();
+        assert!(!rig.is_offering(), "{filter:?}");
+        assert_eq!(rig.asked_recent(), asked, "{filter:?}");
+    }
+    rig.offer(false);
+    rig.rig.click_chip(Filter::Files);
+    rig.settle();
+    rig.assert_withdrawn(StateLine::TypeForFiles);
+    assert_eq!(rig.asked_recent(), asked);
+}
+
+#[gpui::test]
+fn the_setting_changed_elsewhere_withdraws_the_files_and_brings_them_back(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-setting", &FEW_APPS, true, false, cx);
+    rig.list_offered();
+    let asked = rig.asked_recent();
+    rig.offer(false);
+    rig.assert_withdrawn(StateLine::TypeForFiles);
+    assert_eq!(rig.asked_recent(), asked);
+    rig.offer(true);
+    rig.wait_offered();
+    rig.settle();
+    assert_eq!(rig.asked_recent(), asked + 1, "asked once");
+}
+
+#[gpui::test]
+fn without_the_search_or_a_folder_no_file_to_go_on_with_is_kept_or_asked_for(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-files-offer-off", &FEW_APPS, true, false, cx);
+    let docs = rig.dir.join("docs");
+    for (on, folders, line) in [
+        (false, &[docs.as_path()][..], StateLine::FilesOff),
+        (true, &[], StateLine::NoFolders),
+    ] {
+        rig.list_offered();
+        let asked = rig.asked_recent();
+        rig.set(on, folders);
+        rig.assert_withdrawn(line);
+        rig.rig.click_chip(Filter::All);
+        rig.rig.click_chip(Filter::Files);
+        rig.settle();
+        assert_eq!(rig.asked_recent(), asked, "{line:?}");
+        rig.set(true, &[&docs]);
+        rig.wait_offered();
+    }
+}
+
+#[gpui::test]
+fn the_files_to_go_on_with_are_asked_for_again_when_a_reading_ended(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-reading", &FEW_APPS, true, false, cx);
+    rig.list_offered();
+    let asked = rig.asked_recent();
+    let file = std::fs::File::create(rig.dir.join("docs/Newer.txt")).unwrap();
+    let date = std::time::UNIX_EPOCH + Duration::from_secs(4_000_000_060);
+    file.set_modified(date).unwrap();
+    rig.refresh_folders();
+    rig.wait_titles(&["Newer.txt", REPORTS[0], REPORTS[1]]);
+    assert!(rig.holds("Newer.txt"), "it came by itself");
+    assert_eq!(rig.selected(), "Newer.txt", "the first stays selected");
+    rig.settle();
+    assert_eq!(rig.asked_recent(), asked + 1);
+}
+
+#[gpui::test]
+fn a_new_day_asks_for_no_file_to_go_on_with(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-day", &FEW_APPS, true, false, cx);
+    rig.list_offered();
+    let asked = (rig.newest(), rig.asked_recent());
+    rig.set_days(2);
+    rig.redraw();
+    rig.redraw();
+    assert_eq!((rig.newest(), rig.asked_recent()), asked);
+    assert!(rig.is_offering());
+}
+
+#[gpui::test]
+fn only_the_newest_answer_changes_the_files_to_go_on_with(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-late", &FEW_APPS, true, false, cx);
+    rig.list_offered();
+    let view = rig.rig.view.clone();
+    view.update(&mut rig.rig.window, |view, _| view.newest_recent += 1);
+    // The answer has another file less, but it is now that to an older request.
+    rig.search.forget(&rig.dir.join("docs").join(REPORTS[0]));
+    rig.settle();
+    assert_eq!(rig.titles(), REPORTS);
+    view.update(&mut rig.rig.window, |view, _| view.newest_recent -= 1);
+    let model = rig.rig.model.clone();
+    model.update(&mut rig.rig.window, |_, cx| cx.notify());
+    rig.wait_titles(&REPORTS[1..]);
+}
+
+#[gpui::test]
+fn the_control_of_continue_turns_the_setting_off_and_the_files_go_at_once(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-offer-hide", &FEW_APPS, true, false, cx);
+    // It draws no window again.
+    let host = folders::tests::storing_host();
+    rig.rig.window.update(|_, cx| cx.set_global(host));
+    // The four chips and the refresh button come first.
+    let to_control = "tab tab tab tab tab tab";
+    for key in [None, Some("enter"), Some("space")] {
+        rig.offer(true);
+        rig.list_offered();
+        assert!(rig.is_offer_on());
+        match key {
+            None => rig.click_drawn(HIDE),
+            Some(key) => {
+                rig.rig.keys(to_control);
+                assert!(!rig.rig.field_focused());
+                rig.rig.keys(key);
+            }
+        }
+        assert!(!rig.is_offer_on(), "{key:?}");
+        rig.assert_withdrawn(StateLine::TypeForFiles);
+        assert!(rig.rig.field_focused(), "{key:?}");
+    }
+    assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
+
+    rig.offer(true);
+    rig.list_offered();
+    rig.rig.keys(to_control);
+    rig.rig.keys("down");
+    assert_eq!(rig.selected(), REPORTS[1], "every key came");
+    assert!(!rig.rig.field_focused());
+    rig.offer(false);
+    assert!(rig.rig.field_focused());
+    rig.rig.window.simulate_input("r");
+    assert_eq!(rig.rig.state().0, "r");
+}
+
+#[test]
+fn the_control_of_continue_has_its_name_in_every_language() {
+    use super::super::files::hide_recent_label;
+    let english = hide_recent_label("en");
+    assert_eq!(english, "Do not offer files to continue with");
+    for language in &i18n::LANGUAGES {
+        let name = hide_recent_label(language.code);
+        let is_text = !name.trim().is_empty() && !name.contains(['%', '_']);
+        assert!(is_text, "{}: {name:?}", language.code);
+        if language.code != "en" {
+            assert_ne!(name, english, "{}", language.code);
         }
     }
 }

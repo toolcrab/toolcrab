@@ -1907,6 +1907,7 @@ launcher:
     files_opened: "Opened %{ago}"
     files_changed: "Changed %{ago}"
     files_added: "Added %{ago}"
+    files_recent_hide: "Do not offer files to continue with"
     files_number:
       one: "%{count} file"
       other: "%{count} files"

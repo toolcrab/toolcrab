@@ -1926,6 +1926,7 @@ launcher:
     files_opened: "Abertura: %{ago}"
     files_changed: "Alteração: %{ago}"
     files_added: "Adição: %{ago}"
+    files_recent_hide: "Não oferecer arquivos para continuar"
     files_number:
       one: "%{count} arquivo"
       many: "%{count} arquivos"

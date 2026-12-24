@@ -1880,6 +1880,7 @@ launcher:
     files_opened: "Geöffnet %{ago}"
     files_changed: "Geändert %{ago}"
     files_added: "Hinzugefügt %{ago}"
+    files_recent_hide: "Keine Dateien zum Weitermachen anbieten"
     files_number:
       one: "%{count} Datei"
       other: "%{count} Dateien"

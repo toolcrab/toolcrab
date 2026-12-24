@@ -1972,6 +1972,7 @@ launcher:
     files_opened: "Открывали %{ago}"
     files_changed: "Меняли %{ago}"
     files_added: "Добавили %{ago}"
+    files_recent_hide: "Не предлагать файлы, чтобы продолжить работу"
     files_number:
       one: "%{count} файл"
       few: "%{count} файла"
