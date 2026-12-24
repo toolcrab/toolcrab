@@ -50,8 +50,8 @@ use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
 use files::FileUse;
 use logic::{
-    FileAnswer, FileHeading, FileState, Filter, Group, Guard, Layout, Row, StateLine, Step, Tile,
-    TileKind,
+    Asked, FileAnswer, FileHeading, FileState, Filter, Group, Guard, Layout, Row, StateLine, Step,
+    Tile, TileKind,
 };
 use times::Period;
 
@@ -334,18 +334,10 @@ impl LauncherModel {
     fn first_height(&self, layout: Layout, width: f32, cx: &App) -> f32 {
         let now = self.launcher.unix_now();
         let snapshot = self.launcher.snapshot();
-        let (actions, filter) = (offered(cx), Filter::default());
+        let (actions, asked) = (offered(cx), Asked::plain(Filter::default(), ""));
         let files = FileAnswer::default();
-        let tiles = logic::tiles(
-            &snapshot,
-            &actions,
-            &files,
-            &snapshot.usage,
-            filter,
-            "",
-            now,
-        );
-        let state = logic::state_line(&snapshot, FileState::Ready, filter, "", tiles.len());
+        let tiles = logic::tiles(&snapshot, &actions, &files, &snapshot.usage, &asked, now);
+        let state = logic::state_line(&snapshot, FileState::Ready, &asked, tiles.len());
         let rows = logic::rows(&tiles, layout.columns(width), state);
         let widths = chip_widths(&WindowTextSystem::new(cx.text_system().clone()), cx);
         let chip_rows = logic::chip_rows(&widths, tokens::GAP, width);
@@ -748,6 +740,11 @@ impl LauncherSection {
         self.rows.to_top();
     }
 
+    /// What the field asks for, its text taken as a plain one.
+    fn asked(&self) -> Asked {
+        Asked::plain(self.filter, &self.query)
+    }
+
     fn fresh_tiles(&self, cx: &App) -> Vec<Tile> {
         let now = self.model.read(cx).launcher.unix_now();
         logic::tiles(
@@ -755,24 +752,23 @@ impl LauncherSection {
             &self.actions,
             &self.answer,
             &self.usage,
-            self.filter,
-            &self.query,
+            &self.asked(),
             now,
         )
     }
 
     fn lay_out(&mut self) {
         let count = self.tiles.len();
-        let (filter, query) = (self.filter, &self.query);
+        let asked = self.asked();
         let files = match self.file_state {
             // A file that is not found may be in a folder that is still read.
             FileState::Ready if self.has_first_reading => FileState::Reading,
             state => state,
         };
-        let state = logic::state_line(&self.snapshot, files, filter, query, count);
-        let state = logic::settled_line(state, files, &self.answer, filter, query);
+        let state = logic::state_line(&self.snapshot, files, &asked, count);
+        let state = logic::settled_line(state, files, &self.answer, &asked);
         let mut rows = logic::rows(&self.tiles, self.columns, state);
-        if logic::shows_card(files, filter, count) {
+        if logic::shows_card(files, asked.filter, count) {
             rows.push(self.card.row());
         }
         // Its control leads back, also when no file is left under it.

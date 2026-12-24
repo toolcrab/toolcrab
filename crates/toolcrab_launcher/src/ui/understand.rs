@@ -39,7 +39,22 @@ pub struct Understood {
 /// What `text` says: the first kind and the first time in it. A time without a span in `times`
 /// counts as none. Words in double quotes (`"…"`, `“…”`, `„…“`, `«…»`) are only ever a name; a
 /// quote that is not closed goes on to the end.
+///
+/// A text of one word between blanks says neither: the list must not turn to documents at the
+/// `doc` of `docker`, and `documents` is the name of a folder too.
 pub fn understand(text: &str, times: &Times) -> Understood {
+    if text.split_whitespace().nth(1).is_none() {
+        let (_, unquoted) = split(text);
+        return Understood {
+            name: unquoted.trim().to_string(),
+            ..Understood::default()
+        };
+    }
+    read(text, times)
+}
+
+/// [`understand`] for a text of any number of words.
+fn read(text: &str, times: &Times) -> Understood {
     let (words, unquoted) = split(text);
     let mut kind = None;
     let mut time = None;
@@ -364,9 +379,14 @@ mod tests {
 
     type Said<'t, T> = Option<(T, &'t str)>;
 
-    /// The name, and the kind and the time, each with the words at its range.
+    /// The name, and the kind and the time, each with the words at its range; also those that one
+    /// word alone would say.
     fn said<'t>(text: &'t str, times: &Times) -> (String, Said<'t, FileKind>, Said<'t, Period>) {
-        let Understood { name, kind, time } = understand(text, times);
+        let read = read(text, times);
+        if text.split_whitespace().count() > 1 {
+            assert_eq!(understand(text, times), read, "{text:?}");
+        }
+        let Understood { name, kind, time } = read;
         (
             name,
             kind.map(|found| (found.value, &text[found.range])),
@@ -382,6 +402,44 @@ mod tests {
     #[track_caller]
     fn check_plain(text: &str, name: &str) {
         check(text, name, None, None);
+    }
+
+    #[test]
+    fn a_text_of_one_word_is_only_a_name() {
+        let times = times();
+        let plain = |name: &str| Understood {
+            name: name.into(),
+            ..Understood::default()
+        };
+        for text in ["", "pdf", "documents", "yesterday", "may", "код", "(pdf)"] {
+            assert_eq!(understand(text, &times), plain(text));
+        }
+        assert_eq!(understand(" pdf ", &times), plain("pdf"));
+        assert_eq!(understand("\"pdf\"", &times), plain("pdf"));
+
+        for (word, says) in [
+            ("docker", "doc"),
+            ("photoshop", "photo"),
+            ("maybe", "may"),
+            ("кодекс", "код"),
+        ] {
+            let alone = read(says, &times);
+            assert!(alone.kind.is_some() || alone.time.is_some(), "{says}");
+            for (at, c) in word.char_indices() {
+                let typed = &word[..at + c.len_utf8()];
+                assert_eq!(understand(typed, &times), plain(typed));
+            }
+        }
+        for text in [
+            "all photos",
+            "my pdfs",
+            "files from yesterday",
+            "last week",
+            "pdf invoice",
+        ] {
+            let Understood { kind, time, .. } = understand(text, &times);
+            assert!(kind.is_some() || time.is_some(), "{text}");
+        }
     }
 
     #[test]

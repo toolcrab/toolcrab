@@ -248,9 +248,8 @@ impl FileSearch {
     /// Asks for the files of `kind`, or of every kind, that match `text`, counted by `spans`, with
     /// rows for those that `only` allows, and returns the generation of this request, larger than
     /// any before. Its answer is published once, as [`FileSearch::results`], unless a newer request
-    /// or a stop comes first. A text without a word ([`has_word`]) matches every file; but when
-    /// neither `only` nor `kind` is given, its answer is empty and is there on return. While the
-    /// feature is off there is no answer.
+    /// or a stop comes first. A text without a word ([`has_word`]) matches every file, also when
+    /// neither `only` nor `kind` is given. While the feature is off there is no answer.
     pub fn ask_kind(
         self: &Arc<Self>,
         text: &str,
@@ -258,32 +257,15 @@ impl FileSearch {
         only: Option<Only>,
         kind: Option<FileKind>,
     ) -> u64 {
-        let asks_nothing = only.is_none() && kind.is_none() && !has_word(text);
         let mut inner = lock(&self.inner);
         let generation = self.next_generation();
         if !inner.running {
             return generation;
         }
-        let (text, spans) = (text.to_string(), spans.clone());
-        if asks_nothing {
-            inner.waiting = None;
-            inner.results = Arc::new(FileResults {
-                generation,
-                text,
-                counts: vec![0; spans.count()],
-                spans,
-                only,
-                kind,
-                rows: Vec::new(),
-            });
-            drop(inner);
-            self.notify();
-            return generation;
-        }
         inner.waiting = Some(Request {
             generation,
-            text,
-            spans,
+            text: text.to_string(),
+            spans: spans.clone(),
             only,
             kind,
         });
@@ -322,8 +304,8 @@ impl FileSearch {
     }
 
     /// Sets the one callback that runs after [`FileSearch::results`] or [`FileSearch::recent`]
-    /// changed: on the search thread, or on that of the caller for an answer that is there on
-    /// return, for [`FileSearch::forget`] and at a stop.
+    /// changed: on the search thread, or on that of the caller for [`FileSearch::forget`] and at a
+    /// stop.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *lock(&self.on_change) = Some(Arc::new(callback));
     }

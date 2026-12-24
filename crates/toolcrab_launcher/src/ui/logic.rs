@@ -12,8 +12,9 @@ use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
 
 use super::card;
 use super::times::{Period, Times};
+use super::understand::{Found, Understood, understand};
 use crate::LauncherSettings;
-use crate::service::files::find::{MassKey, Only, score_paths};
+use crate::service::files::find::{MassKey, Only, has_word, score_paths};
 use crate::service::files::kind::FileKind;
 use crate::service::files::recent::Reason;
 use crate::service::files::roots::FolderState;
@@ -421,7 +422,7 @@ pub struct FileAnswer {
     pub mass: Option<ChosenMass>,
     /// The only kind whose files are wanted now; `None` for every one.
     pub kind: Option<FileKind>,
-    /// The files to go on with, listed alone while the text is blank.
+    /// The files to go on with, listed alone while the field is blank.
     pub recent: Arc<RecentFiles>,
 }
 
@@ -434,20 +435,75 @@ pub struct ChosenMass {
     pub count: usize,
 }
 
-/// Whether the file search is to be asked for `text` under `filter`. Only letters and digits
-/// count, of any script.
-pub fn asks_files(filter: Filter, text: &str) -> bool {
-    let least = match filter {
-        Filter::All => MIN_LETTERS_IN_ALL,
-        Filter::Files => MIN_LETTERS_IN_FILES,
-        Filter::Apps | Filter::Actions => return false,
-    };
-    text.chars().filter(|c| c.is_alphanumeric()).count() >= least
+/// What the text of the search field asks for under a filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub filter: Filter,
+    /// The text to match names with: that of the field exactly as it is, but the words left over
+    /// when a kind or a time was understood in it. Those may be none.
+    pub name: String,
+    /// The range is one of the field's text, as that of `time`.
+    pub kind: Option<Found<FileKind>>,
+    pub time: Option<Found<Period>>,
+    is_field_blank: bool,
 }
 
-/// Whether the files to go on with are what `filter` lists for `text`.
-pub fn lists_recent(filter: Filter, text: &str) -> bool {
-    filter == Filter::Files && text.trim().is_empty()
+impl Asked {
+    /// What `text` asks for under `filter`. A kind and a time are understood only where files alone
+    /// are listed, the time by `times`.
+    pub fn new(filter: Filter, text: &str, times: &Times) -> Self {
+        let plain = Self::plain(filter, text);
+        if filter != Filter::Files {
+            return plain;
+        }
+        match understand(text, times) {
+            Understood {
+                kind: None,
+                time: None,
+                ..
+            } => plain,
+            Understood { name, kind, time } => Self {
+                name,
+                kind,
+                time,
+                ..plain
+            },
+        }
+    }
+
+    /// As [`Asked::new`], with nothing understood in `text`.
+    pub fn plain(filter: Filter, text: &str) -> Self {
+        Self {
+            filter,
+            name: text.to_string(),
+            kind: None,
+            time: None,
+            is_field_blank: text.trim().is_empty(),
+        }
+    }
+
+    /// Whether the file search is to be asked. Of the name only letters and digits count, of any
+    /// script.
+    pub fn asks_files(&self) -> bool {
+        let least = match self.filter {
+            Filter::All => MIN_LETTERS_IN_ALL,
+            Filter::Files => MIN_LETTERS_IN_FILES,
+            Filter::Apps | Filter::Actions => return false,
+        };
+        self.kind.is_some()
+            || self.time.is_some()
+            || self.name.chars().filter(|c| c.is_alphanumeric()).count() >= least
+    }
+
+    /// Whether the files to go on with are what is listed.
+    pub fn lists_recent(&self) -> bool {
+        self.filter == Filter::Files && self.is_field_blank
+    }
+
+    /// Whether the file search reads a word in the name; without one it finds every file.
+    pub fn has_word(&self) -> bool {
+        has_word(&self.name)
+    }
 }
 
 impl FileAnswer {
@@ -459,9 +515,10 @@ impl FileAnswer {
         self.times.span(self.only?).map(Only::Span)
     }
 
-    /// Whether it answers the newest request and this very text, for the files wanted now.
-    fn is_for(&self, query: &str) -> bool {
-        self.results.generation == self.newest && self.results.text == query && self.is_of_wanted()
+    /// Whether it answers the newest request and this very [`Asked::name`], for the files wanted
+    /// now.
+    fn is_for(&self, name: &str) -> bool {
+        self.results.generation == self.newest && self.results.text == name && self.is_of_wanted()
     }
 
     /// Whether it was made for the spans, the kind and the files wanted now, for whatever text.
@@ -471,12 +528,12 @@ impl FileAnswer {
             && self.results.only == self.wanted()
     }
 
-    /// Whether it was made for this very text and the spans and the kind wanted now, but for
+    /// Whether it was made for this very name and the spans and the kind wanted now, but for
     /// another period or mass: it stands in until the answer for the wanted ones is there. One made
     /// for a mass never does, as it lacks all other files.
-    fn is_of_other_choice(&self, query: &str) -> bool {
+    fn is_of_other_choice(&self, name: &str) -> bool {
         !matches!(self.results.only, Some(Only::Mass(_)))
-            && self.results.text == query
+            && self.results.text == name
             && self.results.spans == *self.times.spans()
             && self.results.kind == self.kind
             && self.results.only != self.wanted()
@@ -497,18 +554,18 @@ impl FileAnswer {
         self.only.or_else(of_results).map(FileHeading::Time)
     }
 
-    /// How many files match `query` in the period of `heading`, also those without a row; `None`
-    /// for the best match, for the files to go on with and until an answer for `query` is there, of
-    /// whatever choice of files but a mass. For the heading of the mass the number it was chosen
-    /// with.
-    pub fn count(&self, query: &str, heading: FileHeading) -> Option<usize> {
+    /// How many files match `name` ([`Asked::name`]) in the period of `heading`, also those without
+    /// a row; `None` for the best match, for the files to go on with and until an answer for `name`
+    /// is there, of whatever choice of files but a mass. For the heading of the mass the number it
+    /// was chosen with.
+    pub fn count(&self, name: &str, heading: FileHeading) -> Option<usize> {
         let period = match heading {
             FileHeading::Best | FileHeading::Recent => return None,
             FileHeading::Mass => return self.mass.as_ref().map(|mass| mass.count),
             FileHeading::Time(period) => period,
         };
         let counts = &self.results.counts;
-        let is_known = self.is_for(query) || self.is_of_other_choice(query);
+        let is_known = self.is_for(name) || self.is_of_other_choice(name);
         let span = self.times.span(period).filter(|_| is_known)?;
         counts.get(span).copied()
     }
@@ -528,14 +585,15 @@ impl FileAnswer {
     }
 }
 
-/// The files shown for `query` under `filter`, in the order of the answer, each with its score for
-/// `query`; among other matches only the first good ones. While `answer` is that of another request
-/// or text, those of its files that match `query` too, but none when it was made for other spans
-/// or another kind, or for another text and another choice of files. Of another choice for the same
-/// text, those that are wanted now; for a mass that is the row which stands for it.
-fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'a FileRow, Score)> {
-    let is_usable = answer.is_of_wanted() || answer.is_of_other_choice(query);
-    if !asks_files(filter, query) || !is_usable {
+/// The files shown for `asked`, in the order of the answer, each with its score for the name; among
+/// other matches only the first good ones. While `answer` is that of another request or name, those
+/// of its files that match this name too, but none when it was made for other spans or another
+/// kind, or for another name and another choice of files. Of another choice for the same name,
+/// those that are wanted now; for a mass that is the row which stands for it.
+fn file_rows<'a>(answer: &'a FileAnswer, asked: &Asked) -> Vec<(&'a FileRow, Score)> {
+    let name = &asked.name;
+    let is_usable = answer.is_of_wanted() || answer.is_of_other_choice(name);
+    if !asked.asks_files() || !is_usable {
         return Vec::new();
     }
     let wanted = answer.wanted();
@@ -547,17 +605,17 @@ fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'
         }
     };
     let rows = &answer.results.rows;
-    let scores = if answer.is_for(query) {
+    let scores = if answer.is_for(name) {
         rows.iter().map(|row| Some(row.score)).collect()
     } else {
         let paths: Vec<&Path> = rows.iter().map(|row| row.path.as_path()).collect();
-        score_paths(query, &paths)
+        score_paths(name, &paths)
     };
     let matching = rows.iter().zip(scores);
     let matching = matching
         .filter(|(row, _)| is_wanted(row))
         .filter_map(|(row, score)| Some((row, score?)));
-    if filter == Filter::All {
+    if asked.filter == Filter::All {
         let good = matching.filter(|(_, score)| score.is_good());
         good.take(MAX_FILES_IN_ALL).collect()
     } else {
@@ -565,27 +623,30 @@ fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'
     }
 }
 
-/// The tiles of [`file_rows`], in their order; while files alone are listed those after the first
-/// one by time, the newest first, but the files of one period or one mass alone all under it.
-fn file_tiles(answer: &FileAnswer, filter: Filter, query: &str) -> Vec<Tile> {
-    let is_alone = filter == Filter::Files;
+/// The tiles of [`file_rows`], in their order; while files alone are listed those after the best
+/// one by time, the newest first, but the files of one period or one mass alone all under it. For a
+/// name without a word none is the best.
+fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
+    let is_alone = asked.filter == Filter::Files;
     let without_mass = (!is_alone && answer.mass.is_some()).then(|| FileAnswer {
         mass: None,
         ..answer.clone()
     });
     let answer = without_mass.as_ref().unwrap_or(answer);
-    let mut files = file_rows(answer, filter, query);
+    let mut files = file_rows(answer, asked);
     let one_heading = answer.one_heading();
+    let best = usize::from(asked.has_word());
     if is_alone
         && one_heading.is_none()
-        && let Some((_, others)) = files.split_first_mut()
+        && let Some(others) = files.get_mut(best..)
     {
+        // For a name without a word this moves only files of an answer for another name.
         others.sort_by_key(|(row, _)| row.span);
     }
-    let heading = |place: usize, row: &FileRow| match (one_heading, place) {
-        (Some(heading), _) => heading,
-        (None, 0) => FileHeading::Best,
-        (None, _) => FileHeading::Time(answer.times.period(row.span)),
+    let heading = |place: usize, row: &FileRow| match one_heading {
+        Some(heading) => heading,
+        None if place < best => FileHeading::Best,
+        None => FileHeading::Time(answer.times.period(row.span)),
     };
     let files = files.into_iter().enumerate();
     let tile =
@@ -593,21 +654,21 @@ fn file_tiles(answer: &FileAnswer, filter: Filter, query: &str) -> Vec<Tile> {
     files.map(tile).collect()
 }
 
-/// The tiles `filter` lets through for `query` by `usage` at `now` (`Launcher::unix_now`), group
-/// after group: the good matches in rank order, the files of `answer`, the weak matches; for a
-/// blank query the most used and then every app, or every action in the order of `actions`, or
-/// the files of `answer` to go on with.
+/// The tiles for `asked` by `usage` at `now` (`Launcher::unix_now`), group after group: the good
+/// matches in rank order, the files of `answer`, the weak matches; for a blank field the most used
+/// and then every app, or every action in the order of `actions`, or the files of `answer` to go on
+/// with.
 pub fn tiles(
     snapshot: &Snapshot,
     actions: &[Action],
     answer: &FileAnswer,
     usage: &Usage,
-    filter: Filter,
-    query: &str,
+    asked: &Asked,
     now: u64,
 ) -> Vec<Tile> {
+    let name = &asked.name;
     let action_items: Vec<Item> = actions.iter().map(action_item).collect();
-    let (apps, action_items) = match filter {
+    let (apps, action_items) = match asked.filter {
         Filter::All => (&snapshot.items[..], &action_items[..]),
         Filter::Apps => (&snapshot.items[..], &[][..]),
         Filter::Actions => (&[][..], &action_items[..]),
@@ -624,21 +685,21 @@ pub fn tiles(
         },
         heading: None,
     };
-    if !query.trim().is_empty() {
-        let matches = rank::ranked(query, items, usage, now);
-        let prepared = Query::new(query);
+    if asked.asks_files() || !name.trim().is_empty() {
+        let matches = rank::ranked(name, items, usage, now);
+        let prepared = Query::new(name);
         let good = matches
             .partition_point(|item| score_prepared(&prepared, item).is_some_and(Score::is_good));
         let (good, weak) = matches.split_at(good);
         let good = good.iter().map(|item| tile(Group::Matches, item));
         let weak = weak.iter().map(|item| tile(Group::WeakMatches, item));
-        let files = file_tiles(answer, filter, query);
+        let files = file_tiles(answer, asked);
         return good.chain(files).chain(weak).collect();
     }
-    if filter == Filter::Actions {
+    if asked.filter == Filter::Actions {
         return items.map(|item| tile(Group::Actions, item)).collect();
     }
-    if lists_recent(filter, query) {
+    if asked.lists_recent() {
         let recent = answer.recent.files.iter().map(|file| &file.row);
         let heading = Some(FileHeading::Recent);
         return recent
@@ -734,16 +795,16 @@ fn action_item(action: &Action) -> Item {
     }
 }
 
-/// The line shown for `snapshot` when `filter` and `query` give `tiles` tiles; `None`: only the
-/// tiles show. While there is no list of apps it shows under the tiles of actions too. `files`
-/// counts only while files alone are listed.
+/// The line shown for `snapshot` when `asked` gives `tiles` tiles; `None`: only the tiles show.
+/// While there is no list of apps it shows under the tiles of actions too. `files` counts only
+/// while files alone are listed.
 pub fn state_line(
     snapshot: &Snapshot,
     files: FileState,
-    filter: Filter,
-    query: &str,
+    asked: &Asked,
     tiles: usize,
 ) -> Option<StateLine> {
+    let filter = asked.filter;
     if filter == Filter::Files {
         return match files {
             _ if tiles > 0 => None,
@@ -751,7 +812,7 @@ pub fn state_line(
             FileState::NotSetUp => None,
             FileState::Off => Some(StateLine::FilesOff),
             FileState::NoFolders => Some(StateLine::NoFolders),
-            _ if !asks_files(filter, query) => Some(StateLine::TypeForFiles),
+            _ if !asked.asks_files() => Some(StateLine::TypeForFiles),
             FileState::Reading => Some(StateLine::ReadingFolders),
             FileState::Ready => Some(StateLine::NoMatch(filter)),
         };
@@ -763,7 +824,7 @@ pub fn state_line(
         })
     } else if tiles > 0 {
         None
-    } else if filter == Filter::Actions && query.trim().is_empty() {
+    } else if filter == Filter::Actions && asked.is_field_blank {
         Some(StateLine::NoActions)
     } else {
         Some(StateLine::NoMatch(filter))
@@ -789,16 +850,15 @@ pub fn refresh_label(is_reading: bool) -> String {
 }
 
 /// `line`, what [`state_line`] gave for the same arguments, but for one that says nothing was found
-/// while `answer` is not yet that for `query`: files may still come.
+/// while `answer` is not yet that for `asked`: files may still come.
 pub fn settled_line(
     line: Option<StateLine>,
     files: FileState,
     answer: &FileAnswer,
-    filter: Filter,
-    query: &str,
+    asked: &Asked,
 ) -> Option<StateLine> {
     let answers = matches!(files, FileState::Reading | FileState::Ready);
-    let is_waiting = answers && asks_files(filter, query) && !answer.is_for(query);
+    let is_waiting = answers && asked.asks_files() && !answer.is_for(&asked.name);
     line.filter(|line| !(is_waiting && matches!(line, StateLine::NoMatch(_))))
 }
 
@@ -1163,6 +1223,49 @@ mod tests {
     use crate::service::fold::fold;
     use crate::service::score::score_file;
     use crate::service::tests::item;
+
+    // Those of the module for a plain text.
+
+    fn tiles(
+        snapshot: &Snapshot,
+        actions: &[Action],
+        answer: &FileAnswer,
+        usage: &Usage,
+        filter: Filter,
+        query: &str,
+        now: u64,
+    ) -> Vec<Tile> {
+        let asked = Asked::plain(filter, query);
+        super::tiles(snapshot, actions, answer, usage, &asked, now)
+    }
+
+    fn file_rows<'a>(
+        answer: &'a FileAnswer,
+        filter: Filter,
+        query: &str,
+    ) -> Vec<(&'a FileRow, Score)> {
+        super::file_rows(answer, &Asked::plain(filter, query))
+    }
+
+    fn state_line(
+        snapshot: &Snapshot,
+        files: FileState,
+        filter: Filter,
+        query: &str,
+        tiles: usize,
+    ) -> Option<StateLine> {
+        super::state_line(snapshot, files, &Asked::plain(filter, query), tiles)
+    }
+
+    fn settled_line(
+        line: Option<StateLine>,
+        files: FileState,
+        answer: &FileAnswer,
+        filter: Filter,
+        query: &str,
+    ) -> Option<StateLine> {
+        super::settled_line(line, files, answer, &Asked::plain(filter, query))
+    }
 
     fn action(id: &'static str, title: &'static str, on: Option<bool>) -> Action {
         Action {
@@ -2086,6 +2189,89 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_text_is_the_name_asked_for_as_it_is() {
+        let times = dated(&[]).times;
+        for (text, asks, has_word) in [
+            ("", false, false),
+            ("  ", false, false),
+            ("+-", false, true),
+            ("-/", false, false),
+            ("//", false, false),
+            ("report", true, true),
+            ("  the  invoice ", true, true),
+            ("\"pdf\" report", true, true),
+            ("«за вчора»", true, true),
+            (" pdf ", true, true),
+        ] {
+            let asked = Asked::new(Filter::Files, text, &times);
+            assert_eq!(asked, Asked::plain(Filter::Files, text), "{text:?}");
+            assert_eq!(
+                (&*asked.name, &asked.kind, &asked.time),
+                (text, &None, &None)
+            );
+            assert_eq!(asked.asks_files(), asks, "{text:?}");
+            assert_eq!(asked.has_word(), has_word, "{text:?}");
+            assert_eq!(asked.lists_recent(), text.trim().is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_phrase_asks_for_files_also_without_a_name() {
+        let times = dated(&[]).times;
+        let pdf = |range| {
+            Some(Found {
+                value: FileKind::Pdf,
+                range,
+            })
+        };
+        let yesterday = |range| {
+            Some(Found {
+                value: Period::Yesterday,
+                range,
+            })
+        };
+        for (text, name, kind, time) in [
+            ("pdf about the invoice", "invoice", pdf(0..3), None),
+            ("all pdf", "", pdf(4..7), None),
+            ("files from yesterday", "", None, yesterday(11..20)),
+            ("yesterday pdf +", "", pdf(10..13), yesterday(0..9)),
+        ] {
+            let asked = Asked::new(Filter::Files, text, &times);
+            assert_eq!(
+                (&*asked.name, &asked.kind, &asked.time),
+                (name, &kind, &time)
+            );
+            assert_eq!(asked.has_word(), !name.is_empty(), "{text}");
+            assert!(asked.asks_files() && !asked.lists_recent(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_phrase_is_understood_only_where_files_alone_are_listed() {
+        let times = dated(&[]).times;
+        let items = [
+            item("viewer", "PDF Report", &[]),
+            item("other", "Report", &[]),
+        ];
+        let snapshot = scanned(&items);
+        for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+            for text in ["pdf report", "all pdf", "files from yesterday"] {
+                let asked = Asked::new(filter, text, &times);
+                assert_eq!(asked, Asked::plain(filter, text), "{filter:?} {text}");
+                assert_eq!(asked.asks_files(), filter == Filter::All);
+            }
+            let asked = Asked::new(filter, "pdf report", &times);
+            let answer = FileAnswer::default();
+            let tiles = super::tiles(&snapshot, &[], &answer, &snapshot.usage, &asked, 100);
+            let expected: &[&str] = match filter {
+                Filter::Actions => &[],
+                _ => &["viewer"],
+            };
+            assert_eq!(keys(&tiles), expected, "{filter:?}");
+        }
+    }
+
+    #[test]
     fn a_text_asks_for_files_from_its_filters_number_of_letters() {
         for (text, all, files) in [
             ("", false, false),
@@ -2099,10 +2285,11 @@ mod tests {
             ("ящ", true, true),
             ("a 1", true, true),
         ] {
-            assert_eq!(asks_files(Filter::All, text), all, "{text:?}");
-            assert_eq!(asks_files(Filter::Files, text), files, "{text:?}");
-            assert!(!asks_files(Filter::Apps, text), "{text:?}");
-            assert!(!asks_files(Filter::Actions, text), "{text:?}");
+            let asks = |filter| Asked::plain(filter, text).asks_files();
+            assert_eq!(asks(Filter::All), all, "{text:?}");
+            assert_eq!(asks(Filter::Files), files, "{text:?}");
+            assert!(!asks(Filter::Apps), "{text:?}");
+            assert!(!asks(Filter::Actions), "{text:?}");
         }
         for (text, count) in [("r", 0), ("от", 1), ("re", 1)] {
             let name = format!("{text}.txt");
@@ -3174,6 +3361,92 @@ mod tests {
 
         let one = shown(&[], &dated(&DATED[..1]), Filter::Files, "report");
         assert_eq!(super::rows(&one, 3, None), [BEST, Row::File(0)]);
+    }
+
+    /// The answer to "all pdf" with the files of [`DATED`], the newest first.
+    fn all_pdf() -> FileAnswer {
+        let mut files = DATED;
+        let times = dated(&[]).times;
+        files.sort_by_key(|(_, period)| times.span(*period));
+        let mut answer = dated(&files);
+        answer.kind = Some(FileKind::Pdf);
+        let results = Arc::make_mut(&mut answer.results);
+        (results.text, results.kind) = (String::new(), answer.kind);
+        for row in &mut results.rows {
+            row.score = Score::NONE;
+        }
+        answer
+    }
+
+    /// The tiles of the files alone for `text`, read as a phrase.
+    fn for_phrase(answer: &FileAnswer, text: &str) -> Vec<Tile> {
+        let asked = Asked::new(Filter::Files, text, &answer.times);
+        let snapshot = scanned(&[]);
+        super::tiles(&snapshot, &[], answer, &snapshot.usage, &asked, 100)
+    }
+
+    #[test]
+    fn files_asked_for_without_a_name_all_stand_under_their_times() {
+        let mut answer = all_pdf();
+        let recent = RecentFile {
+            row: Arc::new(file("recent", "recent")),
+            reason: Reason::Changed,
+            moment: 1,
+        };
+        answer.recent = Arc::new(RecentFiles {
+            files: vec![recent],
+            ..RecentFiles::default()
+        });
+        let tiles = for_phrase(&answer, "all pdf");
+        let newest_first = [
+            "report 3", "report 6", "report 1", "report 5", "report 2", "report 4",
+        ];
+        assert_eq!(titles(&tiles), newest_first);
+        let expected = [
+            under(Period::Today),
+            Row::File(0),
+            Row::File(1),
+            under(Period::PastWeek),
+            Row::File(2),
+            Row::File(3),
+            under(NOVEMBER),
+            Row::File(4),
+            under(Period::NoDate),
+            Row::File(5),
+        ];
+        assert_eq!(rows(&tiles, 3, None), expected);
+        for blank in ["", "  "] {
+            assert_eq!(titles(&for_phrase(&answer, blank)), ["recent"]);
+        }
+
+        let week = of_period(wanting(&answer, Some(Period::PastWeek)), Period::PastWeek);
+        let expected = [under(Period::PastWeek), Row::File(0), Row::File(1)];
+        assert_eq!(rows(&for_phrase(&week, "all pdf"), 3, None), expected);
+
+        // The files of a name that was taken away since, the best first.
+        let mut named = dated(&DATED);
+        named.kind = Some(FileKind::Pdf);
+        Arc::make_mut(&mut named.results).kind = named.kind;
+        let kept = for_phrase(&outdated(named), "all pdf");
+        assert_eq!(titles(&kept), newest_first);
+        assert_eq!(kept[0].heading, Some(FileHeading::Time(Period::Today)));
+    }
+
+    #[test]
+    fn a_phrase_without_a_name_has_the_lines_of_a_text_that_asks_for_files() {
+        let listed = scanned(&[]);
+        let mut found = all_pdf();
+        Arc::make_mut(&mut found.results).rows.clear();
+        let asked = Asked::new(Filter::Files, "all pdf", &found.times);
+        let line = |files, answer: &FileAnswer| {
+            let line = super::state_line(&listed, files, &asked, 0);
+            super::settled_line(line, files, answer, &asked)
+        };
+        let no_match = Some(StateLine::NoMatch(Filter::Files));
+        assert_eq!(line(FileState::Ready, &found), no_match);
+        assert_eq!(line(FileState::Ready, &outdated(found.clone())), None);
+        let reading = Some(StateLine::ReadingFolders);
+        assert_eq!(line(FileState::Reading, &found), reading);
     }
 
     #[test]

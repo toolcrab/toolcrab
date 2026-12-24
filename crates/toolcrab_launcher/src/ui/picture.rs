@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui::{App, Context, Image, ImageFormat, RenderImage, Task, Window};
 
 use super::LauncherSection;
-use super::logic::{self, PANE_WIDTH, PICTURE_REST, TileKind};
+use super::logic::{PANE_WIDTH, PICTURE_REST, TileKind};
 use crate::service::files::preview::{NoPicture, Picture};
 use crate::service::files::search::FileRow;
 
@@ -69,7 +69,7 @@ impl LauncherSection {
     /// key: an opening shows no content of a file by itself. A package has none: the look for what
     /// is in the cloud sees only its outer folder, and a picture may download the files inside.
     fn wanted_picture(&self) -> Option<Version> {
-        let is_asked_for = logic::asks_files(self.filter, &self.query) || self.picture.has_moved;
+        let is_asked_for = self.asked().asks_files() || self.picture.has_moved;
         if !self.has_pane() || !is_asked_for {
             return None;
         }

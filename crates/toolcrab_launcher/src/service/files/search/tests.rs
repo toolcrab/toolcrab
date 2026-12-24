@@ -483,24 +483,16 @@ fn uses_order_only_files_of_equal_score() {
 }
 
 #[test]
-fn a_blank_text_is_answered_at_once_and_stops_the_search() {
-    let rig = Rig::new("search-blank", &["a"], &["a/one"]);
-    rig.ask("one");
-    let held = rig.ask_held(Stage::Searching, "on");
-    rig.search.ask("o", &Spans::default(), None);
+fn a_blank_text_alone_finds_every_file_the_newest_first() {
+    let (rig, spans) = dated("search-blank");
     rig.take_published();
     for blank in ["", " \t\n"] {
-        let generation = rig.search.ask(blank, &Spans::default(), None);
-        let results = rig.search.results();
-        assert_eq!((results.generation, &*results.text), (generation, blank));
-        assert!(results.rows.is_empty());
-        assert_eq!(rig.take_published(), [generation]);
+        let results = rig.ask_cut(blank, &spans, None);
+        assert_eq!(names(&results), ["one 3", "one 1", "one 2"]);
+        assert_eq!((&*results.text, &*results.counts), (blank, &[1, 2, 0][..]));
+        assert!(results.rows.iter().all(|row| row.score == Score::NONE));
+        assert_eq!(rig.take_published(), [results.generation]);
     }
-    assert!(lock(&rig.search.inner).waiting.is_none());
-    rig.search.probe.release();
-    let last = rig.ask("one").generation;
-    assert_eq!(rig.search.probe.searches(), [1, held, last]);
-    assert_eq!(rig.take_published(), [last]);
 }
 
 #[test]
@@ -635,9 +627,7 @@ fn an_answer_counts_all_and_gives_the_rows_asked_for() {
         assert_eq!(results.counts, all.counts, "{only}");
     }
     assert_eq!(rig.ask("one").counts, [3]);
-    rig.search.ask("", &spans, None);
-    let blank = rig.search.results();
-    assert_eq!((&blank.spans, &*blank.counts), (&spans, &[0, 0, 0][..]));
+    assert_eq!(rig.ask_cut("", &spans, None).counts, all.counts);
 }
 
 #[test]
@@ -787,8 +777,8 @@ fn without_a_word_a_span_alone_is_a_request_too() {
 }
 
 #[test]
-fn a_text_is_answered_at_once_exactly_when_the_search_reads_no_word_in_it() {
-    let rig = Rig::new("search-no-word", &["a"], &["a/one"]);
+fn a_text_finds_every_file_exactly_when_the_search_reads_no_word_in_it() {
+    let rig = Rig::new("search-no-word", &["a"], &["a/zzz"]);
     let mut builder = RootFilesBuilder::new("/r".into(), 9);
     builder.add([Found {
         path: "/r/zzz".into(),
@@ -814,12 +804,8 @@ fn a_text_is_answered_at_once_exactly_when_the_search_reads_no_word_in_it() {
         ("one", true),
         ("one/", true),
     ] {
-        let next = rig.search.newest.load(Ordering::Relaxed) + 1;
-        rig.search.probe.hold(Stage::Searching, next);
-        rig.search.ask(text, &Spans::default(), None);
-        let is_answered = rig.search.results().generation == next;
-        rig.search.probe.release();
-        assert_eq!(is_answered, !has_word, "{text:?}");
+        assert_eq!(super::has_word(text), has_word, "{text:?}");
+        assert_eq!(rig.ask(text).rows.is_empty(), has_word, "{text:?}");
 
         let (spans, opened) = (Spans::default(), HashSet::new());
         let found = find(&index, text, &spans, None, &opened, &|_| true, &|| true);
@@ -830,7 +816,7 @@ fn a_text_is_answered_at_once_exactly_when_the_search_reads_no_word_in_it() {
 #[test]
 fn a_newer_request_stops_one_without_a_word() {
     let (rig, spans) = of_two_kinds("search-no-word-newer");
-    for (only, kind) in [(None, PDF), (Some(Only::Span(0)), None)] {
+    for (only, kind) in [(None, None), (None, PDF), (Some(Only::Span(0)), None)] {
         rig.take_published();
         let next = rig.search.newest.load(Ordering::Relaxed) + 1;
         rig.search.probe.hold(Stage::Searching, next);
@@ -1124,14 +1110,15 @@ fn a_typed_text_stops_the_pick_which_is_not_done_again() {
 }
 
 #[test]
-fn a_blank_text_does_not_stop_the_pick() {
+fn a_text_without_a_word_stops_the_pick_too() {
     let rig = Rig::lately("recent-blank", &["a"], &["a/one"]);
     let held = rig.ask_recent_held(Stage::Picking);
-    rig.search.ask("", &Spans::default(), None);
+    let search = rig.search.ask("", &Spans::default(), None);
     rig.search.probe.release();
-    rig.search.probe.wait(Stage::PickEnded, held);
-    assert_eq!(rig.search.recent().generation, held);
-    assert_eq!(recent_names(&rig.search.recent()), ["one"]);
+    rig.search.probe.wait(Stage::Ended, search);
+    assert_eq!(names(&rig.search.results()), ["one"]);
+    assert!(!rig.search.probe.has_reached(Stage::Picked, held));
+    assert_ne!(rig.search.recent().generation, held);
 }
 
 #[test]

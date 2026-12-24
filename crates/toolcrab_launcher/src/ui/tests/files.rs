@@ -1534,7 +1534,7 @@ fn bar_id(period: Period, part: &str) -> &'static str {
 
 impl FileRig {
     fn bars(&mut self) -> Vec<strip::Bar> {
-        self.view(|view| strip::bars(&view.answer, view.filter, &view.query))
+        self.view(|view| strip::bars(&view.answer, &view.asked()))
     }
 
     /// The keys from the field to the first heading with a control: past the chips, the refresh

@@ -470,7 +470,7 @@ impl LauncherSection {
             (FileHeading::Mass, Some(mass)) => mass.name.clone(),
             _ => super::file_heading_name(heading, &locale),
         };
-        let count = self.answer.count(&self.query, heading);
+        let count = self.answer.count(&self.asked().name, heading);
         let label = match count {
             Some(count) => numbered(&name, count),
             None => name.clone(),
@@ -592,7 +592,7 @@ impl LauncherSection {
     /// the list.
     pub(super) fn has_strip(&self) -> bool {
         matches!(self.file_state, FileState::Reading | FileState::Ready)
-            && strip::shows_strip(self.filter, &self.query)
+            && strip::shows_strip(&self.asked())
     }
 
     /// Scrolls the strip back to the newest time.
@@ -609,7 +609,7 @@ impl LauncherSection {
     ) -> Option<AnyElement> {
         let has_strip = self.has_strip();
         let bars = match has_strip {
-            true => strip::bars(&self.answer, self.filter, &self.query),
+            true => strip::bars(&self.answer, &self.asked()),
             false => Vec::new(),
         };
         self.follow_bars(&bars, window, cx);
@@ -761,7 +761,7 @@ impl LauncherSection {
         times::today(self.model.read(cx).launcher.unix_now(), utc_offset)
     }
 
-    /// Asks for the files of the typed text if it asks for any, or for those to go on with where
+    /// Asks for the files that the field asks for, if any, or for those to go on with where
     /// they are listed. The last answer stays until the new one is there, so its files that match
     /// this text too do not blink.
     pub(super) fn ask_files(&mut self, cx: &App) {
@@ -771,7 +771,8 @@ impl LauncherSection {
             self.answer = FileAnswer::default();
             return;
         }
-        if logic::asks_files(self.filter, &self.query) {
+        let asked = self.asked();
+        if asked.asks_files() {
             // Untrimmed: the answer is known by its text too.
             let model = self.model.read(cx);
             let times = Times::at(model.launcher.unix_now(), utc_offset);
@@ -782,7 +783,7 @@ impl LauncherSection {
             self.answer.mass = self.answer.mass.take().filter(|_| is_same_day);
             self.answer.times = times;
             let (spans, wanted) = (self.answer.times.spans(), self.answer.wanted());
-            self.answer.newest = model.ask_files(&self.query, spans, wanted, self.answer.kind);
+            self.answer.newest = model.ask_files(&asked.name, spans, wanted, self.answer.kind);
         } else if self.wants_recent() {
             let model = self.model.read(cx);
             self.recent_index = model.index.clone();
@@ -791,7 +792,7 @@ impl LauncherSection {
     }
 
     fn wants_recent(&self) -> bool {
-        self.offers_recent && logic::lists_recent(self.filter, &self.query)
+        self.offers_recent && self.asked().lists_recent()
     }
 
     /// Takes whether files to go on with may be offered now, and lets go of those held when they

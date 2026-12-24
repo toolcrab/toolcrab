@@ -3,7 +3,7 @@
 
 use super::file_heading_name;
 use super::files::{numbered, only_these_label};
-use super::logic::{FileAnswer, FileHeading, Filter, asks_files};
+use super::logic::{Asked, FileAnswer, FileHeading, Filter};
 use super::times::Period;
 
 /// The height of a bar for one match beside one for more.
@@ -39,18 +39,18 @@ impl Bar {
     }
 }
 
-/// Whether the room of the strip is kept for `text` under `filter`, with bars or without: no row
-/// may move when an answer comes.
-pub fn shows_strip(filter: Filter, text: &str) -> bool {
-    filter == Filter::Files && asks_files(filter, text)
+/// Whether the room of the strip is kept for `asked`, with bars or without: no row may move when an
+/// answer comes.
+pub fn shows_strip(asked: &Asked) -> bool {
+    asked.filter == Filter::Files && asked.asks_files()
 }
 
-/// The bars for `query` under `filter`, the newest period first and `NoDate` last. Until the answer
-/// for `query` is there they are those of `answer`, whatever text and choice of files it was made
-/// for: a choice leaves out rows, but no count. None when it was made for other spans.
-pub fn bars(answer: &FileAnswer, filter: Filter, query: &str) -> Vec<Bar> {
+/// The bars for `asked`, the newest period first and `NoDate` last. Until the answer for it is
+/// there they are those of `answer`, whatever name and choice of files it was made for: a choice
+/// leaves out rows, but no count. None when it was made for other spans.
+pub fn bars(answer: &FileAnswer, asked: &Asked) -> Vec<Bar> {
     let results = &answer.results;
-    if !shows_strip(filter, query) || results.spans != *answer.times.spans() {
+    if !shows_strip(asked) || results.spans != *answer.times.spans() {
         return Vec::new();
     }
     let most = results.counts.iter().copied().max().unwrap_or(0);
@@ -129,6 +129,11 @@ mod tests {
         }
     }
 
+    /// The bars for a plain text.
+    fn bars(answer: &FileAnswer, filter: Filter, text: &str) -> Vec<Bar> {
+        super::bars(answer, &Asked::plain(filter, text))
+    }
+
     fn shown(answer: &FileAnswer) -> Vec<Bar> {
         bars(answer, Filter::Files, "report")
     }
@@ -141,11 +146,12 @@ mod tests {
     fn the_strip_has_its_room_where_files_alone_are_asked_for() {
         for filter in Filter::ALL {
             let is_files = filter == Filter::Files;
+            let shows_strip = |text| shows_strip(&Asked::plain(filter, text));
             for text in ["r", "report", " 7 ", "звіт"] {
-                assert_eq!(shows_strip(filter, text), is_files, "{filter:?} {text}");
+                assert_eq!(shows_strip(text), is_files, "{filter:?} {text}");
             }
             for text in ["", "  ", ".", "-/"] {
-                assert!(!shows_strip(filter, text), "{filter:?} {text}");
+                assert!(!shows_strip(text), "{filter:?} {text}");
             }
         }
     }
@@ -233,6 +239,19 @@ mod tests {
         }
         for filter in [Filter::All, Filter::Apps, Filter::Actions] {
             assert!(bars(&answer, filter, "report").is_empty(), "{filter:?}");
+        }
+    }
+
+    #[test]
+    fn a_phrase_without_a_name_word_has_the_strip_and_its_bars() {
+        let answer = answer(&COUNTS);
+        for text in ["all pdf", "files from yesterday"] {
+            let asked = Asked::new(Filter::Files, text, &answer.times);
+            assert!(!asked.has_word() && shows_strip(&asked), "{text}");
+            assert_eq!(super::bars(&answer, &asked), shown(&answer), "{text}");
+
+            let among_all = Asked::new(Filter::All, text, &answer.times);
+            assert!(!shows_strip(&among_all), "{text}");
         }
     }
 
