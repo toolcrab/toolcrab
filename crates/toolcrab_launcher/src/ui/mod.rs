@@ -481,9 +481,10 @@ pub struct LauncherSection {
     /// The focus of each bar in the strip of times as last drawn.
     bar_focus: Vec<(Period, FocusHandle)>,
     strip_scroll: ScrollHandle,
-    /// The bar last scrolled into view: the one with the keyboard, else the chosen one. While it
-    /// stays the same the user may scroll it away.
-    revealed_bar: Option<Period>,
+    /// The bar with the keyboard and the chosen one, as last drawn. While neither becomes another
+    /// bar the strip stays where the user scrolled it.
+    focused_bar: Option<Period>,
+    chosen_bar: Option<Period>,
     columns: usize,
     /// The rows the filter chips take at `width`.
     chip_rows: usize,
@@ -599,7 +600,8 @@ impl LauncherSection {
             heading_focus: Vec::new(),
             bar_focus: Vec::new(),
             strip_scroll: ScrollHandle::new(),
-            revealed_bar: None,
+            focused_bar: None,
+            chosen_bar: None,
             columns: layout.columns(width),
             chip_rows: logic::chip_rows(&widths, tokens::GAP, width),
             width: Rc::new(Cell::new(width)),
@@ -715,8 +717,11 @@ impl LauncherSection {
     }
 
     /// Shows `tiles` instead of those before, without the user's doing: holds the ones not seen at
-    /// their places and keeps the selection.
+    /// their places and keeps the selection. A tile that is selected only now was not moved to.
     fn replace_tiles(&mut self, tiles: Vec<Tile>, cx: &App) {
+        self.picture.has_moved &= !self.tiles.is_empty()
+            && !tiles.is_empty()
+            && !logic::selection_replaced(&self.tiles, self.selected, &tiles);
         let keys = logic::keys_to_hold(&self.tiles, self.selected, &tiles, self.columns);
         self.guard
             .hold_replaced(keys, cx.background_executor().now());
@@ -823,9 +828,8 @@ impl LauncherSection {
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
         let column = logic::column_of(self.rows.keys(), self.selected);
         self.column = column.unwrap_or(self.column);
-        let selected = logic::moved(self.rows.keys(), self.selected, self.column, step);
-        self.picture.has_moved |= selected != self.selected;
-        self.selected = selected;
+        self.selected = logic::moved(self.rows.keys(), self.selected, self.column, step);
+        self.picture.has_moved = true;
         match logic::row_of(self.rows.keys(), self.selected) {
             // The first heading shows with the first row.
             Some(0 | 1) => self.rows.to_top(),
@@ -1161,9 +1165,11 @@ impl LauncherSection {
             .child(button)
     }
 
-    /// Reads all folders again unless they are being read. The keyboard stays where it is: on the
-    /// field a second Enter would open the selected tile.
-    fn refresh(&self, cx: &mut Context<Self>) {
+    /// Reads all folders again unless they are being read, and asks again for a picture that did
+    /// not come. The keyboard stays where it is: on the field a second Enter would open the
+    /// selected tile.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.forget_no_picture(cx);
         self.model.update(cx, |model, cx| {
             // The button may be drawn from before the reading began.
             if !model.is_reading() {

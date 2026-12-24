@@ -280,7 +280,9 @@ impl LauncherSection {
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&whole)).build(window, cx)
             });
-        let has_cloud = file.is_cloud_only && tile.mass().is_none();
+        // Newer than the mark of the row.
+        let is_in_cloud = index == self.selected && self.is_picture_in_cloud(cx);
+        let has_cloud = is_in_cloud || file.is_cloud_only && tile.mass().is_none();
         let cloud = has_cloud.then(|| {
             let (mark, name) = (format!("{id}-cloud"), t!("launcher.section.in_cloud"));
             div()
@@ -299,8 +301,6 @@ impl LauncherSection {
                 })
         });
         let is_held = (self.guard).holds(&tile.key, cx.background_executor().now());
-        // Newer than the mark of the row.
-        let is_in_cloud = index == self.selected && self.is_picture_in_cloud(cx);
         let offer = logic::drag_offer(&tile, is_held).filter(|_| self.can_drag_out && !is_in_cloud);
         let dragged = offer.map(|(path, is_directory)| DraggedFile {
             path,
@@ -591,7 +591,7 @@ impl LauncherSection {
     /// Scrolls the strip back to the newest time.
     pub(super) fn strip_to_start(&mut self) {
         self.strip_scroll.set_offset(point(px(0.0), px(0.0)));
-        self.revealed_bar = None;
+        (self.focused_bar, self.chosen_bar) = (None, None);
     }
 
     /// The strip of times in its room, with a bar for each time that has matches.
@@ -722,8 +722,9 @@ impl LauncherSection {
     }
 
     /// Gives each of `bars` its focus, and scrolls the one that got the keyboard or was chosen into
-    /// view. When the bar with the keyboard went, the field gets it: else no key would reach the
-    /// section.
+    /// view. It scrolls to none when the keyboard leaves: a press on a bar takes it to the field,
+    /// and a bar that moved before the release would get no click. When the bar with the keyboard
+    /// went, the field gets it: else no key would reach the section.
     fn follow_bars(&mut self, bars: &[Bar], window: &mut Window, cx: &mut Context<Self>) {
         let mut known = std::mem::take(&mut self.bar_focus);
         let focused = known.iter().find(|(_, focus)| focus.is_focused(window));
@@ -739,12 +740,12 @@ impl LauncherSection {
             }
         }));
         let chosen = bars.iter().find(|bar| bar.is_chosen).map(|bar| bar.period);
-        let revealed = focused.filter(|period| place(*period).is_some()).or(chosen);
-        if revealed != self.revealed_bar {
-            self.revealed_bar = revealed;
-            if let Some(index) = revealed.and_then(place) {
-                self.strip_scroll.scroll_to_item(index);
-            }
+        let focused = focused.filter(|period| place(*period).is_some());
+        let got_keyboard = focused.filter(|_| focused != self.focused_bar);
+        let got_chosen = chosen.filter(|_| chosen != self.chosen_bar);
+        (self.focused_bar, self.chosen_bar) = (focused, chosen);
+        if let Some(index) = got_keyboard.or(got_chosen).and_then(place) {
+            self.strip_scroll.scroll_to_item(index);
         }
     }
 

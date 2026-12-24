@@ -9,19 +9,38 @@ use gpui::{App, Context, Image, ImageFormat, RenderImage, Task, Window};
 use super::LauncherSection;
 use super::logic::{self, PANE_WIDTH, PICTURE_REST, TileKind};
 use crate::service::files::preview::{NoPicture, Picture};
+use crate::service::files::search::FileRow;
+
+/// A file as it was when it was listed: once it changed, its picture is another one.
+#[derive(Clone, PartialEq, Eq)]
+struct Version {
+    path: PathBuf,
+    modified: Option<i64>,
+    size: Option<u64>,
+}
+
+impl Version {
+    fn of(file: &FileRow) -> Self {
+        Self {
+            path: file.path.clone(),
+            modified: file.modified,
+            size: file.size,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct PanePicture {
     /// The selected file when it may show its picture, as last drawn.
-    wanted: Option<PathBuf>,
+    wanted: Option<Version>,
     /// Runs until `wanted` stayed the same for [`PICTURE_REST`].
     rest: Option<Task<()>>,
     has_rested: bool,
     /// The file and the number of the newest request of this section.
-    asked: Option<(PathBuf, u64)>,
+    asked: Option<(Version, u64)>,
     held: Option<Held>,
-    /// Whether the user moved the selection since the text or the chip changed or the section
-    /// opened.
+    /// Whether the user pressed an arrow key, also one that led nowhere, since the text or the chip
+    /// changed, the section opened or another tile got selected by itself.
     pub(super) has_moved: bool,
 }
 
@@ -46,17 +65,19 @@ impl PanePicture {
 }
 
 impl LauncherSection {
-    /// The selected file when its picture is to be shown. Under a blank text that takes a move of
-    /// the selection: an opening shows no content of a file by itself.
-    fn wanted_picture(&self) -> Option<PathBuf> {
+    /// The selected file when its picture is to be shown. Under a blank text that takes an arrow
+    /// key: an opening shows no content of a file by itself. A package has none: the look for what
+    /// is in the cloud sees only its outer folder, and a picture may download the files inside.
+    fn wanted_picture(&self) -> Option<Version> {
         let is_asked_for = logic::asks_files(self.filter, &self.query) || self.picture.has_moved;
         if !self.has_pane() || !is_asked_for {
             return None;
         }
         let tile = self.tiles.get(self.selected)?;
         match &tile.kind {
-            TileKind::File(file) if !file.is_cloud_only && tile.mass().is_none() => {
-                Some(file.path.clone())
+            TileKind::File(file) => {
+                let has_none = file.is_cloud_only || file.is_package || tile.mass().is_some();
+                (!has_none).then(|| Version::of(file))
             }
             _ => None,
         }
@@ -74,7 +95,7 @@ impl LauncherSection {
             return None;
         };
         if self.picture.wanted.as_ref() != Some(&wanted) {
-            let is_asked = matches!(&self.picture.asked, Some((path, _)) if *path == wanted);
+            let is_asked = matches!(&self.picture.asked, Some((asked, _)) if *asked == wanted);
             self.picture.has_rested = false;
             self.picture.rest = (!is_asked).then(|| {
                 cx.spawn(async move |this, cx| {
@@ -91,7 +112,7 @@ impl LauncherSection {
             self.picture.release(Some(window), cx);
             let (side, scale) = (f64::from(PANE_WIDTH), f64::from(window.scale_factor()));
             let model = self.model.read(cx);
-            let generation = model.ask_picture(&wanted, side, side, scale);
+            let generation = model.ask_picture(&wanted.path, side, side, scale);
             self.picture.asked = Some((wanted, generation));
         }
         let answer = self.picture_answer(cx)?;
@@ -106,13 +127,28 @@ impl LauncherSection {
         held.decoded.clone()
     }
 
+    /// The answer to the newest request of this section, and the file that was for.
+    fn newest_answer(&self, cx: &App) -> Option<(&Version, Arc<Picture>)> {
+        let (asked, generation) = self.picture.asked.as_ref()?;
+        let answer = self.model.read(cx).picture()?;
+        let is_newest = (answer.generation, &answer.path) == (*generation, &asked.path);
+        is_newest.then_some((asked, answer))
+    }
+
     /// The answer to the newest request of this section, when that was for the selected file.
     fn picture_answer(&self, cx: &App) -> Option<Arc<Picture>> {
-        let (path, generation) = self.picture.asked.as_ref()?;
-        let answer = self.model.read(cx).picture()?;
-        let is_shown = self.picture.wanted.as_ref() == Some(path)
-            && (answer.generation, &answer.path) == (*generation, path);
-        is_shown.then_some(answer)
+        let (asked, answer) = self.newest_answer(cx)?;
+        (self.picture.wanted.as_ref() == Some(asked)).then_some(answer)
+    }
+
+    /// Lets go of an answer without a picture, so that the next frame begins the wait for a new
+    /// request. A picture stays.
+    pub(super) fn forget_no_picture(&mut self, cx: &mut Context<Self>) {
+        let answer = self.newest_answer(cx);
+        if answer.is_some_and(|(_, answer)| answer.image.is_err()) {
+            self.end_picture(None, cx);
+            cx.notify();
+        }
     }
 
     /// Whether the selected file turned out to be in the cloud, which its row does not tell.
@@ -142,7 +178,8 @@ impl LauncherSection {
     /// The file and the number of the newest request of this section.
     #[cfg(test)]
     pub(super) fn asked_picture(&self) -> Option<(PathBuf, u64)> {
-        self.picture.asked.clone()
+        let (asked, generation) = self.picture.asked.as_ref()?;
+        Some((asked.path.clone(), *generation))
     }
 
     #[cfg(test)]

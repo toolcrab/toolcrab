@@ -1844,6 +1844,61 @@ fn many_bars_stay_in_one_line_and_the_last_one_is_reached(cx: &mut TestAppContex
     );
 }
 
+impl FileRig {
+    /// Lists 28 times, chooses the first bar and takes the keyboard along the bars until that one
+    /// left the view; the last bar, which has the keyboard then.
+    #[track_caller]
+    fn leave_the_chosen_bar(&mut self) -> Period {
+        self.make_in_years(2070..2096);
+        self.list_many_times(28);
+        let (first, last) = (self.bars()[0].period, Period::Year(2070));
+        self.click_drawn(bar_id(first, ""));
+        self.wait("the first time", |rig| rig.is_answered(Some(first)));
+        let to_last = "tab ".repeat(Filter::ALL.len() + 1 + self.bars().len());
+        self.rig.keys(&to_last);
+        self.redraw();
+        assert!(!self.is_in_strip(first) && self.is_in_strip(last));
+        last
+    }
+
+    /// Whether the whole bar of `period` is in view.
+    fn is_in_strip(&mut self, period: Period) -> bool {
+        let bar = self.bounds(bar_id(period, "")).expect("drawn");
+        let room = self.strip();
+        bar.left() >= room.left() && bar.right() <= room.right()
+    }
+}
+
+#[gpui::test]
+fn a_press_moves_no_bar_so_its_release_chooses_the_one_under_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-press", &FEW_APPS, true, false, cx);
+    let last = rig.leave_the_chosen_bar();
+    assert!(!rig.rig.field_focused());
+    let bar = rig.bounds(bar_id(last, "")).unwrap();
+    rig.press(bar.center());
+    rig.redraw();
+    assert!(rig.rig.field_focused());
+    rig.release(bar.center());
+    assert_eq!(rig.only(), Some(last));
+}
+
+#[gpui::test]
+fn the_keyboard_that_leaves_the_strip_moves_no_bar(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-leave", &FEW_APPS, true, false, cx);
+    let last = rig.leave_the_chosen_bar();
+    let bar = rig.bounds(bar_id(last, ""));
+    rig.rig.keys("tab");
+    rig.redraw();
+    assert_eq!(rig.view(|view| view.focused_bar), None);
+    assert_eq!(rig.bounds(bar_id(last, "")), bar);
+
+    let first = rig.bars()[0].period;
+    let to_first = "shift-tab ".repeat(rig.bars().len());
+    rig.rig.keys(&to_first);
+    rig.redraw();
+    assert!(rig.is_in_strip(first), "it got the keyboard");
+}
+
 #[gpui::test]
 fn no_name_under_a_bar_is_cut_in_any_language(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-strip-names", &FEW_APPS, true, false, cx);
@@ -4081,7 +4136,7 @@ fn the_picture_is_asked_for_once_when_the_selection_rests(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn under_a_blank_text_a_picture_takes_a_move_of_the_selection(cx: &mut TestAppContext) {
+fn under_a_blank_text_a_picture_takes_an_arrow_key(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_with_pictures("launcher-picture-blank", cx);
     let reasons = [(Reason::Opened, 60), (Reason::Opened, 120)];
     rig.list_recent(reasons);
@@ -4089,9 +4144,6 @@ fn under_a_blank_text_a_picture_takes_a_move_of_the_selection(cx: &mut TestAppCo
     rig.pass(LONG);
     rig.assert_no_picture();
 
-    rig.rig.keys("up");
-    rig.pass(LONG);
-    assert_eq!(rig.asked(), None, "nothing moved");
     rig.rig.keys("down");
     assert_eq!(rig.asked(), None);
     rig.pass(logic::PICTURE_REST);
@@ -4237,4 +4289,165 @@ fn the_main_window_asks_for_no_picture(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_popover_asks_for_no_picture(cx: &mut TestAppContext) {
     asks_for_no_picture("launcher-picture-popover", Presentation::Popover, cx);
+}
+
+impl FileRig {
+    /// Changes the file `name` on the disk and leaves its place in the list.
+    fn rewrite(&self, name: &str, content: &str) {
+        let path = self.dir.join("docs").join(name);
+        let date = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, content).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(date).unwrap();
+    }
+
+    fn selected_size(&mut self) -> Option<u64> {
+        self.view(|view| match &view.tiles[view.selected].kind {
+            TileKind::File(file) => file.size,
+            _ => None,
+        })
+    }
+
+    /// Clicks refresh and waits for the answer that comes after the reading.
+    #[track_caller]
+    fn refresh_and_wait(&mut self) {
+        let newest = self.newest();
+        self.click_refresh();
+        self.wait("the answer after the reading", |rig| {
+            rig.newest() > newest && rig.is_answered(None) && !rig.looks_reading()
+        });
+        self.settle();
+    }
+}
+
+#[gpui::test]
+fn a_file_that_changed_gets_a_new_picture_and_one_that_did_not_keeps_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-changed", cx);
+    let first = rig.show_first_picture();
+    let calls = rig.called(FileCall::Picture).len();
+    rig.refresh_and_wait();
+    rig.pass(LONG);
+    assert!(Arc::ptr_eq(&rig.drawn_picture().0, &first.0));
+    assert_eq!(rig.called(FileCall::Picture).len(), calls, "the same file");
+
+    rig.rewrite(NEW, "more");
+    (rig.rig.system).set(|world| world.file_held = Some(FileCall::Picture));
+    rig.refresh_and_wait();
+    assert_eq!((rig.selected(), rig.selected_size()), (NEW.into(), Some(4)));
+    rig.pass(logic::PICTURE_REST);
+    assert!(rig.bounds(PANE_ICON).is_some());
+    // Looked at before the new one comes: the bytes of the test are the same, and so is their id.
+    assert_eq!(rig.kept(&first), (false, false));
+    rig.answer(|_| ());
+    let second = rig.wait_picture(NEW);
+    assert!(!Arc::ptr_eq(&first.0, &second.0));
+    assert_eq!(rig.called(FileCall::Picture)[calls..], [NEW]);
+}
+
+#[gpui::test]
+fn a_refresh_asks_again_for_a_picture_that_did_not_come(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-again", cx);
+    let in_cloud = Some(t!("launcher.section.in_cloud"));
+    (rig.rig.system).set(|world| world.file_in_cloud = Some(Ok(true)));
+    rig.list_two_times();
+    rig.pass(logic::PICTURE_REST);
+    assert!(!rig.wait_answer());
+    assert_eq!(rig.pane_text().unwrap().1, in_cloud);
+    let calls = rig.called(FileCall::Picture).len();
+
+    (rig.rig.system).set(|world| world.file_in_cloud = Some(Ok(false)));
+    rig.pass(LONG);
+    assert_eq!(rig.pane_text().unwrap().1, in_cloud, "nobody asked");
+    rig.click_refresh();
+    assert_ne!(rig.pane_text().unwrap().1, in_cloud);
+    rig.pass(logic::PICTURE_REST);
+    rig.wait_picture(NEW);
+    assert_ne!(rig.pane_text().unwrap().1, in_cloud);
+    assert_eq!(rig.called(FileCall::Picture)[calls..], [NEW]);
+}
+
+#[gpui::test]
+fn a_file_that_comes_first_by_itself_shows_no_picture_until_an_arrow_key(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-came", cx);
+    rig.list_offered();
+    rig.rig.keys("down up");
+    rig.pass(logic::PICTURE_REST);
+    rig.wait_picture(REPORTS[0]);
+    let calls = rig.called(FileCall::Picture).len();
+
+    rig.make_offered("Newer.txt");
+    rig.read_quietly();
+    rig.wait_titles(&["Newer.txt", REPORTS[0], REPORTS[1]]);
+    assert_eq!(rig.selected(), "Newer.txt");
+    rig.pass(LONG);
+    rig.assert_no_picture();
+    rig.rig.keys("up");
+    rig.pass(logic::PICTURE_REST);
+    rig.wait_picture("Newer.txt");
+    assert_eq!(rig.called(FileCall::Picture)[calls..], ["Newer.txt"]);
+}
+
+#[gpui::test]
+fn an_arrow_key_shows_the_picture_of_the_only_file_but_not_of_a_later_one(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-only", cx);
+    std::fs::remove_file(rig.dir.join("docs").join(REPORTS[1])).unwrap();
+    rig.read_quietly();
+    rig.set_days(1);
+    rig.rig.click_chip(Filter::Files);
+    rig.wait_titles(&REPORTS[..1]);
+    rig.settle();
+    rig.pass(LONG);
+    rig.assert_no_picture();
+    rig.rig.keys("down");
+    rig.pass(logic::PICTURE_REST);
+    rig.wait_picture(REPORTS[0]);
+    assert_eq!(rig.called(FileCall::Picture), [REPORTS[0]]);
+
+    std::fs::remove_file(rig.dir.join("docs").join(REPORTS[0])).unwrap();
+    rig.read_quietly();
+    rig.wait_titles(&[]);
+    rig.rig.keys("down");
+    rig.make_offered("Newer.txt");
+    rig.read_quietly();
+    rig.wait_titles(&["Newer.txt"]);
+    rig.pass(LONG);
+    rig.assert_no_picture();
+}
+
+#[gpui::test]
+fn a_package_has_no_picture(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-package", cx);
+    rig.list_two_times();
+    let view = rig.rig.view.clone();
+    view.update(&mut rig.rig.window, |view, cx| {
+        if let TileKind::File(file) = &mut view.tiles[1].kind {
+            Arc::make_mut(file).is_package = true;
+        }
+        cx.notify();
+    });
+    rig.rig.keys("down");
+    assert_eq!(rig.selected(), REPORTS[0]);
+    rig.pass(LONG);
+    rig.assert_no_picture();
+    assert!(rig.bounds(PANE_ICON).is_some());
+}
+
+#[gpui::test]
+fn the_row_of_a_file_found_in_the_cloud_has_the_mark_while_selected(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-picture-mark", cx);
+    rig.show_first_picture();
+    (rig.rig.system).set(|world| world.file_in_cloud = Some(Ok(true)));
+    let files = [NEW, REPORTS[0], REPORTS[1]];
+    let marks = |rig: &mut FileRig| files.map(|name| rig.drawn(name, "-cloud").is_some());
+    let rows = |rig: &mut FileRig| files.map(|name| rig.drawn(name, "").expect("drawn"));
+    let before = rows(&mut rig);
+    rig.rig.keys("down");
+    assert_eq!(marks(&mut rig), [false; 3]);
+    rig.pass(logic::PICTURE_REST);
+    assert!(!rig.wait_answer());
+    assert_eq!(marks(&mut rig), [false, true, false]);
+    assert_eq!(rows(&mut rig), before);
+    rig.rig.keys("down");
+    assert_eq!(marks(&mut rig), [false; 3]);
+    assert_eq!(rows(&mut rig), before);
 }
