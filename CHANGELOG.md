@@ -53,6 +53,20 @@ pre-release.
   app (Settings → Launcher; none by default), and closes it again; `toolcrab launcher_window open`
   and `close` do it from a terminal. With several displays it opens on the one under the pointer on
   a Mac and in an X11 session, and on the primary one on Windows and in a Wayland session.
+- Launcher (macOS): you can drag a file, a folder or a package from its row into another app, such
+  as Finder, Mail or a chat. Escape ends the drag while it is still inside the window. A file that
+  is still in the cloud and a row that stands for many files cannot be dragged.
+- Launcher: when you type under Files, a strip of bars above the list shows when the matching files
+  are from: one bar for each time that has matches, a taller one for more. A click on a bar, or
+  Enter or Space on it, lists the best matches of that time alone; the same bar again lists all
+  times. The strip scrolls sideways, and Tab goes from bar to bar.
+- Launcher: under Files the launcher window shows the selected file on the right: its name, its date
+  and size, and a large picture once the selection rests for a moment. On a Mac the picture comes
+  from Quick Look: an image, a page of a PDF, a still of a video or a document. On Linux it shows
+  only when the system already has one, and on Windows there is only the icon of the file's kind.
+  Before you type, no picture shows until you press an arrow key. A file that is still in the cloud
+  has none, as a picture would download it, and neither has a package or a row that stands for many
+  files.
 
 ### Fixed
 
