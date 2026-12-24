@@ -103,6 +103,20 @@ impl Disk for FakeDisk {
         roots::plan(chosen, self.get(|world| world.home.clone()).as_deref())
     }
 
+    fn is_gone(&self, file: &Path, root: &Path, device: Option<u64>) -> bool {
+        let name = name(root);
+        self.wait_while(|world| world.stuck_looks.contains(&name.as_str()));
+        let (is_unusable, now) = self.get(|world| {
+            let mut all = world.unusable.iter();
+            (all.any(|(folder, _)| *folder == name), world.device)
+        });
+        // The real disk is asked with its own number: that of the test stands for it.
+        let real = std::fs::metadata(root)
+            .ok()
+            .and_then(|root| roots::device(&root));
+        !is_unusable && device == Some(now) && RealDisk.is_gone(file, root, real)
+    }
+
     fn guarded(&self) -> Vec<PathBuf> {
         self.get(|world| world.guarded.clone())
     }
@@ -126,6 +140,14 @@ impl Disk for FakeDisk {
 pub(crate) fn quick_files(disk: FakeDisk) -> Files {
     Files {
         quick: Duration::MAX,
+        ..Files::new(Box::new(disk))
+    }
+}
+
+/// A service that counts no folder as quick to read, however fast the computer is.
+pub(crate) fn slow_files(disk: FakeDisk) -> Files {
+    Files {
+        quick: Duration::ZERO,
         ..Files::new(Box::new(disk))
     }
 }
@@ -481,19 +503,35 @@ fn a_refresh_reads_what_is_old_and_a_forced_one_everything() {
 }
 
 #[test]
-fn a_quick_folder_is_read_on_every_refresh_but_the_first_time_does_not_count() {
+fn a_quick_folder_is_read_on_every_refresh_from_its_first_reading() {
     let mut rig = Rig::new("files-quick", LONG, &["a/x"]);
     rig.idle().quick = Duration::MAX;
     rig.read(&["a"]);
-    rig.refresh();
-    assert_eq!(rig.take_walks().len(), 1);
-    rig.files.refresh_now();
-    rig.settle();
     assert_eq!(rig.take_walks().len(), 1);
     rig.add("a/new");
     rig.refresh();
     assert_eq!(rig.take_walks().len(), 1);
     assert_eq!(rig.names(), ["new", "x"]);
+}
+
+#[test]
+fn a_folder_whose_first_reading_was_slow_is_read_again_only_when_it_is_old() {
+    let quick = Duration::from_millis(50);
+    let mut rig = Rig::new("files-slow", LONG, &["a/x"]);
+    rig.idle().quick = quick;
+    // As long as a privacy dialog holds it.
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.choose(&["a"]);
+    rig.wait_standing("a");
+    thread::sleep(quick);
+    rig.disk.release();
+    rig.settle();
+    rig.take_walks();
+    rig.refresh();
+    assert!(rig.take_walks().is_empty());
+    rig.disk.set(|world| world.clock = FRESH.as_secs() + 1);
+    rig.refresh();
+    assert_eq!(rig.take_walks().len(), 1);
 }
 
 #[test]
@@ -680,6 +718,64 @@ fn a_folder_that_cannot_be_used_keeps_its_files() {
     rig.refresh();
     assert_eq!(rig.states(), [Ready]);
     assert_eq!(rig.take_walks().len(), 1);
+}
+
+#[test]
+fn a_file_is_deleted_only_when_its_folder_is_there_on_the_same_disk() {
+    let rig = Rig::new("files-deleted", LONG, &["a/x", "a/y", "b/z"]);
+    let (gone, there) = (rig.dir.join("a/x"), rig.dir.join("a/y"));
+    rig.remove("a/x");
+    assert!(!rig.files.is_deleted(&gone), "no folder is chosen");
+    rig.add("a/x");
+    rig.read(&["a"]);
+    rig.remove("a/x");
+    assert!(rig.files.is_deleted(&gone));
+    assert!(!rig.files.is_deleted(&there));
+    assert!(!rig.files.is_deleted(&rig.dir.join("b/none")), "not chosen");
+
+    // The empty mount point of a share that is away.
+    rig.disk.set(|world| world.device = 1);
+    assert!(!rig.files.is_deleted(&gone));
+    rig.disk.set(|world| world.device = 0);
+    assert!(rig.files.is_deleted(&gone));
+
+    std::fs::remove_dir_all(rig.dir.join("a")).unwrap();
+    assert!(!rig.files.is_deleted(&gone));
+    assert!(!rig.files.is_deleted(&there));
+}
+
+#[test]
+fn a_file_of_an_inner_folder_is_deleted_only_when_that_one_is_there_too() {
+    let rig = Rig::new("files-deleted-inner", LONG, &["a/node_modules/x", "a/y"]);
+    // A walk of the outer folder does not enter the inner one.
+    rig.read(&["a", "a/node_modules"]);
+    assert_eq!(rig.states(), [Ready, Ready]);
+    let gone = rig.dir.join("a/node_modules/x");
+    rig.remove("a/node_modules/x");
+    assert!(rig.files.is_deleted(&gone));
+    rig.disk
+        .set(|world| world.unusable = vec![("node_modules", NotConnected)]);
+    assert!(!rig.files.is_deleted(&gone));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_nowhere_is_no_deleted_file() {
+    let rig = Rig::new("files-deleted-link", LONG, &["a/x"]);
+    toolcrab_core::testing::symlink(rig.dir.join("away"), rig.dir.join("a/link"));
+    rig.read(&["a"]);
+    assert!(!rig.files.is_deleted(&rig.dir.join("a/link")));
+}
+
+#[test]
+fn a_folder_that_does_not_answer_has_no_deleted_files_and_holds_nobody_up() {
+    let rig = Rig::new("files-deleted-stuck", SHORT, &["a/x"]);
+    rig.read(&["a"]);
+    rig.remove("a/x");
+    rig.disk.set(|world| world.stuck_looks = vec!["a"]);
+    assert!(!rig.files.is_deleted(&rig.dir.join("a/x")));
+    rig.disk.release();
+    assert!(rig.files.is_deleted(&rig.dir.join("a/x")));
 }
 
 #[test]

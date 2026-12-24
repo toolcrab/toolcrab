@@ -788,14 +788,7 @@ fn each_opening_reads_a_quick_folder_again_and_none_without_the_search(cx: &mut 
     let docs = rig.dir.join("docs");
     let walks = |rig: &FileRig| rig.disk.get(|world| world.walks.len());
     let calls = |rig: &FileRig| rig.disk.get(|world| (world.looks, world.plans));
-    // How long the very first reading took does not count, so the folder is not quick yet.
-    let before = (walks(&rig), calls(&rig).1);
-    rig.rig.reopen();
-    rig.wait("the look at the folder", |rig| calls(rig).1 > before.1);
-    rig.settle();
-    assert_eq!(walks(&rig), before.0, "neither old nor quick");
-    rig.age_folders();
-    for opening in ["old", "quick"] {
+    for opening in ["the first opening", "the next one"] {
         let before = walks(&rig);
         rig.rig.reopen();
         rig.wait(opening, |rig| walks(rig) == before + 1);

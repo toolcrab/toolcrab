@@ -3,7 +3,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use toolcrab_core::testing::{TempDir, capture_logs, logged};
 
 use super::super::roots::FolderState;
-use super::super::service::tests::FakeDisk;
+use super::super::service::tests::{FakeDisk, slow_files};
 use super::super::{Found, RootFilesBuilder};
 use super::*;
 use crate::service::launcher::tests::{FakeSystem, wait_for};
@@ -83,7 +83,7 @@ impl Rig {
     fn new(name: &str, chosen: &[&str], paths: &[&str]) -> Self {
         let (system, disk) = (FakeSystem::new(&[]), FakeDisk::default());
         let launcher = Arc::new(Launcher::new(Box::new(system.clone())));
-        let files = Arc::new(Files::new(Box::new(disk.clone())));
+        let files = Arc::new(slow_files(disk.clone()));
         let rig = Self {
             search: Arc::new(FileSearch::new(launcher.clone(), files.clone())),
             launcher,

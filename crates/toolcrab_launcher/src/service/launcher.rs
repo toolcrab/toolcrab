@@ -5,7 +5,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -84,9 +84,10 @@ pub enum OpenError {
     NotListed { key: String },
     /// The system did not start it; `reason` is the system's text.
     Failed { title: String, reason: String },
-    /// The file is not there any more.
+    /// The file was deleted.
     FileGone,
-    /// The system neither opened the file nor showed it in its folder.
+    /// The system neither opened the file nor showed it in its folder, or the file was not found
+    /// and may be on a disk that is not connected.
     FileFailed,
 }
 
@@ -139,6 +140,7 @@ pub struct Snapshot {
 }
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
+type IsDeleted = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 
 enum Job {
     Scan,
@@ -176,6 +178,8 @@ pub struct Launcher {
     /// the last one wrote. Never taken by a caller.
     file: Mutex<()>,
     on_change: Mutex<Option<OnChange>>,
+    /// [`Launcher::tell_deleted_by`].
+    is_deleted: OnceLock<IsDeleted>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -191,6 +195,7 @@ impl Launcher {
             inner: Mutex::default(),
             file: Mutex::default(),
             on_change: Mutex::default(),
+            is_deleted: OnceLock::new(),
         }
     }
 
@@ -212,6 +217,15 @@ impl Launcher {
     /// change of the usage (on the service thread), and at a stop (on the caller's).
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *lock(&self.on_change) = Some(Arc::new(callback));
+    }
+
+    /// Sets, once, what tells whether a file that was not found is known to be deleted. Without it
+    /// none is. It runs on the thread of the file, so it may wait for the disk.
+    pub(crate) fn tell_deleted_by(
+        &self,
+        is_deleted: impl Fn(&Path) -> bool + Send + Sync + 'static,
+    ) {
+        let _ = self.is_deleted.set(Box::new(is_deleted));
     }
 
     /// Asks for a new scan when the list is older than [`FRESH`] or no scan has succeeded.
@@ -273,7 +287,7 @@ impl Launcher {
     /// its folder. Only for the user's own click or Enter, never for a command.
     ///
     /// Waits for no scan and no other opening. A success is counted under [`file_key`] soon after
-    /// the result; a file that is gone leaves the usage.
+    /// the result; a file known to be deleted leaves the usage.
     pub fn open_file(self: &Arc<Self>, path: &Path) -> FileOpening<FileOpened> {
         self.on_file_thread(path, |launcher, run, path| {
             let runs = launcher.look_at_file(run, path)?;
@@ -298,8 +312,8 @@ impl Launcher {
         })
     }
 
-    /// Shows the file at `path` in the file manager; not counted as a use. A file that is gone
-    /// leaves the usage.
+    /// Shows the file at `path` in the file manager; not counted as a use. A file known to
+    /// be deleted leaves the usage.
     pub fn reveal(self: &Arc<Self>, path: &Path) -> FileOpening<()> {
         self.on_file_thread(path, |launcher, run, path| {
             launcher.look_at_file(run, path)?;
@@ -364,6 +378,11 @@ impl Launcher {
         match self.system.file_runs(path) {
             Ok(runs) => Ok(runs),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let is_deleted = self.is_deleted.get().is_some_and(|tells| tells(path));
+                if !is_deleted {
+                    log::warn!("a file was not found, but it may not be deleted");
+                    return Err(OpenError::FileFailed);
+                }
                 if let Some(key) = file_key(path) {
                     self.send(run, Job::Forget(key));
                 }
@@ -587,6 +606,8 @@ pub(crate) mod tests {
         pub file_calls: Vec<(FileCall, PathBuf)>,
         /// Such a call that began does not end.
         pub file_held: Option<FileCall>,
+        /// A file that is not found may be on a disk that is away.
+        pub disk_away: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -713,6 +734,7 @@ pub(crate) mod tests {
             let (sender, jobs) = mpsc::channel();
             sender.send(Job::Scan).unwrap();
             let launcher = Launcher::new(Box::new(system));
+            launcher.tell_deleted_by(|_| true);
             *lock(&launcher.inner) = Inner {
                 snapshot: Arc::new(Snapshot {
                     loading: true,
@@ -754,6 +776,9 @@ pub(crate) mod tests {
                 system,
                 dir: TempDir::new(name),
             };
+            let system = rig.system.clone();
+            rig.launcher
+                .tell_deleted_by(move |_| !system.get(|world| world.disk_away));
             rig.launcher.start(rig.file()).unwrap();
             rig
         }
@@ -1129,6 +1154,24 @@ pub(crate) mod tests {
             assert_eq!(rig.count(KEY), 0);
             assert!(rig.count("file:/docs/other") > 0);
         }
+    }
+
+    #[test]
+    fn a_file_whose_disk_is_away_fails_and_keeps_its_usage() {
+        let rig = Rig::ready("launcher-file-away");
+        rig.open_file(FILE).unwrap();
+        wait_for("the saved count", || rig.saved().get(KEY).is_some());
+        rig.file_calls();
+        rig.system.set(|world| {
+            world.file_runs = Some(Err(io::ErrorKind::NotFound.into()));
+            world.disk_away = true;
+        });
+        assert_eq!(rig.open_file(FILE), Err(OpenError::FileFailed));
+        assert_eq!(rig.reveal(FILE), Err(OpenError::FileFailed));
+        assert_eq!(rig.file_calls(), [FileCall::Look, FileCall::Look]);
+        rig.settle();
+        assert_eq!(rig.count(KEY), 1);
+        assert!(rig.saved().get(KEY).is_some());
     }
 
     #[test]

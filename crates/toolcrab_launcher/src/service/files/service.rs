@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -31,6 +31,9 @@ pub trait Disk: Send + Sync {
     fn look(&self, chosen: &Path) -> Look;
     /// [`roots::plan`] with the user's home folder; may block for ever.
     fn plan(&self, chosen: &[(PathBuf, Look)]) -> Plan;
+    /// Whether `file` is not there while the folder `root` is, on the disk `device`
+    /// ([`roots::device`]); may block for ever. False when the disk does not tell.
+    fn is_gone(&self, file: &Path, root: &Path, device: Option<u64>) -> bool;
     /// The folders for which the system asks the user before it lets the app read them. Reads
     /// nothing.
     fn guarded(&self) -> Vec<PathBuf>;
@@ -51,6 +54,13 @@ impl Disk for RealDisk {
 
     fn plan(&self, chosen: &[(PathBuf, Look)]) -> Plan {
         roots::plan(chosen, std::env::home_dir().as_deref())
+    }
+
+    fn is_gone(&self, file: &Path, root: &Path, device: Option<u64>) -> bool {
+        // The item itself: a link whose target is away is there.
+        std::fs::symlink_metadata(file).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            && std::fs::metadata(root)
+                .is_ok_and(|root| root.is_dir() && roots::device(&root) == device)
     }
 
     fn guarded(&self) -> Vec<PathBuf> {
@@ -109,8 +119,8 @@ struct Folder {
 #[derive(Clone, Copy)]
 struct Walked {
     at: SystemTime,
-    /// `None` for the first walk: its time can hold that of a privacy dialog.
-    took: Option<Duration>,
+    /// With the time of a privacy dialog, which can only make a quick folder count as slow.
+    took: Duration,
 }
 
 impl Folder {
@@ -175,7 +185,7 @@ impl Folder {
         let is_old = now
             .duration_since(walked.at)
             .map_or(true, |age| age > FRESH);
-        has_new_room || is_old || walked.took.is_some_and(|took| took < quick)
+        has_new_room || is_old || walked.took < quick
     }
 }
 
@@ -441,6 +451,42 @@ impl Files {
             }
         };
         inner.folders.iter().map(status).collect()
+    }
+
+    /// Whether `file`, which was not found, is known to be deleted: each chosen folder that holds it
+    /// is there and on the same disk as at its last reading. False when that is not known, as for
+    /// a disk that is not connected. Unlike the other methods it waits for the disk, up to the
+    /// time after which a folder counts as not answering.
+    pub(crate) fn is_deleted(self: &Arc<Self>, file: &Path) -> bool {
+        let holders: Option<Vec<_>> = (lock(&self.inner).folders.iter())
+            // The files of one read with another are in the part of the other.
+            .filter(|folder| folder.read_with().is_none())
+            .filter(|folder| {
+                let root = folder.root.as_ref().map(|root| &root.path);
+                file.starts_with(&folder.chosen) || root.is_some_and(|root| file.starts_with(root))
+            })
+            .map(|folder| {
+                folder.walked?;
+                Some((folder.root.as_ref()?.path.clone(), folder.device))
+            })
+            .collect();
+        let Some(holders) = holders.filter(|holders| !holders.is_empty()) else {
+            return false;
+        };
+        let (files, file) = (self.clone(), file.to_path_buf());
+        let (answer, answered) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("file-gone".into())
+            .spawn(move || {
+                walk::forbid_downloads();
+                let is_gone =
+                    (holders.iter()).all(|(root, device)| files.disk.is_gone(&file, root, *device));
+                let _ = answer.send(is_gone);
+            });
+        if let Err(error) = thread {
+            log::error!("no thread to look for a file: {error}");
+        }
+        answered.recv_timeout(self.silence).unwrap_or(false)
     }
 
     /// Sets the one callback that runs when [`Files::index`] or [`Files::folders`] changed, on the
@@ -1058,10 +1104,7 @@ impl Files {
                 } => {
                     folder.state = FolderState::Ready;
                     folder.device = device;
-                    folder.walked = Some(Walked {
-                        at: now,
-                        took: (!is_first).then_some(took),
-                    });
+                    folder.walked = Some(Walked { at: now, took });
                     inner.index = Arc::new(index.with_part(Arc::new(files)));
                     inner.drop_parts();
                 }

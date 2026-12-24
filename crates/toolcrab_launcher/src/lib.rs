@@ -139,6 +139,11 @@ impl LauncherFeature {
             .with_on_places(move |places| outside.forget_files_outside(places))
             .with_on_removed(move |removed, kept| under.forget_files_under(removed, kept));
         let files = Arc::new(files);
+        // Weak: the files hold the launcher.
+        let weak = Arc::downgrade(&files);
+        launcher.tell_deleted_by(move |file| {
+            weak.upgrade().is_some_and(|files| files.is_deleted(file))
+        });
         Self {
             file_search: Arc::new(FileSearch::new(launcher.clone(), files.clone())),
             launcher,
@@ -519,6 +524,7 @@ mod tests {
     /// The feature with folders on the real disk, told apart in a log by [`FolderRig::MARK`].
     struct FolderRig {
         feature: LauncherFeature,
+        system: FakeSystem,
         disk: FakeDisk,
         dir: TempDir,
     }
@@ -535,10 +541,18 @@ mod tests {
                 std::fs::write(dir.join(folder).join("qxz.txt"), "").unwrap();
             }
             let disk = FakeDisk::default();
-            let system = Box::new(FakeSystem::new(&APPS));
-            let mut feature = LauncherFeature::with_system_and_disk(system, Box::new(disk.clone()));
+            let system = FakeSystem::new(&APPS);
+            let mut feature = LauncherFeature::with_system_and_disk(
+                Box::new(system.clone()),
+                Box::new(disk.clone()),
+            );
             feature.dir = Some(dir.join("state"));
-            Self { feature, disk, dir }
+            Self {
+                feature,
+                system,
+                disk,
+                dir,
+            }
         }
 
         /// As a change in the settings does.
@@ -732,6 +746,30 @@ mod tests {
         rig.on();
         rig.settle();
         assert!(rig.used().is_empty(), "the last one too");
+    }
+
+    #[test]
+    fn a_deleted_file_leaves_the_usage_but_not_one_of_an_unplugged_disk() {
+        let mut rig = FolderRig::new("unplugged", &["a", "b"]);
+        rig.choose(true, &["a", "b"]);
+        rig.on();
+        rig.wait_states(&[Ready, Ready]);
+        rig.open_all();
+        rig.system
+            .set(|world| world.file_runs = Some(Err(std::io::ErrorKind::NotFound.into())));
+        std::fs::remove_file(rig.dir.join("a/qxz.txt")).unwrap();
+        std::fs::remove_dir_all(rig.dir.join("b")).unwrap();
+        let launcher = rig.feature.launcher_handle();
+        for (folder, error) in [
+            ("b", service::launcher::OpenError::FileFailed),
+            ("a", service::launcher::OpenError::FileGone),
+        ] {
+            let opening = launcher.reveal(&rig.dir.join(folder).join("qxz.txt"));
+            let result = futures::executor::block_on(opening).unwrap();
+            assert_eq!(result, Err(error));
+        }
+        rig.settle();
+        assert_eq!(rig.used(), ["b"]);
     }
 
     #[test]
