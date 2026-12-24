@@ -14,8 +14,22 @@ pre-release.
   do the same in a terminal. Agents may list the apps but never open one.
 - Launcher: Toolcrab's own actions stand next to the apps: keep awake, start a timer, pick a
   colour, start a dictation, open a module and more. A click or Enter runs one; a switch such as
-  Keep awake shows its state and leaves the list open. All, Apps and Actions under the search
-  field choose what is listed. Only you can run an action from the list, never an agent.
+  Keep awake shows its state and leaves the list open. All, Apps, Actions and Files under the
+  search field choose what is listed. Only you can run an action from the list, never an agent.
+- Launcher: it finds your files by name, in the folders you choose. This is off until you turn it
+  on: Files under the search field offers your Desktop, Documents and Downloads folders, and
+  Settings → Launcher has the switch and the list of folders. Toolcrab reads the names and dates
+  there, never what is in a file. All shows up to five files among the other matches, Files shows
+  more. Agents cannot search your files or change the folders.
+- Launcher: a click or Enter opens a file in its usual app. A program or a script is shown in its
+  folder instead. The folder button on the row, or Cmd+Enter (Ctrl+Enter on Windows and Linux),
+  shows any file in its folder.
+- Launcher: a file that is still in the cloud is found too, with a cloud mark, and the search
+  never downloads it. A network disk inside a chosen folder is searched only when you add it to
+  the list itself.
+- Launcher: new files show up after you open the launcher again. A large folder is read again when
+  its last reading is more than 5 minutes old. Refresh, beside the four choices while Files
+  is chosen and in Settings → Launcher, reads all folders at once.
 - Launcher: a microphone button in the search field takes one spoken phrase as the search text,
   when Dictation is on and its speech model is downloaded. It opens nothing by itself.
 - Launcher: a button with a magnifying glass opens the launcher window in the centre of the screen.

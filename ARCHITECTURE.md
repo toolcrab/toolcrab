@@ -135,7 +135,7 @@ Rules the diagram encodes:
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
 | `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `phrase`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
-| `toolcrab_launcher` | The module "Launcher": the installed apps with a search and the most used first, opened through the platform (`launch_app`). `service` (no gpui): `launcher` (`Launcher`, one thread that scans and opens the apps and a thread per file that is opened, the OS behind its `System` trait), `files` (the index of the files in the chosen folders, in memory only, and `FileSearch`, one thread that searches it for the newest typed text; on and its folders by `[launcher] files` and `folders`, which the Settings page shows with the state of each folder), `score` (how well a query matches: prefix, initials, substring, letters in order, one typo), `rank` (the order: score, then usage, which loses half its weight every 30 days, then name) and `usage` (the opens per app, action and file; at most 500 files). `ui`: the section (search field, the chips All / Apps / Actions, tiles of apps and actions), its hotkey, the attention items of an app that did not open and of an action that failed, and the Settings page. Its rules: section 6, "The launcher" |
+| `toolcrab_launcher` | The module "Launcher": the installed apps with a search and the most used first, opened through the platform (`launch_app`). `service` (no gpui): `launcher` (`Launcher`, one thread that scans and opens the apps and a thread per file that is opened, the OS behind its `System` trait), `files` (the index of the files in the chosen folders, in memory only, and `FileSearch`, one thread that searches it for the newest typed text; on and its folders by `[launcher] files` and `folders`, which the Settings page shows with the state of each folder), `score` (how well a query matches: prefix, initials, substring, letters in order, one typo), `rank` (the order: score, then usage, which loses half its weight every 30 days, then name) and `usage` (the opens per app, action and file; at most 500 files). `ui`: the section (search field, the chips All / Apps / Actions / Files, tiles of apps and actions, rows of files, the first-run card that offers folders), its hotkey, the attention items of an app or a file that did not open and of an action that failed, and the Settings page. Its rules: section 6, "The launcher" |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute; the mixer section in two layouts (`[audio] layout`): rows, and vertical channel strips (`ui/strips.rs`, the default) in the island and the main window (the popover always shows rows, `ui::logic::shown_layout`) |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
@@ -516,8 +516,9 @@ feature its id starts with, and `Done` hears once whether it succeeded, at once 
 
 - An action runs as the feature's own button does. By default it is dispatched as a command. A
   feature whose button does more overrides `run_action` with the button's own way: the colour
-  picker and the dictation wait until the panels are gone, the mutes do not wait for the audio
-  server on the UI thread (`host::run_from` keeps the rule which commands close the panels).
+  picker and the dictation wait until the panels are gone, and the mutes, which the launcher
+  leaves out, do not wait for the audio server on the UI thread (`host::run_from` keeps the rule
+  which commands close the panels).
 - Actions run only from the user's click or Enter. They are compiled-in declarations, never built
   from config text or an agent's input. No command lists or runs one: `launcher.list` gives apps
   only, and `launcher.open`, the user's alone, refuses an action's key like any key that is not in
@@ -539,40 +540,75 @@ the quick item `launcher.window` (through `Host::open_launcher`), by default the
 quick strips, the tray menu's Launcher entry while the launcher runs, and the search button on the
 main window's Launcher page. Each names the hotkey while it works (`hotkeys::working_key`).
 
-- **What it lists.** The chips All / Apps / Actions filter the list; each opening starts with All.
+- **What it lists.** The chips All / Apps / Actions / Files filter the list; each opening starts
+  with All. Play / pause, next track and both mutes are left out (`LEFT_OUT`): their own sections
+  have a button for each.
   An empty field shows the most used (apps, and actions under All) and then every app, or every
   action under Actions. A typed text shows the matches, the best first, then the most used, then
-  by title. Titles sort with their numbers by value ("5" before "10").
+  by title. Titles sort with their numbers by value ("5" before "10"). Files need a typed text:
+  under All two letters or digits, and then at most five good matches stand between the good and
+  the weak matches of the rest; under Files one, and all of the answer shows.
 - **Order.** Tiles keep their places until the text or the filter changes or the section opens
   again; what the user runs meanwhile, a new state or a new title moves none. Only the first list
   of apps, when it comes, is ordered anew.
-- **Running a tile.** An app or an action closes the panel; the main window stays. A toggle
+- **Running a tile.** An app, an action or a file closes the panel; the main window stays. A toggle
   leaves the section open and shows its new state. For 600 ms (`Guard`) the same toggle ignores a
-  second press; after an app or another action every tile does. So does every tile when, by
-  itself, another tile became the selected one: the selected tile went, or one came before the
-  selected first tile. A new text or filter ends that hold at once, but never the one after a run.
-  A failure becomes an attention item.
+  second press; after an app or another action every tile does. So does every tile when, by itself,
+  another tile became the selected one: the selected tile went, or one came before the selected
+  first tile. Files that come late are held the same way, each that was not seen at its place, so
+  Enter opens none the user has not seen. A new text or filter ends that hold at once, but never
+  the one after a run. A file's row stays held until its opening ended, as a slow disk may answer
+  late. A failure becomes an attention item.
 - **Microphone.** A heard phrase becomes the search text and opens nothing by itself. Typing ends
   the phrase, and so does closing the section.
-- **Files** (`Launcher::open_file`, `reveal`; no UI calls them yet). Only the user's click or
-  Enter opens a file, never a command. One that could run something, or of which the system does
-  not tell, is shown in its folder instead of opened. Each opening has a thread of its own, never
-  joined, so a dead network share holds neither the apps nor a stop. An opened file is counted in
-  the usage under `file:` and its path. No log line, error text or command gives its name, its
-  path or the system's text about it.
-  `FileSearch::ask` replaces the request before it and stops its search; each answer is published
-  once, as a whole, and a late one is dropped. A new index starts no search. A file that is gone
-  (`forget`) stays out until its folder has been read again.
-  The settings reach `Files::set_folders` at the start of the app and at every change; `Files`
-  keeps them while the module is off. A folder that is gone from the list takes its files out of
-  the usage at once, also while the search is off or another folder cannot be looked at; when the
-  module is off, at its next start. Files that a folder still in the list covers stay. A linked
-  folder counts as its target too, once a look has found it since the app started. A list that
-  cannot be read removes nothing.
-  After each plan the usage also loses the files that are under no chosen folder, but nothing
-  while one of the folders cannot be looked at, as on an unplugged disk, or while the search is
-  off with folders chosen. Only this finds a folder removed while the app was closed, or while the
-  module was off when the app closed before the next start of the module.
+- **Opening a file** (`Launcher::open_file`, `reveal`). Only the user's click or Enter opens a
+  file, never a command. One that could run something, or of which the system does not tell, is
+  shown in its folder instead of opened. The row's folder button and Enter with the secondary key
+  (Cmd on macOS, Ctrl elsewhere) show any file in its folder, which counts as no use. Each opening
+  has a thread of its own, never joined, so a dead network share holds neither the apps nor a stop.
+  An opened file is counted in the usage under `file:` and its path. No log line, error text or
+  command gives its name, its path or the system's text about it; only the attention item drawn for
+  the user names it. A file that is not found is forgotten, by the answers and the usage, only when
+  it is known to be deleted: each chosen folder that holds it is there, on the disk it was last
+  read from. The files of a disk that is not connected keep their rows and their uses.
+- **Asking for files** (`ui/files.rs`). `FileSearch::ask` gives each request a generation, replaces
+  the request before it and stops its search; each answer is published once, as a whole, and a late
+  one is dropped. The section takes only the answer to its newest request. Until that comes it
+  shows the files of the last answer that match the new text too, and does not say that nothing
+  matches. A file that is gone (`forget`) stays out until its folder has been read again. A new
+  index starts no search. The section asks again when a reading the user waits for ended, when a
+  folder's first reading did while others are still read, and when the state of the search changed
+  while no file shows. A section that is not drawn never asks: its request would replace that of
+  the one the user sees.
+- **Choosing folders.** While `[launcher] folders` is absent, Files shows a card (`ui/card.rs`)
+  with the user's Desktop, Documents and Downloads folders. Until its button is pressed nothing is
+  stored and no folder is read; then it stores the checked folders first and `files` after them, so
+  the search is never on without its folders. An empty list means that the user wants none: no
+  card. The Settings page (`ui/folders.rs`) has the switch, each folder with its state, a Stop for
+  a first reading, Add folder, remove and Refresh.
+- **Fresh files.** The folders are not watched. Each time the section shows, `Files::refresh` reads
+  again the folders whose last reading is older than 5 minutes, took less than 300 ms or failed,
+  but none whose reading the user stopped. A folder that was read well shows nothing of it.
+  Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one
+  after the chips spins and does nothing meanwhile. While a folder is in its first reading and
+  nothing matches, Files says that the folders are being read.
+- **What is not read** (`skip.rs`, `walk.rs`). The walk reads listings and metadata, never the
+  content of a file, and downloads nothing: a cloud-only file is listed with a mark, a cloud-only
+  folder is not entered. Hidden items, `node_modules`, `target` next to a `Cargo.toml`, `Library`
+  or `snap` in the home folder and `/System/Volumes` are left out; links, media libraries and other
+  macOS packages are listed but not entered. A network, FUSE or autofs mount inside a chosen folder
+  is not even looked at, as it may never answer; it must be chosen itself. The Settings page names
+  these rules.
+- **Folders and the usage.** The settings reach `Files::set_folders` at the start of the app and at
+  every change; `Files` keeps them while the module is off. A folder that is gone from the list
+  takes its files out of the usage at once, also while the search is off or another folder cannot
+  be looked at; when the module is off, at its next start. Files that a folder still in the list
+  covers stay. A linked folder counts as its target too, once a look has found it since the app
+  started. A list that cannot be read removes nothing. After each plan the usage also loses the
+  files that are under no chosen folder, but nothing while one of the folders cannot be looked at,
+  as on an unplugged disk, or while the search is off with folders chosen. Only this finds a folder
+  removed while the app was closed, or while the module was off when the app closed before the next
+  start of the module.
 - **Escape** ends the listening first, then clears the text, then closes.
 
 **Widget panels** (`widgets.rs`). One widget set and one view serve two places: the island
@@ -713,7 +749,8 @@ which stay until their cause is gone and lead somewhere (open a tool, ask for Ac
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`
 (Homebrew updates or a failed check; clipboard likely-password count, never text; an agent's
 held deletes; a clipboard history that did not load whole; an app the launcher
-could not open, `launcher.open_failed`, or an action that failed, `launcher.action_failed`), then
+could not open, `launcher.open_failed`, a file it could not, `launcher.file_failed`, whose
+name only the drawn text gives, or an action that failed, `launcher.action_failed`), then
 the app's (missing Accessibility, a broken `config.toml`, a failed write of it, one question per
 agent not answered yet; the update: a new version or a downloaded one not put off, a failure
 whose notice the user has not seen, never a failed timed check; an error report whose newest the
@@ -1352,14 +1389,17 @@ activity. Agents never record and never run text actions (section 5, step 3).
     before.
   - Audio: a controller thread for taps; the platform's HAL listeners only send a message, and
     one watcher thread merges bursts and does all HAL reads.
-  - App launcher: `toolcrab-launcher` lists the installed apps and opens them, one job at a time.
+  - Launcher: `toolcrab-launcher` lists the installed apps and opens them, one job at a time.
     It scans at the feature's start, then when the section shows or `launcher.list` runs and the
     list is older than 30 s; meanwhile the list at hand stays.
-  - Files of the launcher (`service/files`): `toolcrab-files` lives only while there is work. It
-    looks at the chosen folders (`file-look`, one thread each, 10 s at most), then reads them one
-    after another (`file-walk`) and publishes a new `Arc<FileIndex>` after each. Nothing is read
-    before folders are set. A thread a dead disk holds is never joined, and its folder gets no
-    second one until it ends, not even after a stop and a start.
+  - Files of the launcher (`service/files`): `toolcrab-launcher-match` searches the index, one
+    request at a time; `toolcrab-launcher-file` opens one file and ends. `toolcrab-files` lives
+    only while there is work. It looks at the chosen folders (`file-look`, one thread each, 10 s
+    at most), plans which to walk (`file-plan`), then reads them one after another (`file-walk`)
+    and publishes a new `Arc<FileIndex>` after each. Nothing is read before folders are set. A
+    thread a dead disk holds is never joined, and its folder gets no second one until it ends,
+    not even after a stop and a start. `file-gone` looks whether a file that was not found is
+    deleted.
   - Timer: a waiter thread sleeps until the nearest end; no ticking.
   - Homebrew: one operation at a time; stop kills a read at once, gives an operation SIGTERM,
     then SIGKILL after 3 s. Timed checks run on wall-clock time, sleep included.
@@ -1434,7 +1474,7 @@ History and logs are data or state, never config.
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `clipboard/history.json`, `images/`, `rich/` | History, images as PNG, RTF / HTML formatting |
 | `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: the app's own preset id or `custom`, absent while it follows the master; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0) by `AppId` (defaults left out); at the top `master_equalizer` (absent when flat) and `master_equalizer_custom` (absent when all 0) |
-| `launcher/usage.json` (state) | How often and when last each app was opened from Toolcrab and each action was run from the launcher, by `AppId` or `action:<id>`; an app or action that is gone keeps its entry. Also each file opened from it, by `file:` and its path (at most 500), until its folder is removed from `[launcher] folders`; after a removal while the app was closed or the module off until the app closed, until the next search in which every listed folder can be read |
+| `launcher/usage.json` (state) | How often and when last each app was opened from Toolcrab and each action was run from the launcher, by `AppId` or `action:<id>`; an app or action that is gone keeps its entry. Also each file opened from it, by `file:` and its path (at most 500), until the file is found to be deleted or its folder is removed from `[launcher] folders`; after a removal while the app was closed or the module off until the app closed, until the next search in which every listed folder can be read |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 | `dictation/` | One folder per dictation, plus language, tags, replacements, voice phrases, text actions |

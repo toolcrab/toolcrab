@@ -143,9 +143,12 @@ hotkey = "ctrl+opt+cmd+a"      # opens or closes the launcher window in the cent
                                # of the screen; none by default
 files = false                  # search the names of the files in the folders below; while
                                # it is off (the default) no folder is read
-folders = ["/Users/me/Documents"]   # those folders, as absolute paths; none by default. A
-                               # removed one takes the opened files in it out of
-                               # launcher/usage.json: at once, or when the launcher is
+folders = ["/Users/me/Documents"]   # those folders, as absolute paths, with the folders
+                               # inside them; a network disk inside one needs an entry of
+                               # its own. Absent (the default): nothing is searched, also
+                               # with files = true, and Files in the launcher offers your
+                               # own folders. A removed one takes the opened files in it
+                               # out of launcher/usage.json: at once, or when the launcher is
                                # turned on again. One removed while the app is closed (or
                                # with the launcher off until the app closes) does so only
                                # when files are searched and every folder left in the list
