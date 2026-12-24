@@ -1,6 +1,7 @@
 //! The files in the section: when their search is asked, what its answers and its state change, how
 //! a file's row looks, and how a file is opened or shown in its folder.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
@@ -24,6 +25,7 @@ use super::logic::{
 };
 use super::strip::{self, Bar};
 use super::times::{self, Period, Times};
+use super::understand::literal;
 use super::{
     CHIP_OUTLINE, CHIP_PADDING, LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran,
 };
@@ -56,9 +58,17 @@ pub(super) enum FileUse {
     Reveal,
 }
 
+/// What a chip of what was understood stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Part {
+    Kind,
+    Time,
+}
+
 /// A chip for a kind or a time that was understood in the text of the field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct UnderstoodChip {
+    part: Part,
     pub(super) id: &'static str,
     pub(super) icon: Option<Lucide>,
     pub(super) text: String,
@@ -620,6 +630,7 @@ impl LauncherSection {
     pub(super) fn understood_chips(&self, locale: &str) -> Vec<UnderstoodChip> {
         let kind = self.asked.kind.as_ref().map(|kind| {
             let chip = UnderstoodChip {
+                part: Part::Kind,
                 id: "launcher-understood-kind",
                 icon: Some(logic::kind_icon(kind.value)),
                 text: self.query[kind.range.clone()].to_string(),
@@ -630,6 +641,7 @@ impl LauncherSection {
         let time = self.asked.time.as_ref().map(|time| {
             let is_chosen = self.answer.only == Some(time.value) && self.answer.mass.is_none();
             let chip = UnderstoodChip {
+                part: Part::Time,
                 id: "launcher-understood-time",
                 icon: None,
                 text: super::file_heading_name(FileHeading::Time(time.value), locale),
@@ -648,7 +660,10 @@ impl LauncherSection {
             let locale = super::shown_locale(cx);
             let name = i18n::text_in(&locale, key!("launcher.section.files_understood"), &[]);
             let chips = self.understood_chips(&locale);
-            let chips = chips.into_iter().map(|chip| render_chip(chip, &locale));
+            let chips = chips.into_iter().map(|chip| {
+                let focus = &self.understood_focus[chip.part as usize];
+                render_chip(chip, focus, &locale, cx)
+            });
             h_flex()
                 .debug_selector(|| "launcher-understood".into())
                 .id("launcher-understood")
@@ -669,6 +684,43 @@ impl LauncherSection {
                 )
                 .children(chips)
         })
+    }
+
+    /// The bytes of `query` that said `part`, if it is understood.
+    fn understood_range(&self, part: Part) -> Option<Range<usize>> {
+        match part {
+            Part::Kind => self.asked.kind.as_ref().map(|kind| kind.range.clone()),
+            Part::Time => self.asked.time.as_ref().map(|time| time.range.clone()),
+        }
+    }
+
+    /// Takes the words that said `part` for a name: they get quotes in the field. The field gets
+    /// the keyboard and every row is held, as in [`Self::show_only`]. Nothing while an input method
+    /// composes text in the field.
+    pub(super) fn take_as_name(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing(window, cx) {
+            return;
+        }
+        // The chip may be drawn from before the text changed.
+        let Some(range) = self.understood_range(part) else {
+            return;
+        };
+        self.focus_field(window, cx);
+        self.end_phrase(cx);
+        self.replace_text(literal(&self.query, range), window, cx);
+        self.guard.hold_every(cx.background_executor().now());
+    }
+
+    /// When the chip with the keyboard went, the field gets it: else no key would reach the
+    /// section.
+    pub(super) fn follow_understood_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_lost = [Part::Kind, Part::Time].into_iter().any(|part| {
+            let is_drawn = self.has_understood() && self.understood_range(part).is_some();
+            !is_drawn && self.understood_focus[part as usize].is_focused(window)
+        });
+        if is_lost {
+            self.focus_field(window, cx);
+        }
     }
 
     /// Whether the strip of times has its room: never by what an answer holds, so that none moves
@@ -1011,10 +1063,17 @@ pub(super) fn hide_recent_label(locale: &str) -> String {
     i18n::text_in(locale, key!("launcher.section.files_recent_hide"), &[])
 }
 
-/// `chip`, filled while it is in force and outlined otherwise, as wide in both.
-fn render_chip(chip: UnderstoodChip, locale: &str) -> Button {
+/// The button of `chip`, filled while it is in force and outlined otherwise, as wide in both: it
+/// takes the words for a name.
+fn render_chip(
+    chip: UnderstoodChip,
+    focus: &FocusHandle,
+    locale: &str,
+    cx: &Context<LauncherSection>,
+) -> Button {
     let label = chip.label(locale);
     let UnderstoodChip {
+        part,
         id,
         icon,
         text,
@@ -1037,9 +1096,16 @@ fn render_chip(chip: UnderstoodChip, locale: &str) -> Button {
         .flex_shrink(1.0)
         .accessibility_label(label.clone())
         .tooltip(toolcrab_ui::tooltip::text(label))
-        .tab_stop(false)
+        .track_focus(focus)
+        .tab_stop(true)
         .children(icon)
-        .child(text);
+        .child(text)
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            // The second click of a double click may land on the chip that took the place.
+            if event.click_count() <= 1 {
+                this.take_as_name(part, window, cx);
+            }
+        }));
     match is_in_force {
         true => button.primary().px(px(CHIP_PADDING + CHIP_OUTLINE)),
         false => button.outline().px(px(CHIP_PADDING)),

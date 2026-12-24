@@ -12,7 +12,7 @@ use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
 
 use super::card;
 use super::times::{Period, Times};
-use super::understand::{Found, Understood, understand};
+use super::understand::{Found, understand};
 use crate::LauncherSettings;
 use crate::service::files::find::{MassKey, Only, has_word, score_paths};
 use crate::service::files::kind::FileKind;
@@ -440,7 +440,7 @@ pub struct ChosenMass {
 pub struct Asked {
     pub filter: Filter,
     /// The text to match names with: that of the field exactly as it is, but the words left over
-    /// when a kind or a time was understood in it. Those may be none.
+    /// when some were left out (`Understood::leaves_out`). Those may be none.
     pub name: String,
     /// The range is one of the field's text, as that of `time`.
     pub kind: Option<Found<FileKind>>,
@@ -456,18 +456,15 @@ impl Asked {
         if filter != Filter::Files {
             return plain;
         }
-        match understand(text, times) {
-            Understood {
-                kind: None,
-                time: None,
-                ..
-            } => plain,
-            Understood { name, kind, time } => Self {
-                name,
-                kind,
-                time,
-                ..plain
-            },
+        let understood = understand(text, times);
+        if !understood.leaves_out {
+            return plain;
+        }
+        Self {
+            name: understood.name,
+            kind: understood.kind,
+            time: understood.time,
+            ..plain
         }
     }
 
@@ -2223,6 +2220,9 @@ mod tests {
             ("  the  invoice ", true, true),
             ("\"pdf\" report", true, true),
             ("«за вчора»", true, true),
+            ("«за вчора» звіт", true, true),
+            ("\"yesterday\"", true, true),
+            ("report from me", true, true),
             (" pdf ", true, true),
         ] {
             let asked = Asked::new(Filter::Files, text, &times);
@@ -2265,6 +2265,23 @@ mod tests {
             );
             assert_eq!(asked.has_word(), !name.is_empty(), "{text}");
             assert!(asked.asks_files() && !asked.lists_recent(), "{text}");
+        }
+    }
+
+    #[test]
+    fn words_in_quotes_ask_for_a_name_without_glue() {
+        let times = dated(&[]).times;
+        for (text, name) in [
+            ("report from \"yesterday\"", "report yesterday"),
+            ("all \"pdf\"", "pdf"),
+            ("files from \"yesterday\"", "yesterday"),
+            ("the 2\" pipe", "2 pipe"),
+        ] {
+            let asked = Asked::new(Filter::Files, text, &times);
+            assert_eq!(asked, Asked::plain(Filter::Files, name), "{text}");
+            assert!(asked.asks_files(), "{text}");
+            let all = Asked::new(Filter::All, text, &times);
+            assert_eq!(all, Asked::plain(Filter::All, text));
         }
     }
 

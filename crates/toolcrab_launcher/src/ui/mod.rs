@@ -474,6 +474,8 @@ pub struct LauncherSection {
     rows: Rows<Row>,
     /// The focus of the control in each heading of files that has one, of those drawn so far.
     heading_focus: Vec<(FileHeading, FocusHandle)>,
+    /// The focus of the chips of what was understood, by [`files::Part`].
+    understood_focus: [FocusHandle; 2],
     /// The focus of each bar in the strip of times as last drawn.
     bar_focus: Vec<(Period, FocusHandle)>,
     strip_scroll: ScrollHandle,
@@ -490,7 +492,7 @@ pub struct LauncherSection {
     /// that the section was opened, also by the pointer or by going back to its tab.
     shown: Option<EntityId>,
     /// The tiles held after the last open or action, after the user asked for the files of a time
-    /// or a mass, or after the list changed by itself.
+    /// or a mass or pressed a chip of what was understood, or after the list changed by itself.
     guard: Guard,
     /// Whether the system takes a file that is dragged out of the window.
     can_drag_out: bool,
@@ -595,6 +597,7 @@ impl LauncherSection {
             column: 0,
             rows: Rows::new(px(layout.tile_height() + logic::TILE_GAP)),
             heading_focus: Vec::new(),
+            understood_focus: [cx.focus_handle(), cx.focus_handle()],
             bar_focus: Vec::new(),
             strip_scroll: ScrollHandle::new(),
             focused_bar: None,
@@ -661,17 +664,11 @@ impl LauncherSection {
         let Some(result) = self.phrase.take(cx) else {
             return;
         };
-        let composing = self.search.update(cx, |search, cx| {
-            search.marked_text_range(window, cx).is_some()
-        });
+        let composing = self.is_composing(window, cx);
         match result {
             _ if composing => {}
             Ok(text) => {
-                // `set_value` emits no change event.
-                self.search
-                    .update(cx, |search, cx| search.set_value(text, window, cx));
-                let query = self.search.read(cx).value().to_string();
-                self.search_for(query, cx);
+                self.replace_text(text, window, cx);
                 let keys = self.tiles.iter().map(|tile| tile.key.as_str());
                 self.guard
                     .hold_replaced(keys, cx.background_executor().now());
@@ -680,6 +677,22 @@ impl LauncherSection {
         }
         // For the island, which read this section's height before.
         window.request_animation_frame();
+    }
+
+    /// Whether an input method composes text in the field: `query` is not the field's text then.
+    fn is_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.search.update(cx, |search, cx| {
+            search.marked_text_range(window, cx).is_some()
+        })
+    }
+
+    /// Puts `text` in the field and searches for it.
+    fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        // `set_value` emits no change event.
+        self.search
+            .update(cx, |search, cx| search.set_value(text, window, cx));
+        let query = self.search.read(cx).value().to_string();
+        self.search_for(query, cx);
     }
 
     fn click_mic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1403,6 +1416,7 @@ impl Render for LauncherSection {
             window.request_animation_frame();
         }
         self.follow_heading_focus(window, cx);
+        self.follow_understood_focus(window, cx);
         let strip = self.render_strip(window, cx);
         let columns = self.layout.columns(self.width.get());
         if columns != self.columns {

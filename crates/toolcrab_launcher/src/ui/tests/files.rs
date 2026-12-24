@@ -13,6 +13,7 @@ use crate::service::files::roots::FolderState;
 use crate::service::files::search::{RecentFile, RecentFiles};
 use crate::service::files::service::tests::{self as files_tests, FakeDisk};
 use crate::service::launcher::tests::{FileCall, PATIENCE, START, World, wait_for};
+use crate::ui::files::Part;
 
 pub(super) struct FileRig {
     pub(super) rig: Rig,
@@ -1538,9 +1539,13 @@ impl FileRig {
     }
 
     /// The keys from the field to the first heading with a control: past the chips, the refresh
-    /// button and the bars.
+    /// button, the chips of what was understood and the bars.
     fn tabs_to_heading(&mut self) -> String {
-        "tab ".repeat(Filter::ALL.len() + 1 + self.bars().len() + 1)
+        let understood = self.view(|view| match view.has_understood() {
+            true => view.understood_chips("en").len(),
+            false => 0,
+        });
+        "tab ".repeat(Filter::ALL.len() + 1 + understood + self.bars().len() + 1)
     }
 
     fn bounds(&mut self, id: &'static str) -> Option<Bounds<Pixels>> {
@@ -4932,12 +4937,185 @@ fn in_a_narrow_section_the_chips_are_cut_and_keep_one_row(cx: &mut TestAppContex
     }
 }
 
+impl FileRig {
+    /// The text of the field, which must be the one that is searched for.
+    #[track_caller]
+    fn text(&mut self) -> String {
+        self.rig.state().0
+    }
+
+    /// The chip of what was understood that has the keyboard.
+    fn focused_chip(&mut self) -> Option<&'static str> {
+        let view = self.rig.view.clone();
+        self.rig.window.update(|window, cx| {
+            let [kind, time] = &view.read(cx).understood_focus;
+            let chips = [(KIND_CHIP, kind), (TIME_CHIP, time)];
+            let mut focused = chips.iter().filter(|(_, focus)| focus.is_focused(window));
+            focused.next().map(|(id, _)| *id)
+        })
+    }
+
+    /// The keys from the field to the first chip of what was understood: past the filter chips and
+    /// the refresh button.
+    fn tabs_to_understood() -> String {
+        "tab ".repeat(Filter::ALL.len() + 2).trim_end().to_string()
+    }
+}
+
 #[gpui::test]
-fn the_chips_of_what_was_understood_are_no_tab_stops(cx: &mut TestAppContext) {
-    let mut rig = FileRig::open_kinds("launcher-understood-tab", cx);
-    rig.type_anew("pdf from yesterday", Some(Period::Yesterday));
-    // Past the filter chips and the refresh button comes the first bar, that of today.
-    let keys = "tab ".repeat(Filter::ALL.len() + 2) + "space";
-    rig.rig.keys(&keys);
-    assert_eq!(rig.only(), Some(Period::Today));
+fn a_click_on_the_kind_takes_its_word_for_a_name(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-literal-kind", cx);
+    rig.make_newer("Pdf report.txt", NOW - 2);
+    rig.read_new_files();
+    rig.type_anew("pdf report", None);
+    assert_eq!(rig.titles(), [REPORT_PDF]);
+    rig.rig.advance(OPEN_GUARD);
+    assert!(!rig.holds(REPORT_PDF));
+    let chip = rig.bounds(KIND_CHIP).expect("drawn").center();
+    let (x, y) = (chip.x.into(), chip.y.into());
+    rig.rig.click_number(2, x, y);
+    assert_eq!(rig.text(), "pdf report", "the end of a double click");
+
+    rig.rig.click_number(1, x, y);
+    assert_eq!(rig.text(), "\"pdf\" report");
+    assert!(rig.is_plain() && rig.rig.field_focused());
+    assert_eq!(rig.bounds(UNDERSTOOD), None);
+    let now = rig.rig.window.executor().now();
+    assert!(rig.view(|view| view.guard.holds("any", now)), "every row");
+    rig.wait("the answer", |rig| rig.is_answered(None));
+    let titles = rig.titles();
+    assert!(titles.contains(&"Pdf report.txt".into()), "{titles:?}");
+    rig.type_anew("\"pdf\" report", None);
+    assert_eq!(rig.titles(), titles, "as when typed");
+}
+
+#[gpui::test]
+fn a_click_on_the_time_takes_its_word_for_a_name(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-literal-time", cx);
+    let named = "Report yesterday.txt";
+    rig.make_newer(named, 1);
+    rig.read_new_files();
+    for is_filled in [true, false] {
+        rig.type_anew("report from yesterday", Some(Period::Yesterday));
+        assert_eq!(rig.titles(), [REPORT_TXT]);
+        if !is_filled {
+            rig.click_drawn(bar_id(Period::Today, ""));
+            rig.wait("today", |rig| rig.is_answered(Some(Period::Today)));
+        }
+        assert_eq!(rig.understood(), [("Yesterday".into(), is_filled)]);
+        rig.click_drawn(TIME_CHIP);
+        assert_eq!(rig.text(), "report from \"yesterday\"");
+        assert_eq!((rig.only(), rig.bounds(UNDERSTOOD)), (None, None));
+        rig.wait("the answer", |rig| rig.is_answered(None));
+        assert_eq!(rig.titles(), [named]);
+    }
+}
+
+#[gpui::test]
+fn a_click_on_one_chip_leaves_the_other(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-literal-both", cx);
+    rig.type_anew("yesterday pdf report", Some(Period::Yesterday));
+    rig.click_drawn(KIND_CHIP);
+    assert_eq!(rig.text(), "yesterday \"pdf\" report");
+    assert_eq!(rig.only(), Some(Period::Yesterday));
+    assert_eq!(rig.understood(), [("Yesterday".into(), true)]);
+    rig.click_drawn(TIME_CHIP);
+    assert_eq!(rig.text(), "\"yesterday\" \"pdf\" report");
+    assert!(rig.is_plain() && rig.only().is_none());
+    assert_eq!(rig.bounds(UNDERSTOOD), None);
+}
+
+#[gpui::test]
+fn tab_reaches_the_chips_of_what_was_understood_and_enter_and_space_press_them(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open_kinds("launcher-literal-keys", cx);
+    // Listed and not held at the press, so that the key could open it.
+    let named = "Report yesterday.pdf";
+    rig.make_newer(named, NOW - DAY - 2);
+    rig.read_new_files();
+    for key in ["enter", "space"] {
+        rig.type_anew("pdf report from yesterday", Some(Period::Yesterday));
+        assert_eq!(rig.titles(), [named]);
+        rig.rig.advance(OPEN_GUARD);
+        rig.rig.keys(&FileRig::tabs_to_understood());
+        assert_eq!(rig.focused_chip(), Some(KIND_CHIP));
+        rig.rig.keys("tab");
+        assert_eq!(rig.focused_chip(), Some(TIME_CHIP));
+        rig.rig.keys("tab");
+        let first = rig.bars()[0].period;
+        let view = rig.rig.view.clone();
+        let is_on_bar = rig.rig.window.update(|window, cx| {
+            let (period, focus) = &view.read(cx).bar_focus[0];
+            *period == first && focus.is_focused(window)
+        });
+        assert!(is_on_bar, "the first bar");
+        rig.rig.keys("shift-tab");
+        assert!(!rig.holds(named));
+        rig.rig.keys(key);
+        assert_eq!(rig.text(), "pdf report from \"yesterday\"", "{key}");
+        assert!(rig.rig.field_focused(), "{key}");
+        rig.wait("the answer", |rig| rig.is_answered(None));
+        assert_eq!(rig.titles(), [named], "{key}");
+    }
+    assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
+    assert_eq!(rig.rig.closed.get(), 0);
+}
+
+#[gpui::test]
+fn a_chip_with_the_keyboard_that_goes_loses_no_key(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-literal-focus", cx);
+    let docs = rig.dir.join("docs");
+    let focus_kind = |rig: &mut FileRig| {
+        rig.type_anew("pdf report", None);
+        rig.rig.keys(&FileRig::tabs_to_understood());
+        assert_eq!(rig.focused_chip(), Some(KIND_CHIP));
+    };
+    let search_for = |rig: &mut FileRig, text: &str| {
+        let view = rig.rig.view.clone();
+        rig.rig
+            .window
+            .update(|_, cx| view.update(cx, |view, cx| view.search_for(text.into(), cx)));
+        rig.redraw();
+    };
+    focus_kind(&mut rig);
+    search_for(&mut rig, "report from yesterday");
+    assert!(rig.rig.field_focused(), "the other chip came");
+    focus_kind(&mut rig);
+    search_for(&mut rig, "report");
+    assert!(rig.rig.field_focused(), "the row went");
+    focus_kind(&mut rig);
+    rig.set(false, &[&docs]);
+    rig.redraw();
+    assert!(rig.rig.field_focused(), "the search off");
+}
+
+#[gpui::test]
+fn a_chip_does_nothing_while_an_input_method_composes(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_kinds("launcher-literal-composing", cx);
+    rig.type_anew("pdf report", None);
+    let field = rig.view(|view| view.search.clone());
+    let compose = |rig: &mut FileRig, text: &str| {
+        rig.rig.window.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, text, None, window, cx);
+            });
+        });
+        rig.redraw();
+    };
+    let press = |rig: &mut FileRig| {
+        let view = rig.rig.view.clone();
+        rig.rig.window.update(|window, cx| {
+            view.update(cx, |view, cx| view.take_as_name(Part::Kind, window, cx));
+        });
+        let value = rig.rig.window.read(|cx| field.read(cx).value().to_string());
+        (value, rig.view(|view| view.query.clone()))
+    };
+    compose(&mut rig, "s");
+    let before = ("pdf reports".into(), "pdf report".into());
+    assert_eq!(press(&mut rig), before);
+    // Given up, a composition holds no press back.
+    compose(&mut rig, "");
+    let after = "\"pdf\" report".to_string();
+    assert_eq!(press(&mut rig), (after.clone(), after));
 }

@@ -2,7 +2,7 @@
 //! for the search in their names.
 //! Pure; whole words of the text against the phrases of `understood.tsv`, in every language at
 //! once. The file has one `lang<TAB>meaning<TAB>phrase` per line; `parse` knows the meanings.
-//! `skip` is a glue word, which says nothing beside a kind or a time.
+//! `skip` is a glue word, which says nothing beside a kind, a time or words in quotes.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -27,10 +27,11 @@ pub struct Found<T> {
 /// A phrase about files, taken apart.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Understood {
-    /// What to look for in the names. With a kind or a time: the words left over, as written,
-    /// with one space between them. With neither: the whole text, without its outer blanks and
-    /// its quote marks.
+    /// What to look for in the names. When words were left out: the others, as written, with one
+    /// space between them. Else the whole text, without its outer blanks and its quote marks.
     pub name: String,
+    /// Whether `name` lacks words of the text: those of the kind and the time, and glue.
+    pub leaves_out: bool,
     pub kind: Option<Found<FileKind>>,
     /// Always a period that has a span in the `Times` it was understood with.
     pub time: Option<Found<Period>>,
@@ -58,6 +59,7 @@ fn read(text: &str, times: &Times) -> Understood {
     let (words, unquoted) = split(text);
     let mut kind = None;
     let mut time = None;
+    let mut has_glue = false;
     let mut name: Vec<&str> = Vec::new();
     let mut rest = &words[..];
     while let Some(first) = rest.first() {
@@ -70,7 +72,10 @@ fn read(text: &str, times: &Times) -> Understood {
         rest = after;
         let range = first.range.start..said[count - 1].range.end;
         let is_used = match meaning {
-            Meaning::Skip => true,
+            Meaning::Skip => {
+                has_glue = true;
+                true
+            }
             Meaning::Kind(value) if kind.is_none() => {
                 kind = Some(Found { value, range });
                 true
@@ -85,12 +90,18 @@ fn read(text: &str, times: &Times) -> Understood {
             name.extend(said.iter().map(|word| word.written));
         }
     }
-    let name = if kind.is_none() && time.is_none() {
-        unquoted.trim().to_string()
-    } else {
-        name.join(" ")
+    let has_quoted = words.iter().any(|word| word.is_quoted);
+    let leaves_out = kind.is_some() || time.is_some() || (has_glue && has_quoted);
+    let name = match leaves_out {
+        true => name.join(" "),
+        false => unquoted.trim().to_string(),
     };
-    Understood { name, kind, time }
+    Understood {
+        name,
+        leaves_out,
+        kind,
+        time,
+    }
 }
 
 /// `text` with the words of `range`, a range that [`understand`] found in it, in double quotes:
@@ -386,7 +397,9 @@ mod tests {
         if text.split_whitespace().count() > 1 {
             assert_eq!(understand(text, times), read, "{text:?}");
         }
-        let Understood { name, kind, time } = read;
+        let Understood {
+            name, kind, time, ..
+        } = read;
         (
             name,
             kind.map(|found| (found.value, &text[found.range])),
@@ -716,8 +729,8 @@ mod tests {
             let text = format!("pdf from {quoted}");
             check(&text, "the photos yesterday", pdf, None);
         }
-        check_plain("the \"pdf\" «за вчора»", "the pdf за вчора");
-        check_plain("a\"pdf\"b", "a pdf b");
+        check_plain("the \"pdf\" «за вчора»", "pdf за вчора");
+        check_plain("c\"pdf\"b", "c pdf b");
         check_plain("last \"week\"", "last week");
         check_plain("\"\" \"", "");
         check(
@@ -726,6 +739,31 @@ mod tests {
             pdf,
             Some((Period::PastWeek, "last week")),
         );
+    }
+
+    #[test]
+    fn glue_is_left_out_beside_words_in_quotes() {
+        for (text, name, leaves_out) in [
+            ("report from \"yesterday\"", "report yesterday", true),
+            ("all \"pdf\"", "pdf", true),
+            ("files from \"yesterday\"", "yesterday", true),
+            ("звіт про «за вчора»", "звіт за вчора", true),
+            // An inch mark opens a quote that goes on to the end.
+            ("the 2\" pipe", "2 pipe", true),
+            ("\"pdf\" report", "pdf report", false),
+            ("«за вчора» звіт", "за вчора звіт", false),
+            ("\"from me\"", "from me", false),
+            ("\"yesterday\"", "yesterday", false),
+            ("report from me", "report from me", false),
+            ("report from \"", "report from", false),
+        ] {
+            let expected = Understood {
+                name: name.into(),
+                leaves_out,
+                ..Understood::default()
+            };
+            assert_eq!(understand(text, &times()), expected, "{text:?}");
+        }
     }
 
     #[test]
@@ -745,7 +783,7 @@ mod tests {
         check(&no_time, "invoice last week", pdf, None);
 
         let range = understand(&no_kind, &times).time.unwrap().range;
-        check_plain(&literal(&no_kind, range), "invoice (pdf) from last week");
+        check_plain(&literal(&no_kind, range), "invoice pdf last week");
         assert_eq!(literal("pdf invoice", 0..3), "\"pdf\" invoice");
     }
 
