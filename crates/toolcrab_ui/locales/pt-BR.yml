@@ -1915,6 +1915,8 @@ launcher:
     files_yesterday: "Ontem"
     files_past_week: "Últimos 7 dias"
     files_no_date: "Sem data"
+    files_all_times: "Todas as datas"
+    files_only_these: "%{heading}. Mostrar só estes"
     files_month_year: "%{month} de %{year}"
     files_month:
       january: "Janeiro"

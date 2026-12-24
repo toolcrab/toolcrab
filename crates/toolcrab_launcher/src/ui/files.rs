@@ -6,15 +6,18 @@ use std::sync::Arc;
 
 use futures::channel::oneshot;
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, FontWeight, Role, SharedString, div, px};
-use gpui_component::button::Button;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, FocusHandle, FontWeight, Role, SharedString, Window, div,
+    phi, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_platform::utc_offset;
-use toolcrab_ui::{Lucide, host, i18n, labelled_icon_button, t, tokens};
+use toolcrab_ui::{Lucide, host, i18n, key, labelled_icon_button, t, tokens};
 
-use super::logic::{self, FileAnswer, FileHeading, FileState, Layout, Tile, TileKind};
-use super::times::{self, Times};
+use super::logic::{self, FileAnswer, FileHeading, FileState, Layout, Row, Tile, TileKind};
+use super::times::{self, Period, Times};
 use super::{LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran};
 use crate::service::files::find::{Only, Spans};
 use crate::service::files::search::{FileResults, FileRow};
@@ -232,26 +235,70 @@ impl LauncherSection {
             .into_any_element()
     }
 
-    /// The heading of files by `heading`, with their number once it is known.
-    pub(super) fn render_file_heading(&self, heading: FileHeading, cx: &App) -> AnyElement {
+    /// Lists the files of `only` alone, or of all times, as a list the user asked for. The field
+    /// gets the keyboard, as after a chip: the control that was pressed goes.
+    pub(super) fn show_only(
+        &mut self,
+        only: Option<Period>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_field(window, cx);
+        self.answer.only = only;
+        self.sort(cx);
+        cx.notify();
+    }
+
+    /// The focus of the control in the heading of `period`.
+    fn heading_focus(&mut self, period: Period, cx: &App) -> FocusHandle {
+        let known = self.heading_focus.iter().find(|(of, _)| *of == period);
+        if let Some((_, focus)) = known {
+            return focus.clone();
+        }
+        let focus = cx.focus_handle();
+        self.heading_focus.push((period, focus.clone()));
+        focus
+    }
+
+    /// Keeps the heading that has the keyboard built when it is scrolled out of view; when it left
+    /// the list, the field gets the keyboard. Else no key would reach the section.
+    pub(super) fn follow_heading_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut known = self.heading_focus.iter();
+        let focused = known.find(|(_, focus)| focus.is_focused(window)).cloned();
+        let Some((period, focus)) = focused else {
+            self.rows.keep_focused(None);
+            return;
+        };
+        let heading = Row::FileHeading(FileHeading::Time(period));
+        match self.rows.keys().iter().position(|row| *row == heading) {
+            Some(row) => self.rows.keep_focused(Some((row, focus))),
+            None => self.focus_field(window, cx),
+        }
+    }
+
+    /// The heading of files by `heading`, with their number once it is known. One of a time is a
+    /// button that lists the files of that time alone; there it has the button back to all times.
+    pub(super) fn render_file_heading(
+        &mut self,
+        heading: FileHeading,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = format!("launcher-heading-{heading:?}");
-        let name = super::file_heading_name(heading, &super::shown_locale(cx));
+        let locale = super::shown_locale(cx);
+        let name = super::file_heading_name(heading, &locale);
         let count = self.answer.count(&self.query, heading);
         let count = count.map(|count| i18n::count(count as u64));
         let label = match &count {
             Some(count) => format!("{name}, {count}"),
             None => name.clone(),
         };
-        div()
-            .debug_selector(|| id.clone())
-            .id(SharedString::from(id.clone()))
-            .role(Role::Heading)
-            .aria_label(label)
+        let content = div()
             .flex()
-            .w_full()
-            .h(px(logic::HEADING_HEIGHT))
+            .size_full()
             .gap_2()
             .text_size(px(tokens::TEXT_BODY))
+            // A button sets one of its own.
+            .line_height(phi())
             .child(
                 div()
                     .debug_selector(|| format!("{id}-name"))
@@ -266,7 +313,62 @@ impl LauncherSection {
                     .flex_none()
                     .text_color(cx.theme().muted_foreground)
                     .child(count)
-            }))
+            }));
+        let period = match heading {
+            FileHeading::Time(period) => Some((period, self.heading_focus(period, cx))),
+            FileHeading::Best => None,
+        };
+        let is_narrowed = self.answer.only.is_some();
+        if let Some((period, focus)) = period.clone().filter(|_| !is_narrowed) {
+            return Button::new(SharedString::from(id.clone()))
+                .debug_selector(|| id)
+                .ghost()
+                .small()
+                .w_full()
+                .h(px(logic::HEADING_HEIGHT))
+                .px_0()
+                .accessibility_label(only_these_label(&label, &locale))
+                .track_focus(&focus)
+                .tab_stop(true)
+                .child(content)
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // The second click of a double click may land on another control.
+                    if event.click_count() <= 1 {
+                        this.show_only(Some(period), window, cx);
+                    }
+                }))
+                .into_any_element();
+        }
+        let back = period.map(|(_, focus)| {
+            let label = all_times_label(&locale);
+            labelled_icon_button("launcher-all-times", Lucide::ArrowLeft, label.clone())
+                .debug_selector(|| "launcher-all-times".into())
+                .flex_none()
+                .tooltip(toolcrab_ui::tooltip::text(label))
+                .track_focus(&focus)
+                .tab_stop(true)
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    if event.click_count() <= 1 {
+                        this.show_only(None, window, cx);
+                    }
+                }))
+        });
+        h_flex()
+            .debug_selector(|| id.clone())
+            .w_full()
+            .h(px(logic::HEADING_HEIGHT))
+            .gap_1()
+            .children(back)
+            .child(
+                div()
+                    .id(SharedString::from(id))
+                    .role(Role::Heading)
+                    .aria_label(label)
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(content),
+            )
             .into_any_element()
     }
 
@@ -286,9 +388,14 @@ impl LauncherSection {
         if logic::asks_files(self.filter, &self.query) {
             // Untrimmed: the answer is known by its text too.
             let model = self.model.read(cx);
-            self.answer.times = Times::at(model.launcher.unix_now(), utc_offset);
-            let (spans, only) = (self.answer.times.spans(), self.answer.only.clone());
-            self.answer.newest = model.ask_files(&self.query, spans, only);
+            let times = Times::at(model.launcher.unix_now(), utc_offset);
+            // On another day the same name means another time.
+            let is_same_day = times.today() == self.answer.times.today();
+            let only = self.answer.only.filter(|_| is_same_day);
+            self.answer.only = only.filter(|period| times.span(*period).is_some());
+            self.answer.times = times;
+            let (spans, wanted) = (self.answer.times.spans(), self.answer.wanted());
+            self.answer.newest = model.ask_files(&self.query, spans, wanted);
         }
     }
 
@@ -307,7 +414,8 @@ impl LauncherSection {
     /// again, and the files are asked for again unless some are shown. When a reading the user
     /// waited for ended, or the first one of a folder, they are asked for in any case: files may be
     /// new, and the answer that came with the first of several folders lacks those of the others.
-    /// So they are on a new day when they stand under times.
+    /// So they are on a new day when they stand under times, and when the search was turned off
+    /// while those of one time were listed; both lead back to all times.
     pub(super) fn follow_file_state(&mut self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let (state, readings) = (model.file_state(cx), model.readings);
@@ -318,16 +426,30 @@ impl LauncherSection {
         (self.file_state, self.readings) = (state, readings);
         self.has_first_reading = has_first_reading;
         let is_file = |tile: &Tile| matches!(tile.kind, TileKind::File(_));
-        let is_outdated = self.tiles.iter().any(|tile| tile.heading.is_some())
-            && self.answer.times.today() != self.today(cx);
-        if ended || is_outdated || changed && !self.tiles.iter().any(is_file) {
+        let is_by_time =
+            self.answer.only.is_some() || self.tiles.iter().any(|tile| tile.heading.is_some());
+        let is_outdated = is_by_time && self.answer.times.today() != self.today(cx);
+        let answers = matches!(state, FileState::Reading | FileState::Ready);
+        let is_off = !answers && self.answer.only.take().is_some();
+        if ended || is_outdated || is_off || changed && !self.tiles.iter().any(is_file) {
             self.ask_files(cx);
         }
-        if line_changed {
+        if line_changed || is_outdated {
             self.lay_out();
         }
         line_changed
     }
+}
+
+/// The name of a heading of time as a control, in `locale`; `heading` is its name with its number.
+pub(super) fn only_these_label(heading: &str, locale: &str) -> String {
+    let key = key!("launcher.section.files_only_these");
+    i18n::text_in(locale, key, &[("heading", &heading)])
+}
+
+/// The tooltip of the control that lists all times again, and its name for assistive technology.
+pub(super) fn all_times_label(locale: &str) -> String {
+    i18n::text_in(locale, key!("launcher.section.files_all_times"), &[])
 }
 
 /// The button that shows the file of `tile`, whose row has `id`, in its folder. Not a tab stop:

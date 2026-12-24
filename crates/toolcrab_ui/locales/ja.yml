@@ -1823,6 +1823,8 @@ launcher:
     files_yesterday: "昨日"
     files_past_week: "過去7日間"
     files_no_date: "日付なし"
+    files_all_times: "すべての期間"
+    files_only_these: "%{heading}。これだけを表示"
     files_month_year: "%{year}年%{month}"
     files_month:
       january: "1月"

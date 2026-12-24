@@ -1869,6 +1869,8 @@ launcher:
     files_yesterday: "Dün"
     files_past_week: "Son 7 gün"
     files_no_date: "Tarihsiz"
+    files_all_times: "Tüm zamanlar"
+    files_only_these: "%{heading}. Yalnızca bunları göster"
     files_month_year: "%{month} %{year}"
     files_month:
       january: "Ocak"

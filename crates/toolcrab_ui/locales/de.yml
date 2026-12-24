@@ -1869,6 +1869,8 @@ launcher:
     files_yesterday: "Gestern"
     files_past_week: "Letzte 7 Tage"
     files_no_date: "Ohne Datum"
+    files_all_times: "Alle Zeiten"
+    files_only_these: "%{heading}. Nur diese zeigen"
     files_month_year: "%{month} %{year}"
     files_month:
       january: "Januar"

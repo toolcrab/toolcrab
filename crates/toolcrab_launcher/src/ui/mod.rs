@@ -23,10 +23,10 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, Focusable,
-    FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton,
-    NoAction, ObjectFit, Role, SharedString, Subscription, Window, WindowTextSystem, actions,
-    canvas, div, img, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle,
+    Focusable, FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers,
+    MouseButton, NoAction, ObjectFit, Role, SharedString, Subscription, Window, WindowTextSystem,
+    actions, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -79,7 +79,8 @@ actions!(
         SelectUp,
         /// Select the tile below.
         SelectDown,
-        /// End the listening, else clear the search, or close when it is empty.
+        /// End the listening, else list the files of all times again, else clear the search, or
+        /// close when it is empty.
         Dismiss,
     ]
 );
@@ -426,6 +427,8 @@ pub struct LauncherSection {
     /// The column of the last selected tile that had one: the arrows go on in it past the files.
     column: usize,
     rows: Rows<Row>,
+    /// The focus of the control in each heading of time drawn so far.
+    heading_focus: Vec<(Period, FocusHandle)>,
     columns: usize,
     /// The rows the filter chips take at `width`.
     chip_rows: usize,
@@ -523,6 +526,7 @@ impl LauncherSection {
             selected: 0,
             column: 0,
             rows: Rows::new(px(layout.tile_height() + logic::TILE_GAP)),
+            heading_focus: Vec::new(),
             columns: layout.columns(width),
             chip_rows: logic::chip_rows(&widths, tokens::GAP, width),
             width: Rc::new(Cell::new(width)),
@@ -689,11 +693,16 @@ impl LauncherSection {
         if logic::shows_card(files, filter, count) {
             rows.push(self.card.row());
         }
+        // Its control leads back to all times, also when no file is left in it.
+        if let Some(period) = self.answer.only.filter(|_| count == 0) {
+            rows.insert(0, Row::FileHeading(FileHeading::Time(period)));
+        }
         self.rows.sync(rows);
     }
 
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
         self.query = query;
+        self.answer.only = None;
         self.phrase_reason = None;
         self.sort(cx);
         cx.notify();
@@ -704,6 +713,7 @@ impl LauncherSection {
         self.focus_field(window, cx);
         if filter != self.filter {
             self.filter = filter;
+            self.answer.only = None;
             self.sort(cx);
             cx.notify();
         }
@@ -790,11 +800,14 @@ impl LauncherSection {
         !is_repeat(is_held, last, now)
     }
 
-    /// Ends the listening, else clears the search, else closes.
+    /// Ends the listening, else lists the files of all times again, else clears the search, else
+    /// closes.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.phrase.mic(cx), Mic::Listening | Mic::Decoding) {
             self.end_phrase(cx);
             cx.notify();
+        } else if self.answer.only.is_some() {
+            self.show_only(None, window, cx);
         } else if self.query.is_empty() {
             (self.close)(window, cx);
         } else {
@@ -1237,6 +1250,7 @@ impl Render for LauncherSection {
             self.model.read(cx).launcher.refresh();
             self.model.read(cx).refresh_old_folders();
             self.filter = Filter::default();
+            self.answer.only = None;
             self.end_phrase(cx);
             self._hidden = Some(cx.observe_release(&shown, |this, _, cx| this.end_phrase(cx)));
             self.sort(cx);
@@ -1265,6 +1279,7 @@ impl Render for LauncherSection {
             // The next frame, for the island: it read this section's height before.
             window.request_animation_frame();
         }
+        self.follow_heading_focus(window, cx);
         let columns = self.layout.columns(self.width.get());
         if columns != self.columns {
             self.columns = columns;
@@ -1367,8 +1382,8 @@ mod tests {
     use std::path::Path;
 
     use gpui::{
-        Bounds, FocusHandle, Global, InputEvent as _, Keystroke, MouseDownEvent, MouseUpEvent,
-        Pixels, Point, TestAppContext, VisualTestContext, point, size,
+        Bounds, Global, InputEvent as _, Keystroke, MouseDownEvent, MouseUpEvent, Pixels, Point,
+        TestAppContext, VisualTestContext, point, size,
     };
     use gpui_component::Root;
     use serde_json::json;

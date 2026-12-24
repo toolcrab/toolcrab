@@ -1961,6 +1961,8 @@ launcher:
     files_yesterday: "Вчера"
     files_past_week: "Последние 7 дней"
     files_no_date: "Без даты"
+    files_all_times: "За всё время"
+    files_only_these: "%{heading}. Показать только эти"
     files_month_year: "%{month} %{year}"
     files_month:
       january: "Январь"

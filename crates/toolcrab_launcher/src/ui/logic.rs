@@ -282,8 +282,9 @@ fn in_guard(at: Instant, now: Instant) -> bool {
     now.duration_since(at) < OPEN_GUARD
 }
 
-/// A row of the list: a heading of a group or of files, the tiles at these indexes, the file at this one, the state line,
-/// or the card that offers `folders` folders to search and says so in `lines` lines of text.
+/// A row of the list: a heading of a group or of files, the tiles at these indexes, the file at
+/// this one, the state line, or the card that offers `folders` folders to search and says so in
+/// `lines` lines of text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Heading(Group),
@@ -385,8 +386,8 @@ pub struct FileAnswer {
     pub newest: u64,
     /// The periods the files are wanted by now.
     pub times: Times,
-    /// Which files are wanted now.
-    pub only: Option<Only>,
+    /// The only period whose files are wanted now; `None` for all.
+    pub only: Option<Period>,
 }
 
 /// Whether the file search is to be asked for `text` under `filter`. Only letters and digits
@@ -401,6 +402,11 @@ pub fn asks_files(filter: Filter, text: &str) -> bool {
 }
 
 impl FileAnswer {
+    /// `only` as the file search is asked for it.
+    pub fn wanted(&self) -> Option<Only> {
+        self.times.span(self.only?).map(Only::Span)
+    }
+
     /// Whether it answers the newest request and this very text, for the files wanted now.
     fn is_for(&self, query: &str) -> bool {
         self.results.generation == self.newest && self.results.text == query && self.is_of_wanted()
@@ -408,29 +414,51 @@ impl FileAnswer {
 
     /// Whether it was made for the spans and the files wanted now, for whatever text.
     fn is_of_wanted(&self) -> bool {
-        self.results.spans == *self.times.spans() && self.results.only == self.only
+        self.results.spans == *self.times.spans() && self.results.only == self.wanted()
+    }
+
+    /// Whether it was made for this very text and the spans wanted now, but for another choice of
+    /// files: it stands in until the answer for the wanted ones is there.
+    fn is_of_other_choice(&self, query: &str) -> bool {
+        self.results.text == query
+            && self.results.spans == *self.times.spans()
+            && self.results.only != self.wanted()
+    }
+
+    /// The period all its shown files are of: the wanted one, or that of an answer which stands in
+    /// for all files.
+    fn one_period(&self) -> Option<Period> {
+        let of_results = || {
+            let Only::Span(span) = self.results.only.as_ref()?;
+            Some(self.times.period(*span))
+        };
+        self.only.or_else(of_results)
     }
 
     /// How many files match `query` in the period of `heading`, also those without a row; `None`
-    /// for the best match and until the answer for `query` is there.
+    /// for the best match and until an answer for `query` is there, of whatever choice of files.
     pub fn count(&self, query: &str, heading: FileHeading) -> Option<usize> {
         let FileHeading::Time(period) = heading else {
             return None;
         };
         let counts = &self.results.counts;
-        let span = self.times.span(period).filter(|_| self.is_for(query))?;
+        let is_known = self.is_for(query) || self.is_of_other_choice(query);
+        let span = self.times.span(period).filter(|_| is_known)?;
         counts.get(span).copied()
     }
 }
 
 /// The files shown for `query` under `filter`, in the order of the answer, each with its score for
 /// `query`; among other matches only the first good ones. While `answer` is that of another request
-/// or text, those of its files that match `query` too, but none when it was made for other spans or
-/// another choice of files.
+/// or text, those of its files that match `query` too, but none when it was made for other spans,
+/// or for another text and another choice of files. Of another choice for the same text, those that
+/// are wanted now.
 fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'a FileRow, Score)> {
-    if !asks_files(filter, query) || !answer.is_of_wanted() {
+    let is_usable = answer.is_of_wanted() || answer.is_of_other_choice(query);
+    if !asks_files(filter, query) || !is_usable {
         return Vec::new();
     }
+    let wanted = answer.wanted();
     let rows = &answer.results.rows;
     let scores = if answer.is_for(query) {
         rows.iter().map(|row| Some(row.score)).collect()
@@ -439,7 +467,13 @@ fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'
         score_paths(query, &paths)
     };
     let matching = rows.iter().zip(scores);
-    let matching = matching.filter_map(|(row, score)| Some((row, score?)));
+    let matching = matching
+        .filter(|(row, _)| {
+            wanted
+                .as_ref()
+                .is_none_or(|only| *only == Only::Span(row.span))
+        })
+        .filter_map(|(row, score)| Some((row, score?)));
     if filter == Filter::All {
         let good = matching.filter(|(_, score)| score.is_good());
         good.take(MAX_FILES_IN_ALL).collect()
@@ -449,16 +483,21 @@ fn file_rows<'a>(answer: &'a FileAnswer, filter: Filter, query: &str) -> Vec<(&'
 }
 
 /// The tiles of [`file_rows`], in their order; while files alone are listed those after the first
-/// one by time, the newest first.
+/// one by time, the newest first, but the files of one period alone all under it.
 fn file_tiles(answer: &FileAnswer, filter: Filter, query: &str) -> Vec<Tile> {
     let mut files = file_rows(answer, filter, query);
     let by_time = filter == Filter::Files;
-    if by_time && let Some((_, others)) = files.split_first_mut() {
+    let one_period = answer.one_period();
+    if by_time
+        && one_period.is_none()
+        && let Some((_, others)) = files.split_first_mut()
+    {
         others.sort_by_key(|(row, _)| row.span);
     }
-    let heading = |place: usize, row: &FileRow| match place {
-        0 => FileHeading::Best,
-        _ => FileHeading::Time(answer.times.period(row.span)),
+    let heading = |place: usize, row: &FileRow| match (one_period, place) {
+        (Some(period), _) => FileHeading::Time(period),
+        (None, 0) => FileHeading::Best,
+        (None, _) => FileHeading::Time(answer.times.period(row.span)),
     };
     let files = files.into_iter().enumerate();
     let tile =
@@ -1942,23 +1981,23 @@ mod tests {
         let mut cut = made.clone();
         cut.times = times.clone();
         let mut chosen = made.clone();
-        chosen.only = Some(Only::Span(0));
+        chosen.only = Some(Period::NoDate);
         for other in [&cut, &chosen] {
             assert!(made.is_for("rep") && !other.is_for("rep"));
-            // The same text, and one the old files match too.
-            for query in ["rep", "repo"] {
-                for late in [other.clone(), outdated(other.clone())] {
-                    assert!(file_rows(&late, Filter::Files, query).is_empty());
-                }
+            for late in [other.clone(), outdated(other.clone())] {
+                // The old files match this text too.
+                assert!(file_rows(&late, Filter::Files, "repo").is_empty());
             }
         }
+        assert!(file_rows(&outdated(cut.clone()), Filter::Files, "rep").is_empty());
 
         let results = Arc::make_mut(&mut cut.results);
         (results.spans, results.only) = (times.spans().clone(), Some(Only::Span(1)));
+        results.rows.iter_mut().for_each(|row| row.span = 1);
         assert!(!cut.is_for("rep"), "all are wanted");
-        cut.only = Some(Only::Span(0));
+        cut.only = Some(times.period(0));
         assert!(!cut.is_for("rep"), "another span");
-        cut.only = Some(Only::Span(1));
+        cut.only = Some(times.period(1));
         assert!(cut.is_for("rep"));
         assert_eq!(file_rows(&outdated(cut), Filter::Files, "repo").len(), 1);
     }
@@ -2563,5 +2602,54 @@ mod tests {
         files[5].1 = Period::NoDate;
         let after = list(&dated(&files));
         assert_eq!(kept_selection(&before, 2, &after), 5, "with its file");
+    }
+
+    /// `answer` made for the files of `only` alone, as the search leaves out the others.
+    fn of_period(mut answer: FileAnswer, only: Period) -> FileAnswer {
+        let span = answer.times.span(only).expect("a period");
+        let results = Arc::make_mut(&mut answer.results);
+        results.only = Some(Only::Span(span));
+        results.rows.retain(|row| row.span == span);
+        answer
+    }
+
+    fn wanting(answer: &FileAnswer, only: Option<Period>) -> FileAnswer {
+        FileAnswer {
+            only,
+            ..answer.clone()
+        }
+    }
+
+    #[test]
+    fn the_files_of_one_period_stand_in_the_order_of_the_answer_under_it_alone() {
+        let week = Some(Period::PastWeek);
+        let list = |answer: &FileAnswer, query| shown(&[], answer, Filter::Files, query);
+        let all = dated(&DATED);
+        let of_week = of_period(all.clone(), Period::PastWeek);
+        let expected = [under(Period::PastWeek), Row::File(0), Row::File(1)];
+        let on_the_way = outdated(wanting(&all, week));
+        let back = outdated(wanting(&of_week, None));
+        for (answer, what) in [
+            (&on_the_way, "from the answer for all"),
+            (&wanting(&of_week, week), "its own answer"),
+            (&back, "until all are there again"),
+        ] {
+            let tiles = list(answer, "report");
+            assert_eq!(titles(&tiles), ["report 1", "report 5"], "{what}");
+            assert_eq!(rows(&tiles, 3, None), expected, "{what}");
+            let heading = FileHeading::Time(Period::PastWeek);
+            assert_eq!(answer.count("report", heading), Some(102), "{what}");
+            assert_eq!(answer.count("repor", heading), None, "{what}");
+        }
+        for late in [&on_the_way, &back] {
+            assert!(!late.is_for("report"));
+            assert!(list(late, "repor").is_empty(), "another text");
+            let mut other_day = late.clone();
+            other_day.times = Times::at(9, |_| 0);
+            assert!(list(&other_day, "report").is_empty(), "other spans");
+        }
+        let among_all = shown(&[], &back, Filter::All, "report");
+        assert_eq!(file_titles(&among_all), ["report 1", "report 5"]);
+        assert!(among_all.iter().all(|tile| tile.heading.is_none()));
     }
 }

@@ -6,6 +6,7 @@ use std::thread;
 use toolcrab_core::testing::TempDir;
 
 use super::*;
+use crate::service::files::find::Only;
 use crate::service::files::roots::FolderState;
 use crate::service::files::service::tests::{self as files_tests, FakeDisk};
 use crate::service::launcher::tests::{FileCall, PATIENCE, START, World, wait_for};
@@ -1354,4 +1355,415 @@ fn every_heading_of_files_has_its_text_in_every_language() {
         assert_eq!(file_heading_name(december(None), locale), alone);
         assert_eq!(file_heading_name(december(Some(2025)), locale), with_year);
     }
+}
+
+const NEW: &str = "Report new.txt";
+const OF_2096: Period = Period::Year(2096);
+
+/// The rows of `REPORTS` under `OF_2096` alone.
+fn rows_of_2096() -> Vec<Row> {
+    let heading = Row::FileHeading(FileHeading::Time(OF_2096));
+    vec![heading, Row::File(0), Row::File(1)]
+}
+
+impl FileRig {
+    /// Lists `NEW` as the best match over `REPORTS`, which are of `OF_2096`.
+    #[track_caller]
+    fn list_two_times(&mut self) {
+        self.make_newest(NEW);
+        self.refresh_folders();
+        self.settle_disk();
+        self.set_days(1257);
+        self.rig.click_chip(Filter::Files);
+        self.rig.window.simulate_input("report");
+        self.wait_all_times();
+        self.settle();
+        self.rig.advance(OPEN_GUARD);
+    }
+
+    /// Waits for the answer to the newest request, and for its rows of all times.
+    #[track_caller]
+    fn wait_all_times(&mut self) {
+        self.wait("all times", |rig| {
+            rig.is_answered(None) && rig.titles() == [NEW, REPORTS[0], REPORTS[1]]
+        });
+        let year = Row::FileHeading(FileHeading::Time(OF_2096));
+        let best = Row::FileHeading(FileHeading::Best);
+        let files = [Row::File(0), Row::File(1), Row::File(2)];
+        let [first, second, third] = files;
+        assert_eq!(self.file_rows(), [best, first, year, second, third]);
+    }
+
+    /// Whether the shown answer is that to the newest request, made for `period` or for all.
+    fn is_answered(&mut self, period: Option<Period>) -> bool {
+        self.view(|view| {
+            let (answer, results) = (&view.answer, &view.answer.results);
+            let span = period.and_then(|period| answer.times.span(period));
+            answer.only == period
+                && results.generation == answer.newest
+                && results.only == span.map(Only::Span)
+        })
+    }
+
+    #[track_caller]
+    fn click_drawn(&mut self, id: &'static str) {
+        let at = self.rig.window.debug_bounds(id).expect("drawn");
+        self.click_at(at.center());
+    }
+
+    /// Clicks the heading of `OF_2096` and waits for the answer.
+    #[track_caller]
+    fn narrow(&mut self) {
+        self.click_drawn(heading_id(OF_2096));
+        self.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
+    }
+
+    fn only(&mut self) -> Option<Period> {
+        self.view(|view| view.answer.only)
+    }
+
+    fn number(&mut self) -> Option<usize> {
+        self.view(|view| view.answer.count(&view.query, FileHeading::Time(OF_2096)))
+    }
+
+    /// Does `change`, whose answer the section takes for an older one until `let_through`, and
+    /// waits until that answer, made for `only`, is there.
+    fn hold_back(
+        &mut self,
+        only: Option<Period>,
+        change: impl FnOnce(&mut LauncherSection, &mut Window, &mut Context<LauncherSection>),
+    ) {
+        let view = self.rig.view.clone();
+        let asked = self.rig.window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                change(view, window, cx);
+                view.answer.newest += 1;
+                view.answer.newest - 1
+            })
+        });
+        let search = self.search.clone();
+        wait_for("the answer", || search.results().generation == asked);
+        self.settle();
+        assert_eq!(self.only(), only);
+    }
+
+    fn redraw(&mut self) {
+        self.rig.window.update(|window, _| window.refresh());
+        self.rig.window.run_until_parked();
+    }
+}
+
+fn heading_id(period: Period) -> &'static str {
+    format!("launcher-heading-{:?}", FileHeading::Time(period)).leak()
+}
+
+const BACK: &str = "launcher-all-times";
+
+#[gpui::test]
+fn a_click_on_a_heading_of_time_lists_the_files_of_that_time_alone(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-narrow", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    let newest = rig.newest();
+    rig.click_drawn(format!("launcher-heading-{:?}", FileHeading::Best).leak());
+    assert_eq!((rig.newest(), rig.only()), (newest, None), "no control");
+    assert_eq!(rig.rig.window.debug_bounds(BACK), None);
+    assert_eq!(rig.number(), Some(2));
+
+    rig.rig.keys("down down");
+    rig.narrow();
+    assert_eq!(rig.newest(), newest + 1, "asked once");
+    assert_eq!(rig.file_rows(), rows_of_2096());
+    assert_eq!(rig.titles(), REPORTS);
+    assert_eq!(rig.selected(), REPORTS[0]);
+    assert_eq!(rig.number(), Some(2));
+    assert!(rig.rig.field_focused());
+    assert!(!rig.holds(REPORTS[0]) && !rig.holds(REPORTS[1]), "seen");
+    rig.click_drawn(heading_id(OF_2096));
+    assert_eq!(rig.newest(), newest + 1, "nothing more to choose");
+
+    rig.click_drawn(BACK);
+    assert_eq!(rig.newest(), newest + 2);
+    rig.wait_all_times();
+    assert_eq!(rig.selected(), NEW);
+    assert!(rig.rig.field_focused());
+    assert!(rig.rig.launched().is_empty() && rig.called(FileCall::Look).is_empty());
+}
+
+#[gpui::test]
+fn a_double_click_on_a_heading_does_one_step(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-narrow-twice", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    for (id, only) in [(heading_id(OF_2096), Some(OF_2096)), (BACK, None)] {
+        let at = rig.rig.window.debug_bounds(id).expect("drawn").center();
+        rig.rig.click(at.x.into(), at.y.into());
+        let back = rig.rig.window.debug_bounds(BACK).filter(|_| only.is_some());
+        let second = back.map_or(at, |back| back.center());
+        rig.rig.click_number(2, second.x.into(), second.y.into());
+        assert_eq!(rig.only(), only);
+        rig.wait("the answer", |rig| rig.is_answered(only));
+    }
+}
+
+#[gpui::test]
+fn until_the_answer_comes_the_last_one_stands_in_both_ways(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-stand-in", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    let all = rig.file_rows();
+    let narrow = |view: &mut LauncherSection, window: &mut Window, cx: &mut Context<_>| {
+        view.show_only(Some(OF_2096), window, cx)
+    };
+    let back = |view: &mut LauncherSection, window: &mut Window, cx: &mut Context<_>| {
+        view.show_only(None, window, cx)
+    };
+    rig.hold_back(Some(OF_2096), narrow);
+    assert_eq!(rig.file_rows(), rows_of_2096());
+    assert_eq!(
+        (rig.titles(), rig.number()),
+        (REPORTS.map(String::from).to_vec(), Some(2))
+    );
+    // The late answer is for one time, and all are wanted.
+    rig.hold_back(None, back);
+    assert_eq!(rig.file_rows(), all);
+    assert_eq!(rig.titles().len(), 3);
+    rig.let_through();
+    rig.wait_all_times();
+
+    rig.narrow();
+    rig.hold_back(None, back);
+    assert_eq!(rig.file_rows(), rows_of_2096());
+    assert_eq!(
+        (rig.titles(), rig.number()),
+        (REPORTS.map(String::from).to_vec(), Some(2))
+    );
+    assert_eq!(rig.rig.window.debug_bounds(BACK), None);
+    // The late answer is for all times, and one is wanted.
+    rig.hold_back(Some(OF_2096), narrow);
+    assert_eq!(rig.file_rows(), rows_of_2096());
+    rig.hold_back(None, back);
+    rig.let_through();
+    rig.wait_all_times();
+    assert!(rig.holds(REPORTS[1]), "it came by itself");
+}
+
+#[gpui::test]
+fn escape_a_text_a_chip_and_an_opening_lead_back_to_all_times(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-back", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    let query = |rig: &mut FileRig| rig.view(|view| view.query.clone());
+
+    rig.narrow();
+    rig.rig.keys("escape");
+    assert_eq!((rig.only(), query(&mut rig).as_str()), (None, "report"));
+    assert!(!rig.titles().is_empty(), "no blank list");
+    rig.wait_all_times();
+    assert_eq!(rig.rig.panels_closed(), 0);
+
+    rig.narrow();
+    let newest = rig.newest();
+    rig.rig.window.simulate_input("s");
+    assert_eq!((rig.only(), rig.newest()), (None, newest + 1));
+    rig.wait("the answer", |rig| rig.is_answered(None));
+    rig.rig.keys("backspace");
+    rig.wait_all_times();
+
+    rig.narrow();
+    rig.rig.click_chip(Filter::All);
+    assert_eq!(rig.only(), None);
+    rig.wait("the answer", |rig| rig.is_answered(None));
+    assert!(rig.titles().contains(&NEW.to_string()));
+    let is_of_time = |row: &Row| matches!(row, Row::FileHeading(_));
+    assert!(!rig.file_rows().iter().any(is_of_time), "none under All");
+    rig.rig.click_chip(Filter::Files);
+    rig.wait_all_times();
+
+    rig.narrow();
+    rig.rig.reopen();
+    assert_eq!((rig.only(), rig.rig.filter()), (None, Filter::All));
+    rig.wait("the answer", |rig| rig.is_answered(None));
+    rig.rig.click_chip(Filter::Files);
+    rig.wait_all_times();
+
+    rig.narrow();
+    rig.rig.keys("escape escape");
+    assert_eq!((rig.only(), query(&mut rig).as_str()), (None, ""));
+}
+
+#[gpui::test]
+fn a_new_day_leads_back_to_all_times_and_asks_once(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-narrow-day", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    rig.narrow();
+    let newest = rig.newest();
+    rig.redraw();
+    assert_eq!((rig.newest(), rig.only()), (newest, Some(OF_2096)));
+    rig.set_days(1258);
+    rig.redraw();
+    assert_eq!((rig.newest(), rig.only()), (newest + 1, None));
+    // The answer may be there already.
+    assert!(rig.titles().ends_with(&REPORTS.map(String::from)));
+    rig.wait_all_times();
+    rig.redraw();
+    assert_eq!(rig.newest(), newest + 1, "asked once");
+
+    // A click on a heading drawn the day before.
+    rig.set_days(1259);
+    let view = rig.rig.view.clone();
+    rig.rig.window.update(|window, cx| {
+        view.update(cx, |view, cx| view.show_only(Some(OF_2096), window, cx));
+    });
+    assert_eq!(rig.only(), None);
+}
+
+#[gpui::test]
+fn the_search_turned_off_leads_back_to_all_times(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-narrow-off", &FEW_APPS, true, false, cx);
+    let docs = rig.dir.join("docs");
+    rig.list_two_times();
+    rig.narrow();
+    rig.set(false, &[&docs]);
+    assert_eq!(rig.only(), None);
+    rig.wait("the line", |rig| {
+        rig.rig.line() == Some(StateLine::FilesOff)
+    });
+}
+
+#[gpui::test]
+fn a_time_whose_last_file_went_keeps_its_way_back(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-narrow-gone", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    rig.narrow();
+    for file in REPORTS {
+        rig.search.forget(&rig.dir.join("docs").join(file));
+    }
+    rig.wait("no file", |rig| rig.titles().is_empty());
+    let heading = Row::FileHeading(FileHeading::Time(OF_2096));
+    let line = Row::State(StateLine::NoMatch(Filter::Files));
+    assert_eq!(rig.file_rows(), [heading, line]);
+    rig.click_drawn(BACK);
+    assert_eq!(rig.only(), None);
+}
+
+#[gpui::test]
+fn enter_and_space_on_a_heading_do_what_a_click_does(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-narrow-keys", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    // The four chips and the refresh button come first; "Best match" is no stop.
+    let to_heading = "tab tab tab tab tab tab";
+    for key in ["enter", "space"] {
+        rig.rig.keys(to_heading);
+        assert!(!rig.rig.field_focused());
+        rig.rig.keys("down down up");
+        assert_eq!(rig.selected(), REPORTS[0], "the arrows stay with the files");
+        rig.rig.keys(key);
+        assert_eq!(rig.only(), Some(OF_2096), "{key}");
+        rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
+        assert_eq!(rig.selected(), REPORTS[0]);
+        rig.rig.keys("down");
+        assert_eq!(rig.selected(), REPORTS[1], "the keys go on in the section");
+
+        rig.rig.keys(to_heading);
+        rig.rig.keys(key);
+        assert_eq!(rig.only(), None, "{key}: the control back");
+        rig.wait_all_times();
+    }
+    assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
+}
+
+#[gpui::test]
+fn a_heading_with_the_keyboard_that_leaves_the_view_or_the_list_loses_no_key(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-files-heading-focus", &FEW_APPS, true, false, cx);
+    for number in 10..50 {
+        rig.make_newest(&format!("Report {number}.txt"));
+    }
+    rig.refresh_folders();
+    rig.settle_disk();
+    rig.set_days(1257);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| rig.titles().len() == 42);
+    rig.settle();
+    rig.rig.keys("tab tab tab tab tab tab");
+    let downs = ["down"; 41].join(" ");
+    rig.rig.keys(&downs);
+    let last = rig.titles().pop().unwrap();
+    assert_eq!(rig.selected(), last, "every key came");
+    assert!(!rig.rig.field_focused());
+
+    // On this day all the headings are other ones.
+    rig.set_days(1257 + 800);
+    rig.redraw();
+    let december = Period::Month {
+        month: 12,
+        year: Some(2099),
+    };
+    rig.wait("the new day", |rig| {
+        let gone = Row::FileHeading(FileHeading::Time(december));
+        !rig.file_rows().contains(&gone)
+    });
+    rig.redraw();
+    assert!(rig.rig.field_focused());
+}
+
+#[gpui::test]
+fn a_heading_with_its_way_back_keeps_its_height_in_every_language(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-back-height", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    rig.narrow();
+    let id = heading_id(OF_2096);
+    let part = |name: &str| -> &'static str { format!("{id}{name}").leak() };
+    let (name, count) = (part("-name"), part("-count"));
+    for language in &i18n::LANGUAGES {
+        for width in [308.0, 80.0] {
+            let at = format!("{} at {width}", language.code);
+            rig.rig.window.update(|window, cx| {
+                cx.set_global(ShownLocale(language.code));
+                window.refresh();
+            });
+            rig.rig.window.simulate_resize(size(px(width), px(700.0)));
+            rig.rig.window.run_until_parked();
+            rig.redraw();
+            let mut drawn = |id| rig.rig.window.debug_bounds(id).expect("drawn");
+            let (whole, back) = (drawn(id), drawn(BACK));
+            let (name, count) = (drawn(name), drawn(count));
+            let height = px(logic::HEADING_HEIGHT);
+            assert_eq!(whole.size, size(px(width), height), "{at}");
+            assert!(
+                back.left() >= whole.left() && back.right() < name.left(),
+                "{at}"
+            );
+            assert!(
+                name.right() < count.left() && count.right() <= whole.right(),
+                "{at}"
+            );
+            for part in [back, name, count] {
+                let is_inside = part.top() >= whole.top() && part.bottom() <= whole.bottom();
+                assert!(is_inside, "{at}: {part:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_controls_of_the_times_have_their_names_in_every_language() {
+    for language in &i18n::LANGUAGES {
+        let back = super::super::files::all_times_label(language.code);
+        let only = super::super::files::only_these_label("Name, 124", language.code);
+        for name in [&back, &only] {
+            let is_text = !name.trim().is_empty() && !name.contains(['%', '_']);
+            assert!(is_text, "{}: {name:?}", language.code);
+        }
+        let more = only.strip_prefix("Name, 124").expect("the name first");
+        assert!(more.chars().count() > 3, "{}: {only:?}", language.code);
+        if language.code != "en" {
+            assert_ne!(back, super::super::files::all_times_label("en"));
+            assert_ne!(
+                only,
+                super::super::files::only_these_label("Name, 124", "en")
+            );
+        }
+    }
+    let only = super::super::files::only_these_label("December, 124", "en");
+    assert_eq!(only, "December, 124. Show only these");
 }

@@ -14,7 +14,7 @@ pub enum Period {
     /// Tomorrow too: the time of a file may be a little in the future.
     Today,
     Yesterday,
-    /// The five days before yesterday.
+    /// The six days before yesterday.
     PastWeek,
     /// What is left of a month (1 to 12); `year` when it is not this one.
     Month {

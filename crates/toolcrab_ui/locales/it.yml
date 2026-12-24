@@ -1918,6 +1918,8 @@ launcher:
     files_yesterday: "Ieri"
     files_past_week: "Ultimi 7 giorni"
     files_no_date: "Senza data"
+    files_all_times: "Tutte le date"
+    files_only_these: "%{heading}. Mostra solo questi"
     files_month_year: "%{month} %{year}"
     files_month:
       january: "Gennaio"
