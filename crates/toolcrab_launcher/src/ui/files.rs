@@ -7,8 +7,8 @@ use std::sync::{Arc, Weak};
 use futures::channel::oneshot;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FocusHandle, FontWeight, Role, SharedString, Window, div,
-    phi, px,
+    AnyElement, App, ClickEvent, Context, ExternalDragPayload, FileDragPaths, FocusHandle,
+    FontWeight, MouseButton, Pixels, Point, Role, SharedString, Window, div, phi, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -31,6 +31,7 @@ const KIND_ICON_SIZE: f32 = 24.0;
 const CLOUD_SIZE: f32 = 16.0;
 const REVEAL_SIZE: f32 = 28.0;
 const FOLDER_LINE: f32 = 14.0;
+const DRAGGED_WIDTH: f32 = 240.0;
 const HIDE_RECENT: &str = "launcher-recent-hide";
 
 /// What the user does with a file.
@@ -39,6 +40,47 @@ pub(super) enum FileUse {
     Open,
     /// Show it in its folder.
     Reveal,
+}
+
+/// The file a drag carries.
+struct DraggedFile {
+    path: PathBuf,
+    is_directory: bool,
+    name: SharedString,
+}
+
+impl DraggedFile {
+    /// What another app gets.
+    fn payload(&self) -> ExternalDragPayload {
+        ExternalDragPayload::Files(FileDragPaths::new([(self.path.clone(), self.is_directory)]))
+    }
+}
+
+/// The picture of a drag: the name of the file.
+struct DraggedName {
+    name: SharedString,
+    /// Where in the row the pointer took it: gpui draws the picture from the row's corner.
+    at: Point<Pixels>,
+}
+
+impl Render for DraggedName {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div().pl(self.at.x).pt(self.at.y).child(
+            div()
+                .max_w(px(DRAGGED_WIDTH))
+                .truncate()
+                .px_2()
+                .py_1()
+                .rounded(px(tokens::RADIUS_CONTROL))
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(theme.foreground)
+                .child(self.name.clone()),
+        )
+    }
 }
 
 impl LauncherModel {
@@ -240,6 +282,13 @@ impl LauncherSection {
                     Tooltip::new(toolcrab_ui::tooltip::text(&name)).build(window, cx)
                 })
         });
+        let is_held = (self.guard).holds(&tile.key, cx.background_executor().now());
+        let offer = logic::drag_offer(&tile, is_held).filter(|_| self.can_drag_out);
+        let dragged = offer.map(|(path, is_directory)| DraggedFile {
+            path,
+            is_directory,
+            name: tile.title.clone().into(),
+        });
         let row = h_flex()
             .debug_selector(|| id.clone())
             .id(SharedString::from(id.clone()))
@@ -265,7 +314,14 @@ impl LauncherSection {
             .child(reveal_button(&id, &tile, cx))
             .on_click(cx.listener(move |this, event, window, cx| {
                 this.click(&tile, FileUse::Open, event, window, cx);
-            }));
+            }))
+            .when_some(dragged, |this, dragged| {
+                this.on_drag(dragged, |dragged, at, _, cx| {
+                    let name = dragged.name.clone();
+                    cx.new(|_| DraggedName { name, at })
+                })
+                .external_drag_payload(|dragged: &DraggedFile, _, _| Some(dragged.payload()))
+            });
         // The gap is outside the row, so a click on it opens nothing.
         div()
             .w_full()
@@ -647,9 +703,35 @@ fn reveal_button(id: &str, tile: &Tile, cx: &Context<LauncherSection>) -> Button
             "launcher.section.show_in_folder"
         )))
         .tab_stop(false)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                // Else a press that moves drags the row too. The section does not see it then.
+                cx.stop_propagation();
+                this.focus_field(window, cx);
+            }),
+        )
         .on_click(cx.listener(move |this, event, window, cx| {
             // Else the row opens the file too.
             cx.stop_propagation();
             this.click(&tile, FileUse::Reveal, event, window, cx);
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_app_gets_the_one_path_of_the_drag() {
+        for is_directory in [false, true] {
+            let dragged = DraggedFile {
+                path: "/d/report".into(),
+                is_directory,
+                name: "report".into(),
+            };
+            let ExternalDragPayload::Files(paths) = dragged.payload();
+            assert_eq!(paths.entries(), [("/d/report".into(), is_directory)]);
+        }
+    }
 }

@@ -2,7 +2,7 @@
 //! the keyboard selection moves, and the line shown instead of tiles.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -937,6 +937,19 @@ fn file_icon(file: &FileRow) -> Lucide {
         FileKind::Other if file.is_package => Lucide::Package,
         FileKind::Other => Lucide::File,
     }
+}
+
+/// What the row of `tile` gives to a drag: the path of its file and whether that is a directory on
+/// the disk, as a package is. `None` for what is not one file, for a file still in the cloud, which
+/// the target would download, and while the guard holds the tile (`is_held`).
+pub fn drag_offer(tile: &Tile, is_held: bool) -> Option<(PathBuf, bool)> {
+    let TileKind::File(file) = &tile.kind else {
+        return None;
+    };
+    if is_held || file.is_cloud_only || tile.mass().is_some() {
+        return None;
+    }
+    Some((file.path.clone(), file.is_folder || file.is_package))
 }
 
 /// The microphone button's icon and what a click on it does, its tooltip and its name for
@@ -2815,6 +2828,41 @@ mod tests {
             row_icon(&tile, file),
         );
         (tile, text, icon)
+    }
+
+    #[test]
+    fn a_drag_gets_one_file_that_is_on_the_disk_and_not_held() {
+        let plain = file("report", "report");
+        let folder = FileRow {
+            is_folder: true,
+            ..plain.clone()
+        };
+        let package = FileRow {
+            is_package: true,
+            ..plain.clone()
+        };
+        for (row, is_directory) in [(&plain, false), (&folder, true), (&package, true)] {
+            let tile = file_tile(row);
+            let offer = Some((PathBuf::from("/d/report"), is_directory));
+            assert_eq!(drag_offer(&tile, false), offer);
+            assert_eq!(drag_offer(&tile, true), None, "held");
+        }
+        let in_cloud = FileRow {
+            is_cloud_only: true,
+            ..plain
+        };
+        assert_eq!(drag_offer(&file_tile(&in_cloud), false), None);
+        assert_eq!(drag_offer(&group(Group::All, &["a"])[0], false), None);
+    }
+
+    #[test]
+    fn a_drag_gets_no_mass_but_its_file_where_that_is_drawn_as_itself() {
+        let answer = mass_answer("/work/clone", 240);
+        let (mass, ..) = only_row(&answer, Filter::Files, "en");
+        assert_eq!(drag_offer(&mass, false), None);
+        let (alone, ..) = only_row(&answer, Filter::All, "en");
+        let offer = Some((PathBuf::from("/d/report 7.png"), false));
+        assert_eq!(drag_offer(&alone, false), offer);
     }
 
     #[test]

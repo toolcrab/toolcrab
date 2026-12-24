@@ -2879,3 +2879,184 @@ fn the_control_of_continue_has_its_name_in_every_language() {
         }
     }
 }
+
+impl FileRig {
+    /// The section with the reports listed, on a system that takes a drag.
+    #[track_caller]
+    fn open_to_drag(name: &str, cx: &mut TestAppContext) -> Self {
+        let mut rig = Self::open(name, &FEW_APPS, true, false, cx);
+        rig.set_drag_out(true);
+        rig.list_reports();
+        rig
+    }
+
+    fn set_drag_out(&mut self, can: bool) {
+        let view = self.rig.view.clone();
+        view.update(&mut self.rig.window, |view, cx| {
+            view.can_drag_out = can;
+            cx.notify();
+        });
+        self.rig.window.run_until_parked();
+    }
+
+    fn press(&mut self, at: Point<Pixels>) {
+        let button = MouseButton::Left;
+        (self.rig.window).simulate_mouse_down(at, button, Modifiers::default());
+    }
+
+    fn move_pressed(&mut self, to: Point<Pixels>) {
+        let button = MouseButton::Left;
+        (self.rig.window).simulate_mouse_move(to, button, Modifiers::default());
+    }
+
+    fn release(&mut self, at: Point<Pixels>) {
+        let button = MouseButton::Left;
+        (self.rig.window).simulate_mouse_up(at, button, Modifiers::default());
+        self.rig.work();
+    }
+
+    fn is_dragging(&mut self) -> bool {
+        self.rig.window.read(|cx| cx.has_active_drag())
+    }
+
+    /// Presses the row of the file `name` and moves inside it, far enough for a drag; where the
+    /// pointer is then.
+    #[track_caller]
+    fn pull(&mut self, name: &str) -> Point<Pixels> {
+        let at = self.drawn(name, "").expect("drawn").center();
+        self.press(at);
+        assert!(!self.is_dragging(), "a press alone");
+        let to = point(at.x + px(10.0), at.y);
+        self.move_pressed(to);
+        to
+    }
+
+    /// That nothing ran, no tile is held and no panel closed.
+    #[track_caller]
+    fn assert_untouched(&mut self) {
+        self.settle();
+        self.rig.work();
+        assert!(!self.is_dragging());
+        assert_eq!(self.titles(), ALL, "nothing ran, so the text stays");
+        assert!(!self.is_opening() && !self.holds(REPORTS[0]));
+        assert!(self.called(FileCall::Look).is_empty());
+        assert!(self.called(FileCall::Open).is_empty());
+        assert!(self.called(FileCall::Reveal).is_empty());
+        assert_eq!((self.rig.panels_closed(), self.failure()), (0, None));
+    }
+
+    /// Clicks the row of the file `name`, which opens it.
+    #[track_caller]
+    fn click_opens(&mut self, name: &str) {
+        self.click_file(name);
+        self.wait("the click", |rig| !rig.called(FileCall::Open).is_empty());
+        assert_eq!(self.called(FileCall::Open), [name]);
+    }
+}
+
+#[gpui::test]
+fn a_drag_inside_the_window_does_nothing_and_a_click_opens_as_before(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_to_drag("launcher-files-drag", cx);
+    let view = rig.rig.view.clone();
+    view.update(&mut rig.rig.window, |view, _| {
+        view.presentation = Presentation::Popover;
+    });
+    let to = rig.pull(REPORTS[0]);
+    assert!(rig.is_dragging());
+    rig.release(to);
+    rig.assert_untouched();
+
+    rig.pull(REPORTS[0]);
+    let other = rig.drawn(REPORTS[1], "").expect("drawn").center();
+    rig.move_pressed(other);
+    assert!(rig.is_dragging());
+    rig.release(other);
+    rig.assert_untouched();
+    rig.click_opens(REPORTS[0]);
+}
+
+#[gpui::test]
+fn a_drag_that_leaves_the_window_does_nothing_there_or_back(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_to_drag("launcher-files-drag-out", cx);
+    let outside = point(px(-40.0), px(-40.0));
+    for comes_back in [true, false] {
+        let on_row = rig.pull(REPORTS[0]);
+        rig.move_pressed(outside);
+        assert!(rig.is_dragging());
+        let end = if comes_back { on_row } else { outside };
+        rig.move_pressed(end);
+        assert!(rig.is_dragging());
+        rig.release(end);
+        rig.assert_untouched();
+    }
+    rig.click_opens(REPORTS[0]);
+}
+
+#[gpui::test]
+fn a_file_that_is_held_is_not_dragged(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-drag-held", &FEW_APPS, true, false, cx);
+    rig.set_drag_out(true);
+    rig.type_held_back("report");
+    rig.let_through();
+    assert!(rig.holds(REPORTS[0]), "it just came");
+    let to = rig.pull(REPORTS[0]);
+    assert!(!rig.is_dragging());
+    rig.release(to);
+    rig.rig.advance(OPEN_GUARD);
+    rig.assert_untouched();
+
+    let to = rig.pull(REPORTS[0]);
+    assert!(rig.is_dragging(), "held no longer");
+    rig.release(to);
+}
+
+#[gpui::test]
+fn a_mass_of_files_is_not_dragged_and_a_click_still_lists_them(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-drag-mass", &FEW_APPS, true, false, cx);
+    rig.set_drag_out(true);
+    let best = rig.list_mass("clone");
+    rig.pull(&best);
+    assert!(!rig.is_dragging());
+    rig.release(point(px(-40.0), px(-40.0)));
+    assert_eq!(rig.chosen(), None);
+    rig.spread(&best);
+
+    let to = rig.pull(&best);
+    assert!(rig.is_dragging(), "drawn as itself now");
+    rig.release(to);
+}
+
+#[gpui::test]
+fn a_file_in_the_cloud_is_not_dragged(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_to_drag("launcher-files-drag-cloud", cx);
+    rig.mark_in_cloud(REPORTS[0]);
+    let to = rig.pull(REPORTS[0]);
+    assert!(!rig.is_dragging());
+    rig.release(to);
+    rig.wait("a click", |rig| !rig.called(FileCall::Open).is_empty());
+}
+
+#[gpui::test]
+fn no_file_is_dragged_where_the_system_takes_no_drag(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_to_drag("launcher-files-drag-absent", cx);
+    rig.set_drag_out(false);
+    let to = rig.pull(REPORTS[0]);
+    assert!(!rig.is_dragging());
+    rig.release(to);
+    rig.wait("a click", |rig| !rig.called(FileCall::Open).is_empty());
+}
+
+#[gpui::test]
+fn a_press_on_the_button_that_moves_drags_nothing(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_to_drag("launcher-files-drag-button", cx);
+    let at = rig.drawn(REPORTS[0], "-reveal").expect("drawn").center();
+    rig.press(at);
+    let to = point(at.x + px(5.0), at.y);
+    rig.move_pressed(to);
+    assert!(!rig.is_dragging());
+    assert!(rig.rig.field_focused());
+    rig.release(to);
+    rig.wait("the button", |rig| !rig.called(FileCall::Reveal).is_empty());
+    assert_eq!(rig.called(FileCall::Reveal), [REPORTS[0]]);
+    assert!(rig.called(FileCall::Open).is_empty());
+}

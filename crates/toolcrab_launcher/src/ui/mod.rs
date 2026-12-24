@@ -458,6 +458,8 @@ pub struct LauncherSection {
     /// The tiles held after the last open or action, after the user asked for the files of a time
     /// or a mass, or after the list changed by itself.
     guard: Guard,
+    /// Whether the system takes a file that is dragged out of the window.
+    can_drag_out: bool,
     /// The last key-down of Enter, until its release.
     enter_down_at: Option<Instant>,
     phrase: Phrase,
@@ -554,6 +556,7 @@ impl LauncherSection {
             width: Rc::new(Cell::new(width)),
             shown: None,
             guard: Guard::default(),
+            can_drag_out: toolcrab_platform::capabilities().drag_out.usable(),
             enter_down_at: None,
             phrase: Phrase::default(),
             phrase_reason: None,
