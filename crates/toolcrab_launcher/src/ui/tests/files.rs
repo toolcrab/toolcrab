@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::thread;
 
 use toolcrab_core::testing::TempDir;
+use toolcrab_ui::calendar::{civil_from_days, date_text, days_from_civil, local_day};
 
+use super::scenarios::local;
 use super::*;
 use crate::service::file_key;
 use crate::service::files::find::{Between, MAX_HITS, MassKey, Only};
@@ -176,7 +178,12 @@ impl FileRig {
 
     /// As [`FileRig::make_newest`], `minutes` later: many files of one minute share a row.
     fn make_newer(&self, name: &str, minutes: u64) {
-        let date = std::time::UNIX_EPOCH + Duration::from_secs(4_100_000_000 + 60 * minutes);
+        self.make_at(name, 4_100_000_000 + 60 * minutes);
+    }
+
+    /// Makes `name` in the chosen folder, of `time` in seconds since 1970.
+    fn make_at(&self, name: &str, time: u64) {
+        let date = std::time::UNIX_EPOCH + Duration::from_secs(time);
         let file = std::fs::File::create(self.dir.join("docs").join(name)).unwrap();
         file.set_modified(date).unwrap();
     }
@@ -1262,6 +1269,12 @@ impl FileRig {
         self.rig.system.set(|world| world.clock = clock);
     }
 
+    /// Sets the clock to noon of the local day number `day`.
+    fn set_noon(&mut self, day: i64) {
+        let clock = local(day, 12, 0) - START;
+        self.rig.system.set(|world| world.clock = clock);
+    }
+
     fn file_rows(&mut self) -> Vec<Row> {
         self.view(|view| view.rows.keys().to_vec())
     }
@@ -2018,13 +2031,14 @@ fn no_name_under_a_bar_is_cut_in_any_language(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-strip-names", &FEW_APPS, true, false, cx);
     rig.list_two_times();
     let december = |year| Period::Month { month: 12, year };
-    // The day of `NEW` and later ones.
+    let day_of_new = day_of(4_100_000_000);
+    // Days after the one of `NEW`.
     let days = [
-        (1157, Period::Today),
-        (1158, Period::Yesterday),
-        (1160, Period::PastWeek),
-        (1180, december(None)),
-        (1257, december(Some(2099))),
+        (0, Period::Today),
+        (1, Period::Yesterday),
+        (3, Period::PastWeek),
+        (23, december(None)),
+        (100, december(Some(2099))),
     ];
     for language in &i18n::LANGUAGES {
         let code = language.code;
@@ -2032,7 +2046,7 @@ fn no_name_under_a_bar_is_cut_in_any_language(cx: &mut TestAppContext) {
             .window
             .update(|_, cx| cx.set_global(ShownLocale(code)));
         for (days, newest) in days {
-            rig.set_days(days);
+            rig.set_noon(day_of_new + days);
             rig.redraw();
             rig.wait("the day", |rig| {
                 rig.is_answered(None) && rig.bars().len() == 2
@@ -2387,6 +2401,11 @@ fn the_controls_of_the_times_have_their_names_in_every_language() {
 /// The number of files [`FileRig::list_mass`] makes.
 const MASS: usize = 24;
 
+/// The file `name` of the folder `clone` as [`FileRig::called`] gives it.
+fn in_clone(name: &str) -> String {
+    Path::new("clone").join(name).to_str().unwrap().into()
+}
+
 impl FileRig {
     /// Makes `MASS` files of one minute in the folder `name` of the chosen one, lists them under
     /// the chip `Files` and gives the name of the file their row shows.
@@ -2656,7 +2675,7 @@ fn the_files_of_a_mass_are_held_for_a_moment(cx: &mut TestAppContext) {
     let first = rig.titles()[0].clone();
     rig.rig.keys("enter");
     rig.wait("Enter", |rig| !rig.called(FileCall::Open).is_empty());
-    assert_eq!(rig.called(FileCall::Open), [format!("clone/{first}")]);
+    assert_eq!(rig.called(FileCall::Open), [in_clone(&first)]);
 }
 
 #[gpui::test]
@@ -2667,7 +2686,7 @@ fn enter_and_a_click_on_a_file_of_a_spread_mass_open_it(cx: &mut TestAppContext)
     let second = rig.titles()[1].clone();
     rig.rig.keys("down enter");
     rig.wait("Enter", |rig| !rig.called(FileCall::Open).is_empty());
-    let mut opened = vec![format!("clone/{second}")];
+    let mut opened = vec![in_clone(&second)];
     assert_eq!(rig.called(FileCall::Open), opened);
     rig.assert_no_mass("the opening clears the text");
     rig.wait("the end", |rig| !rig.is_opening());
@@ -2694,7 +2713,7 @@ fn enter_and_a_click_on_a_file_of_a_spread_mass_open_it(cx: &mut TestAppContext)
     let third = rig.titles()[2].clone();
     rig.click_file(&third);
     rig.wait("the click", |rig| rig.called(FileCall::Open).len() == 2);
-    opened.push(format!("clone/{third}"));
+    opened.push(in_clone(&third));
     assert_eq!(rig.called(FileCall::Open), opened);
     assert_eq!(rig.failure(), None);
 }
@@ -2705,7 +2724,7 @@ fn the_button_of_a_mass_still_shows_its_file_in_the_folder(cx: &mut TestAppConte
     let best = rig.list_mass("clone");
     rig.click_reveal(&best);
     rig.wait("the folder", |rig| !rig.called(FileCall::Reveal).is_empty());
-    assert_eq!(rig.called(FileCall::Reveal), [format!("clone/{best}")]);
+    assert_eq!(rig.called(FileCall::Reveal), [in_clone(&best)]);
     rig.assert_no_mass("the button");
 }
 
@@ -3860,12 +3879,15 @@ const PANE_ICON: &str = "launcher-pane-icon";
 const PANE_IMAGE: &str = "launcher-pane-image";
 const PANE_NAME: &str = "launcher-pane-name";
 
+/// The number of the local day of `time`, in seconds since 1970.
+fn day_of(time: u64) -> i64 {
+    local_day(time * 1000, utc_offset(time as i64))
+}
+
 /// The local date of `time`, in seconds since 1970.
 fn date(time: u64) -> String {
-    let offset = toolcrab_platform::utc_offset(time as i64);
-    let day = toolcrab_ui::calendar::local_day(time * 1000, offset);
-    let (year, month, day) = toolcrab_ui::calendar::civil_from_days(day);
-    toolcrab_ui::calendar::date_text(year, month, day)
+    let (year, month, day) = civil_from_days(day_of(time));
+    date_text(year, month, day)
 }
 
 impl FileRig {
@@ -5336,10 +5358,11 @@ fn a_month_with_all_its_days_under_its_bar_is_the_chosen_one(cx: &mut TestAppCon
 #[gpui::test]
 fn last_month_seen_early_in_a_month_ends_with_its_last_day(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_kinds("launcher-stretch-last-month", cx);
-    rig.make_newer("February.txt", NOW - 14 * DAY);
-    rig.make_newer("March.txt", NOW - 12 * DAY);
+    let first_of_march = days_from_civil(2100, 3, 1);
+    rig.make_at("February.txt", local(first_of_march - 1, 23, 59));
+    rig.make_at("March.txt", local(first_of_march, 0, 0));
     rig.read_new_files();
-    rig.set_days(1247);
+    rig.set_noon(first_of_march + 2);
     rig.type_stretch("files from last month");
     assert_eq!(rig.titles(), ["February.txt"]);
     let heading = Row::FileHeading(FileHeading::Time(Period::PastWeek));

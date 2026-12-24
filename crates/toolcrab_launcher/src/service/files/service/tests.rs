@@ -296,8 +296,7 @@ impl Drop for Rig {
 }
 
 use FolderState::{
-    Inside, NotAnswering, NotConnected, NotDownloaded, Reading as Reads, Ready, SameAs, Stopped,
-    Waiting,
+    Inside, NotAnswering, NotConnected, NotDownloaded, Reading as Reads, Ready, Stopped, Waiting,
 };
 
 #[test]
@@ -368,7 +367,10 @@ fn a_folder_whose_link_breaks_gives_its_files_to_the_other_path() {
     let rig = Rig::new("files-link", LONG, &["a/x"]);
     toolcrab_core::testing::symlink(rig.dir.join("a"), rig.dir.join("link"));
     rig.read(&["link", "a"]);
-    assert_eq!(rig.states(), [Ready, SameAs(rig.dir.join("link"))]);
+    assert_eq!(
+        rig.states(),
+        [Ready, FolderState::SameAs(rig.dir.join("link"))]
+    );
     rig.disk
         .set(|world| world.unusable = vec![("link", NotConnected)]);
     rig.refresh();

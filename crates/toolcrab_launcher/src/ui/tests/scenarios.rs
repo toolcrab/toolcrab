@@ -21,7 +21,7 @@ fn lines(table: &'static str) -> impl Iterator<Item = Vec<&'static str>> {
 }
 
 /// The seconds since 1970 of a local time.
-fn local(day: i64, hour: i64, minute: i64) -> u64 {
+pub(super) fn local(day: i64, hour: i64, minute: i64) -> u64 {
     let seconds = day * 86_400 + hour * 3600 + minute * 60;
     let offset = utc_offset(seconds);
     u64::try_from(seconds - i64::from(offset)).unwrap()
