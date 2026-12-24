@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use super::super::launcher::Launcher;
+use super::walk;
 
 /// Why there is no picture of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +207,8 @@ struct Worker(Arc<Shared>);
 
 impl Worker {
     fn work(self) {
+        // A look at a file can download the listing of its folder.
+        walk::forbid_downloads();
         while let Some(request) = self.0.next() {
             #[cfg(test)]
             let generation = request.generation;

@@ -3397,6 +3397,194 @@ fn a_drag_that_leaves_the_window_does_nothing_there_or_back(cx: &mut TestAppCont
     rig.click_opens(REPORTS[0]);
 }
 
+impl FileRig {
+    fn dragged(&mut self) -> Option<String> {
+        let name = (self.rig.window).read(|cx| self.rig.view.read(cx).dragged_name(cx));
+        name.map(String::from)
+    }
+
+    fn show(&mut self, shown: bool) {
+        self.rig
+            .surface
+            .update(&mut self.rig.window, |surface, cx| {
+                surface.shown = shown;
+                cx.notify();
+            });
+        self.rig.window.run_until_parked();
+    }
+
+    /// Closes the window and shows a new section of the same model in another one, as the launcher
+    /// window does. No window is open between. Gives the old section: released later, that would
+    /// find the new window.
+    #[must_use]
+    fn open_another_window(&mut self) -> Entity<LauncherSection> {
+        self.rig.window.update(|window, _| window.remove_window());
+        self.rig.window.run_until_parked();
+        assert!(self.rig.window.read(|cx| cx.windows().is_empty()));
+
+        let model = self.rig.model.clone();
+        let mut shown_in = None;
+        let handle = (self.rig.window).open_window(size(px(308.0), px(400.0)), |window, cx| {
+            let close: CloseSection = Rc::new(|_, _| {});
+            let section =
+                cx.new(|cx| LauncherSection::new(model, close, Presentation::Window, window, cx));
+            let surface = cx.new(|cx| Surface {
+                focus: cx.focus_handle(),
+                section,
+                shown: true,
+                clicks: 0,
+                has_other_drag: false,
+                place: 0,
+            });
+            shown_in = Some(surface.clone());
+            Root::new(surface, window, cx)
+        });
+        self.rig.surface = shown_in.unwrap();
+        let view = (self.rig.window).read(|cx| self.rig.surface.read(cx).section.clone());
+        let old = std::mem::replace(&mut self.rig.view, view);
+        self.rig.window = VisualTestContext::from_window(handle.into(), &self.rig.window);
+        let view = self.rig.view.clone();
+        self.rig.window.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| view.focus_field(window, cx));
+        });
+        self.rig.window.run_until_parked();
+        old
+    }
+
+    /// Presses what `Surface::has_other_drag` shows and moves on it.
+    #[track_caller]
+    fn pull_other(&mut self) -> Point<Pixels> {
+        self.rig
+            .surface
+            .update(&mut self.rig.window, |surface, cx| {
+                surface.has_other_drag = true;
+                cx.notify();
+            });
+        self.rig.window.run_until_parked();
+        let at = self.rig.window.debug_bounds("other-drag").expect("drawn");
+        self.press(at.center());
+        let to = at.center() + point(px(10.0), px(0.0));
+        self.move_pressed(to);
+        assert!(self.is_dragging());
+        to
+    }
+}
+
+#[gpui::test]
+fn escape_ends_a_drag_and_only_the_next_one_closes(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-drag-escape", &FEW_APPS, true, false, cx);
+    rig.set_drag_out(true);
+    rig.list_recent([(Reason::Opened, 60), (Reason::Opened, 120)]);
+    let rows = rig.file_rows();
+    let to = rig.pull(REPORTS[1]);
+    assert!(rig.is_dragging());
+    rig.rig.keys("escape");
+    assert!(!rig.is_dragging());
+    assert_eq!(rig.rig.closed.get(), 0);
+    assert_eq!(rig.file_rows(), rows);
+    rig.release(to);
+    assert!(rig.called(FileCall::Look).is_empty(), "no click");
+
+    let to = rig.pull(REPORTS[1]);
+    rig.release(to);
+    rig.rig.keys("escape");
+    assert_eq!(rig.rig.closed.get(), 1, "that drag was over");
+}
+
+#[gpui::test]
+fn escape_during_a_drag_leaves_the_text(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_to_drag("launcher-files-drag-escape-text", cx);
+    let to = rig.pull(REPORTS[0]);
+    assert!(rig.is_dragging());
+    rig.rig.keys("escape");
+    assert_eq!(rig.rig.state().0, "report");
+    rig.release(to);
+    rig.assert_untouched();
+    rig.rig.keys("escape");
+    assert_eq!((rig.rig.state().0.as_str(), rig.rig.closed.get()), ("", 0));
+}
+
+#[gpui::test]
+fn a_drag_ends_with_its_section_and_the_next_one_is_of_its_own_file(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_to_drag("launcher-files-drag-gone", cx);
+    rig.pull(REPORTS[0]);
+    assert_eq!(rig.dragged().as_deref(), Some(REPORTS[0]));
+    rig.show(false);
+    assert!(!rig.is_dragging(), "no longer drawn");
+    rig.show(true);
+    let to = rig.pull(REPORTS[1]);
+    assert_eq!(rig.dragged().as_deref(), Some(REPORTS[1]));
+    rig.release(to);
+
+    let surface = rig.rig.surface.clone();
+    rig.pull(REPORTS[0]);
+    surface.update(&mut rig.rig.window, |surface, cx| {
+        surface.place += 1;
+        cx.notify();
+    });
+    rig.rig.window.run_until_parked();
+    assert!(!rig.is_dragging(), "opened elsewhere");
+
+    rig.pull(REPORTS[0]);
+    assert!(rig.is_dragging());
+    let model = rig.rig.model.clone();
+    let other = rig.rig.window.update(|window, cx| {
+        let close: CloseSection = Rc::new(|_, _| {});
+        cx.new(|cx| LauncherSection::new(model, close, Presentation::Window, window, cx))
+    });
+    rig.rig.view = other.clone();
+    surface.update(&mut rig.rig.window, |surface, _| surface.section = other);
+    assert!(!rig.is_dragging(), "released");
+}
+
+#[gpui::test]
+fn a_drag_left_by_the_last_window_ends_when_the_launcher_opens(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_to_drag("launcher-files-drag-window", cx);
+    rig.pull(REPORTS[0]);
+    assert!(rig.is_dragging());
+    let _old = rig.open_another_window();
+    assert!(!rig.is_dragging());
+
+    rig.set_drag_out(true);
+    rig.list_reports();
+    let to = rig.pull(REPORTS[1]);
+    assert_eq!(rig.dragged().as_deref(), Some(REPORTS[1]));
+    rig.release(to);
+}
+
+#[gpui::test]
+fn the_drag_of_another_view_goes_on_when_the_section_goes_and_opens(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_to_drag("launcher-files-drag-other", cx);
+    let to = rig.pull(REPORTS[0]);
+    rig.release(to);
+    let to = rig.pull_other();
+    rig.show(false);
+    assert!(rig.is_dragging(), "no longer drawn");
+    rig.show(true);
+    assert!(rig.is_dragging(), "opened");
+    rig.release(to);
+    assert!(!rig.is_dragging());
+}
+
+#[gpui::test]
+fn the_selected_file_is_not_dragged_once_it_is_found_in_the_cloud(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_with_pictures("launcher-files-drag-found-cloud", cx);
+    rig.set_drag_out(true);
+    (rig.rig.system).set(|world| world.file_in_cloud = Some(Ok(true)));
+    rig.list_two_times();
+    rig.select(REPORTS[0]);
+    rig.pass(logic::PICTURE_REST);
+    assert!(!rig.wait_answer());
+    let to = rig.pull(REPORTS[1]);
+    assert!(rig.is_dragging(), "nothing is known of this one");
+    rig.release(to);
+
+    rig.pull(REPORTS[0]);
+    assert!(!rig.is_dragging());
+    rig.release(point(px(-40.0), px(-40.0)));
+}
+
 #[gpui::test]
 fn a_file_that_is_held_is_not_dragged(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-drag-held", &FEW_APPS, true, false, cx);

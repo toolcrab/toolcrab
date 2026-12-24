@@ -27,8 +27,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle,
     Focusable, FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers,
-    MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription, Window,
-    WindowTextSystem, actions, canvas, div, img, px,
+    MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window, WindowTextSystem, actions, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -83,8 +83,8 @@ actions!(
         SelectUp,
         /// Select the tile below.
         SelectDown,
-        /// End the listening, else list the files of all times again, else clear the search, or
-        /// close when it is empty.
+        /// End the drag of a file, else the listening, else list the files of all times again, else
+        /// clear the search, or close when it is empty.
         Dismiss,
     ]
 );
@@ -168,6 +168,8 @@ pub struct LauncherModel {
     icons: HashMap<String, Option<Arc<Image>>>,
     failed: Option<Failure>,
     failures: u64,
+    /// The drag of a section that went when no window was left to end it in.
+    left_drag: WeakEntity<files::DraggedName>,
 }
 
 impl LauncherModel {
@@ -208,6 +210,7 @@ impl LauncherModel {
                 icons: HashMap::new(),
                 failed: None,
                 failures: 0,
+                left_drag: WeakEntity::new_invalid(),
             };
             model.take_folders();
             model
@@ -494,6 +497,9 @@ pub struct LauncherSection {
     guard: Guard,
     /// Whether the system takes a file that is dragged out of the window.
     can_drag_out: bool,
+    /// The last drag this section started. It upgrades as long as that lasts, also while the
+    /// system owns it.
+    drag: WeakEntity<files::DraggedName>,
     /// The last key-down of Enter, until its release.
     enter_down_at: Option<Instant>,
     phrase: Phrase,
@@ -502,8 +508,8 @@ pub struct LauncherSection {
     phrase_reason: Option<String>,
     /// The lines the phrase's text took when last drawn; 0 without one.
     phrase_lines: usize,
-    /// Ends the listening and lets go of the picture once the section is no longer drawn (`shown`
-    /// goes).
+    /// Ends the listening and the drag and lets go of the picture once the section is no longer
+    /// drawn (`shown` goes).
     _hidden: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -560,6 +566,7 @@ impl LauncherSection {
         subscriptions.push(cx.on_release(|this, cx| {
             this.phrase.cancel(cx);
             this.leave_picture(cx);
+            this.leave_drag(cx);
         }));
         let width = host::expected_width(cx, presentation, None);
         let layout = Layout::of(presentation);
@@ -599,6 +606,7 @@ impl LauncherSection {
             shown: None,
             guard: Guard::default(),
             can_drag_out: toolcrab_platform::capabilities().drag_out.usable(),
+            drag: WeakEntity::new_invalid(),
             enter_down_at: None,
             phrase: Phrase::default(),
             phrase_reason: None,
@@ -882,10 +890,13 @@ impl LauncherSection {
         !is_repeat(is_held, last, now)
     }
 
-    /// Ends the listening, else goes back from the files of one mass to those listed before, else
-    /// from those of one time to all times, else clears the search, else closes.
+    /// Ends the drag of a file, else the listening, else goes back from the files of one mass to
+    /// those listed before, else from those of one time to all times, else clears the search, else
+    /// closes.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.phrase.mic(cx), Mic::Listening | Mic::Decoding) {
+        if files::end_drag(&self.drag, window, cx) {
+            cx.notify();
+        } else if matches!(self.phrase.mic(cx), Mic::Listening | Mic::Decoding) {
             self.end_phrase(cx);
             cx.notify();
         } else if self.answer.mass.is_some() {
@@ -1341,9 +1352,11 @@ impl Render for LauncherSection {
             self.end_phrase(cx);
             self.end_picture(Some(window), cx);
             self.picture.has_moved = false;
+            self.end_old_drags(window, cx);
             self._hidden = Some(cx.observe_release(&shown, |this, _, cx| {
                 this.end_phrase(cx);
                 this.leave_picture(cx);
+                this.leave_drag(cx);
             }));
             self.sort(cx);
             // For the island, as below.
@@ -1602,16 +1615,27 @@ mod tests {
         shown: bool,
         /// The clicks that nothing in the section kept to itself.
         clicks: usize,
+        /// Whether something else that can be dragged lies over the window's lower right corner.
+        has_other_drag: bool,
+        /// Another number shows the section elsewhere, which is an opening for it.
+        place: usize,
     }
 
     impl Render for Surface {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
-                .id("surface")
+                .id(("surface", self.place))
                 .size_full()
                 .track_focus(&self.focus)
                 .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
                 .children(self.shown.then(|| self.section.clone()))
+                .when(self.has_other_drag, |this| {
+                    let other = div()
+                        .id("other-drag")
+                        .debug_selector(|| "other-drag".into());
+                    let other = other.absolute().bottom_0().right_0().size(px(30.0));
+                    this.child(other.on_drag((), |_, _, _, cx| cx.new(|_| gpui::Empty)))
+                })
         }
     }
 
@@ -1681,6 +1705,8 @@ mod tests {
                     section,
                     shown: true,
                     clicks: 0,
+                    has_other_drag: false,
+                    place: 0,
                 });
                 shown_in = Some(surface.clone());
                 Root::new(surface, window, cx)

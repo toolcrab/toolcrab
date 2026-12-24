@@ -74,16 +74,20 @@ fn quick_look(path: &Path, width: f64, height: f64, scale: f64, pixels: u32) -> 
             let _ = sender.send(outcome);
         },
     );
-    // SAFETY: the shared generator is valid for the whole run; the request and the block are
-    // retained by Quick Look until the handler ran.
+    // SAFETY: the shared generator is valid for the whole run.
+    let generator = unsafe { QLThumbnailGenerator::sharedGenerator() };
+    // SAFETY: the request and the block are retained by Quick Look until the handler ran.
     unsafe {
-        QLThumbnailGenerator::sharedGenerator()
-            .generateBestRepresentationForRequest_completionHandler(&request, &block);
+        generator.generateBestRepresentationForRequest_completionHandler(&request, &block);
     }
     match answer.recv_timeout(WAIT) {
         Ok(Ok(png)) => Ok(png),
         Ok(Err(reason)) => bail!("Quick Look: {reason}"),
-        Err(_) => bail!("Quick Look did not answer within {WAIT:?}"),
+        Err(_) => {
+            // SAFETY: the request is the valid one given to this generator above.
+            unsafe { generator.cancelRequest(&request) };
+            bail!("Quick Look did not answer within {WAIT:?}")
+        }
     }
 }
 

@@ -8,8 +8,8 @@ use futures::channel::oneshot;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, ExternalDragPayload, FileDragPaths, FocusHandle,
-    FontWeight, MouseButton, ObjectFit, Pixels, Point, RenderImage, Role, SharedString, Window,
-    div, img, phi, point, px,
+    FontWeight, MouseButton, ObjectFit, Pixels, Point, RenderImage, Role, SharedString, WeakEntity,
+    Window, div, img, phi, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -67,7 +67,7 @@ impl DraggedFile {
 }
 
 /// The picture of a drag: the name of the file.
-struct DraggedName {
+pub(super) struct DraggedName {
     name: SharedString,
     /// Where in the row the pointer took it: gpui draws the picture from the row's corner.
     at: Point<Pixels>,
@@ -91,6 +91,12 @@ impl Render for DraggedName {
                 .child(self.name.clone()),
         )
     }
+}
+
+/// Ends `drag` if it lasts, and gives whether it did. One that the system owns goes on: gpui has no
+/// active drag then.
+pub(super) fn end_drag(drag: &WeakEntity<DraggedName>, window: &mut Window, cx: &mut App) -> bool {
+    drag.is_upgradable() && cx.stop_active_drag(window)
 }
 
 impl LauncherModel {
@@ -293,12 +299,15 @@ impl LauncherSection {
                 })
         });
         let is_held = (self.guard).holds(&tile.key, cx.background_executor().now());
-        let offer = logic::drag_offer(&tile, is_held).filter(|_| self.can_drag_out);
+        // Newer than the mark of the row.
+        let is_in_cloud = index == self.selected && self.is_picture_in_cloud(cx);
+        let offer = logic::drag_offer(&tile, is_held).filter(|_| self.can_drag_out && !is_in_cloud);
         let dragged = offer.map(|(path, is_directory)| DraggedFile {
             path,
             is_directory,
             name: tile.title.clone().into(),
         });
+        let section = cx.weak_entity();
         let row = h_flex()
             .debug_selector(|| id.clone())
             .id(SharedString::from(id.clone()))
@@ -326,9 +335,11 @@ impl LauncherSection {
                 this.click(&tile, FileUse::Open, event, window, cx);
             }))
             .when_some(dragged, |this, dragged| {
-                this.on_drag(dragged, |dragged, at, _, cx| {
+                this.on_drag(dragged, move |dragged, at, _, cx| {
                     let name = dragged.name.clone();
-                    cx.new(|_| DraggedName { name, at })
+                    let view = cx.new(|_| DraggedName { name, at });
+                    let _ = section.update(cx, |section, _| section.drag = view.downgrade());
+                    view
                 })
                 .external_drag_payload(|dragged: &DraggedFile, _, _| Some(dragged.payload()))
             });
@@ -338,6 +349,36 @@ impl LauncherSection {
             .when(!last, |this| this.pb(px(logic::TILE_GAP)))
             .child(row)
             .into_any_element()
+    }
+
+    /// The name of the file this section drags, or the system for it.
+    #[cfg(test)]
+    pub(super) fn dragged_name(&self, cx: &App) -> Option<SharedString> {
+        Some(self.drag.upgrade()?.read(cx).name.clone())
+    }
+
+    /// Ends the drag of this section, which is no longer drawn. gpui keeps a drag for the whole
+    /// app, and with its window gone no release of the button may reach another one.
+    pub(super) fn leave_drag(&self, cx: &mut App) {
+        if !self.drag.is_upgradable() {
+            return;
+        }
+        // Any window will do: it is only drawn again.
+        let is_seen = cx.windows().into_iter().any(|window| {
+            let ended = window.update(cx, |_, window, cx| end_drag(&self.drag, window, cx));
+            ended.is_ok()
+        });
+        if !is_seen {
+            let drag = self.drag.clone();
+            self.model.update(cx, |model, _| model.left_drag = drag);
+        }
+    }
+
+    /// Ends what [`Self::leave_drag`] could not, for a section that opens.
+    pub(super) fn end_old_drags(&self, window: &mut Window, cx: &mut App) {
+        end_drag(&self.drag, window, cx);
+        let left = self.model.read(cx).left_drag.clone();
+        end_drag(&left, window, cx);
     }
 
     /// Lists the files of `only` alone, or of all times, and no longer those of one mass, as a list
