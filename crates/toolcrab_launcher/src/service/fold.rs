@@ -66,6 +66,13 @@ pub fn is_separator(c: char) -> bool {
     c.is_whitespace()
         || c.is_ascii_punctuation()
         || matches!(c, '«' | '»' | '·' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}')
+        || matches!(c, '¿' | '¡')
+        // CJK, without the letters `々〆〇` between them.
+        || matches!(c, '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}')
+        || matches!(c, '\u{3014}'..='\u{301f}' | '\u{3030}')
+        // Full width and half width, without `･`, the middle dot of katakana names.
+        || matches!(c, '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}')
+        || matches!(c, '\u{ff3b}'..='\u{ff40}' | '\u{ff5b}'..='\u{ff64}')
 }
 
 #[cfg(test)]
@@ -109,6 +116,13 @@ mod tests {
             ("draw.io (beta)", &["draw", "io", "beta"]),
             ("notes – work…", &["notes", "work"]),
             ("«Яндекс»·музыка", &["Яндекс", "музыка"]),
+            ("¿Qué? ¡Hola!.pdf", &["Qué", "Hola", "pdf"]),
+            (
+                "請求書。最終、「京都」.pdf",
+                &["請求書", "最終", "京都", "pdf"],
+            ),
+            ("ＡＢ１！（写真）？", &["ＡＢ１", "写真"]),
+            ("佐々木・データ ﾃﾞ･ｰﾀ 〇", &["佐々木・データ", "ﾃﾞ･ｰﾀ", "〇"]),
             ("QuickTime", &["QuickTime"]),
             ("7zip 🦀", &["7zip", "🦀"]),
         ] {

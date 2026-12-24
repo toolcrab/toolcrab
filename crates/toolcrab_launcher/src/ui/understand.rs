@@ -2,9 +2,10 @@
 //! for the search in their names.
 //! Pure; whole words of the text against the phrases of `understood.tsv`, in every language at
 //! once. The file has one `lang<TAB>meaning<TAB>phrase` per line; `parse` knows the meanings.
-//! `skip` is a glue word, which says nothing beside a kind, a time or words in quotes. Of several
-//! kinds the first counts, but a document gives way to a PDF, a spreadsheet or a presentation; of
-//! several times the first.
+//! `skip` is a glue word, which says nothing beside a kind, a time or words in quotes. One that
+//! ends with an apostrophe (`d'`) is an elision: it is a word of its own also when the next one
+//! follows without a blank. Of several kinds the first counts, but a document gives way to a PDF,
+//! a spreadsheet or a presentation; of several times the first.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -43,8 +44,8 @@ pub struct Understood {
 /// way to the first PDF, spreadsheet or presentation. Words that say the kind or the time again,
 /// or a document beside one of those three, are left out of the name; those of another kind or
 /// time stay in it. A time without a span in `times` counts as none. Words in double quotes
-/// (`"…"`, `“…”`, `„…“`, `«…»`) are only ever a name; a quote that is not closed goes on to the
-/// end.
+/// (`"…"`, `“…”`, `„…“`, `«…»`) or in `「…」` and `『…』` are only ever a name; a quote that is not
+/// closed goes on to the end. So is a word that begins or ends with a slash: it names a folder.
 ///
 /// A text of one word between blanks says neither: the list must not turn to documents at the
 /// `doc` of `docker`, and `documents` is the name of a folder too.
@@ -99,7 +100,7 @@ fn read(text: &str, times: &Times) -> Understood {
             },
         };
         if !is_used {
-            name.extend(said.iter().map(|word| word.written));
+            name.extend(said.iter().filter(|w| !w.is_elision()).map(|w| w.written));
         }
     }
     let has_quoted = words.iter().any(|word| word.is_quoted);
@@ -207,14 +208,17 @@ fn period(when: When, times: &Times) -> Option<Period> {
     times.span(period).map(|_| period)
 }
 
-/// A part of the text between blanks and quote marks that has more than punctuation.
+/// A part of the text between blanks and quote marks that has more than punctuation, or a slash.
+/// An elision that such a part begins with is a word of its own.
 struct Word<'t> {
     written: &'t str,
-    /// Its bytes in the text without the punctuation around it.
+    /// Its bytes in the text without the punctuation around it, but with the apostrophe of an
+    /// elision.
     range: Range<usize>,
     /// What phrases are compared with; punctuation inside it stays, so that a file name such as
-    /// `march-report.pdf` is one word and says nothing.
-    key: String,
+    /// `march-report.pdf` is one word and says nothing. `None` for a word that is only ever a
+    /// name: a quoted one, or one with a slash at its edge.
+    key: Option<String>,
     is_quoted: bool,
 }
 
@@ -224,12 +228,50 @@ impl<'t> Word<'t> {
         let bare = written.trim_start_matches(is_separator);
         let start = whole.end - bare.len();
         let bare = bare.trim_end_matches(is_separator);
-        (!bare.is_empty()).then(|| Self {
+        let range = start..start + bare.len();
+        let has_edge_slash =
+            text[whole.start..start].contains('/') || text[range.end..whole.end].contains('/');
+        (!bare.is_empty() || has_edge_slash).then(|| Self {
             written,
-            range: start..start + bare.len(),
-            key: key(bare),
+            range,
+            key: (!is_quoted && !has_edge_slash).then(|| key(bare)),
             is_quoted,
         })
+    }
+
+    /// The words of the part `whole` of `text`: none, one, or an elision and the rest.
+    fn of_part(
+        text: &'t str,
+        whole: Range<usize>,
+        is_quoted: bool,
+    ) -> impl Iterator<Item = Self> + use<'t> {
+        let elision = Self::new(text, whole.clone(), is_quoted)
+            .filter(|word| word.key.is_some())
+            .and_then(|word| Self::elision(text, whole.start, word.range.start..whole.end));
+        let rest = elision.as_ref().map_or(whole.start, |word| word.range.end);
+        elision
+            .into_iter()
+            .chain(Self::new(text, rest..whole.end, is_quoted))
+    }
+
+    /// The elision that `range` of `text` begins with, written from `start` on.
+    fn elision(text: &'t str, start: usize, range: Range<usize>) -> Option<Self> {
+        let (at, apostrophe) = text[range.clone()]
+            .char_indices()
+            .find(|(_, c)| matches!(c, '\'' | '’'))?;
+        let end = range.start + at + apostrophe.len_utf8();
+        let key = key(&text[range.start..end]);
+        (table().meanings.get(&key) == Some(&Meaning::Skip)).then(|| Self {
+            written: &text[start..end],
+            range: range.start..end,
+            key: Some(key),
+            is_quoted: false,
+        })
+    }
+
+    fn is_elision(&self) -> bool {
+        // The key of any other word has no punctuation at its end.
+        self.key.as_ref().is_some_and(|key| key.ends_with('\''))
     }
 }
 
@@ -257,7 +299,7 @@ fn split(text: &str) -> (Vec<Word<'_>>, String) {
         if !is_mark && !c.is_whitespace() {
             continue;
         }
-        words.extend(Word::new(text, start..at, closing.is_some()));
+        words.extend(Word::of_part(text, start..at, closing.is_some()));
         start = at + c.len_utf8();
         if is_mark {
             closing = match closing {
@@ -271,7 +313,7 @@ fn split(text: &str) -> (Vec<Word<'_>>, String) {
             }
         }
     }
-    words.extend(Word::new(text, start..text.len(), closing.is_some()));
+    words.extend(Word::of_part(text, start..text.len(), closing.is_some()));
     (words, unquoted)
 }
 
@@ -282,6 +324,8 @@ fn closing_mark(opening: char) -> Option<char> {
         '“' => Some('”'),
         '„' => Some('“'),
         '«' => Some('»'),
+        '「' => Some('」'),
+        '『' => Some('』'),
         _ => None,
     }
 }
@@ -291,15 +335,16 @@ fn closing_mark(opening: char) -> Option<char> {
 fn phrase_at(words: &[Word], table: &Table) -> Option<(usize, Meaning)> {
     let mut joined = String::new();
     let mut found = None;
-    let open = words
-        .iter()
-        .take(table.longest)
-        .take_while(|w| !w.is_quoted);
-    for (i, word) in open.enumerate() {
-        if i > 0 {
+    for (i, word) in words.iter().enumerate() {
+        let Some(key) = &word.key else { break };
+        // Nothing stands between an elision and the rest of its part.
+        if i > 0 && words[i - 1].range.end < word.range.start {
             joined.push(' ');
         }
-        joined.push_str(&word.key);
+        joined.push_str(key);
+        if joined.len() > table.longest {
+            break;
+        }
         match (table.meanings.get(&joined), found) {
             (None, _) | (Some(Meaning::Skip), Some((_, Meaning::Kind(_) | Meaning::Time(_)))) => {}
             (Some(meaning), _) => found = Some((i + 1, *meaning)),
@@ -311,7 +356,7 @@ fn phrase_at(words: &[Word], table: &Table) -> Option<(usize, Meaning)> {
 struct Table {
     /// By the phrase, each word as [`key`] gives it.
     meanings: HashMap<String, Meaning>,
-    /// The most words in one phrase.
+    /// The bytes of the longest phrase.
     longest: usize,
 }
 
@@ -321,8 +366,9 @@ impl Table {
         let mut meanings = HashMap::new();
         let mut longest = 0;
         for (_, meaning, phrase) in parse(phrases).expect("the phrases parse") {
-            longest = longest.max(phrase.split_whitespace().count());
-            let known = meanings.entry(phrase_key(phrase)).or_insert(meaning);
+            let key = phrase_key(phrase);
+            longest = longest.max(key.len());
+            let known = meanings.entry(key).or_insert(meaning);
             if *known == Meaning::Skip {
                 *known = meaning;
             }
@@ -1252,6 +1298,145 @@ mod tests {
     }
 
     #[test]
+    fn a_word_with_a_slash_at_its_edge_is_only_a_name() {
+        let pdf = Some((FileKind::Pdf, "pdf"));
+        for text in [
+            "photos/ anna",
+            "music/ demo",
+            "/pdf report",
+            "(photos/) anna",
+            "last week/",
+            "last / week",
+            "the photos/",
+        ] {
+            check_plain(text, text);
+        }
+        for (text, name) in [
+            ("pdf Work / Reports", "Work / Reports"),
+            ("pdf photos/anna", "photos/anna"),
+            ("pdf photos/ the anna", "photos/ anna"),
+            ("pdf / report", "/ report"),
+            ("pdf report /", "report /"),
+            ("pdf d'Anna/ - x", "d'Anna/ x"),
+            ("pdf \"photos\"/ anna", "photos / anna"),
+        ] {
+            check(text, name, pdf, None);
+        }
+        check_plain("\"photos\"/ anna", "photos/ anna");
+    }
+
+    #[test]
+    fn an_elision_is_glue_and_the_rest_a_word() {
+        use FileKind::*;
+        let hier = Some((Period::Yesterday, "d'hier"));
+        let ieri = Some((Period::Yesterday, "ieri"));
+        let pdf = Some((Pdf, "pdf"));
+        for (text, name, kind, time) in [
+            (
+                "les photos d'Anna d'hier",
+                "Anna",
+                Some((Image, "photos")),
+                hier,
+            ),
+            ("le pdf de l'entreprise", "entreprise", pdf, None),
+            ("pdf à propos d'Anna", "Anna", pdf, None),
+            ("pdf s'il te plaît", "", pdf, None),
+            (
+                "le foto dell'azienda di ieri",
+                "azienda",
+                Some((Image, "foto")),
+                ieri,
+            ),
+            ("pdf sull'offerta di ieri", "offerta", pdf, ieri),
+            ("pdf un'idea", "idea", pdf, None),
+            ("l'excel d'hier", "", Some((Spreadsheet, "excel")), hier),
+            ("l'image d'hier", "", Some((Image, "l'image")), hier),
+            (
+                "l'ultima settimana dell'idea",
+                "idea",
+                None,
+                Some((Period::PastWeek, "l'ultima settimana")),
+            ),
+            // The rest begins a phrase of more words.
+            (
+                "pdf quell'ultima settimana",
+                "",
+                pdf,
+                Some((Period::PastWeek, "ultima settimana")),
+            ),
+            ("pdf l'image", "image", pdf, None),
+            ("pdf d' Anna", "Anna", pdf, None),
+            ("pdf (d'Anna) l'.", "Anna)", pdf, None),
+            // No elision of the lists.
+            ("pdf don't", "don't", pdf, None),
+            ("pdf Ankara'dan", "Ankara'dan", pdf, None),
+            ("fatura PDF'leri", "fatura", Some((Pdf, "PDF'leri")), None),
+            ("pdf \"d'hier\"", "d'hier", pdf, None),
+        ] {
+            check(text, name, kind, time);
+        }
+        for text in ["d'Anna", "rapport d'Anna", "d’Élodie  l'été"] {
+            check_plain(text, text);
+        }
+        check_plain("rapport d'\"Anna\"", "rapport Anna");
+    }
+
+    #[test]
+    fn an_elision_is_cut_at_the_borders_of_letters() {
+        let pdf = Some((FileKind::Pdf, "pdf"));
+        for (text, name) in [
+            ("pdf D'Anna", "Anna"),
+            ("pdf L’Entreprise", "Entreprise"),
+            ("pdf d'Élodie", "Élodie"),
+            ("pdf D’Élodie", "Élodie"),
+            ("pdf d'E\u{301}lodie", "E\u{301}lodie"),
+            ("pdf d’写真集", "写真集"),
+        ] {
+            check(text, name, pdf, None);
+        }
+        let excel = Some((FileKind::Spreadsheet, "Excel"));
+        let hier = Some((Period::Yesterday, "D’HIER"));
+        check("L’Excel D’HIER", "", excel, hier);
+    }
+
+    #[test]
+    fn a_literal_reading_begins_after_the_elision() {
+        let text = "l'excel d'hier";
+        let Understood { kind, time, .. } = understand(text, &times());
+        let no_kind = literal(text, kind.unwrap().range);
+        assert_eq!(no_kind, "l'\"excel\" d'hier");
+        let hier = Some((Period::Yesterday, "d'hier"));
+        check(&no_kind, "excel", None, hier);
+
+        let no_time = literal(text, time.unwrap().range);
+        assert_eq!(no_time, "l'excel \"d'hier\"");
+        let excel = Some((FileKind::Spreadsheet, "excel"));
+        check(&no_time, "d'hier", excel, None);
+    }
+
+    #[test]
+    fn the_marks_of_spanish_and_japanese_are_marks() {
+        use FileKind::*;
+        let ayer = Some((Period::Yesterday, "ayer"));
+        check("¿fotos de ayer?", "", Some((Image, "fotos")), ayer);
+        check(
+            "¡muéstrame los pdf de Ana!",
+            "Ana!",
+            Some((Pdf, "pdf")),
+            None,
+        );
+        let pdf = Some((Pdf, "PDF"));
+        let yesterday = Some((Period::Yesterday, "昨日"));
+        for text in ["昨日 の PDF。", "昨日、 の PDF！", "（昨日） の PDF？"] {
+            check(text, "", pdf, yesterday);
+        }
+        for text in ["昨日 の 「PDF」 請求書", "昨日 の 『PDF』 請求書"] {
+            check(text, "PDF 請求書", None, yesterday);
+        }
+        check("昨日 の 「PDF 請求書", "PDF 請求書", None, yesterday);
+    }
+
+    #[test]
     fn a_part_of_a_longer_word_says_nothing() {
         for text in [
             "pdfx",
@@ -1345,14 +1530,24 @@ mod tests {
         let lines =
             parse(PHRASES).unwrap_or_else(|line| panic!("line {line} is not a phrase line"));
         let mut seen = HashSet::new();
-        for (lang, _, phrase) in lines {
+        for (lang, meaning, phrase) in lines {
             assert!(LANGS.contains(&lang), "{lang}");
             assert_eq!(
                 phrase.split_whitespace().collect::<Vec<_>>().join(" "),
                 phrase,
                 "spaced once, trimmed"
             );
+            // An elision, alone or as the last word of the glue.
+            let elision = phrase.rsplit(' ').next().filter(|last| {
+                meaning == Meaning::Skip
+                    && last.ends_with('\'')
+                    && table().meanings.get(&key(last)) == Some(&Meaning::Skip)
+            });
             for word in phrase.split(' ') {
+                let word = match elision {
+                    Some(elision) if word == elision => word.trim_end_matches('\''),
+                    _ => word,
+                };
                 assert_eq!(
                     word.trim_matches(is_separator),
                     word,

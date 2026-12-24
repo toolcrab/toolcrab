@@ -1352,6 +1352,15 @@ fr	skip	un
 fr	skip	une
 fr	skip	des
 fr	skip	du
+fr	skip	d'
+fr	skip	l'
+fr	skip	qu'
+fr	skip	n'
+fr	skip	s'
+fr	skip	c'
+fr	skip	j'
+fr	skip	m'
+fr	skip	t'
 fr	skip	de
 fr	skip	au
 fr	skip	aux
@@ -1367,9 +1376,11 @@ fr	skip	concernant
 fr	skip	à propos de
 fr	skip	à propos du
 fr	skip	à propos des
+fr	skip	à propos d'
 fr	skip	au sujet de
 fr	skip	au sujet du
 fr	skip	au sujet des
+fr	skip	au sujet d'
 fr	skip	et
 fr	skip	où
 fr	skip	que
@@ -1632,6 +1643,22 @@ it	skip	sulla
 it	skip	sui
 it	skip	sugli
 it	skip	sulle
+it	skip	d'
+it	skip	l'
+it	skip	un'
+it	skip	dell'
+it	skip	nell'
+it	skip	all'
+it	skip	sull'
+it	skip	dall'
+it	skip	quell'
+it	skip	quest'
+it	skip	c'
+it	skip	m'
+it	skip	s'
+it	skip	t'
+it	skip	v'
+it	skip	dov'
 it	skip	con
 it	skip	per
 it	skip	riguardo
