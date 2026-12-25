@@ -1127,9 +1127,13 @@ mod tests {
     fn list_fails_when_no_scan_worked_and_asks_for_another() {
         let mut rig = Rig::start("launcher-list-error", FakeSystem::default());
         wait_for("the first scan", || !rig.launcher.snapshot().loading);
-        rig.system.set(|world| world.apps = Some(APPS.to_vec()));
+        rig.system.set(|world| {
+            world.apps = Some(APPS.to_vec());
+            world.held = true;
+        });
         let error = rig.run(LIST, json!({})).unwrap_err();
         assert_eq!(error.code, ErrorCode::Failed);
+        rig.system.set(|world| world.held = false);
         wait_for("the second scan", || {
             rig.launcher.snapshot().scanned_at.is_some()
         });
