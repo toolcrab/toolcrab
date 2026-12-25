@@ -1,16 +1,17 @@
 //! The notice above the list, under All and Files, that names the folders macOS does not let
 //! Toolcrab read, chosen ones and those below a chosen one, with a button to the place in the
-//! system's settings where the user allows it.
+//! system's settings where the user allows it and one that ends the search in the chosen ones.
 
 use std::path::PathBuf;
 
 use gpui::prelude::*;
 use gpui::{App, Context, ElementId, SharedString, Window, WindowTextSystem, div, px};
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, v_flex};
 use toolcrab_ui::{i18n, key, tokens};
 
 use super::card::{self, BORDER, PADDING, TEXT_LINE};
+use super::folders::remove_all;
 use super::logic::{self, FileState, Filter};
 use super::{LauncherModel, LauncherSection, shown_locale};
 
@@ -20,17 +21,28 @@ const MAX_NAMES: usize = 3;
 /// The most characters shown of one name.
 const MAX_NAME: usize = 30;
 
-/// The height the notice with `lines` lines of text adds to the section, with the gap under it; 0
-/// without a line.
-pub(super) fn room(lines: usize) -> f32 {
-    match lines {
+/// What gives the notice its height.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Content {
+    /// The lines of its text; 0 while it does not show.
+    pub(super) lines: usize,
+    /// Whether the button that ends the search in the refused folders is there.
+    pub(super) has_skip: bool,
+}
+
+/// The height the notice adds to the section, with the gap under it; 0 while it does not show.
+pub(super) fn room(content: Content) -> f32 {
+    match content.lines {
         0 => 0.0,
-        _ => height(lines) + tokens::GAP,
+        _ => height(content) + tokens::GAP,
     }
 }
 
-fn height(lines: usize) -> f32 {
-    2.0 * (PADDING + BORDER) + lines as f32 * TEXT_LINE + tokens::GAP + BUTTON_HEIGHT
+fn height(content: Content) -> f32 {
+    let buttons = 1.0 + f32::from(u8::from(content.has_skip));
+    2.0 * (PADDING + BORDER)
+        + content.lines as f32 * TEXT_LINE
+        + buttons * (tokens::GAP + BUTTON_HEIGHT)
 }
 
 /// The names of `folders`, long ones cut, and how many more there are after `MAX_NAMES`.
@@ -54,7 +66,7 @@ pub(super) fn names(folders: &[PathBuf], locale: &str) -> String {
     }
 }
 
-fn sentence(folders: &[PathBuf], locale: &str) -> String {
+pub(super) fn sentence(folders: &[PathBuf], locale: &str) -> String {
     let names = names(folders, locale);
     let key = key!("launcher.section.files_refused");
     i18n::text_in(locale, key, &[("names", &names)])
@@ -76,28 +88,34 @@ impl LauncherModel {
     /// The text of the notice; `None` when it does not show for `files` and `filter`.
     fn refused_text(&self, files: FileState, filter: Filter, cx: &App) -> Option<String> {
         logic::shows_refused(files, filter, &self.refused)
-            .then(|| sentence(&self.refused, &shown_locale(cx)))
+            .then(|| logic::named_as_guarded(&self.refused, &self.files.guarded()))
+            .map(|folders| sentence(&folders, &shown_locale(cx)))
     }
 
-    /// The lines of the notice in a section `width` points wide; 0 when it does not show. In the
-    /// theme's font, as `Root` draws, so it needs no window.
-    pub(super) fn refused_lines(
+    /// What the notice holds in a section `width` points wide. In the theme's font, as `Root` draws,
+    /// so it needs no window.
+    pub(super) fn refused_content(
         &self,
         files: FileState,
         filter: Filter,
         width: f32,
         text_system: &WindowTextSystem,
         cx: &App,
-    ) -> usize {
-        self.refused_text(files, filter, cx).map_or(0, |text| {
-            let font = gpui::font(cx.theme().font_family.clone());
-            let (size, width) = (px(tokens::TEXT_BODY), width - 2.0 * (PADDING + BORDER));
-            match toolcrab_ui::wrapped_lines_in(&text, font, size, width, text_system) {
-                // It cannot be shaped: nothing of it shows then.
-                usize::MAX => 1,
-                lines => lines,
-            }
-        })
+    ) -> Content {
+        let Some(text) = self.refused_text(files, filter, cx) else {
+            return Content::default();
+        };
+        let font = gpui::font(cx.theme().font_family.clone());
+        let (size, width) = (px(tokens::TEXT_BODY), width - 2.0 * (PADDING + BORDER));
+        let lines = match toolcrab_ui::wrapped_lines_in(&text, font, size, width, text_system) {
+            // It cannot be shaped: nothing of it shows then.
+            usize::MAX => 1,
+            lines => lines,
+        };
+        Content {
+            lines,
+            has_skip: !self.refused_themselves.is_empty(),
+        }
     }
 }
 
@@ -108,8 +126,8 @@ impl LauncherSection {
         model.refused_text(self.file_state, self.filter, cx)
     }
 
-    /// Counts the lines of the notice at the section's width. Holds the rows that it moves when
-    /// other folders are refused than at the last call, unless the user did something since then
+    /// Measures the notice at the section's width. Holds the rows that it moves when other folders
+    /// are refused than at the last call or the second button came or went, unless the user did something since then
     /// that shows or hides it (`refused_seen` is `None`).
     pub(super) fn measure_refused(&mut self, window: &mut Window, cx: &App) {
         let model = self.model.read(cx);
@@ -119,10 +137,12 @@ impl LauncherSection {
             false => Vec::new(),
         };
         let seen = self.refused_seen.replace(shown);
-        let is_by_itself = seen.is_some() && seen != self.refused_seen;
-        let lines = model.refused_lines(files, filter, width, window.text_system(), cx);
-        if lines != self.refused_lines {
-            self.refused_lines = lines;
+        let content = model.refused_content(files, filter, width, window.text_system(), cx);
+        let is_other =
+            seen != self.refused_seen || content.has_skip != self.refused_content.has_skip;
+        let is_by_itself = seen.is_some() && is_other;
+        if content != self.refused_content {
+            self.refused_content = content;
             if is_by_itself && !self.tiles.is_empty() {
                 self.guard.hold_every(cx.background_executor().now());
             }
@@ -131,10 +151,13 @@ impl LauncherSection {
         }
     }
 
-    /// When the notice went while its button had the keyboard, the field gets it: else no key would
-    /// reach the section.
+    /// When a button of the notice went while it had the keyboard, the field gets it: else no key
+    /// would reach the section.
     pub(super) fn follow_refused_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refused_lines == 0 && self.refused_focus.is_focused(window) {
+        let Content { lines, has_skip } = self.refused_content;
+        let [open, skip] = &self.refused_focus;
+        let is_open_lost = lines == 0 && open.is_focused(window);
+        if is_open_lost || (!has_skip && skip.is_focused(window)) {
             self.focus_field(window, cx);
         }
     }
@@ -142,18 +165,35 @@ impl LauncherSection {
     pub(super) fn render_refused(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let text = SharedString::from(self.refused_text(cx)?);
         let theme = cx.theme();
-        let button = access_button("launcher-refused-open", cx)
+        let [open_focus, skip_focus] = &self.refused_focus;
+        let open = access_button("launcher-refused-open", cx)
             .debug_selector(|| "launcher-refused-open".into())
-            .track_focus(&self.refused_focus)
+            .track_focus(open_focus)
             .outline()
             .w_full()
             .h(px(BUTTON_HEIGHT))
             .on_click(cx.listener(|this, _, _, cx| this.model.read(cx).open_folder_access()));
+        let skip = self.refused_content.has_skip.then(|| {
+            let key = key!("launcher.section.files_refused_skip");
+            let model = self.model.clone();
+            Button::new("launcher-refused-skip")
+                .debug_selector(|| "launcher-refused-skip".into())
+                .label(i18n::text_in(&shown_locale(cx), key, &[]))
+                .tab_stop(true)
+                .track_focus(skip_focus)
+                .ghost()
+                .w_full()
+                .h(px(BUTTON_HEIGHT))
+                .on_click(move |_, _, cx| {
+                    let refused = model.read(cx).refused_themselves.clone();
+                    remove_all(&refused, cx);
+                })
+        });
         Some(
             v_flex()
                 .debug_selector(|| "launcher-refused".into())
                 .w_full()
-                .h(px(height(self.refused_lines)))
+                .h(px(height(self.refused_content)))
                 .flex_none()
                 .gap(px(tokens::GAP))
                 .p(px(PADDING))
@@ -168,7 +208,8 @@ impl LauncherSection {
                         .line_height(px(TEXT_LINE))
                         .child(text),
                 )
-                .child(button),
+                .child(open)
+                .children(skip),
         )
     }
 }
@@ -186,8 +227,8 @@ mod tests {
     fn it_names_at_most_three_folders_by_their_own_names() {
         let expected = |names: &str| {
             format!(
-                "macOS does not let Toolcrab read: {names}. Allow access in System Settings → \
-                 Privacy & Security → Files & Folders."
+                "macOS blocks access to: {names}. Press the button, find Toolcrab in the list and \
+                 allow it."
             )
         };
         assert_eq!(text(&["/u/Desktop"]), expected("Desktop"));

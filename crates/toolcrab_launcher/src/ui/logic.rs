@@ -880,6 +880,20 @@ pub fn refused_folders(before: &[PathBuf], folders: &[FolderStatus]) -> Vec<Path
     all
 }
 
+/// `refused` as the system's settings name them: one inside a folder of `guarded` by that folder.
+/// Each once, in the order of `refused`.
+pub fn named_as_guarded(refused: &[PathBuf], guarded: &[PathBuf]) -> Vec<PathBuf> {
+    let mut named: Vec<PathBuf> = Vec::new();
+    for folder in refused {
+        let above = guarded.iter().find(|above| folder.starts_with(above));
+        let folder = above.unwrap_or(folder);
+        if !named.contains(folder) {
+            named.push(folder.clone());
+        }
+    }
+    named
+}
+
 /// Whether the notice about `refused`, what [`refused_folders`] gave, shows above the list:
 /// wherever files are listed, whatever the text.
 pub fn shows_refused(files: FileState, filter: Filter, refused: &[PathBuf]) -> bool {

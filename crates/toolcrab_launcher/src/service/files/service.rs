@@ -577,6 +577,11 @@ impl Files {
         *lock(&self.on_change) = Some(Arc::new(callback));
     }
 
+    /// [`Disk::guarded`].
+    pub fn guarded(&self) -> Vec<PathBuf> {
+        self.disk.guarded()
+    }
+
     /// The chosen folders, and whether files are searched at all. Reads the new ones, so macOS
     /// may ask the user for access. The files of a folder that is gone from the list are
     /// forgotten at once; when off, all are and nothing is read. A path given twice counts once.

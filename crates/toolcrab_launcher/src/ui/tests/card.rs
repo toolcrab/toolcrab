@@ -11,7 +11,7 @@ use super::files::FileRig;
 use super::*;
 use crate::service::files::roots::FolderState;
 
-const NAMES: [&str; 3] = ["Desktop", "Documents", "Downloads"];
+pub(super) const NAMES: [&str; 3] = ["Desktop", "Documents", "Downloads"];
 const CARD: &str = "launcher-card";
 const TITLE: &str = "launcher-card-title";
 const TEXT: &str = "launcher-card-text";
@@ -42,7 +42,7 @@ fn store(name: &str, value: Value, cx: &mut App) {
 }
 
 /// Offers the folders `NAMES` in `dir`, or none, as `install` does, and records what is stored.
-fn offer(rig: &mut Rig, dir: Option<&Path>) {
+pub(super) fn offer(rig: &mut Rig, dir: Option<&Path>) {
     let folder = |name| dir.map(|dir| dir.join(name));
     let folders = UserFolders {
         desktop: folder(NAMES[0]),
@@ -104,7 +104,7 @@ fn click(rig: &mut Rig, selector: &'static str) {
     rig.click(center.x.into(), center.y.into());
 }
 
-fn stored(rig: &mut Rig) -> Vec<(String, Value)> {
+pub(super) fn stored(rig: &mut Rig) -> Vec<(String, Value)> {
     rig.window.read(|cx| cx.global::<Asked>().stored.clone())
 }
 
@@ -370,7 +370,7 @@ fn a_search_switched_off_stays_off_until_the_click_which_reads_the_folders(
 
 /// A section whose services run, with a config that says nothing of files; the folders `NAMES`,
 /// each with a report, are in the directory given back and offered.
-fn with_reports(name: &str, cx: &mut TestAppContext) -> (FileRig, PathBuf) {
+pub(super) fn with_reports(name: &str, cx: &mut TestAppContext) -> (FileRig, PathBuf) {
     let mut rig = FileRig::open(name, &[("a", "Mail")], false, false, cx);
     let dir = rig.dir.join("home");
     for name in NAMES {

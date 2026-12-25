@@ -15,7 +15,7 @@ use toolcrab_ui::{Lucide, host, i18n, icon_button, key, t, tn};
 
 use super::card::{is_undecided, name, turn_on};
 use super::contract::LauncherUi;
-use super::refused;
+use super::{logic, refused};
 use crate::service::files::MAX_ENTRIES;
 use crate::service::files::roots::FolderState;
 use crate::service::files::service::FolderStatus;
@@ -36,8 +36,8 @@ fn grouped(number: usize) -> String {
 }
 
 /// What the user reads under a folder's path: one line, then one for each of what is missing
-/// and what is still searched.
-fn state_text(status: &FolderStatus) -> String {
+/// and what is still searched. A refused folder inside one of `guarded` goes by the name of that one.
+fn state_text(status: &FolderStatus, guarded: &[PathBuf]) -> String {
     let (entries, number) = (status.entries as u64, grouped(status.entries));
     let state = match &status.state {
         FolderState::Waiting => t!("settings.launcher.folder.waiting"),
@@ -46,7 +46,13 @@ fn state_text(status: &FolderStatus) -> String {
         }
         FolderState::Ready => tn!("settings.launcher.folder.ready", entries, number = number),
         FolderState::Stopped => t!("settings.launcher.folder.stopped"),
-        FolderState::PrivacyRefused => t!("settings.launcher.folder.privacy_refused"),
+        FolderState::PrivacyRefused => {
+            let itself = std::slice::from_ref(&status.chosen);
+            match logic::named_as_guarded(itself, guarded) {
+                named if named == itself => t!("settings.launcher.folder.privacy_refused"),
+                named => refused::sentence(&named, &i18n::locale()),
+            }
+        }
         FolderState::NoRights => t!("settings.launcher.folder.no_rights"),
         FolderState::NotConnected => t!("settings.launcher.folder.not_connected"),
         FolderState::NotAnswering => t!("settings.launcher.folder.not_answering"),
@@ -101,6 +107,17 @@ fn remove(path: &Path, cx: &mut App) {
     let mut left = chosen(cx);
     left.retain(|other| other.as_os_str() != path.as_os_str());
     host::store("launcher.folders", json!(left), cx);
+}
+
+/// Takes `folders` out of the setting in every spelling, as the file search counts `/a` and `/a/` as
+/// one folder. Not to be called in an update of a view: the host may look at any section.
+pub(super) fn remove_all(folders: &[PathBuf], cx: &mut App) {
+    let mut left = chosen(cx);
+    let count = left.len();
+    left.retain(|other| !folders.contains(other));
+    if left.len() < count {
+        host::store("launcher.folders", json!(left), cx);
+    }
 }
 
 /// `old` with each of `picked` that is not in it yet; `None` when there is none. A path with a `/`
@@ -241,6 +258,7 @@ fn line(
     path: PathBuf,
     status: Option<&FolderStatus>,
     stops: bool,
+    guarded: &[PathBuf],
     cx: &App,
 ) -> AnyElement {
     let has_refused = status.is_some_and(|status| {
@@ -268,7 +286,7 @@ fn line(
                         })
                         .child(label),
                 )
-                .children(status.map(|status| note(state_text(status), cx)))
+                .children(status.map(|status| note(state_text(status, guarded), cx)))
                 .when(has_refused, |text| {
                     let selector = format!("launcher-folder-access-{i}");
                     let button = refused::access_button(("launcher-folder-access", i), cx)
@@ -321,6 +339,7 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
     let model = cx.try_global::<LauncherUi>().map(|ui| ui.0.read(cx));
     let is_searched = model.is_some_and(|model| !model.folders().is_empty());
     let picker_failed = model.is_some_and(|model| model.picker_failed);
+    let guarded = model.map(|model| model.files.guarded()).unwrap_or_default();
     let lines: Vec<AnyElement> = folders
         .into_iter()
         .enumerate()
@@ -329,7 +348,7 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
             let is_refused =
                 (status.as_ref()).is_some_and(|status| status.state == FolderState::PrivacyRefused);
             let stops = !is_refused && model.is_some_and(|model| model.is_first_reading(&path));
-            line(i, path, status.as_ref(), stops, cx)
+            line(i, path, status.as_ref(), stops, &guarded, cx)
         })
         .collect();
     v_flex()
@@ -446,9 +465,9 @@ pub(super) mod tests {
     #[test]
     fn every_state_has_a_text_of_its_own() {
         use FolderState::*;
-        let text = |state, entries, cut| state_text(&status(state, entries, cut));
-        let refused = "macOS does not let Toolcrab read this folder. Allow it in System Settings → \
-                       Privacy & Security → Files & Folders, then choose Refresh.";
+        let text = |state, entries, cut| state_text(&status(state, entries, cut), &[]);
+        let refused = "macOS blocks access to this folder. Press the button, find Toolcrab in the \
+                       list and allow it.";
         let gone = "Not found: it was deleted, or its disk is not connected.";
         for (state, expected) in [
             (Waiting, "Waiting to be read"),
@@ -468,7 +487,8 @@ pub(super) mod tests {
             (NotAFolder, "This is not a folder."),
             (
                 NotDownloaded,
-                "Still in the cloud: download this folder first, then choose Refresh.",
+                "Still in the cloud: download this folder first; it is read again when you open \
+                 the launcher.",
             ),
             (SameAs("/a, b".into()), "The same folder as /a, b"),
             (Inside("/Мої".into()), "Searched as a part of /Мої"),
@@ -683,35 +703,66 @@ pub(super) mod tests {
         assert!(!shows("launcher-folder-stop-0", cx));
         let told = cx.update(|_, cx| {
             let model = cx.global::<LauncherUi>().0.read(cx);
-            state_text(&model.shown_folder(&rig.dir.join("a")).unwrap())
+            state_text(&model.shown_folder(&rig.dir.join("a")).unwrap(), &[])
         });
-        assert_eq!(told, state_text(&status(PrivacyRefused, 0, false)));
+        assert_eq!(told, state_text(&status(PrivacyRefused, 0, false), &[]));
         rig.disk.set(|world| world.stuck_walks.clear());
         wait_states(&[Ready], cx);
         assert!(!shows("launcher-folder-access-0", cx));
     }
 
+    #[gpui::test]
+    fn a_refused_folder_inside_a_guarded_one_is_told_by_the_name_of_that_one(
+        cx: &mut TestAppContext,
+    ) {
+        let folders = ["Documents", "Documents/Work"];
+        let (rig, cx) = Rig::open("folders-access-named", &folders, &[], cx);
+        rig.disk.set(|world| {
+            world.guarded = vec![rig.dir.join("Documents")];
+            world.unusable = vec![("Documents", PrivacyRefused), ("Work", PrivacyRefused)];
+        });
+        turn(true, cx);
+        wait_states(&[PrivacyRefused, PrivacyRefused], cx);
+        let told = folders.map(|folder| {
+            cx.update(|_, cx| {
+                let model = cx.global::<LauncherUi>().0.read(cx);
+                state_text(
+                    &model.shown_folder(&rig.dir.join(folder)).unwrap(),
+                    &model.files.guarded(),
+                )
+            })
+        });
+        let step = "Press the button, find Toolcrab in the list and allow it.";
+        assert_eq!(
+            told[0],
+            format!("macOS blocks access to this folder. {step}")
+        );
+        assert_eq!(
+            told[1],
+            format!("macOS blocks access to: Documents. {step}")
+        );
+    }
+
     #[test]
     fn the_refused_folders_below_follow_the_state_in_every_state() {
         use FolderState::Waiting;
-        let below = "macOS does not let Toolcrab read in it: Desktop, Documents, Downloads and 1 \
-                     more. Allow it in System Settings → Privacy & Security → Files & Folders, \
-                     then choose Refresh.";
+        let below = "macOS blocks access inside it to: Desktop, Documents, Downloads and 1 more. \
+                     Press the button, find Toolcrab in the list and allow it.";
         let names = ["Desktop", "Documents", "Downloads", "d"];
         for state in [Ready, Waiting, Reading, NotConnected] {
             let without = status(state, 3, true);
             let mut with = without.clone();
             with.refused = names.map(|name| Path::new("/chosen").join(name)).into();
-            let text = state_text(&without);
+            let text = state_text(&without, &[]);
             let (first, rest) = text.split_once('\n').unwrap_or((&text, ""));
             let expected = [first, below, rest].join("\n");
-            assert_eq!(state_text(&with), expected.trim_end(), "{without:?}");
+            assert_eq!(state_text(&with, &[]), expected.trim_end(), "{without:?}");
         }
     }
 
     #[gpui::test]
     fn a_folder_with_a_refused_one_below_names_it_and_has_the_button(cx: &mut TestAppContext) {
-        const BELOW: &str = "read in it: Desktop. ";
+        const BELOW: &str = "inside it to: Desktop. ";
         let folders = ["home", "docs", "home/Desktop"];
         let (rig, cx) = Rig::open("folders-access-below", &folders, &[], cx);
         let (home, desktop) = (rig.dir.join("home"), rig.dir.join("home/Desktop"));
@@ -729,8 +780,8 @@ pub(super) mod tests {
                 model.shown_folder(folder).unwrap()
             })
         };
-        assert!(state_text(&shown(&home, cx)).contains(BELOW));
-        assert!(!state_text(&shown(&rig.dir.join("docs"), cx)).contains("macOS"));
+        assert!(state_text(&shown(&home, cx), &[]).contains(BELOW));
+        assert!(!state_text(&shown(&rig.dir.join("docs"), cx), &[]).contains("macOS"));
         assert_eq!(
             shown(&desktop, cx).state,
             inside,

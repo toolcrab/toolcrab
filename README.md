@@ -252,7 +252,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |
-| macOS | Files & Folders | the launcher's file search, asked when a searched folder that macOS protects (Desktop, Documents, Downloads, another disk) is first read, for the first three at the first opening of the launcher | the files in that folder are not found; the launcher (under All and Files) and Settings → Launcher name the folder, also one inside another folder of the list, with a button to this pane |
+| macOS | Files & Folders | the launcher's file search, asked when a searched folder that macOS protects (Desktop, Documents, Downloads, another disk) is first read, for the first three at the first opening of the launcher | the files in that folder are not found; the launcher (under All and Files) and Settings → Launcher name the folder, also one inside another folder of the list, with a button to this pane; find Toolcrab in its list and allow it. the launcher's second button, “Don't search these folders”, takes the refused folders out of the list instead |
 | Linux | desktop portal (asked once) | pasting into other apps, hotkeys | those are off |
 | Linux | the desktop's screenshot portal | picking a colour | a refused pick changes nothing and a notice says why |
 | Linux | the desktop's startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
@@ -267,7 +267,8 @@ that permission's pane; a permission you grant there shows in Toolcrab within a 
 without a restart. The General page's Permissions group lists every permission the features
 you turned on need, and the island warns about each one that is missing; only Files & Folders is
 not among them: the launcher and Settings → Launcher name each folder macOS refuses:
-one of the list, or Desktop, Documents or Downloads inside one of them.
+one of the list, or Desktop, Documents or Downloads inside one of them. A folder inside one of
+these three goes by the name of that one, as in System Settings.
 Everything else needs no permission.
 
 **Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the

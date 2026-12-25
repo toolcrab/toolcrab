@@ -721,8 +721,13 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   after the chips spins and does nothing meanwhile. While a folder is in its first reading and
   nothing matches, Files says that the folders are being read.
 - **Refused folders** (`ui/refused.rs`). Under All and Files, whatever the text, a notice above the
-  list names the folders macOS does not let Toolcrab read and opens System Settings. The height a
-  section asks for before it is drawn counts it (`LauncherModel::refused_lines`). When the
+  list names the folders macOS does not let Toolcrab read and opens System Settings. A folder
+  inside a guarded one (Desktop, Documents, Downloads) goes by the name of that one, as macOS lists
+  it (`logic::named_as_guarded`). A second button takes the chosen folders that are refused
+  themselves out of `launcher.folders`; the key stays, also as an empty list, so no opening chooses
+  them again. The button is not there when only a folder below a chosen one is refused: that notice
+  ends with the access or with the chosen folder. The height a section asks for before it is drawn
+  counts the notice with its buttons (`LauncherModel::refused_content`). When the
   section's window becomes active again while a folder is refused or in its first reading, which
   tells its refusals only at its end, `Files::refresh` runs as at an opening. The notice stays while a refused folder is read
   again, so nothing moves under a click that activates the window. When it comes, goes or

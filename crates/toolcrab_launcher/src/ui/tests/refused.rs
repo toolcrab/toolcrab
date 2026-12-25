@@ -1,8 +1,12 @@
 //! The notice about folders the system does not let Toolcrab read: when it shows, how it fits,
 //! and what a return from the system's settings does.
 
-use toolcrab_ui::i18n;
+use std::path::PathBuf;
 
+use serde_json::Value;
+use toolcrab_ui::{i18n, line_width};
+
+use super::card::{self, has_card, offer, stored, with_reports};
 use super::files::FileRig;
 use super::*;
 use crate::service::files::roots::FolderState;
@@ -12,15 +16,23 @@ use crate::service::launcher::tests::{FileCall, wait_for};
 const NOTICE: &str = "launcher-refused";
 const TEXT: &str = "launcher-refused-text";
 const OPEN: &str = "launcher-refused-open";
+const SKIP: &str = "launcher-refused-skip";
 
 impl FileRig {
-    /// Chooses the folders `names` too, before `docs`; the system refuses these.
-    fn refuse(&mut self, names: &[&'static str]) {
+    /// The system refuses the folders with these names from now on.
+    fn set_refused(&mut self, names: &[&'static str]) {
         let refused = names
             .iter()
             .map(|name| (*name, FolderState::PrivacyRefused));
         let refused = refused.collect();
         self.disk.set(|world| world.unusable = refused);
+    }
+
+    /// Chooses the folders `names` too, paths from the directory of the test, before `docs`; the
+    /// system refuses these.
+    fn refuse(&mut self, names: &[&'static str]) {
+        let own_names = names.iter().map(|name| name.rsplit('/').next().unwrap());
+        self.set_refused(&own_names.collect::<Vec<_>>());
         let mut folders: Vec<_> = names.iter().map(|name| self.dir.join(name)).collect();
         for folder in &folders {
             std::fs::create_dir_all(folder).unwrap();
@@ -44,6 +56,76 @@ impl FileRig {
         let docs = self.dir.join("docs");
         self.set(true, &[&home, &docs]);
         self.wait("the refusal below", |rig| rig.refused() == 1);
+    }
+
+    /// Chooses the user's own folders by an opening, as at the first one; the system refuses
+    /// `names` of them. Lists the files of the others, if any, with no tile held.
+    fn choose_own(name: &str, names: &[&'static str], cx: &mut TestAppContext) -> (Self, PathBuf) {
+        let (mut rig, dir) = with_reports(name, cx);
+        rig.set_refused(names);
+        rig.rig.reopen();
+        assert_eq!(rig.stored_folders(), (1, paths(&dir, &card::NAMES)));
+        rig.apply();
+        let count = names.len();
+        rig.wait("the refusal", |rig| rig.refused() == count);
+        rig.rig.click_chip(Filter::Files);
+        rig.rig.window.simulate_input("report");
+        let read = card::NAMES.len() - count;
+        rig.wait("the files", |rig| rig.titles().len() == read);
+        rig.rig.advance(OPEN_GUARD);
+        assert!(!rig.holds_every());
+        (rig, dir)
+    }
+
+    /// How often the list of folders was stored, and the last one.
+    fn stored_folders(&mut self) -> (usize, Value) {
+        let mut stored = stored(&mut self.rig);
+        stored.retain(|(name, _)| name == "launcher.folders");
+        (stored.len(), stored.pop().expect("stored").1)
+    }
+
+    #[track_caller]
+    fn click_on(&mut self, id: &'static str) {
+        let center = self.bounds(id).expect(id).center();
+        self.rig.click(center.x.into(), center.y.into());
+    }
+
+    /// Presses Tab until the second button has the keyboard, right after the first one.
+    #[track_caller]
+    fn tab_to_skip(&mut self) {
+        let mut before = false;
+        for _ in 0..30 {
+            self.rig.keys("tab");
+            let [open, skip] = self.view(|view| view.refused_focus.clone());
+            let window = &mut self.rig.window;
+            let now = window.update(|window, _| [&open, &skip].map(|at| at.is_focused(window)));
+            if now[1] {
+                assert!(before, "the first button comes before it");
+                return;
+            }
+            before = now[0];
+        }
+        panic!("Tab does not reach the button");
+    }
+
+    /// The height of a section whose view does not exist yet, and a new view, count the notice as
+    /// this drawn one does. For a blank field under All.
+    #[track_caller]
+    fn assert_first_height_counts(&mut self, shown: Presentation, width: f32) {
+        let model = self.rig.model.clone();
+        let layout = Layout::of(shown);
+        let height = self.rig.height();
+        let window = &mut self.rig.window;
+        let first = window.read(|cx| model.read(cx).first_height(layout, width, cx));
+        assert_eq!(first, height, "{shown:?}: before the view exists");
+        let undrawn = window.update(|window, cx| {
+            let close: CloseSection = Rc::new(|_, _| {});
+            let new = cx.new(|cx| LauncherSection::new(model, close, shown, window, cx));
+            new.read(cx).refused_content
+        });
+        assert!(undrawn.lines > 0, "{shown:?}: before the view is drawn");
+        let drawn = self.view(|view| view.refused_content);
+        assert_eq!(undrawn.has_skip, drawn.has_skip, "{shown:?}");
     }
 
     /// How many folders the model knows as refused.
@@ -102,7 +184,7 @@ impl FileRig {
     }
 
     fn lines(&mut self) -> usize {
-        self.view(|view| view.refused_lines)
+        self.view(|view| view.refused_content.lines)
     }
 
     /// Lists `REPORTS` under Files; no tile is held.
@@ -133,6 +215,11 @@ impl FileRig {
             rig.called(FileCall::Open) == [first.as_str()]
         });
     }
+}
+
+/// As the setting holds the folders `names` of `dir`.
+fn paths(dir: &Path, names: &[&str]) -> Value {
+    json!(names.iter().map(|name| dir.join(name)).collect::<Vec<_>>())
 }
 
 #[gpui::test]
@@ -187,6 +274,154 @@ fn an_opening_reads_a_refused_folder_again(cx: &mut TestAppContext) {
     rig.disk.set(|world| world.unusable.clear());
     rig.rig.reopen();
     rig.wait("the folder is read", |rig| rig.refused() == 0);
+}
+
+#[gpui::test]
+fn an_opening_reads_a_folder_again_that_was_in_the_cloud(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-cloud-open", &[], true, false, cx);
+    let state = |rig: &FileRig| rig.files.folders()[0].state.clone();
+    let cloud = vec![("Old", FolderState::NotDownloaded)];
+    rig.disk.set(|world| world.unusable = cloud);
+    let old = rig.dir.join("Old");
+    std::fs::create_dir_all(&old).unwrap();
+    rig.set(true, &[&old]);
+    rig.wait("it is in the cloud", |rig| {
+        state(rig) == FolderState::NotDownloaded
+    });
+    rig.disk.set(|world| world.unusable.clear());
+    rig.settle_disk();
+    assert_eq!(state(&rig), FolderState::NotDownloaded);
+    rig.rig.reopen();
+    rig.wait("the folder is read", |rig| state(rig) == FolderState::Ready);
+}
+
+#[gpui::test]
+fn a_folder_inside_a_guarded_one_goes_by_the_name_of_that_one(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-refused-named", &[], true, false, cx);
+    let documents = rig.dir.join("home/Documents");
+    rig.disk.set(|world| world.guarded = vec![documents]);
+    rig.refuse(&["home/Documents/Work"]);
+    let text = rig.notice().expect("shown");
+    assert!(text.contains(": Documents. "), "{text}");
+    rig.refuse(&["home/Documents/Work", "disk", "home/Documents/Plans/2026"]);
+    let text = rig.notice().expect("shown");
+    assert!(text.contains(": Documents, disk. "), "{text}");
+}
+
+#[gpui::test]
+fn the_second_button_takes_the_refused_folders_out_of_the_setting(cx: &mut TestAppContext) {
+    let names = ["Desktop", "Documents"];
+    for by_keyboard in [false, true] {
+        let name = format!("launcher-refused-skip-{by_keyboard}");
+        let (mut rig, dir) = FileRig::choose_own(&name, &names, cx);
+        match by_keyboard {
+            true => {
+                rig.tab_to_skip();
+                rig.rig.keys("enter");
+            }
+            false => rig.click_on(SKIP),
+        }
+        assert_eq!(rig.stored_folders(), (2, paths(&dir, &["Downloads"])));
+        rig.apply();
+        rig.wait("the notice goes", |rig| rig.lines() == 0);
+        // The second click of a double click must not open what moved under the pointer.
+        assert!(rig.holds_every());
+        rig.redraw();
+        assert_eq!((rig.notice(), rig.bounds(NOTICE)), (None, None));
+        assert!(rig.rig.field_focused());
+        assert_eq!(rig.titles(), ["Report Downloads.txt"]);
+        assert_eq!(rig.rig.system.get(|world| world.folder_access_opened), 0);
+    }
+}
+
+#[gpui::test]
+fn a_list_that_the_second_button_empties_is_not_filled_again(cx: &mut TestAppContext) {
+    let (mut rig, dir) = FileRig::choose_own("launcher-refused-skip-all", &card::NAMES, cx);
+    rig.click_on(SKIP);
+    assert_eq!(rig.stored_folders(), (2, json!([])));
+    rig.apply();
+    rig.wait("no folder", |rig| rig.file_state() == FileState::NoFolders);
+    rig.wait("the notice goes", |rig| rig.lines() == 0);
+    assert!(
+        has_card(&mut rig.rig),
+        "the folders are offered under Files"
+    );
+
+    let count = stored(&mut rig.rig).len();
+    for _ in 0..2 {
+        rig.rig.reopen();
+        rig.apply();
+        assert_eq!(rig.file_state(), FileState::NoFolders);
+    }
+    assert_eq!(stored(&mut rig.rig).len(), count, "nothing is stored");
+    // What the openings did not take was there to take.
+    let model = rig.rig.model.clone();
+    let offered = (rig.rig.window).read(|cx| model.read(cx).offered.clone());
+    assert_eq!(json!(offered), paths(&dir, &card::NAMES));
+}
+
+#[gpui::test]
+fn the_second_button_takes_every_spelling_of_a_refused_folder(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-refused-skip-slash", &[], true, false, cx);
+    offer(&mut rig.rig, None);
+    rig.refuse(&["Desktop"]);
+    let (desktop, docs) = (rig.dir.join("Desktop"), rig.dir.join("docs"));
+    let slash = PathBuf::from(format!("{}/", desktop.display()));
+    rig.set(true, &[&desktop, &docs, &slash]);
+    rig.click_on(SKIP);
+    assert_eq!(rig.stored_folders(), (1, json!([docs])));
+}
+
+#[gpui::test]
+fn only_a_refused_folder_that_is_chosen_itself_brings_the_second_button(cx: &mut TestAppContext) {
+    for (shown, width) in [
+        (Presentation::Popover, 308.0),
+        (Presentation::Centre, 616.0),
+    ] {
+        let name = format!("launcher-refused-skip-below-{shown:?}");
+        let mut rig = FileRig::open_as(&name, &[("a", "Mail")], true, false, shown, cx);
+        offer(&mut rig.rig, None);
+        rig.rig.window.simulate_resize(size(px(width), px(800.0)));
+        rig.refuse_inside();
+        rig.redraw();
+        assert!(rig.bounds(OPEN).is_some() && rig.bounds(SKIP).is_none());
+        let one = rig.bounds(NOTICE).expect("shown");
+        rig.assert_height_counts(one);
+        rig.assert_first_height_counts(shown, width);
+        let lines = rig.lines();
+
+        // The same folder, now chosen itself: the text stays as it is.
+        let (home, docs) = (rig.dir.join("home"), rig.dir.join("docs"));
+        rig.set_refused(&["Desktop"]);
+        rig.rig.advance(OPEN_GUARD);
+        rig.set(true, &[&home.join("Desktop"), &docs]);
+        rig.wait("the second button", |rig| rig.bounds(SKIP).is_some());
+        assert!(rig.holds_every(), "the rows moved by themselves");
+        rig.redraw();
+        assert_eq!(rig.lines(), lines);
+        let two = rig.bounds(NOTICE).expect("shown");
+        assert_eq!(two.size.height - one.size.height, px(28.0 + tokens::GAP));
+        rig.assert_height_counts(two);
+        rig.assert_first_height_counts(shown, width);
+
+        // Next to one that is refused below its chosen folder, which the button leaves.
+        rig.refuse(&["Pictures"]);
+        rig.set(true, &[&home, &docs, &rig.dir.join("Pictures")]);
+        rig.wait("both", |rig| {
+            rig.notice()
+                .is_some_and(|text| text.contains(": Desktop, Pictures. "))
+        });
+        rig.redraw();
+        rig.tab_to_skip();
+        rig.rig.keys("enter");
+        assert_eq!(rig.stored_folders(), (1, json!([home, docs])));
+        rig.apply();
+        rig.wait("the second button goes", |rig| rig.bounds(SKIP).is_none());
+        assert!(rig.bounds(OPEN).is_some());
+        assert!(rig.rig.field_focused());
+        let left = rig.bounds(NOTICE).expect("shown");
+        rig.assert_height_counts(left);
+    }
 }
 
 #[gpui::test]
@@ -319,14 +554,49 @@ fn it_fits_in_every_language_width_and_layout(cx: &mut TestAppContext) {
 
                 let text = rig.notice().expect(&why);
                 assert!(!text.contains("launcher."), "{why}: {text}");
-                let lines = rig.view(|view| view.refused_lines);
+                if locale == "en" {
+                    let expected = "macOS blocks access to: Desktop, Documents, A folder with \
+                                    quite a long na… and 1 more. Press the button, find Toolcrab \
+                                    in the list and allow it.";
+                    assert_eq!(text, expected, "{why}");
+                }
+                let lines = rig.lines();
                 assert!((1..=8).contains(&lines), "{why}: {lines} lines");
                 let notice = rig.bounds(NOTICE).expect(&why);
                 let (words, button) = (rig.bounds(TEXT).unwrap(), rig.bounds(OPEN).unwrap());
                 assert_eq!(words.size.height, px(lines as f32 * 18.0), "{why}");
                 assert!(rig.strip().bottom() < notice.top(), "{why}");
                 assert!(words.top() > notice.top() && words.bottom() < button.top());
-                assert!(button.bottom() < notice.bottom(), "{why}");
+                let skip = rig.bounds(SKIP).expect(&why);
+                assert!(button.bottom() < skip.top(), "{why}");
+                assert!(skip.bottom() < notice.bottom(), "{why}");
+                for button in [button, skip] {
+                    assert!(button.left() > notice.left() && button.right() < notice.right());
+                }
+                // One line each: gpui-component leaves 10 points on both sides of a label.
+                let room = f32::from(button.size.width) - 20.0;
+                // `text_sm`, the size of the labels.
+                let font = 0.875
+                    * rig
+                        .rig
+                        .window
+                        .update(|window, _| f32::from(window.rem_size()));
+                for key in [
+                    "settings.permissions.open_settings",
+                    "launcher.section.files_refused_skip",
+                ] {
+                    let label = i18n::text_in(locale, key, &[]);
+                    assert_ne!(label, key, "{why}");
+                    let wide = match locale {
+                        // The test font has no such characters: they are as wide as high.
+                        "ja" => label.chars().count() as f32 * font,
+                        _ => rig.rig.window.update(|window, _| {
+                            let size = px(font);
+                            line_width(&label, window.text_style().font(), size, window)
+                        }),
+                    };
+                    assert!(wide <= room, "{why}: {label} is {wide} wide");
+                }
                 assert_eq!((notice.left(), notice.right()), (px(0.0), px(width)));
 
                 rig.assert_height_counts(notice);
@@ -411,17 +681,7 @@ fn under_all_it_stands_above_the_list_and_the_height_counts_it(cx: &mut TestAppC
         let blank = rig.bounds(NOTICE).expect("with a blank field");
         rig.assert_height_counts(blank);
         let chip_rows = rig.view(|view| view.chip_rows);
-        let layout = Layout::of(shown);
-        let model = rig.rig.model.clone();
-        let window = &mut rig.rig.window;
-        let first = window.read(|cx| model.read(cx).first_height(layout, width, cx));
-        assert_eq!(first, rig.rig.height(), "{shown:?}: before the view exists");
-        let unseen = rig.rig.window.update(|window, cx| {
-            let close: CloseSection = Rc::new(|_, _| {});
-            let new = cx.new(|cx| LauncherSection::new(model, close, shown, window, cx));
-            new.read(cx).refused_lines
-        });
-        assert!(unseen > 0, "{shown:?}: before the view is drawn");
+        rig.assert_first_height_counts(shown, width);
         // It came by itself a moment ago.
         rig.rig.advance(OPEN_GUARD);
 

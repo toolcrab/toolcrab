@@ -396,7 +396,7 @@ impl LauncherModel {
         let text_system = WindowTextSystem::new(cx.text_system().clone());
         let chip_rows = logic::chip_rows(&chip_widths(&text_system, cx), tokens::GAP, width);
         let refused =
-            self.refused_lines(self.file_state(cx), asked.filter, width, &text_system, cx);
+            self.refused_content(self.file_state(cx), asked.filter, width, &text_system, cx);
         logic::section_height(&rows, layout, chip_rows, false, false, 0) + refused::room(refused)
     }
 
@@ -526,13 +526,13 @@ pub struct LauncherSection {
     /// `LauncherModel::readings` when the files were last asked for or that number last looked at.
     readings: u64,
     card: card::Card,
-    /// The lines of the notice about folders the system refuses, as last measured; 0 without it.
-    refused_lines: usize,
+    /// What the notice about folders the system refuses holds, as last measured.
+    refused_content: refused::Content,
     /// The folders the notice named when last measured, none without it. `None` after an opening or
     /// another filter: the next change of the notice is the user's doing.
     refused_seen: Option<Vec<std::path::PathBuf>>,
-    /// The focus of the notice's button.
-    refused_focus: FocusHandle,
+    /// The focus of the notice's buttons: to the system's settings, and to stop the search.
+    refused_focus: [FocusHandle; 2],
     picture: picture::PanePicture,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
@@ -648,7 +648,7 @@ impl LauncherSection {
         let width = host::expected_width(cx, presentation, None);
         let layout = Layout::of(presentation);
         let widths = chip_widths(window.text_system(), cx);
-        let refused_lines = model.read(cx).refused_lines(
+        let refused_content = model.read(cx).refused_content(
             file_state,
             Filter::default(),
             width,
@@ -678,9 +678,9 @@ impl LauncherSection {
             has_first_reading: false,
             readings: 0,
             card: card::Card::default(),
-            refused_lines,
+            refused_content,
             refused_seen: None,
-            refused_focus: cx.focus_handle(),
+            refused_focus: [cx.focus_handle(), cx.focus_handle()],
             picture: Default::default(),
             tiles: Vec::new(),
             selected: 0,
@@ -721,7 +721,7 @@ impl LauncherSection {
             self.has_understood(),
             self.has_strip(),
             self.phrase_lines,
-        ) + refused::room(self.refused_lines)
+        ) + refused::room(self.refused_content)
     }
 
     fn phrase_line(&self, cx: &App) -> Option<String> {
