@@ -7,11 +7,13 @@ use crate::{Permission, SystemSetting};
 pub const MICROPHONE_PAGE: &str = "ms-settings:privacy-microphone";
 
 /// The page of `setting`. Windows has no switch for capturing other apps' audio, so
-/// `AudioCapture` opens the per-app volume and device page, the nearest one.
+/// `AudioCapture` opens the per-app volume and device page, the nearest one. Nor has it one for
+/// single folders: `FilesAndFolders` opens the page of the access to the whole file system.
 pub fn page(setting: SystemSetting) -> &'static str {
     match setting {
         SystemSetting::AudioCapture => "ms-settings:apps-volume",
         SystemSetting::Microphone => MICROPHONE_PAGE,
+        SystemSetting::FilesAndFolders => "ms-settings:privacy-broadfilesystemaccess",
     }
 }
 
@@ -42,7 +44,15 @@ mod tests {
             "ms-settings:privacy-microphone"
         );
         assert_eq!(page(SystemSetting::AudioCapture), "ms-settings:apps-volume");
-        for setting in [SystemSetting::AudioCapture, SystemSetting::Microphone] {
+        assert_eq!(
+            page(SystemSetting::FilesAndFolders),
+            "ms-settings:privacy-broadfilesystemaccess"
+        );
+        for setting in [
+            SystemSetting::AudioCapture,
+            SystemSetting::Microphone,
+            SystemSetting::FilesAndFolders,
+        ] {
             assert!(page(setting).starts_with("ms-settings:"), "{setting:?}");
         }
     }

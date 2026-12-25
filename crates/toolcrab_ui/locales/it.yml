@@ -1959,6 +1959,8 @@ launcher:
     files_off: "La ricerca dei file è disattivata. Attivala nelle impostazioni."
     files_no_folders: "Nessuna cartella scelta. Aggiungine una nelle impostazioni."
     files_reading: "Lettura delle cartelle…"
+    files_refused: "macOS non permette a Toolcrab di leggere: %{names}. Consenti l’accesso in Impostazioni di Sistema → Privacy e sicurezza → File e cartelle."
+    files_refused_more: "%{names} e %{number} in più"
     card_title: "Scegli le cartelle in cui cercare"
     card_text: "Toolcrab legge solo i nomi nelle cartelle che scegli, e nulla prima della tua conferma."
     card_confirm: "Cerca in queste cartelle"

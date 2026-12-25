@@ -77,7 +77,7 @@ impl FileRig {
         rig
     }
 
-    fn open_as(
+    pub(super) fn open_as(
         name: &str,
         apps: &[(&'static str, &'static str)],
         on: bool,
@@ -135,7 +135,7 @@ impl FileRig {
         self.rig.window.run_until_parked();
     }
 
-    fn set(&mut self, on: bool, folders: &[&Path]) {
+    pub(super) fn set(&mut self, on: bool, folders: &[&Path]) {
         let settings = settings(on, folders);
         self.rig
             .window
@@ -1422,7 +1422,7 @@ fn rows_of_2096() -> Vec<Row> {
 impl FileRig {
     /// Lists `NEW` as the best match over `REPORTS`, which are of `OF_2096`.
     #[track_caller]
-    fn list_two_times(&mut self) {
+    pub(super) fn list_two_times(&mut self) {
         self.make_newest(NEW);
         self.refresh_folders();
         self.settle_disk();
@@ -1530,7 +1530,7 @@ impl FileRig {
         assert_eq!(self.only(), only);
     }
 
-    fn redraw(&mut self) {
+    pub(super) fn redraw(&mut self) {
         self.rig.window.update(|window, _| window.refresh());
         self.rig.window.run_until_parked();
     }
@@ -1563,14 +1563,14 @@ impl FileRig {
         "tab ".repeat(Filter::ALL.len() + 1 + understood + self.bars().len() + 1)
     }
 
-    fn bounds(&mut self, id: &'static str) -> Option<Bounds<Pixels>> {
+    pub(super) fn bounds(&mut self, id: &'static str) -> Option<Bounds<Pixels>> {
         self.rig.window.debug_bounds(id)
     }
 
     /// The room of the strip, which must stand between the chips, with the row of what was
     /// understood if there is one, and the list.
     #[track_caller]
-    fn strip(&mut self) -> Bounds<Pixels> {
+    pub(super) fn strip(&mut self) -> Bounds<Pixels> {
         let strip = self.bounds(STRIP).expect("the room of the strip");
         let chips = self.view(|view| view.chip_rows) as f32 * (logic::CHIP_HEIGHT + tokens::GAP);
         let understood = match self.bounds(UNDERSTOOD) {

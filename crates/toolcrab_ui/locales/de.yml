@@ -1909,6 +1909,8 @@ launcher:
     files_off: "Die Dateisuche ist aus. In den Einstellungen einschalten."
     files_no_folders: "Keine Ordner ausgewählt. In den Einstellungen hinzufügen."
     files_reading: "Ordner werden gelesen …"
+    files_refused: "macOS lässt Toolcrab Folgendes nicht lesen: %{names}. Erlaube den Zugriff in Systemeinstellungen → Datenschutz & Sicherheit → Dateien & Ordner."
+    files_refused_more: "%{names} und %{number} mehr"
     card_title: "Ordner für die Suche auswählen"
     card_text: "Toolcrab liest nur die Namen in den ausgewählten Ordnern und nichts, bevor du bestätigst."
     card_confirm: "Diese Ordner durchsuchen"

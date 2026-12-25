@@ -2941,6 +2941,8 @@ pub enum SystemSetting {
     AudioCapture,
     /// Where apps are allowed to use the microphone.
     Microphone,
+    /// Where apps are allowed to read the user's folders.
+    FilesAndFolders,
 }
 
 /// The macOS System Settings pane where audio capture is allowed for apps.
@@ -2949,6 +2951,10 @@ const AUDIO_CAPTURE_SETTINGS_URL: &str =
 /// The macOS System Settings pane where the microphone is allowed for apps.
 const MICROPHONE_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+/// The macOS System Settings pane where apps are allowed to read the user's folders.
+#[cfg(any(target_os = "macos", test))]
+const FILES_AND_FOLDERS_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
 /// The macOS System Settings pane where apps are allowed to control the computer.
 #[cfg(any(target_os = "macos", test))]
 const ACCESSIBILITY_SETTINGS_URL: &str =
@@ -2965,6 +2971,7 @@ pub fn open_system_settings(setting: SystemSetting) -> Result<()> {
     return match setting {
         SystemSetting::AudioCapture => open_url(AUDIO_CAPTURE_SETTINGS_URL),
         SystemSetting::Microphone => open_url(MICROPHONE_SETTINGS_URL),
+        SystemSetting::FilesAndFolders => open_url(FILES_AND_FOLDERS_SETTINGS_URL),
     };
 
     #[cfg(target_os = "windows")]
@@ -3893,6 +3900,7 @@ mod tests {
             (ACCESSIBILITY_SETTINGS_URL, "Privacy_Accessibility"),
             (MICROPHONE_SETTINGS_URL, "Privacy_Microphone"),
             (AUDIO_CAPTURE_SETTINGS_URL, "Privacy_AudioCapture"),
+            (FILES_AND_FOLDERS_SETTINGS_URL, "Privacy_FilesAndFolders"),
         ];
         for (url, anchor) in panes {
             assert_eq!(

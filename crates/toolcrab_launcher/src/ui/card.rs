@@ -19,10 +19,10 @@ use super::logic::{self, FileState, Row};
 use super::{LauncherModel, LauncherSection, shown_locale};
 use crate::ID;
 
-const PADDING: f32 = 12.0;
-const BORDER: f32 = 1.0;
+pub(super) const PADDING: f32 = 12.0;
+pub(super) const BORDER: f32 = 1.0;
 const TITLE_LINE: f32 = 20.0;
-const TEXT_LINE: f32 = 18.0;
+pub(super) const TEXT_LINE: f32 = 18.0;
 const BOX_HEIGHT: f32 = 24.0;
 /// As high as the search field.
 const BUTTON_HEIGHT: f32 = logic::SEARCH_HEIGHT;
@@ -68,7 +68,7 @@ fn sentence(cx: &App) -> String {
 }
 
 /// The folder's own name; the whole path of one without, such as a disk.
-fn name(folder: &Path) -> String {
+pub(super) fn name(folder: &Path) -> String {
     let name = folder.file_name().unwrap_or(folder.as_os_str());
     name.to_string_lossy().into_owned()
 }

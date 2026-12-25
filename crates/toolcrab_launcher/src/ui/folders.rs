@@ -14,6 +14,7 @@ use serde_json::json;
 use toolcrab_ui::{Lucide, host, icon_button, t, tn};
 
 use super::contract::LauncherUi;
+use super::refused;
 use crate::service::files::MAX_ENTRIES;
 use crate::service::files::roots::FolderState;
 use crate::service::files::service::FolderStatus;
@@ -175,8 +176,15 @@ fn note(text: String, cx: &App) -> Div {
         .child(text)
 }
 
-/// Folder `i` of the setting; `state` is `None` while it is not searched.
-fn line(i: usize, path: PathBuf, state: Option<String>, stops: bool, cx: &App) -> AnyElement {
+/// Folder `i` of the setting; `status` is `None` while it is not searched.
+fn line(
+    i: usize,
+    path: PathBuf,
+    status: Option<&FolderStatus>,
+    stops: bool,
+    cx: &App,
+) -> AnyElement {
+    let is_refused = status.is_some_and(|status| status.state == FolderState::PrivacyRefused);
     let label = SharedString::from(path.display().to_string());
     let full = label.clone();
     let stopped = path.clone();
@@ -199,7 +207,19 @@ fn line(i: usize, path: PathBuf, state: Option<String>, stops: bool, cx: &App) -
                         })
                         .child(label),
                 )
-                .children(state.map(|state| note(state, cx))),
+                .children(status.map(|status| note(state_text(status), cx)))
+                .when(is_refused, |text| {
+                    let selector = format!("launcher-folder-access-{i}");
+                    let button = refused::access_button(("launcher-folder-access", i), cx)
+                        .debug_selector(|| selector)
+                        .small()
+                        .on_click(|_, _, cx| {
+                            if let Some(ui) = cx.try_global::<LauncherUi>() {
+                                ui.0.read(cx).open_folder_access();
+                            }
+                        });
+                    text.child(h_flex().pt_1().child(button))
+                }),
         )
         .when(stops, |line| {
             line.child(
@@ -245,9 +265,9 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
         .into_iter()
         .enumerate()
         .map(|(i, path)| {
-            let state = known.iter().find(|status| status.chosen == path);
+            let status = known.iter().find(|status| status.chosen == path);
             let stops = model.is_some_and(|model| model.is_first_reading(&path));
-            line(i, path, state.map(state_text), stops, cx)
+            line(i, path, status, stops, cx)
         })
         .collect();
     v_flex()
@@ -540,7 +560,7 @@ pub(super) mod tests {
         cx.simulate_click(bounds.center(), Modifiers::default());
     }
 
-    use FolderState::{NotConnected, Reading, Ready, Stopped};
+    use FolderState::{NoRights, NotConnected, PrivacyRefused, Reading, Ready, Stopped};
 
     #[gpui::test]
     fn the_model_wakes_its_observers_when_a_folder_changes(cx: &mut TestAppContext) {
@@ -564,6 +584,20 @@ pub(super) mod tests {
         rig.files.refresh_now();
         wait_states(&[NotConnected], cx);
         assert!(rig.woken.get() > before);
+    }
+
+    #[gpui::test]
+    fn only_a_folder_that_macos_refuses_has_the_button_to_the_settings(cx: &mut TestAppContext) {
+        let (rig, cx) = Rig::open("folders-access", &["a", "b", "c"], &[], cx);
+        rig.disk.set(|world| {
+            world.unusable = vec![("a", NoRights), ("b", PrivacyRefused)];
+        });
+        turn(true, cx);
+        wait_states(&[NoRights, PrivacyRefused, Ready], cx);
+        assert!(shows("launcher-folder-access-1", cx));
+        for other in ["launcher-folder-access-0", "launcher-folder-access-2"] {
+            assert!(!shows(other, cx), "{other}");
+        }
     }
 
     #[gpui::test]

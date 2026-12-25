@@ -844,7 +844,25 @@ pub fn shows_refresh(files: FileState, filter: Filter) -> bool {
     filter == Filter::Files && matches!(files, FileState::Reading | FileState::Ready)
 }
 
-/// The tooltip of that button and its name for assistive technology.
+/// Those of `folders` whose last reading that ended was refused by the system's privacy rules, in
+/// their order. `before` is the last answer: a folder in it stays while it is read again, but one
+/// that is read for the first time, when the system may be asking the user, is never there.
+pub fn refused_folders(before: &[PathBuf], folders: &[FolderStatus]) -> Vec<PathBuf> {
+    let is_refused = |status: &&FolderStatus| match status.state {
+        FolderState::PrivacyRefused => true,
+        FolderState::Waiting | FolderState::Reading => before.contains(&status.chosen),
+        _ => false,
+    };
+    let refused = folders.iter().filter(is_refused);
+    refused.map(|status| status.chosen.clone()).collect()
+}
+
+/// Whether the notice about `refused`, what [`refused_folders`] gave, shows above the files.
+pub fn shows_refused(files: FileState, filter: Filter, refused: &[PathBuf]) -> bool {
+    !refused.is_empty() && shows_refresh(files, filter)
+}
+
+/// The tooltip of the button of [`shows_refresh`] and its name for assistive technology.
 pub fn refresh_label(is_reading: bool) -> String {
     match is_reading {
         true => t!("launcher.section.files_reading"),
@@ -2041,6 +2059,50 @@ mod tests {
         }
         assert_eq!(refresh_label(false), "Refresh");
         assert_eq!(refresh_label(true), "Reading your folders…");
+    }
+
+    #[test]
+    fn the_refused_folders_keep_their_order_and_stay_while_they_are_read_again() {
+        use FolderState::*;
+        let folders = |states: &[(&str, FolderState)]| -> Vec<FolderStatus> {
+            let status = |(chosen, state): &(&str, FolderState)| FolderStatus {
+                chosen: chosen.into(),
+                state: state.clone(),
+                entries: 0,
+                cut: false,
+                added: 0,
+            };
+            states.iter().map(status).collect()
+        };
+        let first = folders(&[
+            ("/c", PrivacyRefused),
+            ("/b", Ready),
+            ("/a", PrivacyRefused),
+        ]);
+        let refused = refused_folders(&[], &first);
+        assert_eq!(refused, [PathBuf::from("/c"), "/a".into()]);
+
+        let again = folders(&[("/c", Reading), ("/b", Reading), ("/a", Waiting)]);
+        assert_eq!(refused_folders(&refused, &again), refused);
+        assert!(refused_folders(&[], &again).is_empty(), "a first reading");
+        let others = [Ready, Stopped, NoRights, NotConnected, NotAnswering];
+        for state in others.into_iter().chain([NotAFolder, NotDownloaded]) {
+            let after = folders(&[("/c", state)]);
+            assert!(refused_folders(&refused, &after).is_empty(), "{after:?}");
+        }
+    }
+
+    #[test]
+    fn the_notice_about_refused_folders_shows_for_files_with_the_search_on() {
+        use FileState::*;
+        let refused = [PathBuf::from("/a")];
+        for filter in Filter::ALL {
+            for files in [NotSetUp, Off, NoFolders, Reading, Ready] {
+                let expected = filter == Filter::Files && matches!(files, Reading | Ready);
+                assert_eq!(shows_refused(files, filter, &refused), expected);
+                assert!(!shows_refused(files, filter, &[]));
+            }
+        }
     }
 
     #[test]

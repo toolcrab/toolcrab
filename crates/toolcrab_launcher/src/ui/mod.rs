@@ -12,6 +12,7 @@ mod files;
 mod folders;
 pub mod logic;
 mod picture;
+mod refused;
 pub mod strip;
 pub mod times;
 pub mod understand;
@@ -154,6 +155,8 @@ pub struct LauncherModel {
     folders: Vec<crate::service::files::service::FolderStatus>,
     /// Those of `folders` that were read before (`folders::was_read`).
     read_before: std::collections::HashSet<std::path::PathBuf>,
+    /// [`logic::refused_folders`] of `folders`.
+    refused: Vec<std::path::PathBuf>,
     /// Whether a reading the user waits for has not ended, as last seen.
     is_reading: bool,
     /// Grows when `is_reading` ended, and when the first reading of a folder did while others are
@@ -203,6 +206,7 @@ impl LauncherModel {
                 pictures,
                 folders: Vec::new(),
                 read_before: Default::default(),
+                refused: Vec::new(),
                 is_reading: false,
                 readings: 0,
                 index: Weak::new(),
@@ -257,6 +261,7 @@ impl LauncherModel {
             return ended || is_new_index;
         }
         self.read_before = read;
+        self.refused = logic::refused_folders(&self.refused, &now);
         self.folders = now;
         true
     }
@@ -323,6 +328,16 @@ impl LauncherModel {
     /// Reads again the folders that are old or quick to read; returns at once and shows nothing.
     fn refresh_old_folders(&self) {
         self.files.refresh();
+    }
+
+    /// [`Self::refresh_old_folders`], which reads a refused folder too, when there is one: the user
+    /// may have allowed the access.
+    fn refresh_refused_folders(&self) {
+        use crate::service::files::roots::FolderState::PrivacyRefused;
+        let mut folders = self.folders.iter();
+        if folders.any(|status| status.state == PrivacyRefused) {
+            self.refresh_old_folders();
+        }
     }
 
     /// Stops the reading of the folder `chosen`.
@@ -465,6 +480,8 @@ pub struct LauncherSection {
     /// `LauncherModel::readings` when the files were last asked for or that number last looked at.
     readings: u64,
     card: card::Card,
+    /// The lines of the notice about folders the system refuses, as last measured; 0 without it.
+    refused_lines: usize,
     picture: picture::PanePicture,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
@@ -544,6 +561,12 @@ impl LauncherSection {
                 }
             }),
         ];
+        // The user may come back from the system's settings.
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.model.read(cx).refresh_refused_folders();
+            }
+        }));
         let this = cx.weak_entity();
         let on_change: OnChange = Rc::new(move |cx| {
             let _ = this.update(cx, |this, cx| {
@@ -592,6 +615,7 @@ impl LauncherSection {
             has_first_reading: false,
             readings: 0,
             card: card::Card::default(),
+            refused_lines: 0,
             picture: Default::default(),
             tiles: Vec::new(),
             selected: 0,
@@ -631,7 +655,7 @@ impl LauncherSection {
             self.has_understood(),
             self.has_strip(),
             self.phrase_lines,
-        )
+        ) + refused::room(self.refused_lines)
     }
 
     fn phrase_line(&self, cx: &App) -> Option<String> {
@@ -1408,6 +1432,7 @@ impl Render for LauncherSection {
             window.request_animation_frame();
         }
         self.measure_card(window, cx);
+        self.measure_refused(window, cx);
         let placeholder = placeholder(self.filter, self.file_state);
         if placeholder != self.placeholder {
             self.placeholder = placeholder.clone();
@@ -1528,6 +1553,7 @@ impl Render for LauncherSection {
             .child(self.render_chips(&chip_widths, cx))
             .children(self.render_understood(cx))
             .children(strip)
+            .children(self.render_refused(cx))
             .child(body)
     }
 }
@@ -1557,6 +1583,7 @@ mod tests {
 
     mod card;
     mod files;
+    mod refused;
     mod scenarios;
 
     /// The language of the filter chips and the first-run card in one test.

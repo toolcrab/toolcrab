@@ -19,7 +19,7 @@ use super::{Item, SourceId, action_key, file_key};
 /// [`Launcher::refresh`] scans again only when the list is older than this.
 pub const FRESH: Duration = Duration::from_secs(30);
 
-/// The clock and the OS calls. All but `now` block: only the service thread calls `apps` and
+/// The clock and the OS calls. All but `now` and `open_folder_access` block: only the service thread calls `apps` and
 /// `launch`, only the thread of [`Pictures`](super::files::preview::Pictures) `is_cloud_only` and
 /// `picture`, and only the thread of a file opening the others. A system that does not implement
 /// those about files neither opens nor shows any, nor gives a picture.
@@ -40,6 +40,10 @@ pub trait System: Send + Sync {
     /// Shows `path` in the file manager.
     fn reveal(&self, _path: &Path) -> Result<()> {
         anyhow::bail!("shows no files")
+    }
+    /// Opens the system's settings where apps are allowed to read the user's folders.
+    fn open_folder_access(&self) -> Result<()> {
+        anyhow::bail!("opens no settings")
     }
     /// Whether the content of `path` is still in the cloud, without downloading it; an error of
     /// kind `NotFound` when it is gone.
@@ -71,6 +75,10 @@ impl System for RealSystem {
 
     fn file_runs(&self, path: &Path) -> io::Result<bool> {
         toolcrab_platform::file_runs(path)
+    }
+
+    fn open_folder_access(&self) -> Result<()> {
+        toolcrab_platform::open_system_settings(toolcrab_platform::SystemSetting::FilesAndFolders)
     }
 
     fn open_file(&self, path: &Path) -> Result<()> {
@@ -221,6 +229,13 @@ impl Launcher {
     /// For the calls that need no run of the service.
     pub(crate) fn system(&self) -> &dyn System {
         &*self.system
+    }
+
+    /// Opens the system's settings where the user allows Toolcrab to read a folder.
+    pub fn open_folder_access(&self) {
+        if let Err(error) = self.system.open_folder_access() {
+            log::error!("the settings of the access to folders did not open: {error:#}");
+        }
     }
 
     /// The current state; cheap (a shared pointer). It does not change: take a new one after
@@ -641,6 +656,8 @@ pub(crate) mod tests {
         pub file_held: Option<FileCall>,
         /// A file that is not found may be on a disk that is away.
         pub disk_away: bool,
+        /// How often the settings of the access to folders were opened.
+        pub folder_access_opened: usize,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -727,6 +744,11 @@ pub(crate) mod tests {
 
         fn file_runs(&self, path: &Path) -> io::Result<bool> {
             answer_about(path, &self.file_call(FileCall::Look, path).file_runs)
+        }
+
+        fn open_folder_access(&self) -> Result<()> {
+            self.set(|world| world.folder_access_opened += 1);
+            Ok(())
         }
 
         fn open_file(&self, path: &Path) -> Result<()> {

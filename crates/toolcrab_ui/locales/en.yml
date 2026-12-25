@@ -1936,6 +1936,8 @@ launcher:
     files_off: "File search is off. Turn it on in Settings."
     files_no_folders: "No folders chosen. Add one in Settings."
     files_reading: "Reading your folders…"
+    files_refused: "macOS does not let Toolcrab read: %{names}. Allow access in System Settings → Privacy & Security → Files & Folders."
+    files_refused_more: "%{names} and %{number} more"
     card_title: "Choose the folders to search"
     card_text: "Toolcrab reads only the names in the folders you choose, and nothing before you confirm."
     card_confirm: "Search these folders"

@@ -693,6 +693,10 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one
   after the chips spins and does nothing meanwhile. While a folder is in its first reading and
   nothing matches, Files says that the folders are being read.
+- **Refused folders** (`ui/refused.rs`). Under Files a notice above the list names the folders macOS
+  does not let Toolcrab read and opens System Settings. When the section's window becomes active
+  again while a folder is refused, `Files::refresh` runs as at an opening. The notice stays during
+  that reading, so nothing moves under a click that activates the window.
 - **What is not read** (`skip.rs`, `walk.rs`). The walk reads listings and metadata, never the
   content of a file, and downloads nothing: a cloud-only file is listed with a mark, a cloud-only
   folder is not entered. Hidden items, `node_modules`, `target` next to a `Cargo.toml`, `Library`

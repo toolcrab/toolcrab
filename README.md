@@ -246,7 +246,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |
-| macOS | Files & Folders | the launcher's file search, asked when a chosen folder that macOS protects (Desktop, Documents, Downloads, another disk) is first read | the files in that folder are not found; Settings → Launcher says so next to the folder |
+| macOS | Files & Folders | the launcher's file search, asked when a chosen folder that macOS protects (Desktop, Documents, Downloads, another disk) is first read | the files in that folder are not found; Files in the launcher and Settings → Launcher name the folder, with a button to this pane |
 | Linux | desktop portal (asked once) | pasting into other apps, hotkeys | those are off |
 | Linux | the desktop's screenshot portal | picking a colour | a refused pick changes nothing and a notice says why |
 | Linux | the desktop's startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
@@ -260,8 +260,8 @@ permission shows the system's prompt while the system can still show one, and ot
 that permission's pane; a permission you grant there shows in Toolcrab within a second,
 without a restart. The General page's Permissions group lists every permission the features
 you turned on need, and the island warns about each one that is missing; only Files & Folders is
-not among them: its state stands next to each folder in Settings → Launcher. Everything else
-needs no permission.
+not among them: Files in the launcher and Settings → Launcher name each folder that macOS refuses.
+Everything else needs no permission.
 
 **Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the
 prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`. After an update

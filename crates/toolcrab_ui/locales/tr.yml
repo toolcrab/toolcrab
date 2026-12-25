@@ -1909,6 +1909,8 @@ launcher:
     files_off: "Dosya arama kapalı. Ayarlar’dan aç."
     files_no_folders: "Klasör seçilmedi. Ayarlar’dan bir klasör ekle."
     files_reading: "Klasörlerin okunuyor…"
+    files_refused: "macOS, Toolcrab'ın şunları okumasına izin vermiyor: %{names}. Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler bölümünde erişime izin ver."
+    files_refused_more: "%{names} ve %{number} tane daha"
     card_title: "Aranacak klasörleri seç"
     card_text: "Toolcrab yalnızca seçtiğin klasörlerdeki adları okur; sen onaylamadan hiçbir şey okumaz."
     card_confirm: "Bu klasörlerde ara"
