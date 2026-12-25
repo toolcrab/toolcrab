@@ -68,7 +68,7 @@ search reads the names, dates and sizes of what is in them, never the content, a
 you opened from the launcher (at most 500), how often and when last, to put them higher and to offer
 them again. A click or Enter opens a file; one that could run something is shown in its folder
 instead. The best match stands on top, the others under headings by time; a click on a heading, or
-on a bar of the strip above the list, lists the files of that time alone. Files also understands a
+on a bar of the strip above the files, lists the files of that time alone. Files also understands a
 phrase in any of ten languages, such as `pdf from last week about the invoice`: one kind of file,
 told by its extension, and one time (today, yesterday, the day before yesterday, the past 7 days,
 last month, a month by name, this week, month or year, last year, the weekend, a weekday as in

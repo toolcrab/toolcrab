@@ -39,18 +39,18 @@ impl Bar {
     }
 }
 
-/// Whether the room of the strip is kept for `asked`, with bars or without: no row may move when an
-/// answer comes.
+/// Whether the room of the strip above the list is kept for `asked`, with bars or without: no row may
+/// move when an answer comes. Among all matches the strip is a row of the list (`Row::Strip`).
 pub fn shows_strip(asked: &Asked) -> bool {
     asked.filter == Filter::Files && asked.asks_files()
 }
 
-/// The bars for `asked`, the newest period first and `NoDate` last. Until the answer for it is
+/// The bars for `asked` where files are listed, the newest period first and `NoDate` last. Until the answer for it is
 /// there they are those of `answer`, whatever name and choice of files it was made for: a choice
 /// leaves out rows, but no count. None when it was made for other spans.
 pub fn bars(answer: &FileAnswer, asked: &Asked) -> Vec<Bar> {
     let results = &answer.results;
-    if !shows_strip(asked) || results.spans != *answer.times.spans() {
+    if !asked.asks_files() || results.spans != *answer.times.spans() {
         return Vec::new();
     }
     let most = results.counts.iter().copied().max().unwrap_or(0);
@@ -232,14 +232,17 @@ mod tests {
     }
 
     #[test]
-    fn where_the_strip_has_no_room_the_last_answer_has_no_bars() {
+    fn only_a_text_that_asks_for_files_has_bars_also_among_all_matches() {
         let answer = answer(&COUNTS);
         for text in ["", "  "] {
-            assert!(bars(&answer, Filter::Files, text).is_empty());
+            for filter in Filter::ALL {
+                assert!(bars(&answer, filter, text).is_empty(), "{filter:?}");
+            }
         }
-        for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+        for filter in [Filter::Apps, Filter::Actions] {
             assert!(bars(&answer, filter, "report").is_empty(), "{filter:?}");
         }
+        assert_eq!(bars(&answer, Filter::All, "report"), shown(&answer));
     }
 
     #[test]

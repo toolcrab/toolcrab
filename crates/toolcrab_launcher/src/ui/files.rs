@@ -435,9 +435,14 @@ impl LauncherSection {
         cx: &mut Context<Self>,
     ) {
         self.focus_field(window, cx);
+        // The way back from a mass leads to the time that was chosen before.
+        let narrows = only.is_some() && only != self.answer.only;
         self.answer.only = only;
         self.answer.mass = None;
-        self.sort(cx);
+        match narrows {
+            true => self.sort_narrowed(cx),
+            false => self.sort(cx),
+        }
         self.guard.hold_every(cx.background_executor().now());
         cx.notify();
     }
@@ -459,7 +464,7 @@ impl LauncherSection {
             name: FileText::of(tile, file, None, &super::shown_locale(cx)).name,
             count: mass.count,
         });
-        self.sort(cx);
+        self.sort_narrowed(cx);
         self.guard.hold_every(cx.background_executor().now());
         cx.notify();
         true
@@ -476,20 +481,25 @@ impl LauncherSection {
         focus
     }
 
-    /// Keeps the heading that has the keyboard built when it is scrolled out of view; when it left
-    /// the list, the field gets the keyboard. Else no key would reach the section.
-    pub(super) fn follow_heading_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut known = self.heading_focus.iter();
-        let focused = known.find(|(_, focus)| focus.is_focused(window)).cloned();
-        let Some((heading, focus)) = focused else {
-            self.rows.keep_focused(None);
-            return;
-        };
-        let heading = Row::FileHeading(heading);
-        match self.rows.keys().iter().position(|row| *row == heading) {
-            Some(row) => self.rows.keep_focused(Some((row, focus))),
-            None => self.focus_field(window, cx),
-        }
+    /// Keeps the row whose heading or bar has the keyboard built when it is scrolled out of view;
+    /// when the heading left the list, the field gets the keyboard. Else no key would reach the
+    /// section. To be called after [`Self::follow_strip`], which sees to a bar that went.
+    pub(super) fn follow_row_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let headings = self.heading_focus.iter();
+        let headings = headings.map(|(heading, focus)| (Row::FileHeading(*heading), focus));
+        let bars = self.bar_focus.iter().map(|(_, focus)| (Row::Strip, focus));
+        let focused = headings
+            .chain(bars)
+            .find(|(_, focus)| focus.is_focused(window));
+        let focused = focused.map(|(row, focus)| (row, focus.clone()));
+        let place = focused.and_then(|(row, focus)| {
+            let place = self.rows.keys().iter().position(|other| *other == row);
+            if place.is_none() && row != Row::Strip {
+                self.focus_field(window, cx);
+            }
+            Some((place?, focus))
+        });
+        self.rows.keep_focused(place);
     }
 
     /// The heading of files by `heading`, with their number once it is known. One of a time is a
@@ -745,7 +755,7 @@ impl LauncherSection {
         }
     }
 
-    /// Whether the strip of times has its room: never by what an answer holds, so that none moves
+    /// Whether the strip of times has its room above the list: never by what an answer holds, so that none moves
     /// the list.
     pub(super) fn has_strip(&self) -> bool {
         matches!(self.file_state, FileState::Reading | FileState::Ready)
@@ -758,34 +768,35 @@ impl LauncherSection {
         (self.focused_bar, self.focused_bar_index, self.chosen_bar) = (None, None, None);
     }
 
-    /// The strip of times in its room, with a bar for each time that has matches.
-    pub(super) fn render_strip(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let has_strip = self.has_strip();
-        let bars = match has_strip {
+    /// Follows the bars of the strip, above the list or in it ([`Self::follow_bars`]). To be called
+    /// before [`Self::render_strip`] in each frame.
+    pub(super) fn follow_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bars = match self.has_strip() || self.rows.keys().contains(&Row::Strip) {
             true => strip::bars(&self.answer, &self.asked),
             false => Vec::new(),
         };
         self.follow_bars(&bars, window, cx);
-        has_strip.then(|| {
-            let locale = super::shown_locale(cx);
-            let bars = bars.iter().zip(&self.bar_focus);
-            let bars = bars.map(|(bar, (_, focus))| render_bar(bar, focus, &locale, cx));
-            h_flex()
-                .debug_selector(|| "launcher-strip".into())
-                .id("launcher-strip")
-                .flex_none()
-                .w_full()
-                .h(px(logic::STRIP_HEIGHT))
-                .gap_1()
-                .overflow_x_scroll()
-                .track_scroll(&self.strip_scroll)
-                .children(bars)
-                .into_any_element()
-        })
+    }
+
+    /// The strip of times, with a bar for each time that has matches. As a row of the list it leaves
+    /// a vertical turn of the wheel to the list.
+    pub(super) fn render_strip(&self, cx: &Context<Self>) -> AnyElement {
+        let locale = super::shown_locale(cx);
+        let bars = strip::bars(&self.answer, &self.asked);
+        let bars = bars.iter().zip(&self.bar_focus);
+        let bars = bars.map(|(bar, (_, focus))| render_bar(bar, focus, &locale, cx));
+        h_flex()
+            .debug_selector(|| "launcher-strip".into())
+            .id("launcher-strip")
+            .flex_none()
+            .w_full()
+            .h(px(logic::STRIP_HEIGHT))
+            .gap_1()
+            .overflow_x_scroll()
+            .when(!self.has_strip(), |strip| strip.restrict_scroll_to_axis())
+            .track_scroll(&self.strip_scroll)
+            .children(bars)
+            .into_any_element()
     }
 
     /// Whether the pane of the selected file has its room beside the list: never by what an answer

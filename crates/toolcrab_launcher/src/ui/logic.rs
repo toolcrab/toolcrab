@@ -11,6 +11,7 @@ use toolcrab_ui::phrase::Mic;
 use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
 
 use super::card;
+use super::strip;
 use super::times::{Named, Period, Times};
 use super::understand::{Found, understand};
 use crate::LauncherSettings;
@@ -317,13 +318,14 @@ fn in_guard(at: Instant, now: Instant) -> bool {
     now.duration_since(at) < OPEN_GUARD
 }
 
-/// A row of the list: a heading of a group or of files, the tiles at these indexes, the file at
+/// A row of the list: a heading of a group or of files, the strip of times, the tiles at these indexes, the file at
 /// this one, the state line, or the card that offers `folders` folders to search and says so in
 /// `lines` lines of text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Heading(Group),
     FileHeading(FileHeading),
+    Strip,
     Tiles(Range<usize>),
     File(usize),
     State(StateLine),
@@ -336,7 +338,11 @@ impl Row {
         match self {
             Self::Tiles(range) => Some(range.clone()),
             Self::File(tile) => Some(*tile..*tile + 1),
-            Self::Heading(_) | Self::FileHeading(_) | Self::State(_) | Self::Card { .. } => None,
+            Self::Heading(_)
+            | Self::FileHeading(_)
+            | Self::Strip
+            | Self::State(_)
+            | Self::Card { .. } => None,
         }
     }
 }
@@ -942,14 +948,23 @@ pub fn settled_line(
 }
 
 /// The rows above the files among `tiles`, for [`rows`]: the name of their part of the list where
-/// other matches stand there too, and the heading of the time or mass chosen in `answer` when no
-/// file is left under it, as its control leads back.
-pub fn files_head(tiles: &[Tile], answer: &FileAnswer, filter: Filter) -> Vec<Row> {
+/// other matches stand there too, with the strip of times under it when it has bars and the search,
+/// by its state `files`, answers a click on one; and the heading of the time or mass chosen in
+/// `answer` when no file is left under it, as its control leads back.
+pub fn files_head(
+    tiles: &[Tile],
+    answer: &FileAnswer,
+    asked: &Asked,
+    files: FileState,
+) -> Vec<Row> {
     let has_files = tiles.iter().any(Tile::is_file);
     let way_back = answer.chosen().filter(|_| !has_files);
-    let is_named = filter == Filter::All && (has_files || way_back.is_some());
+    let is_named = asked.filter == Filter::All && (has_files || way_back.is_some());
     let name = is_named.then_some(Row::Heading(Group::Files));
+    let answers = matches!(files, FileState::Reading | FileState::Ready);
+    let has_strip = is_named && answers && !strip::bars(answer, asked).is_empty();
     name.into_iter()
+        .chain(has_strip.then_some(Row::Strip))
         .chain(way_back.map(Row::FileHeading))
         .collect()
 }
@@ -1004,6 +1019,7 @@ pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
         .iter()
         .map(|row| match row {
             Row::Heading(_) | Row::FileHeading(_) => HEADING_HEIGHT,
+            Row::Strip => STRIP_HEIGHT,
             Row::Tiles(_) => layout.tile_height() + TILE_GAP,
             Row::File(_) => FILE_HEIGHT + TILE_GAP,
             Row::State(_) => tokens::EMPTY_STATE_HEIGHT,
@@ -1394,7 +1410,9 @@ mod tests {
 
     /// The rows of `tiles`, those of `answer` under `filter`, three tiles wide.
     fn rows_under(tiles: &[Tile], answer: &FileAnswer, filter: Filter) -> Vec<Row> {
-        super::rows(tiles, 3, &files_head(tiles, answer, filter), None)
+        let asked = Asked::plain(filter, &answer.results.text);
+        let head = files_head(tiles, answer, &asked, FileState::Ready);
+        super::rows(tiles, 3, &head, None)
     }
 
     fn state_line(
@@ -2454,12 +2472,11 @@ mod tests {
         let expected = [
             Row::Tiles(0..2),
             Row::Heading(Group::Files),
+            Row::Strip,
             BEST,
             Row::File(2),
-            under(Period::NoDate),
-            Row::File(3),
         ];
-        assert_eq!(rows_under(&all, &weak, Filter::All)[..4], expected[..4]);
+        assert_eq!(rows_under(&all, &weak, Filter::All)[..5], expected);
 
         // The good ones of the next answer go before the weak app, and each file is still itself.
         let good = list(&answer("report", &["report", "repotr.txt"]));
@@ -3825,7 +3842,7 @@ mod tests {
     }
 
     /// That `answer` gives the same files under All as under Files, in the same rows but for the
-    /// name above them, between a good and a weak app.
+    /// name and the strip of times above them, between a good and a weak app.
     #[track_caller]
     fn assert_same_files(answer: &FileAnswer, what: &str) {
         let items = [item("scattered", "Red pepper port", &[])];
@@ -3835,7 +3852,7 @@ mod tests {
         assert_eq!(all[1..=count], alone, "{what}");
         assert_eq!(all[0].title, "Report a bug");
         assert_eq!(all[count + 1].title, "Red pepper port");
-        let mut expected = vec![Row::Tiles(0..1), Row::Heading(Group::Files)];
+        let mut expected = vec![Row::Tiles(0..1), Row::Heading(Group::Files), Row::Strip];
         let rows = rows_under(&alone, answer, Filter::Files);
         expected.extend(rows.into_iter().map(|row| match row {
             Row::File(tile) => Row::File(tile + 1),
@@ -3876,19 +3893,46 @@ mod tests {
             let expected = [
                 Row::Tiles(0..1),
                 name.clone(),
+                Row::Strip,
                 back.clone(),
                 Row::Tiles(1..2),
             ];
             assert_eq!(rows_under(&all, answer, Filter::All), expected);
             let weak = &all[1..];
-            let expected = [name.clone(), back.clone(), Row::Tiles(0..1)];
+            let alone = [name, Row::Strip, back.clone()];
+            let expected = [&alone[..], &[Row::Tiles(0..1)]].concat();
             assert_eq!(rows_under(weak, answer, Filter::All), expected);
-            assert_eq!(rows_under(&[], answer, Filter::All), [name, back.clone()]);
+            assert_eq!(rows_under(&[], answer, Filter::All), alone);
             assert_eq!(rows_under(&[], answer, Filter::Files), [back]);
         }
         let all = shown(&items, &dated(&[]), Filter::All, "report");
         let rows = rows_under(&all, &dated(&[]), Filter::All);
         assert_eq!(rows, [Row::Tiles(0..2)], "nothing chosen");
+    }
+
+    #[test]
+    fn the_strip_is_a_row_among_all_matches_only_with_bars_over_files_or_a_choice() {
+        let has_strip = |answer: &FileAnswer, filter| {
+            let tiles = shown(&[], answer, filter, "report");
+            rows_under(&tiles, answer, filter).contains(&Row::Strip)
+        };
+        let with_files = dated(&DATED);
+        assert!(has_strip(&with_files, Filter::All));
+        assert!(!has_strip(&with_files, Filter::Files), "above the list");
+        assert!(!has_strip(&dated(&[]), Filter::All), "no file");
+
+        let without_bars = |mut answer: FileAnswer| {
+            Arc::make_mut(&mut answer.results).counts.fill(0);
+            answer
+        };
+        assert!(!has_strip(&without_bars(with_files), Filter::All));
+        let empty = without_bars(wanting(&dated(&[]), Some(NOVEMBER)));
+        assert!(has_strip(&empty, Filter::All), "the chosen time has a bar");
+
+        let alone = [Row::Strip, Row::File(0)];
+        for layout in [Layout::Grid, Layout::List] {
+            assert_eq!(rows_height(&alone, layout), STRIP_HEIGHT + FILE_HEIGHT);
+        }
     }
 
     #[test]
@@ -3901,7 +3945,7 @@ mod tests {
         files.remove(0);
         let rows = rows_under(&files, &answer, Filter::All);
         let place = |tile| row_of(&rows, tile).unwrap();
-        assert_eq!(place(0), 2);
+        assert_eq!(place(0), 3);
         assert!(is_first_line(&rows, place(0)) && !is_first_line(&rows, place(1)));
     }
 

@@ -402,11 +402,12 @@ fn typing_shows_the_files_between_the_good_and_the_weak_matches(cx: &mut TestApp
     let expected = [
         Row::Tiles(0..1),
         Row::Heading(Group::Files),
+        Row::Strip,
         Row::FileHeading(FileHeading::Best),
         Row::File(1),
     ];
-    assert_eq!(rows[..4], expected);
-    assert_eq!(rows[5..], [Row::File(2), Row::Tiles(3..4)]);
+    assert_eq!(rows[..5], expected);
+    assert_eq!(rows[6..], [Row::File(2), Row::Tiles(3..4)]);
     rig.rig.click_chip(Filter::Files);
     assert_eq!(rig.titles(), REPORTS, "at once: these files match too");
     rig.rig.click_chip(Filter::Apps);
@@ -1861,7 +1862,9 @@ impl FileRig {
 }
 
 #[gpui::test]
-fn the_strip_has_its_room_only_under_files_with_a_text_and_the_search_on(cx: &mut TestAppContext) {
+fn the_strip_has_its_room_above_the_list_only_under_files_with_a_text_and_the_search_on(
+    cx: &mut TestAppContext,
+) {
     let mut rig = FileRig::open("launcher-strip-room", &FEW_APPS, true, false, cx);
     let docs = rig.dir.join("docs");
     let height = |rig: &mut FileRig| rig.view(|view| view.height());
@@ -1882,11 +1885,20 @@ fn the_strip_has_its_room_only_under_files_with_a_text_and_the_search_on(cx: &mu
     let more = logic::STRIP_HEIGHT + tokens::GAP;
     assert_eq!(height(&mut rig), rows_height(&mut rig) + more);
 
-    for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+    for filter in [Filter::Apps, Filter::Actions, Filter::All] {
         rig.rig.click_chip(filter);
-        assert_eq!(rig.bounds(STRIP), None, "{filter:?}");
+        let is_row = filter == Filter::All;
+        assert_eq!(rig.bounds(STRIP).is_some(), is_row, "{filter:?}");
         assert_eq!(height(&mut rig), rows_height(&mut rig), "{filter:?}");
     }
+    rig.rig.keys("escape");
+    rig.rig.window.simulate_input("zed");
+    rig.wait("the answer", |rig| rig.is_answered(None));
+    assert_eq!(rig.titles(), ["Zed"]);
+    assert_eq!(rig.bounds(STRIP), None, "apps alone");
+    assert_eq!(rig.view(|view| view.rows.len()), 1);
+    rig.rig.keys("escape");
+    rig.rig.window.simulate_input("report");
     rig.rig.click_chip(Filter::Files);
     rig.strip();
     rig.rig.keys("escape");
@@ -2600,14 +2612,25 @@ fn under_all_a_time_narrows_the_files_and_leads_back_beside_the_apps(cx: &mut Te
         assert_eq!(rig.selected(), NEW);
         rig.rig.keys("up");
         assert_eq!(rig.selected(), "Reports");
+        let strip = rig.bounds(STRIP).expect("drawn");
+        let best = rig.bounds("launcher-heading-Best-name").expect("drawn");
+        assert_eq!(strip.size.height, px(logic::STRIP_HEIGHT));
+        let to_heading = best.center().y - px(logic::HEADING_HEIGHT / 2.0) - strip.bottom();
+        assert!(to_heading.abs() <= px(1.0), "right above the first heading");
+        let app = rig.rig.window.debug_bounds("launcher-Matches-good");
+        assert!(app.expect("drawn").bottom() < strip.top());
 
-        for by_key in [false, true] {
-            rig.narrow();
+        let (bar, heading) = (bar_id(OF_2096, ""), heading_id(OF_2096));
+        for (narrow, back) in [(heading, BACK), (bar, "escape"), (bar, bar), (bar, BACK)] {
+            rig.click_drawn(narrow);
+            rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
             assert_eq!(rig.titles(), ["Reports", REPORTS[0], REPORTS[1], all[4]]);
+            assert_eq!(rig.is_drawn_chosen(OF_2096), Some(true));
+            assert_eq!(rig.bounds(STRIP), Some(strip), "stays in its place");
             assert_all_drawn(&mut rig, "one time");
-            match by_key {
-                true => rig.rig.keys("escape"),
-                false => rig.click_drawn(BACK),
+            match back {
+                "escape" => rig.rig.keys("escape"),
+                _ => rig.click_drawn(back),
             }
             assert_eq!(rig.only(), None);
             assert_eq!(rig.view(|view| view.query.clone()), "report");
@@ -2622,6 +2645,7 @@ fn under_all_a_time_narrows_the_files_and_leads_back_beside_the_apps(cx: &mut Te
         let expected = [
             Row::Tiles(0..1),
             Row::Heading(Group::Files),
+            Row::Strip,
             Row::FileHeading(FileHeading::Time(OF_2096)),
             Row::Tiles(1..2),
         ];
@@ -2630,6 +2654,201 @@ fn under_all_a_time_narrows_the_files_and_leads_back_beside_the_apps(cx: &mut Te
         rig.click_drawn(BACK);
         assert_eq!(rig.only(), None);
     }
+}
+
+/// 40 apps that match "report" well.
+fn many_apps() -> Vec<(&'static str, &'static str)> {
+    let title = |number| -> &'static str { format!("Reports {number}").leak() };
+    (10..50)
+        .map(|number| (title(number), title(number)))
+        .collect()
+}
+
+/// Checks that `file` is selected and in view, with all that stands above the files.
+#[track_caller]
+fn assert_shown_selected(rig: &mut FileRig, file: &str) {
+    rig.redraw();
+    assert_eq!(rig.selected(), file);
+    let chips = rig.view(|view| view.chip_rows) as f32 * (logic::CHIP_HEIGHT + tokens::GAP);
+    let list_top = px(logic::SEARCH_HEIGHT + tokens::GAP + chips);
+    let strip = rig.bounds(STRIP).expect("drawn");
+    assert!(strip.top() - px(logic::HEADING_HEIGHT) >= list_top);
+    let bottom = rig
+        .rig
+        .window
+        .update(|window, _| window.viewport_size().height);
+    let file = rig.drawn(file, "").expect("drawn");
+    assert!(file.top() >= strip.bottom() && file.bottom() <= bottom);
+}
+
+#[gpui::test]
+fn under_all_a_narrowed_time_selects_and_shows_its_first_file(cx: &mut TestAppContext) {
+    let apps = many_apps();
+    for (shown, width) in [(Presentation::Window, 308.0), (Presentation::Centre, 616.0)] {
+        for id in [bar_id(OF_2096, ""), heading_id(OF_2096)] {
+            let name = format!("launcher-files-select-{width}-{}", id.contains("strip"));
+            let mut rig = FileRig::open_as(&name, &apps, true, false, shown, cx);
+            rig.rig.window.simulate_resize(size(px(width), px(400.0)));
+            rig.list_two_times();
+            rig.rig.click_chip(Filter::All);
+            rig.wait("all", |rig| {
+                rig.is_answered(None) && rig.titles().len() == 43
+            });
+            let first = rig.titles()[0].clone();
+            assert_eq!((rig.selected(), rig.bounds(STRIP)), (first.clone(), None));
+            rig.rig.keys(&["down"; 43].join(" "));
+            assert_eq!(rig.selected(), REPORTS[1]);
+            rig.rig.advance(OPEN_GUARD);
+
+            rig.click_drawn(id);
+            assert_shown_selected(&mut rig, REPORTS[0]);
+            rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
+            assert_shown_selected(&mut rig, REPORTS[0]);
+            rig.click_drawn(BACK);
+            assert_eq!(rig.selected(), first, "the way back goes to the top");
+            assert_eq!(rig.bounds(STRIP), None);
+
+            rig.wait("all", |rig| {
+                rig.is_answered(None) && rig.titles().len() == 43
+            });
+            rig.rig.keys(&["down"; 43].join(" "));
+            rig.click_drawn(id);
+            rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
+            rig.rig.keys("enter");
+            assert!(rig.called(FileCall::Look).is_empty(), "held");
+            rig.rig.advance(OPEN_GUARD);
+            rig.rig.keys("enter");
+            rig.wait("the file", |rig| rig.called(FileCall::Open) == REPORTS[..1]);
+            assert!(rig.rig.launched().is_empty());
+        }
+    }
+}
+
+#[gpui::test]
+fn under_all_files_that_come_with_the_answer_are_selected_unless_the_user_moved(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-files-select-late", &many_apps(), true, false, cx);
+    rig.rig.window.simulate_resize(size(px(308.0), px(400.0)));
+    for number in 0..MAX_HITS as u64 {
+        rig.make_newer(&format!("Report {number}.txt"), number);
+    }
+    rig.refresh_folders();
+    rig.settle_disk();
+    rig.set_days(1257);
+    rig.rig.window.simulate_input("report");
+    let count = 40 + MAX_HITS;
+    rig.wait("all", |rig| {
+        rig.is_answered(None) && rig.titles().len() == count
+    });
+    rig.settle();
+    let first = rig.titles()[0].clone();
+    for has_moved in [false, true] {
+        rig.hold_back(Some(OF_2096), |view, window, cx| {
+            view.show_only(Some(OF_2096), window, cx)
+        });
+        assert_eq!((rig.selected(), rig.titles().len()), (first.clone(), 40));
+        if has_moved {
+            rig.rig.keys("right");
+        }
+        let selected = rig.selected();
+        rig.let_through();
+        rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
+        match has_moved {
+            true => assert_eq!(rig.selected(), selected),
+            false => assert_shown_selected(&mut rig, REPORTS[0]),
+        }
+        rig.rig.keys("escape");
+        rig.wait("all", |rig| {
+            rig.is_answered(None) && rig.titles().len() == count
+        });
+    }
+}
+
+#[gpui::test]
+fn under_all_the_wheel_over_the_strip_moves_the_list_or_the_bars(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-wheel", &FEW_APPS, true, false, cx);
+    rig.rig.window.simulate_resize(size(px(616.0), px(500.0)));
+    rig.make_in_years(2070..2096);
+    rig.list_many_times(28);
+    rig.rig.click_chip(Filter::All);
+    rig.wait("all", |rig| {
+        rig.is_answered(None) && rig.titles().len() == 31
+    });
+    rig.settle();
+    let bar = bar_id(rig.bars()[0].period, "");
+    let mut before = rig.bounds(bar).expect("drawn").origin;
+    let pixels = |x: f32, y: f32| gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y)));
+    let lines = |y| gpui::ScrollDelta::Lines(gpui::point(0.0, y));
+    // Up at the top of the list moves nothing, also no bar.
+    for (delta, moves_list, moves_bars) in [
+        (pixels(-90.0, 0.0), false, true),
+        (pixels(0.0, 20.0), false, false),
+        (lines(1.0), false, false),
+        (pixels(0.0, -20.0), true, false),
+        (lines(-1.0), true, false),
+    ] {
+        let position = rig.bounds(STRIP).expect("drawn").center();
+        rig.rig.window.simulate_event(gpui::ScrollEvent {
+            position,
+            delta,
+            ..Default::default()
+        });
+        rig.redraw();
+        let after = rig.bounds(bar).expect("drawn").origin;
+        assert_eq!(after.y != before.y, moves_list, "{delta:?}");
+        assert_eq!(after.x != before.x, moves_bars, "{delta:?}");
+        before = after;
+    }
+}
+
+#[gpui::test]
+fn under_all_a_bar_with_the_keyboard_that_leaves_the_view_or_the_list_loses_no_key(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-strip-focus-all", &FEW_APPS, true, false, cx);
+    let docs = rig.dir.join("docs");
+    rig.rig.window.simulate_resize(size(px(616.0), px(500.0)));
+    for number in 10..50 {
+        rig.make_newer(&format!("Report {number}.txt"), number);
+    }
+    rig.refresh_folders();
+    rig.settle_disk();
+    rig.set_days(1257);
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| rig.titles().len() == 44);
+    rig.settle();
+    let has_bar = |rig: &mut FileRig| {
+        let view = rig.rig.view.clone();
+        rig.rig.window.update(|window, cx| {
+            let bars = &view.read(cx).bar_focus;
+            bars.iter().any(|(_, focus)| focus.is_focused(window))
+        })
+    };
+    let tabs = (0..10).take_while(|_| {
+        rig.rig.keys("tab");
+        !has_bar(&mut rig)
+    });
+    assert!(tabs.count() < 10, "a bar is reached");
+    rig.rig.keys(&["down"; 43].join(" "));
+    let last = rig.titles().pop().unwrap();
+    assert_eq!(rig.selected(), last, "every key came");
+    assert!(has_bar(&mut rig));
+    let past_bars = "tab ".repeat(rig.bars().len());
+    rig.rig.keys(&past_bars);
+    assert!(rig.rig.field_focused(), "out of view the bars come last");
+
+    rig.rig.keys("escape");
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| rig.titles().len() == 44);
+    rig.settle();
+    while !has_bar(&mut rig) {
+        rig.rig.keys("tab");
+    }
+    rig.set(false, &[&docs]);
+    rig.redraw();
+    assert_eq!(rig.bounds(STRIP), None, "no search");
+    assert!(rig.rig.field_focused());
 }
 
 #[gpui::test]
@@ -2880,6 +3099,7 @@ fn a_mass_of_files_has_its_number_and_no_cloud_also_under_all(cx: &mut TestAppCo
     rig.wait_spread();
     let titles = rig.titles();
     assert_eq!((titles.len(), titles[0].as_str()), (MASS + 2, "Reports"));
+    assert_eq!(rig.selected(), titles[1]);
     assert_eq!(titles[MASS + 1], "Red pepper port");
     rig.click_drawn(MASS_BACK);
     assert_eq!(rig.chosen(), None);

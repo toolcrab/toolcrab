@@ -650,18 +650,25 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   others are still read, and when the state of the search changed while no file shows. It asks once
   more when the request of another drawn section overtook its own, which then gets no answer. A
   section that is not drawn never asks: its request would replace that of the one the user sees.
-- **Strip of times** (`ui/strip.rs`). Under Files with a text that asks for files, in every surface:
-  one bar for each time with matches, from the counts of the answer, so also for a time without a
-  row. The chosen time keeps its bar without a match. The height goes by the logarithm of the count.
-  A bar does what the heading of its time does (`show_only`); the chosen one leads back to all
-  times, or to the whole range that a phrase names. The strip scrolls by itself only to a bar that
-  got the keyboard or was chosen, and to its start with a new text or filter. It stays when the
-  keyboard leaves a bar: a press takes the keyboard to the field, and a bar that moved before the
-  release would lose the click.
+- **Strip of times** (`ui/strip.rs`). With a text that asks for files, in every surface: above the
+  list under Files, and under All a row of the list (`Row::Strip`) below the name Files, while files
+  are listed or a time or a mass is chosen. One bar for each time with matches, from the counts of
+  the answer, so also for a time without a row. The chosen time keeps its bar without a match. The
+  height goes by the logarithm of the count. A bar does what the heading of its time does
+  (`show_only`); the chosen one leads back to all times, or to the whole range that a phrase names.
+  The strip scrolls by itself only to a bar that got the keyboard or was chosen, and to its start
+  with a new text or filter. It stays when the keyboard leaves a bar: a press takes the keyboard to
+  the field, and a bar that moved before the release would lose the click. As a row it leaves a
+  vertical turn of the wheel to the list. The list keeps one row built for the keyboard, that of a
+  heading or of the strip (`follow_row_focus`).
+- **The selection after narrowing.** Under All a bar, a heading of a time or a mass selects the first
+  of its files and shows it with the rows above the files (`sort_narrowed`), also when the files
+  come only with the answer, unless the user moved the selection before. A way back goes to the top.
 - **Room of the strip and the pane** (`has_strip`, `has_pane`). The filter, the text (for the
   strip), the surface (for the pane) and whether the search is on decide it, never what an answer
   holds or which file is selected. The row of what was understood has its room by the text and the
-  search alone (`has_understood`). So no answer moves the list.
+  search alone (`has_understood`). So no answer moves the list. The strip under All has no such room:
+  it comes and goes with the files, below the good matches of the rest.
 - **Pane of the selected file** (`render_pane`, `ui/picture.rs`). Only in the launcher window, under
   Files: the picture or else the icon of the kind, the name, and the date and size. The picture is
   asked for once the selection stayed on the file for 150 ms (`PICTURE_REST`). Under a text that

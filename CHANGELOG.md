@@ -41,8 +41,8 @@ pre-release.
   its last reading is more than 5 minutes old, or when a search finds no file: the launcher looks
   once more before it says that nothing matches. Refresh, beside the four choices while Files
   is chosen and in Settings → Launcher, reads all folders at once.
-- Launcher: under Files the best match stands on top, and the other files stand under headings by
-  time, the newest first: Today, Yesterday, Past 7 days, then months and years. A file counts by the
+- Launcher: under Files and All the best matching file stands on top, and the other files stand
+  under headings by time, the newest first: Today, Yesterday, Past 7 days, then months and years. A file counts by the
   later of the dates it was created and changed. Each heading shows how many files match in that
   time. A click on it lists the best matches of that time alone; the arrow in the heading or Escape
   goes back.
@@ -67,7 +67,7 @@ pre-release.
 - Launcher (macOS): you can drag a file, a folder or a package from its row into another app, such
   as Finder, Mail or a chat. Escape ends the drag while it is still inside the window. A file that
   is still in the cloud and a row that stands for many files cannot be dragged.
-- Launcher: when you type under Files, a strip of bars above the list shows when the matching files
+- Launcher: when you type under Files or All, a strip of bars above the files shows when they
   are from: one bar for each time that has matches, a taller one for more. A click on a bar, or
   Enter or Space on it, lists the best matches of that time alone; the same bar again lists all
   times, or all of the past 7 days when you typed "last week". The strip scrolls sideways, and Tab

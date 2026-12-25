@@ -12,7 +12,7 @@ use gpui::{
     ListState, ParentElement, Pixels, StyleRefinement, Styled, Window, div, list, px,
 };
 use gpui_component::scroll::ScrollableElement;
-use std::{cell::Cell, mem, rc::Rc};
+use std::{cell::Cell, mem, ops::RangeInclusive, rc::Rc};
 
 /// Built beyond each end of the view, so rows do not pop in while scrolling.
 const OVERDRAW: Pixels = px(200.);
@@ -179,6 +179,29 @@ impl<K: PartialEq> Rows<K> {
     /// Scrolls just enough to show row `ix` whole. Redraw the view after it.
     pub fn reveal(&self, ix: usize) {
         self.state.scroll_to_reveal_item(ix);
+    }
+
+    /// Shows `rows`, which are `height` tall in all: moves nothing while they are in view, else puts
+    /// the first at the top, or the last when they do not fit. Unlike [`Rows::reveal`] exact also
+    /// for rows not built yet. Redraw the view after it.
+    pub fn show(&self, rows: RangeInclusive<usize>, height: Pixels) {
+        let view = self.state.viewport_bounds();
+        let item_ix = match height <= view.size.height {
+            true => *rows.start(),
+            false => *rows.end(),
+        };
+        let is_in_view = self
+            .state
+            .bounds_for_item(*rows.start())
+            .is_some_and(|first| {
+                first.top() >= view.top() && first.top() + height <= view.bottom()
+            });
+        if !is_in_view {
+            self.state.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
     }
 
     /// Scrolls to the first row. Redraw the view after it.

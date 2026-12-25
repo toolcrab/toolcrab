@@ -537,6 +537,9 @@ pub struct LauncherSection {
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
     selected: usize,
+    /// Whether the first file is to be selected when the answer for the time or mass that the user
+    /// chose is there, as the user selected no other tile since.
+    awaits_first_file: bool,
     /// The column of the last selected tile that had one: the arrows go on in it past the files.
     column: usize,
     rows: Rows<Row>,
@@ -689,6 +692,7 @@ impl LauncherSection {
             heading_focus: Vec::new(),
             understood_focus: [cx.focus_handle(), cx.focus_handle()],
             bar_focus: Vec::new(),
+            awaits_first_file: false,
             strip_scroll: ScrollHandle::new(),
             focused_bar: None,
             focused_bar_index: None,
@@ -826,7 +830,7 @@ impl LauncherSection {
         self.picture.has_moved &= !self.tiles.is_empty()
             && !tiles.is_empty()
             && !logic::selection_replaced(&self.tiles, self.selected, &tiles);
-        let head = logic::files_head(&tiles, &self.answer, self.asked.filter);
+        let head = logic::files_head(&tiles, &self.answer, &self.asked, self.file_state);
         let rows = logic::rows(&tiles, self.columns, &head, None);
         let old_rows = self.rows.keys();
         let keys = logic::keys_to_hold(&self.tiles, old_rows, self.selected, &tiles, &rows);
@@ -835,11 +839,54 @@ impl LauncherSection {
         self.selected = logic::kept_selection(&self.tiles, self.selected, &tiles);
         self.tiles = tiles;
         self.lay_out();
+        if self.awaits_first_file && self.answer.wanted().is_some() {
+            self.awaits_first_file = !self.answer.is_for(&self.asked.name);
+            self.select_first_file();
+        }
     }
 
     /// Orders the tiles anew, by the usage so far, and selects the first. Only for a list the user
     /// asked for: it ends the hold of one that changed by itself.
     fn sort(&mut self, cx: &App) {
+        self.order(cx);
+        self.rows.to_top();
+    }
+
+    /// [`Self::sort`] for files the user narrowed to those of a time or a mass: among other matches
+    /// it selects the first of them, also when they come only with the answer, and shows it with
+    /// what stands above the files.
+    fn sort_narrowed(&mut self, cx: &App) {
+        if self.filter != Filter::All {
+            return self.sort(cx);
+        }
+        self.order(cx);
+        self.awaits_first_file = !self.answer.is_for(&self.asked.name);
+        if !self.select_first_file() {
+            self.rows.to_top();
+        }
+    }
+
+    /// Selects the first file and brings it into view, with the rows from the name of the files on
+    /// when they fit; false without a file.
+    fn select_first_file(&mut self) -> bool {
+        let Some(first) = self.tiles.iter().position(Tile::is_file) else {
+            return false;
+        };
+        self.selected = first;
+        let rows = self.rows.keys();
+        let name = rows
+            .iter()
+            .position(|row| *row == Row::Heading(Group::Files));
+        if let (Some(name), Some(row)) = (name, logic::row_of(rows, first)) {
+            let height = logic::rows_height(&rows[name..=row], self.layout);
+            self.rows.show(name..=row, px(height));
+        }
+        true
+    }
+
+    /// [`Self::sort`] without the scrolling.
+    fn order(&mut self, cx: &App) {
+        self.awaits_first_file = false;
         self.guard.release_replaced();
         self.snapshot = self.model.read(cx).launcher.snapshot();
         self.usage = self.snapshot.usage.clone();
@@ -854,7 +901,6 @@ impl LauncherSection {
         self.selected = 0;
         self.column = 0;
         self.lay_out();
-        self.rows.to_top();
     }
 
     /// Understands the text of the field anew. The time it names becomes the chosen one when that
@@ -900,7 +946,7 @@ impl LauncherSection {
         // The line would else show until the section is drawn, which asks for the look.
         let is_looking_again = self.is_looking_again || self.wants_look();
         let state = logic::settled_line(state, files, &self.answer, asked, is_looking_again);
-        let head = logic::files_head(&self.tiles, &self.answer, asked.filter);
+        let head = logic::files_head(&self.tiles, &self.answer, asked, self.file_state);
         let mut rows = logic::rows(&self.tiles, self.columns, &head, state);
         if logic::shows_card(files, asked.filter, count) {
             rows.push(self.card.row());
@@ -952,6 +998,7 @@ impl LauncherSection {
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.awaits_first_file = false;
         let column = logic::column_of(self.rows.keys(), self.selected);
         self.column = column.unwrap_or(self.column);
         self.selected = logic::moved(self.rows.keys(), self.selected, self.column, step);
@@ -1045,6 +1092,7 @@ impl LauncherSection {
         match self.rows.keys().get(row).cloned() {
             Some(Row::Heading(group)) => heading(group).into_any_element(),
             Some(Row::FileHeading(heading)) => self.render_file_heading(heading, cx),
+            Some(Row::Strip) => self.render_strip(cx),
             Some(Row::Tiles(tiles)) => self.render_tiles(tiles, last, cx),
             Some(Row::File(tile)) => self.render_file(tile, last, cx),
             Some(Row::State(line)) => self.render_state(line, cx),
@@ -1515,10 +1563,11 @@ impl Render for LauncherSection {
             // The next frame, for the island: it read this section's height before.
             window.request_animation_frame();
         }
-        self.follow_heading_focus(window, cx);
+        self.follow_strip(window, cx);
+        self.follow_row_focus(window, cx);
         self.follow_understood_focus(window, cx);
         self.follow_refused_focus(window, cx);
-        let strip = self.render_strip(window, cx);
+        let strip = self.has_strip().then(|| self.render_strip(cx));
         let columns = self.layout.columns(self.width.get());
         if columns != self.columns {
             self.columns = columns;
