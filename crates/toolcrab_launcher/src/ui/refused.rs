@@ -2,7 +2,7 @@
 //! Toolcrab read, chosen ones and those below a chosen one, with a button to the place in the
 //! system's settings where the user allows it and one that ends the search in the chosen ones.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
 use gpui::{App, Context, ElementId, SharedString, Window, WindowTextSystem, div, px};
@@ -47,17 +47,25 @@ fn height(content: Content) -> f32 {
 
 /// The names of `folders`, long ones cut, and how many more there are after `MAX_NAMES`.
 pub(super) fn names(folders: &[PathBuf], locale: &str) -> String {
-    let short = |folder: &PathBuf| {
-        let name = card::name(folder);
-        if name.chars().count() <= MAX_NAME {
-            return name;
-        }
-        let start: String = name.chars().take(MAX_NAME - 1).collect();
-        format!("{}…", start.trim_end())
-    };
-    let names: Vec<String> = folders.iter().take(MAX_NAMES).map(short).collect();
-    let names = names.join(", ");
-    match folders.len().saturating_sub(MAX_NAMES) {
+    let names: Vec<String> = folders.iter().map(|folder| short_name(folder)).collect();
+    listed(&names, locale)
+}
+
+/// The name of `folder`, cut when it is long.
+pub(super) fn short_name(folder: &Path) -> String {
+    let name = card::name(folder);
+    if name.chars().count() <= MAX_NAME {
+        return name;
+    }
+    let start: String = name.chars().take(MAX_NAME - 1).collect();
+    format!("{}…", start.trim_end())
+}
+
+/// The first `MAX_NAMES` of `names` and how many more there are.
+pub(super) fn listed(names: &[String], locale: &str) -> String {
+    let more = names.len().saturating_sub(MAX_NAMES);
+    let names = names[..names.len() - more].join(", ");
+    match more {
         0 => names,
         more => {
             let key = key!("launcher.section.files_refused_more");

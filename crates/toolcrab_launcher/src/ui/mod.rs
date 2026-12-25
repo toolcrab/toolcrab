@@ -14,6 +14,7 @@ mod kept;
 pub mod logic;
 mod picture;
 mod refused;
+mod searched;
 pub mod strip;
 pub mod times;
 pub mod understand;
@@ -538,6 +539,9 @@ pub struct LauncherSection {
     /// `LauncherModel::readings` when the files were last asked for or that number last looked at.
     readings: u64,
     card: card::Card,
+    /// The lines of the text that says where files were searched, as last measured, also before it
+    /// shows; 0 without one.
+    searched_lines: usize,
     /// What the notice about folders the system refuses holds, as last measured.
     refused_content: refused::Content,
     /// The folders the notice named when last measured, none without it. `None` after an opening or
@@ -695,6 +699,7 @@ impl LauncherSection {
             has_first_reading: false,
             readings: 0,
             card: card::Card::default(),
+            searched_lines: 0,
             refused_content,
             refused_seen: None,
             refused_focus: [cx.focus_handle(), cx.focus_handle()],
@@ -982,6 +987,11 @@ impl LauncherSection {
         let state = logic::settled_line(state, files, &self.answer, asked, is_looking_again);
         let head = logic::files_head(&self.tiles, &self.answer, asked, self.file_state);
         let mut rows = logic::rows(&self.tiles, self.columns, &head, state);
+        if logic::shows_searched(state, files, asked) && self.searched_lines > 0 {
+            rows.push(Row::Searched {
+                lines: self.searched_lines,
+            });
+        }
         if logic::shows_card(files, asked.filter, count) {
             rows.push(self.card.row());
         }
@@ -1136,6 +1146,7 @@ impl LauncherSection {
             Some(Row::Tiles(tiles)) => self.render_tiles(tiles, last, cx),
             Some(Row::File(tile)) => self.render_file(tile, last, cx),
             Some(Row::State(line)) => self.render_state(line, cx),
+            Some(Row::Searched { lines }) => self.render_searched(lines, cx),
             Some(Row::Card { lines, .. }) => self.render_card(lines, cx),
             None => div().into_any_element(),
         }
@@ -1593,6 +1604,7 @@ impl Render for LauncherSection {
             window.request_animation_frame();
         }
         self.measure_card(window, cx);
+        self.measure_searched(window, cx);
         self.measure_refused(window, cx);
         let placeholder = placeholder(self.filter, self.file_state);
         if placeholder != self.placeholder {
@@ -1750,6 +1762,7 @@ mod tests {
     mod kept;
     mod refused;
     mod scenarios;
+    mod searched;
 
     /// The language of the filter chips and the card that offers folders in one test.
     pub(super) struct ShownLocale(pub &'static str);
@@ -2079,11 +2092,13 @@ mod tests {
         }
 
         fn line(&mut self) -> Option<StateLine> {
-            self.window
-                .read(|cx| match self.view.read(cx).rows.keys().last() {
-                    Some(Row::State(line)) => Some(*line),
+            self.window.read(|cx| {
+                let mut rows = self.view.read(cx).rows.keys().iter();
+                rows.find_map(|row| match row {
+                    Row::State(line) => Some(*line),
                     _ => None,
                 })
+            })
         }
 
         fn filter(&mut self) -> Filter {

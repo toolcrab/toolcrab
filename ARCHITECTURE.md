@@ -749,6 +749,12 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   seconds, and until it ends the line that nothing matches is held back. A section that stays open
   may ask again 5 minutes later, at the next text. A folder whose reading the user stops is not read
   by a second look that was asked before the stop.
+  Under that line a smaller text names the folders that were searched, with a mark on one whose
+  files are not all in the index, and the chosen ones that were not (`ui/searched.rs`): under Files,
+  and under All when nothing at all is listed for a text that asks for files. The state of a folder
+  decides (`Ready` or not), not whether it still has entries. The text is a row of its own
+  (`Row::Searched`) and comes and goes with the line (`logic::shows_searched`), so it claims nothing
+  before the answer or during the second look. Its lines are measured before it shows.
   Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one
   after the chips spins and does nothing meanwhile. While a folder is in its first reading and the
   text asks for files, a line says that the folders are being read: under All until a file is

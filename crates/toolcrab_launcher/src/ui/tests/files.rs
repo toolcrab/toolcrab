@@ -8,6 +8,7 @@ use toolcrab_ui::calendar::{civil_from_days, date_text, days_from_civil, local_d
 
 use super::card::has_card;
 use super::scenarios::local;
+use super::searched::SEARCHED;
 use super::*;
 use crate::service::file_key;
 use crate::service::files::find::{Between, MAX_HITS, MassKey, Only};
@@ -184,7 +185,7 @@ impl FileRig {
     }
 
     /// Lets the model take the last states of the folders and the section draw them.
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         for _ in 0..3 {
             self.rig.advance(toolcrab_ui::follow::UPDATE_GAP);
             self.rig.window.run_until_parked();
@@ -449,6 +450,7 @@ fn while_the_answer_is_owed_old_files_stay_and_nothing_says_no_match(cx: &mut Te
     rig.rig.window.simulate_input("zzz");
     assert!(rig.titles().is_empty());
     assert_eq!(rig.rig.line(), None);
+    assert_eq!(rig.bounds(SEARCHED), None);
     rig.search.start();
     rig.rig.window.simulate_input("z");
     let no_match = Some(StateLine::NoMatch(Filter::Files));
@@ -658,7 +660,7 @@ const ZED: &str = "launcher-Matches-other";
 
 impl FileRig {
     /// Chooses the folder `late` too, whose first reading then stands still.
-    fn add_stuck_folder(&mut self) {
+    pub(super) fn add_stuck_folder(&mut self) {
         let [docs, late] = ["docs", "late"].map(|name| self.dir.join(name));
         std::fs::create_dir_all(&late).unwrap();
         self.disk.set(|world| world.stuck_walks = vec!["late"]);
@@ -1144,7 +1146,7 @@ impl FileRig {
         });
     }
 
-    fn is_answered_now(&mut self) -> bool {
+    pub(super) fn is_answered_now(&mut self) -> bool {
         self.view(|view| view.answer.is_for(&view.asked.name))
     }
 }
@@ -1309,9 +1311,11 @@ fn no_match_is_said_only_after_one_fresh_look_in_each_opening(cx: &mut TestAppCo
         rig.wait("the answer", |rig| rig.is_answered_now());
         rig.settle();
         assert_eq!(rig.rig.line(), None, "{opening}: held");
+        assert_eq!(rig.bounds(SEARCHED), None, "{opening}: held");
         assert_eq!(rig.file_state(), FileState::Ready, "{opening}: quiet");
         rig.disk.set(|world| world.stuck_walks.clear());
         rig.wait("the line", |rig| rig.rig.line() == no_match);
+        assert!(rig.bounds(SEARCHED).is_some(), "{opening}: with the line");
         assert_eq!(rig.walks(), walks + 1, "{opening}");
 
         rig.pass_some_time();
@@ -1720,7 +1724,7 @@ impl FileRig {
         self.list_under_files();
     }
 
-    fn set_days(&mut self, days: u64) {
+    pub(super) fn set_days(&mut self, days: u64) {
         let clock = 4_000_000_000 - START + days * 86_400;
         self.rig.system.set(|world| world.clock = clock);
     }
@@ -1731,7 +1735,7 @@ impl FileRig {
         self.rig.system.set(|world| world.clock = clock);
     }
 
-    fn file_rows(&mut self) -> Vec<Row> {
+    pub(super) fn file_rows(&mut self) -> Vec<Row> {
         self.view(|view| view.rows.keys().to_vec())
     }
 }
@@ -2775,7 +2779,7 @@ fn a_time_whose_last_file_went_keeps_its_way_back(cx: &mut TestAppContext) {
     }
     let heading = Row::FileHeading(FileHeading::Time(OF_2096));
     let line = Row::State(StateLine::NoMatch(Filter::Files));
-    let rows = [heading, line];
+    let rows = [heading, line, Row::Searched { lines: 1 }];
     rig.wait("the line", |rig| rig.file_rows() == rows);
     rig.click_drawn(BACK);
     assert_eq!(rig.only(), None);
@@ -3855,12 +3859,15 @@ fn a_mass_whose_last_file_went_keeps_its_way_back(cx: &mut TestAppContext) {
     rig.forget_shown();
     let of_mass = Row::FileHeading(FileHeading::Mass);
     let line = Row::State(StateLine::NoMatch(Filter::Files));
-    assert_eq!(rig.file_rows(), [of_mass, line.clone()]);
+    let searched = Row::Searched { lines: 1 };
+    let rows = [of_mass, line.clone(), searched.clone()];
+    rig.wait("the line", |rig| rig.file_rows() == rows);
     rig.click_drawn(MASS_BACK);
     assert_eq!((rig.chosen(), rig.only()), (None, Some(time)));
     rig.wait("its time", |rig| rig.is_answered(Some(time)));
     let of_time = Row::FileHeading(FileHeading::Time(time));
-    assert_eq!(rig.file_rows(), [of_time, line]);
+    let rows = [of_time, line, searched];
+    rig.wait("the line of the time", |rig| rig.file_rows() == rows);
 }
 
 #[gpui::test]
@@ -3871,7 +3878,8 @@ fn a_new_day_ends_a_mass_of_all_times_without_files(cx: &mut TestAppContext) {
     rig.forget_shown();
     let of_mass = Row::FileHeading(FileHeading::Mass);
     let line = Row::State(StateLine::NoMatch(Filter::Files));
-    assert_eq!(rig.file_rows(), [of_mass, line]);
+    let rows = [of_mass, line, Row::Searched { lines: 1 }];
+    rig.wait("the line", |rig| rig.file_rows() == rows);
     rig.set_days(1257);
     rig.redraw();
     rig.assert_no_mass("a day");
@@ -5708,7 +5716,7 @@ impl FileRig {
 
     /// Types `text` in place of the one before and waits for the answer, made for `only`.
     #[track_caller]
-    fn type_anew(&mut self, text: &str, only: Option<Period>) {
+    pub(super) fn type_anew(&mut self, text: &str, only: Option<Period>) {
         let view = self.rig.view.clone();
         self.rig
             .window
@@ -6411,7 +6419,7 @@ fn under_all_a_phrase_without_a_file_says_what_was_understood_below_the_good_app
 
         rig.type_anew("pdf walrus", None);
         let line = Row::State(StateLine::NoMatch(Filter::All));
-        let rows = [name, Row::Understood, line];
+        let rows = [name, Row::Understood, line, Row::Searched { lines: 1 }];
         rig.wait("the line", |rig| rig.file_rows() == rows);
         rig.assert_understood_row();
     }

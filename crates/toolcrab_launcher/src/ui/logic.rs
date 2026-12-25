@@ -11,6 +11,7 @@ use toolcrab_ui::phrase::Mic;
 use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
 
 use super::card;
+use super::searched;
 use super::strip;
 use super::times::{Named, Period, Times};
 use super::understand::{Found, understand};
@@ -319,8 +320,9 @@ fn in_guard(at: Instant, now: Instant) -> bool {
 }
 
 /// A row of the list: a heading of a group or of files, what was understood in the text, the strip
-/// of times, the tiles at these indexes, the file at this one, the state line, or the card that
-/// offers `folders` folders to search and says so in `lines` lines of text.
+/// of times, the tiles at these indexes, the file at this one, the state line, the `lines` lines of
+/// text under it that say where files were searched, or the card that offers `folders` folders to
+/// search and says so in `lines` lines of text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Heading(Group),
@@ -330,6 +332,7 @@ pub enum Row {
     Tiles(Range<usize>),
     File(usize),
     State(StateLine),
+    Searched { lines: usize },
     Card { folders: usize, lines: usize },
 }
 
@@ -344,6 +347,7 @@ impl Row {
             | Self::Understood
             | Self::Strip
             | Self::State(_)
+            | Self::Searched { .. }
             | Self::Card { .. } => None,
         }
     }
@@ -959,6 +963,13 @@ pub fn settled_line(
     line.filter(|line| !(is_waiting && matches!(line, StateLine::NoMatch(_))))
 }
 
+/// Whether the text about the folders stands under `line`, what [`settled_line`] gave for the same
+/// arguments: only where that says that no file was found, so the two show and hide together.
+pub fn shows_searched(line: Option<StateLine>, files: FileState, asked: &Asked) -> bool {
+    let is_none_found = matches!(line, Some(StateLine::NoMatch(_)));
+    is_none_found && files == FileState::Ready && asked.asks_files()
+}
+
 /// Whether what was understood in the text of `asked` is shown while the search has the state
 /// `files`: never by an answer or by the chosen time, so that neither moves a row.
 pub fn shows_understood(asked: &Asked, files: FileState) -> bool {
@@ -1044,6 +1055,7 @@ pub fn row_height(row: &Row, layout: Layout) -> f32 {
         Row::Tiles(_) => layout.tile_height(),
         Row::File(_) => FILE_HEIGHT,
         Row::State(_) => tokens::EMPTY_STATE_HEIGHT,
+        Row::Searched { lines } => searched::height(*lines),
         Row::Card { folders, lines } => card::height(*folders, *lines),
     }
 }
