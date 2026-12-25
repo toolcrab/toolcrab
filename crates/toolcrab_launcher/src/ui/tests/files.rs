@@ -2070,6 +2070,48 @@ fn no_name_under_a_bar_is_cut_in_any_language(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_bar_has_one_width_in_the_middle_of_its_button(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-widths", &FEW_APPS, true, false, cx);
+    rig.list_two_times();
+    let day_of_new = day_of(4_100_000_000);
+    let (mut bars, mut buttons) = (Vec::new(), Vec::new());
+    let mut measure = |rig: &mut FileRig, code: &str| {
+        for bar in rig.bars() {
+            let part = if bar.is_chosen { "-chosen" } else { "-bar" };
+            let button = rig.bounds(bar_id(bar.period, "")).expect("drawn");
+            let drawn = rig.bounds(bar_id(bar.period, part)).expect("drawn");
+            let off = f32::from(drawn.center().x - button.center().x).abs();
+            assert!(off <= 0.5, "{code}: {} is {off} off", bar.name(code));
+            bars.push(drawn.size.width);
+            buttons.push(button.size.width);
+        }
+    };
+    for language in &i18n::LANGUAGES {
+        let code = language.code;
+        rig.rig
+            .window
+            .update(|_, cx| cx.set_global(ShownLocale(code)));
+        // Past 7 days, a month and a month with its year, each beside a year.
+        for days in [3, 23, 100] {
+            rig.set_noon(day_of_new + days);
+            rig.redraw();
+            rig.wait("the day", |rig| {
+                rig.is_answered(None) && rig.bars().len() == 2
+            });
+            measure(&mut rig, code);
+        }
+    }
+    rig.click_drawn(bar_id(OF_2096, ""));
+    rig.wait("the year", |rig| rig.is_answered(Some(OF_2096)));
+    assert_eq!(rig.is_drawn_chosen(OF_2096), Some(true));
+    measure(&mut rig, i18n::LANGUAGES.last().unwrap().code);
+
+    let widest = buttons.iter().copied().fold(px(0.0), Pixels::max);
+    assert!(buttons.contains(&px(48.0)) && widest > px(72.0), "{widest}");
+    assert!(bars.iter().all(|width| *width == bars[0]), "{bars:?}");
+}
+
+#[gpui::test]
 fn a_click_on_a_heading_of_time_lists_the_files_of_that_time_alone(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-narrow", &FEW_APPS, true, false, cx);
     rig.list_two_times();

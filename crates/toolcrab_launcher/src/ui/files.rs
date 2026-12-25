@@ -45,6 +45,10 @@ const PANE_NAME_LINES: usize = 2;
 const DRAGGED_WIDTH: f32 = 240.0;
 /// Wide enough to hit under a short name.
 const BAR_MIN_WIDTH: f32 = 48.0;
+/// Left and right of the name in the button of a bar.
+const BAR_SIDE_PADDING: f32 = 8.0;
+/// The coloured column, the same over any name: it fills the narrowest button.
+const BAR_WIDTH: f32 = BAR_MIN_WIDTH - 2.0 * BAR_SIDE_PADDING;
 /// A bar without matches is still a line.
 const BAR_MIN_HEIGHT: f32 = 2.0;
 const UNDERSTOOD_ICON_SIZE: f32 = 16.0;
@@ -1161,14 +1165,18 @@ fn render_bar(
         .w_full()
         .gap(px(logic::BAR_GAP))
         .child(
-            v_flex().h(px(logic::BAR_HEIGHT)).justify_end().child(
-                div()
-                    .debug_selector(|| format!("{id}-{state}"))
-                    .w_full()
-                    .h(px((bar.height * logic::BAR_HEIGHT).max(BAR_MIN_HEIGHT)))
-                    .rounded_t(px(2.0))
-                    .bg(color),
-            ),
+            v_flex()
+                .h(px(logic::BAR_HEIGHT))
+                .justify_end()
+                .items_center()
+                .child(
+                    div()
+                        .debug_selector(|| format!("{id}-{state}"))
+                        .w(px(BAR_WIDTH))
+                        .h(px((bar.height * logic::BAR_HEIGHT).max(BAR_MIN_HEIGHT)))
+                        .rounded_t(px(2.0))
+                        .bg(color),
+                ),
         )
         .child(
             div()
@@ -1185,7 +1193,7 @@ fn render_bar(
         .ghost()
         .min_w(px(BAR_MIN_WIDTH))
         .h(px(logic::STRIP_HEIGHT))
-        .px_2()
+        .px(px(BAR_SIDE_PADDING))
         .accessibility_label(bar.spoken_name(locale))
         .toggled(bar.is_chosen)
         .tooltip(tooltip)
