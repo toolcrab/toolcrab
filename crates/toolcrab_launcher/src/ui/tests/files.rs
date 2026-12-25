@@ -2086,7 +2086,7 @@ fn no_name_under_a_bar_is_cut_in_any_language(cx: &mut TestAppContext) {
                 let drawn = rig.bounds(bar_id(bar.period, "-name")).expect("drawn");
                 assert!(drawn.size.width >= px(needed - 1.0), "{code}: {name}");
                 assert!(drawn.left() > button.left() && drawn.right() < button.right());
-                assert!(button.size.width >= px(48.0), "{code}: {name}");
+                assert!(button.size.width >= px(56.0), "{code}: {name}");
             }
             rig.strip();
         }
@@ -2131,7 +2131,7 @@ fn every_bar_has_one_width_in_the_middle_of_its_button(cx: &mut TestAppContext) 
     measure(&mut rig, i18n::LANGUAGES.last().unwrap().code);
 
     let widest = buttons.iter().copied().fold(px(0.0), Pixels::max);
-    assert!(buttons.contains(&px(48.0)) && widest > px(72.0), "{widest}");
+    assert!(buttons.contains(&px(56.0)) && widest > px(72.0), "{widest}");
     assert!(bars.iter().all(|width| *width == bars[0]), "{bars:?}");
 }
 

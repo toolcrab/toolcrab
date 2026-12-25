@@ -44,7 +44,7 @@ const PANE_NAME_LINE: f32 = 18.0;
 const PANE_NAME_LINES: usize = 2;
 const DRAGGED_WIDTH: f32 = 240.0;
 /// Wide enough to hit under a short name.
-const BAR_MIN_WIDTH: f32 = 48.0;
+const BAR_MIN_WIDTH: f32 = 56.0;
 /// Left and right of the name in the button of a bar.
 const BAR_SIDE_PADDING: f32 = 8.0;
 /// The coloured column, the same over any name: it fills the narrowest button.
