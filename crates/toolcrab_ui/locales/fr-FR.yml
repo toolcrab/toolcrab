@@ -813,6 +813,7 @@ settings:
       cut: "Il manque des fichiers : tous les dossiers réunis ont plus de %{limit} éléments."
       stopped: "Arrêté : rien n’est recherché dans ce dossier. « Actualiser » le lit."
       privacy_refused: "macOS ne laisse pas Toolcrab lire ce dossier. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Fichiers et dossiers, puis choisissez « Actualiser »."
+      privacy_refused_inside: "macOS ne laisse pas Toolcrab y lire : %{names}. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Fichiers et dossiers, puis choisissez « Actualiser »."
       no_rights: "Vous n’avez pas les droits pour lire ce dossier."
       not_connected: "Introuvable : il a été supprimé ou son disque n’est pas connecté."
       not_answering: "Ne répond pas : le disque ou le réseau est peut-être lent."

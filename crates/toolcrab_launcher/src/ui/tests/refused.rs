@@ -6,6 +6,7 @@ use toolcrab_ui::i18n;
 use super::files::FileRig;
 use super::*;
 use crate::service::files::roots::FolderState;
+use crate::service::files::service::tests::slow_files;
 use crate::service::launcher::tests::{FileCall, wait_for};
 
 const NOTICE: &str = "launcher-refused";
@@ -29,6 +30,20 @@ impl FileRig {
         self.set(true, &folders);
         let count = names.len();
         self.wait("the refusal", |rig| rig.refused() == count);
+    }
+
+    /// Chooses the folder `home` too, before `docs`; the system refuses `Desktop` in it.
+    fn refuse_inside(&mut self) {
+        let home = self.dir.join("home");
+        let desktop = home.join("Desktop");
+        std::fs::create_dir_all(&desktop).unwrap();
+        self.disk.set(|world| {
+            world.guarded = vec![desktop.clone()];
+            world.refused = vec![desktop];
+        });
+        let docs = self.dir.join("docs");
+        self.set(true, &[&home, &docs]);
+        self.wait("the refusal below", |rig| rig.refused() == 1);
     }
 
     /// How many folders the model knows as refused.
@@ -160,6 +175,45 @@ fn an_opening_reads_a_refused_folder_again(cx: &mut TestAppContext) {
     rig.disk.set(|world| world.unusable.clear());
     rig.rig.reopen();
     rig.wait("the folder is read", |rig| rig.refused() == 0);
+}
+
+#[gpui::test]
+fn it_names_a_folder_below_a_chosen_one_until_the_user_comes_back_with_the_access(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-refused-below", &[], true, false, cx);
+    rig.refuse_inside();
+    rig.rig.click_chip(Filter::Files);
+    assert_eq!(rig.file_state(), FileState::Ready);
+    let text = rig.notice().expect("shown");
+    assert!(text.contains(": Desktop. "), "{text}");
+    assert!(rig.bounds(NOTICE).is_some() && rig.bounds(OPEN).is_some());
+
+    rig.disk.set(|world| world.refused.clear());
+    rig.leave_and_return();
+    rig.wait("the notice goes", |rig| rig.bounds(NOTICE).is_none());
+    assert_eq!(rig.notice(), None);
+}
+
+#[gpui::test]
+fn a_return_reads_nothing_while_the_folder_below_is_still_refused(cx: &mut TestAppContext) {
+    let name = "launcher-refused-below-still";
+    let mut rig = FileRig::open_on(slow_files, name, &[], true, false, Presentation::Window, cx);
+    rig.refuse_inside();
+    rig.rig.click_chip(Filter::Files);
+    rig.settle_disk();
+    let walks = |rig: &FileRig| rig.disk.get(|world| world.walks.len());
+    let before = (rig.looks(), walks(&rig));
+    rig.leave_and_return();
+    rig.settle_disk();
+    assert!(rig.looks() > before.0, "the system is asked");
+    assert_eq!(walks(&rig), before.1);
+    assert!(rig.bounds(NOTICE).is_some());
+
+    rig.disk.set(|world| world.refused.clear());
+    rig.leave_and_return();
+    rig.wait("the notice goes", |rig| rig.bounds(NOTICE).is_none());
+    assert_eq!(walks(&rig), before.1 + 1, "only the folder above is read");
 }
 
 #[gpui::test]

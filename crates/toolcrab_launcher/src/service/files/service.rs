@@ -602,7 +602,8 @@ impl Files {
     }
 
     /// For when the launcher was opened: reads again the folders that are old, quick to read or
-    /// failed the last time, and those with a folder below that the user has allowed since. One whose reading the user stopped stays as it is.
+    /// failed the last time, and those with a folder below that the user has allowed since. One
+    /// whose reading the user stopped stays as it is.
     pub fn refresh(self: &Arc<Self>) {
         let mut inner = lock(&self.inner);
         inner.asked = !inner.folders.is_empty();

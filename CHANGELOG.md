@@ -21,9 +21,10 @@ pre-release.
   Settings → Launcher has the switch and the list of folders. The search reads the names, dates and
   sizes there, never what is in a file. All shows up to five files among the other matches, Files
   shows more. Agents cannot search your files or change the folders.
-- Launcher (macOS): when macOS does not let Toolcrab read one of the folders you chose, Files names
-  that folder above the list, with a button that opens System Settings. Allow the access there and
-  come back: the folder is read again by itself. Settings → Launcher has the same button.
+- Launcher (macOS): when macOS does not let Toolcrab read one of the folders you chose, or Desktop,
+  Documents or Downloads inside one, Files names that folder above the list, with a button that
+  opens System Settings. Allow the access there and come back: the folder is read again by itself.
+  Settings → Launcher names it too and has the same button.
 - Launcher: a click or Enter opens a file in its usual app. A program or a script is shown in its
   folder instead. The folder button on the row, or Cmd+Enter (Ctrl+Enter on Windows and Linux),
   shows any file in its folder.

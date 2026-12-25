@@ -844,17 +844,26 @@ pub fn shows_refresh(files: FileState, filter: Filter) -> bool {
     filter == Filter::Files && matches!(files, FileState::Reading | FileState::Ready)
 }
 
-/// Those of `folders` whose last reading that ended was refused by the system's privacy rules, in
-/// their order. `before` is the last answer: a folder in it stays while it is read again, but one
-/// that is read for the first time, when the system may be asking the user, is never there.
+/// The folders the system's privacy rules did not let the last ended reading list, each once, in
+/// the order of `folders`: a chosen one itself, or those below it. `before` is the last answer: a
+/// chosen folder in it stays while it is read again, but one that is read for the first time, when
+/// the system may be asking the user, does not come.
 pub fn refused_folders(before: &[PathBuf], folders: &[FolderStatus]) -> Vec<PathBuf> {
-    let is_refused = |status: &&FolderStatus| match status.state {
+    let is_refused = |status: &FolderStatus| match status.state {
         FolderState::PrivacyRefused => true,
         FolderState::Waiting | FolderState::Reading => before.contains(&status.chosen),
         _ => false,
     };
-    let refused = folders.iter().filter(is_refused);
-    refused.map(|status| status.chosen.clone()).collect()
+    let mut all: Vec<PathBuf> = Vec::new();
+    for status in folders {
+        let itself = is_refused(status).then_some(&status.chosen);
+        for folder in itself.into_iter().chain(&status.refused) {
+            if !all.contains(folder) {
+                all.push(folder.clone());
+            }
+        }
+    }
+    all
 }
 
 /// Whether the notice about `refused`, what [`refused_folders`] gave, shows above the files.
@@ -2090,6 +2099,31 @@ mod tests {
         for state in others.into_iter().chain([NotAFolder, NotDownloaded]) {
             let after = folders(&[("/c", state)]);
             assert!(refused_folders(&refused, &after).is_empty(), "{after:?}");
+        }
+    }
+
+    #[test]
+    fn the_refused_folders_below_a_chosen_one_come_in_its_place_and_each_once() {
+        use FolderState::*;
+        let status = |chosen: &str, state: FolderState, refused: &[&str]| FolderStatus {
+            chosen: chosen.into(),
+            state,
+            entries: 0,
+            cut: false,
+            added: 0,
+            refused: refused.iter().map(PathBuf::from).collect(),
+        };
+        for state in [Ready, Waiting, Reading, NotConnected] {
+            let folders = [
+                status("/c", PrivacyRefused, &[]),
+                status("/h", state, &["/h/Desktop", "/h/Documents"]),
+                status("/a", PrivacyRefused, &[]),
+                status("/h/Desktop", PrivacyRefused, &[]),
+                status("/i", Ready, &["/h/Documents", "/i/Downloads"]),
+            ];
+            let expected = ["/c", "/h/Desktop", "/h/Documents", "/a", "/i/Downloads"];
+            let refused = refused_folders(&[], &folders);
+            assert_eq!(refused, expected.map(PathBuf::from), "{folders:?}");
         }
     }
 

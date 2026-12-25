@@ -311,11 +311,11 @@ impl LauncherModel {
         &self,
         chosen: &std::path::Path,
     ) -> Option<crate::service::files::service::FolderStatus> {
-        use crate::service::files::roots::FolderState::PrivacyRefused;
+        use crate::service::files::roots::FolderState::{PrivacyRefused, Reading, Waiting};
         let mut folders = self.folders.iter();
         let mut status = folders.find(|status| status.chosen == chosen)?.clone();
         let is_refused = self.refused.iter().any(|refused| refused == chosen);
-        if is_refused && status.state != PrivacyRefused {
+        if is_refused && matches!(status.state, Waiting | Reading) {
             // During a reading `entries` counts what that found, not the files kept from before.
             status.entries = usize::from(self.read_before.contains(chosen));
             status.state = PrivacyRefused;
@@ -348,12 +348,12 @@ impl LauncherModel {
         self.files.refresh();
     }
 
-    /// [`Self::refresh_old_folders`], which reads a refused folder too, when there is one: the user
-    /// may have allowed the access.
+    /// [`Self::refresh_old_folders`], which reads a folder too that is refused no more, itself or
+    /// one below it; nothing when none was refused.
     fn refresh_refused_folders(&self) {
         use crate::service::files::roots::FolderState::PrivacyRefused;
         let mut folders = self.folders.iter();
-        if folders.any(|status| status.state == PrivacyRefused) {
+        if folders.any(|status| status.state == PrivacyRefused || !status.refused.is_empty()) {
             self.refresh_old_folders();
         }
     }

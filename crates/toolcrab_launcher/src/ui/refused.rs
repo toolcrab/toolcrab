@@ -1,5 +1,6 @@
-//! The notice above the files that names the chosen folders macOS does not let Toolcrab read, with
-//! a button to the place in the system's settings where the user allows it.
+//! The notice above the files that names the folders macOS does not let Toolcrab read, chosen ones
+//! and those below a chosen one, with a button to the place in the system's settings where the user
+//! allows it.
 
 use std::path::PathBuf;
 
@@ -13,9 +14,9 @@ use super::card::{self, BORDER, PADDING, TEXT_LINE};
 use super::{LauncherModel, LauncherSection, logic, shown_locale};
 
 const BUTTON_HEIGHT: f32 = 28.0;
-/// The most folders the notice names.
+/// The most folders that are named.
 const MAX_NAMES: usize = 3;
-/// The most characters it shows of one name.
+/// The most characters shown of one name.
 const MAX_NAME: usize = 30;
 
 /// The height the notice with `lines` lines of text adds to the section, with the gap under it; 0
@@ -32,7 +33,7 @@ fn height(lines: usize) -> f32 {
 }
 
 /// The names of `folders`, long ones cut, and how many more there are after `MAX_NAMES`.
-fn names(folders: &[PathBuf], locale: &str) -> String {
+pub(super) fn names(folders: &[PathBuf], locale: &str) -> String {
     let short = |folder: &PathBuf| {
         let name = card::name(folder);
         if name.chars().count() <= MAX_NAME {

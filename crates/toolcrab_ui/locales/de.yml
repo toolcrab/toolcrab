@@ -804,6 +804,7 @@ settings:
       cut: "Einige Dateien fehlen: Alle Ordner zusammen haben mehr als %{limit} Objekte."
       stopped: "Gestoppt: In diesem Ordner wird nichts durchsucht. „Aktualisieren“ liest ihn."
       privacy_refused: "macOS lässt Toolcrab diesen Ordner nicht lesen. Erlaube es in Systemeinstellungen → Datenschutz & Sicherheit → Dateien & Ordner und wähle dann „Aktualisieren“."
+      privacy_refused_inside: "macOS lässt Toolcrab darin Folgendes nicht lesen: %{names}. Erlaube es in Systemeinstellungen → Datenschutz & Sicherheit → Dateien & Ordner und wähle dann „Aktualisieren“."
       no_rights: "Du hast nicht die Rechte, diesen Ordner zu lesen."
       not_connected: "Nicht gefunden: gelöscht oder auf einem Laufwerk, das nicht verbunden ist."
       not_answering: "Antwortet nicht: Das Laufwerk oder das Netzwerk ist vielleicht langsam."

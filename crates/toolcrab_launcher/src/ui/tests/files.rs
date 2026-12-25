@@ -85,6 +85,27 @@ impl FileRig {
         presentation: Presentation,
         cx: &mut TestAppContext,
     ) -> Self {
+        Self::open_on(
+            files_tests::quick_files,
+            name,
+            apps,
+            on,
+            stuck,
+            presentation,
+            cx,
+        )
+    }
+
+    /// [`Self::open_as`] with the service that `files` makes.
+    pub(super) fn open_on(
+        files: fn(FakeDisk) -> Files,
+        name: &str,
+        apps: &[(&'static str, &'static str)],
+        on: bool,
+        stuck: bool,
+        presentation: Presentation,
+        cx: &mut TestAppContext,
+    ) -> Self {
         cx.executor().allow_parking();
         let (disk, dir) = (FakeDisk::default(), TempDir::new(&format!("{name}-files")));
         if stuck {
@@ -99,7 +120,7 @@ impl FileRig {
             let file = std::fs::File::create(docs.join(file)).unwrap();
             file.set_modified(date).unwrap();
         }
-        let files = Arc::new(files_tests::quick_files(disk.clone()));
+        let files = Arc::new(files(disk.clone()));
         files.start();
         let settings = settings(on, &[&docs]);
         let system = FakeSystem::new(apps);

@@ -813,6 +813,7 @@ settings:
       cut: "Faltam alguns arquivos: todas as pastas juntas têm mais de %{limit} itens."
       stopped: "Parada: nada nesta pasta é buscado. “Atualizar” lê a pasta."
       privacy_refused: "O macOS não deixa o Toolcrab ler esta pasta. Permita em Ajustes do Sistema → Privacidade e Segurança → Arquivos e Pastas e depois escolha “Atualizar”."
+      privacy_refused_inside: "O macOS não deixa o Toolcrab ler dentro dela: %{names}. Permita em Ajustes do Sistema → Privacidade e Segurança → Arquivos e Pastas e depois escolha “Atualizar”."
       no_rights: "Você não tem permissão para ler esta pasta."
       not_connected: "Não encontrada: foi apagada ou o disco dela não está conectado."
       not_answering: "Não responde: o disco ou a rede podem estar lentos."

@@ -11,7 +11,7 @@ use gpui_component::setting::RenderOptions;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
-use toolcrab_ui::{Lucide, host, icon_button, t, tn};
+use toolcrab_ui::{Lucide, host, i18n, icon_button, t, tn};
 
 use super::contract::LauncherUi;
 use super::refused;
@@ -39,9 +39,9 @@ fn grouped(number: usize) -> String {
 fn state_text(status: &FolderStatus) -> String {
     let (entries, number) = (status.entries as u64, grouped(status.entries));
     let state = match &status.state {
-        FolderState::Waiting => return t!("settings.launcher.folder.waiting"),
+        FolderState::Waiting => t!("settings.launcher.folder.waiting"),
         FolderState::Reading => {
-            return tn!("settings.launcher.folder.reading", entries, number = number);
+            tn!("settings.launcher.folder.reading", entries, number = number)
         }
         FolderState::Ready => tn!("settings.launcher.folder.ready", entries, number = number),
         FolderState::Stopped => t!("settings.launcher.folder.stopped"),
@@ -59,6 +59,16 @@ fn state_text(status: &FolderStatus) -> String {
         }
     };
     let mut lines = vec![state];
+    if !status.refused.is_empty() {
+        let names = refused::names(&status.refused, &i18n::locale());
+        lines.push(t!(
+            "settings.launcher.folder.privacy_refused_inside",
+            names = names
+        ));
+    }
+    if matches!(status.state, FolderState::Waiting | FolderState::Reading) {
+        return lines.join("\n");
+    }
     if status.state != FolderState::Ready && status.entries > 0 {
         lines.push(t!("settings.launcher.folder.kept"));
     }
@@ -184,7 +194,9 @@ fn line(
     stops: bool,
     cx: &App,
 ) -> AnyElement {
-    let is_refused = status.is_some_and(|status| status.state == FolderState::PrivacyRefused);
+    let has_refused = status.is_some_and(|status| {
+        status.state == FolderState::PrivacyRefused || !status.refused.is_empty()
+    });
     let label = SharedString::from(path.display().to_string());
     let full = label.clone();
     let stopped = path.clone();
@@ -208,7 +220,7 @@ fn line(
                         .child(label),
                 )
                 .children(status.map(|status| note(state_text(status), cx)))
-                .when(is_refused, |text| {
+                .when(has_refused, |text| {
                     let selector = format!("launcher-folder-access-{i}");
                     let button = refused::access_button(("launcher-folder-access", i), cx)
                         .debug_selector(|| selector)
@@ -626,6 +638,69 @@ pub(super) mod tests {
         assert_eq!(told, state_text(&status(PrivacyRefused, 0, false)));
         rig.disk.set(|world| world.stuck_walks.clear());
         wait_states(&[Ready], cx);
+        assert!(!shows("launcher-folder-access-0", cx));
+    }
+
+    #[test]
+    fn the_refused_folders_below_follow_the_state_in_every_state() {
+        use FolderState::Waiting;
+        let below = "macOS does not let Toolcrab read in it: Desktop, Documents, Downloads and 1 \
+                     more. Allow it in System Settings → Privacy & Security → Files & Folders, \
+                     then choose Refresh.";
+        let names = ["Desktop", "Documents", "Downloads", "d"];
+        for state in [Ready, Waiting, Reading, NotConnected] {
+            let without = status(state, 3, true);
+            let mut with = without.clone();
+            with.refused = names.map(|name| Path::new("/chosen").join(name)).into();
+            let text = state_text(&without);
+            let (first, rest) = text.split_once('\n').unwrap_or((&text, ""));
+            let expected = [first, below, rest].join("\n");
+            assert_eq!(state_text(&with), expected.trim_end(), "{without:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_folder_with_a_refused_one_below_names_it_and_has_the_button(cx: &mut TestAppContext) {
+        const BELOW: &str = "read in it: Desktop. ";
+        let folders = ["home", "docs", "home/Desktop"];
+        let (rig, cx) = Rig::open("folders-access-below", &folders, &[], cx);
+        let (home, desktop) = (rig.dir.join("home"), rig.dir.join("home/Desktop"));
+        rig.disk.set(|world| {
+            world.guarded = vec![desktop.clone()];
+            world.refused = vec![desktop.clone()];
+        });
+        turn(true, cx);
+        let inside = FolderState::Inside(home.clone());
+        let states = [Ready, Ready, inside.clone()];
+        wait_states(&states, cx);
+        let shown = |folder: &Path, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let model = cx.global::<LauncherUi>().0.read(cx);
+                model.shown_folder(folder).unwrap()
+            })
+        };
+        assert!(state_text(&shown(&home, cx)).contains(BELOW));
+        assert!(!state_text(&shown(&rig.dir.join("docs"), cx)).contains("macOS"));
+        assert_eq!(
+            shown(&desktop, cx).state,
+            inside,
+            "it is read with the other"
+        );
+        assert!(shows("launcher-folder-access-0", cx));
+        for other in ["launcher-folder-access-1", "launcher-folder-access-2"] {
+            assert!(!shows(other, cx), "{other}");
+        }
+        assert!(!shows("launcher-folder-stop-0", cx));
+
+        // As the main window does when the user comes back to it.
+        rig.disk.set(|world| world.refused.clear());
+        cx.update(|_, cx| crate::ui::contract::refresh_refused_folders(cx));
+        let deadline = Instant::now() + PATIENCE;
+        while !shown(&home, cx).refused.is_empty() {
+            assert!(Instant::now() < deadline, "not read again");
+            wait_states(&states, cx);
+            thread::sleep(Duration::from_millis(2));
+        }
         assert!(!shows("launcher-folder-access-0", cx));
     }
 

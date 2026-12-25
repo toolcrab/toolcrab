@@ -813,6 +813,7 @@ settings:
       cut: "Faltan algunos archivos: todas las carpetas juntas tienen más de %{limit} elementos."
       stopped: "Detenida: no se busca nada en esta carpeta. «Actualizar» la lee."
       privacy_refused: "macOS no permite que Toolcrab lea esta carpeta. Permítelo en Ajustes del Sistema → Privacidad y seguridad → Archivos y carpetas y luego elige «Actualizar»."
+      privacy_refused_inside: "macOS no permite que Toolcrab lea dentro de ella: %{names}. Permítelo en Ajustes del Sistema → Privacidad y seguridad → Archivos y carpetas y luego elige «Actualizar»."
       no_rights: "No tienes permisos para leer esta carpeta."
       not_connected: "No se encuentra: se ha eliminado o su disco no está conectado."
       not_answering: "No responde: puede que el disco o la red vayan lentos."

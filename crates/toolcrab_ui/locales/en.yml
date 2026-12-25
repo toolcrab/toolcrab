@@ -813,6 +813,7 @@ settings:
       cut: "Some files are missing: all folders together have more than %{limit} items."
       stopped: "Stopped: nothing in this folder is searched. Refresh reads it."
       privacy_refused: "macOS does not let Toolcrab read this folder. Allow it in System Settings → Privacy & Security → Files & Folders, then choose Refresh."
+      privacy_refused_inside: "macOS does not let Toolcrab read in it: %{names}. Allow it in System Settings → Privacy & Security → Files & Folders, then choose Refresh."
       no_rights: "You do not have the rights to read this folder."
       not_connected: "Not found: it was deleted, or its disk is not connected."
       not_answering: "Not answering: the disk or the network may be slow."

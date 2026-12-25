@@ -813,6 +813,7 @@ settings:
       cut: "Mancano alcuni file: tutte le cartelle insieme hanno più di %{limit} elementi."
       stopped: "Interrotta: in questa cartella non si cerca nulla. “Aggiorna” la legge."
       privacy_refused: "macOS non permette a Toolcrab di leggere questa cartella. Consentilo in Impostazioni di Sistema → Privacy e sicurezza → File e cartelle, poi scegli “Aggiorna”."
+      privacy_refused_inside: "macOS non permette a Toolcrab di leggere al suo interno: %{names}. Consentilo in Impostazioni di Sistema → Privacy e sicurezza → File e cartelle, poi scegli “Aggiorna”."
       no_rights: "Non hai i permessi per leggere questa cartella."
       not_connected: "Non trovata: è stata eliminata o il suo disco non è collegato."
       not_answering: "Non risponde: il disco o la rete potrebbero essere lenti."

@@ -804,6 +804,7 @@ settings:
       cut: "Bazı dosyalar eksik: tüm klasörlerde toplam %{limit} öğeden fazlası var."
       stopped: "Durduruldu: bu klasörde hiçbir şey aranmaz. “Yenile” klasörü okur."
       privacy_refused: "macOS, Toolcrab'ın bu klasörü okumasına izin vermiyor. Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler bölümünde izin verin, sonra “Yenile”yi seçin."
+      privacy_refused_inside: "macOS, Toolcrab'ın bu klasörde şunları okumasına izin vermiyor: %{names}. Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler bölümünde izin verin, sonra “Yenile”yi seçin."
       no_rights: "Bu klasörü okuma izniniz yok."
       not_connected: "Bulunamadı: silinmiş ya da diski bağlı değil."
       not_answering: "Yanıt vermiyor: disk veya ağ yavaş olabilir."
