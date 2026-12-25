@@ -16,10 +16,14 @@ use toolcrab_launcher::service::files::service::{Disk, Files, RealDisk};
 use toolcrab_launcher::service::files::walk::{BeforeListing, Walk};
 use toolcrab_launcher::ui::LauncherModel;
 use toolcrab_launcher::ui::contract::LauncherUi;
-use toolcrab_platform::UserFolders;
+use toolcrab_platform::{Capability, UserFolders};
 
 use super::*;
 use crate::{main_window, ui_commands};
+
+/// Another tool, one that needs no capability: the commands know a tool only where the system
+/// offers what it needs.
+const EVERYWHERE: &str = "timer";
 
 /// The real disk, which counts how often it is asked for a folder.
 struct CountedDisk(Arc<AtomicUsize>);
@@ -69,10 +73,17 @@ impl Drop for Fresh {
 
 impl Fresh {
     /// `app_with_strip` with a config that says nothing of files, the app's own storing, and three
-    /// folders of a temporary directory offered in place of the user's.
+    /// folders of a temporary directory offered in place of the user's; `EVERYWHERE` runs too.
     fn new(name: &str, cx: &mut TestAppContext) -> Self {
         cx.executor().allow_parking();
         app_with_strip(true, cx);
+        cx.update(|cx| {
+            let registry = &mut cx.global_mut::<Features>().0;
+            registry.register(Box::new(Idle(EVERYWHERE)));
+            assert!(registry.sync(&|_| true).is_empty());
+            let uis = &mut cx.global_mut::<UiRegistry>().0;
+            uis.push(Rc::new(OtherTool(EVERYWHERE)));
+        });
         // The offer of the real folders, which `install` made, is done.
         cx.run_until_parked();
         let dir = TempDir::new(name);
@@ -149,15 +160,22 @@ fn close_all(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// Whether `popover.open` is a command here: not on a Linux session without a tray.
+fn has_popover_command() -> bool {
+    toolcrab_platform::capabilities().offers(Some(Capability::Tray))
+}
+
 /// The commands that show the launcher where nothing is open and it was the section shown last.
-fn openings() -> [(&'static str, Value); 5] {
-    [
+fn openings() -> Vec<(&'static str, Value)> {
+    let mut openings = vec![
         (ui_commands::LAUNCHER_WINDOW_OPEN, json!({})),
         (ui_commands::WINDOW_OPEN, json!({ "tool": ID })),
         (ui_commands::WINDOW_OPEN, json!({})),
         (ui_commands::POPOVER_OPEN, json!({ "section": ID })),
         (ui_commands::POPOVER_OPEN, json!({})),
-    ]
+    ];
+    openings.retain(|(name, _)| *name != ui_commands::POPOVER_OPEN || has_popover_command());
+    openings
 }
 
 /// Makes the launcher the section that the main window and the popover showed last, by an agent.
@@ -169,6 +187,9 @@ fn show_last(cx: &mut TestAppContext) {
         cx,
     );
     close_all(cx);
+    if !has_popover_command() {
+        return;
+    }
     run(
         ui_commands::POPOVER_OPEN,
         json!({ "section": ID }),
@@ -229,18 +250,21 @@ fn an_agent_on_another_tool_does_not_hold_back_the_users_click(cx: &mut TestAppC
     let fresh = Fresh::new("opener-other-window", cx);
     run(
         ui_commands::WINDOW_OPEN,
-        json!({ "tool": OTHER }),
+        json!({ "tool": EVERYWHERE }),
         Caller::Mcp,
         cx,
     );
     cx.update(|cx| main_window::show_tool(ID, cx));
     fresh.assert_chosen("the main window", cx);
     close_all(cx);
+    if !has_popover_command() {
+        return;
+    }
 
     let fresh = Fresh::new("opener-other-popover", cx);
     run(
         ui_commands::POPOVER_OPEN,
-        json!({ "section": OTHER }),
+        json!({ "section": EVERYWHERE }),
         Caller::Mcp,
         cx,
     );
@@ -251,7 +275,7 @@ fn an_agent_on_another_tool_does_not_hold_back_the_users_click(cx: &mut TestAppC
 #[gpui::test]
 fn an_agent_that_brings_the_launcher_into_an_open_window_chooses_nothing(cx: &mut TestAppContext) {
     let fresh = Fresh::new("opener-into-open", cx);
-    cx.update(|cx| main_window::show_tool(OTHER, cx));
+    cx.update(|cx| main_window::show_tool(EVERYWHERE, cx));
     run(
         ui_commands::WINDOW_OPEN,
         json!({ "tool": ID }),
@@ -261,10 +285,10 @@ fn an_agent_that_brings_the_launcher_into_an_open_window_chooses_nothing(cx: &mu
     fresh.assert_nothing_chosen("the main window", cx);
     close_all(cx);
 
-    cx.update(|cx| popover::toggle_app(None, Some(OTHER), cx));
+    cx.update(|cx| popover::toggle_app(None, Some(EVERYWHERE), cx));
     fresh.assert_nothing_chosen("another tab", cx);
     // The popover goes to its first tab when the shown one stops.
-    let off = json!({ "key": format!("features.{OTHER}"), "value": false });
+    let off = json!({ "key": format!("features.{EVERYWHERE}"), "value": false });
     run("settings.set", off, Caller::Mcp, cx);
     assert_eq!(cx.update(|cx| popover::shown_section(cx)), Some(ID));
     fresh.assert_nothing_chosen("the popover", cx);

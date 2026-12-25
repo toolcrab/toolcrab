@@ -296,14 +296,14 @@ impl Feature for Idle {
     fn stop(&mut self) {}
 }
 
-/// Another tool of the main window.
-struct OtherTool;
+/// Another tool of the main window, by its id.
+struct OtherTool(&'static str);
 
 const OTHER: &str = "color";
 
 impl FeatureUi for OtherTool {
     fn id(&self) -> &'static str {
-        OTHER
+        self.0
     }
 
     fn section(&self) -> Option<SectionSpec> {
@@ -316,7 +316,7 @@ impl FeatureUi for OtherTool {
 
     fn build_section(&self, _: &SectionContext, _: &mut Window, cx: &mut App) -> Option<Section> {
         Some(Section {
-            id: OTHER,
+            id: self.0,
             title_key: toolcrab_ui::key!("color.section.title"),
             icon: toolcrab_ui::Lucide::Pipette.into(),
             view: cx.new(|_| gpui::Empty).into(),
@@ -337,7 +337,9 @@ fn app_with_strip(on: bool, cx: &mut TestAppContext) {
         registry.register(Box::new(Idle(OTHER)));
         assert!(registry.sync(&|id| on || id != ID).is_empty());
         cx.set_global(Features(registry));
-        cx.global_mut::<UiRegistry>().0.push(Rc::new(OtherTool));
+        cx.global_mut::<UiRegistry>()
+            .0
+            .push(Rc::new(OtherTool(OTHER)));
     });
 }
 
