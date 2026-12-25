@@ -1,19 +1,77 @@
 //! When a panel window that takes the keyboard closes by itself: it lost focus, or a press
 //! landed outside it. Esc is the panel's own key binding.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::{App, Context, Subscription, Task, Window};
-use toolcrab_platform::{PointerEvent, PointerWatch, ScreenRect};
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Subscription, Task, WeakEntity,
+    Window,
+};
+use toolcrab_launcher::ui::contract;
+use toolcrab_platform::{AppId, PointerEvent, PointerWatch, ScreenRect};
+use toolcrab_ui::Section;
 
 #[cfg(test)]
 mod tests;
 
-/// Removes a panel's window once it loses focus or a press lands outside it. The panel's view
-/// keeps it: dropping it stops the watching.
+/// How often a panel that lost the keyboard to the system's question looks whether it is answered.
+const LOOK_AROUND: Duration = Duration::from_millis(100);
+/// How many looks in a row must find no question before the panel takes the keyboard back: the next
+/// folder's question can come right after the last one's.
+const CALM_LOOKS: u32 = 2;
+/// After how many such looks the panel gives up, as another app stays in front.
+const LAST_LOOK: u32 = 10;
+
+/// What a panel tells its [`ClosingWatch`].
+pub(crate) struct PanelRules<V> {
+    /// The frame of the icon whose own click toggles the panel, read at each press, since the icon
+    /// can move while the panel is open; `None` where it is not known.
+    opener_now: fn(&App) -> Option<ScreenRect>,
+    /// While true nothing closes the panel but the user's Esc and the panel itself.
+    holds: fn(&App) -> bool,
+    /// Told before the watch removes the window.
+    leaving: fn(&V, &mut App),
+    /// The app in front. Not called on the main thread before `holds` was true.
+    front: fn() -> Option<AppId>,
+}
+
+impl<V> Clone for PanelRules<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for PanelRules<V> {}
+
+impl<V: 'static> PanelRules<V> {
+    /// The rules of a panel with sections: it stays while the system may be asking about a folder,
+    /// because the question takes the keyboard and its buttons are outside the panel.
+    pub(crate) fn new(
+        opener_now: fn(&App) -> Option<ScreenRect>,
+        leaving: fn(&V, &mut App),
+    ) -> Self {
+        Self {
+            opener_now,
+            holds: contract::may_be_asking,
+            leaving,
+            front: toolcrab_platform::frontmost_app,
+        }
+    }
+}
+
+/// [`PanelRules::leaving`] of a panel that shows `section`.
+pub(crate) fn keep_search(section: Option<&Section>, cx: &mut App) {
+    if let Some(section) = section {
+        contract::keep_search_of(&section.view, cx);
+    }
+}
+
+/// Removes a panel's window once it loses focus or a press lands outside it, unless its rules hold
+/// it. The panel's view keeps it: dropping it stops the watching.
 pub(crate) struct ClosingWatch {
     _activation: Subscription,
     _presses: Option<Box<dyn PointerWatch>>,
@@ -23,42 +81,16 @@ pub(crate) struct ClosingWatch {
 impl ClosingWatch {
     /// Watches `window`, whose frame is `panel` (global points) for as long as it is open.
     /// `opener` is the frame of the icon whose own click toggles the panel, as the panel opened
-    /// (`None`: no icon opened it); `opener_now` reads that frame at each press, since the icon
-    /// can move while the panel is open, and gives `None` where it is not known. `name` is what
-    /// the log calls the panel.
+    /// (`None`: no icon opened it). `name` is what the log calls the panel.
     pub(crate) fn new<V: 'static>(
         name: &'static str,
         panel: ScreenRect,
         opener: Option<ScreenRect>,
-        opener_now: fn(&App) -> Option<ScreenRect>,
+        rules: PanelRules<V>,
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
-        // Losing key status closes it (another app or window comes forward) …
-        let grace = toolcrab_platform::focus_loss_grace();
-        let focus_loss = Rc::new(RefCell::new(FocusLoss::default()));
-        let activation = cx.observe_window_activation(window, move |_, window, cx| {
-            if window.is_window_active() {
-                focus_loss.borrow_mut().regained();
-                return;
-            }
-            if grace.is_zero() {
-                window.remove_window();
-                return;
-            }
-            let token = focus_loss.borrow_mut().lost();
-            let focus_loss = focus_loss.clone();
-            let handle = window.window_handle();
-            cx.spawn(async move |_, cx| {
-                cx.background_executor().timer(grace).await;
-                if focus_loss.borrow().still_lost(token) {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
-                }
-            })
-            .detach();
-        });
-        // … and so does any press outside it: a click in the menu bar takes no key status.
-        let (sender, mut presses) = mpsc::unbounded::<PointerEvent>();
+        let (sender, presses) = mpsc::unbounded::<PointerEvent>();
         let watch = toolcrab_platform::capabilities()
             .global_pointer
             .usable()
@@ -73,20 +105,127 @@ impl ClosingWatch {
                 .ok()
             })
             .flatten();
+        Self {
+            _presses: watch,
+            ..Self::following(presses, panel, opener, rules, window, cx)
+        }
+    }
+
+    /// [`Self::new`] with the pointer's events from `presses`.
+    fn following<V: 'static>(
+        mut presses: mpsc::UnboundedReceiver<PointerEvent>,
+        panel: ScreenRect,
+        opener: Option<ScreenRect>,
+        rules: PanelRules<V>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) -> Self {
+        let front_at_open: Rc<RefCell<Option<AppId>>> = Rc::default();
+        let front = cx.background_spawn(async move { (rules.front)() });
+        cx.spawn({
+            let front_at_open = front_at_open.clone();
+            async move |_, _| *front_at_open.borrow_mut() = front.await
+        })
+        .detach();
+        let awaits_answer = Rc::new(Cell::new(false));
+        // Losing key status closes it (another app or window comes forward) …
+        let grace = toolcrab_platform::focus_loss_grace();
+        let focus_loss = Rc::new(RefCell::new(FocusLoss::default()));
+        let activation = cx.observe_window_activation(window, move |view, window, cx| {
+            if window.is_window_active() {
+                focus_loss.borrow_mut().regained();
+                return;
+            }
+            let handle = window.window_handle();
+            if (rules.holds)(cx) {
+                if !awaits_answer.replace(true) {
+                    let (awaits_answer, front_at_open) =
+                        (awaits_answer.clone(), front_at_open.clone());
+                    cx.spawn(async move |_, cx| {
+                        take_keyboard_back(handle, rules, &front_at_open, cx).await;
+                        awaits_answer.set(false);
+                    })
+                    .detach();
+                }
+                return;
+            }
+            if grace.is_zero() {
+                (rules.leaving)(view, cx);
+                window.remove_window();
+                return;
+            }
+            let token = focus_loss.borrow_mut().lost();
+            let focus_loss = focus_loss.clone();
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(grace).await;
+                if focus_loss.borrow().still_lost(token) && !cx.update(|cx| (rules.holds)(cx)) {
+                    remove(handle, &view, rules, cx);
+                }
+            })
+            .detach();
+        });
+        // … and so does any press outside it: a click in the menu bar takes no key status.
         let handle = window.window_handle();
-        let close_on_press = cx.spawn(async move |_, cx| {
+        let close_on_press = cx.spawn(async move |view, cx| {
             let closes = |event| {
-                let now = cx.update(|cx| opener_now(cx));
-                event_closes(event, panel, opener_frame(now, opener))
+                let (now, holds) = cx.update(|cx| ((rules.opener_now)(cx), (rules.holds)(cx)));
+                !holds && event_closes(event, panel, opener_frame(now, opener))
             };
             if closing_press(&mut presses, closes).await {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                remove(handle, &view, rules, cx);
             }
         });
         Self {
             _activation: activation,
-            _presses: watch,
+            _presses: None,
             _close_on_press: close_on_press,
+        }
+    }
+}
+
+fn remove<V: 'static>(
+    handle: AnyWindowHandle,
+    view: &WeakEntity<V>,
+    rules: PanelRules<V>,
+    cx: &mut AsyncApp,
+) {
+    let _ = handle.update(cx, |_, window, cx| {
+        let _ = view.update(cx, |view, cx| (rules.leaving)(view, cx));
+        window.remove_window();
+    });
+}
+
+/// Waits until nothing holds the panel any more and gives it the keyboard once, if it is without it
+/// and the app in front is the one from when the panel opened: the user did not go elsewhere.
+///
+/// It looks again and again and follows no signal, because a hold also ends by its age alone.
+async fn take_keyboard_back<V: 'static>(
+    handle: AnyWindowHandle,
+    rules: PanelRules<V>,
+    front_at_open: &RefCell<Option<AppId>>,
+    cx: &mut AsyncApp,
+) {
+    let mut calm = 0;
+    loop {
+        cx.background_executor().timer(LOOK_AROUND).await;
+        let is_done = handle.update(cx, |_, window, cx| {
+            if (rules.holds)(cx) {
+                calm = 0;
+                return false;
+            }
+            calm += 1;
+            if window.is_window_active() || calm > LAST_LOOK {
+                return true;
+            }
+            let is_back = calm >= CALM_LOOKS && (rules.front)() == *front_at_open.borrow();
+            if is_back {
+                // As at the opening: a panel takes the keyboard without making its app active.
+                window.activate_window();
+            }
+            is_back
+        });
+        if is_done.unwrap_or(true) {
+            return;
         }
     }
 }

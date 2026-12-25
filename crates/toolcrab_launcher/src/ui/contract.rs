@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, Global, Subscription, Window};
+use gpui::{AnyView, App, Context, Entity, Global, Subscription, Window};
 use toolcrab_core::Settings;
 use toolcrab_platform::Capability;
 use toolcrab_ui::attention::{Item, Target, Tone};
@@ -16,7 +16,7 @@ use toolcrab_ui::{
 };
 
 use super::logic::Layout;
-use super::{Failure, LauncherModel, Ran, folders};
+use super::{Failure, LauncherModel, LauncherSection, Ran, folders};
 use crate::service::files::search::FileSearch;
 use crate::service::files::service::Files;
 use crate::service::launcher::Launcher;
@@ -111,6 +111,28 @@ pub fn refresh_refused_folders(cx: &App) {
     if let Some(ui) = cx.try_global::<LauncherUi>() {
         ui.0.read(cx).refresh_refused_folders();
     }
+}
+
+/// Whether the system may be asking the user about a folder of the file search now
+/// ([`Files::may_be_asking`], not the model's copy, which comes later). False when the feature has
+/// no model.
+pub fn may_be_asking(cx: &App) -> bool {
+    let ui = cx.try_global::<LauncherUi>();
+    ui.is_some_and(|ui| ui.0.read(cx).files.may_be_asking())
+}
+
+/// For when a panel that shows `view` closes although the user did not close it: during the first
+/// reading of a folder, when the system's question may be the cause, the text typed there comes
+/// back at the next opening. Nothing when `view` is not the launcher's section.
+pub fn keep_search_of(view: &AnyView, cx: &mut App) {
+    let Ok(section) = view.clone().downcast::<LauncherSection>() else {
+        return;
+    };
+    section.update(cx, |section, cx| {
+        if !section.query.is_empty() && section.model.read(cx).has_first_reading() {
+            section.keep_search(cx);
+        }
+    });
 }
 
 /// The folders of the file search that the system refuses, by the names the launcher's notice gives

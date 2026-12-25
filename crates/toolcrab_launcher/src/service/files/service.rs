@@ -9,8 +9,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use super::asking::{self, FirstListings};
 use super::roots::{self, FolderState, Look, Plan, Root};
-use super::walk::{self, Outcome, SILENCE, Walk, WalkControl};
+use super::walk::{self, BeforeListing, Outcome, SILENCE, Walk, WalkControl};
 use super::{FileIndex, MAX_ENTRIES, RootFiles};
 
 /// [`Files::refresh`] reads a folder again when the last time was longer ago than this.
@@ -45,8 +46,13 @@ pub trait Disk: Send + Sync {
     /// ever. Only for a folder that a walk was refused: macOS has the user's answer for it and
     /// shows no dialog.
     fn is_refused(&self, folder: &Path) -> bool;
+    /// Lists the guarded `folder` for the first time, or one inside it. On macOS this is the call
+    /// that shows the dialog, and it returns once the user answered.
+    fn list_guarded(&self, folder: &Path) {
+        let _ = std::fs::read_dir(folder).map(|mut list| list.next());
+    }
     /// [`Walk::start`] with [`Disk::guarded`]; must not block.
-    fn walk(&self, root: &Root, room: usize) -> io::Result<Walk>;
+    fn walk(&self, root: &Root, room: usize, before_listing: BeforeListing) -> io::Result<Walk>;
 }
 
 pub struct RealDisk;
@@ -85,8 +91,8 @@ impl Disk for RealDisk {
             .is_err_and(|error| FolderState::of_error(&error) == FolderState::PrivacyRefused)
     }
 
-    fn walk(&self, root: &Root, room: usize) -> io::Result<Walk> {
-        Walk::start(root, room, self.guarded())
+    fn walk(&self, root: &Root, room: usize, before_listing: BeforeListing) -> io::Result<Walk> {
+        Walk::start(root, room, self.guarded(), before_listing)
     }
 }
 
@@ -418,6 +424,8 @@ impl Drop for Worker {
 /// to do. Nothing touches the disk before [`Files::set_folders`].
 pub struct Files {
     disk: Box<dyn Disk>,
+    /// Outside `inner`: it stays over a stop, as the system's question does.
+    first_listings: FirstListings,
     inner: Mutex<Inner>,
     /// Goes with `inner`: a look or a plan was answered or the folders changed.
     changed: Condvar,
@@ -443,6 +451,7 @@ impl Files {
     pub fn new(disk: Box<dyn Disk>) -> Self {
         Self {
             disk,
+            first_listings: FirstListings::default(),
             inner: Mutex::default(),
             changed: Condvar::new(),
             on_change: Mutex::default(),
@@ -592,6 +601,22 @@ impl Files {
     /// [`Disk::guarded`].
     pub fn guarded(&self) -> Vec<PathBuf> {
         self.disk.guarded()
+    }
+
+    /// Whether the system may be asking the user about a guarded folder now: its first listing in
+    /// this run is under way, and not for longer than a question may take. Cheap; true from before
+    /// the question shows.
+    pub fn may_be_asking(&self) -> bool {
+        self.first_listings.is_under_way(Instant::now())
+    }
+
+    /// For a walk that is about to list `folder`: when it is guarded and was not listed in this
+    /// run, lists it here, where [`Files::may_be_asking`] sees it.
+    fn list_first(&self, folder: &Path) {
+        if let Some(guarded) = asking::guard_of(folder, &self.disk.guarded()) {
+            self.first_listings
+                .first(guarded, || self.disk.list_guarded(folder));
+        }
     }
 
     /// The chosen folders, and whether files are searched at all. Reads the new ones, so macOS
@@ -1161,7 +1186,7 @@ impl Files {
         }
     }
 
-    fn begin(&self, inner: &mut Inner, queued: Queued) -> Option<Reading> {
+    fn begin(self: &Arc<Self>, inner: &mut Inner, queued: Queued) -> Option<Reading> {
         let index = inner.index.clone();
         let folder = inner.folder(&queued.chosen)?;
         let root = folder.root.clone()?;
@@ -1172,7 +1197,10 @@ impl Files {
             .filter_map(|folder| Some(folder.root.as_ref()?.path.as_path()))
             .collect();
         let others = index.retain(|part| !given_up.contains(&part));
-        let walk = self.disk.walk(&root, self.room_for(&others, &root.path));
+        let files = self.clone();
+        let before_listing = Arc::new(move |folder: &Path| files.list_first(folder));
+        let room = self.room_for(&others, &root.path);
+        let walk = self.disk.walk(&root, room, before_listing);
         let folder = inner.folder(&queued.chosen)?;
         let walk = match walk {
             Ok(walk) => walk,

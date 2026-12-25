@@ -24,6 +24,14 @@ pub(crate) struct World {
     pub stuck_looks: Vec<&'static str>,
     /// As `stuck_looks`, for walks: they stop before they read anything.
     pub stuck_walks: Vec<&'static str>,
+    /// While here, the first listing of the guarded folder with this name does not end.
+    pub stuck_listings: Vec<&'static str>,
+    /// While here, a walk does not go on after the first listing of the folder with this name.
+    pub stuck_after_listing: Vec<&'static str>,
+    /// The first listings begun of guarded folders, by the name of the folder.
+    pub listings: Vec<String>,
+    /// The folders that a walk was about to list and that are done with it, by name.
+    pub passed: Vec<String>,
     /// The walks that stand still now, by the name of the folder.
     pub standing: Vec<String>,
     pub unusable: Vec<(&'static str, FolderState)>,
@@ -72,6 +80,8 @@ impl FakeDisk {
         self.set(|world| {
             world.stuck_looks.clear();
             world.stuck_walks.clear();
+            world.stuck_listings.clear();
+            world.stuck_after_listing.clear();
             world.stuck_plan = false;
             world.stuck_clock = false;
         });
@@ -129,10 +139,23 @@ impl Disk for FakeDisk {
         self.get(|world| world.refused.iter().any(|refused| refused == folder))
     }
 
-    fn walk(&self, root: &Root, room: usize) -> io::Result<Walk> {
+    fn list_guarded(&self, folder: &Path) {
+        let name = name(folder);
+        self.set(|world| world.listings.push(name.clone()));
+        self.wait_while(|world| world.stuck_listings.contains(&name.as_str()));
+    }
+
+    fn walk(&self, root: &Root, room: usize, before_listing: BeforeListing) -> io::Result<Walk> {
+        let listed_on = self.clone();
+        let before_listing = Arc::new(move |folder: &Path| {
+            before_listing(folder);
+            let name = self::name(folder);
+            listed_on.set(|world| world.passed.push(name.clone()));
+            listed_on.wait_while(|world| world.stuck_after_listing.contains(&name.as_str()));
+        });
         let (disk, name) = (self.clone(), name(&root.path));
         self.set(|world| world.walks.push(name.clone()));
-        Walk::start_held(root, room, self.guarded(), move || {
+        Walk::start_held(root, room, self.guarded(), before_listing, move || {
             disk.set(|world| world.standing.push(name.clone()));
             disk.wait_while(|world| world.stuck_walks.contains(&name.as_str()));
             disk.set(|world| {
@@ -1475,4 +1498,104 @@ fn no_name_and_no_path_is_logged() {
     for secret in ["secret", &dir] {
         assert!(!lines.iter().any(|line| line.contains(secret)), "{secret}");
     }
+}
+
+impl Rig {
+    /// `folders` of the directory are guarded, spelled as the system gives them.
+    fn guard(&self, folders: &[&str]) {
+        let guarded = folders.iter().map(|folder| self.dir.join(folder)).collect();
+        self.disk.set(|world| world.guarded = guarded);
+    }
+
+    #[track_caller]
+    fn wait_listing(&self, folder: &str) {
+        wait_for("the first listing begins", || {
+            self.disk
+                .get(|world| world.listings.iter().any(|name| name == folder))
+        });
+    }
+}
+
+#[test]
+fn a_question_may_stand_from_the_start_of_the_first_listing_to_its_answer() {
+    for is_refused in [false, true] {
+        let rig = Rig::new("files-asking", LONG, &["Desktop/a.txt"]);
+        rig.guard(&["Desktop"]);
+        let folder = rig.dir.join("Desktop");
+        rig.disk.set(|world| {
+            world.stuck_listings = vec!["Desktop"];
+            if is_refused {
+                world.refused = vec![folder.clone()];
+            }
+        });
+        assert!(!rig.files.may_be_asking(), "nothing is chosen");
+        rig.files.set_folders(true, vec![folder.clone()]);
+        rig.wait_listing("Desktop");
+        assert!(rig.files.may_be_asking(), "refused: {is_refused}");
+        rig.files.stop();
+        assert!(rig.files.may_be_asking(), "a stop answers no question");
+        rig.files.start();
+        rig.disk.set(|world| world.stuck_listings.clear());
+        rig.settle();
+        assert!(!rig.files.may_be_asking(), "refused: {is_refused}");
+
+        rig.disk.set(|world| {
+            world.passed.clear();
+            world.stuck_after_listing = vec!["Desktop"];
+        });
+        rig.files.refresh_now();
+        wait_for("the second reading", || {
+            rig.disk.get(|world| !world.passed.is_empty())
+        });
+        assert!(!rig.files.may_be_asking(), "the system has the answer");
+        assert_eq!(rig.disk.get(|world| world.listings.len()), 1);
+        rig.disk.set(|world| world.stuck_after_listing.clear());
+        rig.settle();
+    }
+}
+
+#[test]
+fn a_question_ends_with_the_listing_and_not_with_the_reading() {
+    let rig = Rig::new("files-asked", LONG, &["Documents/work/a.txt"]);
+    rig.guard(&["Documents"]);
+    rig.disk
+        .set(|world| world.stuck_after_listing = vec!["Documents"]);
+    rig.files.set_folders(true, vec![rig.dir.join("Documents")]);
+    wait_for("the listing is over", || {
+        rig.disk.get(|world| !world.passed.is_empty())
+    });
+    assert_eq!(rig.files.folders()[0].state, FolderState::Reading);
+    assert!(!rig.files.may_be_asking());
+    rig.disk.set(|world| world.stuck_after_listing.clear());
+    rig.settle();
+}
+
+#[test]
+fn a_question_may_stand_for_a_guarded_folder_below_or_around_the_chosen_one() {
+    for (chosen, listed) in [("home", "Desktop"), ("home/Desktop/work", "work")] {
+        let rig = Rig::new("files-asking-near", LONG, &["home/Desktop/work/a.txt"]);
+        rig.guard(&["home/Desktop"]);
+        rig.disk.set(|world| world.stuck_listings = vec![listed]);
+        rig.files.set_folders(true, vec![rig.dir.join(chosen)]);
+        rig.wait_listing(listed);
+        assert!(rig.files.may_be_asking(), "{chosen}");
+        rig.disk.set(|world| world.stuck_listings.clear());
+        rig.settle();
+        assert!(!rig.files.may_be_asking(), "{chosen}");
+        let listings = rig.disk.get(|world| world.listings.clone());
+        assert_eq!(listings, [listed], "{chosen}");
+    }
+}
+
+#[test]
+fn no_question_stands_for_a_folder_that_is_not_guarded() {
+    let rig = Rig::new("files-not-asking", LONG, &["docs/a.txt", "Desktop/"]);
+    rig.guard(&["Desktop"]);
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    rig.files.set_folders(true, vec![rig.dir.join("docs")]);
+    rig.wait_standing("docs");
+    assert!(!rig.files.may_be_asking());
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.settle();
+    assert!(rig.disk.get(|world| world.listings.is_empty()));
 }

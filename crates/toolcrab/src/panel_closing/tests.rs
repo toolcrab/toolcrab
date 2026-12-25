@@ -250,3 +250,135 @@ fn of_two_losses_without_a_regain_only_the_last_timer_closes() {
     assert!(!focus.still_lost(first));
     assert!(focus.still_lost(second));
 }
+
+/// Whether the system may be asking, for the rules of a test's panel.
+struct Asks(bool);
+
+impl gpui::Global for Asks {}
+
+/// How often the panel was told that the watch removes it.
+struct Left(usize);
+
+impl gpui::Global for Left {}
+
+struct TestPanel {
+    _closing: ClosingWatch,
+}
+
+impl gpui::Render for TestPanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        gpui::div()
+    }
+}
+
+/// An active panel of the size of the popover, and the sender of its presses.
+fn open_panel(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::VisualTestContext, mpsc::UnboundedSender<PointerEvent>) {
+    let (sender, presses) = mpsc::unbounded();
+    let rules = PanelRules {
+        opener_now: |_| None,
+        holds: |cx| cx.global::<Asks>().0,
+        leaving: |_: &TestPanel, cx| cx.global_mut::<Left>().0 += 1,
+        front: || None,
+    };
+    cx.set_global(Asks(false));
+    cx.set_global(Left(0));
+    let (panel, _) = press_frames();
+    let window = cx.add_window(|window, cx| TestPanel {
+        _closing: ClosingWatch::following(presses, panel, None, rules, window, cx),
+    });
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (cx, sender)
+}
+
+fn is_open(cx: &gpui::VisualTestContext) -> bool {
+    !cx.windows().is_empty()
+}
+
+fn is_active(cx: &mut gpui::VisualTestContext) -> bool {
+    cx.update(|window, _| window.is_window_active())
+}
+
+/// The question comes: the mark is set and the keyboard goes in the same tick.
+fn ask(cx: &mut gpui::VisualTestContext) {
+    cx.set_global(Asks(true));
+    cx.deactivate_window();
+}
+
+const OUTSIDE: (f64, f64) = (0.0, 0.0);
+
+fn press_outside(presses: &mpsc::UnboundedSender<PointerEvent>, cx: &mut gpui::VisualTestContext) {
+    let _ = presses.unbounded_send(PointerEvent::down(OUTSIDE.0, OUTSIDE.1));
+    cx.run_until_parked();
+}
+
+/// Lets the delay of a focus loss on this system pass.
+fn pass_grace(cx: &mut gpui::VisualTestContext) {
+    cx.executor()
+        .advance_clock(toolcrab_platform::focus_loss_grace());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_question_that_takes_the_keyboard_leaves_the_panel_open(cx: &mut gpui::TestAppContext) {
+    let (mut cx, presses) = open_panel(cx);
+    ask(&mut cx);
+    pass_grace(&mut cx);
+    assert!(is_open(&cx), "the loss of the keyboard");
+    press_outside(&presses, &mut cx);
+    assert!(is_open(&cx), "the press on the question");
+
+    cx.set_global(Asks(false));
+    cx.run_until_parked();
+    assert!(is_open(&cx), "the answer");
+    press_outside(&presses, &mut cx);
+    assert!(!is_open(&cx), "the next press outside");
+}
+
+#[gpui::test]
+fn the_panel_has_the_keyboard_again_after_the_answer_and_the_next_loss_closes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut cx, _presses) = open_panel(cx);
+    ask(&mut cx);
+    let look = |cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(LOOK_AROUND);
+        cx.run_until_parked();
+    };
+    look(&mut cx);
+    cx.set_global(Asks(false));
+    look(&mut cx);
+    assert!(!is_active(&mut cx), "the next question may come at once");
+    cx.set_global(Asks(true));
+    look(&mut cx);
+    cx.set_global(Asks(false));
+    look(&mut cx);
+    assert!(!is_active(&mut cx), "one look without a question again");
+    look(&mut cx);
+    assert!(is_active(&mut cx));
+
+    cx.deactivate_window();
+    pass_grace(&mut cx);
+    assert!(!is_open(&cx));
+}
+
+#[gpui::test]
+fn the_panel_is_told_when_the_watch_removes_it(cx: &mut gpui::TestAppContext) {
+    let left = |cx: &gpui::VisualTestContext| cx.read(|cx| cx.global::<Left>().0);
+    let (mut window, presses) = open_panel(cx);
+    press_outside(&presses, &mut window);
+    assert_eq!((is_open(&window), left(&window)), (false, 1), "a press");
+
+    let (mut window, _presses) = open_panel(cx);
+    window.deactivate_window();
+    pass_grace(&mut window);
+    assert_eq!((is_open(&window), left(&window)), (false, 1), "a loss");
+
+    let (mut window, _presses) = open_panel(cx);
+    window.update(|window, _| window.remove_window());
+    window.run_until_parked();
+    assert_eq!((is_open(&window), left(&window)), (false, 0), "Esc");
+}

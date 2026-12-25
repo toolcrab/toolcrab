@@ -32,7 +32,8 @@ pre-release.
   the refused folders out of the list instead, and the notice goes; Settings → Launcher adds them
   again. Settings → Launcher and the permissions in Settings → General name a refused folder too and
   have the button to System Settings. The question macOS asks about these
-  three folders says why Toolcrab reads them and what it reads.
+  three folders says why Toolcrab reads them and what it reads, and the launcher stays open while
+  you answer it.
 - Launcher: a click or Enter opens a file in its usual app. A program or a script is shown in its
   folder instead. The folder button on the row, or Cmd+Enter (Ctrl+Enter on Windows and Linux),
   shows any file in its folder.

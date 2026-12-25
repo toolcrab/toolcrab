@@ -13,7 +13,7 @@ use toolcrab_launcher::LauncherFeature;
 use toolcrab_launcher::service::files::roots::{Look, Plan, Root};
 use toolcrab_launcher::service::files::search::FileSearch;
 use toolcrab_launcher::service::files::service::{Disk, Files, RealDisk};
-use toolcrab_launcher::service::files::walk::Walk;
+use toolcrab_launcher::service::files::walk::{BeforeListing, Walk};
 use toolcrab_launcher::ui::LauncherModel;
 use toolcrab_launcher::ui::contract::LauncherUi;
 use toolcrab_platform::UserFolders;
@@ -50,8 +50,8 @@ impl Disk for CountedDisk {
         RealDisk.is_refused(folder)
     }
 
-    fn walk(&self, root: &Root, room: usize) -> io::Result<Walk> {
-        RealDisk.walk(root, room)
+    fn walk(&self, root: &Root, room: usize, before_listing: BeforeListing) -> io::Result<Walk> {
+        RealDisk.walk(root, room, before_listing)
     }
 }
 

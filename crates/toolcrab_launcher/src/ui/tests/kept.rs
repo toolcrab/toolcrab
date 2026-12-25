@@ -180,3 +180,66 @@ fn kept_text_is_forgotten_when_the_user_searches_on(cx: &mut TestAppContext) {
     rig.rig.reopen();
     rig.assert_search("", Filter::All);
 }
+
+impl FileRig {
+    /// What a panel does with the section before a press outside or a loss of the keyboard closes it.
+    fn leave(&mut self) {
+        let view = self.rig.view.clone().into();
+        (self.rig.window).update(|_, cx| super::super::contract::keep_search_of(&view, cx));
+    }
+}
+
+#[gpui::test]
+fn kept_text_of_a_panel_that_closed_during_the_first_reading(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-kept-reading", &[("a", "Mail")], true, true, cx);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("invoice");
+    let model = rig.rig.model.clone();
+    let is_first =
+        |rig: &mut FileRig| (rig.rig.window).read(|cx| model.read(cx).has_first_reading());
+    assert!(is_first(&mut rig));
+    rig.leave();
+    let _first = rig.open_another_window();
+    rig.assert_search("invoice", Filter::Files);
+
+    // Closed by Esc: the panel asks for nothing.
+    let _second = rig.open_another_window();
+    rig.assert_search("", Filter::All);
+
+    rig.rig.window.simulate_input("invoice");
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait("the end of the first reading", |rig| !is_first(rig));
+    rig.leave();
+    let _third = rig.open_another_window();
+    rig.assert_search("", Filter::All);
+}
+
+#[gpui::test]
+fn a_question_is_told_at_once_and_never_without_a_model_or_the_search(cx: &mut TestAppContext) {
+    use super::super::contract::{LauncherUi, may_be_asking};
+    let mut rig = FileRig::open("launcher-asking", &[("a", "Mail")], false, false, cx);
+    let docs = rig.dir.join("docs");
+    rig.disk.set(|world| {
+        world.guarded = vec![docs.clone()];
+        world.stuck_listings = vec!["docs"];
+    });
+    let asks = |rig: &mut FileRig| rig.rig.window.read(may_be_asking);
+    assert!(!asks(&mut rig), "no model");
+    let model = rig.rig.model.clone();
+    let files = rig.rig.window.read(|cx| model.read(cx).files.clone());
+    rig.rig
+        .window
+        .update(|_, cx| cx.set_global(LauncherUi(model)));
+    files.refresh();
+    assert!(!asks(&mut rig), "the search is off");
+
+    files.set_folders(true, vec![docs]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while rig.disk.get(|world| world.listings.is_empty()) {
+        assert!(std::time::Instant::now() < deadline, "no first listing");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(asks(&mut rig), "before the model has looked again");
+    rig.disk.set(|world| world.stuck_listings.clear());
+    rig.wait("the answer", |rig| !asks(rig));
+}

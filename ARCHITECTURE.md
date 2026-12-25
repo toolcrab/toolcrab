@@ -487,7 +487,11 @@ Invariants:
   closes them. The island does not open on hover while another of them is open.
 - The popover and the launcher window are the same kind of window: `panel_window.rs`
   (`OpenPanel`) opens it, `panel_closing.rs` (`ClosingWatch`) closes it when it loses focus or a
-  press lands outside it.
+  press lands outside it. Neither closes it while macOS may be asking about a folder
+  (`contract::may_be_asking`): the question takes the keyboard, and its buttons are outside the
+  panel. After the answer the panel takes the keyboard back once, unless another app came to the
+  front, and the next loss or press outside closes it. When the watch closes a panel during the
+  first reading of a folder all the same, the launcher keeps the typed text for the next opening.
 - The popover, island and launcher window are non-activating, so they never bring the main
   window forward.
 - Home's user name is drawn, never stored.
@@ -737,6 +741,11 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one
   after the chips spins and does nothing meanwhile. While a folder is in its first reading and
   nothing matches, Files says that the folders are being read.
+- **The question of macOS** (`files/asking.rs`). macOS asks at the first listing of a guarded
+  folder and holds that call until the user answered. So a walk lists such a folder once by itself
+  (`Files::list_first`) before the crate does, and only that call counts as a question that may
+  stand (`Files::may_be_asking`), for at most 2 minutes: from before it, because the keyboard is
+  gone the moment it blocks, and not over the reading of what is in the folder.
 - **Refused folders** (`ui/refused.rs`). Under All and Files, whatever the text, a notice above the
   list names the folders macOS does not let Toolcrab read and opens System Settings. A folder
   inside a guarded one (Desktop, Documents, Downloads) goes by the name of that one, as macOS lists

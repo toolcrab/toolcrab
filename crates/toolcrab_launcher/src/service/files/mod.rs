@@ -1,6 +1,7 @@
 //! The names, dates and sizes of the files in the folders the user chose. In memory only: nothing
 //! here is written to the disk, and no file is opened.
 
+mod asking;
 pub mod find;
 pub mod kind;
 pub mod preview;

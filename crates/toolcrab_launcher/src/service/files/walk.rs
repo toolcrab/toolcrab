@@ -58,6 +58,10 @@ pub enum Outcome {
     Failed(FolderState),
 }
 
+/// Called on a thread of the walk with the root and with each guarded folder below it, right before
+/// it is listed; may block for ever.
+pub type BeforeListing = Arc<dyn Fn(&Path) + Send + Sync>;
+
 /// A running walk. Dropping it cancels it.
 ///
 /// Its threads are never joined, because a dead network share can hold them for ever. Whatever
@@ -155,9 +159,15 @@ impl Walk {
     /// [`Walk::wait`] soon: the walk pauses when a few thousand entries wait. `guarded` are the
     /// folders for which the system asks the user, wherever they are. An error means that the
     /// system gave no thread.
-    pub fn start(root: &Root, room: usize, guarded: Vec<PathBuf>) -> io::Result<Self> {
+    pub fn start(
+        root: &Root,
+        room: usize,
+        guarded: Vec<PathBuf>,
+        before_listing: BeforeListing,
+    ) -> io::Result<Self> {
         let skip = root.skip.clone();
         Self::start_with(root.path.clone(), room, move |finder| {
+            let _ = finder.before_listing.set(before_listing);
             read_folders(finder, skip, Stat::REAL, &guarded);
         })
     }
@@ -170,10 +180,12 @@ impl Walk {
         root: &Root,
         room: usize,
         guarded: Vec<PathBuf>,
+        before_listing: BeforeListing,
         hold: impl FnOnce() -> (u64, usize, Vec<PathBuf>) + Send + 'static,
     ) -> io::Result<Self> {
         let skip = root.skip.clone();
         Self::start_with(root.path.clone(), room, move |finder| {
+            let _ = finder.before_listing.set(before_listing);
             let (device, lost, refused) = hold();
             let _ = finder.shared.device.set(device);
             finder.shared.lost.store(lost, Ordering::Relaxed);
@@ -206,6 +218,7 @@ impl Walk {
             root: root.clone(),
             batch: Mutex::default(),
             sender,
+            before_listing: OnceLock::new(),
             root_error: OnceLock::new(),
             first_error: OnceLock::new(),
         });
@@ -342,6 +355,8 @@ struct Finder {
     root: PathBuf,
     batch: Mutex<Vec<Found>>,
     sender: SyncSender<Message>,
+    /// None in tests of the walk alone.
+    before_listing: OnceLock<BeforeListing>,
     root_error: OnceLock<FolderState>,
     first_error: OnceLock<FolderState>,
 }
@@ -369,7 +384,24 @@ impl Finder {
         if rule.is_none_or(SkipRule::keeps_entry) {
             self.found(Found::new(item.path().to_path_buf(), &metadata, rule));
         }
-        rule.is_none() && metadata.is_dir()
+        let enters = rule.is_none() && metadata.is_dir();
+        // Here and not at the listing by the crate: between the two the folder waits in a queue,
+        // for as long as other folders are read.
+        if enters && self.is_guarded(item.path()) {
+            self.before_listing(item.path());
+        }
+        enters
+    }
+
+    fn before_listing(&self, folder: &Path) {
+        if let Some(before_listing) = self.before_listing.get() {
+            before_listing(folder);
+        }
+    }
+
+    fn is_guarded(&self, folder: &Path) -> bool {
+        let mut guarded = self.shared.guarded.get().into_iter().flatten();
+        guarded.any(|(guarded, _)| guarded == folder)
     }
 
     fn found(&self, found: Found) {
@@ -468,6 +500,7 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat, guarded: &[Pa
         let finder = finder.clone();
         move |item: &DirEntry| finder.item(item, &skip, stat, &mounts)
     };
+    finder.before_listing(&finder.root);
     WalkBuilder::new(&finder.root)
         // Hidden items are left to `SkipRules`: the crate would log their paths.
         .standard_filters(false)
@@ -562,7 +595,7 @@ mod tests {
             network: false,
             skip: SkipRules::new(Os::Mac, None),
         };
-        Walk::start(&root, room, Vec::new()).unwrap()
+        Walk::start(&root, room, Vec::new(), Arc::new(|_| {})).unwrap()
     }
 
     fn walk(path: &Path, room: usize) -> Outcome {

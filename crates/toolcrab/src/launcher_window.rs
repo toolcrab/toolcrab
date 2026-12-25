@@ -13,7 +13,7 @@ use toolcrab_launcher::ID;
 use toolcrab_platform::{Display, LocalRect, ScreenRect, display_under};
 use toolcrab_ui::{Presentation, Section, host, opener, tokens};
 
-use crate::panel_closing::ClosingWatch;
+use crate::panel_closing::{ClosingWatch, PanelRules, keep_search};
 use crate::panel_window::{self, OpenPanel};
 use crate::{Features, capture, island, popover, theme};
 
@@ -160,7 +160,17 @@ struct LauncherWindow {
 impl LauncherWindow {
     fn new(frame: ScreenRect, window: &mut Window, cx: &mut Context<Self>) -> Self {
         opener::note_shown(window, cx);
-        let closing = ClosingWatch::new("launcher window", frame, None, |_| None, window, cx);
+        let closing = ClosingWatch::new(
+            "launcher window",
+            frame,
+            None,
+            PanelRules::new(
+                |_| None,
+                |panel: &Self, cx| keep_search(panel.section.as_ref(), cx),
+            ),
+            window,
+            cx,
+        );
         let section = popover::build_sections(
             &[ID],
             Presentation::Centre,

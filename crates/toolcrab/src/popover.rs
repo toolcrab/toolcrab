@@ -20,7 +20,7 @@ use toolcrab_ui::{
     CloseSection, Lucide, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
 };
 
-use crate::panel_closing::ClosingWatch;
+use crate::panel_closing::{ClosingWatch, PanelRules, keep_search};
 use crate::panel_window::{self, OpenPanel};
 use crate::settings_window::{SettingsPage, page_for_feature};
 use crate::{Features, main_window, quick, settings, theme};
@@ -330,7 +330,9 @@ impl Popover {
             "popover",
             frames.0,
             frames.1,
-            crate::tray::tray_anchor,
+            PanelRules::new(crate::tray::tray_anchor, |popover: &Self, cx| {
+                keep_search(popover.sections.get(popover.active), cx)
+            }),
             window,
             cx,
         );
