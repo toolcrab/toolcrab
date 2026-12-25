@@ -212,6 +212,20 @@ fn dispatch_as(
     call: Option<Call>,
     cx: &mut App,
 ) -> Result<Value, CommandError> {
+    match caller {
+        Caller::Cli => run_as(command, caller, call, cx),
+        Caller::Mcp => {
+            toolcrab_ui::opener::run_for_agent(cx, |cx| run_as(command, caller, call, cx))
+        }
+    }
+}
+
+fn run_as(
+    command: Command,
+    caller: Caller,
+    call: Option<Call>,
+    cx: &mut App,
+) -> Result<Value, CommandError> {
     if command.name == COMMANDS_COMMAND {
         let mut list = cx.global_mut::<Features>().0.dispatch(command)?;
         if let Value::Array(items) = &mut list {

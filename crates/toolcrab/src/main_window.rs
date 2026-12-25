@@ -189,7 +189,10 @@ pub fn raise_or_open(cx: &mut App) {
     if let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned() {
         cx.activate(true);
         if window
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                toolcrab_ui::opener::note_shown(window, cx);
+            })
             .is_ok()
         {
             close_overlays(cx);
@@ -469,6 +472,7 @@ impl MainWindow {
 
     /// Shows `request` and gives a shown tool keyboard focus.
     fn go(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        toolcrab_ui::opener::note_shown(window, cx);
         if self.nav.mode == Mode::Settings {
             self.nav.page = self.shown_page.get();
         }

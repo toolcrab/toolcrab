@@ -144,7 +144,8 @@ hotkey = "ctrl+opt+cmd+a"      # opens or closes the launcher window in the cent
 files = false                  # search the names of the files in the folders below; while
                                # it is off no folder is read. Absent (the default): off until
                                # the launcher is first opened, which turns it on. An opening
-                               # never turns on a written false
+                               # never turns on a written false, and one by an agent chooses
+                               # nothing: neither this nor the folders
 folders = ["/Users/me/Documents"]   # those folders, as absolute paths, with the folders
                                # inside them; a network disk inside one needs an entry of
                                # its own. Absent (the default): the next opening of the

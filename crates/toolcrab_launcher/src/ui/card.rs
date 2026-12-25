@@ -1,4 +1,4 @@
-//! The user's own folders for the file search. The first opening of the launcher chooses them all
+//! The user's own folders for the file search. The first opening by the user chooses them all
 //! (`take_offered`). While none is chosen, as after the user removed them, a card offers them with
 //! check marks, and one button chooses them; until that click nothing is stored and no folder is
 //! listed. Only folders that exist are offered: each start asks the disk (`offer_existing`).
@@ -13,7 +13,7 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Disableable, v_flex};
 use serde_json::json;
 use toolcrab_platform::UserFolders;
-use toolcrab_ui::{host, i18n, key, tokens};
+use toolcrab_ui::{host, i18n, key, opener, tokens};
 
 use super::folders::with_added;
 use super::logic::{self, Row};
@@ -76,7 +76,7 @@ pub(super) fn name(folder: &Path) -> String {
 
 impl LauncherModel {
     /// Offers `folders` on the card, but for one that the setting cannot hold.
-    pub(super) fn offer_folders(&mut self, folders: &UserFolders) {
+    pub fn offer_folders(&mut self, folders: &UserFolders) {
         let all = folders.all().into_iter().map(Path::to_path_buf).collect();
         self.offered = with_added(&[], all).unwrap_or_default();
     }
@@ -99,6 +99,17 @@ pub(super) fn offer_existing(model: &Entity<LauncherModel>, folders: UserFolders
 }
 
 impl LauncherSection {
+    /// Chooses the offered folders, once in each opening and only when the user asked for it: an
+    /// opening by an agent waits until the user asks for the section too.
+    pub(super) fn choose_for_user(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if opener::shown_by_agent(window, cx) || !std::mem::take(&mut self.awaits_user) {
+            return;
+        }
+        // Stored outside of an update of the view: the host may look at any section.
+        let model = self.model.clone();
+        cx.defer(move |cx| take_offered(&model, cx));
+    }
+
     /// Counts the card's folders and the lines of its text at the section's width.
     pub(super) fn measure_card(&mut self, window: &mut Window, cx: &App) {
         if !self.file_state.wants_folders() {
@@ -230,15 +241,19 @@ fn folders_to_store(section: &LauncherSection, cx: &App) -> Option<Vec<PathBuf>>
 }
 
 /// Whether the user has decided neither: `launcher.folders` is not in the config, whatever it would
-/// hold, and `launcher.files` is not there as off.
+/// hold, and `launcher.files` is not there as off. False while the config could not be read, as it may
+/// hold the user's choice.
 pub(super) fn is_undecided(cx: &App) -> bool {
+    if host::config_unread(cx) {
+        return false;
+    }
     let settings = host::settings(cx);
     let is_off = settings.has_key(ID, "files") && !host::section::<LauncherSettings>(cx, ID).files;
     !is_off && !settings.has_key(ID, "folders")
 }
 
 /// Chooses the folders `model` offers and turns the file search on, while `is_undecided`. For
-/// an opening of the launcher and for the switch; the system may ask the user about each folder then.
+/// an opening of the launcher by the user and for the switch; the system may ask the user about each folder then.
 pub(super) fn take_offered(model: &Entity<LauncherModel>, cx: &mut App) {
     if !is_undecided(cx) {
         return;

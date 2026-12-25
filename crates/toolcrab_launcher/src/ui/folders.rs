@@ -170,7 +170,7 @@ fn take_answer(answer: anyhow::Result<Option<Vec<PathBuf>>>, cx: &mut App) {
 /// Names the folders that the first opening of the launcher will choose; `None` when it will choose
 /// none.
 fn upcoming(cx: &App) -> Option<String> {
-    if host::config_unread(cx) || !is_undecided(cx) {
+    if !is_undecided(cx) {
         return None;
     }
     let folders = offered(cx);

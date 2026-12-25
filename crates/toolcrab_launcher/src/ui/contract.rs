@@ -494,6 +494,14 @@ mod tests {
             offer(&known, cx);
             open(cx);
             assert_eq!(now(cx), (false, None), "switched off by the user");
+
+            // The user's own list may be in the file.
+            cx.set_global(TestSettings(Settings::default()));
+            cx.global_mut::<host::Host>().config_unread = |_| true;
+            turn(true, cx);
+            assert_eq!(now(cx), (true, None), "the config is not known");
+            turn(false, cx);
+            cx.global_mut::<host::Host>().config_unread = |_| false;
             turn(true, cx);
             assert_eq!(now(cx), (true, offered.clone()));
         });

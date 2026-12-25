@@ -11,7 +11,7 @@ use gpui::{App, Context, FocusHandle, Global, KeyBinding, Subscription, Window, 
 use gpui_component::{ActiveTheme, v_flex};
 use toolcrab_launcher::ID;
 use toolcrab_platform::{Display, LocalRect, ScreenRect, display_under};
-use toolcrab_ui::{Presentation, Section, host, tokens};
+use toolcrab_ui::{Presentation, Section, host, opener, tokens};
 
 use crate::panel_closing::ClosingWatch;
 use crate::panel_window::{self, OpenPanel};
@@ -84,7 +84,14 @@ pub fn toggle(cx: &mut App) {
 /// Opens the window in place of the popover and the island, unless it is open or the launcher
 /// is off.
 pub fn open(cx: &mut App) {
-    if is_open(cx) || !host::is_running(cx, ID) {
+    if !host::is_running(cx, ID) {
+        return;
+    }
+    if is_open(cx) {
+        let opened = cx.global::<Opened>().0.as_ref();
+        if let Some(window) = opened.map(|opened| opened.window) {
+            let _ = window.update(cx, |_, window, cx| opener::note_shown(window, cx));
+        }
         return;
     }
     popover::close(cx);
@@ -152,6 +159,7 @@ struct LauncherWindow {
 
 impl LauncherWindow {
     fn new(frame: ScreenRect, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        opener::note_shown(window, cx);
         let closing = ClosingWatch::new("launcher window", frame, None, |_| None, window, cx);
         let section = popover::build_sections(
             &[ID],

@@ -413,6 +413,52 @@ fn the_first_opening_chooses_the_offered_folders_and_all_finds_their_files(
     assert_eq!(stored(&mut rig.rig).len(), 2, "only once");
 }
 
+/// The window comes to show the section for an agent, or for the user.
+fn note_opener(rig: &mut FileRig, by_agent: bool) {
+    use toolcrab_ui::opener::{note_shown, run_for_agent};
+    rig.rig.window.update(|window, cx| match by_agent {
+        true => run_for_agent(cx, |cx| note_shown(window, cx)),
+        false => note_shown(window, cx),
+    });
+    rig.rig.window.run_until_parked();
+}
+
+#[gpui::test]
+fn an_opening_by_an_agent_chooses_nothing_and_the_next_by_the_user_does(cx: &mut TestAppContext) {
+    let (mut rig, dir) = with_reports("launcher-card-agent", cx);
+    resize(&mut rig.rig, 308.0);
+    rig.settle_disk();
+    let before = calls(&rig);
+    note_opener(&mut rig, true);
+    for _ in 0..2 {
+        rig.rig.reopen();
+        rig.apply();
+        rig.settle_disk();
+        assert!(stored(&mut rig.rig).is_empty());
+        assert_eq!(calls(&rig), before, "no folder is read");
+        assert_eq!(rig.file_state(), FileState::NotSetUp);
+    }
+    rig.rig.click_chip(Filter::Files);
+    assert!(has_card(&mut rig.rig));
+    assert!(stored(&mut rig.rig).is_empty());
+
+    note_opener(&mut rig, false);
+    rig.rig.reopen();
+    assert_eq!(stored(&mut rig.rig), choice(&dir, &NAMES));
+    rig.apply();
+    rig.wait("the reading", |rig| rig.file_state() == FileState::Ready);
+}
+
+#[gpui::test]
+fn a_section_left_open_by_an_agent_chooses_once_the_user_asks_for_it(cx: &mut TestAppContext) {
+    let (mut rig, dir) = with_reports("launcher-card-agent-left", cx);
+    note_opener(&mut rig, true);
+    rig.rig.reopen();
+    assert!(stored(&mut rig.rig).is_empty());
+    note_opener(&mut rig, false);
+    assert_eq!(stored(&mut rig.rig), choice(&dir, &NAMES));
+}
+
 #[gpui::test]
 fn an_opening_leaves_what_the_user_wrote_and_an_unread_config(cx: &mut TestAppContext) {
     let (mut rig, dir) = with_reports("launcher-card-written", cx);

@@ -541,6 +541,8 @@ pub struct LauncherSection {
     /// The state gpui keeps while the section is drawn frame after frame; another one tells
     /// that the section was opened, also by the pointer or by going back to its tab.
     shown: Option<EntityId>,
+    /// Whether this opening has not chosen the offered folders yet (`choose_for_user`).
+    awaits_user: bool,
     /// The tiles held after the last open or action, after the user asked for the files of a time
     /// or a mass or pressed a chip of what was understood, or after the list or the notice above it
     /// changed by itself.
@@ -674,6 +676,7 @@ impl LauncherSection {
             chip_rows: logic::chip_rows(&widths, tokens::GAP, width),
             width: Rc::new(Cell::new(width)),
             shown: None,
+            awaits_user: false,
             guard: Guard::default(),
             can_drag_out: toolcrab_platform::capabilities().drag_out.usable(),
             drag: WeakEntity::new_invalid(),
@@ -1448,14 +1451,7 @@ impl Render for LauncherSection {
         if self.shown.replace(shown.entity_id()) != Some(shown.entity_id()) {
             self.model.read(cx).launcher.refresh();
             self.model.read(cx).refresh_old_folders();
-            // Stored outside of an update of the view: the host may look at any section.
-            let model = self.model.clone();
-            cx.defer(move |cx| {
-                // Else the settings in use are not the user's.
-                if !host::config_unread(cx) {
-                    card::take_offered(&model, cx);
-                }
-            });
+            self.awaits_user = true;
             self.filter = Filter::default();
             self.refused_seen = None;
             self.read_field(cx);
@@ -1472,6 +1468,7 @@ impl Render for LauncherSection {
             // For the island, as below.
             window.request_animation_frame();
         }
+        self.choose_for_user(window, cx);
         self.take_phrase(window, cx);
         self.measure_phrase(window, cx);
         let mic = self.phrase.mic(cx);

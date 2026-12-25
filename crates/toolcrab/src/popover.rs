@@ -193,6 +193,16 @@ pub fn shown_section(cx: &App) -> Option<&'static str> {
     view.ids().get(view.active).copied()
 }
 
+/// The open popover was asked for again and stays as it is.
+pub fn asked_again(cx: &mut App) {
+    let open = cx.try_global::<PopoverUi>().and_then(|ui| ui.0.as_ref());
+    if let Some(window) = open.map(|open| open.window) {
+        let _ = window.update(cx, |_, window, cx| {
+            toolcrab_ui::opener::note_shown(window, cx)
+        });
+    }
+}
+
 /// Closes the popover if it is open (another panel or the tray menu is opening).
 pub fn close(cx: &mut App) {
     if let Some(open) = take_popover(cx) {
@@ -406,6 +416,7 @@ impl Popover {
     /// Shows section `index` and gives it focus. Only swaps which existing view is drawn; the
     /// window keeps its size.
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        toolcrab_ui::opener::note_shown(window, cx);
         // A section that takes no focus (or the old section's now-hidden handle) would leave
         // nothing drawn focused, and the popover's keys need a focused element inside it.
         window.focus(&self.focus, cx);

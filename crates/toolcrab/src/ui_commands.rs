@@ -334,6 +334,8 @@ pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, Comm
             // The tray click toggles: it only runs when it opens or switches the tab.
             if !open || wanted.is_some_and(|wanted| shown != Some(wanted)) {
                 popover::toggle_app(crate::tray::tray_anchor(cx), wanted, cx);
+            } else {
+                popover::asked_again(cx);
             }
             Ok(json!({ "open": popover::is_open(cx), "section": popover::shown_section(cx) }))
         }
