@@ -691,7 +691,8 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   with a new text or filter or a new opening. It stays when the keyboard leaves a bar: a press takes
   the keyboard to the field, and a bar that moved before the release would lose the click. As a row
   it leaves a vertical turn of the wheel to the list. The list keeps one row built for the keyboard,
-  that of a heading, of the strip or of what was understood (`follow_row_focus`).
+  that of a heading, of the strip, of what was understood or of the card that offers folders; when
+  a heading or that card leaves the list with the keyboard, the field gets it (`follow_row_focus`).
 - **The selection after narrowing.** Under All a bar, a heading of a time or a mass selects the first
   of its files (`sort_narrowed`), also when the files come only with the answer, unless the user
   moved the selection before. The list does not move while the rows from the strip to that file are
@@ -752,7 +753,8 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   has not told yet, nothing is stored and a later opening tries again. While the list is absent, or
   empty with the search on, Files
   shows a card with the same folders, and so does All, as its last row, for a text that asks for
-  files (`logic::shows_card`). Until its button is pressed it stores nothing and no folder
+  files (`logic::shows_card`); under All only with at least one folder to offer and while no file is
+  listed. Until its button is pressed it stores nothing and no folder
   is read; then it stores the checked folders first and `files` after them. The Settings
   page (`ui/folders.rs`) has the switch, each folder with its state, a Stop for a first reading, Add
   folder, remove and Refresh. While an opening would still choose the folders, the page names them.

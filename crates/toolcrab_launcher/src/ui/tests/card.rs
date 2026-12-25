@@ -397,6 +397,95 @@ fn under_all_the_card_is_the_last_row_for_a_text_that_asks_for_files(cx: &mut Te
     }
 }
 
+/// Presses Tab until the control of the card at `place`, counted from its first check box, has the
+/// keyboard.
+#[track_caller]
+fn tab_into_card(rig: &mut Rig, place: usize) {
+    let card = rig.window.read(|cx| rig.view.read(cx).card_focus.clone());
+    for _ in 0..30 {
+        rig.keys("tab");
+        let window = &mut rig.window;
+        if window.update(|window, cx| card.contains_focused(window, cx)) {
+            return rig.keys(&"tab ".repeat(place));
+        }
+    }
+    panic!("Tab does not reach the card");
+}
+
+#[gpui::test]
+fn escape_in_the_card_under_all_gives_the_field_the_keyboard(cx: &mut TestAppContext) {
+    let mut rig = Rig::ready("launcher-card-escape", Presentation::Window, cx);
+    offer(&mut rig, Some(Path::new(ROOT)));
+    write(&mut rig, &[("files", json!(false))]);
+    resize(&mut rig, 308.0);
+    // A check box, the button that stores and the one to the settings.
+    for (i, place) in [0, 3, 4].into_iter().enumerate() {
+        rig.window.simulate_input("report");
+        assert!(has_card(&mut rig), "{place}");
+        tab_into_card(&mut rig, place);
+        assert!(!rig.field_focused(), "{place}");
+        rig.keys("escape");
+        assert_eq!(rig.state().0, "", "{place}");
+        assert!(!has_card(&mut rig) && rig.field_focused(), "{place}");
+        rig.window.simulate_input("z");
+        assert_eq!(rig.state().0, "z", "{place}");
+        rig.keys("escape");
+        assert_eq!(rig.closed.get(), i, "{place}");
+        rig.keys("escape");
+        assert_eq!(rig.closed.get(), i + 1, "{place}");
+    }
+    assert!(stored(&mut rig).is_empty() && pages(&mut rig).is_empty());
+}
+
+#[gpui::test]
+fn the_card_keeps_the_keyboard_when_it_is_scrolled_out_of_view(cx: &mut TestAppContext) {
+    let apps: Vec<(&'static str, &'static str)> = ('a'..='z')
+        .map(|id| (&*id.to_string().leak(), "Report"))
+        .collect();
+    let mut files = FileRig::open("launcher-card-scrolled", &apps, false, false, cx);
+    offer(&mut files.rig, Some(Path::new(ROOT)));
+    write(&mut files.rig, &[("files", json!(false))]);
+    files.apply();
+    let rig = &mut files.rig;
+    rig.window.simulate_resize(size(px(308.0), px(400.0)));
+    rig.window.simulate_input("report");
+    let scroll = |rig: &mut Rig, to_card: bool| {
+        let view = rig.view.clone();
+        rig.window.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                match to_card {
+                    true => view.rows.reveal(view.rows.len() - 1),
+                    false => view.rows.to_top(),
+                }
+                cx.notify();
+            })
+        });
+        rig.window.run_until_parked();
+    };
+    scroll(rig, true);
+    tab_into_card(rig, 0);
+    for _ in 0..2 {
+        scroll(rig, false);
+    }
+    let card = drawn(rig, CARD);
+    assert!(card.is_none_or(|card| card.top() >= px(400.0)), "{card:?}");
+    rig.keys("escape");
+    assert_eq!(rig.state().0, "");
+    assert!(rig.field_focused());
+}
+
+#[gpui::test]
+fn a_chip_keeps_the_keyboard_when_the_card_goes(cx: &mut TestAppContext) {
+    let mut rig = Rig::ready("launcher-card-chip", Presentation::Window, cx);
+    offer(&mut rig, Some(Path::new(ROOT)));
+    write(&mut rig, &[("files", json!(false))]);
+    rig.window.simulate_input("report");
+    rig.keys("tab");
+    assert!(has_card(&mut rig) && !rig.field_focused());
+    rig.keys("escape");
+    assert!(!has_card(&mut rig) && !rig.field_focused());
+}
+
 #[gpui::test]
 fn under_all_a_click_on_the_card_finds_the_file_of_the_typed_text(cx: &mut TestAppContext) {
     let (mut rig, dir) = with_reports("launcher-card-all-click", cx);
@@ -437,7 +526,7 @@ fn the_section_is_as_high_as_its_rows_with_the_card_under_all(cx: &mut TestAppCo
         rig.set(true, &[]);
         assert_eq!(first(&mut rig), before, "{width}");
         assert_eq!(rig.view(|view| view.height()), before, "drawn at {width}");
-        for text in ["mail", "qqq"] {
+        for text in ["mail", "qqq", "pdf report"] {
             rig.rig.window.simulate_input(text);
             rig.wait(text, |rig| drawn(&mut rig.rig, CARD).is_some());
             let height = rig.view(|view| view.height());
@@ -448,6 +537,66 @@ fn the_section_is_as_high_as_its_rows_with_the_card_under_all(cx: &mut TestAppCo
             rig.rig.keys("escape");
         }
     }
+}
+
+#[gpui::test]
+fn under_all_the_card_waits_for_a_folder_to_offer(cx: &mut TestAppContext) {
+    for (shown, width) in [(Presentation::Window, 308.0), (Presentation::Centre, 616.0)] {
+        let name = format!("launcher-card-all-late-{width}");
+        let mut rig = FileRig::open_as(&name, &[("a", "Report")], false, false, shown, cx);
+        offer(&mut rig.rig, None);
+        rig.set(true, &[]);
+        resize(&mut rig.rig, width);
+        rig.rig.window.simulate_input("report");
+        rig.settle();
+        assert_eq!(rig.file_state(), FileState::NoFolders);
+        let rows = |rig: &mut FileRig| rig.view(|view| view.rows.keys().to_vec());
+        assert_eq!(rows(&mut rig), [Row::Tiles(0..1)], "{width}");
+        let before = rig.view(|view| view.height());
+
+        let folders = NAMES.map(|name| {
+            let folder = rig.dir.join("home").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            Some(folder)
+        });
+        let [desktop, documents, downloads] = folders;
+        let folders = UserFolders {
+            desktop,
+            documents,
+            downloads,
+        };
+        let model = rig.rig.model.clone();
+        let window = &mut rig.rig.window;
+        window.update(|_, cx| crate::ui::card::offer_existing(&model, folders, cx));
+        rig.wait("the card", |rig| drawn(&mut rig.rig, CARD).is_some());
+        let card = rig.view(|view| view.card.row());
+        assert!(matches!(card, Row::Card { folders: 3, .. }), "{card:?}");
+        assert_eq!(rows(&mut rig), [Row::Tiles(0..1), card], "{width}");
+        let height = rig.view(|view| view.height());
+        let card = drawn(&mut rig.rig, CARD).unwrap();
+        assert!(height >= before + f32::from(card.size.height), "{width}");
+        assert_eq!(card.bottom(), px(height), "{width}");
+    }
+}
+
+#[gpui::test]
+fn under_all_no_card_stands_under_files_that_are_still_listed(cx: &mut TestAppContext) {
+    let (mut rig, dir) = with_reports("launcher-card-all-listed", cx);
+    let folders = NAMES.map(|name| dir.join(name));
+    let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
+    rig.set(true, &folders);
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| rig.titles().len() == NAMES.len());
+
+    rig.set(true, &[]);
+    rig.settle();
+    assert_eq!(rig.file_state(), FileState::NoFolders);
+    assert_eq!(rig.titles().len(), NAMES.len(), "they stay for now");
+    assert!(!has_card(&mut rig.rig));
+
+    rig.rig.window.simulate_input(" d");
+    rig.wait("the card", |rig| has_card(&mut rig.rig));
+    assert!(rig.titles().is_empty());
 }
 
 /// A section whose services run, with a config that says nothing of files; the folders `NAMES`,

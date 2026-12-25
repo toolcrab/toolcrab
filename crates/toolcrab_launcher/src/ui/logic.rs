@@ -921,13 +921,14 @@ pub fn state_line(
     }
 }
 
-/// Whether the card that offers folders to search shows with this many `tiles`: under Files in the
-/// place of the line, under All below everything else once the text asks for files.
-pub fn shows_card(files: FileState, asked: &Asked, tiles: usize) -> bool {
+/// Whether the card that offers folders to search shows with these `tiles`: under Files in the
+/// place of the line, under All below everything else once the text asks for files, but only with
+/// one of the `offered` folders on it and no file above it.
+pub fn shows_card(files: FileState, asked: &Asked, tiles: &[Tile], offered: usize) -> bool {
     files.wants_folders()
         && match asked.filter {
-            Filter::Files => tiles == 0,
-            Filter::All => asked.asks_files(),
+            Filter::Files => tiles.is_empty(),
+            Filter::All => asked.asks_files() && offered > 0 && !tiles.iter().any(Tile::is_file),
             Filter::Apps | Filter::Actions => false,
         }
 }
@@ -3410,6 +3411,8 @@ mod tests {
     fn the_card_stands_for_the_line_of_files_and_last_under_all_for_a_text_that_asks_for_files() {
         use FileState::*;
         let listed = scanned(&[]);
+        let app = group(Group::Matches, &["a"]);
+        let file = [file_tile(&file("a", "a"))];
         for files in [NotSetUp, Off, NoFolders, Reading, Ready] {
             for filter in Filter::ALL {
                 let wants = matches!(files, NotSetUp | NoFolders);
@@ -3418,9 +3421,12 @@ mod tests {
                     let asked = Asked::plain(filter, query);
                     let is_of_files = wants && filter == Filter::Files;
                     let is_under_all = wants && filter == Filter::All && query.len() > 1;
-                    let shown = |tiles| shows_card(files, &asked, tiles);
-                    assert_eq!(shown(0), is_of_files || is_under_all, "{at}");
-                    assert_eq!(shown(1), is_under_all, "{at}");
+                    let shown = |tiles: &[Tile], offered| shows_card(files, &asked, tiles, offered);
+
+                    assert_eq!(shown(&[], 1), is_of_files || is_under_all, "{at}");
+                    assert_eq!(shown(&[], 0), is_of_files, "{at}: nothing to offer");
+                    assert_eq!(shown(&app, 1), is_under_all, "{at}");
+                    assert!(!shown(&app, 0) && !shown(&file, 1), "{at}");
                     let line = state_line(&listed, files, filter, query, 0);
                     assert_eq!(line.is_none(), is_of_files, "{at}");
                 }

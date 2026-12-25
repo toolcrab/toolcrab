@@ -557,6 +557,8 @@ pub struct LauncherSection {
     refused_seen: Option<Vec<std::path::PathBuf>>,
     /// The focus of the notice's buttons: to the system's settings, and to stop the search.
     refused_focus: [FocusHandle; 2],
+    /// Of the whole card that offers folders; the keyboard is in one of its controls.
+    card_focus: FocusHandle,
     picture: picture::PanePicture,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
@@ -711,6 +713,7 @@ impl LauncherSection {
             refused_content,
             refused_seen: None,
             refused_focus: [cx.focus_handle(), cx.focus_handle()],
+            card_focus: cx.focus_handle(),
             picture: Default::default(),
             tiles: Vec::new(),
             selected: 0,
@@ -977,7 +980,6 @@ impl LauncherSection {
     }
 
     fn lay_out(&mut self) {
-        let count = self.tiles.len();
         let asked = &self.asked;
         let files = match self.file_state {
             // A file that is not found may be in a folder that is still read.
@@ -996,7 +998,7 @@ impl LauncherSection {
                 lines: self.searched_lines,
             });
         }
-        if logic::shows_card(files, asked, count) {
+        if logic::shows_card(files, asked, &self.tiles, self.card.folders) {
             rows.push(self.card.row());
         }
         self.rows.sync(rows);

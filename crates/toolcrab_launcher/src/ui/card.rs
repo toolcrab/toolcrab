@@ -47,7 +47,7 @@ pub(super) struct Card {
     /// The offered folders whose check mark the user took away.
     unchecked: HashSet<PathBuf>,
     /// How many folders are offered and how many lines the text takes, as last measured.
-    folders: usize,
+    pub(super) folders: usize,
     lines: usize,
 }
 
@@ -158,6 +158,7 @@ impl LauncherSection {
             });
         let card = v_flex()
             .debug_selector(|| "launcher-card".into())
+            .track_focus(&self.card_focus)
             .w_full()
             .h(px(height(offered.len(), lines)))
             .flex_none()

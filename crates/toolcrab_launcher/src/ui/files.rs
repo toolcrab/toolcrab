@@ -483,9 +483,9 @@ impl LauncherSection {
         focus
     }
 
-    /// Keeps the row whose heading, bar or chip has the keyboard built when it is scrolled out of
-    /// view; when the heading left the list, the field gets the keyboard. Else no key would reach
-    /// the section. To be called after [`Self::follow_strip`] and
+    /// Keeps the row whose heading, bar, chip or card has the keyboard built when it is scrolled out
+    /// of view; when the heading or the card left the list, the field gets the keyboard. Else no key
+    /// would reach the section. To be called after [`Self::follow_strip`] and
     /// [`Self::follow_understood_focus`], which see to a bar and a chip that went.
     pub(super) fn follow_row_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let headings = self.heading_focus.iter();
@@ -493,14 +493,16 @@ impl LauncherSection {
         let bars = self.bar_focus.iter().map(|(_, focus)| (Row::Strip, focus));
         let chips = self.understood_focus.iter();
         let chips = chips.map(|focus| (Row::Understood, focus));
+        let card = std::iter::once((self.card.row(), &self.card_focus));
         let focused = headings
             .chain(chips)
             .chain(bars)
-            .find(|(_, focus)| focus.is_focused(window));
+            .chain(card)
+            .find(|(_, focus)| focus.contains_focused(window, cx));
         let focused = focused.map(|(row, focus)| (row, focus.clone()));
         let place = focused.and_then(|(row, focus)| {
             let place = self.rows.keys().iter().position(|other| *other == row);
-            if place.is_none() && matches!(row, Row::FileHeading(_)) {
+            if place.is_none() && matches!(row, Row::FileHeading(_) | Row::Card { .. }) {
                 self.focus_field(window, cx);
             }
             Some((place?, focus))
