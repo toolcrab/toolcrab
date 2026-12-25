@@ -318,9 +318,9 @@ fn in_guard(at: Instant, now: Instant) -> bool {
     now.duration_since(at) < OPEN_GUARD
 }
 
-/// A row of the list: a heading of a group or of files, the strip of times, the tiles at these indexes, the file at
-/// this one, the state line, or the card that offers `folders` folders to search and says so in
-/// `lines` lines of text.
+/// A row of the list: a heading of a group or of files, the strip of times, the tiles at these
+/// indexes, the file at this one, the state line, or the card that offers `folders` folders to
+/// search and says so in `lines` lines of text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Heading(Group),
@@ -459,21 +459,22 @@ pub struct ChosenMass {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
     pub filter: Filter,
-    /// The text to match names with: that of the field exactly as it is, but the words left over
-    /// when some were left out (`Understood::leaves_out`). Those may be none.
+    /// The field's text exactly as it is, to match apps and actions with.
+    pub text: String,
+    /// The text to match the names of files with: `text`, but the words left over when some were
+    /// left out (`Understood::leaves_out`). Those may be none.
     pub name: String,
-    /// The range is one of the field's text, as that of `time`.
+    /// The range is one of `text`, as that of `time`.
     pub kind: Option<Found<FileKind>>,
     pub time: Option<Found<Named>>,
-    is_field_blank: bool,
 }
 
 impl Asked {
-    /// What `text` asks for under `filter`. A kind and a time are understood only where files alone
-    /// are listed, the time by `times`.
+    /// What `text` asks for under `filter`. A kind and a time are understood only where files are
+    /// listed, the time by `times`.
     pub fn new(filter: Filter, text: &str, times: &Times) -> Self {
         let plain = Self::plain(filter, text);
-        if filter != Filter::Files {
+        if matches!(filter, Filter::Apps | Filter::Actions) {
             return plain;
         }
         let understood = understand(text, times);
@@ -492,11 +493,15 @@ impl Asked {
     pub fn plain(filter: Filter, text: &str) -> Self {
         Self {
             filter,
+            text: text.to_string(),
             name: text.to_string(),
             kind: None,
             time: None,
-            is_field_blank: text.trim().is_empty(),
         }
+    }
+
+    fn is_field_blank(&self) -> bool {
+        self.text.trim().is_empty()
     }
 
     /// Whether the file search is to be asked. Of the name only letters and digits count, of any
@@ -514,7 +519,7 @@ impl Asked {
 
     /// Whether the files to go on with are what is listed.
     pub fn lists_recent(&self) -> bool {
-        self.filter == Filter::Files && self.is_field_blank
+        self.filter == Filter::Files && self.is_field_blank()
     }
 
     /// Whether the file search reads a word in the name; without one it finds every file.
@@ -645,7 +650,7 @@ fn file_rows<'a>(answer: &'a FileAnswer, asked: &Asked) -> Vec<(&'a FileRow, Sco
 
 /// The tiles of [`file_rows`], all in one group: the best one and then the others by time, the
 /// newest first, but the files of one period or one mass alone all under it, in their order. For a
-/// name without a word none is the best.
+/// name without a word none is the best, and none is weak.
 fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
     let mut files = file_rows(answer, asked);
     let one_heading = answer.one_heading();
@@ -661,7 +666,9 @@ fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
         None if place < best => FileHeading::Best,
         None => FileHeading::Time(answer.times.period(row.span)),
     };
-    let is_weak = asked.filter == Filter::All && !files.iter().any(|(_, score)| score.is_good());
+    let is_weak = asked.filter == Filter::All
+        && asked.has_word()
+        && !files.iter().any(|(_, score)| score.is_good());
     let group = match is_weak {
         true => Group::WeakFiles,
         false => Group::Files,
@@ -675,10 +682,9 @@ fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
 }
 
 /// The tiles for `asked` by `usage` at `now` (`Launcher::unix_now`), group after group: the good
-/// matches in rank order, the files of `answer`, the weak matches, but the files last when none of
-/// them matches well; for a blank field the most used
-/// and then every app, or every action in the order of `actions`, or the files of `answer` to go on
-/// with.
+/// matches of the whole text in rank order, the files of `answer`, the weak matches, but the files
+/// last when none of them matches well; for a blank field the most used and then every app, or
+/// every action in the order of `actions`, or the files of `answer` to go on with.
 pub fn tiles(
     snapshot: &Snapshot,
     actions: &[Action],
@@ -687,7 +693,6 @@ pub fn tiles(
     asked: &Asked,
     now: u64,
 ) -> Vec<Tile> {
-    let name = &asked.name;
     let action_items: Vec<Item> = actions.iter().map(action_item).collect();
     let (apps, action_items) = match asked.filter {
         Filter::All => (&snapshot.items[..], &action_items[..]),
@@ -706,9 +711,9 @@ pub fn tiles(
         },
         heading: None,
     };
-    if asked.asks_files() || !name.trim().is_empty() {
-        let matches = rank::ranked(name, items, usage, now);
-        let prepared = Query::new(name);
+    if !asked.is_field_blank() {
+        let matches = rank::ranked(&asked.text, items, usage, now);
+        let prepared = Query::new(&asked.text);
         let good = matches
             .partition_point(|item| score_prepared(&prepared, item).is_some_and(Score::is_good));
         let (good, weak) = matches.split_at(good);
@@ -852,7 +857,7 @@ pub fn state_line(
         })
     } else if tiles > 0 {
         None
-    } else if filter == Filter::Actions && asked.is_field_blank {
+    } else if filter == Filter::Actions && asked.is_field_blank() {
         Some(StateLine::NoActions)
     } else {
         Some(StateLine::NoMatch(filter))
@@ -2564,26 +2569,44 @@ mod tests {
             ("the 2\" pipe", "2 pipe"),
         ] {
             let asked = Asked::new(Filter::Files, text, &times);
-            assert_eq!(asked, Asked::plain(Filter::Files, name), "{text}");
+            assert_eq!((&*asked.text, &*asked.name), (text, name));
+            assert_eq!((&asked.kind, &asked.time), (&None, &None), "{text}");
             assert!(asked.asks_files(), "{text}");
             let all = Asked::new(Filter::All, text, &times);
-            assert_eq!(all, Asked::plain(Filter::All, text));
+            assert_eq!((&*all.text, &*all.name), (text, name));
         }
     }
 
     #[test]
-    fn a_phrase_is_understood_only_where_files_alone_are_listed() {
+    fn a_phrase_asks_for_the_same_files_under_all_as_under_files() {
+        let times = dated(&[]).times;
+        for text in ["pdf report", "all pdf", "files from yesterday", "a pdf"] {
+            let all = Asked::new(Filter::All, text, &times);
+            assert!(all.kind.is_some() || all.time.is_some(), "{text}");
+            assert!(all.asks_files(), "{text}");
+            let filter = Filter::Files;
+            let files = Asked::new(filter, text, &times);
+            assert_eq!(Asked { filter, ..all }, files, "{text}");
+        }
+        for word in ["photos", "yesterday", "pdf"] {
+            let all = Asked::new(Filter::All, word, &times);
+            assert_eq!(all, Asked::plain(Filter::All, word));
+        }
+    }
+
+    #[test]
+    fn under_apps_and_actions_a_phrase_is_a_plain_text() {
         let times = dated(&[]).times;
         let items = [
             item("viewer", "PDF Report", &[]),
             item("other", "Report", &[]),
         ];
         let snapshot = scanned(&items);
-        for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+        for filter in [Filter::Apps, Filter::Actions] {
             for text in ["pdf report", "all pdf", "files from yesterday"] {
                 let asked = Asked::new(filter, text, &times);
                 assert_eq!(asked, Asked::plain(filter, text), "{filter:?} {text}");
-                assert_eq!(asked.asks_files(), filter == Filter::All);
+                assert!(!asked.asks_files());
             }
             let asked = Asked::new(filter, "pdf report", &times);
             let answer = FileAnswer::default();
@@ -2594,6 +2617,71 @@ mod tests {
             };
             assert_eq!(keys(&tiles), expected, "{filter:?}");
         }
+    }
+
+    /// The tiles under All for the phrase `text` over `items`, with the files `names` as its
+    /// answer.
+    fn shown_for_phrase(items: &[Item], text: &str, names: &[&str]) -> Vec<Tile> {
+        let times = dated(&[]).times;
+        let asked = Asked::new(Filter::All, text, &times);
+        let kind = asked.kind.as_ref().map(|kind| kind.value);
+        assert!(kind.is_some(), "{text}");
+        let found = answer(&asked.name, names);
+        let results = FileResults {
+            kind,
+            spans: times.spans().clone(),
+            ..(*found.results).clone()
+        };
+        let answer = FileAnswer {
+            results: Arc::new(results),
+            kind,
+            times,
+            ..found
+        };
+        let snapshot = scanned(items);
+        super::tiles(&snapshot, &[], &answer, &snapshot.usage, &asked, 100)
+    }
+
+    #[test]
+    fn apps_match_a_phrase_by_its_whole_text() {
+        let titles_of_apps = [
+            "Microsoft Excel",
+            "Microsoft Word",
+            "Google Slides",
+            "Google Chrome",
+            "Visual Studio Code",
+            "PowerPoint",
+            "Photo Booth",
+        ];
+        let items = titles_of_apps.map(|title| item(title, title, &[]));
+        for (text, app, file) in [
+            ("microsoft excel", "Microsoft Excel", "microsoft.xlsx"),
+            ("google slides", "Google Slides", "google.odp"),
+            (
+                "visual studio code",
+                "Visual Studio Code",
+                "visual studio.rs",
+            ),
+            ("power point", "PowerPoint", "talk.odp"),
+            ("photo booth", "Photo Booth", "booth.png"),
+        ] {
+            let tiles = shown_for_phrase(&items, text, &[file]);
+            assert_eq!(titles(&tiles), [app, file], "{text}");
+            assert_eq!(tiles[0].group, Group::Matches, "{text}");
+        }
+    }
+
+    #[test]
+    fn files_of_a_phrase_without_a_name_stand_above_the_weak_apps() {
+        let text = "pdf from yesterday";
+        let weak = item("weak", "Paid off from yesterday", &[]);
+        let score = score_prepared(&Query::new(text), &weak);
+        assert!(score.is_some_and(|score| !score.is_good()));
+        let tiles = shown_for_phrase(&[weak], text, &["Invoice.pdf", "Plan.pdf"]);
+        let expected = ["Invoice.pdf", "Plan.pdf", "Paid off from yesterday"];
+        assert_eq!(titles(&tiles), expected);
+        let groups = tiles.iter().map(|tile| tile.group).collect::<Vec<_>>();
+        assert_eq!(groups, [Group::Files, Group::Files, Group::WeakMatches]);
     }
 
     #[test]

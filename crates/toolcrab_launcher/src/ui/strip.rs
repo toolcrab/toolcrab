@@ -45,9 +45,9 @@ pub fn shows_strip(asked: &Asked) -> bool {
     asked.filter == Filter::Files && asked.asks_files()
 }
 
-/// The bars for `asked` where files are listed, the newest period first and `NoDate` last. Until the answer for it is
-/// there they are those of `answer`, whatever name and choice of files it was made for: a choice
-/// leaves out rows, but no count. None when it was made for other spans.
+/// The bars for `asked` where files are listed, the newest period first and `NoDate` last. Until
+/// the answer for it is there they are those of `answer`, whatever name and choice of files it was
+/// made for: a choice leaves out rows, but no count. None when it was made for other spans.
 pub fn bars(answer: &FileAnswer, asked: &Asked) -> Vec<Bar> {
     let results = &answer.results;
     if !asked.asks_files() || results.spans != *answer.times.spans() {

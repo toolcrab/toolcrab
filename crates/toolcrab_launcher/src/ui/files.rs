@@ -644,10 +644,12 @@ impl LauncherSection {
             })
     }
 
-    /// Whether the row of what was understood in the text has its room: never by an answer or by
-    /// the chosen time, so that neither moves the strip or the list.
+    /// Whether the row of what was understood in the text has its room, where files alone are
+    /// listed: never by an answer or by the chosen time, so that neither moves the strip or the
+    /// list.
     pub(super) fn has_understood(&self) -> bool {
-        matches!(self.file_state, FileState::Reading | FileState::Ready)
+        self.filter == Filter::Files
+            && matches!(self.file_state, FileState::Reading | FileState::Ready)
             && (self.asked.kind.is_some() || self.asked.time.is_some())
     }
 
@@ -755,8 +757,8 @@ impl LauncherSection {
         }
     }
 
-    /// Whether the strip of times has its room above the list: never by what an answer holds, so that none moves
-    /// the list.
+    /// Whether the strip of times has its room above the list: never by what an answer holds, so
+    /// that none moves the list.
     pub(super) fn has_strip(&self) -> bool {
         matches!(self.file_state, FileState::Reading | FileState::Ready)
             && strip::shows_strip(&self.asked)

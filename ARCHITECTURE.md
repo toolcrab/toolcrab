@@ -548,8 +548,9 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   their numbers by value ("5" before "10"). Under All files need two typed letters or digits, and
   then all of the answer shows, by time and under the heading Files, between the good and the weak
   matches of the rest; when no file matches well, all of them stand behind the weak ones
-  (`Group::WeakFiles`). Under Files one letter is enough, or a kind or a time in words, and the same
-  files show alone; an empty field shows the files to go on with.
+  (`Group::WeakFiles`), but not those of a phrase that leaves no name to match. A kind or a time in
+  words is enough under both. Under Files one letter is enough too, and the same files show alone;
+  an empty field shows the files to go on with.
 - **Order.** Tiles keep their places until the text or the filter changes or the section opens
   again; what the user runs meanwhile, a new state or a new title moves none. Only the first list
   of apps, when it comes, is ordered anew.
@@ -585,41 +586,44 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   them every match that was opened before. So a click on a heading asks again, with `Only::Span`,
   for the best of that time alone. The cut points of all requests of one day are equal; on a new day
   the section asks again.
-- **A phrase about files** (`ui/understand.rs`, `ui/understood.tsv`). Only under Files, `Asked::new`
-  takes the text apart into a kind (`FileKind`), a time (`Named`) and the name that is left for the
-  search. `understand` is pure and compares whole words with the phrases of all ten languages at
-  once; the table is built once from the `.tsv`. The first kind and the first time count, but a
-  document gives way to a PDF, a spreadsheet or a presentation. Words of another kind or time stay
-  in the name. Glue ("from", "the") is dropped only beside a kind, a time or words in quotes. An
-  elision (`d'`, `l'`) is a word of its own, but not before a consonant (`l'viv`), unless what
-  follows has no small letter (`l'SMS`). Only ever a name are a text of one word, words in quotes
-  (`closing_marks`), a word with a slash at its edge and the words next to a lone slash. A weekday
-  or the weekend is a time only with a word that makes it one ("last friday", "since friday"), and
-  so is a year: `from 2023` is the year, and the 2023 of `invoice 2023` stays a part of the name, as
-  a season always does. A counted phrase ("3 days ago", "last 2 weeks", "from 2023") is a row with
-  the place `{n}`, which takes digits or a word for 2 to 10; a row without the place wins over it. A
-  row `name` keeps in the name what only looks like such a time (`antes de {n}`, before that year).
-  A week begins on Monday in every
-  language. Japanese is understood only between blanks. The kind goes to `ask_kind` as a filter, so
+- **A phrase about files** (`ui/understand.rs`, `ui/understood.tsv`). Under All and Files,
+  `Asked::new` takes the text apart into a kind (`FileKind`), a time (`Named`) and the name that is
+  left for the file search. Apps and actions are matched and ranked by the whole text
+  (`Asked::text`), never by that name: "power point" leaves none, and every app would match. Under
+  Apps and Actions nothing is understood. `understand` is pure and compares whole words with the
+  phrases of all ten languages at once; the table is built once from the `.tsv`. The first kind and
+  the first time count, but a document gives way to a PDF, a spreadsheet or a presentation. Words of
+  another kind or time stay in the name. Glue ("from", "the") is dropped only beside a kind, a time
+  or words in quotes. An elision (`d'`, `l'`) is a word of its own, but not before a consonant
+  (`l'viv`), unless what follows has no small letter (`l'SMS`). Only ever a name are a text of one
+  word, words in quotes (`closing_marks`), a word with a slash at its edge and the words next to a
+  lone slash. A weekday or the weekend is a time only with a word that makes it one ("last friday",
+  "since friday"), and so is a year: `from 2023` is the year, and the 2023 of `invoice 2023` stays a
+  part of the name, as a season always does. A counted phrase ("3 days ago", "last 2 weeks", "from
+  2023") is a row with the place `{n}`, which takes digits or a word for 2 to 10; a row without the
+  place wins over it. A row `name` keeps in the name what only looks like such a time (`antes de
+  {n}`, before that year). A week begins on Monday in every language. Japanese is understood only
+  between blanks. The kind goes to `ask_kind` as a filter, so
   the counts leave out files of any other. It comes from the extension, never from the content; only
   a folder is known as one from the disk. Without a name every file of the kind and the time
   matches, the newest first, and none is the best.
-- **Row of what was understood** (`understood_chips`, `render_understood`). One chip for the kind,
-  with the user's words, and one for the time, with the name of its heading, or with its dates when
-  it is no period of the headings (`Name::Days`). A filled chip is in force; that of the time is
-  outlined when the user left the time it chose for another or for all of them, and always filled
-  when the time is a range (next point). A press puts the words in double quotes in the field
-  (`literal`), so they are a name from then on.
+- **Row of what was understood** (`understood_chips`, `render_understood`). Under Files only. One
+  chip for the kind, with the user's words, and one for the time, with the name of its heading, or
+  with its dates when it is no period of the headings (`Name::Days`). A filled chip is in force;
+  that of the time is outlined when the user left the time it chose for another or for all of them,
+  and always filled when the time is a range (next point). A press puts the words in double quotes
+  in the field (`literal`), so they are a name from then on.
 - **The time a phrase names** (`Named`, `Between`). It is all of the calendar time, while the
   headings do not overlap: Past 7 days lacks today and yesterday, and a month lacks the days that
   newer headings took. When the span of one heading holds all of it (today, yesterday, most past
-  months), `between` is `None` and the phrase chooses that time, as a click on its bar does. Else
-  (the past 7 days, the month that still runs, last month in the first 7 days of a month, and always
-  for a year and for days called by their dates, `Times::year` and `Times::days`) `between` goes to
-  `ask_kind` as a filter and no bar is chosen: the files stand under their own headings, and a bar
-  or a heading narrows the list inside the range. The arrow, then named Back, the chosen bar or
-  Escape leads back to the whole range. On a new day the text is understood anew, so the range
-  moves, and the files are asked for again.
+  months), `between` is `None` and the phrase chooses that time, as a click on its bar does, but
+  under All the selection stays on the first tile, which may be an app. Else (the past 7 days, the
+  month that still runs, last month in the first 7 days of a month, and always for a year and for
+  days called by their dates, `Times::year` and `Times::days`) `between` goes to `ask_kind` as a
+  filter and no bar is chosen: the files stand under their own headings, and a bar or a heading
+  narrows the list inside the range. The arrow, then named Back, the chosen bar or Escape leads back
+  to the whole range. On a new day the text is understood anew, so the range moves, and the files
+  are asked for again.
 - **A mass of files** (`Only::Mass`, `MassKey`). More than 20 matches that lie directly in one
   folder and have their time in the same minute come from a program, such as an unpacked archive,
   and would bury the rest. They are one hit, the best of them, with their number. The service folds
@@ -668,9 +672,9 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   come only with the answer, unless the user moved the selection before. A way back goes to the top.
 - **Room of the strip and the pane** (`has_strip`, `has_pane`). The filter, the text (for the
   strip), the surface (for the pane) and whether the search is on decide it, never what an answer
-  holds or which file is selected. The row of what was understood has its room by the text and the
-  search alone (`has_understood`). So no answer moves the list. The strip under All has no such room:
-  it comes and goes with the files, below the good matches of the rest.
+  holds or which file is selected. The row of what was understood has its room by the filter, the
+  text and the search alone (`has_understood`). So no answer moves the list. The strip under All has
+  no such room: it comes and goes with the files, below the good matches of the rest.
 - **Pane of the selected file** (`render_pane`, `ui/picture.rs`). Only in the launcher window, under
   Files: the picture or else the icon of the kind, the name, and the date and size. The picture is
   asked for once the selection stayed on the file for 150 ms (`PICTURE_REST`). Under a text that

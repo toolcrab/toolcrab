@@ -68,13 +68,14 @@ search reads the names, dates and sizes of what is in them, never the content, a
 you opened from the launcher (at most 500), how often and when last, to put them higher and to offer
 them again. A click or Enter opens a file; one that could run something is shown in its folder
 instead. The best match stands on top, the others under headings by time; a click on a heading, or
-on a bar of the strip above the files, lists the files of that time alone. Files also understands a
-phrase in any of ten languages, such as `pdf from last week about the invoice`: one kind of file,
-told by its extension, and one time (today, yesterday, the day before yesterday, the past 7 days,
+on a bar of the strip above the files, lists the files of that time alone. All and Files also
+understand a phrase in any of ten languages, such as `pdf from last week about the invoice`: one
+kind of file, told by its extension, and one time (today, yesterday, the day before yesterday, the
+past 7 days,
 last month, a month by name, this week, month or year, last year, the weekend, a weekday as in
 `on friday` and `since friday`, a number of days, weeks or months as in `3 days ago` and
 `last 2 weeks`, or a year as in `from 2023`; a year alone, as in `invoice 2023`, stays a part of the
-name); the other words must be in the name. The row Understood shows both,
+name); the other words must be in the name. Under Files the row Understood shows both,
 and a click on one, or double quotes around the words, makes them a part of the name again. A word
 it does not know stays in the name, so the list can be empty. Before you type, Files offers up to
 five files you opened, changed or added in the last 30 days; Settings → Launcher turns that off. On

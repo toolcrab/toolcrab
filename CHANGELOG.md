@@ -44,10 +44,10 @@ pre-release.
   once more before it says that nothing matches. Refresh, beside the four choices while Files
   is chosen and in Settings → Launcher, reads all folders at once.
 - Launcher: under Files and All the best matching file stands on top, and the other files stand
-  under headings by time, the newest first: Today, Yesterday, Past 7 days, then months and years. A file counts by the
-  later of the dates it was created and changed. Each heading shows how many files match in that
-  time. A click on it lists the best matches of that time alone; the arrow in the heading or Escape
-  goes back.
+  under headings by time, the newest first: Today, Yesterday, Past 7 days, then months and years. A
+  file counts by the later of the dates it was created and changed. Each heading shows how many
+  files match in that time. A click on it lists the best matches of that time alone; the arrow in
+  the heading or Escape goes back.
 - Launcher: when more than 20 files that match lie in one folder and have a date in the same minute,
   as after unpacking an archive, they show as one row: the folder with their number. A click
   or Enter lists them; the arrow in the heading or Escape goes back.
@@ -81,23 +81,24 @@ pre-release.
   Before you type, no picture shows until you press an arrow key. A file that is still in the cloud
   has none, as a picture would download it, and neither has a package or a row that stands for many
   files.
-- Launcher: under Files you can type or say a phrase, such as `pdf from last week about the
+- Launcher: under All and Files you can type or say a phrase, such as `pdf from last week about the
   invoice`, `photos from december` or `videos yesterday`. Toolcrab understands one kind of file and
   one time in it; every other word but small ones such as "from" and "the" must be in the file's
-  name. It understands English, Ukrainian, Russian, German, Spanish, French, Italian, Japanese,
-  Portuguese and Turkish at once, whatever the language of the app. The time is today, yesterday,
-  the day before yesterday, the past 7 days ("last week" means these too), last month, a month by
-  name, this week (from Monday), this month, this year, last year, the weekend, last weekend, a
-  weekday before today ("on friday", "since friday"), a number of days ago ("3 days ago"), the last
-  days, weeks or months by their number ("last 30 days", "past two weeks"), or a year ("from 2023"),
-  and the list covers all of it. A weekday or a year alone, as in `invoice 2023`, stays a part of
-  the name. Japanese needs a space between the words. A word Toolcrab does not know
-  stays a part of the name, so the list can be empty.
-- Launcher: the row Understood, above the bars, shows the kind and the time found in the phrase. The
-  time is outlined instead of filled when it is not what the list shows, as after you chose all
-  times. A click on either one puts its words in quotes in the search field, and they are searched
-  in the names instead. You can type the quotes yourself: `"last week" pdf`. One word alone, such as
-  `december`, is always a name.
+  name. Under All the apps and actions are still matched with the whole text. It understands
+  English, Ukrainian, Russian, German, Spanish, French, Italian, Japanese, Portuguese and Turkish at
+  once, whatever the language of the app. The time is today, yesterday, the day before yesterday,
+  the past 7 days ("last week" means these too), last month, a month by name, this week (from
+  Monday), this month, this year, last year, the weekend, last weekend, a weekday before today ("on
+  friday", "since friday"), a number of days ago ("3 days ago"), the last days, weeks or months by
+  their number ("last 30 days", "past two weeks"), or a year ("from 2023"), and the list covers all
+  of it. A weekday or a year alone, as in `invoice 2023`, stays a part of the name. Japanese needs a
+  space between the words. A word Toolcrab does not know stays a part of the name, so the list can
+  be empty.
+- Launcher: under Files the row Understood, above the bars, shows the kind and the time found in the
+  phrase. The time is outlined instead of filled when it is not what the list shows, as after you
+  chose all times. A click on either one puts its words in quotes in the search field, and they are
+  searched in the names instead. You can type the quotes yourself: `"last week" pdf`. One word
+  alone, such as `december`, is always a name.
 
 ### Fixed
 
