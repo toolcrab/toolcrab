@@ -95,11 +95,11 @@ pre-release.
   of it. A weekday or a year alone, as in `invoice 2023`, stays a part of the name. Japanese needs a
   space between the words. A word Toolcrab does not know stays a part of the name, so the list can
   be empty.
-- Launcher: under Files the row Understood, above the bars, shows the kind and the time found in the
-  phrase. The time is outlined instead of filled when it is not what the list shows, as after you
-  chose all times. A click on either one puts its words in quotes in the search field, and they are
-  searched in the names instead. You can type the quotes yourself: `"last week" pdf`. One word
-  alone, such as `december`, is always a name.
+- Launcher: the row Understood, above the bars, shows the kind and the time found in the phrase,
+  under All also when no file is found. The time is outlined instead of filled when it is not what
+  the list shows, as after you chose all times. A click on either one puts its words in quotes in
+  the search field, and they are searched in the names instead. You can type the quotes yourself:
+  `"last week" pdf`. One word alone, such as `december`, is always a name.
 
 ### Fixed
 

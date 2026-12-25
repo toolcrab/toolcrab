@@ -481,20 +481,24 @@ impl LauncherSection {
         focus
     }
 
-    /// Keeps the row whose heading or bar has the keyboard built when it is scrolled out of view;
-    /// when the heading left the list, the field gets the keyboard. Else no key would reach the
-    /// section. To be called after [`Self::follow_strip`], which sees to a bar that went.
+    /// Keeps the row whose heading, bar or chip has the keyboard built when it is scrolled out of
+    /// view; when the heading left the list, the field gets the keyboard. Else no key would reach
+    /// the section. To be called after [`Self::follow_strip`] and
+    /// [`Self::follow_understood_focus`], which see to a bar and a chip that went.
     pub(super) fn follow_row_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let headings = self.heading_focus.iter();
         let headings = headings.map(|(heading, focus)| (Row::FileHeading(*heading), focus));
         let bars = self.bar_focus.iter().map(|(_, focus)| (Row::Strip, focus));
+        let chips = self.understood_focus.iter();
+        let chips = chips.map(|focus| (Row::Understood, focus));
         let focused = headings
+            .chain(chips)
             .chain(bars)
             .find(|(_, focus)| focus.is_focused(window));
         let focused = focused.map(|(row, focus)| (row, focus.clone()));
         let place = focused.and_then(|(row, focus)| {
             let place = self.rows.keys().iter().position(|other| *other == row);
-            if place.is_none() && row != Row::Strip {
+            if place.is_none() && matches!(row, Row::FileHeading(_)) {
                 self.focus_field(window, cx);
             }
             Some((place?, focus))
@@ -644,13 +648,10 @@ impl LauncherSection {
             })
     }
 
-    /// Whether the row of what was understood in the text has its room, where files alone are
-    /// listed: never by an answer or by the chosen time, so that neither moves the strip or the
-    /// list.
+    /// Whether the row of what was understood in the text has its room above the list, where files
+    /// alone are listed. Among all matches it is a row of the list (`Row::Understood`).
     pub(super) fn has_understood(&self) -> bool {
-        self.filter == Filter::Files
-            && matches!(self.file_state, FileState::Reading | FileState::Ready)
-            && (self.asked.kind.is_some() || self.asked.time.is_some())
+        self.filter == Filter::Files && logic::shows_understood(&self.asked, self.file_state)
     }
 
     /// The chips of what was understood, in the order of their words in the text.
@@ -688,36 +689,34 @@ impl LauncherSection {
         chips.into_iter().map(|(_, chip)| chip).collect()
     }
 
-    /// The row of what was understood in the text, in its room: always one row, its chips cut.
-    pub(super) fn render_understood(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        self.has_understood().then(|| {
-            let locale = super::shown_locale(cx);
-            let name = i18n::text_in(&locale, key!("launcher.section.files_understood"), &[]);
-            let chips = self.understood_chips(&locale);
-            let chips = chips.into_iter().map(|chip| {
-                let focus = &self.understood_focus[chip.part as usize];
-                render_chip(chip, focus, &locale, cx)
-            });
-            h_flex()
-                .debug_selector(|| "launcher-understood".into())
-                .id("launcher-understood")
-                .role(Role::Group)
-                .aria_label(name.clone())
-                .flex_none()
-                .w_full()
-                .h(px(logic::CHIP_HEIGHT))
-                .gap(px(tokens::GAP))
-                .child(
-                    div()
-                        .debug_selector(|| "launcher-understood-name".into())
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_size(px(tokens::TEXT_BODY))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(name),
-                )
-                .children(chips)
-        })
+    /// The row of what was understood in the text: always one row, its chips cut.
+    pub(super) fn render_understood(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let locale = super::shown_locale(cx);
+        let name = i18n::text_in(&locale, key!("launcher.section.files_understood"), &[]);
+        let chips = self.understood_chips(&locale);
+        let chips = chips.into_iter().map(|chip| {
+            let focus = &self.understood_focus[chip.part as usize];
+            render_chip(chip, focus, &locale, cx)
+        });
+        h_flex()
+            .debug_selector(|| "launcher-understood".into())
+            .id("launcher-understood")
+            .role(Role::Group)
+            .aria_label(name.clone())
+            .flex_none()
+            .w_full()
+            .h(px(logic::CHIP_HEIGHT))
+            .gap(px(tokens::GAP))
+            .child(
+                div()
+                    .debug_selector(|| "launcher-understood-name".into())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(px(tokens::TEXT_BODY))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(name),
+            )
+            .children(chips)
     }
 
     /// The bytes of `query` that said `part`, if it is understood.
@@ -748,8 +747,9 @@ impl LauncherSection {
     /// When the chip with the keyboard went, the field gets it: else no key would reach the
     /// section.
     pub(super) fn follow_understood_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_row = self.has_understood() || self.rows.keys().contains(&Row::Understood);
         let is_lost = [Part::Kind, Part::Time].into_iter().any(|part| {
-            let is_drawn = self.has_understood() && self.understood_range(part).is_some();
+            let is_drawn = has_row && self.understood_range(part).is_some();
             !is_drawn && self.understood_focus[part as usize].is_focused(window)
         });
         if is_lost {

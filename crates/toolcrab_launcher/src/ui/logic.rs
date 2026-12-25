@@ -318,13 +318,14 @@ fn in_guard(at: Instant, now: Instant) -> bool {
     now.duration_since(at) < OPEN_GUARD
 }
 
-/// A row of the list: a heading of a group or of files, the strip of times, the tiles at these
-/// indexes, the file at this one, the state line, or the card that offers `folders` folders to
-/// search and says so in `lines` lines of text.
+/// A row of the list: a heading of a group or of files, what was understood in the text, the strip
+/// of times, the tiles at these indexes, the file at this one, the state line, or the card that
+/// offers `folders` folders to search and says so in `lines` lines of text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Heading(Group),
     FileHeading(FileHeading),
+    Understood,
     Strip,
     Tiles(Range<usize>),
     File(usize),
@@ -340,6 +341,7 @@ impl Row {
             Self::File(tile) => Some(*tile..*tile + 1),
             Self::Heading(_)
             | Self::FileHeading(_)
+            | Self::Understood
             | Self::Strip
             | Self::State(_)
             | Self::Card { .. } => None,
@@ -952,9 +954,17 @@ pub fn settled_line(
     line.filter(|line| !(is_waiting && matches!(line, StateLine::NoMatch(_))))
 }
 
+/// Whether what was understood in the text of `asked` is shown while the search has the state
+/// `files`: never by an answer or by the chosen time, so that neither moves a row.
+pub fn shows_understood(asked: &Asked, files: FileState) -> bool {
+    matches!(files, FileState::Reading | FileState::Ready)
+        && (asked.kind.is_some() || asked.time.is_some())
+}
+
 /// The rows above the files among `tiles`, for [`rows`]: the name of their part of the list where
-/// other matches stand there too, with the strip of times under it when it has bars and the search,
-/// by its state `files`, answers a click on one; and the heading of the time or mass chosen in
+/// other matches stand there too, under it what was understood in the text, also without a file
+/// ([`shows_understood`] by the state `files` of the search), and the strip of times when it has
+/// bars and the search answers a click on one; and the heading of the time or mass chosen in
 /// `answer` when no file is left under it, as its control leads back.
 pub fn files_head(
     tiles: &[Tile],
@@ -964,11 +974,14 @@ pub fn files_head(
 ) -> Vec<Row> {
     let has_files = tiles.iter().any(Tile::is_file);
     let way_back = answer.chosen().filter(|_| !has_files);
-    let is_named = asked.filter == Filter::All && (has_files || way_back.is_some());
-    let name = is_named.then_some(Row::Heading(Group::Files));
+    let is_among_all = asked.filter == Filter::All;
+    let has_understood = is_among_all && shows_understood(asked, files);
+    let has_part = is_among_all && (has_files || way_back.is_some());
+    let name = (has_part || has_understood).then_some(Row::Heading(Group::Files));
     let answers = matches!(files, FileState::Reading | FileState::Ready);
-    let has_strip = is_named && answers && !strip::bars(answer, asked).is_empty();
+    let has_strip = has_part && answers && !strip::bars(answer, asked).is_empty();
     name.into_iter()
+        .chain(has_understood.then_some(Row::Understood))
         .chain(has_strip.then_some(Row::Strip))
         .chain(way_back.map(Row::FileHeading))
         .collect()
@@ -1017,13 +1030,14 @@ pub fn rows(
     rows
 }
 
-/// The height of `rows` of `layout` in the list, without the gap under a last row of tiles or a
-/// file.
+/// The height of `rows` of `layout` in the list, without the gap under a last row of tiles, a file
+/// or what was understood.
 pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
     let height: f32 = rows
         .iter()
         .map(|row| match row {
             Row::Heading(_) | Row::FileHeading(_) => HEADING_HEIGHT,
+            Row::Understood => CHIP_HEIGHT + tokens::GAP,
             Row::Strip => STRIP_HEIGHT,
             Row::Tiles(_) => layout.tile_height() + TILE_GAP,
             Row::File(_) => FILE_HEIGHT + TILE_GAP,
@@ -1033,6 +1047,7 @@ pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
         .sum();
     match rows.last() {
         Some(Row::Tiles(_) | Row::File(_)) => height - TILE_GAP,
+        Some(Row::Understood) => height - tokens::GAP,
         _ => height,
     }
 }
@@ -4020,6 +4035,45 @@ mod tests {
         let alone = [Row::Strip, Row::File(0)];
         for layout in [Layout::Grid, Layout::List] {
             assert_eq!(rows_height(&alone, layout), STRIP_HEIGHT + FILE_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn what_was_understood_is_a_row_among_all_matches_with_or_without_a_file() {
+        let (full, none) = (dated(&DATED), dated(&[]));
+        let chosen = wanting(&none, Some(Period::PastWeek));
+        let files = shown(&[], &full, Filter::Files, "report");
+        let head = |tiles: &[Tile], answer: &FileAnswer, filter, text: &str, state| {
+            files_head(
+                tiles,
+                answer,
+                &Asked::new(filter, text, &answer.times),
+                state,
+            )
+        };
+        let name = Row::Heading(Group::Files);
+        let ready = FileState::Ready;
+        for state in [FileState::Reading, ready] {
+            let expected = [name.clone(), Row::Understood, Row::Strip];
+            let rows = head(&files, &full, Filter::All, "pdf report", state);
+            assert_eq!(rows, expected);
+            let rows = head(&[], &none, Filter::All, "pdf report", state);
+            assert_eq!(rows, expected[..2], "no file");
+            let rows = head(&[], &chosen, Filter::All, "report yesterday", state);
+            let back = [under(Period::PastWeek)];
+            assert_eq!(rows, [&expected[..], &back].concat(), "no file of a time");
+        }
+        assert_eq!(head(&[], &none, Filter::All, "report", ready), []);
+        assert_eq!(head(&[], &none, Filter::Files, "pdf report", ready), []);
+        assert_eq!(head(&[], &none, Filter::Apps, "pdf report", ready), []);
+        let off = head(&[], &none, Filter::All, "pdf report", FileState::Off);
+        assert_eq!(off, []);
+
+        let row = CHIP_HEIGHT + tokens::GAP;
+        for layout in [Layout::Grid, Layout::List] {
+            let height = |rows: &[Row]| rows_height(rows, layout);
+            assert_eq!(height(&[Row::Understood, Row::Strip]), row + STRIP_HEIGHT);
+            assert_eq!(height(&[Row::Understood]), CHIP_HEIGHT, "no gap at the end");
         }
     }
 

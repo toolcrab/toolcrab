@@ -5411,7 +5411,9 @@ fn under_all_a_phrase_lists_the_files_and_the_bars_of_files_alone(cx: &mut TestA
             let tiles = tiles.map(|tile| (tile.key.clone(), tile.heading));
             tiles.collect::<Vec<_>>()
         });
-        (tiles, rig.bars(), rig.only())
+        let chips = rig.view(|view| view.understood_chips("en"));
+        let chips = chips.into_iter().map(|chip| (chip.text, chip.is_in_force));
+        (tiles, rig.bars(), rig.only(), chips.collect::<Vec<_>>())
     };
     for (text, only, titles) in [
         ("pdf from yesterday", yesterday, &[INVOICE_PDF][..]),
@@ -5426,17 +5428,21 @@ fn under_all_a_phrase_lists_the_files_and_the_bars_of_files_alone(cx: &mut TestA
         rig.rig.click_chip(Filter::All);
         rig.wait(text, |rig| rig.is_answered(only));
         assert_eq!(read(&mut rig), alone, "{text}");
-        let rows = rig.view(|view| view.rows.keys()[..3].to_vec());
-        assert_eq!(rows[..2], [Row::Heading(Group::Files), Row::Strip]);
-        assert!(matches!(rows[2], Row::FileHeading(_)), "{text}");
-        assert!(rig.bounds(UNDERSTOOD).is_none(), "{text}");
+        let rows = rig.view(|view| view.rows.keys()[..4].to_vec());
+        let head = [Row::Heading(Group::Files), Row::Understood, Row::Strip];
+        assert_eq!(rows[..3], head, "{text}");
+        assert!(matches!(rows[3], Row::FileHeading(_)), "{text}");
+        rig.assert_understood_row();
+        let strip = rig.bounds(STRIP).expect("drawn");
+        let row = rig.bounds(UNDERSTOOD).expect("drawn");
+        assert_eq!(strip.top(), row.bottom() + px(tokens::GAP), "{text}");
         let (height, plain) = rig.view(|view| {
             let rows = view.rows.keys();
             let (layout, chip_rows) = (view.layout, view.chip_rows);
             let plain = logic::section_height(rows, layout, chip_rows, false, false, 0);
             (view.height(), plain)
         });
-        assert_eq!(height, plain, "no room for a row that is not drawn");
+        assert_eq!(height, plain, "no room above the list");
         rig.rig.click_chip(Filter::Files);
     }
 }
@@ -5660,6 +5666,22 @@ impl FileRig {
             .collect()
     }
 
+    /// Checks that the row of what was understood is drawn once, as a row of the list, with its
+    /// chips.
+    #[track_caller]
+    fn assert_understood_row(&mut self) {
+        let rows = self.file_rows();
+        let count = rows.iter().filter(|row| **row == Row::Understood).count();
+        assert_eq!((count, self.view(|view| view.has_understood())), (1, false));
+        let row = self.bounds(UNDERSTOOD).expect("drawn");
+        assert_eq!(row.size.height, px(logic::CHIP_HEIGHT));
+        for chip in self.view(|view| view.understood_chips("en")) {
+            let drawn = self.bounds(chip.id).expect("drawn");
+            assert_eq!((drawn.top(), drawn.bottom()), (row.top(), row.bottom()));
+            assert!(drawn.left() >= row.left() && drawn.right() <= row.right());
+        }
+    }
+
     /// The height of the section without its list, and that at which the list is drawn.
     fn heights_above_list(&mut self) -> (f32, f32) {
         let above =
@@ -5748,8 +5770,8 @@ fn nothing_understood_has_no_row(cx: &mut TestAppContext) {
     }
     rig.type_anew("pdf from yesterday", Some(Period::Yesterday));
     assert_eq!(rig.understood().len(), 2);
-    rig.rig.click_chip(Filter::All);
-    assert_eq!(drawn(&mut rig), [None; 3], "under All");
+    rig.rig.click_chip(Filter::Apps);
+    assert_eq!(drawn(&mut rig), [None; 3], "under Apps");
     rig.rig.click_chip(Filter::Files);
     assert_eq!(rig.understood().len(), 2);
 
@@ -5993,6 +6015,194 @@ fn a_chip_with_the_keyboard_that_goes_loses_no_key(cx: &mut TestAppContext) {
     rig.set(false, &[&docs]);
     rig.redraw();
     assert!(rig.rig.field_focused(), "the search off");
+}
+
+#[gpui::test]
+fn under_all_a_phrase_without_a_file_says_what_was_understood_below_the_good_apps(
+    cx: &mut TestAppContext,
+) {
+    let apps = [
+        ("good", "Pdf zebra"),
+        ("weak", "Paid off zebra"),
+        ("late", "Zebra from yesterday"),
+    ];
+    for (shown, width) in [(Presentation::Window, 308.0), (Presentation::Centre, 616.0)] {
+        let name = format!("launcher-understood-no-file-{width}");
+        let mut rig = FileRig::open_as(&name, &apps, true, false, shown, cx);
+        rig.rig.window.simulate_resize(size(px(width), px(900.0)));
+        rig.make_newer(INVOICE_PDF, NOW - DAY);
+        rig.read_new_files();
+        rig.set_days(1257);
+        let name = Row::Heading(Group::Files);
+
+        rig.type_anew("pdf zebra", None);
+        assert_eq!(rig.titles(), ["Pdf zebra", "Paid off zebra"]);
+        let good = Row::Tiles(0..1);
+        let head = [good.clone(), name.clone(), Row::Understood];
+        assert_eq!(
+            rig.file_rows(),
+            [&head[..], &[Row::Tiles(1..2)]].concat(),
+            "a kind"
+        );
+        rig.assert_understood_row();
+        assert_all_drawn(&mut rig, "a kind without a file");
+
+        let yesterday = Some(Period::Yesterday);
+        rig.type_anew("zebra from yesterday", yesterday);
+        assert_eq!(rig.titles(), ["Zebra from yesterday"]);
+        let back = Row::FileHeading(FileHeading::Time(Period::Yesterday));
+        let expected = [&head[..], &[Row::Strip, back]].concat();
+        assert_eq!(rig.file_rows(), expected, "a time");
+        rig.assert_understood_row();
+
+        rig.type_anew("pdf walrus", None);
+        let line = Row::State(StateLine::NoMatch(Filter::All));
+        assert_eq!(rig.file_rows(), [name, Row::Understood, line]);
+        rig.assert_understood_row();
+    }
+}
+
+#[gpui::test]
+fn under_all_the_height_has_the_row_of_what_was_understood(cx: &mut TestAppContext) {
+    let apps = [
+        ("good", "Pdf from yesterday"),
+        ("weak", "Paid off from yesterday"),
+        ("alone", "Pdf walrus"),
+    ];
+    for (shown, width) in [(Presentation::Window, 308.0), (Presentation::Centre, 616.0)] {
+        let name = format!("launcher-understood-height-{width}");
+        let mut rig = FileRig::open_as(&name, &apps, true, false, shown, cx);
+        rig.rig.window.simulate_resize(size(px(width), px(900.0)));
+        rig.make_newer(INVOICE_PDF, NOW - DAY);
+        rig.read_new_files();
+        rig.set_days(1257);
+        rig.type_anew("pdf from yesterday", Some(Period::Yesterday));
+        let titles = ["Pdf from yesterday", INVOICE_PDF, "Paid off from yesterday"];
+        assert_eq!(rig.titles(), titles);
+        assert!(rig.file_rows().contains(&Row::Strip));
+        rig.assert_understood_row();
+        assert_all_drawn(&mut rig, "with the strip");
+
+        rig.type_anew("pdf walrus", None);
+        assert_eq!(rig.file_rows().last(), Some(&Row::Understood));
+        let height = rig.view(|view| view.height());
+        let row = rig.bounds(UNDERSTOOD).expect("drawn");
+        assert_eq!(row.bottom(), px(height), "no gap under the last row");
+    }
+}
+
+#[gpui::test]
+fn under_all_a_click_on_a_chip_takes_its_words_for_a_name_and_moves_no_app(
+    cx: &mut TestAppContext,
+) {
+    let apps = [("good", "Pdf from yesterday"), ("other", "Zed")];
+    let mut rig = FileRig::open_kinds_beside("launcher-literal-all", &apps, cx);
+    rig.rig.click_chip(Filter::All);
+    rig.type_anew("pdf from yesterday", Some(Period::Yesterday));
+    assert_eq!(rig.titles(), ["Pdf from yesterday", INVOICE_PDF]);
+    let app = rig.bounds("launcher-Matches-good").expect("drawn");
+    let row = rig.bounds(UNDERSTOOD).expect("drawn");
+    for (chip, text, has_row) in [
+        (TIME_CHIP, "pdf from \"yesterday\"", true),
+        (KIND_CHIP, "\"pdf\" from \"yesterday\"", false),
+    ] {
+        rig.click_drawn(chip);
+        assert_eq!(rig.text(), text);
+        assert!(rig.rig.field_focused(), "{text}");
+        assert_eq!(rig.only(), None, "{text}");
+        rig.wait(text, |rig| rig.is_answered(None));
+        assert_eq!(rig.titles(), ["Pdf from yesterday"], "{text}");
+        assert_eq!(rig.bounds("launcher-Matches-good"), Some(app), "{text}");
+        assert_eq!(rig.bounds(UNDERSTOOD), has_row.then_some(row), "{text}");
+    }
+}
+
+#[gpui::test]
+fn under_all_escape_leaves_the_time_then_the_text_then_the_launcher(cx: &mut TestAppContext) {
+    let apps = [("good", "Files from yesterday"), ("other", "Zed")];
+    let mut rig = FileRig::open_kinds_beside("launcher-escape-all", &apps, cx);
+    rig.rig.click_chip(Filter::All);
+    let text = "files from yesterday";
+    rig.type_anew(text, Some(Period::Yesterday));
+    let app = "Files from yesterday";
+    assert_eq!(rig.titles(), [app, INVOICE_PDF, REPORT_TXT]);
+    let chips = |rig: &mut FileRig| {
+        let is_drawn = |state| format!("{TIME_CHIP}-{state}").leak() as &'static str;
+        let (filled, outlined) = (is_drawn("filled"), is_drawn("outlined"));
+        (rig.bounds(filled).is_some(), rig.bounds(outlined).is_some())
+    };
+    assert_eq!(chips(&mut rig), (true, false));
+    let row = rig.bounds(UNDERSTOOD);
+
+    rig.rig.keys("escape");
+    assert_eq!((rig.text().as_str(), rig.only()), (text, None));
+    rig.wait("every file", |rig| rig.is_answered(None));
+    assert_eq!((rig.titles().len(), rig.selected().as_str()), (7, app));
+    assert_eq!(chips(&mut rig), (false, true));
+    assert_eq!(rig.bounds(UNDERSTOOD), row, "stays in its place");
+
+    rig.rig.keys("escape");
+    assert_eq!((rig.text().as_str(), rig.rig.closed.get()), ("", 0));
+    assert_eq!(rig.bounds(UNDERSTOOD), None);
+
+    rig.type_anew("all pdf", None);
+    rig.assert_understood_row();
+    rig.rig.keys("escape");
+    assert_eq!((rig.text().as_str(), rig.rig.closed.get()), ("", 0));
+    rig.rig.keys("escape");
+    assert_eq!((rig.rig.filter(), rig.rig.closed.get()), (Filter::All, 1));
+}
+
+#[gpui::test]
+fn under_all_a_chip_with_the_keyboard_that_leaves_the_view_or_the_list_loses_no_key(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-literal-focus-all", &FEW_APPS, true, false, cx);
+    let docs = rig.dir.join("docs");
+    rig.rig.window.simulate_resize(size(px(616.0), px(500.0)));
+    for number in 10..50 {
+        rig.make_newer(&format!("Report {number}.pdf"), number);
+    }
+    rig.read_new_files();
+    rig.set_days(1257);
+    let focus_kind = |rig: &mut FileRig| {
+        rig.type_anew("pdf report", None);
+        assert_eq!(rig.titles().len(), 40);
+        rig.settle();
+        let tabs = (0..10).take_while(|_| {
+            rig.rig.keys("tab");
+            rig.focused_chip().is_none()
+        });
+        assert!(tabs.count() < 10, "the chip is reached");
+        rig.redraw();
+        assert_eq!(
+            rig.focused_chip(),
+            Some(KIND_CHIP),
+            "and keeps the keyboard"
+        );
+    };
+    focus_kind(&mut rig);
+    rig.rig.keys("tab");
+    let view = rig.rig.view.clone();
+    let is_on_bar = rig.rig.window.update(|window, cx| {
+        let (_, focus) = &view.read(cx).bar_focus[0];
+        focus.is_focused(window)
+    });
+    assert!(is_on_bar, "the first bar comes after the chips");
+    rig.rig.keys("shift-tab");
+    rig.rig.keys(&["down"; 39].join(" "));
+    let last = rig.titles().pop().unwrap();
+    assert_eq!(rig.selected(), last, "every key came");
+    assert_eq!(rig.focused_chip(), Some(KIND_CHIP));
+    rig.rig.keys("enter");
+    assert_eq!(rig.text(), "\"pdf\" report", "Enter presses the chip");
+    assert!(rig.rig.field_focused() && rig.bounds(UNDERSTOOD).is_none());
+
+    focus_kind(&mut rig);
+    rig.set(false, &[&docs]);
+    rig.redraw();
+    assert_eq!(rig.bounds(UNDERSTOOD), None, "no search");
+    assert!(rig.rig.field_focused());
 }
 
 #[gpui::test]

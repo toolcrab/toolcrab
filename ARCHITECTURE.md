@@ -611,12 +611,14 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   the counts leave out files of any other. It comes from the extension, never from the content; only
   a folder is known as one from the disk. Without a name every file of the kind and the time
   matches, the newest first, and none is the best.
-- **Row of what was understood** (`understood_chips`, `render_understood`). Under Files only. One
-  chip for the kind, with the user's words, and one for the time, with the name of its heading, or
-  with its dates when it is no period of the headings (`Name::Days`). A filled chip is in force;
-  that of the time is outlined when the user left the time it chose for another or for all of them,
-  and always filled when the time is a range (next point). A press puts the words in double quotes
-  in the field (`literal`), so they are a name from then on.
+- **Row of what was understood** (`understood_chips`, `render_understood`). Above the list under
+  Files, and under All a row of the list (`Row::Understood`) between the name Files and the strip,
+  also when no file is found, so that the user sees why. One chip for the kind, with the user's
+  words, and one for the time, with the name of its heading, or with its dates when it is no period
+  of the headings (`Name::Days`). A filled chip is in force; that of the time is outlined when the
+  user left the time it chose for another or for all of them, and always filled when the time is a
+  range (next point). A press puts the words in double quotes in the field (`literal`), so they are
+  a name from then on.
 - **The time a phrase names** (`Named`, `Between`). It is all of the calendar time, while the
   headings do not overlap: Past 7 days lacks today and yesterday, and a month lacks the days that
   newer headings took. When the span of one heading holds all of it (today, yesterday, most past
@@ -670,15 +672,16 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   with a new text or filter. It stays when the keyboard leaves a bar: a press takes the keyboard to
   the field, and a bar that moved before the release would lose the click. As a row it leaves a
   vertical turn of the wheel to the list. The list keeps one row built for the keyboard, that of a
-  heading or of the strip (`follow_row_focus`).
+  heading, of the strip or of what was understood (`follow_row_focus`).
 - **The selection after narrowing.** Under All a bar, a heading of a time or a mass selects the first
   of its files and shows it with the rows above the files (`sort_narrowed`), also when the files
   come only with the answer, unless the user moved the selection before. A way back goes to the top.
 - **Room of the strip and the pane** (`has_strip`, `has_pane`). The filter, the text (for the
   strip), the surface (for the pane) and whether the search is on decide it, never what an answer
   holds or which file is selected. The row of what was understood has its room by the filter, the
-  text and the search alone (`has_understood`). So no answer moves the list. The strip under All has
-  no such room: it comes and goes with the files, below the good matches of the rest.
+  text and the search alone (`has_understood`), and by the same rule its place in the list under All
+  (`shows_understood`). So no answer moves the list under Files. The strip under All has no such
+  room: it comes and goes with the files, below the good matches of the rest.
 - **Pane of the selected file** (`render_pane`, `ui/picture.rs`). Only in the launcher window, under
   Files: the picture or else the icon of the kind, the name, and the date and size. The picture is
   asked for once the selection stayed on the file for 150 ms (`PICTURE_REST`). Under a text that

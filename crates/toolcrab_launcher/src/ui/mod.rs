@@ -1106,6 +1106,10 @@ impl LauncherSection {
         match self.rows.keys().get(row).cloned() {
             Some(Row::Heading(group)) => heading(group).into_any_element(),
             Some(Row::FileHeading(heading)) => self.render_file_heading(heading, cx),
+            Some(Row::Understood) => div()
+                .when(!last, |row| row.pb(px(tokens::GAP)))
+                .child(self.render_understood(cx))
+                .into_any_element(),
             Some(Row::Strip) => self.render_strip(cx),
             Some(Row::Tiles(tiles)) => self.render_tiles(tiles, last, cx),
             Some(Row::File(tile)) => self.render_file(tile, last, cx),
@@ -1579,9 +1583,10 @@ impl Render for LauncherSection {
             window.request_animation_frame();
         }
         self.follow_strip(window, cx);
-        self.follow_row_focus(window, cx);
         self.follow_understood_focus(window, cx);
+        self.follow_row_focus(window, cx);
         self.follow_refused_focus(window, cx);
+        let understood = self.has_understood().then(|| self.render_understood(cx));
         let strip = self.has_strip().then(|| self.render_strip(cx));
         let columns = self.layout.columns(self.width.get());
         if columns != self.columns {
@@ -1686,7 +1691,7 @@ impl Render for LauncherSection {
             )
             .children(self.render_phrase_line(mic, cx))
             .child(self.render_chips(&chip_widths, cx))
-            .children(self.render_understood(cx))
+            .children(understood)
             .children(strip)
             .children(self.render_refused(cx))
             .child(body)
