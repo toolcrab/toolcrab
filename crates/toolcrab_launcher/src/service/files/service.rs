@@ -634,7 +634,7 @@ impl Files {
     }
 
     /// Reads the folders last given to [`Files::set_folders`], if any.
-    pub(crate) fn start(self: &Arc<Self>) {
+    pub fn start(self: &Arc<Self>) {
         let on = {
             let mut inner = lock(&self.inner);
             inner.running = true;
@@ -646,7 +646,7 @@ impl Files {
 
     /// Forgets the files and, until the next start, the folders, without waiting for a look or a
     /// walk under way: what they still do changes nothing here.
-    pub(crate) fn stop(&self) {
+    pub fn stop(&self) {
         {
             let mut inner = lock(&self.inner);
             inner.running = false;

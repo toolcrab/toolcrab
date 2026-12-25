@@ -94,6 +94,15 @@ fn model(cx: &App) -> &Entity<LauncherModel> {
     &cx.global::<LauncherUi>().0
 }
 
+/// For when a window without the launcher's section became active: reads the folders that the system
+/// refuses again, as the section does itself. Nothing when none is refused or the feature has no
+/// model.
+pub fn refresh_refused_folders(cx: &App) {
+    if let Some(ui) = cx.try_global::<LauncherUi>() {
+        ui.0.read(cx).refresh_refused_folders();
+    }
+}
+
 /// The height the section wants in the launcher window (`Presentation::Centre`) before its view
 /// exists.
 pub fn centre_height(cx: &App) -> f32 {

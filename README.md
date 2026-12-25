@@ -264,7 +264,8 @@ permission shows the system's prompt while the system can still show one, and ot
 that permission's pane; a permission you grant there shows in Toolcrab within a second,
 without a restart. The General page's Permissions group lists every permission the features
 you turned on need, and the island warns about each one that is missing; only Files & Folders is
-not among them: Files in the launcher and Settings → Launcher name each folder that macOS refuses.
+not among them: Files in the launcher and Settings → Launcher name each folder you chose that macOS
+refuses.
 Everything else needs no permission.
 
 **Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the

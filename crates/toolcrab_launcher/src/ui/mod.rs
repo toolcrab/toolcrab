@@ -305,6 +305,24 @@ impl LauncherModel {
         })
     }
 
+    /// The folder `chosen` as the Settings page tells of it: a refused one stays so while it is
+    /// read again.
+    fn shown_folder(
+        &self,
+        chosen: &std::path::Path,
+    ) -> Option<crate::service::files::service::FolderStatus> {
+        use crate::service::files::roots::FolderState::PrivacyRefused;
+        let mut folders = self.folders.iter();
+        let mut status = folders.find(|status| status.chosen == chosen)?.clone();
+        let is_refused = self.refused.iter().any(|refused| refused == chosen);
+        if is_refused && status.state != PrivacyRefused {
+            // During a reading `entries` counts what that found, not the files kept from before.
+            status.entries = usize::from(self.read_before.contains(chosen));
+            status.state = PrivacyRefused;
+        }
+        Some(status)
+    }
+
     /// Whether the first reading of any folder waits or runs.
     fn has_first_reading(&self) -> bool {
         let mut folders = self.folders.iter();
@@ -482,6 +500,11 @@ pub struct LauncherSection {
     card: card::Card,
     /// The lines of the notice about folders the system refuses, as last measured; 0 without it.
     refused_lines: usize,
+    /// The folders the notice named when last measured, none without it. `None` after an opening or
+    /// another filter: the next change of the notice is the user's doing.
+    refused_seen: Option<Vec<std::path::PathBuf>>,
+    /// The focus of the notice's button.
+    refused_focus: FocusHandle,
     picture: picture::PanePicture,
     tiles: Vec<Tile>,
     /// The index of the selected tile; 0 without tiles.
@@ -510,7 +533,8 @@ pub struct LauncherSection {
     /// that the section was opened, also by the pointer or by going back to its tab.
     shown: Option<EntityId>,
     /// The tiles held after the last open or action, after the user asked for the files of a time
-    /// or a mass or pressed a chip of what was understood, or after the list changed by itself.
+    /// or a mass or pressed a chip of what was understood, or after the list or the notice above it
+    /// changed by itself.
     guard: Guard,
     /// Whether the system takes a file that is dragged out of the window.
     can_drag_out: bool,
@@ -616,6 +640,8 @@ impl LauncherSection {
             readings: 0,
             card: card::Card::default(),
             refused_lines: 0,
+            refused_seen: None,
+            refused_focus: cx.focus_handle(),
             picture: Default::default(),
             tiles: Vec::new(),
             selected: 0,
@@ -858,6 +884,7 @@ impl LauncherSection {
         self.focus_field(window, cx);
         if filter != self.filter {
             self.filter = filter;
+            self.refused_seen = None;
             self.read_field(cx);
             self.picture.has_moved = false;
             self.strip_to_start();
@@ -1412,6 +1439,7 @@ impl Render for LauncherSection {
             self.model.read(cx).launcher.refresh();
             self.model.read(cx).refresh_old_folders();
             self.filter = Filter::default();
+            self.refused_seen = None;
             self.read_field(cx);
             self.end_phrase(cx);
             self.end_picture(Some(window), cx);
@@ -1451,6 +1479,7 @@ impl Render for LauncherSection {
         }
         self.follow_heading_focus(window, cx);
         self.follow_understood_focus(window, cx);
+        self.follow_refused_focus(window, cx);
         let strip = self.render_strip(window, cx);
         let columns = self.layout.columns(self.width.get());
         if columns != self.columns {

@@ -19,10 +19,11 @@ use super::{Item, SourceId, action_key, file_key};
 /// [`Launcher::refresh`] scans again only when the list is older than this.
 pub const FRESH: Duration = Duration::from_secs(30);
 
-/// The clock and the OS calls. All but `now` and `open_folder_access` block: only the service thread calls `apps` and
+/// The clock and the OS calls. All but `now` block: only the service thread calls `apps` and
 /// `launch`, only the thread of [`Pictures`](super::files::preview::Pictures) `is_cloud_only` and
-/// `picture`, and only the thread of a file opening the others. A system that does not implement
-/// those about files neither opens nor shows any, nor gives a picture.
+/// `picture`, only a thread of its own `open_folder_access`, and only the thread of a file opening
+/// the others. A system that does not implement those about files neither opens nor shows any, nor
+/// gives a picture.
 pub trait System: Send + Sync {
     fn now(&self) -> SystemTime;
     /// The installed apps, in any order.
@@ -231,10 +232,22 @@ impl Launcher {
         &*self.system
     }
 
-    /// Opens the system's settings where the user allows Toolcrab to read a folder.
-    pub fn open_folder_access(&self) {
-        if let Err(error) = self.system.open_folder_access() {
-            log::error!("the settings of the access to folders did not open: {error:#}");
+    /// Opens the system's settings where the user allows Toolcrab to read a folder. A failure is
+    /// only logged.
+    pub fn open_folder_access(self: &Arc<Self>) {
+        let launcher = self.clone();
+        let spawned = thread::Builder::new()
+            .name("toolcrab-launcher-access".into())
+            .spawn(move || {
+                if let Err(error) = launcher.system.open_folder_access() {
+                    log::error!("the settings of the access to folders did not open: {error:#}");
+                }
+            });
+        if let Err(error) = spawned {
+            log::error!(
+                "cannot start the thread that opens the settings of the access to folders: {}",
+                error.kind()
+            );
         }
     }
 
@@ -658,6 +671,8 @@ pub(crate) mod tests {
         pub disk_away: bool,
         /// How often the settings of the access to folders were opened.
         pub folder_access_opened: usize,
+        /// While true, such an opening that began does not end.
+        pub folder_access_held: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -748,6 +763,9 @@ pub(crate) mod tests {
 
         fn open_folder_access(&self) -> Result<()> {
             self.set(|world| world.folder_access_opened += 1);
+            let world = self.0.0.lock().unwrap();
+            let held = |world: &mut World| world.folder_access_held;
+            drop(self.0.1.wait_while(world, held).unwrap());
             Ok(())
         }
 
@@ -1312,6 +1330,20 @@ pub(crate) mod tests {
         for text in texts.iter().chain(&lines) {
             assert!(!text.contains("Hush"), "{text}");
         }
+    }
+
+    #[test]
+    fn the_settings_of_the_folder_access_open_while_the_caller_goes_on() {
+        let system = FakeSystem::new(&[]);
+        system.set(|world| world.folder_access_held = true);
+        let launcher = Arc::new(Launcher::new(Box::new(system.clone())));
+        // On a thread of its own, so that a call that waits fails the test and does not hang it.
+        let caller = thread::spawn(move || launcher.open_folder_access());
+        wait_for("the call returns", || caller.is_finished());
+        wait_for("the system is asked", || {
+            system.get(|world| world.folder_access_opened) == 1
+        });
+        system.set(|world| world.folder_access_held = false);
     }
 
     #[test]

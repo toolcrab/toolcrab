@@ -392,11 +392,16 @@ impl MainWindow {
             theme::follow_system(window, cx),
             // The Accessibility state is read on every redraw; coming back from System Settings
             // activates this window, which redraws it. Coming back may also follow a restart of
-            // Claude Desktop that the Agents page and tab ask for.
+            // Claude Desktop that the Agents page and tab ask for, or an access to a folder that
+            // Settings → Launcher shows as refused.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.agents
                         .update(cx, |agents, cx| agents.recheck_restart(cx));
+                    // The launcher's section does it by itself, also while Settings show.
+                    if !(this.tools.iter()).any(|tool| tool.id == toolcrab_launcher::ID) {
+                        toolcrab_launcher::ui::contract::refresh_refused_folders(cx);
+                    }
                 }
                 cx.notify();
             }),
@@ -874,6 +879,8 @@ impl Render for MainWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod refused;
 
     const ALL: [&str; 7] = [
         "clipboard",

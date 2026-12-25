@@ -258,16 +258,17 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
     let folders = chosen(cx);
     let is_empty = folders.is_empty();
     let model = cx.try_global::<LauncherUi>().map(|ui| ui.0.read(cx));
-    let known = model.map_or(&[][..], |model| model.folders());
-    let is_searched = !known.is_empty();
+    let is_searched = model.is_some_and(|model| !model.folders().is_empty());
     let picker_failed = model.is_some_and(|model| model.picker_failed);
     let lines: Vec<AnyElement> = folders
         .into_iter()
         .enumerate()
         .map(|(i, path)| {
-            let status = known.iter().find(|status| status.chosen == path);
-            let stops = model.is_some_and(|model| model.is_first_reading(&path));
-            line(i, path, status, stops, cx)
+            let status = model.and_then(|model| model.shown_folder(&path));
+            let is_refused =
+                (status.as_ref()).is_some_and(|status| status.state == FolderState::PrivacyRefused);
+            let stops = !is_refused && model.is_some_and(|model| model.is_first_reading(&path));
+            line(i, path, status.as_ref(), stops, cx)
         })
         .collect();
     v_flex()
@@ -598,6 +599,33 @@ pub(super) mod tests {
         for other in ["launcher-folder-access-0", "launcher-folder-access-2"] {
             assert!(!shows(other, cx), "{other}");
         }
+    }
+
+    #[gpui::test]
+    fn a_refused_folder_keeps_its_button_and_has_no_stop_while_it_is_read_again(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, cx) = Rig::open("folders-access-again", &["a"], &[], cx);
+        rig.disk
+            .set(|world| world.unusable = vec![("a", PrivacyRefused)]);
+        turn(true, cx);
+        wait_states(&[PrivacyRefused], cx);
+        rig.disk.set(|world| {
+            world.unusable.clear();
+            world.stuck_walks = vec!["a"];
+        });
+        rig.files.refresh();
+        wait_states(&[Reading], cx);
+        assert!(shows("launcher-folder-access-0", cx));
+        assert!(!shows("launcher-folder-stop-0", cx));
+        let told = cx.update(|_, cx| {
+            let model = cx.global::<LauncherUi>().0.read(cx);
+            state_text(&model.shown_folder(&rig.dir.join("a")).unwrap())
+        });
+        assert_eq!(told, state_text(&status(PrivacyRefused, 0, false)));
+        rig.disk.set(|world| world.stuck_walks.clear());
+        wait_states(&[Ready], cx);
+        assert!(!shows("launcher-folder-access-0", cx));
     }
 
     #[gpui::test]

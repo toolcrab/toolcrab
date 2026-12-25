@@ -6,6 +6,7 @@ use toolcrab_ui::i18n;
 use super::files::FileRig;
 use super::*;
 use crate::service::files::roots::FolderState;
+use crate::service::launcher::tests::{FileCall, wait_for};
 
 const NOTICE: &str = "launcher-refused";
 const TEXT: &str = "launcher-refused-text";
@@ -51,6 +52,61 @@ impl FileRig {
 
     fn looks(&self) -> usize {
         self.disk.get(|world| world.looks)
+    }
+
+    /// Does `change` while another section of the surface is shown.
+    fn surface_away(&mut self, change: impl FnOnce(&mut Self)) {
+        let surface = self.rig.surface.clone();
+        let show = |rig: &mut Self, shown| {
+            surface.update(&mut rig.rig.window, |surface, cx| {
+                surface.shown = shown;
+                cx.notify();
+            });
+            rig.rig.window.run_until_parked();
+        };
+        show(self, false);
+        change(self);
+        show(self, true);
+    }
+
+    fn refresh_refused(&mut self) {
+        let model = self.rig.model.clone();
+        self.rig
+            .window
+            .read(|cx| model.read(cx).refresh_refused_folders());
+    }
+
+    fn lines(&mut self) -> usize {
+        self.view(|view| view.refused_lines)
+    }
+
+    /// Lists `REPORTS` under Files; no tile is held.
+    fn list_two(&mut self) {
+        self.rig.click_chip(Filter::Files);
+        self.rig.window.simulate_input("report");
+        self.wait("the files", |rig| rig.titles().len() == 2);
+        self.rig.advance(OPEN_GUARD);
+        assert!(!self.holds_every());
+    }
+
+    /// Whether a click on any tile would do nothing now.
+    fn holds_every(&mut self) -> bool {
+        let now = self.rig.window.executor().now();
+        self.view(|view| view.guard.holds("any", now))
+    }
+
+    /// Clicks the first file at once, which opens nothing, and again after the time of the hold.
+    #[track_caller]
+    fn assert_held_for_a_moment(&mut self) {
+        let first = self.titles()[0].clone();
+        self.click_file(&first);
+        assert!(!self.is_opening(), "held");
+        assert!(self.called(FileCall::Look).is_empty(), "held");
+        self.rig.advance(OPEN_GUARD);
+        self.click_file(&first);
+        self.wait("the file opens", |rig| {
+            rig.called(FileCall::Open) == [first.as_str()]
+        });
     }
 }
 
@@ -114,12 +170,12 @@ fn the_button_opens_the_settings_by_a_click_and_by_the_keyboard(cx: &mut TestApp
     let opened = |rig: &FileRig| rig.rig.system.get(|world| world.folder_access_opened);
     let button = rig.bounds(OPEN).expect("drawn").center();
     rig.rig.click(button.x.into(), button.y.into());
-    assert_eq!(opened(&rig), 1);
+    wait_for("the click", || opened(&rig) == 1);
     assert!(rig.rig.field_focused());
     // After the chips and the refresh button.
     let to_button = "tab ".repeat(Filter::ALL.len() + 2);
     rig.rig.keys(&format!("{to_button}enter"));
-    assert_eq!(opened(&rig), 2);
+    wait_for("Enter", || opened(&rig) == 2);
     assert!(rig.rig.launched().is_empty());
 }
 
@@ -168,4 +224,73 @@ fn it_fits_in_every_language_width_and_layout(cx: &mut TestAppContext) {
             }
         }
     }
+}
+
+#[gpui::test]
+fn the_rows_are_held_when_the_notice_appears_by_itself(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-refused-comes", &[], true, false, cx);
+    rig.list_two();
+    rig.refuse(&["Desktop"]);
+    assert!(rig.lines() > 0);
+    rig.assert_held_for_a_moment();
+}
+
+#[gpui::test]
+fn the_rows_are_held_when_the_notice_goes_by_itself(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-refused-goes", &[], true, false, cx);
+    rig.refuse(&["Desktop"]);
+    rig.list_two();
+    assert!(rig.lines() > 0);
+    rig.disk.set(|world| world.unusable.clear());
+    rig.leave_and_return();
+    rig.wait("the notice goes", |rig| rig.lines() == 0);
+    rig.assert_held_for_a_moment();
+}
+
+#[gpui::test]
+fn no_row_is_held_when_the_user_shows_hides_or_wraps_the_notice(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-refused-free", &[], true, false, cx);
+    rig.refuse(&["Desktop", "Documents"]);
+    rig.list_two();
+    let narrow = rig.lines();
+    let window = &mut rig.rig.window;
+    window.simulate_resize(size(px(616.0), px(800.0)));
+    window.run_until_parked();
+    rig.redraw();
+    assert!((1..narrow).contains(&rig.lines()));
+    assert!(!rig.holds_every(), "a resize");
+    rig.rig.click_chip(Filter::All);
+    assert_eq!((rig.lines(), rig.holds_every()), (0, false), "it goes");
+    rig.rig.click_chip(Filter::Files);
+    assert!(rig.lines() > 0 && !rig.holds_every(), "it comes");
+    rig.rig.reopen();
+    assert_eq!((rig.lines(), rig.holds_every()), (0, false), "an opening");
+    // The access came while the section was away.
+    rig.rig.click_chip(Filter::Files);
+    rig.surface_away(|rig| {
+        rig.disk.set(|world| world.unusable.clear());
+        rig.refresh_refused();
+        rig.wait("the folders are read", |rig| rig.refused() == 0);
+    });
+    assert_eq!((rig.lines(), rig.holds_every()), (0, false), "a late look");
+}
+
+#[gpui::test]
+fn the_field_gets_the_keyboard_when_the_notice_goes_with_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-refused-focus", &[], true, false, cx);
+    rig.refuse(&["Desktop"]);
+    rig.rig.click_chip(Filter::Files);
+    let to_button = "tab ".repeat(Filter::ALL.len() + 2);
+    rig.rig.keys(&format!("{to_button}enter"));
+    let system = rig.rig.system.clone();
+    wait_for("Enter", || {
+        system.get(|world| world.folder_access_opened) == 1
+    });
+    assert!(!rig.rig.field_focused());
+    rig.disk.set(|world| world.unusable.clear());
+    rig.leave_and_return();
+    rig.wait("the notice goes", |rig| rig.bounds(NOTICE).is_none());
+    assert!(rig.rig.field_focused());
+    rig.rig.window.simulate_input("r");
+    assert_eq!(rig.view(|view| view.query.clone()), "r");
 }

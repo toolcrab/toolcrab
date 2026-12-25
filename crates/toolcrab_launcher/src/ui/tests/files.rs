@@ -284,7 +284,7 @@ impl FileRig {
     }
 
     /// Clicks the row of the file `name`.
-    fn click_file(&mut self, name: &str) {
+    pub(super) fn click_file(&mut self, name: &str) {
         let row = self.drawn(name, "").expect("drawn");
         self.click_at(row.center());
     }
@@ -322,7 +322,7 @@ impl FileRig {
     }
 
     /// The files the system was asked to look at, open or show (`kind`) so far.
-    fn called(&self, kind: FileCall) -> Vec<String> {
+    pub(super) fn called(&self, kind: FileCall) -> Vec<String> {
         let mut calls = self.rig.system.get(|world| world.file_calls.clone());
         calls.retain(|(call, _)| *call == kind);
         let docs = self.dir.join("docs");
@@ -353,7 +353,7 @@ impl FileRig {
     }
 
     /// Whether a tile is held because its opening has not ended.
-    fn is_opening(&mut self) -> bool {
+    pub(super) fn is_opening(&mut self) -> bool {
         self.view(|view| !format!("{:?}", view.guard).contains("pending: []"))
     }
 
@@ -5442,14 +5442,23 @@ fn a_bar_narrows_a_stretch_of_time_and_each_way_back_leads_to_it(cx: &mut TestAp
 #[gpui::test]
 fn a_time_of_days_shows_its_dates_and_a_bar_narrows_it(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_stretches("launcher-stretch-days", cx);
-    // Today is a Saturday.
-    rig.type_stretch("files since friday");
+    let today = rig.view(|view| view.answer.times.today());
+    // Day 0 was a Thursday.
+    let weekday = [
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "monday",
+        "tuesday",
+        "wednesday",
+    ][(today - 1).rem_euclid(7) as usize];
+    rig.type_stretch(&format!("files since {weekday}"));
     let all = [REPORT_PDF, INVOICE_PDF, REPORT_TXT];
     assert_eq!(rig.titles(), all);
     let bars = [(Period::Today, 1, false), (Period::Yesterday, 2, false)];
     assert_eq!(rig.counted_bars(), bars);
     assert_eq!(rig.bounds(BACK), None);
-    let today = rig.view(|view| view.answer.times.today());
     let (yesterday, today) = (
         times::days_text(today - 1, today - 1),
         times::days_text(today, today),
@@ -5465,7 +5474,7 @@ fn a_time_of_days_shows_its_dates_and_a_bar_narrows_it(cx: &mut TestAppContext) 
     rig.wait("the days", |rig| rig.is_answered(None));
     assert_eq!(rig.titles(), all);
 
-    rig.type_stretch("pdf on friday");
+    rig.type_stretch(&format!("pdf on {weekday}"));
     assert_eq!(rig.titles(), [INVOICE_PDF]);
     let chips = [("pdf".into(), true), (yesterday, true)];
     assert_eq!(rig.understood(), chips);

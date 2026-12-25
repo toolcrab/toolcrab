@@ -80,8 +80,17 @@ impl LauncherSection {
             .then(|| sentence(refused, &shown_locale(cx)))
     }
 
-    /// Counts the lines of the notice at the section's width.
+    /// Counts the lines of the notice at the section's width. Holds the rows that it moves when
+    /// other folders are refused than at the last call, unless the user did something since then
+    /// that shows or hides it (`refused_seen` is `None`).
     pub(super) fn measure_refused(&mut self, window: &mut Window, cx: &App) {
+        let refused = &self.model.read(cx).refused;
+        let shown = match logic::shows_refused(self.file_state, self.filter, refused) {
+            true => refused.clone(),
+            false => Vec::new(),
+        };
+        let seen = self.refused_seen.replace(shown);
+        let is_by_itself = seen.is_some() && seen != self.refused_seen;
         let lines = self.refused_text(cx).map_or(0, |text| {
             let width = self.width.get() - 2.0 * (PADDING + BORDER);
             match toolcrab_ui::wrapped_lines(&text, px(tokens::TEXT_BODY), width, window) {
@@ -92,8 +101,19 @@ impl LauncherSection {
         });
         if lines != self.refused_lines {
             self.refused_lines = lines;
+            if is_by_itself && !self.tiles.is_empty() {
+                self.guard.hold_every(cx.background_executor().now());
+            }
             // For the island, which read this section's height before.
             window.request_animation_frame();
+        }
+    }
+
+    /// When the notice went while its button had the keyboard, the field gets it: else no key would
+    /// reach the section.
+    pub(super) fn follow_refused_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refused_lines == 0 && self.refused_focus.is_focused(window) {
+            self.focus_field(window, cx);
         }
     }
 
@@ -102,6 +122,7 @@ impl LauncherSection {
         let theme = cx.theme();
         let button = access_button("launcher-refused-open", cx)
             .debug_selector(|| "launcher-refused-open".into())
+            .track_focus(&self.refused_focus)
             .outline()
             .w_full()
             .h(px(BUTTON_HEIGHT))
