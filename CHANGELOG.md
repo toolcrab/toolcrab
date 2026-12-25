@@ -42,7 +42,8 @@ pre-release.
   the list itself.
 - Launcher: new files show up after you open the launcher again. A large folder is read again when
   its last reading is more than 5 minutes old, or when a search finds no file: the launcher looks
-  once more before it says that nothing matches. Refresh, beside the four choices while Files
+  once more before it says that nothing matches. While a folder is read for the first time, All
+  and Files say so when you type. Refresh, beside the four choices while Files
   is chosen and in Settings → Launcher, reads all folders at once.
 - Launcher: under Files and All the best matching file stands on top, and the other files stand
   under headings by time, the newest first: Today, Yesterday, Past 7 days, then months and years. A

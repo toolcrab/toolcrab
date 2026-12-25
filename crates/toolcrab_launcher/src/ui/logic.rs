@@ -358,7 +358,8 @@ pub enum Step {
     Down,
 }
 
-/// The line shown instead of tiles, or under them in place of the apps that are missing.
+/// The line shown instead of tiles, or under them in place of the apps that are missing or the
+/// files that may still come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateLine {
     /// The first scan has not ended.
@@ -371,7 +372,7 @@ pub enum StateLine {
     NoActions,
     /// Only files are listed, and the search for them is off.
     FilesOff,
-    /// Only files are listed, and the first look into the folders has not ended.
+    /// The text asks for files, and the first look into some folder has not ended.
     ReadingFolders,
     /// Only files are listed, and the text does not ask for any yet.
     TypeForFiles,
@@ -831,25 +832,27 @@ fn action_item(action: &Action) -> Item {
     }
 }
 
-/// The line shown for `snapshot` when `asked` gives `tiles` tiles; `None`: only the tiles show.
-/// While there is no list of apps it shows under the tiles of actions too. `files` counts only
-/// while files alone are listed.
+/// The line shown for `snapshot` when `asked` gives `tiles`; `None`: only the tiles show. While
+/// there is no list of apps it shows under the tiles of actions too. During a first reading a text
+/// that asks for files has its line under the tiles: under Files always, as more files may come,
+/// under All until one is listed. Else `files` counts only while files alone are listed.
 pub fn state_line(
     snapshot: &Snapshot,
     files: FileState,
     asked: &Asked,
-    tiles: usize,
+    tiles: &[Tile],
 ) -> Option<StateLine> {
     let filter = asked.filter;
+    let is_reading = files == FileState::Reading && asked.asks_files();
     if filter == Filter::Files {
         return match files {
-            _ if tiles > 0 => None,
+            _ if is_reading => Some(StateLine::ReadingFolders),
+            _ if !tiles.is_empty() => None,
             // The card of `shows_card` stands there.
             FileState::NotSetUp | FileState::NoFolders => None,
             FileState::Off => Some(StateLine::FilesOff),
             _ if !asked.asks_files() => Some(StateLine::TypeForFiles),
-            FileState::Reading => Some(StateLine::ReadingFolders),
-            FileState::Ready => Some(StateLine::NoMatch(filter)),
+            FileState::Reading | FileState::Ready => Some(StateLine::NoMatch(filter)),
         };
     }
     if filter != Filter::Actions && snapshot.scanned_at.is_none() {
@@ -857,7 +860,9 @@ pub fn state_line(
             true => StateLine::Looking,
             false => StateLine::Failed,
         })
-    } else if tiles > 0 {
+    } else if is_reading && !tiles.iter().any(Tile::is_file) {
+        Some(StateLine::ReadingFolders)
+    } else if !tiles.is_empty() {
         None
     } else if filter == Filter::Actions && asked.is_field_blank() {
         Some(StateLine::NoActions)
@@ -1435,6 +1440,7 @@ mod tests {
         super::rows(tiles, 3, &head, None)
     }
 
+    /// The line for `tiles` files under Files, else as many apps.
     fn state_line(
         snapshot: &Snapshot,
         files: FileState,
@@ -1442,7 +1448,12 @@ mod tests {
         query: &str,
         tiles: usize,
     ) -> Option<StateLine> {
-        super::state_line(snapshot, files, &Asked::plain(filter, query), tiles)
+        let names = vec!["a"; tiles];
+        let tiles = match filter {
+            Filter::Files => shown(&[], &answer("a", &names), filter, "a"),
+            _ => group(Group::Matches, &names),
+        };
+        super::state_line(snapshot, files, &Asked::plain(filter, query), &tiles)
     }
 
     fn settled_line(
@@ -2985,7 +2996,8 @@ mod tests {
         }
         for late in &late {
             let line = |files, filter, query| line(&listed, files, late, filter, query);
-            assert_eq!(line(Reading, Filter::All, "repo"), None);
+            let reading = Some(StateLine::ReadingFolders);
+            assert_eq!(line(Reading, Filter::All, "repo"), reading);
             let no_match = |filter| Some(StateLine::NoMatch(filter));
             for files in [Off, NoFolders] {
                 let shown = line(files, Filter::All, "repo");
@@ -3286,7 +3298,9 @@ mod tests {
                     assert_eq!(line(query, 0), Some(blank), "{files:?} {query:?}");
                 }
                 assert_eq!(line("a", 0), Some(typed), "{files:?}");
-                assert_eq!(line("a", 1), None, "{files:?}");
+                let under = (files == Reading).then_some(StateLine::ReadingFolders);
+                assert_eq!(line("a", 1), under, "{files:?}");
+                assert_eq!(line("", 1), None, "{files:?}");
             }
         }
     }
@@ -3315,11 +3329,45 @@ mod tests {
         for filter in [Filter::All, Filter::Apps, Filter::Actions] {
             for files in [NotSetUp, Off, NoFolders, Reading, Ready] {
                 let line = |query, tiles| state_line(&listed, files, filter, query, tiles);
-                assert_eq!(line("zed", 1), None, "{filter:?} {files:?}");
                 assert_eq!(line("", 1), None, "{filter:?} {files:?}");
+                if (filter, files) == (Filter::All, Reading) {
+                    continue;
+                }
+                assert_eq!(line("zed", 1), None, "{filter:?} {files:?}");
                 assert_eq!(line("qq", 0), Some(StateLine::NoMatch(filter)));
             }
         }
+    }
+
+    #[test]
+    fn under_all_the_first_reading_has_its_line_until_a_file_is_listed() {
+        let listed = scanned(&[]);
+        let line = |snapshot, query, tiles: &[Tile]| {
+            let asked = Asked::plain(Filter::All, query);
+            super::state_line(snapshot, FileState::Reading, &asked, tiles)
+        };
+        let apps = group(Group::Matches, &["a", "b"]);
+        let mut with_file = shown(&[], &answer("repo", &["repo"]), Filter::Files, "repo");
+        with_file.splice(0..0, apps.clone());
+        let reading = Some(StateLine::ReadingFolders);
+        assert_eq!(line(&listed, "repo", &[]), reading);
+        assert_eq!(line(&listed, "repo", &apps), reading);
+        assert_eq!(line(&listed, "repo", &with_file), None);
+        for asks_no_file in ["", "  ", "r", "++"] {
+            assert_eq!(line(&listed, asks_no_file, &apps), None);
+            let no_match = Some(StateLine::NoMatch(Filter::All));
+            assert_eq!(line(&listed, asks_no_file, &[]), no_match);
+        }
+        let failed = Some(StateLine::Failed);
+        assert_eq!(line(&Snapshot::default(), "repo", &apps), failed);
+
+        let rows = super::rows(&apps, 1, &[], reading);
+        let without = super::rows(&apps, 1, &[], None);
+        assert_eq!(rows[..without.len()], without);
+        assert_eq!(
+            rows[without.len()..],
+            [Row::State(StateLine::ReadingFolders)]
+        );
     }
 
     #[test]
@@ -3502,8 +3550,8 @@ mod tests {
     fn no_line_shows_beside_the_files_to_go_on_with() {
         let listed = scanned(&[]);
         let line = |answer: &FileAnswer, files| {
-            let count = shown(&[], answer, Filter::Files, "").len();
-            state_line(&listed, files, Filter::Files, "", count)
+            let tiles = shown(&[], answer, Filter::Files, "");
+            super::state_line(&listed, files, &Asked::plain(Filter::Files, ""), &tiles)
         };
         let answer = with_recent(FileAnswer::default(), &RECENT);
         for files in [FileState::Ready, FileState::Reading] {
@@ -3934,7 +3982,7 @@ mod tests {
         Arc::make_mut(&mut found.results).rows.clear();
         let asked = Asked::new(Filter::Files, "all pdf", &found.times);
         let line = |files, answer: &FileAnswer| {
-            let line = super::state_line(&listed, files, &asked, 0);
+            let line = super::state_line(&listed, files, &asked, &[]);
             super::settled_line(line, files, answer, &asked, false)
         };
         let no_match = Some(StateLine::NoMatch(Filter::Files));

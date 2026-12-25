@@ -584,7 +584,7 @@ fn the_first_reading_shows_its_line_and_then_the_files(cx: &mut TestAppContext) 
     rig.wait("the reading", |rig| rig.rig.line() == reading);
     rig.disk.set(|world| world.stuck_walks.clear());
     rig.wait_titles(&REPORTS);
-    assert_eq!(rig.rig.line(), None);
+    rig.wait("the end of the reading", |rig| rig.rig.line().is_none());
 }
 
 #[gpui::test]
@@ -629,7 +629,7 @@ fn each_folder_is_searched_as_soon_as_its_first_reading_ends(cx: &mut TestAppCon
     assert!(!rig.holds("Report.pdf"));
     wait_states(&mut rig, [Ready, Ready, Reading]);
     assert_eq!(rig.newest(), newest + 1, "asked once");
-    assert_eq!(rig.rig.line(), None);
+    assert_eq!(rig.rig.line(), reading, "more may come");
 
     rig.rig.window.simulate_input("zzz");
     rig.wait("the answer without a file", |rig| {
@@ -650,6 +650,161 @@ fn each_folder_is_searched_as_soon_as_its_first_reading_ends(cx: &mut TestAppCon
     rig.wait("the line of a folder added later", |rig| {
         rig.rig.line() == reading
     });
+}
+
+const LINE: &str = "launcher-state";
+/// The app "Zed" of `FEW_APPS` for a text it matches well.
+const ZED: &str = "launcher-Matches-other";
+
+impl FileRig {
+    /// Chooses the folder `late` too, whose first reading then stands still.
+    fn add_stuck_folder(&mut self) {
+        let [docs, late] = ["docs", "late"].map(|name| self.dir.join(name));
+        std::fs::create_dir_all(&late).unwrap();
+        self.disk.set(|world| world.stuck_walks = vec!["late"]);
+        self.set(true, &[&docs, &late]);
+        self.wait("the walk of the new folder stands still", |rig| {
+            rig.disk.get(|world| world.standing == ["late"])
+        });
+        self.settle();
+    }
+}
+
+#[gpui::test]
+fn under_all_the_first_reading_is_told_until_a_file_shows_and_moves_no_app(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-files-reading-all", &FEW_APPS, true, false, cx);
+    rig.rig.window.simulate_resize(CENTRE);
+    let reading = Some(StateLine::ReadingFolders);
+    rig.add_stuck_folder();
+    assert_eq!(rig.rig.line(), None, "a blank field");
+    rig.rig.window.simulate_input("z");
+    rig.settle();
+    assert_eq!(rig.rig.line(), None, "one letter asks for no file");
+    let place = rig.bounds(ZED).expect("drawn");
+
+    rig.rig.window.simulate_input("ed");
+    rig.wait("the answer", |rig| rig.is_answered_now());
+    assert_eq!(
+        (rig.titles(), rig.rig.line()),
+        (vec!["Zed".into()], reading)
+    );
+    assert_eq!(rig.bounds(ZED), Some(place), "the line came");
+    assert!(rig.bounds(LINE).expect("drawn").top() >= place.bottom());
+
+    rig.make_newest("zed notes.txt");
+    rig.refresh_folders();
+    let both = ["Zed", "zed notes.txt"];
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait_titles(&both);
+    assert_eq!(rig.rig.line(), None);
+    assert_eq!(rig.bounds(ZED), Some(place), "a file came");
+}
+
+#[gpui::test]
+fn under_all_a_listed_file_ends_the_line_while_other_folders_are_read(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-reading-turn", &FEW_APPS, true, false, cx);
+    let reading = Some(StateLine::ReadingFolders);
+    rig.add_stuck_folder();
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| rig.titles().len() == 4);
+    assert_eq!(rig.rig.line(), None, "files are listed");
+    rig.rig.click_chip(Filter::Files);
+    assert_eq!((rig.titles().len(), rig.rig.line()), (2, reading));
+    for filter in [Filter::Apps, Filter::Actions] {
+        rig.rig.click_chip(filter);
+        assert_ne!(rig.rig.line(), reading, "{filter:?}");
+    }
+
+    rig.rig.click_chip(Filter::All);
+    rig.rig.window.simulate_input("zzz");
+    assert!(rig.titles().is_empty());
+    assert_eq!(rig.rig.line(), reading, "also before the answer");
+    rig.wait("the answer", |rig| rig.is_answered_now());
+    assert_eq!(rig.rig.line(), reading);
+    rig.disk.set(|world| world.stuck_walks.clear());
+    let no_match = Some(StateLine::NoMatch(Filter::All));
+    rig.wait("the last line", |rig| rig.rig.line() == no_match);
+}
+
+#[gpui::test]
+fn under_all_the_line_goes_when_the_reading_ends_without_a_file(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-reading-none", &FEW_APPS, true, true, cx);
+    let reading = Some(StateLine::ReadingFolders);
+    rig.rig.window.simulate_input("zed");
+    rig.wait("the reading", |rig| rig.rig.line() == reading);
+    let place = rig.bounds(ZED).expect("drawn");
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait("the end of the reading", |rig| rig.rig.line().is_none());
+    assert_eq!(rig.titles(), ["Zed"]);
+    assert_eq!(rig.bounds(ZED), Some(place));
+}
+
+#[gpui::test]
+fn another_reading_of_a_folder_that_was_read_has_no_line(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_slow("launcher-files-reading-again", cx);
+    rig.pass_some_time();
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    rig.rig.window.simulate_input("zed");
+    rig.wait_standing();
+    rig.settle();
+    assert_eq!((rig.titles(), rig.rig.line()), (vec!["Zed".into()], None));
+    rig.rig.keys("backspace backspace backspace");
+    rig.rig.window.simulate_input("report");
+    rig.rig.click_chip(Filter::Files);
+    rig.wait_titles(&REPORTS);
+    assert_eq!(rig.rig.line(), None, "under files");
+    rig.wait_standing();
+
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.settle_disk();
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    rig.refresh_folders();
+    rig.wait("the reading the user asked for", |rig| {
+        rig.rig.window.read(|cx| {
+            let folders = rig.rig.model.read(cx).folders();
+            folders[0].state == FolderState::Reading
+        })
+    });
+    rig.settle();
+    assert_eq!(rig.titles(), REPORTS);
+    assert_eq!(rig.rig.line(), None, "a refresh");
+}
+
+#[gpui::test]
+fn the_section_is_as_high_as_its_rows_with_the_line_of_the_reading(cx: &mut TestAppContext) {
+    for (shown, width) in [(Presentation::Window, 308.0), (Presentation::Centre, 616.0)] {
+        let name = format!("launcher-files-reading-height-{width}");
+        let mut rig = FileRig::open_as(&name, &FEW_APPS, true, false, shown, cx);
+        rig.rig.window.simulate_resize(size(px(width), px(900.0)));
+        rig.add_stuck_folder();
+        for (filter, text, count) in [
+            (Filter::All, "zed", 1),
+            (Filter::All, "zzz", 0),
+            (Filter::All, "pdf walrus", 0),
+            (Filter::Files, "report", 2),
+            (Filter::Files, "zzz", 0),
+        ] {
+            let at = format!("{filter:?} {text} at {width}");
+            rig.rig.click_chip(filter);
+            rig.rig.window.simulate_input(text);
+            rig.wait("the answer", |rig| rig.is_answered_now());
+            rig.redraw();
+            assert_eq!(rig.titles().len(), count, "{at}");
+            assert_eq!(rig.rig.line(), Some(StateLine::ReadingFolders), "{at}");
+            let height = rig.view(|view| view.height());
+            let line = rig.bounds(LINE).expect("drawn");
+            assert_eq!(line.bottom(), px(height), "{at}");
+            assert_eq!(line.size.height, px(tokens::EMPTY_STATE_HEIGHT), "{at}");
+            if text == "pdf walrus" {
+                let line = Row::State(StateLine::ReadingFolders);
+                let expected = [Row::Heading(Group::Files), Row::Understood, line];
+                assert_eq!(rig.file_rows(), expected, "{at}");
+            }
+            rig.rig.keys(&vec!["backspace"; text.len()].join(" "));
+        }
+    }
 }
 
 #[gpui::test]

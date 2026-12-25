@@ -403,7 +403,7 @@ impl LauncherModel {
         let (actions, asked) = (offered(cx), Asked::plain(Filter::default(), ""));
         let files = FileAnswer::default();
         let tiles = logic::tiles(&snapshot, &actions, &files, &snapshot.usage, &asked, now);
-        let state = logic::state_line(&snapshot, FileState::Ready, &asked, tiles.len());
+        let state = logic::state_line(&snapshot, FileState::Ready, &asked, &tiles);
         let rows = logic::rows(&tiles, layout.columns(width), &[], state);
         let text_system = WindowTextSystem::new(cx.text_system().clone());
         let chip_rows = logic::chip_rows(&chip_widths(&text_system, cx), tokens::GAP, width);
@@ -954,7 +954,7 @@ impl LauncherSection {
             FileState::Ready if self.has_first_reading => FileState::Reading,
             state => state,
         };
-        let state = logic::state_line(&self.snapshot, files, asked, count);
+        let state = logic::state_line(&self.snapshot, files, asked, &self.tiles);
         // The line would else show until the section is drawn, which asks for the look.
         let is_looking_again = self.is_looking_again || self.wants_look();
         let state = logic::settled_line(state, files, &self.answer, asked, is_looking_again);
@@ -1386,6 +1386,7 @@ impl LauncherSection {
             StateLine::TypeForFiles => t!("launcher.section.files_type"),
         };
         v_flex()
+            .debug_selector(|| "launcher-state".into())
             .h(px(tokens::EMPTY_STATE_HEIGHT))
             .flex_none()
             .gap_2()

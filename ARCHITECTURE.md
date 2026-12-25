@@ -742,8 +742,10 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   may ask again 5 minutes later, at the next text. A folder whose reading the user stops is not read
   by a second look that was asked before the stop.
   Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one
-  after the chips spins and does nothing meanwhile. While a folder is in its first reading and
-  nothing matches, Files says that the folders are being read.
+  after the chips spins and does nothing meanwhile. While a folder is in its first reading and the
+  text asks for files, a line says that the folders are being read: under All until a file is
+  listed, under Files also below the files that are. It is the last row of the list, so nothing
+  above it moves when it comes or goes, and it does not wait for the answer to the text.
 - **The question of macOS** (`files/asking.rs`). macOS asks at the first listing of a guarded
   folder and holds that call until the user answered. So a walk lists such a folder once by itself
   (`Files::list_first`) before the crate does, and only that call counts as a question that may
