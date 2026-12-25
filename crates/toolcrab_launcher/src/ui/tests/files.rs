@@ -2773,10 +2773,10 @@ fn a_time_whose_last_file_went_keeps_its_way_back(cx: &mut TestAppContext) {
     for file in REPORTS {
         rig.search.forget(&rig.dir.join("docs").join(file));
     }
-    rig.wait("no file", |rig| rig.titles().is_empty());
     let heading = Row::FileHeading(FileHeading::Time(OF_2096));
     let line = Row::State(StateLine::NoMatch(Filter::Files));
-    assert_eq!(rig.file_rows(), [heading, line]);
+    let rows = [heading, line];
+    rig.wait("the line", |rig| rig.file_rows() == rows);
     rig.click_drawn(BACK);
     assert_eq!(rig.only(), None);
 }
@@ -6212,7 +6212,8 @@ fn under_all_a_phrase_without_a_file_says_what_was_understood_below_the_good_app
 
         rig.type_anew("pdf walrus", None);
         let line = Row::State(StateLine::NoMatch(Filter::All));
-        assert_eq!(rig.file_rows(), [name, Row::Understood, line]);
+        let rows = [name, Row::Understood, line];
+        rig.wait("the line", |rig| rig.file_rows() == rows);
         rig.assert_understood_row();
     }
 }
