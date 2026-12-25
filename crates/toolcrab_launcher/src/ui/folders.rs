@@ -11,8 +11,9 @@ use gpui_component::setting::RenderOptions;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
-use toolcrab_ui::{Lucide, host, i18n, icon_button, t, tn};
+use toolcrab_ui::{Lucide, host, i18n, icon_button, key, t, tn};
 
+use super::card::{is_undecided, name, turn_on};
 use super::contract::LauncherUi;
 use super::refused;
 use crate::service::files::MAX_ENTRIES;
@@ -130,7 +131,16 @@ fn pick(cx: &mut App) {
     .detach();
 }
 
-/// Takes the answer of the folder window; `None` when the user closed it.
+/// The user's own folders that an opening of the launcher would choose.
+fn offered(cx: &App) -> Vec<PathBuf> {
+    let ui = cx.try_global::<LauncherUi>();
+    ui.map(|ui| ui.0.read(cx).offered.clone())
+        .unwrap_or_default()
+}
+
+/// Takes the answer of the folder window; `None` when the user closed it. A first list also gets
+/// the folders that an opening would have chosen, as it takes that choice away. The search is
+/// turned on unless `launcher.files` is in the config.
 fn take_answer(answer: anyhow::Result<Option<Vec<PathBuf>>>, cx: &mut App) {
     if answer.is_err() {
         // Without the error, whose text comes from the system and may hold a path.
@@ -141,10 +151,49 @@ fn take_answer(answer: anyhow::Result<Option<Vec<PathBuf>>>, cx: &mut App) {
         model.update(cx, |model, cx| model.set_picker_failed(answer.is_err(), cx));
     }
     let picked = answer.ok().flatten().unwrap_or_default();
-    // The setting may have changed while the window was open.
-    if let Some(list) = with_added(&chosen(cx), picked) {
+    let Some(picked) = with_added(&[], picked) else {
+        return;
+    };
+    // The setting may have changed while the window was open. Of an unread config nothing is known.
+    let is_absent = |key| !host::config_unread(cx) && !host::settings(cx).has_key(ID, key);
+    let (is_first, is_new_search) = (is_absent("folders"), is_absent("files"));
+    let mut added = if is_first { offered(cx) } else { Vec::new() };
+    added.extend(picked);
+    if let Some(list) = with_added(&chosen(cx), added) {
         host::store("launcher.folders", json!(list), cx);
     }
+    if is_new_search {
+        turn_on(cx);
+    }
+}
+
+/// Names the folders that the first opening of the launcher will choose; `None` when it will choose
+/// none.
+fn upcoming(cx: &App) -> Option<String> {
+    if host::config_unread(cx) || !is_undecided(cx) {
+        return None;
+    }
+    let folders = offered(cx);
+    (!folders.is_empty()).then(|| upcoming_text(&folders, &i18n::locale()))
+}
+
+fn upcoming_text(folders: &[PathBuf], locale: &str) -> String {
+    let names: Vec<String> = folders.iter().map(|folder| name(folder)).collect();
+    let names = names.join(", ");
+    i18n::text_in(
+        locale,
+        key!("settings.launcher.upcoming_folders"),
+        &[("names", &names)],
+    )
+}
+
+/// What stands in place of the folders while none is chosen.
+fn no_folders(text: String, cx: &App) -> Div {
+    div()
+        .w_full()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
 }
 
 fn skip_text(rule: SkipRule) -> String {
@@ -287,12 +336,12 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
         .w_full()
         .gap_2()
         .when(is_empty, |control| {
-            control.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t!("settings.launcher.no_folders")),
-            )
+            control.child(match upcoming(cx) {
+                Some(text) => {
+                    no_folders(text, cx).debug_selector(|| "launcher-folders-upcoming".into())
+                }
+                None => no_folders(t!("settings.launcher.no_folders"), cx),
+            })
         })
         .children(lines)
         .child(
@@ -347,6 +396,7 @@ pub(super) mod tests {
     use serde_json::Value;
     use toolcrab_core::testing::TempDir;
     use toolcrab_core::{Settings, setting};
+    use toolcrab_platform::UserFolders;
     use toolcrab_ui::feature::HasUi;
     use toolcrab_ui::follow::UPDATE_GAP;
     use toolcrab_ui::host::Host;
@@ -906,7 +956,7 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn add_stores_the_new_folders_and_nothing_else(cx: &mut TestAppContext) {
+    fn add_stores_the_new_folders_and_turns_the_search_on_once(cx: &mut TestAppContext) {
         let (rig, cx) = Rig::open("folders-add", &[], &[], cx);
         assert!(shows("launcher-folders-skipped", cx));
         assert!(!shows("launcher-folders-refresh", cx));
@@ -919,11 +969,11 @@ pub(super) mod tests {
             cx.update(|_, cx| chosen(cx)),
             [first.clone(), second.clone()]
         );
-        assert_eq!(stores(cx), 2);
+        assert_eq!(stores(cx), 3, "the search was turned on once");
         answer(Some(vec![second.clone(), first]), cx);
         answer(None, cx);
-        assert_eq!(stores(cx), 2, "nothing new");
-        assert!(rig.files.folders().is_empty(), "the search is still off");
+        assert_eq!(stores(cx), 3, "nothing new");
+        assert_eq!(rig.files.folders().len(), 2, "they are searched");
 
         // A folder removed while the window is open stays removed.
         click(ADD, cx);
@@ -952,6 +1002,186 @@ pub(super) mod tests {
         assert!(shows(FAILED, cx));
         answer(Some(vec![rig.dir.join("a")]), cx);
         assert!(!shows(FAILED, cx));
-        assert_eq!(stores(cx), 1);
+        assert_eq!(stores(cx), 2);
+    }
+
+    const UPCOMING: &str = "launcher-folders-upcoming";
+
+    /// Makes `values` all that the config holds for the launcher and offers `names` in the rig's
+    /// directory, each with a file in it.
+    fn offered(rig: &Rig, values: &[(&str, Value)], names: &[&str], cx: &mut VisualTestContext) {
+        let folder = |i: usize| names.get(i).map(|name| rig.dir.join(name));
+        for i in 0..names.len() {
+            let folder = folder(i).unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("file"), "").unwrap();
+        }
+        let folders = UserFolders {
+            desktop: folder(0),
+            documents: folder(1),
+            downloads: folder(2),
+        };
+        let mut settings = Settings::default();
+        for (key, value) in values {
+            let specs = crate::settings();
+            let spec = specs.iter().find(|spec| spec.key == *key).unwrap();
+            setting::put(&mut settings, spec, value).unwrap();
+        }
+        cx.update(|_, cx| {
+            cx.set_global(TestSettings(settings));
+            cx.set_global(Stores::default());
+            let model = cx.global::<LauncherUi>().0.clone();
+            model.update(cx, |model, _| model.offer_folders(&folders));
+        });
+    }
+
+    /// `files` (`None` while it is not in the config) and `folders`.
+    fn config(cx: &mut VisualTestContext) -> (Option<bool>, Vec<PathBuf>) {
+        cx.update(|_, cx| {
+            let files = host::section::<LauncherSettings>(cx, ID).files;
+            let has_files = host::settings(cx).has_key(ID, "files");
+            (has_files.then_some(files), chosen(cx))
+        })
+    }
+
+    const OFFERED: [&str; 3] = ["Desktop", "Documents", "Downloads"];
+
+    #[gpui::test]
+    fn a_folder_added_before_the_first_opening_joins_the_offered_ones(cx: &mut TestAppContext) {
+        let (rig, cx) = Rig::open("folders-add-first", &["mine"], &[], cx);
+        let mine = rig.dir.join("mine");
+        let three = OFFERED.map(|name| rig.dir.join(name)).to_vec();
+        let four = [three.clone(), vec![mine.clone()]].concat();
+
+        offered(&rig, &[], &OFFERED, cx);
+        answer(None, cx);
+        answer(Some(vec!["relative".into()]), cx);
+        assert_eq!((stores(cx), config(cx)), (0, (None, vec![])));
+        answer(Some(vec![mine.clone()]), cx);
+        assert_eq!(config(cx), (Some(true), four.clone()));
+        assert_eq!(stores(cx), 2);
+        wait_states(&[Ready, Ready, Ready, Ready], cx);
+
+        // One of the offered folders itself.
+        offered(&rig, &[], &OFFERED, cx);
+        answer(Some(vec![three[1].clone()]), cx);
+        assert_eq!(config(cx), (Some(true), three));
+
+        offered(&rig, &[("files", json!(false))], &OFFERED, cx);
+        answer(Some(vec![mine.clone()]), cx);
+        assert_eq!(config(cx), (Some(false), four), "the user's own off");
+
+        offered(&rig, &[], &OFFERED, cx);
+        cx.update(|_, cx| cx.global_mut::<Host>().config_unread = |_| true);
+        answer(Some(vec![mine.clone()]), cx);
+        assert_eq!(
+            config(cx),
+            (None, vec![mine]),
+            "nothing of the system's folders"
+        );
+    }
+
+    #[gpui::test]
+    fn a_folder_added_to_a_written_list_is_searched_unless_the_search_is_off(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, cx) = Rig::open("folders-add-list", &["mine", "old"], &[], cx);
+        let (mine, old) = (rig.dir.join("mine"), rig.dir.join("old"));
+        for (files, list, after) in [
+            (None, vec![], true),
+            (None, vec![old.clone()], true),
+            // Picked again.
+            (None, vec![mine.clone()], true),
+            (Some(true), vec![], true),
+            (Some(false), vec![], false),
+            (Some(false), vec![old], false),
+        ] {
+            let mut values = vec![("folders", json!(list))];
+            values.extend(files.map(|files| ("files", json!(files))));
+            offered(&rig, &values, &OFFERED, cx);
+            answer(Some(vec![mine.clone()]), cx);
+            let mut expected = list;
+            if !expected.contains(&mine) {
+                expected.push(mine.clone());
+            }
+            assert_eq!(config(cx), (Some(after), expected), "{values:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_page_names_the_folders_of_the_first_opening_only_while_it_will_choose_them(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, cx) = Rig::open("folders-upcoming", &[], &[], cx);
+        let text = |cx: &mut VisualTestContext| cx.update(|_, cx| upcoming(cx));
+        let line = "Added when you first open the launcher: Desktop, Documents, Downloads.";
+        for values in [vec![], vec![("files", json!(true))]] {
+            offered(&rig, &values, &OFFERED, cx);
+            assert_eq!(text(cx).as_deref(), Some(line), "{values:?}");
+            assert!(shows(UPCOMING, cx));
+        }
+        for values in [
+            vec![("files", json!(false))],
+            vec![("folders", json!([]))],
+            vec![("folders", json!([rig.dir.join("a")]))],
+        ] {
+            offered(&rig, &values, &OFFERED, cx);
+            assert_eq!(text(cx), None, "{values:?}");
+            assert!(!shows(UPCOMING, cx), "{values:?}");
+        }
+        offered(&rig, &[], &[], cx);
+        assert_eq!(text(cx), None, "nothing is offered");
+        offered(&rig, &[], &OFFERED, cx);
+        cx.update(|_, cx| cx.global_mut::<Host>().config_unread = |_| true);
+        assert_eq!(text(cx), None, "an opening would choose nothing");
+    }
+
+    /// The line of `upcoming` in each language, in a page of `WIDTH`.
+    struct Lines;
+
+    const WIDTH: f32 = 320.0;
+
+    impl Render for Lines {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let folders = OFFERED.map(PathBuf::from);
+            let lines = i18n::available().into_iter().map(|locale| {
+                let line = no_folders(upcoming_text(&folders, locale), cx);
+                line.debug_selector(move || format!("upcoming-{locale}"))
+            });
+            v_flex().w(gpui::px(WIDTH)).children(lines)
+        }
+    }
+
+    #[gpui::test]
+    fn the_line_of_the_first_opening_fits_in_every_language(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, _| Lines);
+        cx.run_until_parked();
+        let locales = i18n::available();
+        assert_eq!(locales.len(), 12);
+        let folders = OFFERED.map(PathBuf::from);
+        let english = upcoming_text(&folders, "en");
+        for locale in locales {
+            let text = upcoming_text(&folders, locale);
+            assert!(text.contains("Desktop, Documents, Downloads"), "{text}");
+            assert!(locale == "en" || text != english, "{locale}");
+            let (lines, widest) = cx.update(|window, _| {
+                let (size, font) = (gpui::px(14.0), window.text_style().font());
+                let words = text.split(' ');
+                let widths =
+                    words.map(|word| toolcrab_ui::line_width(word, font.clone(), size, window));
+                let widest = widths.fold(0.0, f32::max);
+                (
+                    toolcrab_ui::wrapped_lines(&text, size, WIDTH, window),
+                    widest,
+                )
+            });
+            assert!(widest <= WIDTH, "{locale}: a word is {widest} wide");
+            assert!((1..=4).contains(&lines), "{locale}: {lines} lines");
+            let selector: &'static str = format!("upcoming-{locale}").leak();
+            let place = cx.debug_bounds(selector).expect(selector);
+            assert!(place.right() <= gpui::px(WIDTH), "{locale}: {place:?}");
+            assert!(place.size.height > gpui::px(0.0), "{locale}");
+        }
     }
 }

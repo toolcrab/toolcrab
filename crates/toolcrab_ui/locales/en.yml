@@ -782,6 +782,7 @@ settings:
     hotkey_description: "Opens or closes the launcher window for apps and actions from any app."
     folders_description: "The files in these folders, and in the folders inside them, are searched by name."
     no_folders: "No folder is chosen."
+    upcoming_folders: "Added when you first open the launcher: %{names}."
     remove_folder: "Remove this folder from the list"
     stop: "Stop"
     refresh: "Refresh"

@@ -773,6 +773,7 @@ settings:
     hotkey_description: "Öffnet oder schließt das Startfenster für Apps und Aktionen aus jeder App."
     folders_description: "Die Dateien in diesen Ordnern und ihren Unterordnern werden nach Namen durchsucht."
     no_folders: "Kein Ordner ausgewählt."
+    upcoming_folders: "Werden hinzugefügt, wenn du das Startfenster zum ersten Mal öffnest: %{names}."
     remove_folder: "Diesen Ordner aus der Liste entfernen"
     stop: "Stoppen"
     refresh: "Aktualisieren"

@@ -1,9 +1,9 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrab lee el audio de otras apps solo para cambiar su volumen. No graba ni guarda ningún audio.";
 "NSMicrophoneUsageDescription" = "Toolcrab muestra el nivel del micrófono en el panel de sonido mientras la escucha está activada y graba tus dictados. Las grabaciones se quedan en esta Mac y nunca se envían a ningún lado.";
-"NSDesktopFolderUsageDescription" = "Toolcrab lee los nombres y las fechas de los archivos de las carpetas que eliges para que puedas encontrarlos en el lanzador. Nunca los envía a ningún lado.";
-"NSDocumentsFolderUsageDescription" = "Toolcrab lee los nombres y las fechas de los archivos de las carpetas que eliges para que puedas encontrarlos en el lanzador. Nunca los envía a ningún lado.";
-"NSDownloadsFolderUsageDescription" = "Toolcrab lee los nombres y las fechas de los archivos de las carpetas que eliges para que puedas encontrarlos en el lanzador. Nunca los envía a ningún lado.";
+"NSDesktopFolderUsageDescription" = "Para que puedas encontrar los archivos de esta carpeta por nombre en el lanzador. Toolcrab lee nombres, fechas y tamaños, nunca el contenido, y no envía nada a ningún lado.";
+"NSDocumentsFolderUsageDescription" = "Para que puedas encontrar los archivos de esta carpeta por nombre en el lanzador. Toolcrab lee nombres, fechas y tamaños, nunca el contenido, y no envía nada a ningún lado.";
+"NSDownloadsFolderUsageDescription" = "Para que puedas encontrar los archivos de esta carpeta por nombre en el lanzador. Toolcrab lee nombres, fechas y tamaños, nunca el contenido, y no envía nada a ningún lado.";
 "NSRemovableVolumesUsageDescription" = "Toolcrab lee los nombres y las fechas de los archivos de las carpetas que eliges para que puedas encontrarlos en el lanzador. Nunca los envía a ningún lado.";
 "NSNetworkVolumesUsageDescription" = "Toolcrab lee los nombres y las fechas de los archivos de las carpetas que eliges para que puedas encontrarlos en el lanzador. Nunca los envía a ningún lado.";
 "NSFileProviderDomainUsageDescription" = "Toolcrab lee los nombres y las fechas de los archivos de las carpetas que eliges para que puedas encontrarlos en el lanzador. Nunca los envía a ningún lado.";

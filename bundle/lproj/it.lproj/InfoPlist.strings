@@ -1,9 +1,9 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrab legge l'audio delle altre app solo per cambiarne il volume. Non registra né salva alcun audio.";
 "NSMicrophoneUsageDescription" = "Toolcrab mostra il livello del microfono nel pannello audio mentre l'ascolto è attivo e registra le tue dettature. Le registrazioni restano su questo Mac e non vengono mai inviate altrove.";
-"NSDesktopFolderUsageDescription" = "Toolcrab legge i nomi e le date dei file nelle cartelle che scegli, per farteli trovare nella finestra di avvio. Non li invia mai altrove.";
-"NSDocumentsFolderUsageDescription" = "Toolcrab legge i nomi e le date dei file nelle cartelle che scegli, per farteli trovare nella finestra di avvio. Non li invia mai altrove.";
-"NSDownloadsFolderUsageDescription" = "Toolcrab legge i nomi e le date dei file nelle cartelle che scegli, per farteli trovare nella finestra di avvio. Non li invia mai altrove.";
+"NSDesktopFolderUsageDescription" = "Per farti trovare per nome i file di questa cartella nella finestra di avvio. Toolcrab legge nomi, date e dimensioni, mai il contenuto, e non invia nulla altrove.";
+"NSDocumentsFolderUsageDescription" = "Per farti trovare per nome i file di questa cartella nella finestra di avvio. Toolcrab legge nomi, date e dimensioni, mai il contenuto, e non invia nulla altrove.";
+"NSDownloadsFolderUsageDescription" = "Per farti trovare per nome i file di questa cartella nella finestra di avvio. Toolcrab legge nomi, date e dimensioni, mai il contenuto, e non invia nulla altrove.";
 "NSRemovableVolumesUsageDescription" = "Toolcrab legge i nomi e le date dei file nelle cartelle che scegli, per farteli trovare nella finestra di avvio. Non li invia mai altrove.";
 "NSNetworkVolumesUsageDescription" = "Toolcrab legge i nomi e le date dei file nelle cartelle che scegli, per farteli trovare nella finestra di avvio. Non li invia mai altrove.";
 "NSFileProviderDomainUsageDescription" = "Toolcrab legge i nomi e le date dei file nelle cartelle che scegli, per farteli trovare nella finestra di avvio. Non li invia mai altrove.";

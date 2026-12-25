@@ -35,7 +35,7 @@ disconnects the agents itself.
 | Feature | What it does |
 | --- | --- |
 | Clipboard history | Text, links, images and files, newest first, with search and pinned entries. Choosing an entry can paste it into the active app. |
-| Launcher | The installed apps and Toolcrab's own actions (keep awake, a timer, the colour picker) as tiles, the most used first. A few letters find one, also with a small typo; a click or Enter opens or runs it. All / Apps / Actions / Files filter the list, a microphone button takes the search by voice (with Dictation on), and a hotkey opens it in the centre of the screen (Settings → Launcher). It also finds files by name in the folders you choose, lists them by time, with a strip of bars to pick one, and offers the latest ones to continue with. The launcher window shows a picture of the selected file, and on macOS you can drag a file out into another app; see below. |
+| Launcher | The installed apps and Toolcrab's own actions (keep awake, a timer, the colour picker) as tiles, the most used first. A few letters find one, also with a small typo; a click or Enter opens or runs it. All / Apps / Actions / Files filter the list, a microphone button takes the search by voice (with Dictation on), and a hotkey opens it in the centre of the screen (Settings → Launcher). It also finds files by name in your Desktop, Documents and Downloads and in the folders you add, lists them by time, with a strip of bars to pick one, and offers the latest ones to continue with. The launcher window shows a picture of the selected file, and on macOS you can drag a file out into another app; see below. |
 | Audio mixer | Each app that uses audio, with its own volume (0 to 200 %), mute, left/right balance and a live level. A 10-band equalizer with presets, one per app and a master one for every app without its own. Rows or vertical strips in the island and the main window (Settings → Audio); the tray panel always shows rows. |
 | Per-app output | Play one app on a chosen output device; switch the system output device and set its balance. |
 | Mute buttons | Mute all sound (the system output mute) and the microphone. |
@@ -61,9 +61,10 @@ managers skip it.
 
 **Files in the launcher.** From the first time you open the launcher, it searches the names of the
 files in your Desktop, Documents and Downloads folders; before that it reads no folder. macOS may
-ask you about each of the three then. Settings → Launcher switches the search off or changes the
-folders, and an opening never undoes that. The search reads the names, dates and sizes of what is
-in them, never the content, and downloads nothing from the cloud. That list is kept in memory only; Toolcrab stores just which files
+ask you about each of the three then. One that does not exist is left out. Settings → Launcher
+switches the search off or changes the folders, and an opening never undoes that. A folder you add
+there before the first opening joins the three, and all of them are searched at once. The
+search reads the names, dates and sizes of what is in them, never the content, and downloads nothing from the cloud. That list is kept in memory only; Toolcrab stores just which files
 you opened from the launcher (at most 500), how often and when last, to put them higher and to offer
 them again. A click or Enter opens a file; one that could run something is shown in its folder
 instead. The best match stands on top, the others under headings by time; a click on a heading, or
@@ -251,7 +252,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |
-| macOS | Files & Folders | the launcher's file search, asked when a searched folder that macOS protects (Desktop, Documents, Downloads, another disk) is first read, for the first three at the first opening of the launcher | the files in that folder are not found; the launcher (under All and Files) and Settings → Launcher name the folder, also one inside a folder you chose, with a button to this pane |
+| macOS | Files & Folders | the launcher's file search, asked when a searched folder that macOS protects (Desktop, Documents, Downloads, another disk) is first read, for the first three at the first opening of the launcher | the files in that folder are not found; the launcher (under All and Files) and Settings → Launcher name the folder, also one inside another folder of the list, with a button to this pane |
 | Linux | desktop portal (asked once) | pasting into other apps, hotkeys | those are off |
 | Linux | the desktop's screenshot portal | picking a colour | a refused pick changes nothing and a notice says why |
 | Linux | the desktop's startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
@@ -266,7 +267,7 @@ that permission's pane; a permission you grant there shows in Toolcrab within a 
 without a restart. The General page's Permissions group lists every permission the features
 you turned on need, and the island warns about each one that is missing; only Files & Folders is
 not among them: the launcher and Settings → Launcher name each folder macOS refuses:
-one you chose, or Desktop, Documents or Downloads inside one you chose.
+one of the list, or Desktop, Documents or Downloads inside one of them.
 Everything else needs no permission.
 
 **Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the

@@ -1,9 +1,9 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "O Toolcrab lê o áudio de outros apps apenas para alterar o volume deles. Ele não grava nem armazena nenhum áudio.";
 "NSMicrophoneUsageDescription" = "O Toolcrab mostra o nível do microfone no painel de som enquanto a escuta está ativada e grava seus ditados. As gravações ficam neste Mac e nunca são enviadas a lugar nenhum.";
-"NSDesktopFolderUsageDescription" = "O Toolcrab lê os nomes e as datas dos arquivos nas pastas que você escolhe, para que você os encontre no lançador. Ele nunca os envia a lugar nenhum.";
-"NSDocumentsFolderUsageDescription" = "O Toolcrab lê os nomes e as datas dos arquivos nas pastas que você escolhe, para que você os encontre no lançador. Ele nunca os envia a lugar nenhum.";
-"NSDownloadsFolderUsageDescription" = "O Toolcrab lê os nomes e as datas dos arquivos nas pastas que você escolhe, para que você os encontre no lançador. Ele nunca os envia a lugar nenhum.";
+"NSDesktopFolderUsageDescription" = "Para que você encontre os arquivos desta pasta pelo nome no lançador. O Toolcrab lê nomes, datas e tamanhos, nunca o conteúdo, e não envia nada a lugar nenhum.";
+"NSDocumentsFolderUsageDescription" = "Para que você encontre os arquivos desta pasta pelo nome no lançador. O Toolcrab lê nomes, datas e tamanhos, nunca o conteúdo, e não envia nada a lugar nenhum.";
+"NSDownloadsFolderUsageDescription" = "Para que você encontre os arquivos desta pasta pelo nome no lançador. O Toolcrab lê nomes, datas e tamanhos, nunca o conteúdo, e não envia nada a lugar nenhum.";
 "NSRemovableVolumesUsageDescription" = "O Toolcrab lê os nomes e as datas dos arquivos nas pastas que você escolhe, para que você os encontre no lançador. Ele nunca os envia a lugar nenhum.";
 "NSNetworkVolumesUsageDescription" = "O Toolcrab lê os nomes e as datas dos arquivos nas pastas que você escolhe, para que você os encontre no lançador. Ele nunca os envia a lugar nenhum.";
 "NSFileProviderDomainUsageDescription" = "O Toolcrab lê os nomes e as datas dos arquivos nas pastas que você escolhe, para que você os encontre no lançador. Ele nunca os envia a lugar nenhum.";

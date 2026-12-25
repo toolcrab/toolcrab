@@ -773,6 +773,7 @@ settings:
     hotkey_description: "Uygulama ve eylem başlatıcı penceresini herhangi bir uygulamadan açar veya kapatır."
     folders_description: "Bu klasörlerdeki ve alt klasörlerindeki dosyalar ada göre aranır."
     no_folders: "Klasör seçilmedi."
+    upcoming_folders: "Başlatıcıyı ilk açtığınızda eklenecekler: %{names}."
     remove_folder: "Bu klasörü listeden kaldır"
     stop: "Durdur"
     refresh: "Yenile"

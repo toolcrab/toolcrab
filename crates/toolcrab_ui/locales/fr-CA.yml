@@ -780,6 +780,7 @@ settings:
     hotkey_description: "Ouvre ou ferme la fenêtre du lanceur d’apps et d’actions depuis n’importe quelle app."
     folders_description: "Les fichiers de ces dossiers et de leurs sous-dossiers sont recherchés par nom."
     no_folders: "Aucun dossier choisi."
+    upcoming_folders: "Seront ajoutés quand vous ouvrirez le lanceur pour la première fois : %{names}."
     remove_folder: "Retirer ce dossier de la liste"
     stop: "Arrêter"
     refresh: "Actualiser"

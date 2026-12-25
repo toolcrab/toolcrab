@@ -780,6 +780,7 @@ settings:
     hotkey_description: "Abre o cierra la ventana del lanzador de apps y acciones desde cualquier app."
     folders_description: "Los archivos de estas carpetas y de sus subcarpetas se buscan por nombre."
     no_folders: "No hay carpetas elegidas."
+    upcoming_folders: "Se agregarán cuando abras el lanzador por primera vez: %{names}."
     remove_folder: "Quitar esta carpeta de la lista"
     stop: "Detener"
     refresh: "Actualizar"

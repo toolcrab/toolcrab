@@ -181,7 +181,7 @@ impl FeatureUi for LauncherFeatureUi {
         let (files, search) = (self.files.clone(), self.file_search.clone());
         let model = LauncherModel::with_files(self.launcher.clone(), files, search, cx);
         let folders = toolcrab_platform::user_folders();
-        model.update(cx, |model, _| model.offer_folders(&folders));
+        super::card::offer_existing(&model, folders, cx);
         cx.set_global(LauncherUi(model));
         apply_folders(cx);
     }

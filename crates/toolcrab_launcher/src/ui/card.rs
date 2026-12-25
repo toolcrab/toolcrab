@@ -1,8 +1,7 @@
 //! The user's own folders for the file search. The first opening of the launcher chooses them all
 //! (`take_offered`). While none is chosen, as after the user removed them, a card offers them with
 //! check marks, and one button chooses them; until that click nothing is stored and no folder is
-//! listed. On Linux the system is asked at each start whether a folder exists that `user-dirs.dirs`
-//! does not name.
+//! listed. Only folders that exist are offered: each start asks the disk (`offer_existing`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -81,6 +80,22 @@ impl LauncherModel {
         let all = folders.all().into_iter().map(Path::to_path_buf).collect();
         self.offered = with_added(&[], all).unwrap_or_default();
     }
+}
+
+/// Offers those of `folders` that exist, once the disk has told, which a dead network disk may
+/// never do.
+pub(super) fn offer_existing(model: &Entity<LauncherModel>, folders: UserFolders, cx: &mut App) {
+    let there = cx.background_spawn(async move { folders.existing() });
+    let model = model.downgrade();
+    cx.spawn(async move |cx| {
+        let there = there.await;
+        // An error: the app closes.
+        let _ = model.update(cx, |model, cx| {
+            model.offer_folders(&there);
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 impl LauncherSection {
@@ -214,14 +229,18 @@ fn folders_to_store(section: &LauncherSection, cx: &App) -> Option<Vec<PathBuf>>
     with_added(&[], section.checked_folders(cx))
 }
 
-/// Chooses the folders `model` offers and turns the file search on, unless the user has decided
-/// either: `launcher.folders` is in the config, whatever it holds, or `launcher.files` is there and
-/// off. For an opening of the launcher and for the switch; the system may ask the user about each
-/// folder then.
-pub(super) fn take_offered(model: &Entity<LauncherModel>, cx: &mut App) {
+/// Whether the user has decided neither: `launcher.folders` is not in the config, whatever it would
+/// hold, and `launcher.files` is not there as off.
+pub(super) fn is_undecided(cx: &App) -> bool {
     let settings = host::settings(cx);
     let is_off = settings.has_key(ID, "files") && !host::section::<LauncherSettings>(cx, ID).files;
-    if is_off || settings.has_key(ID, "folders") {
+    !is_off && !settings.has_key(ID, "folders")
+}
+
+/// Chooses the folders `model` offers and turns the file search on, while `is_undecided`. For
+/// an opening of the launcher and for the switch; the system may ask the user about each folder then.
+pub(super) fn take_offered(model: &Entity<LauncherModel>, cx: &mut App) {
+    if !is_undecided(cx) {
         return;
     }
     if let Some(folders) = with_added(&[], model.read(cx).offered.clone()) {
@@ -233,6 +252,11 @@ pub(super) fn take_offered(model: &Entity<LauncherModel>, cx: &mut App) {
 /// question about the first folder may close the section.
 fn store(folders: Vec<PathBuf>, cx: &mut App) {
     host::store("launcher.folders", json!(folders), cx);
+    turn_on(cx);
+}
+
+/// Turns the file search on once the config has the folders.
+pub(super) fn turn_on(cx: &mut App) {
     // Refused by the host: the switch would ask for them again, without end.
     if host::settings(cx).has_key(ID, "folders") {
         host::store("launcher.files", json!(true), cx);

@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// The user's folders; `None` for one that is switched off or cannot be told. They are not
-/// checked: one may be missing or on a disk that is not connected.
+/// The user's folders; `None` for one that is switched off or cannot be told. Before `existing`
+/// one may be missing or on a disk that is not connected.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserFolders {
     pub desktop: Option<PathBuf>,
@@ -26,6 +26,17 @@ impl UserFolders {
             }
         }
         all
+    }
+
+    /// Those that are folders now. Asks the disk for the facts of each and lists none, so macOS
+    /// asks the user nothing; a disk that does not answer blocks it.
+    pub fn existing(self) -> Self {
+        let there = |folder: Option<PathBuf>| folder.filter(|path| path.is_dir());
+        Self {
+            desktop: there(self.desktop),
+            documents: there(self.documents),
+            downloads: there(self.downloads),
+        }
     }
 }
 
@@ -140,6 +151,24 @@ pub fn user_folders() -> UserFolders {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_folders_that_are_there_are_existing() {
+        let dir = std::env::temp_dir().join(format!("toolcrab-existing-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Desktop")).unwrap();
+        std::fs::write(dir.join("Downloads"), "a file").unwrap();
+        let found = macos_user_folders(&dir).existing();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let desktop = Some(dir.join("Desktop"));
+        assert_eq!(
+            found,
+            UserFolders {
+                desktop,
+                ..UserFolders::default()
+            }
+        );
+        assert_eq!(UserFolders::default().existing(), UserFolders::default());
+    }
 
     const HOME: &str = "/home/someone";
 

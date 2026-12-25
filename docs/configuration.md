@@ -149,10 +149,12 @@ folders = ["/Users/me/Documents"]   # those folders, as absolute paths, with the
                                # inside them; a network disk inside one needs an entry of
                                # its own. Absent (the default): the next opening of the
                                # launcher writes your Desktop, Documents and Downloads
-                               # folders here, unless files = false is written; until then
-                               # nothing is searched. [] searches nothing, and with
-                               # files = true Files in the launcher offers those three
-                               # folders. A removed one takes the opened files in it
+                               # folders here, those that exist, unless files = false is
+                               # written; until then nothing is searched. A folder added in
+                               # Settings before that is written after those three. Adding
+                               # one there also writes files = true if files is absent.
+                               # [] searches nothing, and with files = true Files in the
+                               # launcher offers those three folders. A removed one takes the opened files in it
                                # out of launcher/usage.json: at once, or when the launcher is
                                # turned on again. One removed while the app is closed (or
                                # with the launcher off until the app closes) does so only

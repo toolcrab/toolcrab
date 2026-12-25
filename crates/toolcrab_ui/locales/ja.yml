@@ -766,6 +766,7 @@ settings:
     hotkey_description: "どのアプリからでも、アプリと操作のランチャーウィンドウを開閉します。"
     folders_description: "これらのフォルダとその中のフォルダにあるファイルを名前で検索します。"
     no_folders: "フォルダが選ばれていません。"
+    upcoming_folders: "ランチャーを初めて開いたときに追加されます: %{names}"
     remove_folder: "このフォルダをリストから削除"
     stop: "停止"
     refresh: "更新"

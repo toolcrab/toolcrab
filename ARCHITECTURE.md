@@ -694,12 +694,17 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   it stores the user's Desktop, Documents and Downloads folders and then `files = true`. A start of
   the app does not, nor does an opening while the config file could not be read. The switch in
   Settings does the same when it is turned on. So a search the user switched off stays off, and a
-  list the user emptied stays empty. When the system names none of these folders nothing is stored
-  and the next opening tries again. While the list is absent, or empty with the search on, Files
+  list the user emptied stays empty. Only folders that exist are offered: a start asks the disk for
+  the facts of each (`offer_existing`). That lists nothing, so macOS asks the user nothing, and it
+  runs off the UI thread, as a dead network disk may never answer. When none exists, or the disk
+  has not told yet, nothing is stored and a later opening tries again. While the list is absent, or
+  empty with the search on, Files
   shows a card with the same folders. Until its button is pressed it stores nothing and no folder
   is read; then it stores the checked folders first and `files` after them. The Settings
   page (`ui/folders.rs`) has the switch, each folder with its state, a Stop for a first reading, Add
-  folder, remove and Refresh.
+  folder, remove and Refresh. While an opening would still choose the folders, the page names them.
+  A folder added then is stored after them, as the written list takes that choice from the opening.
+  Adding a folder also stores `files = true`, unless `files` is in the config.
 - **Fresh files.** The folders are not watched. Each time the section shows, `Files::refresh` reads
   again the folders whose last reading is older than 5 minutes, took less than 300 ms or failed,
   but none whose reading the user stopped. A folder that was read well shows nothing of it.

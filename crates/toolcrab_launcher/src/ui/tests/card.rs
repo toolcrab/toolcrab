@@ -457,3 +457,51 @@ fn an_opening_with_nothing_offered_stores_nothing_and_a_later_one_tries_again(
     rig.rig.reopen();
     assert_eq!(stored(&mut rig.rig), choice(&dir, &NAMES));
 }
+
+#[gpui::test]
+fn a_system_folder_that_is_not_there_is_neither_stored_nor_offered(cx: &mut TestAppContext) {
+    let (mut rig, dir) = with_reports("launcher-card-missing", cx);
+    let offer_again = |rig: &mut FileRig| {
+        let folders = UserFolders {
+            desktop: Some(dir.join(NAMES[0])),
+            documents: Some(dir.join(NAMES[1])),
+            downloads: Some(dir.join(NAMES[2])),
+        };
+        let model = rig.rig.model.clone();
+        let window = &mut rig.rig.window;
+        window.update(|_, cx| crate::ui::card::offer_existing(&model, folders, cx));
+        window.run_until_parked();
+    };
+    std::fs::remove_dir_all(dir.join(NAMES[1])).unwrap();
+    rig.settle_disk();
+    let before = calls(&rig);
+    offer_again(&mut rig);
+    rig.settle_disk();
+    assert_eq!(calls(&rig), before, "the file search is not asked");
+    let two = choice(&dir, &[NAMES[0], NAMES[2]]);
+
+    write(&mut rig.rig, &[("files", json!(false))]);
+    rig.rig.reopen();
+    resize(&mut rig.rig, 308.0);
+    rig.rig.click_chip(Filter::Files);
+    assert!(drawn(&mut rig.rig, BOXES[1]).is_some() && drawn(&mut rig.rig, BOXES[2]).is_none());
+    assert!(stored(&mut rig.rig).is_empty());
+
+    write(&mut rig.rig, &[]);
+    rig.rig.reopen();
+    assert_eq!(stored(&mut rig.rig), two);
+
+    for name in [NAMES[0], NAMES[2]] {
+        std::fs::remove_dir_all(dir.join(name)).unwrap();
+    }
+    write(&mut rig.rig, &[]);
+    offer_again(&mut rig);
+    rig.rig.reopen();
+    assert_eq!(stored(&mut rig.rig), two, "nothing more");
+    assert_eq!(rig.file_state(), FileState::NotSetUp);
+    std::fs::create_dir_all(dir.join(NAMES[0])).unwrap();
+    offer_again(&mut rig);
+    rig.rig.reopen();
+    let stored = stored(&mut rig.rig);
+    assert_eq!(stored[two.len()..], choice(&dir, &NAMES[..1]));
+}

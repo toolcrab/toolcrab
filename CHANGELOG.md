@@ -17,15 +17,18 @@ pre-release.
   Keep awake shows its state and leaves the list open. All, Apps, Actions and Files under the
   search field choose what is listed. Only you can run an action from the list, never an agent.
 - Launcher: it finds your files by name. From the first time you open the launcher it searches the
-  names in your Desktop, Documents and Downloads folders; before that it reads no folder. Settings →
-  Launcher switches this off or changes the folders. When you empty the list, Files under the
+  names in your Desktop, Documents and Downloads folders; before that it reads no folder. One that
+  does not exist is left out. Settings → Launcher switches this off or changes the folders, and
+  names them before the first opening; a folder you add there then joins them, and the search
+  starts at once. When you empty the list, Files under the
   search field offers the three folders again. The search reads the names, dates and sizes there, never what is in a file. All shows up to
   five files among the other matches, Files shows more. Agents cannot search your files or change
   the folders.
 - Launcher (macOS): when macOS does not let Toolcrab read one of the searched folders, or Desktop,
   Documents or Downloads inside one, All and Files name that folder above the list, also before you
   type, with a button that opens System Settings. Allow the access there and come back: the folder is read again by itself.
-  Settings → Launcher names it too and has the same button.
+  Settings → Launcher names it too and has the same button. The question macOS asks about these
+  three folders says why Toolcrab reads them and what it reads.
 - Launcher: a click or Enter opens a file in its usual app. A program or a script is shown in its
   folder instead. The folder button on the row, or Cmd+Enter (Ctrl+Enter on Windows and Linux),
   shows any file in its folder.

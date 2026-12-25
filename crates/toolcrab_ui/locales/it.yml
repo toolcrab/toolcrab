@@ -780,6 +780,7 @@ settings:
     hotkey_description: "Apre o chiude la finestra di avvio di app e azioni da qualsiasi app."
     folders_description: "I file in queste cartelle e nelle loro sottocartelle si cercano per nome."
     no_folders: "Nessuna cartella scelta."
+    upcoming_folders: "Verranno aggiunte quando aprirai la finestra di avvio per la prima volta: %{names}."
     remove_folder: "Rimuovi questa cartella dall’elenco"
     stop: "Interrompi"
     refresh: "Aggiorna"

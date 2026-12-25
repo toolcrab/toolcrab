@@ -780,6 +780,7 @@ settings:
     hotkey_description: "Abre ou fecha a janela do lançador de apps e ações em qualquer app."
     folders_description: "Os arquivos destas pastas e das subpastas são buscados pelo nome."
     no_folders: "Nenhuma pasta escolhida."
+    upcoming_folders: "Serão adicionadas quando você abrir o lançador pela primeira vez: %{names}."
     remove_folder: "Remover esta pasta da lista"
     stop: "Parar"
     refresh: "Atualizar"
