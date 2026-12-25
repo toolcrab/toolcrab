@@ -233,6 +233,43 @@ fn kept_text_of_the_island_waits_for_the_island(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn kept_text_of_the_island_stays_over_an_opening_by_hover(cx: &mut TestAppContext) {
+    let mut rig = FileRig::with_invoices_in(Presentation::Island, "launcher-kept-hovered", cx);
+    rig.click_on(OPEN);
+    let model = rig.rig.model.clone();
+    let mut built = None;
+    let handle = rig
+        .rig
+        .window
+        .open_window(size(px(308.0), px(400.0)), |window, cx| {
+            opener::note_hovered(window, cx);
+            let close: CloseSection = Rc::new(|_, _| {});
+            let section =
+                cx.new(|cx| LauncherSection::new(model, close, Presentation::Island, window, cx));
+            built = Some(section.clone());
+            Root::new(section, window, cx)
+        });
+    rig.rig.window.run_until_parked();
+    let hovered = built.unwrap();
+    let is_drawn = (rig.rig.window).read(|cx| hovered.read(cx).shown.is_some());
+    assert!(is_drawn);
+    let empty = (String::new(), String::new(), Filter::All);
+    assert_eq!(rig.search_of(&hovered), empty);
+
+    // The user goes on to work in it.
+    let mut window = VisualTestContext::from_window(handle.into(), &rig.rig.window);
+    window.update(|window, cx| {
+        opener::note_shown(window, cx);
+        window.refresh();
+    });
+    window.run_until_parked();
+    assert_eq!(rig.search_of(&hovered), empty);
+    window.update(|window, _| window.remove_window());
+
+    rig.assert_next(Presentation::Island, "invoice", Filter::Files);
+}
+
+#[gpui::test]
 fn kept_is_nothing_by_the_page(cx: &mut TestAppContext) {
     let mut rig = FileRig::with_invoices_in(Presentation::Window, "launcher-kept-by-page", cx);
     rig.click_on(OPEN);

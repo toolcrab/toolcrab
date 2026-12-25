@@ -726,7 +726,8 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   `toolcrab_ui::opener::run_for_agent`, and each window with sections notes with `note_shown` who
   asked for what it shows. The note is the window's and the next one replaces it, so the user's next
   opening, tab click or hotkey chooses the folders. A window that shows sections must call
-  `note_shown` wherever it opens or changes its section. The switch in
+  `note_shown` wherever it opens or changes its section (the island opened by hover:
+  `note_hovered`, which chooses the folders all the same). The switch in
   Settings does the same when it is turned on. So a search the user switched off stays off, and a
   list the user emptied stays empty. Only folders that exist are offered: a start asks the disk for
   the facts of each (`offer_existing`). That lists nothing, so macOS asks the user nothing, and it
@@ -791,7 +792,9 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   them too (`contract::keep_search_of`), but only while a guarded folder, or one around or inside
   it, is in its first reading: never on Linux and Windows, which guard none. Only the kind of surface that kept a
   search takes it (`takes_from`): the popover and the launcher window are one kind, the island is
-  another, as it also opens by hover and would lose the text when the pointer leaves. The main
+  another. An opening of the island by hover (`opener::opened_by_hover`) neither takes nor forgets a
+  kept search, also when the user then clicks in it: that waits for one by a click or the hotkey,
+  as the island drops its sections when the pointer leaves. The main
   window's page neither keeps nor takes: it does not close, so its text stays by itself. A blank
   text keeps nothing and leaves what was kept before. An opening by an agent leaves
   the search for the user, as with the choice of folders, and one of another kind leaves it for the

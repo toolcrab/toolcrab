@@ -1191,7 +1191,10 @@ impl IslandView {
             on_open(cx);
         }
         if opened {
-            opener::note_shown(window, cx);
+            match phase {
+                Phase::Expanded { by_hover: true } => opener::note_hovered(window, cx),
+                _ => opener::note_shown(window, cx),
+            }
             self.open_errors(cx);
         }
         if matches!(phase, Phase::Expanded { .. }) && !self.built {
@@ -1683,7 +1686,10 @@ impl IslandView {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        opener::note_shown(window, cx);
+        // A click in an island that opened by hover does not open it anew.
+        if !opener::opened_by_hover(window, cx) {
+            opener::note_shown(window, cx);
+        }
         self.active = index;
         if self.takes_keys && matches!(self.machine.phase(), Phase::Expanded { by_hover: false }) {
             self.focus_section(window, cx);
@@ -2424,20 +2430,27 @@ mod tests {
 
     use super::*;
 
-    /// A tab that notes at each drawing whether an agent asked for it.
-    struct Probe(Rc<RefCell<Vec<bool>>>);
+    /// A tab that notes at each drawing whether an agent asked for it and whether the island opened
+    /// by hover.
+    struct Probe(Rc<RefCell<Vec<(bool, bool)>>>);
 
     impl Render for Probe {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let by_agent = opener::shown_by_agent(window, cx);
-            self.0.borrow_mut().push(by_agent);
+            let by_hover = opener::opened_by_hover(window, cx);
+            self.0.borrow_mut().push((by_agent, by_hover));
             div()
         }
     }
 
-    #[gpui::test]
-    fn a_tab_knows_whether_an_agent_or_the_user_brought_it_up(cx: &mut gpui::TestAppContext) {
-        let drawn: Rc<RefCell<Vec<bool>>> = Rc::default();
+    /// An island with the tabs "other" and "probe".
+    struct Probed {
+        island: Island,
+        drawn: Rc<RefCell<Vec<(bool, bool)>>>,
+    }
+
+    fn probed(cx: &mut gpui::TestAppContext) -> Probed {
+        let drawn: Rc<RefCell<Vec<(bool, bool)>>> = Rc::default();
         let record = drawn.clone();
         let build: BuildSections = Rc::new(move |_, _, _, cx| {
             let tab = |id, view| Section {
@@ -2483,40 +2496,107 @@ mod tests {
             window,
             view: made.unwrap(),
         };
-        // What the tab sees when it is next drawn; the island first grows, by the real clock.
-        let seen = |cx: &mut gpui::TestAppContext| {
+        Probed { island, drawn }
+    }
+
+    impl Probed {
+        /// What the tab sees when it is next drawn, by an agent and by hover, the same at each
+        /// drawing; the island first grows, by the real clock.
+        #[track_caller]
+        fn seen(&self, cx: &mut gpui::TestAppContext) -> (bool, bool) {
             cx.run_until_parked();
-            drawn.borrow_mut().clear();
+            self.drawn.borrow_mut().clear();
             let started = Instant::now();
-            while drawn.borrow().is_empty() && started.elapsed() < Duration::from_secs(60) {
+            while self.drawn.borrow().is_empty() && started.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(2));
-                cx.update(|cx| island.redraw(cx));
+                cx.update(|cx| self.island.redraw(cx));
                 cx.run_until_parked();
             }
-            std::mem::take(&mut *drawn.borrow_mut())
-        };
+            let seen = std::mem::take(&mut *self.drawn.borrow_mut());
+            assert!(seen.windows(2).all(|pair| pair[0] == pair[1]), "{seen:?}");
+            *seen.first().expect("the tab is drawn")
+        }
+
+        fn step(&self, event: Event, now: Instant, cx: &mut gpui::TestAppContext) {
+            let view = self.island.view.upgrade().unwrap();
+            let window = self.island.window;
+            let stepped = cx.update(|cx| {
+                window.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        let before = view.machine.phase();
+                        let effect = view.machine.step(event, now);
+                        view.after_step(before, effect, window, cx);
+                    })
+                })
+            });
+            stepped.unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn a_tab_knows_whether_an_agent_or_the_user_brought_it_up(cx: &mut gpui::TestAppContext) {
+        let probed = probed(cx);
+        let island = &probed.island;
         let by_agent = |section, cx: &mut gpui::TestAppContext| {
             cx.update(|cx| opener::run_for_agent(cx, |cx| island.open_on(section, cx)));
         };
-        let all =
-            |seen: Vec<bool>, expected| !seen.is_empty() && seen.iter().all(|s| *s == expected);
 
         by_agent(Some("probe"), cx);
-        assert!(all(seen(cx), true), "opened by an agent");
+        assert_eq!(probed.seen(cx), (true, false), "opened by an agent");
         cx.update(|cx| island.reload(cx));
-        assert!(all(seen(cx), true), "rebuilt, not opened");
+        assert_eq!(probed.seen(cx), (true, false), "rebuilt, not opened");
         cx.update(|cx| island.open_on(Some("other"), cx));
         cx.update(|cx| island.open_on(Some("probe"), cx));
-        assert!(all(seen(cx), false), "the user came back to the tab");
+        assert_eq!(
+            probed.seen(cx),
+            (false, false),
+            "the user came back to the tab"
+        );
         cx.update(|cx| opener::run_for_agent(cx, |cx| island.reload(cx)));
-        assert!(all(seen(cx), true), "an agent changed the tabs");
+        assert_eq!(probed.seen(cx), (true, false), "an agent changed the tabs");
 
         cx.update(|cx| island.collapse(cx));
         cx.update(|cx| island.hotkey(cx));
-        assert!(all(seen(cx), false), "the user's hotkey");
+        assert_eq!(probed.seen(cx), (false, false), "the user's hotkey");
         cx.update(|cx| island.collapse(cx));
         by_agent(None, cx);
-        assert!(all(seen(cx), true), "opened by an agent on the last tab");
+        assert_eq!(
+            probed.seen(cx),
+            (true, false),
+            "opened by an agent on the last tab"
+        );
+    }
+
+    #[gpui::test]
+    fn a_tab_knows_that_the_island_opened_by_hover_until_it_opens_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let probed = probed(cx);
+        cx.update(|cx| probed.island.open_on(Some("probe"), cx));
+        assert_eq!(probed.seen(cx), (false, false));
+        cx.update(|cx| probed.island.collapse(cx));
+
+        let view = probed.island.view.upgrade().unwrap();
+        cx.update(|cx| probed.island.set_open_on_hover(true, Duration::ZERO, cx));
+        let now = Instant::now();
+        probed.step(Event::Pointer(true), now, cx);
+        probed.step(Event::Tick, now + Duration::from_secs(60), cx);
+        let phase = cx.update(|cx| probed.island.state(cx).unwrap().0);
+        assert_eq!(phase, Phase::Expanded { by_hover: true });
+        assert_eq!(probed.seen(cx), (false, true));
+        probed.step(Event::Press(Place::Content), now, cx);
+        assert_eq!(probed.seen(cx), (false, true), "a click in it");
+        let shown = cx.update(|cx| {
+            (probed.island.window).update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.show(1, window, cx))
+            })
+        });
+        shown.unwrap();
+        assert_eq!(probed.seen(cx), (false, true), "a click on a tab");
+
+        cx.update(|cx| probed.island.collapse(cx));
+        cx.update(|cx| probed.island.hotkey(cx));
+        assert_eq!(probed.seen(cx), (false, false), "the hotkey");
     }
 
     #[test]

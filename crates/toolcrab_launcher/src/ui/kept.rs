@@ -14,7 +14,7 @@ use super::{LauncherModel, LauncherSection};
 pub(super) const KEPT_FOR: u64 = 10 * 60;
 
 /// Whether a section shown as `taker` goes on with what one shown as `keeper` kept. The island is
-/// apart from the panels: it also opens by hover, and the text would go when the pointer leaves.
+/// apart from the panels: a text comes back only in the kind of surface it was typed in.
 /// The main window's page does not close, so its text needs no keeping.
 fn takes_from(taker: Presentation, keeper: Presentation) -> bool {
     use Presentation::{Centre, Island, Popover, Window};
@@ -84,11 +84,16 @@ impl LauncherSection {
     }
 
     /// Goes on with the kept search in an opening whose field is empty. One by an agent leaves it
-    /// until the user asks for a section. To be called before [`Self::choose_for_user`], which
+    /// until the user asks for a section, and one by hover for the next opening, as this one ends
+    /// when the pointer leaves. To be called before [`Self::choose_for_user`], which
     /// ends the wait for the user.
     pub(super) fn restore_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_for_user = self.awaits_user && !opener::shown_by_agent(window, cx);
-        if !is_for_user || !self.query.is_empty() || self.is_composing(window, cx) {
+        if !is_for_user
+            || opener::opened_by_hover(window, cx)
+            || !self.query.is_empty()
+            || self.is_composing(window, cx)
+        {
             return;
         }
         let taker = self.presentation;
