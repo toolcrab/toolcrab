@@ -46,7 +46,7 @@ use toolcrab_ui::{
 
 use crate::service::files::FileIndex;
 use crate::service::files::preview::{Picture, Pictures};
-use crate::service::files::search::FileSearch;
+use crate::service::files::search::{FileResults, FileSearch};
 use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
 use files::FileUse;
@@ -152,6 +152,9 @@ pub struct LauncherModel {
     launcher: Arc<Launcher>,
     files: Arc<crate::service::files::service::Files>,
     file_search: Arc<FileSearch>,
+    /// `FileSearch::results` as the observers were last told of them. Every section sees an answer
+    /// here before one that lacks its own can ask again, which would replace that answer.
+    file_results: Arc<FileResults>,
     pictures: Pictures,
     /// As `Files::folders` gave them last.
     folders: Vec<crate::service::files::service::FolderStatus>,
@@ -209,6 +212,7 @@ impl LauncherModel {
                 launcher,
                 files,
                 file_search,
+                file_results: Arc::default(),
                 pictures,
                 folders: Vec::new(),
                 read_before: Default::default(),
@@ -232,7 +236,11 @@ impl LauncherModel {
         let weak = model.downgrade();
         cx.spawn(async move |cx| {
             while changes.next().await.is_some() {
-                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                let told = weak.update(cx, |model, cx| {
+                    model.file_results = model.file_search.results();
+                    cx.notify();
+                });
+                if told.is_err() {
                     return;
                 }
             }

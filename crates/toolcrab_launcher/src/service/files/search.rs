@@ -207,9 +207,9 @@ struct Inner {
 /// method may be called on any thread and returns at once.
 ///
 /// Only the newest request of each kind counts: it takes the place of one that waits and stops the
-/// work for one before. A typed text comes first: it stops a pick, and no pick stops a search. Only
-/// [`FileSearch::ask_kind`] starts a search and only [`FileSearch::ask_recent`] a pick; new files
-/// in the index do neither.
+/// work for one before. A typed text comes first: it stops a pick, which starts anew after the
+/// search, and no pick stops a search. Only [`FileSearch::ask_kind`] starts a search and only
+/// [`FileSearch::ask_recent`] a pick; new files in the index do neither.
 pub struct FileSearch {
     launcher: Arc<Launcher>,
     files: Arc<Files>,
@@ -289,9 +289,8 @@ impl FileSearch {
     /// Asks for the files to go on with ([`recent`]) and returns the generation of this request,
     /// larger than that of any `ask_recent` before. Its answer is published once, as
     /// [`FileSearch::recent`], also when there is no such file. It is never published when a newer
-    /// `ask_recent` or a stop comes first, and may not be when a search is asked for while the
-    /// files are picked: ask again when they are still wanted. While the feature is off there is no
-    /// answer.
+    /// `ask_recent` or a stop comes first. A search that is asked for while the files are picked
+    /// goes first, and they are picked anew after it. While the feature is off there is no answer.
     pub fn ask_recent(self: &Arc<Self>) -> u64 {
         let mut inner = lock(&self.inner);
         inner.newest_recent += 1;
@@ -509,6 +508,11 @@ impl FileSearch {
 
     fn answer_recent(&self, generation: u64) {
         let Some(mut files) = self.pick(generation) else {
+            let mut inner = lock(&self.inner);
+            // Stopped by a text: one section may type while another waits for these files.
+            if inner.newest_recent == generation {
+                inner.waiting_recent = Some(generation);
+            }
             return;
         };
         #[cfg(test)]

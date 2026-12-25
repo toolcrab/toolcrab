@@ -1055,6 +1055,19 @@ fn two_drawn_sections_with_other_texts_both_get_their_files(cx: &mut TestAppCont
         all(rig).iter().all(|view| view.0 > newest)
     });
     search_tests::release(&rig.search);
+    // The later one is answered, and before the model tells so the overtaken one is drawn.
+    let search = rig.search.clone();
+    wait_for("the later answer", || {
+        search.results().generation == newest + 2
+    });
+    let asked = all(&mut rig).map(|view| view.0);
+    let overtaken = if asked[0] < asked[1] { &first } else { &other };
+    rig.rig.window.update(|_, cx| {
+        overtaken.update(cx, |view, cx| {
+            view.follow_file_state(cx);
+            assert_eq!(view.answer.newest, newest + 1, "the other lacks its answer");
+        });
+    });
     rig.wait("both are answered", |rig| {
         all(rig).iter().all(|view| view.1)
     });
@@ -1067,8 +1080,38 @@ fn two_drawn_sections_with_other_texts_both_get_their_files(cx: &mut TestAppCont
     contracts.sort();
     assert_eq!(reports, ["Report new.txt", REPORTS[0], REPORTS[1]]);
     assert_eq!(contracts, ["contract new.pdf", "contract.pdf"]);
-    // One request of each for the index, and one more of the overtaken one.
+    // One request of each for the index, and one more of the overtaken one, which nobody overtakes:
+    // the other section holds its answer by then.
     assert_eq!(first_asked.max(other_asked), newest + 3);
+    for _ in 0..3 {
+        rig.rig.window.update(|_, cx| cx.refresh_windows());
+        rig.settle();
+    }
+    let asked = all(&mut rig).map(|view| view.0);
+    assert_eq!(asked, [first_asked, other_asked], "the asking ends");
+}
+
+#[gpui::test]
+fn a_text_in_another_section_does_not_keep_the_files_to_go_on_with_away(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_slow("launcher-files-offer-overtaken", cx);
+    rig.set_days(1);
+    let (surface, window) = rig.open_window_too();
+    let other = window.read(|cx| surface.read(cx).section.clone());
+    rig.settle();
+    let pick = rig.asked_recent() + 1;
+    search_tests::hold_pick(&rig.search, pick);
+    rig.rig.click_chip(Filter::Files);
+    assert_eq!(rig.asked_recent(), pick);
+    search_tests::wait_pick(&rig.search, pick);
+    rig.rig.window.update(|_, cx| {
+        other.update(cx, |view, cx| view.search_for("report".into(), cx));
+    });
+    search_tests::release(&rig.search);
+    rig.wait_offered();
+    let is_answered = |view: &LauncherSection| view.answer.is_for("report");
+    rig.wait("the text", |rig| {
+        rig.rig.window.read(|cx| is_answered(other.read(cx)))
+    });
 }
 
 #[gpui::test]

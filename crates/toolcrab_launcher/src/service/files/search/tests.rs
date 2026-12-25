@@ -76,6 +76,17 @@ pub(crate) fn hold_answer(search: &FileSearch, generation: u64) {
     search.probe.hold(Stage::Found, generation);
 }
 
+/// Lets the pick for the request `generation` go no further than its start until [`release`].
+pub(crate) fn hold_pick(search: &FileSearch, generation: u64) {
+    search.probe.hold(Stage::Picking, generation);
+}
+
+/// Waits until that pick stands there.
+#[track_caller]
+pub(crate) fn wait_pick(search: &FileSearch, generation: u64) {
+    search.probe.wait(Stage::Picking, generation);
+}
+
 pub(crate) fn release(search: &FileSearch) {
     search.probe.release();
 }
@@ -1198,21 +1209,21 @@ fn a_text_that_waits_is_searched_before_the_files_to_go_on_with() {
 }
 
 #[test]
-fn a_typed_text_stops_the_pick_which_is_not_done_again() {
+fn a_typed_text_stops_the_pick_which_is_done_after_the_search() {
     let rig = Rig::lately("recent-gives-way", &["a"], &["a/one"]);
-    let before = rig.ask_recent();
+    let before = rig.ask_recent().generation;
     let held = rig.ask_recent_held(Stage::Picking);
     rig.take_published();
+    rig.take_published_recent();
     let search = rig.search.ask("one", &Spans::default(), None);
     rig.search.probe.release();
-    rig.search.probe.wait(Stage::Ended, search);
+    rig.search.probe.wait(Stage::Picked, held);
     assert_eq!(names(&rig.search.results()), ["one"]);
-    // The thread takes a waiting pick before it comes to this.
+    wait_for("the files", || rig.search.recent().generation == held);
+    // The thread is done with the pick before it comes to this.
     rig.ask("on");
-    assert!(!rig.search.probe.has_reached(Stage::Picked, held));
-    assert!(Arc::ptr_eq(&rig.search.recent(), &before));
-    assert_eq!(rig.take_published(), [search, search + 1]);
-    assert!(rig.ask_recent().generation > held);
+    assert_eq!(rig.take_published(), [search, search, search + 1]);
+    assert_eq!(rig.take_published_recent(), [before, held, held]);
 }
 
 #[test]
@@ -1220,11 +1231,14 @@ fn a_text_without_a_word_stops_the_pick_too() {
     let rig = Rig::lately("recent-blank", &["a"], &["a/one"]);
     let held = rig.ask_recent_held(Stage::Picking);
     let search = rig.search.ask("", &Spans::default(), None);
+    rig.take_published_recent();
     rig.search.probe.release();
-    rig.search.probe.wait(Stage::Ended, search);
+    rig.search.probe.wait(Stage::Picked, held);
     assert_eq!(names(&rig.search.results()), ["one"]);
-    assert!(!rig.search.probe.has_reached(Stage::Picked, held));
-    assert_ne!(rig.search.recent().generation, held);
+    wait_for("the files", || rig.search.recent().generation == held);
+    rig.ask("on");
+    assert_eq!(rig.take_published(), [search, search, search + 1]);
+    assert_eq!(rig.take_published_recent(), [0, held, held]);
 }
 
 #[test]

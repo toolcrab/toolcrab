@@ -148,9 +148,9 @@ impl LauncherModel {
         self.file_search.ask_kind(text, spans, only, kind, between)
     }
 
-    /// The last answer, which may be that to another section.
+    /// The last answer that the observers were told of, which may be that to another section.
     pub fn file_results(&self) -> Arc<FileResults> {
-        self.file_search.results()
+        self.file_results.clone()
     }
 
     /// Asks for the files to go on with; the number of the request (`FileSearch::ask_recent`).
@@ -1082,7 +1082,8 @@ impl LauncherSection {
     }
 
     /// Whether the newest request for the files of a text gets no answer any more: a later one, of
-    /// another section, was answered. That section holds its answer, so the two do not take turns.
+    /// another section, was answered. That section was told of it at the same time and holds it, so
+    /// the two do not take turns.
     fn is_overtaken(&self, cx: &App) -> bool {
         let newest = self.answer.newest;
         self.answer.results.generation != newest

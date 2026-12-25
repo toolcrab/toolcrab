@@ -640,16 +640,18 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   one is dropped. For a typed text the section takes only the answer to its newest request. An
   answer names its text, its `Spans`, its `Only`, its kind and its `Between`, so that one made for
   another view is never taken for the wanted one. `ask_recent` counts its requests apart: no pick
-  may stop a search, while a typed text goes first and stops a pick. The files to go on with are the
-  same for every section, so there the section takes an answer whose generation is at least the
-  newest it knows, and takes that number over (`follow_answer`). Until the answer to a text comes,
-  the section shows the files of the last answer that match the new text too, and does not say that
-  nothing matches. A file that is gone (`forget`) stays out until its folder has been read again. A
-  section that is drawn asks again with each new index, for a text as for the files to go on with. It
-  also asks again when a reading the user waits for ended, when a folder's first reading did while
-  others are still read, and when the state of the search changed while no file shows. It asks once
-  more when the request of another drawn section overtook its own, which then gets no answer. A
-  section that is not drawn never asks: its request would replace that of the one the user sees.
+  may stop a search, while a typed text goes first and stops a pick, which starts anew after it. The
+  files to go on with are the same for every section, so there the section takes an answer whose
+  generation is at least the newest it knows, and takes that number over (`follow_answer`). Until
+  the answer to a text comes, the section shows the files of the last answer that match the new text
+  too, and does not say that nothing matches. A file that is gone (`forget`) stays out until its
+  folder has been read again. A section that is drawn asks again with each new index, for a text as
+  for the files to go on with. It also asks again when a reading the user waits for ended, when a
+  folder's first reading did while others are still read, and when the state of the search changed
+  while no file shows. It asks once more when the request of another drawn section overtook its own,
+  which then gets no answer. It learns of that from the answer as the model told it to all sections
+  at once (`LauncherModel::file_results`), so the other section holds its answer by then. A section
+  that is not drawn never asks: its request would replace that of the one the user sees.
 - **Strip of times** (`ui/strip.rs`). With a text that asks for files, in every surface: above the
   list under Files, and under All a row of the list (`Row::Strip`) below the name Files, while files
   are listed or a time or a mass is chosen. One bar for each time with matches, from the counts of
