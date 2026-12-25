@@ -774,9 +774,14 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   next opening builds a new section. So the notice's button first keeps the section's text and
   filter in the model (`LauncherModel::keep_search`, which knows no reason), and the next opening by
   the user whose field is empty takes them (`restore_search`), once and within 10 minutes
-  (`KEPT_FOR`, by the system's clock, which counts sleep too). An opening by an agent leaves them for
-  the user, as with the choice of folders. A section that still has a text neither takes nor changes
-  anything, and a new text in any section forgets what was kept. Nothing is stored on disk.
+  (`KEPT_FOR`, by the system's clock, which counts sleep too). Only the kind of surface that kept a
+  search takes it (`takes_from`): the popover and the launcher window are one kind, the island is
+  another, as it also opens by hover and would lose the text when the pointer leaves. The main
+  window's page neither keeps nor takes: it does not close, so its text stays by itself. A blank
+  text keeps nothing and leaves what was kept before. An opening by an agent leaves
+  the search for the user, as with the choice of folders, and one of another kind leaves it for the
+  kind that kept it. A section that still has a text neither takes nor changes anything, and a new
+  text in any section forgets what was kept. Nothing is stored on disk.
 - **What is not read** (`skip.rs`, `walk.rs`). The walk reads listings and metadata, never the
   content of a file, and downloads nothing: a cloud-only file is listed with a mark, a cloud-only
   folder is not entered. Hidden items, `node_modules`, `target` next to a `Cargo.toml`, `Library`

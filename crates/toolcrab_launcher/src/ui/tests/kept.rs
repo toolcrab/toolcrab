@@ -11,9 +11,14 @@ use super::*;
 const INVOICES: [&str; 2] = ["Invoice Anna.txt", "Invoice Boris.txt"];
 
 impl FileRig {
-    /// Types "invoice" under Files while the notice shows.
+    /// Types "invoice" under Files in the popover while the notice shows.
     fn with_invoices(name: &str, cx: &mut TestAppContext) -> Self {
-        let mut rig = Self::open(name, &[("a", "Mail")], true, false, cx);
+        Self::with_invoices_in(Presentation::Popover, name, cx)
+    }
+
+    /// [`Self::with_invoices`] in a section shown as `presentation`.
+    fn with_invoices_in(presentation: Presentation, name: &str, cx: &mut TestAppContext) -> Self {
+        let mut rig = Self::open_as(name, &[("a", "Mail")], true, false, presentation, cx);
         for name in INVOICES {
             std::fs::write(rig.dir.join("docs").join(name), "").unwrap();
         }
@@ -49,6 +54,13 @@ impl FileRig {
         assert_eq!(self.search_of(&view), expected);
     }
 
+    /// Closes the window, opens a section as `presentation` and compares its text and filter.
+    #[track_caller]
+    fn assert_next(&mut self, presentation: Presentation, text: &str, filter: Filter) {
+        let _old = self.open_another_as(presentation);
+        self.assert_search(text, filter);
+    }
+
     fn pass_seconds(&mut self, seconds: u64) {
         self.rig.system.set(|world| world.clock += seconds);
     }
@@ -59,10 +71,10 @@ fn kept_text_and_filter_come_back_once_in_the_next_window(cx: &mut TestAppContex
     let mut rig = FileRig::with_invoices("launcher-kept-once", cx);
     rig.click_on(OPEN);
     rig.pass_seconds(KEPT_FOR);
-    let _first = rig.open_another_window();
+    let _first = rig.open_another_as(Presentation::Popover);
     rig.assert_search("invoice", Filter::Files);
     rig.wait_invoices();
-    let _second = rig.open_another_window();
+    let _second = rig.open_another_as(Presentation::Popover);
     rig.assert_search("", Filter::All);
 }
 
@@ -70,7 +82,7 @@ fn kept_text_and_filter_come_back_once_in_the_next_window(cx: &mut TestAppContex
 fn kept_text_has_the_cursor_after_it(cx: &mut TestAppContext) {
     let mut rig = FileRig::with_invoices("launcher-kept-cursor", cx);
     rig.click_on(OPEN);
-    let _old = rig.open_another_window();
+    let _old = rig.open_another_as(Presentation::Popover);
     rig.rig.window.simulate_input(" anna");
     rig.assert_search("invoice anna", Filter::Files);
     rig.wait_titles(&["Invoice Anna.txt"]);
@@ -81,14 +93,14 @@ fn kept_text_is_forgotten_after_its_time(cx: &mut TestAppContext) {
     let mut rig = FileRig::with_invoices("launcher-kept-late", cx);
     rig.click_on(OPEN);
     rig.pass_seconds(KEPT_FOR + 1);
-    let _old = rig.open_another_window();
+    let _old = rig.open_another_as(Presentation::Popover);
     rig.assert_search("", Filter::All);
 }
 
 #[gpui::test]
 fn kept_is_nothing_by_a_section_closed_without_the_button(cx: &mut TestAppContext) {
     let mut rig = FileRig::with_invoices("launcher-kept-nothing", cx);
-    let _old = rig.open_another_window();
+    let _old = rig.open_another_as(Presentation::Popover);
     rig.assert_search("", Filter::All);
 }
 
@@ -105,7 +117,7 @@ fn kept_text_waits_for_the_user_when_an_agent_opens_the_launcher(cx: &mut TestAp
             opener::run_for_agent(cx, |cx| opener::note_shown(window, cx));
             let close: CloseSection = Rc::new(|_, _| {});
             let section =
-                cx.new(|cx| LauncherSection::new(model, close, Presentation::Window, window, cx));
+                cx.new(|cx| LauncherSection::new(model, close, Presentation::Popover, window, cx));
             built = Some(section.clone());
             Root::new(section, window, cx)
         });
@@ -121,7 +133,7 @@ fn kept_text_waits_for_the_user_when_an_agent_opens_the_launcher(cx: &mut TestAp
     let mut window = VisualTestContext::from_window(handle.into(), &rig.rig.window);
     window.update(|window, _| window.remove_window());
 
-    let _old = rig.open_another_window();
+    let _old = rig.open_another_as(Presentation::Popover);
     rig.assert_search("invoice", Filter::Files);
 }
 
@@ -158,12 +170,12 @@ fn kept_text_is_not_doubled_in_a_section_that_stays(cx: &mut TestAppContext) {
     let read = |surface: &Entity<Surface>, window: &VisualTestContext| {
         window.read(|cx| surface.read(cx).section.clone())
     };
-    let (surface, window) = rig.open_window_too();
+    let (surface, window) = rig.open_window_as(Presentation::Popover);
     window.run_until_parked();
     let other = read(&surface, &window);
     let expected = ("invoice".to_string(), "invoice".to_string(), Filter::Files);
     assert_eq!(rig.search_of(&other), expected);
-    let (surface, window) = rig.open_window_too();
+    let (surface, window) = rig.open_window_as(Presentation::Popover);
     window.run_until_parked();
     let third = read(&surface, &window);
     let empty = (String::new(), String::new(), Filter::All);
@@ -181,6 +193,68 @@ fn kept_text_is_forgotten_when_the_user_searches_on(cx: &mut TestAppContext) {
     rig.assert_search("", Filter::All);
 }
 
+#[gpui::test]
+fn kept_text_of_the_launcher_window_is_not_taken_by_the_island(cx: &mut TestAppContext) {
+    let mut rig = FileRig::with_invoices_in(Presentation::Centre, "launcher-kept-hover", cx);
+    rig.click_on(OPEN);
+    rig.assert_next(Presentation::Island, "", Filter::All);
+    rig.assert_next(Presentation::Centre, "invoice", Filter::Files);
+}
+
+#[gpui::test]
+fn kept_text_of_a_panel_is_not_taken_by_the_page(cx: &mut TestAppContext) {
+    let mut rig = FileRig::with_invoices("launcher-kept-page", cx);
+    rig.click_on(OPEN);
+    rig.assert_next(Presentation::Window, "", Filter::All);
+    rig.rig.reopen();
+    rig.assert_search("", Filter::All);
+    rig.assert_next(Presentation::Popover, "invoice", Filter::Files);
+}
+
+#[gpui::test]
+fn kept_text_goes_between_the_popover_and_the_launcher_window(cx: &mut TestAppContext) {
+    let mut rig = FileRig::with_invoices("launcher-kept-panels", cx);
+    rig.click_on(OPEN);
+    rig.assert_next(Presentation::Centre, "invoice", Filter::Files);
+    rig.click_on(OPEN);
+    rig.assert_next(Presentation::Popover, "invoice", Filter::Files);
+}
+
+#[gpui::test]
+fn kept_text_of_the_island_waits_for_the_island(cx: &mut TestAppContext) {
+    let mut rig = FileRig::with_invoices_in(Presentation::Island, "launcher-kept-island", cx);
+    rig.click_on(OPEN);
+    for panel in [Presentation::Popover, Presentation::Centre] {
+        rig.assert_next(panel, "", Filter::All);
+        // An empty field does not take the place of what is kept.
+        rig.click_on(OPEN);
+    }
+    rig.assert_next(Presentation::Island, "invoice", Filter::Files);
+}
+
+#[gpui::test]
+fn kept_is_nothing_by_the_page(cx: &mut TestAppContext) {
+    let mut rig = FileRig::with_invoices_in(Presentation::Window, "launcher-kept-by-page", cx);
+    rig.click_on(OPEN);
+    rig.assert_search("invoice", Filter::Files);
+    rig.assert_next(Presentation::Popover, "", Filter::All);
+}
+
+#[gpui::test]
+fn kept_is_nothing_by_an_empty_field(cx: &mut TestAppContext) {
+    let mut rig = FileRig::with_invoices("launcher-kept-empty", cx);
+    rig.rig.keys("escape");
+    rig.assert_search("", Filter::Files);
+    rig.click_on(OPEN);
+    rig.assert_next(Presentation::Centre, "", Filter::All);
+
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("  ");
+    rig.assert_search("  ", Filter::Files);
+    rig.click_on(OPEN);
+    rig.assert_next(Presentation::Popover, "", Filter::All);
+}
+
 impl FileRig {
     /// What a panel does with the section before a press outside or a loss of the keyboard closes it.
     fn leave(&mut self) {
@@ -191,7 +265,8 @@ impl FileRig {
 
 #[gpui::test]
 fn kept_text_of_a_panel_that_closed_during_the_first_reading(cx: &mut TestAppContext) {
-    let mut rig = FileRig::open("launcher-kept-reading", &[("a", "Mail")], true, true, cx);
+    let (name, apps) = ("launcher-kept-reading", [("a", "Mail")]);
+    let mut rig = FileRig::open_as(name, &apps, true, true, Presentation::Popover, cx);
     rig.rig.click_chip(Filter::Files);
     rig.rig.window.simulate_input("invoice");
     let model = rig.rig.model.clone();
@@ -199,18 +274,18 @@ fn kept_text_of_a_panel_that_closed_during_the_first_reading(cx: &mut TestAppCon
         |rig: &mut FileRig| (rig.rig.window).read(|cx| model.read(cx).has_first_reading());
     assert!(is_first(&mut rig));
     rig.leave();
-    let _first = rig.open_another_window();
+    let _first = rig.open_another_as(Presentation::Popover);
     rig.assert_search("invoice", Filter::Files);
 
     // Closed by Esc: the panel asks for nothing.
-    let _second = rig.open_another_window();
+    let _second = rig.open_another_as(Presentation::Popover);
     rig.assert_search("", Filter::All);
 
     rig.rig.window.simulate_input("invoice");
     rig.disk.set(|world| world.stuck_walks.clear());
     rig.wait("the end of the first reading", |rig| !is_first(rig));
     rig.leave();
-    let _third = rig.open_another_window();
+    let _third = rig.open_another_as(Presentation::Popover);
     rig.assert_search("", Filter::All);
 }
 

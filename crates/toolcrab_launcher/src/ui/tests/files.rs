@@ -4282,12 +4282,19 @@ impl FileRig {
 
     /// Another section on the same model, in a window of its own beside the first one.
     pub(super) fn open_window_too(&mut self) -> (Entity<Surface>, VisualTestContext) {
+        self.open_window_as(Presentation::Window)
+    }
+
+    /// [`Self::open_window_too`] with the section shown as `presentation`.
+    pub(super) fn open_window_as(
+        &mut self,
+        presentation: Presentation,
+    ) -> (Entity<Surface>, VisualTestContext) {
         let model = self.rig.model.clone();
         let mut shown_in = None;
         let handle = (self.rig.window).open_window(size(px(308.0), px(400.0)), |window, cx| {
             let close: CloseSection = Rc::new(|_, _| {});
-            let section =
-                cx.new(|cx| LauncherSection::new(model, close, Presentation::Window, window, cx));
+            let section = cx.new(|cx| LauncherSection::new(model, close, presentation, window, cx));
             let surface = cx.new(|cx| Surface {
                 focus: cx.focus_handle(),
                 section,
@@ -4308,11 +4315,20 @@ impl FileRig {
     /// find the new window.
     #[must_use]
     pub(super) fn open_another_window(&mut self) -> Entity<LauncherSection> {
+        self.open_another_as(Presentation::Window)
+    }
+
+    /// [`Self::open_another_window`] with the new section shown as `presentation`.
+    #[must_use]
+    pub(super) fn open_another_as(
+        &mut self,
+        presentation: Presentation,
+    ) -> Entity<LauncherSection> {
         self.rig.window.update(|window, _| window.remove_window());
         self.rig.window.run_until_parked();
         assert!(self.rig.window.read(|cx| cx.windows().is_empty()));
 
-        let (surface, window) = self.open_window_too();
+        let (surface, window) = self.open_window_as(presentation);
         self.rig.surface = surface;
         let view = (self.rig.window).read(|cx| self.rig.surface.read(cx).section.clone());
         let old = std::mem::replace(&mut self.rig.view, view);
