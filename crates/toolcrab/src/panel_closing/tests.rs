@@ -131,6 +131,67 @@ fn without_an_opener_a_press_closes_from_anywhere_off_the_panel() {
     assert!(!closes(past_corner, corner), "dragged off its corner");
 }
 
+/// `icon` once a mark made it wider to the left.
+fn widened(icon: ScreenRect) -> ScreenRect {
+    ScreenRect {
+        x: icon.x - 22.0,
+        width: icon.width + 22.0,
+        ..icon
+    }
+}
+
+#[test]
+fn a_press_on_the_icon_where_it_is_now_does_not_close_and_one_where_it_only_was_does() {
+    let (popover, icon) = press_frames();
+    let wider = widened(icon);
+    let moved = ScreenRect {
+        x: icon.x - 40.0,
+        ..icon
+    };
+    let closes = |now, x| {
+        let opener = opener_frame(Some(now), Some(icon));
+        event_closes(PointerEvent::down(x, 12.0), popover, opener)
+    };
+    assert!(!closes(wider, wider.x + 5.0), "the part the mark added");
+    assert!(!closes(wider, icon.x + 5.0), "the part it always had");
+    assert!(!closes(moved, moved.x + 5.0), "where it moved to");
+    assert!(closes(moved, icon.x + 5.0), "where only the old frame was");
+}
+
+#[test]
+fn where_the_icon_is_not_known_now_its_frame_at_open_is_the_opener() {
+    let (popover, icon) = press_frames();
+    let closes = |x| {
+        let opener = opener_frame(None, Some(icon));
+        event_closes(PointerEvent::down(x, 12.0), popover, opener)
+    };
+    assert!(!closes(icon.x + 5.0), "on the icon");
+    assert!(closes(icon.x - 5.0), "beside it");
+    assert_eq!(opener_frame(None, None), None, "no icon opened it");
+}
+
+#[test]
+fn a_press_that_does_not_close_leaves_the_next_one_to_close() {
+    let (popover, icon) = press_frames();
+    let on_icon = PointerEvent::down(icon.x + 5.0, 12.0);
+    let outside = PointerEvent::down(0.0, 0.0);
+    let run = |events: &[PointerEvent]| {
+        let (sender, mut presses) = mpsc::unbounded();
+        for event in events {
+            sender.unbounded_send(*event).unwrap();
+        }
+        drop(sender);
+        let mut seen = 0;
+        let closed = futures::executor::block_on(closing_press(&mut presses, |event| {
+            seen += 1;
+            event_closes(event, popover, Some(icon))
+        }));
+        (closed, seen)
+    };
+    assert_eq!(run(&[on_icon, on_icon, outside, outside]), (true, 3));
+    assert_eq!(run(&[on_icon]), (false, 1), "the watch ended");
+}
+
 #[test]
 fn one_long_focus_loss_closes() {
     let mut focus = FocusLoss::default();

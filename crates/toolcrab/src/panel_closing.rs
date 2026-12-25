@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::{Context, Subscription, Task, Window};
+use gpui::{App, Context, Subscription, Task, Window};
 use toolcrab_platform::{PointerEvent, PointerWatch, ScreenRect};
 
 #[cfg(test)]
@@ -22,12 +22,15 @@ pub(crate) struct ClosingWatch {
 
 impl ClosingWatch {
     /// Watches `window`, whose frame is `panel` (global points) for as long as it is open.
-    /// `opener` is the frame of the icon whose own click toggles the panel (`None`: no icon
-    /// opened it). `name` is what the log calls the panel.
+    /// `opener` is the frame of the icon whose own click toggles the panel, as the panel opened
+    /// (`None`: no icon opened it); `opener_now` reads that frame at each press, since the icon
+    /// can move while the panel is open, and gives `None` where it is not known. `name` is what
+    /// the log calls the panel.
     pub(crate) fn new<V: 'static>(
         name: &'static str,
         panel: ScreenRect,
         opener: Option<ScreenRect>,
+        opener_now: fn(&App) -> Option<ScreenRect>,
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
@@ -55,14 +58,15 @@ impl ClosingWatch {
             .detach();
         });
         // … and so does any press outside it: a click in the menu bar takes no key status.
-        let (sender, mut presses) = mpsc::unbounded::<()>();
+        let (sender, mut presses) = mpsc::unbounded::<PointerEvent>();
         let watch = toolcrab_platform::capabilities()
             .global_pointer
             .usable()
             .then(|| {
                 toolcrab_platform::watch_pointer(Box::new(move |event| {
-                    if event_closes(event, panel, opener) {
-                        let _ = sender.unbounded_send(());
+                    // The icon's frame can be read only on the main thread, so the task decides.
+                    if event_closes(event, panel, None) {
+                        let _ = sender.unbounded_send(event);
                     }
                 }))
                 .map_err(|error| log::warn!("the {name} cannot watch clicks: {error:#}"))
@@ -71,7 +75,11 @@ impl ClosingWatch {
             .flatten();
         let handle = window.window_handle();
         let close_on_press = cx.spawn(async move |_, cx| {
-            if presses.next().await.is_some() {
+            let closes = |event| {
+                let now = cx.update(|cx| opener_now(cx));
+                event_closes(event, panel, opener_frame(now, opener))
+            };
+            if closing_press(&mut presses, closes).await {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
         });
@@ -108,6 +116,24 @@ impl FocusLoss {
     fn still_lost(&self, token: u64) -> bool {
         self.lost && self.losses == token
     }
+}
+
+/// Waits for the first of `presses` that `closes` the panel; false when they end without one.
+async fn closing_press(
+    presses: &mut mpsc::UnboundedReceiver<PointerEvent>,
+    mut closes: impl FnMut(PointerEvent) -> bool,
+) -> bool {
+    while let Some(event) = presses.next().await {
+        if closes(event) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The opener's frame at a press: where it is `now`, else where it was `at_open`.
+fn opener_frame(now: Option<ScreenRect>, at_open: Option<ScreenRect>) -> Option<ScreenRect> {
+    now.or(at_open)
 }
 
 /// Whether `event` is a press that closes the panel: both where it happened and where the

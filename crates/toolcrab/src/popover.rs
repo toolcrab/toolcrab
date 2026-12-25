@@ -316,7 +316,14 @@ impl Popover {
             }),
             cx,
         );
-        let closing = ClosingWatch::new("popover", frames.0, frames.1, window, cx);
+        let closing = ClosingWatch::new(
+            "popover",
+            frames.0,
+            frames.1,
+            crate::tray::tray_anchor,
+            window,
+            cx,
+        );
         let sections = build_sections(
             ids,
             Presentation::Popover,

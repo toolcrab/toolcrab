@@ -152,7 +152,7 @@ struct LauncherWindow {
 
 impl LauncherWindow {
     fn new(frame: ScreenRect, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let closing = ClosingWatch::new("launcher window", frame, None, window, cx);
+        let closing = ClosingWatch::new("launcher window", frame, None, |_| None, window, cx);
         let section = popover::build_sections(
             &[ID],
             Presentation::Centre,
