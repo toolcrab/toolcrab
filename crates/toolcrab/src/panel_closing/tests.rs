@@ -256,6 +256,16 @@ struct Asks(bool);
 
 impl gpui::Global for Asks {}
 
+/// Whether the question ended without an answer.
+struct EndedByAge(bool);
+
+impl gpui::Global for EndedByAge {}
+
+thread_local! {
+    /// The app in front, by name.
+    static FRONT: Cell<&'static str> = const { Cell::new("Editor") };
+}
+
 /// How often the panel was told that the watch removes it.
 struct Left(usize);
 
@@ -271,6 +281,10 @@ impl gpui::Render for TestPanel {
     }
 }
 
+fn app(name: &str) -> AppId {
+    AppId::new(toolcrab_platform::AppIdKind::Bundle, name)
+}
+
 /// An active panel of the size of the popover, and the sender of its presses.
 fn open_panel(
     cx: &mut gpui::TestAppContext,
@@ -279,10 +293,13 @@ fn open_panel(
     let rules = PanelRules {
         opener_now: |_| None,
         holds: |cx| cx.global::<Asks>().0,
+        ended_by_age: |cx| cx.global::<EndedByAge>().0,
         leaving: |_: &TestPanel, cx| cx.global_mut::<Left>().0 += 1,
-        front: || None,
+        front: || Some(app(FRONT.get())),
     };
+    FRONT.set("Editor");
     cx.set_global(Asks(false));
+    cx.set_global(EndedByAge(false));
     cx.set_global(Left(0));
     let (panel, _) = press_frames();
     let window = cx.add_window(|window, cx| TestPanel {
@@ -338,16 +355,22 @@ fn a_question_that_takes_the_keyboard_leaves_the_panel_open(cx: &mut gpui::TestA
     assert!(!is_open(&cx), "the next press outside");
 }
 
+/// Lets the panel look once whether the question still stands.
+fn look(cx: &mut gpui::VisualTestContext) {
+    cx.executor().advance_clock(LOOK_AROUND);
+    cx.run_until_parked();
+}
+
+fn left(cx: &gpui::VisualTestContext) -> usize {
+    cx.read(|cx| cx.global::<Left>().0)
+}
+
 #[gpui::test]
 fn the_panel_has_the_keyboard_again_after_the_answer_and_the_next_loss_closes(
     cx: &mut gpui::TestAppContext,
 ) {
     let (mut cx, _presses) = open_panel(cx);
     ask(&mut cx);
-    let look = |cx: &mut gpui::VisualTestContext| {
-        cx.executor().advance_clock(LOOK_AROUND);
-        cx.run_until_parked();
-    };
     look(&mut cx);
     cx.set_global(Asks(false));
     look(&mut cx);
@@ -367,7 +390,6 @@ fn the_panel_has_the_keyboard_again_after_the_answer_and_the_next_loss_closes(
 
 #[gpui::test]
 fn the_panel_is_told_when_the_watch_removes_it(cx: &mut gpui::TestAppContext) {
-    let left = |cx: &gpui::VisualTestContext| cx.read(|cx| cx.global::<Left>().0);
     let (mut window, presses) = open_panel(cx);
     press_outside(&presses, &mut window);
     assert_eq!((is_open(&window), left(&window)), (false, 1), "a press");
@@ -381,4 +403,78 @@ fn the_panel_is_told_when_the_watch_removes_it(cx: &mut gpui::TestAppContext) {
     window.update(|window, _| window.remove_window());
     window.run_until_parked();
     assert_eq!((is_open(&window), left(&window)), (false, 0), "Esc");
+}
+
+#[gpui::test]
+fn a_panel_closes_when_another_app_stays_in_front_after_the_answer(cx: &mut gpui::TestAppContext) {
+    let (mut cx, _presses) = open_panel(cx);
+    ask(&mut cx);
+    look(&mut cx);
+    FRONT.set("Browser");
+    cx.set_global(Asks(false));
+    for _ in 0..LAST_LOOK {
+        look(&mut cx);
+    }
+    assert!(is_open(&cx), "the other app may go again");
+    assert!(!is_active(&mut cx));
+    look(&mut cx);
+    assert_eq!((is_open(&cx), left(&cx)), (false, 1));
+}
+
+#[gpui::test]
+fn a_panel_takes_the_keyboard_when_the_other_app_goes_in_time(cx: &mut gpui::TestAppContext) {
+    let (mut cx, _presses) = open_panel(cx);
+    ask(&mut cx);
+    look(&mut cx);
+    FRONT.set("Browser");
+    cx.set_global(Asks(false));
+    for _ in 0..CALM_LOOKS + 1 {
+        look(&mut cx);
+    }
+    FRONT.set("Editor");
+    for _ in 0..LAST_LOOK * 2 {
+        look(&mut cx);
+    }
+    assert!(is_open(&cx) && is_active(&mut cx));
+    assert_eq!(left(&cx), 0);
+}
+
+#[gpui::test]
+fn a_question_that_ended_by_its_age_closes_the_panel_and_takes_no_keyboard(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut cx, _presses) = open_panel(cx);
+    let activations = Rc::new(Cell::new(0));
+    let _watch = cx.update(|window, cx| {
+        let (activations, root) = (activations.clone(), window.root::<TestPanel>().flatten());
+        root.unwrap().update(cx, |_, cx| {
+            cx.observe_window_activation(window, move |_, window, _| {
+                activations.set(activations.get() + usize::from(window.is_window_active()));
+            })
+        })
+    });
+    ask(&mut cx);
+    look(&mut cx);
+    assert!(is_open(&cx));
+    cx.set_global(Asks(false));
+    cx.set_global(EndedByAge(true));
+    for _ in 0..LAST_LOOK + 1 {
+        look(&mut cx);
+    }
+    assert_eq!(activations.get(), 0, "the user may be typing elsewhere");
+    assert_eq!((is_open(&cx), left(&cx)), (false, 1));
+}
+
+#[gpui::test]
+fn a_panel_with_the_keyboard_stays_when_a_question_ends_by_its_age(cx: &mut gpui::TestAppContext) {
+    let (mut cx, _presses) = open_panel(cx);
+    ask(&mut cx);
+    look(&mut cx);
+    cx.update(|window, _| window.activate_window());
+    cx.set_global(Asks(false));
+    cx.set_global(EndedByAge(true));
+    for _ in 0..LAST_LOOK + 1 {
+        look(&mut cx);
+    }
+    assert_eq!((is_open(&cx), left(&cx)), (true, 0));
 }

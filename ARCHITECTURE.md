@@ -490,8 +490,11 @@ Invariants:
   press lands outside it. Neither closes it while macOS may be asking about a folder
   (`contract::may_be_asking`): the question takes the keyboard, and its buttons are outside the
   panel. After the answer the panel takes the keyboard back once, unless another app came to the
-  front, and the next loss or press outside closes it. When the watch closes a panel during the
-  first reading of a folder all the same, the launcher keeps the typed text for the next opening.
+  front, and the next loss or press outside closes it. A panel that is still without the keyboard
+  about a second after the answer closes by itself, and so does one whose question got no answer in
+  time (`contract::question_ended_by_age`), without taking the keyboard, as the user may be typing
+  elsewhere. When the watch closes a panel during the first reading of a folder that macOS may ask
+  about, the launcher keeps the typed text for the next opening.
 - The popover, island and launcher window are non-activating, so they never bring the main
   window forward.
 - Home's user name is drawn, never stored.
@@ -754,7 +757,8 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   folder and holds that call until the user answered. So a walk lists such a folder once by itself
   (`Files::list_first`) before the crate does, and only that call counts as a question that may
   stand (`Files::may_be_asking`), for at most 2 minutes: from before it, because the keyboard is
-  gone the moment it blocks, and not over the reading of what is in the folder.
+  gone the moment it blocks, and not over the reading of what is in the folder. An end by these 2
+  minutes is told from one by an answer (`Files::question_ended_by_age`).
 - **Refused folders** (`ui/refused.rs`). Under All and Files, whatever the text, a notice above the
   list names the folders macOS does not let Toolcrab read and opens System Settings. A folder
   inside a guarded one (Desktop, Documents, Downloads) goes by the name of that one, as macOS lists
@@ -783,7 +787,9 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   next opening builds a new section. So the notice's button first keeps the section's text and
   filter in the model (`LauncherModel::keep_search`, which knows no reason), and the next opening by
   the user whose field is empty takes them (`restore_search`), once and within 10 minutes
-  (`KEPT_FOR`, by the system's clock, which counts sleep too). Only the kind of surface that kept a
+  (`KEPT_FOR`, by the system's clock, which counts sleep too). A panel closed by its watch keeps
+  them too (`contract::keep_search_of`), but only while a guarded folder, or one around or inside
+  it, is in its first reading: never on Linux and Windows, which guard none. Only the kind of surface that kept a
   search takes it (`takes_from`): the popover and the launcher window are one kind, the island is
   another, as it also opens by hover and would lose the text when the pointer leaves. The main
   window's page neither keeps nor takes: it does not close, so its text stays by itself. A blank

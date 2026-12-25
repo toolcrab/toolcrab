@@ -121,15 +121,22 @@ pub fn may_be_asking(cx: &App) -> bool {
     ui.is_some_and(|ui| ui.0.read(cx).files.may_be_asking())
 }
 
+/// Whether [`may_be_asking`] became false last because the user did not answer in time
+/// ([`Files::question_ended_by_age`]). False when the feature has no model.
+pub fn question_ended_by_age(cx: &App) -> bool {
+    let ui = cx.try_global::<LauncherUi>();
+    ui.is_some_and(|ui| ui.0.read(cx).files.question_ended_by_age())
+}
+
 /// For when a panel that shows `view` closes although the user did not close it: during the first
-/// reading of a folder, when the system's question may be the cause, the text typed there comes
-/// back at the next opening. Nothing when `view` is not the launcher's section.
+/// reading of a folder that the system may ask about, when its question may be the cause, the text
+/// typed there comes back at the next opening. Nothing when `view` is not the launcher's section.
 pub fn keep_search_of(view: &AnyView, cx: &mut App) {
     let Ok(section) = view.clone().downcast::<LauncherSection>() else {
         return;
     };
     section.update(cx, |section, cx| {
-        if !section.query.is_empty() && section.model.read(cx).has_first_reading() {
+        if !section.query.is_empty() && section.model.read(cx).may_have_asked() {
             section.keep_search(cx);
         }
     });

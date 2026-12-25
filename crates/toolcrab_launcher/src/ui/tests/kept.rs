@@ -267,6 +267,8 @@ impl FileRig {
 fn kept_text_of_a_panel_that_closed_during_the_first_reading(cx: &mut TestAppContext) {
     let (name, apps) = ("launcher-kept-reading", [("a", "Mail")]);
     let mut rig = FileRig::open_as(name, &apps, true, true, Presentation::Popover, cx);
+    let docs = rig.dir.join("docs");
+    rig.disk.set(|world| world.guarded = vec![docs]);
     rig.rig.click_chip(Filter::Files);
     rig.rig.window.simulate_input("invoice");
     let model = rig.rig.model.clone();
@@ -287,6 +289,31 @@ fn kept_text_of_a_panel_that_closed_during_the_first_reading(cx: &mut TestAppCon
     rig.leave();
     let _third = rig.open_another_as(Presentation::Popover);
     rig.assert_search("", Filter::All);
+}
+
+#[gpui::test]
+fn kept_is_nothing_by_a_panel_that_closed_while_no_guarded_folder_was_read(
+    cx: &mut TestAppContext,
+) {
+    let (name, apps) = ("launcher-kept-unguarded", [("a", "Mail")]);
+    let mut rig = FileRig::open_as(name, &apps, true, true, Presentation::Popover, cx);
+    let dir = rig.dir.join("");
+    for guarded in [vec![], vec![dir.join("Desktop"), dir.join("docs 2")]] {
+        rig.disk.set(|world| world.guarded = guarded.clone());
+        rig.rig.window.simulate_input("invoice");
+        rig.leave();
+        let _old = rig.open_another_as(Presentation::Popover);
+        rig.assert_search("", Filter::All);
+    }
+    // The question comes for one inside a guarded folder and for one that holds it.
+    for guarded in [dir.clone(), dir.join("docs/Desktop")] {
+        rig.disk.set(|world| world.guarded = vec![guarded]);
+        rig.rig.window.simulate_input("invoice");
+        rig.leave();
+        let _old = rig.open_another_as(Presentation::Popover);
+        rig.assert_search("invoice", Filter::All);
+        rig.rig.keys("escape");
+    }
 }
 
 #[gpui::test]

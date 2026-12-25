@@ -610,6 +610,12 @@ impl Files {
         self.first_listings.is_under_way(Instant::now())
     }
 
+    /// Whether [`Files::may_be_asking`] became false last without an answer: the first listing
+    /// took longer than a question may. Cheap.
+    pub fn question_ended_by_age(&self) -> bool {
+        self.first_listings.ended_by_age(Instant::now())
+    }
+
     /// For a walk that is about to list `folder`: when it is guarded and was not listed in this
     /// run, lists it here, where [`Files::may_be_asking`] sees it.
     fn list_first(&self, folder: &Path) {

@@ -23,7 +23,7 @@ const LOOK_AROUND: Duration = Duration::from_millis(100);
 /// How many looks in a row must find no question before the panel takes the keyboard back: the next
 /// folder's question can come right after the last one's.
 const CALM_LOOKS: u32 = 2;
-/// After how many such looks the panel gives up, as another app stays in front.
+/// After how many such looks a panel still without the keyboard closes.
 const LAST_LOOK: u32 = 10;
 
 /// What a panel tells its [`ClosingWatch`].
@@ -33,6 +33,8 @@ pub(crate) struct PanelRules<V> {
     opener_now: fn(&App) -> Option<ScreenRect>,
     /// While true nothing closes the panel but the user's Esc and the panel itself.
     holds: fn(&App) -> bool,
+    /// Whether `holds` became false last by its age alone, without an act of the user.
+    ended_by_age: fn(&App) -> bool,
     /// Told before the watch removes the window.
     leaving: fn(&V, &mut App),
     /// The app in front. Not called on the main thread before `holds` was true.
@@ -57,6 +59,7 @@ impl<V: 'static> PanelRules<V> {
         Self {
             opener_now,
             holds: contract::may_be_asking,
+            ended_by_age: contract::question_ended_by_age,
             leaving,
             front: toolcrab_platform::frontmost_app,
         }
@@ -141,8 +144,10 @@ impl ClosingWatch {
                 if !awaits_answer.replace(true) {
                     let (awaits_answer, front_at_open) =
                         (awaits_answer.clone(), front_at_open.clone());
-                    cx.spawn(async move |_, cx| {
-                        take_keyboard_back(handle, rules, &front_at_open, cx).await;
+                    cx.spawn(async move |view, cx| {
+                        if !takes_keyboard_back(handle, rules, &front_at_open, cx).await {
+                            remove(handle, &view, rules, cx);
+                        }
                         awaits_answer.set(false);
                     })
                     .detach();
@@ -197,35 +202,45 @@ fn remove<V: 'static>(
 
 /// Waits until nothing holds the panel any more and gives it the keyboard once, if it is without it
 /// and the app in front is the one from when the panel opened: the user did not go elsewhere.
+/// False when the panel is to close, as it stays without the keyboard: it has no focus left to
+/// lose, and Esc does not reach it. A hold that ended by its age gives nothing back, since the user
+/// may be typing in the app in front.
 ///
 /// It looks again and again and follows no signal, because a hold also ends by its age alone.
-async fn take_keyboard_back<V: 'static>(
+async fn takes_keyboard_back<V: 'static>(
     handle: AnyWindowHandle,
     rules: PanelRules<V>,
     front_at_open: &RefCell<Option<AppId>>,
     cx: &mut AsyncApp,
-) {
+) -> bool {
     let mut calm = 0;
+    let mut is_given = false;
     loop {
         cx.background_executor().timer(LOOK_AROUND).await;
-        let is_done = handle.update(cx, |_, window, cx| {
+        let has_keyboard = handle.update(cx, |_, window, cx| {
             if (rules.holds)(cx) {
-                calm = 0;
-                return false;
+                (calm, is_given) = (0, false);
+                return None;
             }
             calm += 1;
-            if window.is_window_active() || calm > LAST_LOOK {
-                return true;
+            if window.is_window_active() {
+                return Some(true);
             }
-            let is_back = calm >= CALM_LOOKS && (rules.front)() == *front_at_open.borrow();
-            if is_back {
+            if (rules.ended_by_age)(cx) || calm > LAST_LOOK {
+                return Some(false);
+            }
+            if !is_given && calm >= CALM_LOOKS && (rules.front)() == *front_at_open.borrow() {
                 // As at the opening: a panel takes the keyboard without making its app active.
                 window.activate_window();
+                is_given = true;
             }
-            is_back
+            None
         });
-        if is_done.unwrap_or(true) {
-            return;
+        match has_keyboard {
+            Ok(None) => {}
+            Ok(Some(has_keyboard)) => return has_keyboard,
+            // The window is closed.
+            Err(_) => return true,
         }
     }
 }

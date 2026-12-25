@@ -1,6 +1,8 @@
 //! What the user typed, kept while something takes them away from the launcher: the next section
 //! of the same kind that the user opens starts with it.
 
+use std::path::PathBuf;
+
 use gpui::{Context, Window};
 use toolcrab_ui::{Presentation, opener};
 
@@ -34,6 +36,18 @@ pub(super) struct KeptSearch {
 }
 
 impl LauncherModel {
+    /// Whether a folder in its first reading is one that the system guards, holds one or is inside
+    /// one. By the paths as they are spelled, since the disk may block: a link is not followed.
+    pub(super) fn may_have_asked(&self) -> bool {
+        let guarded = self.files.guarded();
+        let mut folders = self.folders.iter().map(|status| &status.chosen);
+        folders.any(|chosen| {
+            let is_near =
+                |guarded: &PathBuf| chosen.starts_with(guarded) || guarded.starts_with(chosen);
+            guarded.iter().any(is_near) && self.is_first_reading(chosen)
+        })
+    }
+
     /// Keeps `query` and `filter` for [`Self::take_search`], in place of what was kept before.
     fn keep_search(&mut self, query: String, filter: Filter, keeper: Presentation) {
         let at = self.launcher.unix_now();
