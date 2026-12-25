@@ -85,12 +85,36 @@ en	day_before_yesterday	day before yesterday
 en	this_week	this week
 en	this_week	this week's
 en	this_week	current week
+en	this_week	since the start of the week
+en	this_week	since the start of this week
+en	this_week	since the beginning of the week
+en	this_week	since the beginning of this week
+en	this_week	from the start of the week
+en	this_week	from the start of this week
+en	this_week	from the beginning of the week
+en	this_week	from the beginning of this week
 en	this_month	this month
 en	this_month	this month's
 en	this_month	current month
+en	this_month	since the start of the month
+en	this_month	since the start of this month
+en	this_month	since the beginning of the month
+en	this_month	since the beginning of this month
+en	this_month	from the start of the month
+en	this_month	from the start of this month
+en	this_month	from the beginning of the month
+en	this_month	from the beginning of this month
 en	this_year	this year
 en	this_year	this year's
 en	this_year	current year
+en	this_year	since the start of the year
+en	this_year	since the start of this year
+en	this_year	since the beginning of the year
+en	this_year	since the beginning of this year
+en	this_year	from the start of the year
+en	this_year	from the start of this year
+en	this_year	from the beginning of the year
+en	this_year	from the beginning of this year
 en	last_year	last year
 en	last_year	last year's
 en	last_year	previous year
@@ -169,6 +193,24 @@ en	since_weekday_6	since saturday
 en	since_weekday_6	since last saturday
 en	since_weekday_7	since sunday
 en	since_weekday_7	since last sunday
+en	days_ago	{n} day ago
+en	days_ago	{n} days ago
+en	last_days	last {n} day
+en	last_days	last {n} days
+en	last_days	past {n} day
+en	last_days	past {n} days
+en	last_weeks	last {n} week
+en	last_weeks	last {n} weeks
+en	last_weeks	past {n} week
+en	last_weeks	past {n} weeks
+en	last_months	last {n} month
+en	last_months	last {n} months
+en	last_months	past {n} month
+en	last_months	past {n} months
+en	year	from {n}
+en	year	in {n}
+en	year	from the year {n}
+en	year	in the year {n}
 en	skip	a
 en	skip	an
 en	skip	the
@@ -544,12 +586,20 @@ uk	this_week	цьому тижні
 uk	this_week	поточний тиждень
 uk	this_week	поточного тижня
 uk	this_week	поточному тижні
+uk	this_week	з початку тижня
+uk	this_week	з початку цього тижня
+uk	this_week	від початку тижня
+uk	this_week	від початку цього тижня
 uk	this_month	цей місяць
 uk	this_month	цього місяця
 uk	this_month	цьому місяці
 uk	this_month	поточний місяць
 uk	this_month	поточного місяця
 uk	this_month	поточному місяці
+uk	this_month	з початку місяця
+uk	this_month	з початку цього місяця
+uk	this_month	від початку місяця
+uk	this_month	від початку цього місяця
 uk	this_year	цей рік
 uk	this_year	цього року
 uk	this_year	цьому році
@@ -564,6 +614,10 @@ uk	this_year	цьогорічного
 uk	this_year	цьогорічної
 uk	this_year	цьогорічну
 uk	this_year	цьогорічних
+uk	this_year	з початку року
+uk	this_year	з початку цього року
+uk	this_year	від початку року
+uk	this_year	від початку цього року
 uk	last_year	минулий рік
 uk	last_year	минулого року
 uk	last_year	минулому році
@@ -666,6 +720,46 @@ uk	since_weekday_7	з неділі
 uk	since_weekday_7	із неділі
 uk	since_weekday_7	з минулої неділі
 uk	since_weekday_7	із минулої неділі
+uk	days_ago	{n} день тому
+uk	days_ago	{n} день назад
+uk	days_ago	{n} дні тому
+uk	days_ago	{n} дні назад
+uk	days_ago	{n} днів тому
+uk	days_ago	{n} днів назад
+uk	last_days	останні {n} дні
+uk	last_days	останні {n} днів
+uk	last_days	останніх {n} днів
+uk	last_days	минулі {n} дні
+uk	last_days	минулі {n} днів
+uk	last_days	минулих {n} днів
+uk	last_weeks	останні {n} тижні
+uk	last_weeks	останні {n} тижнів
+uk	last_weeks	останніх {n} тижнів
+uk	last_weeks	минулі {n} тижні
+uk	last_weeks	минулі {n} тижнів
+uk	last_weeks	минулих {n} тижнів
+uk	last_months	останні {n} місяці
+uk	last_months	останні {n} місяців
+uk	last_months	останніх {n} місяців
+uk	last_months	минулі {n} місяці
+uk	last_months	минулі {n} місяців
+uk	last_months	минулих {n} місяців
+uk	year	за {n}
+uk	year	з {n}
+uk	year	із {n}
+uk	year	у {n}
+uk	year	в {n}
+uk	year	{n} рік
+uk	year	{n} року
+uk	year	{n} році
+uk	year	за {n} рік
+uk	year	з {n} року
+uk	year	із {n} року
+uk	year	у {n} році
+uk	year	в {n} році
+uk	name	на {n} рік
+uk	name	до {n} року
+uk	name	після {n} року
 uk	skip	з
 uk	skip	із
 uk	skip	зі
@@ -1183,18 +1277,24 @@ ru	this_week	текущая неделя
 ru	this_week	текущую неделю
 ru	this_week	текущей недели
 ru	this_week	текущей неделе
+ru	this_week	с начала недели
+ru	this_week	с начала этой недели
 ru	this_month	этот месяц
 ru	this_month	этого месяца
 ru	this_month	этом месяце
 ru	this_month	текущий месяц
 ru	this_month	текущего месяца
 ru	this_month	текущем месяце
+ru	this_month	с начала месяца
+ru	this_month	с начала этого месяца
 ru	this_year	этот год
 ru	this_year	этого года
 ru	this_year	этом году
 ru	this_year	текущий год
 ru	this_year	текущего года
 ru	this_year	текущем году
+ru	this_year	с начала года
+ru	this_year	с начала этого года
 ru	last_year	прошлый год
 ru	last_year	прошлого года
 ru	last_year	прошлом году
@@ -1271,6 +1371,41 @@ ru	since_weekday_6	с субботы
 ru	since_weekday_6	с прошлой субботы
 ru	since_weekday_7	с воскресенья
 ru	since_weekday_7	с прошлого воскресенья
+ru	days_ago	{n} день назад
+ru	days_ago	{n} дня назад
+ru	days_ago	{n} дней назад
+ru	last_days	последние {n} дня
+ru	last_days	последние {n} дней
+ru	last_days	последних {n} дней
+ru	last_days	прошлые {n} дня
+ru	last_days	прошлые {n} дней
+ru	last_days	прошлых {n} дней
+ru	last_weeks	последние {n} недели
+ru	last_weeks	последние {n} недель
+ru	last_weeks	последних {n} недель
+ru	last_weeks	прошлые {n} недели
+ru	last_weeks	прошлые {n} недель
+ru	last_weeks	прошлых {n} недель
+ru	last_months	последние {n} месяца
+ru	last_months	последние {n} месяцев
+ru	last_months	последних {n} месяцев
+ru	last_months	прошлые {n} месяца
+ru	last_months	прошлые {n} месяцев
+ru	last_months	прошлых {n} месяцев
+ru	year	за {n}
+ru	year	из {n}
+ru	year	в {n}
+ru	year	{n} год
+ru	year	{n} года
+ru	year	{n} году
+ru	year	за {n} год
+ru	year	из {n} года
+ru	year	в {n} году
+ru	name	на {n} год
+ru	name	с {n} года
+ru	name	до {n} года
+ru	name	после {n} года
+ru	name	к {n} году
 ru	skip	из
 ru	skip	с
 ru	skip	со
@@ -1688,6 +1823,12 @@ de	this_week	aktuelle woche
 de	this_week	aktuellen woche
 de	this_week	laufende woche
 de	this_week	laufenden woche
+de	this_week	seit wochenanfang
+de	this_week	seit wochenbeginn
+de	this_week	seit anfang der woche
+de	this_week	seit anfang dieser woche
+de	this_week	seit beginn der woche
+de	this_week	seit beginn dieser woche
 de	this_month	dieser monat
 de	this_month	diesen monat
 de	this_month	diesem monat
@@ -1698,6 +1839,12 @@ de	this_month	aktuellen monats
 de	this_month	laufender monat
 de	this_month	laufenden monat
 de	this_month	laufenden monats
+de	this_month	seit monatsanfang
+de	this_month	seit monatsbeginn
+de	this_month	seit anfang des monats
+de	this_month	seit anfang dieses monats
+de	this_month	seit beginn des monats
+de	this_month	seit beginn dieses monats
 de	this_year	dieses jahr
 de	this_year	diesem jahr
 de	this_year	dieses jahres
@@ -1708,6 +1855,12 @@ de	this_year	aktuellen jahres
 de	this_year	laufendes jahr
 de	this_year	laufenden jahr
 de	this_year	laufenden jahres
+de	this_year	seit jahresanfang
+de	this_year	seit jahresbeginn
+de	this_year	seit anfang des jahres
+de	this_year	seit anfang dieses jahres
+de	this_year	seit beginn des jahres
+de	this_year	seit beginn dieses jahres
 de	last_year	letztes jahr
 de	last_year	letzten jahr
 de	last_year	letztem jahr
@@ -1916,6 +2069,32 @@ de	since_weekday_7	seit vorigen sonntag
 de	since_weekday_7	seit dem letzten sonntag
 de	since_weekday_7	seit dem vergangenen sonntag
 de	since_weekday_7	seit dem vorigen sonntag
+de	days_ago	vor {n} tag
+de	days_ago	vor {n} tagen
+de	last_days	letzte {n} tage
+de	last_days	letzten {n} tage
+de	last_days	vergangene {n} tage
+de	last_days	vergangenen {n} tage
+de	last_days	letzten {n} tagen
+de	last_days	vergangenen {n} tagen
+de	last_weeks	letzte {n} wochen
+de	last_weeks	letzten {n} wochen
+de	last_weeks	vergangene {n} wochen
+de	last_weeks	vergangenen {n} wochen
+de	last_months	letzte {n} monate
+de	last_months	letzten {n} monate
+de	last_months	vergangene {n} monate
+de	last_months	vergangenen {n} monate
+de	last_months	letzten {n} monaten
+de	last_months	vergangenen {n} monaten
+de	year	aus {n}
+de	year	von {n}
+de	year	in {n}
+de	year	aus dem jahr {n}
+de	year	aus dem jahre {n}
+de	year	im jahr {n}
+de	year	im jahre {n}
+de	year	vom jahr {n}
 de	skip	der
 de	skip	die
 de	skip	das
@@ -2264,12 +2443,24 @@ es	day_before_yesterday	antier
 es	this_week	esta semana
 es	this_week	semana actual
 es	this_week	semana en curso
+es	this_week	desde el principio de la semana
+es	this_week	desde el comienzo de la semana
+es	this_week	desde el inicio de la semana
+es	this_week	desde principios de semana
 es	this_month	este mes
 es	this_month	mes actual
 es	this_month	mes en curso
+es	this_month	desde el principio del mes
+es	this_month	desde el comienzo del mes
+es	this_month	desde el inicio del mes
+es	this_month	desde principios de mes
 es	this_year	este año
 es	this_year	año actual
 es	this_year	año en curso
+es	this_year	desde el principio del año
+es	this_year	desde el comienzo del año
+es	this_year	desde el inicio del año
+es	this_year	desde principios de año
 es	last_year	año pasado
 es	last_year	pasado año
 es	last_year	año anterior
@@ -2361,6 +2552,26 @@ es	since_weekday_7	desde el domingo
 es	since_weekday_7	desde el domingo pasado
 es	since_weekday_7	desde el pasado domingo
 es	since_weekday_7	desde el último domingo
+es	days_ago	hace {n} día
+es	days_ago	hace {n} días
+es	days_ago	{n} días atrás
+es	last_days	últimos {n} días
+es	last_days	{n} últimos días
+es	last_weeks	últimas {n} semanas
+es	last_weeks	{n} últimas semanas
+es	last_months	últimos {n} meses
+es	last_months	{n} últimos meses
+es	year	de {n}
+es	year	en {n}
+es	year	del {n}
+es	year	del año {n}
+es	year	en el año {n}
+es	name	antes de {n}
+es	name	después de {n}
+es	name	a partir de {n}
+es	name	antes del año {n}
+es	name	después del año {n}
+es	name	a partir del año {n}
 es	skip	el
 es	skip	la
 es	skip	lo
@@ -2725,11 +2936,14 @@ fr	day_before_yesterday	d'avant-hier
 fr	day_before_yesterday	d'avant hier
 fr	this_week	cette semaine
 fr	this_week	semaine en cours
+fr	this_week	depuis le début de la semaine
 fr	this_month	ce mois
 fr	this_month	ce mois-ci
 fr	this_month	mois en cours
+fr	this_month	depuis le début du mois
 fr	this_year	cette année
 fr	this_year	année en cours
+fr	this_year	depuis le début de l'année
 fr	last_year	année dernière
 fr	last_year	an dernier
 fr	last_year	année passée
@@ -2817,6 +3031,24 @@ fr	since_weekday_6	depuis samedi passé
 fr	since_weekday_7	depuis dimanche
 fr	since_weekday_7	depuis dimanche dernier
 fr	since_weekday_7	depuis dimanche passé
+fr	days_ago	il y a {n} jour
+fr	days_ago	il y a {n} jours
+fr	last_days	{n} derniers jours
+fr	last_days	derniers {n} jours
+fr	last_days	ces {n} derniers jours
+fr	last_weeks	{n} dernières semaines
+fr	last_weeks	dernières {n} semaines
+fr	last_weeks	ces {n} dernières semaines
+fr	last_months	{n} derniers mois
+fr	last_months	derniers {n} mois
+fr	last_months	ces {n} derniers mois
+fr	year	de {n}
+fr	year	en {n}
+fr	year	de l'année {n}
+fr	year	de l'an {n}
+fr	year	dans l'année {n}
+fr	name	à partir de {n}
+fr	name	à partir de l'année {n}
 fr	skip	le
 fr	skip	la
 fr	skip	les
@@ -3178,12 +3410,17 @@ it	day_before_yesterday	ieri l'altro
 it	this_week	questa settimana
 it	this_week	settimana corrente
 it	this_week	settimana in corso
+it	this_week	dall'inizio della settimana
 it	this_month	questo mese
 it	this_month	mese corrente
 it	this_month	mese in corso
+it	this_month	dall'inizio del mese
+it	this_month	da inizio mese
 it	this_year	quest'anno
 it	this_year	anno corrente
 it	this_year	anno in corso
+it	this_year	dall'inizio dell'anno
+it	this_year	da inizio anno
 it	last_year	anno scorso
 it	last_year	scorso anno
 it	last_year	anno passato
@@ -3284,6 +3521,17 @@ it	since_weekday_7	da domenica
 it	since_weekday_7	da domenica scorsa
 it	since_weekday_7	da domenica passata
 it	since_weekday_7	dalla scorsa domenica
+it	days_ago	{n} giorno fa
+it	days_ago	{n} giorni fa
+it	last_days	ultimi {n} giorni
+it	last_weeks	ultime {n} settimane
+it	last_months	ultimi {n} mesi
+it	year	del {n}
+it	year	nel {n}
+it	year	dell'anno {n}
+it	year	nell'anno {n}
+it	name	prima del {n}
+it	name	prima dell'anno {n}
 it	skip	il
 it	skip	lo
 it	skip	la
@@ -3758,14 +4006,30 @@ ja	this_week	今週
 ja	this_week	今週の
 ja	this_week	こんしゅう
 ja	this_week	こんしゅうの
+ja	this_week	週の初めから
+ja	this_week	週の初めからの
+ja	this_week	週初めから
+ja	this_week	週初めからの
 ja	this_month	今月
 ja	this_month	今月の
 ja	this_month	こんげつ
 ja	this_month	こんげつの
+ja	this_month	月の初めから
+ja	this_month	月の初めからの
+ja	this_month	月初めから
+ja	this_month	月初めからの
+ja	this_month	月初から
+ja	this_month	月初からの
 ja	this_year	今年
 ja	this_year	今年の
 ja	this_year	ことし
 ja	this_year	ことしの
+ja	this_year	年の初めから
+ja	this_year	年の初めからの
+ja	this_year	年初めから
+ja	this_year	年初めからの
+ja	this_year	年初から
+ja	this_year	年初からの
 ja	last_year	去年
 ja	last_year	去年の
 ja	last_year	きょねん
@@ -3881,6 +4145,76 @@ ja	since_weekday_7	日曜から
 ja	since_weekday_7	日曜からの
 ja	since_weekday_7	日曜日以降
 ja	since_weekday_7	日曜日以降の
+ja	days_ago	{n}日前
+ja	days_ago	{n}日前の
+ja	days_ago	{n}日前に
+ja	last_days	過去{n}日間
+ja	last_days	過去{n}日間の
+ja	last_days	直近{n}日間
+ja	last_days	直近{n}日間の
+ja	last_days	この{n}日間
+ja	last_days	この{n}日間の
+ja	last_days	ここ{n}日間
+ja	last_days	ここ{n}日間の
+ja	last_weeks	過去{n}週間
+ja	last_weeks	過去{n}週間の
+ja	last_weeks	直近{n}週間
+ja	last_weeks	直近{n}週間の
+ja	last_weeks	この{n}週間
+ja	last_weeks	この{n}週間の
+ja	last_weeks	ここ{n}週間
+ja	last_weeks	ここ{n}週間の
+ja	last_months	過去{n}か月
+ja	last_months	過去{n}か月の
+ja	last_months	過去{n}か月間
+ja	last_months	過去{n}か月間の
+ja	last_months	過去{n}ヶ月
+ja	last_months	過去{n}ヶ月の
+ja	last_months	過去{n}ヶ月間
+ja	last_months	過去{n}ヶ月間の
+ja	last_months	過去{n}カ月
+ja	last_months	過去{n}カ月の
+ja	last_months	過去{n}カ月間
+ja	last_months	過去{n}カ月間の
+ja	last_months	直近{n}か月
+ja	last_months	直近{n}か月の
+ja	last_months	直近{n}か月間
+ja	last_months	直近{n}か月間の
+ja	last_months	直近{n}ヶ月
+ja	last_months	直近{n}ヶ月の
+ja	last_months	直近{n}ヶ月間
+ja	last_months	直近{n}ヶ月間の
+ja	last_months	直近{n}カ月
+ja	last_months	直近{n}カ月の
+ja	last_months	直近{n}カ月間
+ja	last_months	直近{n}カ月間の
+ja	last_months	この{n}か月
+ja	last_months	この{n}か月の
+ja	last_months	この{n}か月間
+ja	last_months	この{n}か月間の
+ja	last_months	この{n}ヶ月
+ja	last_months	この{n}ヶ月の
+ja	last_months	この{n}ヶ月間
+ja	last_months	この{n}ヶ月間の
+ja	last_months	この{n}カ月
+ja	last_months	この{n}カ月の
+ja	last_months	この{n}カ月間
+ja	last_months	この{n}カ月間の
+ja	last_months	ここ{n}か月
+ja	last_months	ここ{n}か月の
+ja	last_months	ここ{n}か月間
+ja	last_months	ここ{n}か月間の
+ja	last_months	ここ{n}ヶ月
+ja	last_months	ここ{n}ヶ月の
+ja	last_months	ここ{n}ヶ月間
+ja	last_months	ここ{n}ヶ月間の
+ja	last_months	ここ{n}カ月
+ja	last_months	ここ{n}カ月の
+ja	last_months	ここ{n}カ月間
+ja	last_months	ここ{n}カ月間の
+ja	year	{n}年
+ja	year	{n}年の
+ja	year	{n}年に
 ja	skip	の
 ja	skip	を
 ja	skip	に
@@ -4152,6 +4486,8 @@ pt	this_week	dessa semana
 pt	this_week	nessa semana
 pt	this_week	semana atual
 pt	this_week	semana em curso
+pt	this_week	desde o início da semana
+pt	this_week	desde o começo da semana
 pt	this_month	este mês
 pt	this_month	deste mês
 pt	this_month	neste mês
@@ -4160,6 +4496,8 @@ pt	this_month	desse mês
 pt	this_month	nesse mês
 pt	this_month	mês atual
 pt	this_month	mês em curso
+pt	this_month	desde o início do mês
+pt	this_month	desde o começo do mês
 pt	this_year	este ano
 pt	this_year	deste ano
 pt	this_year	neste ano
@@ -4168,6 +4506,8 @@ pt	this_year	desse ano
 pt	this_year	nesse ano
 pt	this_year	ano atual
 pt	this_year	ano em curso
+pt	this_year	desde o início do ano
+pt	this_year	desde o começo do ano
 pt	last_year	ano passado
 pt	last_year	passado ano
 pt	last_year	ano anterior
@@ -4324,6 +4664,29 @@ pt	since_weekday_7	desde domingo passado
 pt	since_weekday_7	desde o domingo passado
 pt	since_weekday_7	desde o último domingo
 pt	since_weekday_7	desde o passado domingo
+pt	days_ago	há {n} dia
+pt	days_ago	há {n} dias
+pt	days_ago	há {n} dias atrás
+pt	days_ago	faz {n} dias
+pt	days_ago	{n} dias atrás
+pt	last_days	últimos {n} dias
+pt	last_weeks	últimas {n} semanas
+pt	last_months	últimos {n} meses
+pt	year	de {n}
+pt	year	em {n}
+pt	year	do ano {n}
+pt	year	no ano {n}
+pt	year	do ano de {n}
+pt	year	no ano de {n}
+pt	name	antes de {n}
+pt	name	depois de {n}
+pt	name	a partir de {n}
+pt	name	antes do ano {n}
+pt	name	depois do ano {n}
+pt	name	antes do ano de {n}
+pt	name	depois do ano de {n}
+pt	name	dos últimos dias
+pt	name	dos últimos meses
 pt	skip	o
 pt	skip	a
 pt	skip	os
@@ -4974,10 +5337,22 @@ tr	this_week	bu hafta
 tr	this_week	bu haftaki
 tr	this_week	bu haftadan
 tr	this_week	bu haftanın
+tr	this_week	haftanın başından beri
+tr	this_week	haftanın başından bu yana
+tr	this_week	bu haftanın başından beri
+tr	this_week	bu haftanın başından bu yana
+tr	this_week	hafta başından beri
+tr	this_week	hafta başından bu yana
 tr	this_month	bu ay
 tr	this_month	bu ayki
 tr	this_month	bu aydan
 tr	this_month	bu ayın
+tr	this_month	ayın başından beri
+tr	this_month	ayın başından bu yana
+tr	this_month	bu ayın başından beri
+tr	this_month	bu ayın başından bu yana
+tr	this_month	ay başından beri
+tr	this_month	ay başından bu yana
 tr	this_year	bu yıl
 tr	this_year	bu yılki
 tr	this_year	bu yıldan
@@ -4986,6 +5361,14 @@ tr	this_year	bu sene
 tr	this_year	bu seneki
 tr	this_year	bu seneden
 tr	this_year	bu senenin
+tr	this_year	yılın başından beri
+tr	this_year	yılın başından bu yana
+tr	this_year	bu yılın başından beri
+tr	this_year	bu yılın başından bu yana
+tr	this_year	yıl başından beri
+tr	this_year	yıl başından bu yana
+tr	this_year	yılbaşından beri
+tr	this_year	yılbaşından bu yana
 tr	last_year	geçen yıl
 tr	last_year	geçen yılki
 tr	last_year	geçen yıldan
@@ -5162,6 +5545,57 @@ tr	since_weekday_7	geçen pazardan beri
 tr	since_weekday_7	geçen pazardan bu yana
 tr	since_weekday_7	geçen pazar gününden beri
 tr	since_weekday_7	geçen pazar gününden bu yana
+tr	days_ago	{n} gün önce
+tr	days_ago	{n} gün önceki
+tr	last_days	son {n} gün
+tr	last_days	son {n} günde
+tr	last_days	son {n} gündeki
+tr	last_days	son {n} günden
+tr	last_days	son {n} günün
+tr	last_weeks	son {n} hafta
+tr	last_weeks	son {n} haftada
+tr	last_weeks	son {n} haftadaki
+tr	last_weeks	son {n} haftadan
+tr	last_weeks	son {n} haftanın
+tr	last_months	son {n} ay
+tr	last_months	son {n} ayda
+tr	last_months	son {n} aydaki
+tr	last_months	son {n} aydan
+tr	last_months	son {n} ayın
+tr	year	{n} yılı
+tr	year	{n} yılında
+tr	year	{n} yılındaki
+tr	year	{n} yılından
+tr	year	{n} yılının
+tr	year	{n} senesi
+tr	year	{n} senesinde
+tr	year	{n} senesindeki
+tr	year	{n} senesinden
+tr	year	{n} senesinin
+tr	year	{n}'de
+tr	year	{n}'da
+tr	year	{n}'te
+tr	year	{n}'ta
+tr	year	{n}'deki
+tr	year	{n}'daki
+tr	year	{n}'teki
+tr	year	{n}'taki
+tr	year	{n}'den
+tr	year	{n}'dan
+tr	year	{n}'ten
+tr	year	{n}'tan
+tr	name	{n} yılından beri
+tr	name	{n} yılından bu yana
+tr	name	{n} senesinden beri
+tr	name	{n} senesinden bu yana
+tr	name	{n}'den beri
+tr	name	{n}'den bu yana
+tr	name	{n}'dan beri
+tr	name	{n}'dan bu yana
+tr	name	{n}'ten beri
+tr	name	{n}'ten bu yana
+tr	name	{n}'tan beri
+tr	name	{n}'tan bu yana
 tr	skip	ve
 tr	skip	ile
 tr	skip	için

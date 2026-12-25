@@ -7,21 +7,61 @@
 //! follows without a blank, unless that begins with a consonant (`l'viv`). Of several kinds the
 //! first counts, but a document gives way to a PDF, a spreadsheet or a presentation; of several
 //! times the first.
-//! A weekday or the weekend is a time only with a word that makes it one (`last friday`, `on
-//! friday`), and no phrase is a bare weekday, a year or a season: those are words of names. A week
-//! begins on Monday in every language.
+//! A counted phrase has the place `{n}` for one number: digits, also inside a word (`{n}日前`), or a
+//! word of `NUMBERS`. A phrase without the place wins over a counted one of as many words.
+//! A weekday, the weekend or a year is a time only with a word that makes it one (`last friday`,
+//! `on friday`, `from 2021`), and no phrase is a bare weekday, a year or a season: those are words
+//! of names. `name` is a phrase that holds such a time but means another one (`antes de {n}`); it
+//! stays in the name. A week begins on Monday in every language.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use toolcrab_ui::calendar::civil_from_days;
+use toolcrab_ui::calendar::{civil_from_days, days_from_civil};
 
 use super::times::{Named, Period, Times};
 use crate::service::files::kind::FileKind;
 use crate::service::fold::{fold, is_separator};
 
 const PHRASES: &str = include_str!("understood.tsv");
+
+/// Where a counted phrase has its number.
+const PLACE: &str = "{n}";
+
+/// The words for 2 to 10 in the languages with blanks, each as [`key`] gives it.
+const NUMBERS: [(u32, &str); 9] = [
+    (
+        2,
+        "two два две двух дві двох zwei dos deux due dois duas iki",
+    ),
+    (3, "three три трех трьох drei tres trois tre uc"),
+    (
+        4,
+        "four четыре четырех чотири чотирьох vier cuatro quatre quattro quatro dort",
+    ),
+    (
+        5,
+        "five пять пяти п'ять п'яти п'ятьох funf fuenf cinco cinq cinque bes",
+    ),
+    (6, "six шесть шести шість шістьох sechs seis sei alti"),
+    (
+        7,
+        "seven семь семи сім сімох sieben siete sept sette sete yedi",
+    ),
+    (
+        8,
+        "eight восемь восьми вісім вісьмох acht ocho huit otto oito sekiz",
+    ),
+    (
+        9,
+        "nine девять девяти дев'ять дев'яти дев'ятьох neun nueve neuf nove dokuz",
+    ),
+    (10, "ten десять десяти десятьох zehn diez dix dieci dez on"),
+];
+
+/// 2 to 10 inside a Japanese word.
+const KANJI: &str = "二三四五六七八九十";
 
 /// A value and the words that said it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +136,7 @@ fn read(text: &str, times: &Times) -> Understood {
                     true
                 }
             },
+            Meaning::Name => false,
             Meaning::Time(when) => match (named(when, times), &time) {
                 (None, _) => false,
                 (Some(value), Some(known)) => value == known.value,
@@ -151,6 +192,8 @@ enum Meaning {
     Kind(FileKind),
     Time(When),
     Skip,
+    /// Words that stay in the name, though they or a part of them would else say a time.
+    Name,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +218,15 @@ enum When {
     OnWeekday(i64),
     /// From the day of [`When::OnWeekday`] to today.
     SinceWeekday(i64),
+    /// The one day that many days before today. This and the next four have the number 0 in the
+    /// phrase file and that of the text once matched.
+    DaysAgo(i64),
+    /// From that many days before today to today.
+    LastDays(i64),
+    LastWeeks(i64),
+    /// From the same day that many months back, or the last day of a shorter month, to today.
+    LastMonths(i64),
+    Year(i64),
 }
 
 impl Meaning {
@@ -202,7 +254,13 @@ impl Meaning {
             "last_year" => Meaning::Time(When::LastYear),
             "last_weekend" => Meaning::Time(When::LastWeekend),
             "weekend" => Meaning::Time(When::Weekend),
+            "days_ago" => Meaning::Time(When::DaysAgo(0)),
+            "last_days" => Meaning::Time(When::LastDays(0)),
+            "last_weeks" => Meaning::Time(When::LastWeeks(0)),
+            "last_months" => Meaning::Time(When::LastMonths(0)),
+            "year" => Meaning::Time(When::Year(0)),
             "skip" => Meaning::Skip,
+            "name" => Meaning::Name,
             _ => {
                 let (name, number) = key.rsplit_once('_')?;
                 let number = number.parse().ok()?;
@@ -214,6 +272,24 @@ impl Meaning {
                 })
             }
         })
+    }
+
+    /// The meaning of a counted phrase with `number` in its place; `None` when it cannot have that
+    /// one.
+    fn with(self, number: Number) -> Option<Self> {
+        let n = i64::from(number.value);
+        let when = match self {
+            Meaning::Time(When::Year(_)) | Meaning::Name if !number.is_year => return None,
+            Meaning::Name => return Some(self),
+            Meaning::Time(When::Year(_)) => When::Year(n),
+            Meaning::Time(_) if n == 0 => return None,
+            Meaning::Time(When::DaysAgo(_)) => When::DaysAgo(n),
+            Meaning::Time(When::LastDays(_)) => When::LastDays(n),
+            Meaning::Time(When::LastWeeks(_)) => When::LastWeeks(n),
+            Meaning::Time(When::LastMonths(_)) => When::LastMonths(n),
+            _ => return None,
+        };
+        Some(Meaning::Time(when))
     }
 }
 
@@ -259,6 +335,13 @@ fn named(when: When, times: &Times) -> Option<Named> {
         When::SinceWeekday(number) => {
             return times.days(newest_weekday(number, today - 1), today);
         }
+        When::DaysAgo(1) => Period::Yesterday,
+        When::DaysAgo(number) => return times.days(today - number, today - number),
+        When::LastDays(7) | When::LastWeeks(1) => Period::PastWeek,
+        When::LastDays(number) => return times.days(today - number, today),
+        When::LastWeeks(number) => return times.days(today - 7 * number, today),
+        When::LastMonths(number) => return times.days(months_before(today, number), today),
+        When::Year(number) => return times.year(number),
     };
     times.named(period)
 }
@@ -268,6 +351,57 @@ fn named(when: When, times: &Times) -> Option<Named> {
 fn newest_weekday(number: i64, last: i64) -> i64 {
     // Day 0 was a Thursday.
     last - (last + 4 - number).rem_euclid(7)
+}
+
+/// The same day of the month `months` months before the day `today`, or the last day of that month
+/// when it is shorter; both are local day numbers.
+fn months_before(today: i64, months: i64) -> i64 {
+    let (year, month, day) = civil_from_days(today);
+    let first_of =
+        |months: i64| days_from_civil(months.div_euclid(12), months.rem_euclid(12) + 1, 1);
+    let months = year * 12 + month - 1 - months;
+    (first_of(months) + day - 1).min(first_of(months + 1) - 1)
+}
+
+/// A number that a text has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Number {
+    value: u32,
+    /// Whether it is written as a year: with four digits.
+    is_year: bool,
+}
+
+/// `key` with [`PLACE`] for the one number in it, and that number.
+fn counted(key: &str) -> Option<(String, Number)> {
+    if let Some(&value) = table().numbers.get(key) {
+        let is_year = false;
+        return Some((PLACE.to_string(), Number { value, is_year }));
+    }
+    let digit = |c: char| match c {
+        '０'..='９' => Some(u32::from(c) - u32::from('０')),
+        _ => c.to_digit(10),
+    };
+    let is_part = |c: char| digit(c).is_some() || KANJI.contains(c);
+    let (before, from) = key.split_at(key.find(is_part)?);
+    let after = from.trim_start_matches(is_part);
+    if after.contains(is_part) {
+        return None;
+    }
+    let written = &from[..from.len() - after.len()];
+    let mut chars = written.chars();
+    let number = match (chars.next(), chars.next()) {
+        (Some(one), None) if KANJI.contains(one) => Number {
+            value: (2..).zip(KANJI.chars()).find(|(_, c)| *c == one)?.0,
+            is_year: false,
+        },
+        _ => Number {
+            value: written.chars().try_fold(0u32, |value, c| {
+                value.checked_mul(10)?.checked_add(digit(c)?)
+            })?,
+            is_year: written.chars().count() == 4,
+        },
+    };
+    Some((format!("{before}{PLACE}{after}"), number))
 }
 
 /// A part of the text between blanks and quote marks that has more than punctuation, or a slash.
@@ -281,6 +415,8 @@ struct Word<'t> {
     /// `march-report.pdf` is one word and says nothing. `None` for a word that is only ever a
     /// name: a quoted one, or one with a slash at its edge or next to a lone slash.
     key: Option<String>,
+    /// [`counted`] of the key.
+    counted: Option<(String, Number)>,
     is_quoted: bool,
 }
 
@@ -293,11 +429,15 @@ impl<'t> Word<'t> {
         let range = start..start + bare.len();
         let has_edge_slash =
             text[whole.start..start].contains('/') || text[range.end..whole.end].contains('/');
-        (!bare.is_empty() || has_edge_slash).then(|| Self {
-            written,
-            range,
-            key: (!is_quoted && !has_edge_slash).then(|| key(bare)),
-            is_quoted,
+        (!bare.is_empty() || has_edge_slash).then(|| {
+            let key = (!is_quoted && !has_edge_slash).then(|| key(bare));
+            Self {
+                written,
+                range,
+                counted: key.as_deref().and_then(counted),
+                key,
+                is_quoted,
+            }
         })
     }
 
@@ -327,6 +467,7 @@ impl<'t> Word<'t> {
             written: &text[start..end],
             range: range.start..end,
             key: Some(key),
+            counted: None,
             is_quoted: false,
         })
     }
@@ -424,24 +565,47 @@ fn closing_marks(opening: char) -> Option<&'static [char]> {
     }
 }
 
-/// The phrase `words` begin with, as its number of words and its meaning: the longest kind or
-/// time, else the longest glue.
+/// The phrase `words` begin with, as its number of words and its meaning: the longest one that is
+/// not glue, else the longest glue.
 fn phrase_at(words: &[Word], table: &Table) -> Option<(usize, Meaning)> {
     let mut joined = String::new();
+    // `joined` with the place of a counted phrase for its first number.
+    let mut with_place: Option<(String, Number)> = None;
     let mut found = None;
     for (i, word) in words.iter().enumerate() {
         let Some(key) = &word.key else { break };
         // Nothing stands between an elision and the rest of its part.
-        if i > 0 && words[i - 1].range.end < word.range.start {
-            joined.push(' ');
+        let blank = match i > 0 && words[i - 1].range.end < word.range.start {
+            true => " ",
+            false => "",
+        };
+        if let Some((text, _)) = &mut with_place {
+            text.push_str(blank);
+            text.push_str(key);
+        } else if let Some((masked, number)) = &word.counted {
+            with_place = Some((format!("{joined}{blank}{masked}"), *number));
         }
+        joined.push_str(blank);
         joined.push_str(key);
-        if joined.len() > table.longest {
+        let counted_len = with_place
+            .as_ref()
+            .map_or(usize::MAX, |(text, _)| text.len());
+        if joined.len().min(counted_len) > table.longest {
             break;
         }
-        match (table.meanings.get(&joined), found) {
-            (None, _) | (Some(Meaning::Skip), Some((_, Meaning::Kind(_) | Meaning::Time(_)))) => {}
-            (Some(meaning), _) => found = Some((i + 1, *meaning)),
+        let literal = table.meanings.get(&joined).copied();
+        let counted = || {
+            let (text, number) = with_place.as_ref()?;
+            table.counted.get(text)?.with(*number)
+        };
+        let meaning = literal
+            .filter(|meaning| *meaning != Meaning::Skip)
+            .or_else(counted)
+            .or(literal);
+        match (meaning, found) {
+            (None, _) => {}
+            (Some(Meaning::Skip), Some((_, known))) if known != Meaning::Skip => {}
+            (Some(meaning), _) => found = Some((i + 1, meaning)),
         }
     }
     found
@@ -450,6 +614,10 @@ fn phrase_at(words: &[Word], table: &Table) -> Option<(usize, Meaning)> {
 struct Table {
     /// By the phrase, each word as [`key`] gives it.
     meanings: HashMap<String, Meaning>,
+    /// The same for the phrases with [`PLACE`].
+    counted: HashMap<String, Meaning>,
+    /// By the words of [`NUMBERS`].
+    numbers: HashMap<&'static str, u32>,
     /// The bytes of the longest phrase.
     longest: usize,
 }
@@ -458,16 +626,29 @@ impl Table {
     /// That of the lines of `phrases`, which must parse.
     fn new(phrases: &str) -> Self {
         let mut meanings = HashMap::new();
+        let mut counted = HashMap::new();
         let mut longest = 0;
         for (_, meaning, phrase) in parse(phrases).expect("the phrases parse") {
             let key = phrase_key(phrase);
             longest = longest.max(key.len());
-            let known = meanings.entry(key).or_insert(meaning);
+            let phrases = match key.contains(PLACE) {
+                true => &mut counted,
+                false => &mut meanings,
+            };
+            let known = phrases.entry(key).or_insert(meaning);
             if *known == Meaning::Skip {
                 *known = meaning;
             }
         }
-        Self { meanings, longest }
+        let numbers = NUMBERS.iter();
+        Self {
+            meanings,
+            counted,
+            numbers: numbers
+                .flat_map(|(number, words)| words.split(' ').map(|word| (word, *number)))
+                .collect(),
+            longest,
+        }
     }
 }
 
@@ -1044,12 +1225,26 @@ mod tests {
         );
     }
 
+    /// A line of the phrase file with a number in its place, if it has one.
+    fn with_number(meaning: Meaning, phrase: &str) -> (Meaning, String) {
+        if !phrase.contains(PLACE) {
+            return (meaning, phrase.to_string());
+        }
+        let is_year = matches!(meaning, Meaning::Time(When::Year(_)) | Meaning::Name);
+        let value = if is_year { 2021 } else { 5 };
+        let meaning = meaning.with(Number { value, is_year });
+        let meaning = meaning.unwrap_or_else(|| panic!("{phrase} has no number"));
+        (meaning, phrase.replace(PLACE, &value.to_string()))
+    }
+
     #[test]
     fn every_phrase_of_the_file_says_its_meaning_alone_and_between_other_words() {
         let times = times();
         let mut kinds = HashSet::new();
         let mut whens = Vec::new();
         for (lang, meaning, phrase) in parse(PHRASES).unwrap() {
+            let (meaning, phrase) = with_number(meaning, phrase);
+            let phrase = &*phrase;
             let between = format!("Zed, {phrase}. Quux");
             let kind = match meaning {
                 Meaning::Kind(kind) => {
@@ -1075,6 +1270,11 @@ mod tests {
                     check(&beside, "Zed Quux", kind, None);
                     continue;
                 }
+                Meaning::Name => {
+                    check_plain(phrase, phrase);
+                    check_plain(&between, &between);
+                    continue;
+                }
             };
             check(phrase, "", kind, None);
             check(&between, "Zed, Quux", kind, None);
@@ -1095,6 +1295,11 @@ mod tests {
                 When::LastYear,
                 When::LastWeekend,
                 When::Weekend,
+                When::DaysAgo(5),
+                When::LastDays(5),
+                When::LastWeeks(5),
+                When::LastMonths(5),
+                When::Year(2021),
             ];
             let weekdays = (1..=7).flat_map(|day| [When::OnWeekday(day), When::SinceWeekday(day)]);
             let named = named.into_iter().chain(weekdays);
@@ -1818,6 +2023,70 @@ mod tests {
                 "2026-12-25 – 2026-12-26",
                 ((2026, 12, 25), (2026, 12, 28)),
             ),
+            (
+                thursday,
+                "3 days ago",
+                "2026-12-21",
+                (monday, (2026, 12, 22)),
+            ),
+            (
+                new_year,
+                "10 days ago",
+                "2026-12-22",
+                ((2026, 12, 22), (2026, 12, 23)),
+            ),
+            (
+                thursday,
+                "last 1 day",
+                "2026-12-23 – 2026-12-24",
+                ((2026, 12, 23), (2026, 12, 26)),
+            ),
+            (
+                thursday,
+                "last 14 days",
+                "2026-12-10 – 2026-12-24",
+                ((2026, 12, 10), (2026, 12, 26)),
+            ),
+            (
+                thursday,
+                "past 2 weeks",
+                "2026-12-10 – 2026-12-24",
+                ((2026, 12, 10), (2026, 12, 26)),
+            ),
+            (
+                thursday,
+                "last 1 month",
+                "2026-11-24 – 2026-12-24",
+                ((2026, 11, 24), (2026, 12, 26)),
+            ),
+            (
+                thursday,
+                "past 12 months",
+                "2025-12-24 – 2026-12-24",
+                ((2025, 12, 24), (2026, 12, 26)),
+            ),
+            (
+                (2026, 12, 31),
+                "last 3 months",
+                "2026-09-30 – 2026-12-31",
+                ((2026, 9, 30), (2027, 1, 2)),
+            ),
+            (
+                (2027, 3, 31),
+                "last 1 month",
+                "2027-02-28 – 2027-03-31",
+                ((2027, 2, 28), (2027, 4, 2)),
+            ),
+            (
+                (2028, 3, 31),
+                "last 1 month",
+                "2028-02-29 – 2028-03-31",
+                ((2028, 2, 29), (2028, 4, 2)),
+            ),
+            (thursday, "from 2021", "2021", ((2021, 1, 1), (2022, 1, 1))),
+            (thursday, "in 2025", "2025", ((2025, 1, 1), (2026, 1, 1))),
+            (thursday, "in 2026", "2026", ((2026, 1, 1), (2026, 12, 26))),
+            (thursday, "from 1970", "1970", ((1970, 1, 1), (1971, 1, 1))),
         ];
         for &(today, text, shown, (first, after)) in cases {
             let times = seen_from(today.0, today.1, today.2);
@@ -1845,9 +2114,29 @@ mod tests {
             "report last weekend",
             "report this weekend",
             "report since friday",
+            "report 1 day ago",
+            "report last 3 days",
+            "report last 2 weeks",
+            "report last 1 month",
+            "report from 1971",
         ] {
             check_none(text, &first_day);
         }
+        for text in [
+            "report 30000 days ago",
+            "report last 30000 days",
+            "report last 3000 weeks",
+            "report last 700 months",
+            "report 4294967295 days ago",
+            "report last 4294967295 weeks",
+            "report last 4294967295 months",
+            "report last 99999999999999999999 days",
+            "report from 2027",
+        ] {
+            check_none(text, &times());
+        }
+        check_none("report last 3 days", &Times::default());
+        check_none("report from 2021", &Times::default());
         assert_eq!(
             dates("report this year", &first_day),
             Some(("1970".into(), "this year"))
@@ -2035,6 +2324,171 @@ mod tests {
                     "geçen cumadan beri",
                 ],
             ),
+            (
+                "2026-12-19",
+                [
+                    "from 5 days ago",
+                    "5 днів тому",
+                    "5 дней назад",
+                    "von vor 5 Tagen",
+                    "de hace 5 días",
+                    "d'il y a 5 jours",
+                    "di 5 giorni fa",
+                    "5日前の",
+                    "de há 5 dias",
+                    "5 gün önceki",
+                ],
+            ),
+            (
+                "2026-12-21",
+                [
+                    "from three days ago",
+                    "три дні тому",
+                    "три дня назад",
+                    "vor drei Tagen",
+                    "hace tres días",
+                    "il y a trois jours",
+                    "tre giorni fa",
+                    "三日前",
+                    "há três dias",
+                    "üç gün önce",
+                ],
+            ),
+            (
+                "2026-12-10 – 2026-12-24",
+                [
+                    "from the last 14 days",
+                    "за останні 14 днів",
+                    "за последние 14 дней",
+                    "aus den letzten 14 Tagen",
+                    "de los últimos 14 días",
+                    "des 14 derniers jours",
+                    "degli ultimi 14 giorni",
+                    "過去１４日間の",
+                    "dos últimos 14 dias",
+                    "son 14 gündeki",
+                ],
+            ),
+            (
+                "2026-12-10 – 2026-12-24",
+                [
+                    "from the past two weeks",
+                    "за останні два тижні",
+                    "за последние две недели",
+                    "der letzten zwei Wochen",
+                    "de las últimas dos semanas",
+                    "des deux dernières semaines",
+                    "delle ultime due settimane",
+                    "過去二週間の",
+                    "das últimas duas semanas",
+                    "son iki haftadaki",
+                ],
+            ),
+            (
+                "2026-09-24 – 2026-12-24",
+                [
+                    "during the last 3 months",
+                    "за останні 3 місяці",
+                    "за последние 3 месяца",
+                    "in den letzten 3 Monaten",
+                    "de los últimos 3 meses",
+                    "des 3 derniers mois",
+                    "degli ultimi 3 mesi",
+                    "直近3か月の",
+                    "nos últimos 3 meses",
+                    "son 3 ayın",
+                ],
+            ),
+            (
+                "2021",
+                [
+                    "from 2021",
+                    "за 2021 рік",
+                    "за 2021 год",
+                    "aus dem Jahr 2021",
+                    "del año 2021",
+                    "de l'année 2021",
+                    "dell'anno 2021",
+                    "2021年の",
+                    "do ano de 2021",
+                    "2021 yılından",
+                ],
+            ),
+            (
+                "2021",
+                [
+                    "taken in 2021",
+                    "з 2021 року",
+                    "2021 года",
+                    "von 2021",
+                    "en 2021",
+                    "de 2021",
+                    "nel 2021",
+                    "２０２１年",
+                    "de 2021",
+                    "2021’deki",
+                ],
+            ),
+            (
+                "2021",
+                [
+                    "from the year 2021",
+                    "у 2021",
+                    "из 2021",
+                    "im Jahr 2021",
+                    "de 2021",
+                    "en 2021",
+                    "del 2021",
+                    "2021年に",
+                    "em 2021",
+                    "2021 yılı",
+                ],
+            ),
+            (
+                "2026-12-21 – 2026-12-24",
+                [
+                    "since the start of the week",
+                    "з початку тижня",
+                    "с начала недели",
+                    "seit Wochenbeginn",
+                    "desde el principio de la semana",
+                    "depuis le début de la semaine",
+                    "dall'inizio della settimana",
+                    "週の初めから",
+                    "desde o início da semana",
+                    "haftanın başından beri",
+                ],
+            ),
+            (
+                "Month { month: 12, year: None }",
+                [
+                    "from the beginning of the month",
+                    "з початку місяця",
+                    "с начала месяца",
+                    "seit Monatsanfang",
+                    "desde principios de mes",
+                    "depuis le début du mois",
+                    "dall'inizio del mese",
+                    "月初から",
+                    "desde o começo do mês",
+                    "ay başından beri",
+                ],
+            ),
+            (
+                "2026",
+                [
+                    "since the beginning of this year",
+                    "з початку року",
+                    "с начала этого года",
+                    "seit Anfang des Jahres",
+                    "desde el inicio del año",
+                    "depuis le début de l'année",
+                    "da inizio anno",
+                    "年初からの",
+                    "desde o início do ano",
+                    "yılbaşından bu yana",
+                ],
+            ),
         ] {
             for (lang, text) in LANGS.into_iter().zip(texts) {
                 let text = format!("pdf Zed {text}");
@@ -2081,6 +2535,64 @@ mod tests {
                 let shown = format!("2026-12-{date}");
                 assert_eq!(dates(&text, &times()), Some((shown, &*text)), "{lang}");
             }
+        }
+    }
+
+    #[test]
+    fn a_counted_time_that_has_a_name_is_that_time() {
+        let times = times();
+        let value = |text: &str| read(text, &times).time.map(|found| found.value);
+        for (counted, named) in [
+            ("1 day ago", "yesterday"),
+            ("1 день назад", "yesterday"),
+            ("2 days ago", "day before yesterday"),
+            ("two days ago", "day before yesterday"),
+            ("the last 7 days", "last week"),
+            ("ces 7 derniers jours", "last week"),
+            ("last 1 week", "last week"),
+        ] {
+            assert!(value(counted).is_some(), "{counted}");
+            assert_eq!(value(counted), value(named), "{counted}");
+            let text = format!("Zed {counted} {named}");
+            assert_eq!(read(&text, &times).name, "Zed", "said twice: {text}");
+        }
+        let week = Some((Period::PastWeek, "last 7 days"));
+        check("the last 7 days", "", None, week);
+    }
+
+    #[test]
+    fn the_words_around_a_counted_time_are_told_apart() {
+        for (text, name, shown, words) in [
+            ("pdf from 2 days ago", "", "2026-12-22", "2 days ago"),
+            (
+                "report 7 from 3 days ago",
+                "report 7",
+                "2026-12-21",
+                "3 days ago",
+            ),
+            ("report v2 (from 2021).", "report v2", "2021", "from 2021"),
+            ("скан за 2022 год", "скан", "2022", "за 2022 год"),
+            ("from 2019 to 2021", "2021", "2019", "from 2019"),
+            (
+                "last 3 days from 2021",
+                "2021",
+                "2026-12-21 – 2026-12-24",
+                "last 3 days",
+            ),
+        ] {
+            let found = dates(text, &times());
+            assert_eq!(found, Some((shown.into(), words)), "{text}");
+            assert_eq!(read(text, &times()).name, name, "{text}");
+        }
+        for (text, name) in [
+            ("pdf бюджет на 2022 год", "бюджет 2022 год"),
+            ("pdf from 12 to 15", "12 15"),
+            ("pdf from 2050", "2050"),
+            ("pdf 2021", "2021"),
+            ("pdf dos últimos dias", "últimos dias"),
+            ("pdf \"from 2021\"", "from 2021"),
+        ] {
+            check(text, name, Some((FileKind::Pdf, "pdf")), None);
         }
     }
 
@@ -2174,6 +2686,91 @@ mod tests {
             "Jahresbericht Entwurf",
         ] {
             check_plain(text, text);
+        }
+    }
+
+    #[test]
+    fn a_number_or_a_year_without_a_word_of_time_is_a_part_of_the_name() {
+        for text in [
+            // A year alone.
+            "report 2021 v2",
+            "2019 taxes scan",
+            "best of 2021",
+            "budget for 2022",
+            "итоги 2022",
+            "план на 2022",
+            "підсумки 2022",
+            "Bilanz 2020",
+            "Haushalt 2021 Entwurf",
+            "2021 bilanço",
+            // A number and a unit.
+            "5 days in rome",
+            "3 months plan",
+            "2 weeks notice",
+            "две недели отпуска",
+            "5 дней в горах",
+            "за 3 дня до свадьбы",
+            "7 днів до нового року",
+            "два тижні в Карпатах",
+            "30 Tage Challenge",
+            "in 80 Tagen um die Welt",
+            "zwei Wochen Urlaub",
+            "3 jours à Paris",
+            "7日間 ダイエット",
+            // Numbers that are no time.
+            "windows 10 iso",
+            "chapter 3 draft",
+            "last 5 minutes",
+            "version 2 from 3",
+            "останні 5 хвилин",
+            "die letzten 5 Minuten",
+            "last 0 days",
+            "0 days ago",
+            "last 1.5 days",
+            "2-3 days ago",
+            "last v2 days",
+            // No year that has been.
+            "from 12 to 15",
+            "room 2050 plan",
+            "from 2050",
+            "from 1969",
+            "from 02021",
+            "from ten",
+            "5 год обучения",
+            "за 12 рік",
+            "aus 12",
+            // Before, after or for a year.
+            "since 2021",
+            "before 2021",
+            "seit 2021",
+            "vor 2021",
+            "бюджет на 2022 год",
+            "договор с 2021 года",
+            "договоры до 2021 года",
+            "после 2021 года",
+            "бюджет на 2022 рік",
+            "до 2021 року",
+            "після 2021 року",
+            "antes de 2021",
+            "después de 2021",
+            "depois de 2021",
+            "à partir de 2021",
+            "2021 yılından beri",
+            // "Of the" in Portuguese, "two" in Spanish.
+            "viagem dos últimos dias",
+            "relatórios dos últimos meses",
+            // The place of a number in the phrase file.
+            "last {n} days",
+            "過去{n}日間 Zed",
+        ] {
+            check_plain(text, text);
+        }
+        for (text, name, word) in [
+            ("top 10 songs", "top 10", "songs"),
+            ("last 10 songs", "last 10", "songs"),
+            ("последние 10 песен", "последние 10", "песен"),
+        ] {
+            check(text, name, Some((FileKind::Audio, word)), None);
         }
     }
 
@@ -2588,6 +3185,7 @@ mod tests {
                     Some(elision) if word == elision => word.trim_end_matches('\''),
                     _ => word,
                 };
+                let word = &*word.replace(PLACE, "5");
                 assert_eq!(
                     word.trim_matches(is_separator),
                     word,
@@ -2595,7 +3193,28 @@ mod tests {
                 );
             }
             assert!(seen.insert((lang, phrase_key(phrase))), "twice: {phrase}");
+            let is_counted = matches!(
+                meaning,
+                Meaning::Time(
+                    When::DaysAgo(_)
+                        | When::LastDays(_)
+                        | When::LastWeeks(_)
+                        | When::LastMonths(_)
+                        | When::Year(_)
+                )
+            );
+            let places = phrase.matches(PLACE).count();
+            match meaning {
+                Meaning::Name => assert!(places <= 1, "{phrase}"),
+                _ => assert_eq!(places, usize::from(is_counted), "{phrase}"),
+            }
         }
+        let words: Vec<&str> = NUMBERS
+            .iter()
+            .flat_map(|(_, words)| words.split(' '))
+            .collect();
+        assert!(words.iter().all(|word| key(word) == *word));
+        assert_eq!(table().numbers.len(), words.len(), "no word is two numbers");
         for broken in [
             "en\tpdf",
             "en\tpdf\t ",

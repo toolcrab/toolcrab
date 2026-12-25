@@ -592,8 +592,12 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   elision (`d'`, `l'`) is a word of its own, but not before a consonant (`l'viv`), unless what
   follows has no small letter (`l'SMS`). Only ever a name are a text of one word, words in quotes
   (`closing_marks`), a word with a slash at its edge and the words next to a lone slash. A weekday
-  or the weekend is a time only with a word that makes it one ("last friday", "since friday"), and a
-  bare year or a season never is: those are words of file names. A week begins on Monday in every
+  or the weekend is a time only with a word that makes it one ("last friday", "since friday"), and
+  so is a year: `from 2023` is the year, and the 2023 of `invoice 2023` stays a part of the name, as
+  a season always does. A counted phrase ("3 days ago", "last 2 weeks", "from 2023") is a row with
+  the place `{n}`, which takes digits or a word for 2 to 10; a row without the place wins over it. A
+  row `name` keeps in the name what only looks like such a time (`antes de {n}`, before that year).
+  A week begins on Monday in every
   language. Japanese is understood only between blanks. The kind goes to `ask_kind` as a filter, so
   the counts leave out files of any other. It comes from the extension, never from the content; only
   a folder is known as one from the disk. Without a name every file of the kind and the time
