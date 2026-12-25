@@ -61,6 +61,10 @@ impl Disk for GuardedDisk {
         Vec::new()
     }
 
+    fn is_refused(&self, folder: &Path) -> bool {
+        RealDisk.is_refused(folder)
+    }
+
     fn walk(&self, root: &Root, room: usize) -> io::Result<Walk> {
         RealDisk.walk(root, room)
     }

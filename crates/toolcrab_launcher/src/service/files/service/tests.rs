@@ -41,6 +41,8 @@ pub(crate) struct World {
     pub clock_reads: usize,
     pub home: Option<PathBuf>,
     pub guarded: Vec<PathBuf>,
+    /// The folders whose listing the system refuses now.
+    pub refused: Vec<PathBuf>,
 }
 
 /// The real disk with a clock, stuck folders and disk numbers of the test's own.
@@ -121,17 +123,23 @@ impl Disk for FakeDisk {
         self.get(|world| world.guarded.clone())
     }
 
+    fn is_refused(&self, folder: &Path) -> bool {
+        let name = name(folder);
+        self.wait_while(|world| world.stuck_looks.contains(&name.as_str()));
+        self.get(|world| world.refused.iter().any(|refused| refused == folder))
+    }
+
     fn walk(&self, root: &Root, room: usize) -> io::Result<Walk> {
         let (disk, name) = (self.clone(), name(&root.path));
         self.set(|world| world.walks.push(name.clone()));
-        Walk::start_held(root, room, move || {
+        Walk::start_held(root, room, self.guarded(), move || {
             disk.set(|world| world.standing.push(name.clone()));
             disk.wait_while(|world| world.stuck_walks.contains(&name.as_str()));
             disk.set(|world| {
                 let place = world.standing.iter().position(|other| *other == name);
                 world.standing.remove(place.unwrap());
             });
-            disk.get(|world| (world.device, world.lost))
+            disk.get(|world| (world.device, world.lost, world.refused.clone()))
         })
     }
 }
@@ -280,6 +288,26 @@ impl Rig {
     fn states(&self) -> Vec<FolderState> {
         let folders = self.files.folders().into_iter();
         folders.map(|folder| folder.state).collect()
+    }
+
+    /// Makes `folder` guarded and refused.
+    fn refuse(&self, folder: &str) -> PathBuf {
+        let folder = self.dir.join(folder);
+        self.disk.set(|world| {
+            world.guarded.push(folder.clone());
+            world.refused.push(folder.clone());
+        });
+        folder
+    }
+
+    fn allow_all(&self) {
+        self.disk.set(|world| world.refused.clear());
+    }
+
+    /// [`FolderStatus::refused`] of each chosen folder.
+    fn refused(&self) -> Vec<Vec<PathBuf>> {
+        let folders = self.files.folders().into_iter();
+        folders.map(|folder| folder.refused).collect()
     }
 
     fn entries(&self) -> Vec<usize> {
@@ -871,6 +899,120 @@ fn only_the_first_reading_of_a_guarded_folder_waits_for_the_user() {
     rig.files.refresh_now();
     rig.settle();
     assert_eq!(rig.states(), [NotAnswering]);
+}
+
+#[test]
+fn a_refused_folder_below_a_chosen_one_is_told_until_it_is_allowed() {
+    let rig = Rig::new("files-refused", LONG, &["home/Desktop/", "home/x"]);
+    let desktop = rig.refuse("home/Desktop");
+    rig.read(&["home"]);
+    assert_eq!(rig.states(), [Ready]);
+    assert_eq!(rig.refused(), [[desktop]]);
+    assert_eq!(rig.names(), ["Desktop", "x"]);
+
+    rig.allow_all();
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [Ready]);
+    assert!(rig.refused().concat().is_empty());
+}
+
+#[test]
+fn a_folder_that_was_allowed_is_read_at_the_next_look_and_only_then() {
+    let rig = Rig::new("files-allowed", LONG, &["home/Desktop/", "home/Documents/"]);
+    let desktop = rig.refuse("home/Desktop");
+    rig.refuse("home/Documents");
+    rig.read(&["home"]);
+    assert_eq!(rig.take_walks(), ["home"]);
+    rig.refresh();
+    assert!(rig.take_walks().is_empty(), "still refused");
+
+    // One of the two is enough.
+    rig.disk.set(|world| world.refused = vec![desktop.clone()]);
+    rig.refresh();
+    assert_eq!(rig.take_walks(), ["home"]);
+    assert_eq!(rig.refused(), [[desktop]]);
+    rig.refresh();
+    assert!(rig.take_walks().is_empty(), "the other is still refused");
+}
+
+#[test]
+fn refused_folders_stay_until_a_reading_ends_well_or_the_folder_is_chosen_anew() {
+    let rig = Rig::new("files-refused-kept", LONG, &["home/Desktop/", "home/x"]);
+    let desktop = rig.refuse("home/Desktop");
+    rig.read(&["home"]);
+    let told = [[desktop]];
+
+    rig.allow_all();
+    rig.disk.set(|world| world.stuck_walks = vec!["home"]);
+    rig.files.refresh_now();
+    rig.wait_standing("home");
+    assert_eq!(rig.states(), [Reads]);
+    assert_eq!(rig.refused(), told);
+    rig.files.stop_reading(&rig.dir.join("home"));
+    rig.disk.release();
+    rig.settle();
+    assert_eq!(rig.states(), [Ready]);
+    assert_eq!(rig.refused(), told, "cancelled");
+
+    rig.disk.set(|world| world.lost = 1);
+    rig.files.refresh_now();
+    rig.settle();
+    assert_eq!(rig.states(), [NotConnected]);
+    assert_eq!(rig.refused(), told, "failed");
+
+    rig.disk.set(|world| world.stuck_walks = vec!["home"]);
+    rig.choose(&[]);
+    rig.choose(&["home"]);
+    rig.wait_standing("home");
+    assert!(rig.refused().concat().is_empty(), "chosen anew");
+}
+
+#[test]
+fn a_refused_folder_that_is_chosen_too_is_told_with_the_outer_one() {
+    let rig = Rig::new("files-refused-inside", LONG, &["home/Desktop/"]);
+    let desktop = rig.refuse("home/Desktop");
+    rig.read(&["home/Desktop", "home"]);
+    assert_eq!(rig.states(), [Inside(rig.dir.join("home")), Ready]);
+    assert_eq!(rig.refused(), [vec![], vec![desktop]]);
+}
+
+#[test]
+fn a_folder_that_is_refused_itself_or_read_with_another_tells_no_folder_below() {
+    let rig = Rig::new("files-refused-gate", LONG, &["disk/home/Desktop/"]);
+    let desktop = rig.refuse("disk/home/Desktop");
+    rig.read(&["disk/home"]);
+    assert_eq!(rig.refused(), [[desktop]]);
+    rig.disk
+        .set(|world| world.unusable = vec![("home", FolderState::PrivacyRefused)]);
+    rig.refresh();
+    assert_eq!(rig.states(), [FolderState::PrivacyRefused]);
+    assert!(rig.refused().concat().is_empty());
+
+    // It still has the files of its own reading while the outer one is read.
+    rig.disk.set(|world| {
+        world.unusable.clear();
+        world.stuck_walks = vec!["disk"];
+    });
+    rig.refresh();
+    rig.choose(&["disk/home", "disk"]);
+    rig.wait_standing("disk");
+    assert_eq!(rig.states(), [Inside(rig.dir.join("disk")), Reads]);
+    assert_eq!(rig.names(), ["Desktop"]);
+    assert!(rig.refused().concat().is_empty());
+}
+
+#[test]
+fn a_refused_folder_that_does_not_answer_holds_nobody_up() {
+    let mut rig = Rig::new("files-refused-stuck", LONG, &["home/Desktop/", "b/y"]);
+    let desktop = rig.refuse("home/Desktop");
+    rig.read(&["home", "b"]);
+    rig.idle().silence = SHORT;
+    rig.disk.set(|world| world.stuck_looks = vec!["Desktop"]);
+    rig.refresh();
+    assert_eq!(rig.states(), [NotAnswering, Ready]);
+    assert_eq!(rig.refused(), [vec![desktop], vec![]]);
+    assert_eq!(rig.names(), ["Desktop", "y"]);
 }
 
 #[test]

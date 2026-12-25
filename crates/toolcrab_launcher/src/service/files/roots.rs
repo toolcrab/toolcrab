@@ -1,5 +1,6 @@
 //! Which of the chosen folders to walk, in which order, and what to tell the user about the
-//! others. No folder is listed here, so macOS shows no privacy dialog.
+//! others. No folder is listed here, so macOS shows no privacy dialog. The one listing outside of a
+//! walk is `Disk::is_refused`, for folders about which macOS has the user's answer already.
 
 use std::fs::Metadata;
 use std::io;
@@ -38,7 +39,7 @@ impl FolderState {
         Self::of_error_on(Os::HERE, error)
     }
 
-    fn of_error_on(os: Os, error: &io::Error) -> Self {
+    pub(super) fn of_error_on(os: Os, error: &io::Error) -> Self {
         const EPERM: i32 = 1;
         if os == Os::Mac && error.raw_os_error() == Some(EPERM) {
             return Self::PrivacyRefused;

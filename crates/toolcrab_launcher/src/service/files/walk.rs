@@ -42,6 +42,10 @@ pub enum Outcome {
         /// How many more of them are missing because the connection to the disk broke: an older
         /// part may be the better one.
         lost: usize,
+        /// Those of the guarded folders below the root that the privacy rules of the system did not
+        /// let the walk read, in the order given to [`Walk::start`]. Spelled as the paths in
+        /// `files`; when that is cut, only those the walk came to.
+        refused: Vec<PathBuf>,
         /// [`roots::device`] of the folder: the same at the start and, if `files` is not cut, at
         /// the end.
         device: Option<u64>,
@@ -98,6 +102,8 @@ struct Shared {
     entries: AtomicUsize,
     unreadable: AtomicUsize,
     lost: AtomicUsize,
+    /// The guarded folders below the root as the walk spells them, and whether each was refused.
+    guarded: OnceLock<Vec<(PathBuf, AtomicBool)>>,
     /// Of the root, once the walk has looked at it.
     device: OnceLock<u64>,
     /// Milliseconds from `started` to the last sign of life plus one; 0 before the first.
@@ -116,6 +122,14 @@ impl Shared {
     fn sign_of_life(&self) {
         let millis = self.started.elapsed().as_millis() as u64;
         self.last_sign.store(millis + 1, Ordering::Relaxed);
+    }
+
+    fn refused(&self) -> Vec<PathBuf> {
+        let guarded = self.guarded.get().into_iter().flatten();
+        guarded
+            .filter(|(_, is_refused)| is_refused.load(Ordering::Relaxed))
+            .map(|(folder, _)| folder.clone())
+            .collect()
     }
 
     fn last_sign(&self) -> Option<Duration> {
@@ -138,29 +152,35 @@ enum Message {
 
 impl Walk {
     /// Starts to read `root` and takes at most `room` entries, from `FileIndex::room_for`. Call
-    /// [`Walk::wait`] soon: the walk pauses when a few thousand entries wait. An error means that
-    /// the system gave no thread.
-    pub fn start(root: &Root, room: usize) -> io::Result<Self> {
+    /// [`Walk::wait`] soon: the walk pauses when a few thousand entries wait. `guarded` are the
+    /// folders for which the system asks the user, wherever they are. An error means that the
+    /// system gave no thread.
+    pub fn start(root: &Root, room: usize, guarded: Vec<PathBuf>) -> io::Result<Self> {
         let skip = root.skip.clone();
-        Self::start_with(root.path.clone(), room, |finder| {
-            read_folders(finder, skip, Stat::REAL);
+        Self::start_with(root.path.clone(), room, move |finder| {
+            read_folders(finder, skip, Stat::REAL, &guarded);
         })
     }
 
     /// [`Walk::start`] that runs `hold` on the walk's thread before it reads anything. The walk
-    /// then tells the device and at least the number of lost items that `hold` gave.
+    /// then tells the device and at least the number of lost items that `hold` gave, and fails for
+    /// the paths it gave as macOS refuses a folder.
     #[cfg(test)]
     pub(super) fn start_held(
         root: &Root,
         room: usize,
-        hold: impl FnOnce() -> (u64, usize) + Send + 'static,
+        guarded: Vec<PathBuf>,
+        hold: impl FnOnce() -> (u64, usize, Vec<PathBuf>) + Send + 'static,
     ) -> io::Result<Self> {
         let skip = root.skip.clone();
-        Self::start_with(root.path.clone(), room, |finder| {
-            let (device, lost) = hold();
+        Self::start_with(root.path.clone(), room, move |finder| {
+            let (device, lost, refused) = hold();
             let _ = finder.shared.device.set(device);
             finder.shared.lost.store(lost, Ordering::Relaxed);
-            read_folders(finder, skip, Stat::REAL);
+            read_folders(finder, skip, Stat::REAL, &guarded);
+            for path in refused {
+                finder.failed(tests::refused_at(&path), tests::MAC);
+            }
         })
     }
 
@@ -176,6 +196,7 @@ impl Walk {
             entries: AtomicUsize::new(0),
             unreadable: AtomicUsize::new(0),
             lost: AtomicUsize::new(0),
+            guarded: OnceLock::new(),
             device: OnceLock::new(),
             last_sign: AtomicU64::new(0),
         });
@@ -270,6 +291,7 @@ impl Walk {
                 files: builder.finish(),
                 unreadable: shared.unreadable.load(Ordering::Relaxed),
                 lost: shared.lost.load(Ordering::Relaxed),
+                refused: shared.refused(),
                 device: shared.device.get().copied(),
                 took: shared.started.elapsed(),
             };
@@ -290,6 +312,8 @@ struct Stat {
     root: fn(&Path) -> io::Result<RootStat>,
     /// The real paths of the mount points not to touch below the root.
     mounts: fn() -> Vec<PathBuf>,
+    /// Whether the privacy rules of the system refused what failed with this error.
+    is_refused: fn(&io::Error) -> bool,
 }
 
 struct RootStat {
@@ -308,6 +332,7 @@ impl Stat {
             })
         },
         mounts: toolcrab_platform::mounts_that_can_go_away,
+        is_refused: |error| FolderState::of_error(error) == FolderState::PrivacyRefused,
     };
 }
 
@@ -336,7 +361,7 @@ impl Finder {
         let metadata = match item.metadata() {
             Ok(metadata) => metadata,
             Err(error) => {
-                self.failed(error);
+                self.failed(error, stat);
                 return false;
             }
         };
@@ -367,14 +392,22 @@ impl Finder {
         }
     }
 
-    fn failed(&self, error: ignore::Error) {
-        let is_root = path_of(&error) == Some(&self.root);
+    fn failed(&self, error: ignore::Error, stat: Stat) {
+        let path = path_of(&error);
+        let is_root = path == Some(&self.root);
+        let mut guarded = self.shared.guarded.get().into_iter().flatten();
+        let guarded = guarded.find(|(folder, _)| path == Some(folder));
         let error = error
             .into_io_error()
             .unwrap_or_else(|| io::ErrorKind::Other.into());
         if is_root {
             self.root_failed(FolderState::of_error(&error));
             return;
+        }
+        if let Some((_, is_refused)) = guarded
+            && (stat.is_refused)(&error)
+        {
+            is_refused.store(true, Ordering::Relaxed);
         }
         // First, because Windows has codes for a lost share that are `NotFound` too.
         if roots::is_connection_lost(&error) {
@@ -417,7 +450,7 @@ fn path_of(error: &ignore::Error) -> Option<&Path> {
 /// What protects from a download is the cloud flag, looked at here for the root and in the filter
 /// for each folder below, before it is read. The policy of [`forbid_downloads`] is only a second guard: a thread of the crate can set
 /// it no earlier than after its first listing.
-fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat) {
+fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat, guarded: &[PathBuf]) {
     let device = match (stat.root)(&finder.root) {
         Ok(root) if root.cloud_only => return finder.root_failed(FolderState::NotDownloaded),
         Ok(root) => root.device,
@@ -426,7 +459,11 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat) {
     if let Some(device) = device {
         let _ = finder.shared.device.set(device);
     }
-    let mounts = mounts_in(&finder.root, (stat.mounts)());
+    let real = std::fs::canonicalize(&finder.root).unwrap_or_else(|_| finder.root.clone());
+    let mounts = roots::mounts_below(&(stat.mounts)(), &real, &finder.root);
+    let guarded = guarded_in(&finder.root, &real, guarded).into_iter();
+    let guarded = guarded.map(|folder| (folder, AtomicBool::new(false)));
+    let _ = finder.shared.guarded.set(guarded.collect());
     let filter = {
         let finder = finder.clone();
         move |item: &DirEntry| finder.item(item, &skip, stat, &mounts)
@@ -449,7 +486,7 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat) {
                 }
                 finder.shared.sign_of_life();
                 if let Err(error) = folder {
-                    finder.failed(error);
+                    finder.failed(error, stat);
                 }
                 if finder.shared.is_stopped() || finder.root_error.get().is_some() {
                     WalkState::Quit
@@ -472,13 +509,15 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat) {
     }
 }
 
-/// Those of `mounts`, given as real paths, below `root` and spelled as the walk spells them.
-fn mounts_in(root: &Path, mounts: Vec<PathBuf>) -> Vec<PathBuf> {
-    if mounts.is_empty() {
-        return mounts;
-    }
-    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    roots::mounts_below(&mounts, &real, root)
+/// Those of `guarded` strictly below `root`, whose real path is `real`, spelled as the walk spells
+/// them. They may come with links in them, as a home folder that is a link gives them.
+fn guarded_in(root: &Path, real: &Path, guarded: &[PathBuf]) -> Vec<PathBuf> {
+    let below = |folder| {
+        [real, root]
+            .into_iter()
+            .find_map(|from| roots::mounts_below(std::slice::from_ref(folder), from, root).pop())
+    };
+    guarded.iter().filter_map(below).collect()
 }
 
 /// For the calling thread. Only macOS has this policy, and the walk is safe without it.
@@ -523,7 +562,7 @@ mod tests {
             network: false,
             skip: SkipRules::new(Os::Mac, None),
         };
-        Walk::start(&root, room).unwrap()
+        Walk::start(&root, room, Vec::new()).unwrap()
     }
 
     fn walk(path: &Path, room: usize) -> Outcome {
@@ -589,13 +628,104 @@ mod tests {
         }
     }
 
-    fn error_at(path: &Path, depth: usize, kind: io::ErrorKind) -> ignore::Error {
+    fn error_at(path: &Path, depth: usize, error: impl Into<io::Error>) -> ignore::Error {
         ignore::Error::WithDepth {
             depth,
             err: Box::new(ignore::Error::WithPath {
                 path: path.into(),
-                err: Box::new(ignore::Error::Io(kind.into())),
+                err: Box::new(ignore::Error::Io(error.into())),
             }),
+        }
+    }
+
+    /// Reads errors as macOS gives them, on every system.
+    pub(super) const MAC: Stat = Stat {
+        is_refused: |error| FolderState::of_error_on(Os::Mac, error) == FolderState::PrivacyRefused,
+        ..Stat::REAL
+    };
+
+    /// The error of a listing that the privacy settings of macOS refuse.
+    pub(super) fn refused_at(path: &Path) -> ignore::Error {
+        const EPERM: i32 = 1;
+        error_at(path, 1, io::Error::from_raw_os_error(EPERM))
+    }
+
+    /// Walks through `root` and then fails for the folders `refused` as macOS refuses them.
+    fn walk_refused(root: &Path, guarded: Vec<PathBuf>, refused: Vec<PathBuf>) -> Outcome {
+        let walk = Walk::start_with(root.into(), 100, move |finder| {
+            read_folders(finder, SkipRules::new(Os::Mac, None), MAC, &guarded);
+            for path in refused {
+                finder.failed(refused_at(&path), MAC);
+            }
+        });
+        walk.unwrap().wait(Some(LONG), LONG)
+    }
+
+    #[track_caller]
+    fn refused(outcome: Outcome) -> Vec<PathBuf> {
+        match outcome {
+            Outcome::Done { refused, .. } => refused,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refused_guarded_folder_is_told_and_the_others_are_read() {
+        let dir = tree("walk-guarded", &["Desktop/", "other/a.txt"]);
+        let desktop = dir.join("Desktop");
+        // As the system names it, and through a link or in another spelling.
+        for guarded in [&desktop, &std::fs::canonicalize(&desktop).unwrap()] {
+            let run = || walk_refused(&dir, vec![guarded.clone()], vec![desktop.clone()]);
+            assert_eq!(refused(run()), std::slice::from_ref(&desktop));
+            let (files, unreadable) = done(run());
+            assert_eq!(below(&files), ["Desktop", "other", "other/a.txt"]);
+            assert_eq!(unreadable, 1);
+        }
+        let allowed = walk_refused(&dir, vec![desktop], vec![]);
+        assert!(refused(allowed).is_empty());
+    }
+
+    #[test]
+    fn a_refused_folder_that_is_not_guarded_is_only_counted() {
+        let dir = tree("walk-unguarded", &["Desktop/in/", "other/"]);
+        let guarded = vec![dir.join("Desktop"), dir.path().into()];
+        let fails = vec![dir.join("other"), dir.join("Desktop/in")];
+        let run = || walk_refused(&dir, guarded.clone(), fails.clone());
+        assert_eq!(done(run()).1, 2);
+        assert!(refused(run()).is_empty());
+    }
+
+    #[test]
+    fn refused_folders_come_in_the_guarded_order_and_once() {
+        let dir = tree("walk-guarded-order", &["a/", "b/", "c/"]);
+        let [a, b, c] = ["a", "b", "c"].map(|name| dir.join(name));
+        let guarded = vec![c.clone(), b, a.clone()];
+        let outcome = walk_refused(&dir, guarded, vec![a.clone(), c.clone(), a.clone()]);
+        assert_eq!(refused(outcome), [c, a]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_that_fails_is_told_with_the_path_of_its_folder() {
+        use toolcrab_core::testing::set_mode;
+
+        let dir = tree("walk-guarded-real", &["Desktop/x", "other/a.txt"]);
+        let desktop = dir.join("Desktop");
+        // A test cannot make a folder that the privacy settings refuse.
+        let stat = Stat {
+            is_refused: |error| error.kind() == io::ErrorKind::PermissionDenied,
+            ..Stat::REAL
+        };
+        let guarded = vec![std::fs::canonicalize(&desktop).unwrap()];
+        set_mode(&desktop, 0o000);
+        let is_root_user = std::fs::read_dir(&desktop).is_ok();
+        let walk = Walk::start_with(dir.path().into(), 100, move |finder| {
+            read_folders(finder, SkipRules::new(Os::Mac, None), stat, &guarded);
+        });
+        let outcome = walk.unwrap().wait(Some(LONG), LONG);
+        set_mode(&desktop, 0o755);
+        if !is_root_user {
+            assert_eq!(refused(outcome), [desktop]);
         }
     }
 
@@ -763,7 +893,7 @@ mod tests {
         let walk = Walk::start_with(root.clone(), 100, |finder| {
             finder.found(found(finder.root.join("a.txt")));
             std::fs::remove_dir_all(&finder.root).unwrap();
-            read_folders(finder, SkipRules::new(Os::Mac, None), Stat::REAL);
+            read_folders(finder, SkipRules::new(Os::Mac, None), Stat::REAL, &[]);
         });
         let outcome = walk.unwrap().wait(Some(LONG), LONG);
         assert_eq!(state(outcome), FolderState::NotConnected);
@@ -777,7 +907,7 @@ mod tests {
                     finder.found(found(finder.root.join(number.to_string())));
                 }
                 // The crate gives the listing of the root that breaks off the depth 1.
-                finder.failed(error_at(Path::new(path), 1, kind));
+                finder.failed(error_at(Path::new(path), 1, kind), Stat::REAL);
             });
             walk.unwrap().wait(Some(LONG), LONG)
         };
@@ -808,7 +938,7 @@ mod tests {
                     for number in 0..entries {
                         finder.found(found(finder.root.join(number.to_string())));
                     }
-                    finder.failed(error_at(Path::new("/r/a/b"), 2, kind));
+                    finder.failed(error_at(Path::new("/r/a/b"), 2, kind), Stat::REAL);
                 });
                 walk.unwrap().wait(Some(LONG), LONG)
             };
@@ -831,7 +961,7 @@ mod tests {
     /// Walks through `root` with other answers about the metadata.
     fn start_stat(root: &Path, skip: SkipRules, stat: Stat) -> Walk {
         Walk::start_with(root.into(), 100, move |finder| {
-            read_folders(finder, skip, stat);
+            read_folders(finder, skip, stat, &[]);
         })
         .unwrap()
     }

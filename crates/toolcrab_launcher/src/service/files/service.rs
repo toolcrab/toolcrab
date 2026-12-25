@@ -37,7 +37,11 @@ pub trait Disk: Send + Sync {
     /// The folders for which the system asks the user before it lets the app read them. Reads
     /// nothing.
     fn guarded(&self) -> Vec<PathBuf>;
-    /// [`Walk::start`]; must not block.
+    /// Whether the privacy rules of the system still refuse the listing of `folder`; may block for
+    /// ever. Only for a folder that a walk was refused: macOS has the user's answer for it and
+    /// shows no dialog.
+    fn is_refused(&self, folder: &Path) -> bool;
+    /// [`Walk::start`] with [`Disk::guarded`]; must not block.
     fn walk(&self, root: &Root, room: usize) -> io::Result<Walk>;
 }
 
@@ -71,8 +75,14 @@ impl Disk for RealDisk {
         folders.all().into_iter().map(Path::to_path_buf).collect()
     }
 
+    fn is_refused(&self, folder: &Path) -> bool {
+        std::fs::read_dir(folder)
+            .and_then(|mut list| list.next().transpose())
+            .is_err_and(|error| FolderState::of_error(&error) == FolderState::PrivacyRefused)
+    }
+
     fn walk(&self, root: &Root, room: usize) -> io::Result<Walk> {
-        Walk::start(root, room)
+        Walk::start(root, room, self.guarded())
     }
 }
 
@@ -91,6 +101,11 @@ pub struct FolderStatus {
     pub cut: bool,
     /// Another number each time the folder is chosen anew, without the files of an earlier time.
     pub added: u64,
+    /// The guarded folders below this one that the privacy rules of the system did not let the
+    /// last ended reading list, spelled as the files of the index are. A reading that fails keeps
+    /// them, as it keeps the files. Empty for a folder that is itself `PrivacyRefused`, `SameAs`
+    /// or `Inside`, and always on Linux and Windows.
+    pub refused: Vec<PathBuf>,
 }
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
@@ -110,17 +125,20 @@ struct Folder {
     root: Option<Root>,
     /// `Look::Folder::real` of `root`.
     real: PathBuf,
-    /// The last walk of `root` that was read to its end.
+    /// The last walk of `root` that was read to its end; one that fails or is cancelled leaves it.
     walked: Option<Walked>,
     /// The disk its part was read from.
     device: Option<u64>,
 }
 
-#[derive(Clone, Copy)]
 struct Walked {
     at: SystemTime,
     /// With the time of a privacy dialog, which can only make a quick folder count as slow.
     took: Duration,
+    /// [`FolderStatus::refused`].
+    refused: Vec<PathBuf>,
+    /// A look found that one of `refused` can be read now.
+    has_grant: bool,
 }
 
 impl Folder {
@@ -175,7 +193,7 @@ impl Folder {
             FolderState::Ready => {}
             _ => return true,
         }
-        let (Some(root), Some(walked)) = (&self.root, self.walked) else {
+        let (Some(root), Some(walked)) = (&self.root, &self.walked) else {
             return true;
         };
         let has_new_room = index
@@ -185,7 +203,7 @@ impl Folder {
         let is_old = now
             .duration_since(walked.at)
             .map_or(true, |age| age > FRESH);
-        has_new_room || is_old || walked.took < quick
+        has_new_room || is_old || walked.took < quick || walked.has_grant
     }
 }
 
@@ -458,6 +476,9 @@ impl Files {
             let current = inner.current.as_ref().filter(|current| {
                 folder.state == FolderState::Reading && current.chosen == folder.chosen
             });
+            let is_told_elsewhere =
+                folder.state == FolderState::PrivacyRefused || folder.read_with().is_some();
+            let walked = folder.walked.as_ref().filter(|_| !is_told_elsewhere);
             FolderStatus {
                 chosen: folder.chosen.clone(),
                 state: folder.state.clone(),
@@ -467,6 +488,7 @@ impl Files {
                 },
                 cut: part.is_some_and(|part| part.is_cut()),
                 added: folder.added,
+                refused: walked.map_or_else(Vec::new, |walked| walked.refused.clone()),
             }
         };
         inner.folders.iter().map(status).collect()
@@ -485,7 +507,7 @@ impl Files {
                 file.starts_with(&folder.chosen) || root.is_some_and(|root| file.starts_with(root))
             })
             .map(|folder| {
-                folder.walked?;
+                folder.walked.as_ref()?;
                 Some((folder.root.as_ref()?.path.clone(), folder.device))
             })
             .collect();
@@ -580,7 +602,7 @@ impl Files {
     }
 
     /// For when the launcher was opened: reads again the folders that are old, quick to read or
-    /// failed the last time. One whose reading the user stopped stays as it is.
+    /// failed the last time, and those with a folder below that the user has allowed since. One whose reading the user stopped stays as it is.
     pub fn refresh(self: &Arc<Self>) {
         let mut inner = lock(&self.inner);
         inner.asked = !inner.folders.is_empty();
@@ -920,11 +942,28 @@ impl Files {
         )
     }
 
+    /// Also asks for the folders below that its last reading was refused.
     fn look(&self, chosen: PathBuf) {
         walk::forbid_downloads();
         let look = self.disk.look(&chosen);
-        if let Some(looking) = lock(&self.inner).looks.get_mut(&chosen) {
-            looking.answer = Some(look);
+        let refused = match look {
+            Look::Folder { .. } => (lock(&self.inner).folder(&chosen))
+                .and_then(|folder| Some(folder.walked.as_ref()?.refused.clone())),
+            Look::Unusable(_) => None,
+        };
+        let has_grant = (refused.iter().flatten()).any(|folder| !self.disk.is_refused(folder));
+        {
+            let mut inner = lock(&self.inner);
+            if has_grant
+                && let Some(walked) = inner
+                    .folder(&chosen)
+                    .and_then(|folder| folder.walked.as_mut())
+            {
+                walked.has_grant = true;
+            }
+            if let Some(looking) = inner.looks.get_mut(&chosen) {
+                looking.answer = Some(look);
+            }
         }
         self.changed.notify_all();
     }
@@ -959,6 +998,7 @@ impl Files {
                 // Now read under another chosen path: its files would be there twice.
                 if (plan.roots.iter()).any(|root| real_of(&root.chosen) == Some(&folder.real)) {
                     folder.root = None;
+                    folder.walked = None;
                 }
                 folder.state = state;
                 continue;
@@ -1119,11 +1159,17 @@ impl Files {
                     files,
                     device,
                     took,
+                    refused,
                     ..
                 } => {
                     folder.state = FolderState::Ready;
                     folder.device = device;
-                    folder.walked = Some(Walked { at: now, took });
+                    folder.walked = Some(Walked {
+                        at: now,
+                        took,
+                        refused,
+                        has_grant: false,
+                    });
                     inner.index = Arc::new(index.with_part(Arc::new(files)));
                     inner.drop_parts();
                 }

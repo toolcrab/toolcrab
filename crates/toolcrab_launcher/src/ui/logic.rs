@@ -2071,6 +2071,7 @@ mod tests {
                 entries: 0,
                 cut: false,
                 added: 0,
+                refused: Vec::new(),
             };
             states.iter().map(status).collect()
         };
@@ -2996,6 +2997,7 @@ mod tests {
                 entries: 0,
                 cut: false,
                 added: 0,
+                refused: Vec::new(),
             });
             let known: Vec<FolderStatus> = known.collect();
             file_state(&settings, &known, |path| {

@@ -377,6 +377,7 @@ pub(super) mod tests {
             entries,
             cut,
             added: 0,
+            refused: Vec::new(),
         }
     }
 
