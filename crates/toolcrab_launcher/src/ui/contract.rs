@@ -96,7 +96,7 @@ fn model(cx: &App) -> &Entity<LauncherModel> {
 
 /// For when a window without the launcher's section became active: reads again the folders that the
 /// system refused, or refused one below, as the section does itself. Nothing when none is refused
-/// or the feature has no model.
+/// and none is in its first reading, or the feature has no model.
 pub fn refresh_refused_folders(cx: &App) {
     if let Some(ui) = cx.try_global::<LauncherUi>() {
         ui.0.read(cx).refresh_refused_folders();

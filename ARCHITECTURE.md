@@ -703,8 +703,9 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   nothing matches, Files says that the folders are being read.
 - **Refused folders** (`ui/refused.rs`). Under Files a notice above the list names the folders macOS
   does not let Toolcrab read and opens System Settings. When the section's window becomes active
-  again while a folder is refused, `Files::refresh` runs as at an opening. The notice stays during
-  that reading, so nothing moves under a click that activates the window. When it comes, goes or
+  again while a folder is refused or in its first reading, which tells its refusals only at its
+  end, `Files::refresh` runs as at an opening. The notice stays while a refused folder is read
+  again, so nothing moves under a click that activates the window. When it comes, goes or
   changes its height by itself, the rows are held as after a change of the list. The main window
   asks for the same reading while it has no section of the launcher, for the Settings page, whose
   row of a refused folder keeps its text and button meanwhile and has no Stop. A walk

@@ -705,6 +705,38 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_first_reading_has_stop_although_the_folder_above_named_it_as_refused(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, cx) = Rig::open("folders-access-first", &["home"], &[], cx);
+        let desktop = rig.dir.join("home/Desktop");
+        std::fs::create_dir_all(&desktop).unwrap();
+        rig.disk.set(|world| {
+            world.guarded = vec![desktop.clone()];
+            world.refused = vec![desktop.clone()];
+        });
+        turn(true, cx);
+        wait_states(&[Ready], cx);
+        cx.update(|_, cx| {
+            let model = cx.global::<LauncherUi>().0.read(cx);
+            assert_eq!(model.refused, std::slice::from_ref(&desktop));
+        });
+        rig.disk.set(|world| {
+            world.refused.clear();
+            world.stuck_walks = vec!["Desktop"];
+        });
+        cx.update(|_, cx| host::store("launcher.folders", json!([desktop]), cx));
+        wait_states(&[Reading], cx);
+        cx.update(|_, cx| {
+            let model = cx.global::<LauncherUi>().0.read(cx);
+            assert_eq!(model.shown_folder(&desktop).unwrap().state, Reading);
+            assert!(model.refused.is_empty());
+        });
+        assert!(shows("launcher-folder-stop-0", cx));
+        assert!(!shows("launcher-folder-access-0", cx));
+    }
+
+    #[gpui::test]
     fn stop_is_there_for_the_first_reading_only_and_refresh_reads_again(cx: &mut TestAppContext) {
         const STOP: &str = "launcher-folder-stop-0";
         const REFRESH: &str = "launcher-folders-refresh";

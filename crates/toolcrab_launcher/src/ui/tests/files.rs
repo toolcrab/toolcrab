@@ -19,7 +19,7 @@ use crate::ui::files::Part;
 
 pub(super) struct FileRig {
     pub(super) rig: Rig,
-    files: Arc<Files>,
+    pub(super) files: Arc<Files>,
     search: Arc<FileSearch>,
     pub(super) disk: FakeDisk,
     pub(super) dir: TempDir,
@@ -29,7 +29,10 @@ impl Drop for FileRig {
     fn drop(&mut self) {
         self.search.stop();
         self.files.stop();
-        self.disk.set(|world| world.stuck_walks.clear());
+        self.disk.set(|world| {
+            world.stuck_walks.clear();
+            world.stuck_clock = false;
+        });
         self.rig.system.set(|world| world.file_held = None);
     }
 }

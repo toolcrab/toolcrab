@@ -844,19 +844,29 @@ pub fn shows_refresh(files: FileState, filter: Filter) -> bool {
     filter == Filter::Files && matches!(files, FileState::Reading | FileState::Ready)
 }
 
-/// The folders the system's privacy rules did not let the last ended reading list, each once, in
-/// the order of `folders`: a chosen one itself, or those below it. `before` is the last answer: a
-/// chosen folder in it stays while it is read again, but one that is read for the first time, when
-/// the system may be asking the user, does not come.
-pub fn refused_folders(before: &[PathBuf], folders: &[FolderStatus]) -> Vec<PathBuf> {
-    let is_refused = |status: &FolderStatus| match status.state {
+/// The chosen folders that the system's privacy rules do not let be read themselves, in the order of
+/// `folders`. `before` is the last answer: a folder in it stays while it is read again, but one that
+/// is read for the first time, when the system may be asking the user, does not come.
+pub fn refused_themselves(before: &[PathBuf], folders: &[FolderStatus]) -> Vec<PathBuf> {
+    let is_refused = |status: &&FolderStatus| match status.state {
         FolderState::PrivacyRefused => true,
         FolderState::Waiting | FolderState::Reading => before.contains(&status.chosen),
         _ => false,
     };
+    let refused = folders.iter().filter(is_refused);
+    refused.map(|status| status.chosen.clone()).collect()
+}
+
+/// The folders the system's privacy rules did not let the last ended reading list, each once, in
+/// the order of `folders`: a chosen one itself, or those below it. `before` is the last answer of
+/// [`refused_themselves`].
+pub fn refused_folders(before: &[PathBuf], folders: &[FolderStatus]) -> Vec<PathBuf> {
+    let themselves = refused_themselves(before, folders);
     let mut all: Vec<PathBuf> = Vec::new();
     for status in folders {
-        let itself = is_refused(status).then_some(&status.chosen);
+        let itself = themselves
+            .contains(&status.chosen)
+            .then_some(&status.chosen);
         for folder in itself.into_iter().chain(&status.refused) {
             if !all.contains(folder) {
                 all.push(folder.clone());
@@ -2124,6 +2134,26 @@ mod tests {
             let expected = ["/c", "/h/Desktop", "/h/Documents", "/a", "/i/Downloads"];
             let refused = refused_folders(&[], &folders);
             assert_eq!(refused, expected.map(PathBuf::from), "{folders:?}");
+        }
+    }
+
+    #[test]
+    fn a_first_reading_is_not_refused_because_another_folder_named_it() {
+        use FolderState::*;
+        let status = |chosen: &str, state: FolderState, refused: &[&str]| FolderStatus {
+            chosen: chosen.into(),
+            state,
+            entries: 0,
+            cut: false,
+            added: 0,
+            refused: refused.iter().map(PathBuf::from).collect(),
+        };
+        let above = [status("/h", Ready, &["/h/Desktop"])];
+        let before = refused_themselves(&[], &above);
+        for state in [Waiting, Reading] {
+            let alone = [status("/h/Desktop", state, &[])];
+            assert!(refused_folders(&before, &alone).is_empty(), "{alone:?}");
+            assert!(refused_themselves(&before, &alone).is_empty(), "{alone:?}");
         }
     }
 

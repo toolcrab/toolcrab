@@ -217,6 +217,54 @@ fn a_return_reads_nothing_while_the_folder_below_is_still_refused(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_return_during_the_first_reading_reads_a_folder_with_a_new_access_again(
+    cx: &mut TestAppContext,
+) {
+    let name = "launcher-refused-below-first";
+    let mut rig = FileRig::open_on(slow_files, name, &[], true, false, Presentation::Window, cx);
+    let home = rig.dir.join("home");
+    let desktop = home.join("Desktop");
+    std::fs::create_dir_all(&desktop).unwrap();
+    rig.disk.set(|world| {
+        world.guarded = vec![desktop.clone()];
+        world.refused = vec![desktop];
+        world.stuck_walks = vec!["home"];
+    });
+    let docs = rig.dir.join("docs");
+    rig.set(true, &[&home, &docs]);
+    rig.wait("the first reading", |rig| {
+        let model = rig.rig.model.clone();
+        let is_first = (rig.rig.window).read(|cx| model.read(cx).is_first_reading(&home));
+        is_first && rig.disk.get(|world| world.standing == ["home"])
+    });
+    // The walk meets the refusal and ends; its result waits for the time.
+    let reads = rig.disk.get(|world| world.clock_reads);
+    rig.disk.set(|world| {
+        world.stuck_clock = true;
+        world.stuck_walks.clear();
+    });
+    let disk = rig.disk.clone();
+    wait_for("the walk ends", || {
+        disk.get(|world| world.clock_reads > reads)
+    });
+    rig.disk.set(|world| world.refused.clear());
+    rig.leave_and_return();
+    rig.disk.set(|world| world.stuck_clock = false);
+
+    rig.settle_disk();
+    rig.wait("the end is seen", |rig| {
+        let model = rig.rig.model.clone();
+        let folders = rig.files.folders();
+        (rig.rig.window).read(|cx| model.read(cx).folders() == folders)
+    });
+    let status = rig.files.folders().swap_remove(0);
+    assert_eq!((status.state, status.refused), (FolderState::Ready, vec![]));
+    assert_eq!((rig.refused(), rig.notice()), (0, None));
+    let walks = rig.disk.get(|world| world.walks.clone());
+    assert_eq!(walks.iter().filter(|name| *name == "home").count(), 2);
+}
+
+#[gpui::test]
 fn the_button_opens_the_settings_by_a_click_and_by_the_keyboard(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-refused-keys", &[("a", "Mail")], true, false, cx);
     rig.refuse(&["Desktop"]);

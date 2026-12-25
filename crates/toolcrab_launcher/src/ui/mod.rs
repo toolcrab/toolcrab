@@ -155,8 +155,10 @@ pub struct LauncherModel {
     folders: Vec<crate::service::files::service::FolderStatus>,
     /// Those of `folders` that were read before (`folders::was_read`).
     read_before: std::collections::HashSet<std::path::PathBuf>,
-    /// [`logic::refused_folders`] of `folders`.
+    /// [`logic::refused_folders`] of `folders`, for the notice.
     refused: Vec<std::path::PathBuf>,
+    /// [`logic::refused_themselves`] of `folders`.
+    refused_themselves: Vec<std::path::PathBuf>,
     /// Whether a reading the user waits for has not ended, as last seen.
     is_reading: bool,
     /// Grows when `is_reading` ended, and when the first reading of a folder did while others are
@@ -207,6 +209,7 @@ impl LauncherModel {
                 folders: Vec::new(),
                 read_before: Default::default(),
                 refused: Vec::new(),
+                refused_themselves: Vec::new(),
                 is_reading: false,
                 readings: 0,
                 index: Weak::new(),
@@ -261,7 +264,8 @@ impl LauncherModel {
             return ended || is_new_index;
         }
         self.read_before = read;
-        self.refused = logic::refused_folders(&self.refused, &now);
+        self.refused = logic::refused_folders(&self.refused_themselves, &now);
+        self.refused_themselves = logic::refused_themselves(&self.refused_themselves, &now);
         self.folders = now;
         true
     }
@@ -305,8 +309,8 @@ impl LauncherModel {
         })
     }
 
-    /// The folder `chosen` as the Settings page tells of it: a refused one stays so while it is
-    /// read again.
+    /// The folder `chosen` as the Settings page tells of it: one refused itself stays so while
+    /// it is read again.
     fn shown_folder(
         &self,
         chosen: &std::path::Path,
@@ -314,7 +318,7 @@ impl LauncherModel {
         use crate::service::files::roots::FolderState::{PrivacyRefused, Reading, Waiting};
         let mut folders = self.folders.iter();
         let mut status = folders.find(|status| status.chosen == chosen)?.clone();
-        let is_refused = self.refused.iter().any(|refused| refused == chosen);
+        let is_refused = (self.refused_themselves.iter()).any(|refused| refused == chosen);
         if is_refused && matches!(status.state, Waiting | Reading) {
             // During a reading `entries` counts what that found, not the files kept from before.
             status.entries = usize::from(self.read_before.contains(chosen));
@@ -349,11 +353,14 @@ impl LauncherModel {
     }
 
     /// [`Self::refresh_old_folders`], which reads a folder too that is refused no more, itself or
-    /// one below it; nothing when none was refused.
+    /// one below it; nothing when none was refused and no first reading waits or runs, which tells
+    /// what it was refused only at its end.
     fn refresh_refused_folders(&self) {
         use crate::service::files::roots::FolderState::PrivacyRefused;
         let mut folders = self.folders.iter();
-        if folders.any(|status| status.state == PrivacyRefused || !status.refused.is_empty()) {
+        let is_refused =
+            folders.any(|status| status.state == PrivacyRefused || !status.refused.is_empty());
+        if is_refused || self.has_first_reading() {
             self.refresh_old_folders();
         }
     }
