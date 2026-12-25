@@ -541,15 +541,15 @@ quick strips, the tray menu's Launcher entry while the launcher runs, and the se
 main window's Launcher page. Each names the hotkey while it works (`hotkeys::working_key`).
 
 - **What it lists.** The chips All / Apps / Actions / Files filter the list; each opening starts
-  with All. Play / pause, next track and both mutes are left out (`LEFT_OUT`): their own sections
-  have a button for each. An empty field shows the most used (apps, and actions under All) and then
-  every app, or every action under Actions. A typed text shows the matches, the best first, then the
-  most used, then by title. Titles sort with their numbers by value ("5" before "10"). Under All
-  files need two typed letters or digits, and then all of the answer shows, by time and under the
-  heading Files, between the good and the weak matches of the rest; when no file matches well, all
-  of them stand behind the weak ones (`Group::WeakFiles`). Under Files one letter is enough, or a
-  kind or a time in words, and the same files show alone; an empty field shows the files to go on
-  with.
+  with All, but for one that goes on with a kept search (below). Play / pause, next track and both
+  mutes are left out (`LEFT_OUT`): their own sections have a button for each. An empty field shows
+  the most used (apps, and actions under All) and then every app, or every action under Actions. A
+  typed text shows the matches, the best first, then the most used, then by title. Titles sort with
+  their numbers by value ("5" before "10"). Under All files need two typed letters or digits, and
+  then all of the answer shows, by time and under the heading Files, between the good and the weak
+  matches of the rest; when no file matches well, all of them stand behind the weak ones
+  (`Group::WeakFiles`). Under Files one letter is enough, or a kind or a time in words, and the same
+  files show alone; an empty field shows the files to go on with.
 - **Order.** Tiles keep their places until the text or the filter changes or the section opens
   again; what the user runs meanwhile, a new state or a new title moves none. Only the first list
   of apps, when it comes, is ordered anew.
@@ -757,6 +757,13 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   look the service asks those folders again and reads the chosen folder when one is allowed now.
   Other unreadable places below a chosen folder, those that only Full Disk Access opens, are
   counted, not named.
+- **The kept search** (`ui/kept.rs`). A panel closes when System Settings comes to the front, and its
+  next opening builds a new section. So the notice's button first keeps the section's text and
+  filter in the model (`LauncherModel::keep_search`, which knows no reason), and the next opening by
+  the user whose field is empty takes them (`restore_search`), once and within 10 minutes
+  (`KEPT_FOR`, by the system's clock, which counts sleep too). An opening by an agent leaves them for
+  the user, as with the choice of folders. A section that still has a text neither takes nor changes
+  anything, and a new text in any section forgets what was kept. Nothing is stored on disk.
 - **What is not read** (`skip.rs`, `walk.rs`). The walk reads listings and metadata, never the
   content of a file, and downloads nothing: a cloud-only file is listed with a mark, a cloud-only
   folder is not entered. Hidden items, `node_modules`, `target` next to a `Cargo.toml`, `Library`

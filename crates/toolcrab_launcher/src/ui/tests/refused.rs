@@ -15,7 +15,7 @@ use crate::service::launcher::tests::{FileCall, wait_for};
 
 const NOTICE: &str = "launcher-refused";
 const TEXT: &str = "launcher-refused-text";
-const OPEN: &str = "launcher-refused-open";
+pub(super) const OPEN: &str = "launcher-refused-open";
 const SKIP: &str = "launcher-refused-skip";
 
 impl FileRig {
@@ -30,7 +30,7 @@ impl FileRig {
 
     /// Chooses the folders `names` too, paths from the directory of the test, before `docs`; the
     /// system refuses these.
-    fn refuse(&mut self, names: &[&'static str]) {
+    pub(super) fn refuse(&mut self, names: &[&'static str]) {
         let own_names = names.iter().map(|name| name.rsplit('/').next().unwrap());
         self.set_refused(&own_names.collect::<Vec<_>>());
         let mut folders: Vec<_> = names.iter().map(|name| self.dir.join(name)).collect();
@@ -85,7 +85,7 @@ impl FileRig {
     }
 
     #[track_caller]
-    fn click_on(&mut self, id: &'static str) {
+    pub(super) fn click_on(&mut self, id: &'static str) {
         let center = self.bounds(id).expect(id).center();
         self.rig.click(center.x.into(), center.y.into());
     }

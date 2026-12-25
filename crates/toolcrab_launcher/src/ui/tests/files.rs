@@ -220,7 +220,7 @@ impl FileRig {
         self.disk.set(|world| world.clock += fresh + 1);
     }
 
-    fn refresh_folders(&mut self) {
+    pub(super) fn refresh_folders(&mut self) {
         let model = self.rig.model.clone();
         model.update(&mut self.rig.window, |model, _| model.refresh_folders());
     }
@@ -4281,7 +4281,7 @@ impl FileRig {
     }
 
     /// Another section on the same model, in a window of its own beside the first one.
-    fn open_window_too(&mut self) -> (Entity<Surface>, VisualTestContext) {
+    pub(super) fn open_window_too(&mut self) -> (Entity<Surface>, VisualTestContext) {
         let model = self.rig.model.clone();
         let mut shown_in = None;
         let handle = (self.rig.window).open_window(size(px(308.0), px(400.0)), |window, cx| {
@@ -4307,7 +4307,7 @@ impl FileRig {
     /// window does. No window is open between. Gives the old section: released later, that would
     /// find the new window.
     #[must_use]
-    fn open_another_window(&mut self) -> Entity<LauncherSection> {
+    pub(super) fn open_another_window(&mut self) -> Entity<LauncherSection> {
         self.rig.window.update(|window, _| window.remove_window());
         self.rig.window.run_until_parked();
         assert!(self.rig.window.read(|cx| cx.windows().is_empty()));

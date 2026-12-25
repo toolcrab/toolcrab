@@ -414,7 +414,7 @@ fn the_first_opening_chooses_the_offered_folders_and_all_finds_their_files(
 }
 
 /// The window comes to show the section for an agent, or for the user.
-fn note_opener(rig: &mut FileRig, by_agent: bool) {
+pub(super) fn note_opener(rig: &mut FileRig, by_agent: bool) {
     use toolcrab_ui::opener::{note_shown, run_for_agent};
     rig.rig.window.update(|window, cx| match by_agent {
         true => run_for_agent(cx, |cx| note_shown(window, cx)),

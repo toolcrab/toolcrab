@@ -27,7 +27,8 @@ pre-release.
 - Launcher (macOS): when macOS does not let Toolcrab read one of the searched folders, or Desktop,
   Documents or Downloads inside one, All and Files name that folder above the list, also before you
   type, with the button “Open System Settings”. Find Toolcrab in the list there, allow the folder
-  and come back: it is read again by itself. The second button, “Don't search these folders”, takes
+  and come back: it is read again by itself, and when you open the launcher within 10 minutes, your
+  text and the chosen filter are still there. The second button, “Don't search these folders”, takes
   the refused folders out of the list instead, and the notice goes; Settings → Launcher adds them
   again. Settings → Launcher and the permissions in Settings → General name a refused folder too and
   have the button to System Settings. The question macOS asks about these

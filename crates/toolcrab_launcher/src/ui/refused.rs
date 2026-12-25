@@ -177,7 +177,11 @@ impl LauncherSection {
             .outline()
             .w_full()
             .h(px(BUTTON_HEIGHT))
-            .on_click(cx.listener(|this, _, _, cx| this.model.read(cx).open_folder_access()));
+            .on_click(cx.listener(|this, _, _, cx| {
+                // The panel may close as soon as the settings come to the front.
+                this.keep_search(cx);
+                this.model.read(cx).open_folder_access();
+            }));
         let skip = self.refused_content.has_skip.then(|| {
             let key = key!("launcher.section.files_refused_skip");
             let model = self.model.clone();

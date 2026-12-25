@@ -10,6 +10,7 @@ mod card;
 pub mod contract;
 mod files;
 mod folders;
+mod kept;
 pub mod logic;
 mod picture;
 mod refused;
@@ -183,6 +184,8 @@ pub struct LauncherModel {
     failures: u64,
     /// The drag of a section that went when no window was left to end it in.
     left_drag: WeakEntity<files::DraggedName>,
+    /// The search the next section that the user opens goes on with.
+    kept_search: Option<kept::KeptSearch>,
 }
 
 impl LauncherModel {
@@ -228,6 +231,7 @@ impl LauncherModel {
                 failed: None,
                 failures: 0,
                 left_drag: WeakEntity::new_invalid(),
+                kept_search: None,
             };
             model.take_folders();
             model
@@ -964,6 +968,8 @@ impl LauncherSection {
 
     /// Lists what `query`, the new text of the field, asks for.
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
+        // The user goes on with another search.
+        self.model.update(cx, |model, _| model.kept_search = None);
         self.query = query;
         self.read_field(cx);
         self.picture.has_moved = false;
@@ -1547,6 +1553,7 @@ impl Render for LauncherSection {
             // For the island, as below.
             window.request_animation_frame();
         }
+        self.restore_search(window, cx);
         self.choose_for_user(window, cx);
         self.take_phrase(window, cx);
         self.measure_phrase(window, cx);
@@ -1711,6 +1718,7 @@ mod tests {
 
     mod card;
     mod files;
+    mod kept;
     mod refused;
     mod scenarios;
 
