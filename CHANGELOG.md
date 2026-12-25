@@ -21,7 +21,7 @@ pre-release.
   does not exist is left out. Settings → Launcher switches this off or changes the folders, and
   names them before the first opening; a folder you add there then joins them, and the search
   starts at once. When you empty the list, Files under the
-  search field offers the three folders again. The search reads the names, dates and sizes there, never what is in a file. All shows the
+  search field offers the three folders again, and so does All when you type. The search reads the names, dates and sizes there, never what is in a file. All shows the
   files that match beside the apps and actions, Files shows the files alone. Agents cannot search your files or change
   the folders.
 - Launcher (macOS): when macOS does not let Toolcrab read one of the searched folders, or Desktop,

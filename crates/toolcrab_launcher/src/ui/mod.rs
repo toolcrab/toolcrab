@@ -162,6 +162,8 @@ pub struct LauncherModel {
     folders: Vec<crate::service::files::service::FolderStatus>,
     /// Those of `folders` that were read before (`folders::was_read`).
     read_before: std::collections::HashSet<std::path::PathBuf>,
+    /// [`searched::settled`] of `folders`.
+    settled: Vec<crate::service::files::service::FolderStatus>,
     /// [`logic::refused_folders`] of `folders`, for the notice.
     refused: Vec<std::path::PathBuf>,
     /// [`logic::refused_themselves`] of `folders`.
@@ -220,6 +222,7 @@ impl LauncherModel {
                 pictures,
                 folders: Vec::new(),
                 read_before: Default::default(),
+                settled: Vec::new(),
                 refused: Vec::new(),
                 refused_themselves: Vec::new(),
                 is_reading: false,
@@ -283,6 +286,7 @@ impl LauncherModel {
         if now == self.folders {
             return ended || is_new_index || has_looked;
         }
+        self.settled = searched::settled(&self.settled, &now, &read);
         self.read_before = read;
         self.refused = logic::refused_folders(&self.refused_themselves, &now);
         self.refused_themselves = logic::refused_themselves(&self.refused_themselves, &now);
@@ -988,7 +992,7 @@ impl LauncherSection {
                 lines: self.searched_lines,
             });
         }
-        if logic::shows_card(files, asked.filter, count) {
+        if logic::shows_card(files, asked, count) {
             rows.push(self.card.row());
         }
         self.rows.sync(rows);

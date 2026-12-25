@@ -112,6 +112,41 @@ fn it_names_a_folder_that_was_stopped_or_is_not_connected_as_not_searched(cx: &m
 }
 
 #[gpui::test]
+fn it_stays_while_a_refresh_reads_the_folders_again(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-searched-again", &APPS, true, false, cx);
+    let [docs, more] = ["docs", "more"].map(|name| rig.dir.join(name));
+    std::fs::create_dir_all(&more).unwrap();
+    std::fs::write(more.join("Letter.txt"), "").unwrap();
+    rig.set(true, &[&docs, &more]);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("qqq");
+    rig.wait_searched("Searched in: docs, more");
+
+    rig.disk
+        .set(|world| world.stuck_walks = vec!["docs", "more"]);
+    rig.refresh_folders();
+    let states = |rig: &mut FileRig| {
+        let folders = rig
+            .rig
+            .window
+            .read(|cx| rig.rig.model.read(cx).folders().to_vec());
+        folders
+            .into_iter()
+            .map(|status| status.state)
+            .collect::<Vec<_>>()
+    };
+    rig.wait("the first folder is read", |rig| {
+        states(rig) == [FolderState::Reading, FolderState::Waiting]
+    });
+    rig.wait_searched("Searched in: docs, more");
+    rig.disk.set(|world| world.stuck_walks = vec!["more"]);
+    rig.wait("the second folder is read", |rig| {
+        states(rig) == [FolderState::Ready, FolderState::Reading]
+    });
+    rig.wait_searched("Searched in: docs, more");
+}
+
+#[gpui::test]
 fn it_shows_only_where_a_search_for_files_found_nothing(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-searched-none", &APPS, true, false, cx);
     let no_match = |filter| Some(StateLine::NoMatch(filter));

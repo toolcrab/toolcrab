@@ -1,6 +1,9 @@
 //! The text under the line that says no file was found: the folders that were searched for it, and
 //! the chosen ones that were not.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
+
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Window, div, px};
 use gpui_component::ActiveTheme;
@@ -18,8 +21,29 @@ pub(super) fn height(lines: usize) -> f32 {
     lines as f32 * LINE
 }
 
+/// `folders`, but one of `read_before` that is read again keeps the state it had in `before`, the
+/// last answer, as its files from then are searched meanwhile. Without such a state it was read.
+pub(super) fn settled(
+    before: &[FolderStatus],
+    folders: &[FolderStatus],
+    read_before: &HashSet<PathBuf>,
+) -> Vec<FolderStatus> {
+    let is_read =
+        |state: &FolderState| matches!(state, FolderState::Waiting | FolderState::Reading);
+    let mut folders = folders.to_vec();
+    for status in &mut folders {
+        if is_read(&status.state) && read_before.contains(&status.chosen) {
+            let old = before.iter().find(|old| old.chosen == status.chosen);
+            let old = old.map(|old| &old.state).filter(|state| !is_read(state));
+            status.state = old.cloned().unwrap_or(FolderState::Ready);
+        }
+    }
+    folders
+}
+
 /// Where files were searched and where not, in the order of `folders`; `None` when neither names a
-/// folder. One read together with another is not named, nor one whose reading has not ended.
+/// folder. One read together with another is not named, nor one whose first reading has not ended
+/// ([`settled`]).
 fn sentence(folders: &[FolderStatus], filter: Filter, locale: &str) -> Option<String> {
     let (mut searched, mut left_out) = (Vec::new(), Vec::new());
     for status in folders {
@@ -61,7 +85,7 @@ fn sentence(folders: &[FolderStatus], filter: Filter, locale: &str) -> Option<St
 
 impl LauncherSection {
     pub(super) fn searched_text(&self, cx: &App) -> Option<String> {
-        let folders = self.model.read(cx).folders();
+        let folders = &self.model.read(cx).settled;
         sentence(folders, self.filter, &shown_locale(cx))
     }
 
@@ -198,6 +222,32 @@ mod tests {
         assert_eq!(text(&folders).as_deref(), Some("Searched in: Desktop"));
         assert_eq!(text(&folders[1..]), None);
         assert_eq!(text(&[]), None);
+    }
+
+    #[test]
+    fn a_folder_read_again_keeps_its_part_of_the_text_and_one_in_its_first_reading_has_none() {
+        let mut before = [
+            status("Desktop", Ready),
+            status("Documents", Ready),
+            status("Disk", NotConnected),
+        ];
+        before[1].cut = true;
+        let text = |folders: &[FolderStatus]| sentence(folders, Filter::Files, "en");
+        let expected = "Searched in: Desktop, Documents (in part) · Not searched: Disk";
+        assert_eq!(text(&before).as_deref(), Some(expected));
+        let read_before = before.iter().map(|old| old.chosen.clone()).collect();
+        let mut last = before.to_vec();
+        for state in [Waiting, Reading] {
+            let mut now = before.to_vec();
+            now.push(status("New", state.clone()));
+            now.iter_mut()
+                .for_each(|status| status.state = state.clone());
+            last = settled(&last, &now, &read_before);
+            assert_eq!(text(&last).as_deref(), Some(expected), "{state:?}");
+        }
+        let now = [status("Desktop", Waiting)];
+        let first_seen = settled(&[], &now, &read_before);
+        assert_eq!(text(&first_seen).as_deref(), Some("Searched in: Desktop"));
     }
 
     #[test]

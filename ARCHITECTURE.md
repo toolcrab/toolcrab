@@ -749,7 +749,8 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   runs off the UI thread, as a dead network disk may never answer. When none exists, or the disk
   has not told yet, nothing is stored and a later opening tries again. While the list is absent, or
   empty with the search on, Files
-  shows a card with the same folders. Until its button is pressed it stores nothing and no folder
+  shows a card with the same folders, and so does All, as its last row, for a text that asks for
+  files (`logic::shows_card`). Until its button is pressed it stores nothing and no folder
   is read; then it stores the checked folders first and `files` after them. The Settings
   page (`ui/folders.rs`) has the switch, each folder with its state, a Stop for a first reading, Add
   folder, remove and Refresh. While an opening would still choose the folders, the page names them.
@@ -768,7 +769,8 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   files are not all in the index, and the chosen ones that were not (`ui/searched.rs`): under Files,
   and under All when nothing at all is listed for a text that asks for files, or when the head of
   the files has none under it (`logic::state_line`). The state of a folder decides (`Ready` or not),
-  not whether it still has entries. The text is a row of its own (`Row::Searched`) and comes and
+  not whether it still has entries. One that was read before keeps its part of the text while it is
+  read again (`searched::settled`), so Refresh does not change the text. The text is a row of its own (`Row::Searched`) and comes and
   goes with the line (`logic::shows_searched`), so it claims nothing before the answer or during the
   second look. Its lines are measured before it shows.
   Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one

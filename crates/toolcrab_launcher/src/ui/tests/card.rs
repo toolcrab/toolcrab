@@ -129,7 +129,7 @@ pub(super) fn has_card(rig: &mut Rig) -> bool {
 }
 
 #[gpui::test]
-fn the_card_shows_under_files_only(cx: &mut TestAppContext) {
+fn a_blank_field_has_the_card_under_files_only(cx: &mut TestAppContext) {
     let mut rig = ready("launcher-card-chips", Presentation::Window, cx);
     for filter in [Filter::All, Filter::Files, Filter::Apps, Filter::Actions] {
         rig.click_chip(filter);
@@ -312,7 +312,7 @@ fn with_an_empty_list_one_click_chooses_the_folders_and_the_refused_ones_are_nam
     rig.rig.reopen();
     resize(&mut rig.rig, 308.0);
     assert_eq!(rig.file_state(), FileState::NoFolders);
-    assert!(!has_card(&mut rig.rig), "not under All");
+    assert!(!has_card(&mut rig.rig), "not for a blank field under All");
 
     rig.rig.click_chip(Filter::Files);
     for part in [CARD, CONFIRM].into_iter().chain(BOXES) {
@@ -366,6 +366,88 @@ fn a_search_switched_off_stays_off_until_the_click_which_reads_the_folders(
     rig.wait("the files of all folders, without a letter", |rig| {
         rig.titles().len() == NAMES.len()
     });
+}
+
+#[gpui::test]
+fn under_all_the_card_is_the_last_row_for_a_text_that_asks_for_files(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-card-all", &[("a", "Mail")], false, false, cx);
+    let dir = rig.dir.join("home");
+    offer(&mut rig.rig, Some(&dir));
+    rig.set(true, &[]);
+    assert_eq!(rig.file_state(), FileState::NoFolders);
+    let rows = |rig: &mut FileRig| rig.view(|view| view.rows.keys().to_vec());
+    let no_match = Row::State(StateLine::NoMatch(Filter::All));
+    let blank = rows(&mut rig);
+    assert!(!has_card(&mut rig.rig), "a blank field: {blank:?}");
+
+    rig.rig.window.simulate_input("q");
+    rig.wait("one letter", |rig| rows(rig) == [no_match.clone()]);
+    rig.rig.keys("backspace");
+    for (text, first) in [
+        ("mail", Row::Tiles(0..1)),
+        ("qqq", no_match.clone()),
+        ("pdf report", no_match),
+    ] {
+        rig.rig.window.simulate_input(text);
+        let card = rig.view(|view| view.card.row());
+        assert!(matches!(card, Row::Card { folders: 3, lines } if lines > 0));
+        rig.wait(text, |rig| rows(rig) == [first.clone(), card.clone()]);
+        rig.rig.keys("escape");
+        assert_eq!(rows(&mut rig), blank, "after {text}");
+    }
+}
+
+#[gpui::test]
+fn under_all_a_click_on_the_card_finds_the_file_of_the_typed_text(cx: &mut TestAppContext) {
+    let (mut rig, dir) = with_reports("launcher-card-all-click", cx);
+    write(&mut rig.rig, &[("files", json!(false))]);
+    rig.disk.set(|world| world.stuck_walks = NAMES.to_vec());
+    rig.apply();
+    resize(&mut rig.rig, 308.0);
+    rig.rig.window.simulate_input("report downloads");
+    rig.wait("the card", |rig| has_card(&mut rig.rig));
+    assert!(stored(&mut rig.rig).is_empty());
+
+    click(&mut rig.rig, CONFIRM);
+    assert_eq!(stored(&mut rig.rig), choice(&dir, &NAMES));
+    assert!(rig.rig.field_focused());
+    rig.apply();
+    let reading = Some(StateLine::ReadingFolders);
+    rig.wait("the reading", |rig| rig.rig.line() == reading);
+    assert!(!has_card(&mut rig.rig));
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait_titles(&["Report Downloads.txt"]);
+    assert_eq!(rig.view(|view| view.filter), Filter::All);
+}
+
+#[gpui::test]
+fn the_section_is_as_high_as_its_rows_with_the_card_under_all(cx: &mut TestAppContext) {
+    for (shown, width) in [(Presentation::Window, 308.0), (Presentation::Centre, 616.0)] {
+        let name = format!("launcher-card-all-height-{width}");
+        let mut rig = FileRig::open_as(&name, &[("a", "Mail")], false, false, shown, cx);
+        let dir = rig.dir.join("home");
+        offer(&mut rig.rig, Some(&dir));
+        let (model, layout) = (rig.rig.model.clone(), Layout::of(shown));
+        rig.rig.window.simulate_resize(size(px(width), px(900.0)));
+        let first = |rig: &mut FileRig| {
+            let window = &mut rig.rig.window;
+            window.read(|cx| model.read(cx).first_height(layout, width, cx))
+        };
+        let before = first(&mut rig);
+        rig.set(true, &[]);
+        assert_eq!(first(&mut rig), before, "{width}");
+        assert_eq!(rig.view(|view| view.height()), before, "drawn at {width}");
+        for text in ["mail", "qqq"] {
+            rig.rig.window.simulate_input(text);
+            rig.wait(text, |rig| drawn(&mut rig.rig, CARD).is_some());
+            let height = rig.view(|view| view.height());
+            let card = drawn(&mut rig.rig, CARD).unwrap();
+            assert_eq!(card.bottom(), px(height), "{text} at {width}");
+            let more = drawn(&mut rig.rig, MORE).unwrap();
+            assert_eq!(card.bottom() - more.bottom(), px(13.0), "{text} at {width}");
+            rig.rig.keys("escape");
+        }
+    }
 }
 
 /// A section whose services run, with a config that says nothing of files; the folders `NAMES`,
