@@ -627,12 +627,15 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   missed while the phrase finds others.
 - **Row of what was understood** (`understood_chips`, `render_understood`). Above the list under
   Files, and under All a row of the list (`Row::Understood`) between the name Files and the strip,
-  also when no file is found, so that the user sees why. One chip for the kind, with the user's
-  words, and one for the time, with the name of its heading, or with its dates when it is no period
-  of the headings (`Name::Days`). A filled chip is in force; that of the time is outlined when the
-  user left the time it chose for another or for all of them, and always filled when the time is a
-  range (next point). Both are outlined while the whole text is taken for a name. A press puts the
-  words in double quotes in the field (`literal`), so they are a name from then on.
+  also when no file is found, so that the user sees why. Without a file this head stands last, after
+  every app and action, with the line that no file matches under it, so no app looks like its
+  content. Only while the files of another time or mass are awaited does it keep the place they had
+  (`bare_head_place`), so a click on a bar does not move the strip. One chip for the kind, with the
+  user's words, and one for the time, with the name of its heading, or with its dates when it is no
+  period of the headings (`Name::Days`). A filled chip is in force; that of the time is outlined
+  when the user left the time it chose for another or for all of them, and always filled when the
+  time is a range (next point). Both are outlined while the whole text is taken for a name. A press
+  puts the words in double quotes in the field (`literal`), so they are a name from then on.
 - **The time a phrase names** (`Named`, `Between`). It is all of the calendar time, while the
   headings do not overlap: Past 7 days lacks today and yesterday, and a month lacks the days that
   newer headings took. When the span of one heading holds all of it (today, yesterday, most past
@@ -697,9 +700,10 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
 - **Room of the strip and the pane** (`has_strip`, `has_pane`). The filter, the text (for the
   strip), the surface (for the pane) and whether the search is on decide it, never what an answer
   holds or which file is selected. The row of what was understood has its room by the filter, the
-  text and the search alone (`has_understood`), and by the same rule its place in the list under All
-  (`shows_understood`). So no answer moves the list under Files. The strip under All has no such
-  room: it comes and goes with the files, below the good matches of the rest.
+  text and the search alone (`has_understood`), and by the same rule it is a row of the list under
+  All (`shows_understood`), but there it moves with the files. So no answer moves the list under
+  Files. The strip under All has no such room: it comes and goes with the files, below the good
+  matches of the rest.
 - **Pane of the selected file** (`render_pane`, `ui/picture.rs`). Only in the launcher window, under
   Files: the picture or else the icon of the kind, the name, and the date and size. The picture is
   asked for once the selection stayed on the file for 150 ms (`PICTURE_REST`). Under a text that
@@ -762,10 +766,11 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   by a second look that was asked before the stop.
   Under that line a smaller text names the folders that were searched, with a mark on one whose
   files are not all in the index, and the chosen ones that were not (`ui/searched.rs`): under Files,
-  and under All when nothing at all is listed for a text that asks for files. The state of a folder
-  decides (`Ready` or not), not whether it still has entries. The text is a row of its own
-  (`Row::Searched`) and comes and goes with the line (`logic::shows_searched`), so it claims nothing
-  before the answer or during the second look. Its lines are measured before it shows.
+  and under All when nothing at all is listed for a text that asks for files, or when the head of
+  the files has none under it (`logic::state_line`). The state of a folder decides (`Ready` or not),
+  not whether it still has entries. The text is a row of its own (`Row::Searched`) and comes and
+  goes with the line (`logic::shows_searched`), so it claims nothing before the answer or during the
+  second look. Its lines are measured before it shows.
   Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one
   after the chips spins and does nothing meanwhile. While a folder is in its first reading and the
   text asks for files, a line says that the folders are being read: under All until a file is
@@ -807,12 +812,12 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   the user whose field is empty takes them (`restore_search`), once and within 10 minutes
   (`KEPT_FOR`, by the system's clock, which counts sleep too). A panel closed by its watch keeps
   them too (`contract::keep_search_of`), but only while a guarded folder, or one around or inside
-  it, is in its first reading: never on Linux and Windows, which guard none. Only the kind of surface that kept a
-  search takes it (`takes_from`): the popover and the launcher window are one kind, the island is
-  another. An opening of the island by hover (`opener::opened_by_hover`) neither takes nor forgets a
-  kept search, also when the user then clicks in it: that waits for one by a click or the hotkey,
-  as the island drops its sections when the pointer leaves. The main
-  window's page neither keeps nor takes: it does not close, so its text stays by itself. A blank
+  it, is in its first reading: never on Linux and Windows, which guard none. Only the kind of
+  surface that kept a search takes it (`takes_from`): the popover and the launcher window are one
+  kind, the island is another. An opening of the island by hover (`opener::opened_by_hover`) neither
+  takes nor forgets a kept search, also when the user then clicks in it: that waits for one by a
+  click or the hotkey, as the island drops its sections when the pointer leaves. The main window's
+  page neither keeps nor takes: it does not close, so its text stays by itself. A blank
   text keeps nothing and leaves what was kept before. An opening by an agent leaves
   the search for the user, as with the choice of folders, and one of another kind leaves it for the
   kind that kept it. A section that still has a text neither takes nor changes anything, and a new

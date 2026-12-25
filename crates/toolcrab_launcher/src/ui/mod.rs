@@ -404,8 +404,8 @@ impl LauncherModel {
         let (actions, asked) = (offered(cx), Asked::plain(Filter::default(), ""));
         let files = FileAnswer::default();
         let tiles = logic::tiles(&snapshot, &actions, &files, &snapshot.usage, &asked, now);
-        let state = logic::state_line(&snapshot, FileState::Ready, &asked, &tiles);
-        let rows = logic::rows(&tiles, layout.columns(width), &[], state);
+        let state = logic::state_line(&snapshot, FileState::Ready, &asked, &tiles, &[]);
+        let rows = logic::rows(&tiles, layout.columns(width), &[], tiles.len(), state);
         let text_system = WindowTextSystem::new(cx.text_system().clone());
         let chip_rows = logic::chip_rows(&chip_widths(&text_system, cx), tokens::GAP, width);
         let refused =
@@ -851,7 +851,8 @@ impl LauncherSection {
             && !tiles.is_empty()
             && !logic::selection_replaced(&self.tiles, self.selected, &tiles);
         let head = logic::files_head(&tiles, &self.answer, &self.asked, self.file_state);
-        let rows = logic::rows(&tiles, self.columns, &head, None);
+        let bare_at = logic::bare_head_place(&tiles, &self.answer, &self.asked);
+        let rows = logic::rows(&tiles, self.columns, &head, bare_at, None);
         let old_rows = self.rows.keys();
         let keys = logic::keys_to_hold(&self.tiles, old_rows, self.selected, &tiles, &rows);
         self.guard
@@ -975,12 +976,13 @@ impl LauncherSection {
             FileState::Ready if self.has_first_reading => FileState::Reading,
             state => state,
         };
-        let state = logic::state_line(&self.snapshot, files, asked, &self.tiles);
+        let head = logic::files_head(&self.tiles, &self.answer, asked, self.file_state);
+        let state = logic::state_line(&self.snapshot, files, asked, &self.tiles, &head);
         // The line would else show until the section is drawn, which asks for the look.
         let is_looking_again = self.is_looking_again || self.wants_look();
         let state = logic::settled_line(state, files, &self.answer, asked, is_looking_again);
-        let head = logic::files_head(&self.tiles, &self.answer, asked, self.file_state);
-        let mut rows = logic::rows(&self.tiles, self.columns, &head, state);
+        let bare_at = logic::bare_head_place(&self.tiles, &self.answer, asked);
+        let mut rows = logic::rows(&self.tiles, self.columns, &head, bare_at, state);
         if logic::shows_searched(state, files, asked) && self.searched_lines > 0 {
             rows.push(Row::Searched {
                 lines: self.searched_lines,

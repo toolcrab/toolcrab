@@ -363,14 +363,14 @@ pub enum Step {
 }
 
 /// The line shown instead of tiles, or under them in place of the apps that are missing or the
-/// files that may still come.
+/// files that may still come or were not found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateLine {
     /// The first scan has not ended.
     Looking,
     /// No scan has worked.
     Failed,
-    /// Nothing under this filter.
+    /// Nothing under this filter; that of Files also says under All that no file was found.
     NoMatch(Filter),
     /// Only actions are listed, and no running feature has any.
     NoActions,
@@ -879,15 +879,18 @@ fn action_item(action: &Action) -> Item {
 /// The line shown for `snapshot` when `asked` gives `tiles`; `None`: only the tiles show. While
 /// there is no list of apps it shows under the tiles of actions too. During a first reading a text
 /// that asks for files has its line under the tiles: under Files always, as more files may come,
-/// under All until one is listed. Else `files` counts only while files alone are listed.
+/// under All until one is listed. After it a `files_head` ([`files_head`]) without a file has the
+/// line of Files under it. Else `files` counts only while files alone are listed.
 pub fn state_line(
     snapshot: &Snapshot,
     files: FileState,
     asked: &Asked,
     tiles: &[Tile],
+    files_head: &[Row],
 ) -> Option<StateLine> {
     let filter = asked.filter;
     let is_reading = files == FileState::Reading && asked.asks_files();
+    let has_file = tiles.iter().any(Tile::is_file);
     if filter == Filter::Files {
         return match files {
             _ if is_reading => Some(StateLine::ReadingFolders),
@@ -904,10 +907,11 @@ pub fn state_line(
             true => StateLine::Looking,
             false => StateLine::Failed,
         })
-    } else if is_reading && !tiles.iter().any(Tile::is_file) {
+    } else if is_reading && !has_file {
         Some(StateLine::ReadingFolders)
     } else if !tiles.is_empty() {
-        None
+        let is_bare = !files_head.is_empty() && !has_file;
+        is_bare.then_some(StateLine::NoMatch(Filter::Files))
     } else if filter == Filter::Actions && asked.is_field_blank() {
         Some(StateLine::NoActions)
     } else {
@@ -1011,7 +1015,8 @@ pub fn shows_searched(line: Option<StateLine>, files: FileState, asked: &Asked) 
 }
 
 /// Whether what was understood in the text of `asked` is shown while the search has the state
-/// `files`: never by an answer or by the chosen time, so that neither moves a row.
+/// `files`: never by an answer or by the chosen time, so that neither adds or takes the row. Under
+/// All it stands with the files, so the first ones that an answer brings move it to their place.
 pub fn shows_understood(asked: &Asked, files: FileState) -> bool {
     matches!(files, FileState::Reading | FileState::Ready) && asked.is_phrase()
 }
@@ -1042,13 +1047,32 @@ pub fn files_head(
         .collect()
 }
 
+/// Where a [`files_head`] without a file stands among `tiles`, for [`rows`]: after all of them. But
+/// while the files of another time or mass are awaited, where those of `answer` stood, so that a
+/// click on a bar or a heading does not take the strip from under the pointer.
+pub fn bare_head_place(tiles: &[Tile], answer: &FileAnswer, asked: &Asked) -> usize {
+    let results = &answer.results;
+    let is_other_choice = results.text == asked.name && results.only != answer.wanted();
+    if !is_other_choice || results.rows.is_empty() {
+        return tiles.len();
+    }
+    let has_good = results.rows.iter().any(|row| row.score.is_good());
+    let group = match has_good || !asked.has_word() {
+        true => Group::Files,
+        false => Group::WeakFiles,
+    };
+    place_of(tiles, group)
+}
+
 /// `tiles` in rows of at most `columns`, a file always in one of its own, then the `state` line;
 /// each group starts a new row, under its heading or, of files, under those of the tiles.
-/// `files_head` ([`files_head`]) stands above the files; without one, where good ones would.
+/// `files_head` ([`files_head`]) stands above the files; without one, before the tile `bare_at`
+/// ([`bare_head_place`]).
 pub fn rows(
     tiles: &[Tile],
     columns: usize,
     files_head: &[Row],
+    bare_at: usize,
     state: Option<StateLine>,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -1067,9 +1091,9 @@ pub fn rows(
         }
     };
     let first = tiles.iter().position(Tile::is_file);
-    let mut start = first.unwrap_or_else(|| match files_head {
+    let mut start = first.unwrap_or(match files_head {
         [] => tiles.len(),
-        _ => place_of(tiles, Group::Files),
+        _ => bare_at,
     });
     add_others(&mut rows, 0..start);
     rows.extend_from_slice(files_head);
@@ -1477,7 +1501,7 @@ mod tests {
         let is_bare = |tile: &Tile| tile.is_file() && tile.heading.is_none();
         let head = tiles.iter().any(is_bare);
         let head = head.then_some(Row::Heading(Group::Files));
-        super::rows(tiles, columns, head.as_slice(), state)
+        super::rows(tiles, columns, head.as_slice(), tiles.len(), state)
     }
 
     fn keys_to_hold<'a>(
@@ -1494,7 +1518,13 @@ mod tests {
     fn rows_under(tiles: &[Tile], answer: &FileAnswer, filter: Filter) -> Vec<Row> {
         let asked = Asked::plain(filter, &answer.results.text);
         let head = files_head(tiles, answer, &asked, FileState::Ready);
-        super::rows(tiles, 3, &head, None)
+        super::rows(
+            tiles,
+            3,
+            &head,
+            bare_head_place(tiles, answer, &asked),
+            None,
+        )
     }
 
     /// The line for `tiles` files under Files, else as many apps.
@@ -1510,7 +1540,7 @@ mod tests {
             Filter::Files => shown(&[], &answer("a", &names), filter, "a"),
             _ => group(Group::Matches, &names),
         };
-        super::state_line(snapshot, files, &Asked::plain(filter, query), &tiles)
+        super::state_line(snapshot, files, &Asked::plain(filter, query), &tiles, &[])
     }
 
     fn settled_line(
@@ -3401,7 +3431,7 @@ mod tests {
         let listed = scanned(&[]);
         let line = |snapshot, query, tiles: &[Tile]| {
             let asked = Asked::plain(Filter::All, query);
-            super::state_line(snapshot, FileState::Reading, &asked, tiles)
+            super::state_line(snapshot, FileState::Reading, &asked, tiles, &[])
         };
         let apps = group(Group::Matches, &["a", "b"]);
         let mut with_file = shown(&[], &answer("repo", &["repo"]), Filter::Files, "repo");
@@ -3418,8 +3448,8 @@ mod tests {
         let failed = Some(StateLine::Failed);
         assert_eq!(line(&Snapshot::default(), "repo", &apps), failed);
 
-        let rows = super::rows(&apps, 1, &[], reading);
-        let without = super::rows(&apps, 1, &[], None);
+        let rows = super::rows(&apps, 1, &[], 0, reading);
+        let without = super::rows(&apps, 1, &[], 0, None);
         assert_eq!(rows[..without.len()], without);
         assert_eq!(
             rows[without.len()..],
@@ -3608,7 +3638,13 @@ mod tests {
         let listed = scanned(&[]);
         let line = |answer: &FileAnswer, files| {
             let tiles = shown(&[], answer, Filter::Files, "");
-            super::state_line(&listed, files, &Asked::plain(Filter::Files, ""), &tiles)
+            super::state_line(
+                &listed,
+                files,
+                &Asked::plain(Filter::Files, ""),
+                &tiles,
+                &[],
+            )
         };
         let answer = with_recent(FileAnswer::default(), &RECENT);
         for files in [FileState::Ready, FileState::Reading] {
@@ -3960,7 +3996,7 @@ mod tests {
         }
 
         let one = shown(&[], &dated(&DATED[..1]), Filter::Files, "report");
-        assert_eq!(super::rows(&one, 3, &[], None), [BEST, Row::File(0)]);
+        assert_eq!(super::rows(&one, 3, &[], 0, None), [BEST, Row::File(0)]);
     }
 
     /// The answer to "all pdf" with the files of [`DATED`], the newest first.
@@ -4039,7 +4075,7 @@ mod tests {
         Arc::make_mut(&mut found.results).rows.clear();
         let asked = Asked::new(Filter::Files, "all pdf", &found.times);
         let line = |files, answer: &FileAnswer| {
-            let line = super::state_line(&listed, files, &asked, &[]);
+            let line = super::state_line(&listed, files, &asked, &[], &[]);
             super::settled_line(line, files, answer, &asked, false)
         };
         let no_match = Some(StateLine::NoMatch(Filter::Files));
@@ -4091,25 +4127,18 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_time_or_mass_without_a_file_has_its_way_back_where_the_files_stand() {
+    fn a_chosen_time_or_mass_without_a_file_has_its_way_back_after_all_tiles() {
         let items = [item("scattered", "Red pepper port", &[])];
         let none = wanting(&dated(&[]), Some(Period::PastWeek));
         let in_mass = spreading(&none, &chosen(5));
         for (answer, back) in [(&none, under(Period::PastWeek)), (&in_mass, MASS)] {
             let all = shown(&items, answer, Filter::All, "report");
             let name = Row::Heading(Group::Files);
-            let expected = [
-                Row::Tiles(0..1),
-                name.clone(),
-                Row::Strip,
-                back.clone(),
-                Row::Tiles(1..2),
-            ];
-            assert_eq!(rows_under(&all, answer, Filter::All), expected);
-            let weak = &all[1..];
             let alone = [name, Row::Strip, back.clone()];
-            let expected = [&alone[..], &[Row::Tiles(0..1)]].concat();
-            assert_eq!(rows_under(weak, answer, Filter::All), expected);
+            let expected = [&[Row::Tiles(0..2)], &alone[..]].concat();
+            assert_eq!(rows_under(&all, answer, Filter::All), expected);
+            let expected = [&[Row::Tiles(0..1)], &alone[..]].concat();
+            assert_eq!(rows_under(&all[1..], answer, Filter::All), expected);
             assert_eq!(rows_under(&[], answer, Filter::All), alone);
             assert_eq!(rows_under(&[], answer, Filter::Files), [back]);
         }
@@ -4180,6 +4209,94 @@ mod tests {
             assert_eq!(height(&[Row::Understood, Row::Strip]), row + STRIP_HEIGHT);
             assert_eq!(height(&[Row::Understood]), CHIP_HEIGHT, "no gap at the end");
         }
+    }
+
+    #[test]
+    fn a_head_without_a_file_stands_after_all_tiles_with_its_line_last() {
+        let weak = [item("scattered", "Red pepper port", &[])];
+        let (none, found) = (dated(&[]), dated(&DATED));
+        let asked = Asked::new(Filter::All, "pdf report", &none.times);
+        let rows = |answer: &FileAnswer, state| {
+            let tiles = shown(&weak, answer, Filter::All, "report");
+            let head = files_head(&tiles, answer, &asked, FileState::Ready);
+            let bare_at = bare_head_place(&tiles, answer, &asked);
+            let rows = super::rows(&tiles, 3, &head, bare_at, state);
+            (rows, tiles.len())
+        };
+        let name = Row::Heading(Group::Files);
+        let no_file = StateLine::NoMatch(Filter::Files);
+        let (bare, _) = rows(&none, Some(no_file));
+        let line = Row::State(no_file);
+        let expected = [Row::Tiles(0..2), name.clone(), Row::Understood, line];
+        assert_eq!(bare, expected);
+        for layout in [Layout::Grid, Layout::List] {
+            let above = layout.tile_height() + TILE_GAP + HEADING_HEIGHT;
+            let height = above + CHIP_HEIGHT + tokens::GAP + tokens::EMPTY_STATE_HEIGHT;
+            assert_eq!(rows_height(&bare, layout), height);
+        }
+        for step in STEPS {
+            assert!(moved(&bare, 0, 0, step) < 2, "only tiles are selected");
+        }
+
+        let (with_files, count) = rows(&found, None);
+        let above = [Row::Tiles(0..1), name, Row::Understood, Row::Strip];
+        assert_eq!(with_files[..4], above);
+        assert_eq!(with_files.last(), Some(&Row::Tiles(count - 1..count)));
+    }
+
+    #[test]
+    fn a_head_keeps_its_place_while_the_files_of_another_choice_are_awaited() {
+        let items = [item("scattered", "Red pepper port", &[])];
+        let asked = Asked::plain(Filter::All, "report");
+        let place = |answer: &FileAnswer| {
+            let tiles = shown(&items, answer, Filter::All, "report");
+            let apps: Vec<Tile> = tiles.into_iter().filter(|tile| !tile.is_file()).collect();
+            assert_eq!(apps.len(), 2);
+            bare_head_place(&apps, answer, &asked)
+        };
+        let all = dated(&DATED);
+        assert_eq!(place(&wanting(&all, Some(NOVEMBER))), 1, "of a time");
+        assert_eq!(place(&spreading(&all, &chosen(5))), 1, "of a mass");
+        let weak = answer("report", &["repotr.txt"]);
+        assert_eq!(place(&wanting(&weak, Some(NOVEMBER))), 2, "weak files");
+
+        let none = dated(&[]);
+        assert_eq!(place(&none), 2);
+        assert_eq!(place(&wanting(&none, Some(NOVEMBER))), 2, "none before");
+        let november = of_period(wanting(&none, Some(NOVEMBER)), NOVEMBER);
+        assert_eq!(place(&november), 2, "the answer is there");
+    }
+
+    #[test]
+    fn under_all_a_head_without_a_file_has_the_line_of_files_under_the_tiles() {
+        let (listed, none) = (scanned(&[]), dated(&[]));
+        let apps = group(Group::Matches, &["a", "b"]);
+        let mut with_file = shown(&[], &dated(&DATED), Filter::Files, "report");
+        with_file.splice(0..0, apps.clone());
+        let line = |answer: &FileAnswer, text, files, tiles: &[Tile]| {
+            let asked = Asked::new(Filter::All, text, &answer.times);
+            let head = files_head(tiles, answer, &asked, files);
+            super::state_line(&listed, files, &asked, tiles, &head)
+        };
+        let ready = FileState::Ready;
+        let no_file = Some(StateLine::NoMatch(Filter::Files));
+        let chosen = wanting(&none, Some(Period::PastWeek));
+        assert_eq!(line(&none, "pdf report", ready, &apps), no_file);
+        assert_eq!(line(&chosen, "report", ready, &apps), no_file);
+        assert_eq!(line(&none, "report", ready, &apps), None, "a plain text");
+        assert_eq!(line(&none, "pdf report", ready, &with_file), None);
+        assert_eq!(line(&none, "pdf report", FileState::Off, &apps), None);
+        let of_all = Some(StateLine::NoMatch(Filter::All));
+        assert_eq!(line(&none, "pdf report", ready, &[]), of_all);
+        let reading = line(&none, "pdf report", FileState::Reading, &apps);
+        assert_eq!(reading, Some(StateLine::ReadingFolders));
+
+        let asked = Asked::new(Filter::All, "pdf report", &none.times);
+        let settled = |is_looking| super::settled_line(no_file, ready, &none, &asked, is_looking);
+        assert_eq!(settled(true), None, "the folders are looked at again");
+        let owed = outdated(none.clone());
+        let settled = super::settled_line(no_file, ready, &owed, &asked, false);
+        assert_eq!(settled, None, "the answer is owed");
     }
 
     #[test]

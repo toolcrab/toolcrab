@@ -20,13 +20,20 @@ impl FileRig {
         self.rig.window.read(|cx| view.read(cx).searched_text(cx))
     }
 
-    /// Waits for `text` and checks that it stands right under the line that nothing was found, and
-    /// that the section ends with it; gives its lines.
+    /// [`Self::wait_searched_under`] the line of the filter.
     #[track_caller]
     fn wait_searched(&mut self, text: &str) -> usize {
+        let filter = self.rig.filter();
+        self.wait_searched_under(filter, text)
+    }
+
+    /// Waits for `text` and checks that it stands right under the line that nothing of `filter` was
+    /// found, and that the section ends with it; gives its lines.
+    #[track_caller]
+    pub(super) fn wait_searched_under(&mut self, filter: Filter, text: &str) -> usize {
         self.wait(text, |rig| rig.searched().as_deref() == Some(text));
         self.redraw();
-        let no_match = Some(StateLine::NoMatch(self.rig.filter()));
+        let no_match = Some(StateLine::NoMatch(filter));
         assert_eq!(self.rig.line(), no_match, "{text}");
         let line = self.bounds(LINE).expect("drawn");
         assert_eq!(line.size.height, px(tokens::EMPTY_STATE_HEIGHT), "{text}");

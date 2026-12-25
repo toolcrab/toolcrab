@@ -2847,19 +2847,34 @@ fn under_all_a_time_narrows_the_files_and_leads_back_beside_the_apps(cx: &mut Te
         for file in REPORTS {
             rig.search.forget(&rig.dir.join("docs").join(file));
         }
-        rig.wait("no file", |rig| rig.titles() == ["Reports", all[4]]);
-        let expected = [
-            Row::Tiles(0..1),
+        let mut expected = apps_in_rows(&mut rig, 2);
+        expected.extend([
             Row::Heading(Group::Files),
             Row::Strip,
             Row::FileHeading(FileHeading::Time(OF_2096)),
-            Row::Tiles(1..2),
-        ];
-        assert_eq!(rig.file_rows(), expected);
-        assert_all_drawn(&mut rig, "no file left");
+        ]);
+        expected.extend(NO_FILE);
+        rig.wait("no file", |rig| rig.file_rows() == expected);
+        assert_eq!(rig.titles(), ["Reports", all[4]]);
+        rig.wait_searched_under(Filter::Files, "Files searched in: docs");
         rig.click_drawn(BACK);
         assert_eq!(rig.only(), None);
     }
+}
+
+/// The end of the list under All when apps are listed and no file is found.
+const NO_FILE: [Row; 2] = [
+    Row::State(StateLine::NoMatch(Filter::Files)),
+    Row::Searched { lines: 1 },
+];
+
+/// The rows of `count` apps that stand together.
+fn apps_in_rows(rig: &mut FileRig, count: usize) -> Vec<Row> {
+    let columns = rig.view(|view| view.columns);
+    let starts = (0..count).step_by(columns);
+    starts
+        .map(|start| Row::Tiles(start..(start + columns).min(count)))
+        .collect()
 }
 
 /// 40 apps that match "report" well.
@@ -6384,9 +6399,7 @@ fn a_chip_with_the_keyboard_that_goes_loses_no_key(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn under_all_a_phrase_without_a_file_says_what_was_understood_below_the_good_apps(
-    cx: &mut TestAppContext,
-) {
+fn under_all_a_phrase_without_a_file_says_so_below_all_apps(cx: &mut TestAppContext) {
     let apps = [
         ("good", "Pdf zebra"),
         ("weak", "Paid off zebra"),
@@ -6402,23 +6415,20 @@ fn under_all_a_phrase_without_a_file_says_what_was_understood_below_the_good_app
         let name = Row::Heading(Group::Files);
 
         rig.type_anew("pdf zebra", None);
+        let head = [name.clone(), Row::Understood];
+        let expected = [&apps_in_rows(&mut rig, 2)[..], &head, &NO_FILE].concat();
+        rig.wait("a kind", |rig| rig.file_rows() == expected);
         assert_eq!(rig.titles(), ["Pdf zebra", "Paid off zebra"]);
-        let good = Row::Tiles(0..1);
-        let head = [good.clone(), name.clone(), Row::Understood];
-        assert_eq!(
-            rig.file_rows(),
-            [&head[..], &[Row::Tiles(1..2)]].concat(),
-            "a kind"
-        );
         rig.assert_understood_row();
-        assert_all_drawn(&mut rig, "a kind without a file");
+        rig.wait_searched_under(Filter::Files, "Files searched in: docs");
 
         let yesterday = Some(Period::Yesterday);
         rig.type_anew("zebra from yesterday", yesterday);
-        assert_eq!(rig.titles(), ["Zebra from yesterday"]);
         let back = Row::FileHeading(FileHeading::Time(Period::Yesterday));
-        let expected = [&head[..], &[Row::Strip, back]].concat();
-        assert_eq!(rig.file_rows(), expected, "a time");
+        let head = [&head[..], &[Row::Strip, back]].concat();
+        let expected = [&[Row::Tiles(0..1)], &head[..], &NO_FILE].concat();
+        rig.wait("a time", |rig| rig.file_rows() == expected);
+        assert_eq!(rig.titles(), ["Zebra from yesterday"]);
         rig.assert_understood_row();
 
         rig.type_anew("pdf walrus", None);
@@ -6451,11 +6461,72 @@ fn under_all_the_height_has_the_row_of_what_was_understood(cx: &mut TestAppConte
         assert_all_drawn(&mut rig, "with the strip");
 
         rig.type_anew("pdf walrus", None);
+        rig.wait_searched_under(Filter::Files, "Files searched in: docs");
+        let row = rig.bounds(UNDERSTOOD).expect("drawn");
+        let line = rig.bounds("launcher-state").expect("drawn");
+        assert_eq!(line.top(), row.bottom() + px(tokens::GAP));
+
+        rig.search_held_back("walrus pdf", None);
+        rig.redraw();
         assert_eq!(rig.file_rows().last(), Some(&Row::Understood));
         let height = rig.view(|view| view.height());
         let row = rig.bounds(UNDERSTOOD).expect("drawn");
         assert_eq!(row.bottom(), px(height), "no gap under the last row");
     }
+}
+
+#[gpui::test]
+fn under_all_an_app_named_with_a_kind_opens_above_the_line_that_no_file_matches(
+    cx: &mut TestAppContext,
+) {
+    let apps = [("excel", "Microsoft Excel"), ("other", "Zed")];
+    let mut rig = FileRig::open("launcher-kind-app", &apps, true, false, cx);
+    let head = [
+        Row::Tiles(0..1),
+        Row::Heading(Group::Files),
+        Row::Understood,
+    ];
+    rig.search_held_back("microsoft excel", None);
+    assert_eq!(rig.file_rows(), head, "the answer is owed");
+    rig.let_through();
+    let with_line = [&head[..], &NO_FILE].concat();
+    rig.wait("the line", |rig| rig.file_rows() == with_line);
+    rig.wait_searched_under(Filter::Files, "Files searched in: docs");
+    assert_eq!(rig.titles(), ["Microsoft Excel"]);
+    for keys in ["down", "up", "down"] {
+        rig.rig.keys(keys);
+        assert_eq!(rig.selected(), "Microsoft Excel", "{keys}");
+    }
+
+    rig.rig.click_chip(Filter::Files);
+    rig.wait("under Files", |rig| rig.file_rows() == NO_FILE);
+    rig.rig.click_chip(Filter::All);
+    rig.wait("under All", |rig| rig.file_rows() == with_line);
+    rig.rig.advance(OPEN_GUARD);
+    rig.rig.keys("enter");
+    assert_eq!(rig.rig.launched(), ["excel"]);
+}
+
+#[gpui::test]
+fn under_all_weak_files_leave_the_apps_and_the_head_in_their_places(cx: &mut TestAppContext) {
+    let apps = [("weak", "Reports pdf")];
+    let mut rig = FileRig::open("launcher-weak-head", &apps, true, false, cx);
+    rig.make_newer(REPORT_PDF, 0);
+    rig.read_new_files();
+    rig.search_held_back("repotr pdf", None);
+    assert_eq!(rig.view(|view| view.tiles[0].group), Group::WeakMatches);
+    let head = [
+        Row::Tiles(0..1),
+        Row::Heading(Group::Files),
+        Row::Understood,
+    ];
+    assert_eq!(rig.file_rows(), head);
+    rig.let_through();
+    rig.wait("the file", |rig| rig.titles().len() == 2);
+    assert_eq!(rig.view(|view| view.tiles[1].group), Group::WeakFiles);
+    assert_eq!(rig.file_rows()[..3], head);
+    assert!(rig.file_rows().contains(&Row::File(1)));
+    assert!(!rig.holds("Reports pdf"), "the app did not move");
 }
 
 #[gpui::test]

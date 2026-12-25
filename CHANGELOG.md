@@ -99,7 +99,8 @@ pre-release.
   be empty. When a phrase finds no file, the whole text is searched as a name, so `film script`
   finds `Film script.docx`; the row Understood then shows its words outlined.
 - Launcher: the row Understood, above the bars, shows the kind and the time found in the phrase,
-  under All also when no file is found. The time is outlined instead of filled when it is not what
+  under All also when no file is found: then it stands below the apps, with the line that no file
+  matches. The time is outlined instead of filled when it is not what
   the list shows, as after you chose all times. A click on either one puts its words in quotes in
   the search field, and they are searched in the names instead. You can type the quotes yourself:
   `"last week" pdf`. One word alone, such as `december`, is always a name.
