@@ -76,9 +76,11 @@ pre-release.
   one time in it; every other word but small ones such as "from" and "the" must be in the file's
   name. It understands English, Ukrainian, Russian, German, Spanish, French, Italian, Japanese,
   Portuguese and Turkish at once, whatever the language of the app. The time is today, yesterday,
-  the past 7 days ("last week" means these too), last month or a month by name, and the list covers
-  all of it. There is no phrase yet for a year, this week, this month, the day before yesterday or
-  the last 30 days, and Japanese needs a space between the words. A word Toolcrab does not know
+  the day before yesterday, the past 7 days ("last week" means these too), last month, a month by
+  name, this week (from Monday), this month, this year, last year, the weekend, last weekend, or a
+  weekday before today ("on friday", "since friday"), and the list covers all of it. A weekday or a
+  year alone, as in `invoice 2023`, stays a part of the name. There is no phrase yet for the last 30
+  days, and Japanese needs a space between the words. A word Toolcrab does not know
   stays a part of the name, so the list can be empty.
 - Launcher: the row Understood, above the bars, shows the kind and the time found in the phrase. The
   time is outlined instead of filled when it is not what the list shows, as after you chose all

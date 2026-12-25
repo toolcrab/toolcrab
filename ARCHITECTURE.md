@@ -591,24 +591,28 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   in the name. Glue ("from", "the") is dropped only beside a kind, a time or words in quotes. An
   elision (`d'`, `l'`) is a word of its own, but not before a consonant (`l'viv`), unless what
   follows has no small letter (`l'SMS`). Only ever a name are a text of one word, words in quotes
-  (`closing_marks`), a word with a slash at its edge and the words next to a lone slash. No phrase
-  names a year, this week or this month, and Japanese is understood only between blanks. The kind
-  goes to `ask_kind` as a filter, so the counts leave out files of any other. It comes from the
-  extension, never from the content; only a folder is known as one from the disk. Without a name
-  every file of the kind and the time matches, the newest first, and none is the best.
+  (`closing_marks`), a word with a slash at its edge and the words next to a lone slash. A weekday
+  or the weekend is a time only with a word that makes it one ("last friday", "since friday"), and a
+  bare year or a season never is: those are words of file names. A week begins on Monday in every
+  language. Japanese is understood only between blanks. The kind goes to `ask_kind` as a filter, so
+  the counts leave out files of any other. It comes from the extension, never from the content; only
+  a folder is known as one from the disk. Without a name every file of the kind and the time
+  matches, the newest first, and none is the best.
 - **Row of what was understood** (`understood_chips`, `render_understood`). One chip for the kind,
-  with the user's words, and one for the time, with the name of its heading. A filled chip is in
-  force; that of the time is outlined when the user left the time it chose for another or for all of
-  them, and always filled when the time is a range (next point). A press puts the words in double
-  quotes in the field (`literal`), so they are a name from then on.
+  with the user's words, and one for the time, with the name of its heading, or with its dates when
+  it is no period of the headings (`Name::Days`). A filled chip is in force; that of the time is
+  outlined when the user left the time it chose for another or for all of them, and always filled
+  when the time is a range (next point). A press puts the words in double quotes in the field
+  (`literal`), so they are a name from then on.
 - **The time a phrase names** (`Named`, `Between`). It is all of the calendar time, while the
   headings do not overlap: Past 7 days lacks today and yesterday, and a month lacks the days that
   newer headings took. When the span of one heading holds all of it (today, yesterday, most past
   months), `between` is `None` and the phrase chooses that time, as a click on its bar does. Else
-  (the past 7 days, the month that still runs, last month in the first 7 days of a month) `between`
-  goes to `ask_kind` as a filter and no bar is chosen: the files stand under their own headings, and
-  a bar or a heading narrows the list inside the range. The arrow, then named Back, the chosen bar
-  or Escape leads back to the whole range. On a new day the text is understood anew, so the range
+  (the past 7 days, the month that still runs, last month in the first 7 days of a month, and always
+  for a year and for days called by their dates, `Times::year` and `Times::days`) `between` goes to
+  `ask_kind` as a filter and no bar is chosen: the files stand under their own headings, and a bar
+  or a heading narrows the list inside the range. The arrow, then named Back, the chosen bar or
+  Escape leads back to the whole range. On a new day the text is understood anew, so the range
   moves, and the files are asked for again.
 - **A mass of files** (`Only::Mass`, `MassKey`). More than 20 matches that lie directly in one
   folder and have their time in the same minute come from a program, such as an unpacked archive,

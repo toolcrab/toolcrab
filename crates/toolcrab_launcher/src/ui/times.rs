@@ -2,7 +2,10 @@
 //! them that the file search counts by. Every cut point is the start of a local day, so all
 //! requests of one day have equal ones.
 
-use toolcrab_ui::calendar::{civil_from_days, days_from_civil, local_day};
+use std::fmt;
+use std::rc::Rc;
+
+use toolcrab_ui::calendar::{civil_from_days, date_text, days_from_civil, local_day};
 
 use crate::service::files::find::{Between, Spans};
 
@@ -27,15 +30,54 @@ pub enum Period {
     NoDate,
 }
 
+/// What a time that words name is called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Name {
+    /// As the heading of this period.
+    Period(Period),
+    /// By the dates of the first and the last of its days, as local day numbers.
+    Days { first: i64, last: i64 },
+}
+
 /// A time as words name it: "december" is all of the month, also when [`Period::Today`] and others
 /// took days of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Named {
-    /// What it is called: as the heading of this period.
-    pub period: Period,
-    /// All of it, when the span of `period` does not hold it all; `None` when that span does.
+    pub name: Name,
+    /// All of it; `None` when it has the name of a period whose span holds it all.
     pub between: Option<Between>,
 }
+
+/// The dates of the days `first` to `last`, or the one date when they are the same day.
+pub fn days_text(first: i64, last: i64) -> String {
+    let text = |day| {
+        let (year, month, day) = civil_from_days(day);
+        date_text(year, month, day)
+    };
+    if first == last {
+        text(first)
+    } else {
+        format!("{} – {}", text(first), text(last))
+    }
+}
+
+/// The seconds east of UTC at a time. Any two are equal: `Times` are compared by their days.
+#[derive(Clone)]
+struct Offset(Rc<dyn Fn(i64) -> i32>);
+
+impl fmt::Debug for Offset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Offset")
+    }
+}
+
+impl PartialEq for Offset {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Offset {}
 
 /// The periods seen from one day. The default has only [`Period::NoDate`] and names no time.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,13 +87,15 @@ pub struct Times {
     spans: Spans,
     /// Those of `spans`, without the last one, which is `NoDate`.
     periods: Vec<Period>,
-    /// The times that words can name, the newest month first.
+    /// The periods that words can name, the newest month first.
     named: Vec<Named>,
+    /// `None` only in the default.
+    offset: Option<Offset>,
 }
 
 impl Times {
     /// Those at `now`, in seconds since 1970; `offset` gives the seconds east of UTC at a time.
-    pub fn at(now: u64, offset: impl Fn(i64) -> i32) -> Self {
+    pub fn at(now: u64, offset: impl Fn(i64) -> i32 + 'static) -> Self {
         let (end, starts) = cuts(now, &offset);
         let today = today(now, &offset);
         let named = named_times(today, end, &starts, &offset);
@@ -61,6 +105,7 @@ impl Times {
             spans: Spans::new(end, starts),
             periods,
             named,
+            offset: Some(Offset(Rc::new(offset))),
         }
     }
 
@@ -88,17 +133,56 @@ impl Times {
     }
 
     /// All that `period` means in words: also for a month of the last twelve that has no span.
-    /// `None` for a year, for [`Period::NoDate`] and for any other period not seen from here.
+    /// `None` for a year, which [`Self::year`] gives, for [`Period::NoDate`] and for any other
+    /// period not seen from here.
     pub fn named(&self, period: Period) -> Option<Named> {
         let mut named = self.named.iter();
-        named.find(|named| named.period == period).copied()
+        let name = Name::Period(period);
+        named.find(|named| named.name == name).copied()
     }
 
     /// The newest month of this number (1 to 12) that has begun.
     pub fn newest_month(&self, month: i64) -> Option<Named> {
-        let is_it = |period| matches!(period, Period::Month { month: other, .. } if other == month);
+        let is_it = |name| matches!(name, Name::Period(Period::Month { month: other, .. }) if other == month);
         let mut named = self.named.iter();
-        named.find(|named| is_it(named.period)).copied()
+        named.find(|named| is_it(named.name)).copied()
+    }
+
+    /// The local days `first` to `last`, called by their dates; without those after today. `None`
+    /// when `first` is after `last` or after today, or before 1970.
+    pub fn days(&self, first: i64, last: i64) -> Option<Named> {
+        let last = last.min(self.today);
+        Some(Named {
+            name: Name::Days { first, last },
+            between: Some(self.between(first, last)?),
+        })
+    }
+
+    /// All of the year `year`, up to today. `None` for one to come and for one before 1970.
+    pub fn year(&self, year: i64) -> Option<Named> {
+        let first = days_from_civil(year, 1, 1);
+        let last = days_from_civil(year + 1, 1, 1) - 1;
+        Some(Named {
+            name: Name::Period(Period::Year(year)),
+            between: Some(self.between(first, last.min(self.today))?),
+        })
+    }
+
+    /// The time of the local days `first` to `last`; to the end of the first period when `last` is
+    /// today.
+    fn between(&self, first: i64, last: i64) -> Option<Between> {
+        let Offset(offset) = self.offset.as_ref()?;
+        (0 <= first && first <= last).then(|| {
+            let next = if last == self.today {
+                last + 2
+            } else {
+                last + 1
+            };
+            Between {
+                first: day_start(first, &**offset),
+                last: day_start(next, &**offset) - 1,
+            }
+        })
     }
 }
 
@@ -152,7 +236,7 @@ fn months(today: i64) -> impl Iterator<Item = (i64, i64, Period)> {
     })
 }
 
-/// The times that words can name, seen from the day `today`, by the periods of [`cuts`].
+/// The periods that words can name, seen from the day `today`, by the periods of [`cuts`].
 fn named_times(
     today: i64,
     end: i64,
@@ -164,12 +248,12 @@ fn named_times(
         .filter(|(_, period)| matches!(period, Period::Today | Period::Yesterday));
     let mut named: Vec<_> = days
         .map(|(_, period)| Named {
-            period: *period,
+            name: Name::Period(*period),
             between: None,
         })
         .collect();
     named.push(Named {
-        period: Period::PastWeek,
+        name: Name::Period(Period::PastWeek),
         between: Some(Between {
             first: day_start((today - 7).max(0), offset),
             last: end,
@@ -186,7 +270,8 @@ fn named_times(
         // The same start is not enough: the newer periods may have taken the last days.
         let has_all = |two: &[(i64, Period)]| two[1] == (first, period) && two[0].0 - 1 == last;
         let between = (!starts.windows(2).any(has_all)).then_some(Between { first, last });
-        Named { period, between }
+        let name = Name::Period(period);
+        Named { name, between }
     }));
     named
 }
@@ -335,7 +420,7 @@ mod tests {
         ] {
             let times = seen_from(day.0, day.1, day.2);
             let named = Named {
-                period,
+                name: Name::Period(period),
                 between: expected,
             };
             assert_eq!(times.named(period), Some(named), "{day:?}");
@@ -364,7 +449,7 @@ mod tests {
     #[test]
     fn a_named_month_begins_and_ends_at_local_midnights() {
         let autumn = utc(2026, 10, 25, 1, 0, 0);
-        let kyiv = |at| if at < autumn { 10_800 } else { 7200 };
+        let kyiv = move |at| if at < autumn { 10_800 } else { 7200 };
         let times = Times::at(noon(2026, 11, 3) as u64, kyiv);
         let first = first_of(2026, 10, 1) - 10_800;
         let last = first_of(2026, 11, 1) - 7200 - 1;
@@ -375,6 +460,85 @@ mod tests {
         let week = times.named(Period::PastWeek).unwrap().between;
         let end = first_of(2026, 11, 5) - 7200 - 1;
         assert_eq!(week, between(first_of(2026, 10, 27) - 7200, end));
+    }
+
+    #[test]
+    fn days_are_named_by_their_dates_and_a_year_by_its_number() {
+        let times = seen_from(2026, 12, 24);
+        let day = |year, month, day| days_from_civil(year, month, day);
+        let today = times.today();
+        let end = first_of(2026, 12, 26) - 1;
+        for (first, last, text, expected) in [
+            (
+                day(2026, 12, 22),
+                day(2026, 12, 22),
+                "2026-12-22",
+                between(first_of(2026, 12, 22), first_of(2026, 12, 23) - 1),
+            ),
+            (
+                day(2025, 12, 30),
+                day(2026, 1, 2),
+                "2025-12-30 – 2026-01-02",
+                between(first_of(2025, 12, 30), first_of(2026, 1, 3) - 1),
+            ),
+            (
+                today,
+                today + 5,
+                "2026-12-24",
+                between(first_of(2026, 12, 24), end),
+            ),
+            (0, 0, "1970-01-01", between(0, DAY_SECONDS - 1)),
+        ] {
+            let named = times.days(first, last).unwrap();
+            assert_eq!(named.between, expected, "{text}");
+            let Name::Days { first, last } = named.name else {
+                panic!("{named:?}")
+            };
+            assert_eq!(days_text(first, last), text);
+        }
+        for (first, last) in [(-1, 5), (today + 1, today + 2), (5, 4)] {
+            assert_eq!(times.days(first, last), None, "{first} to {last}");
+        }
+        for (year, expected) in [
+            (2026, between(first_of(2026, 1, 1), end)),
+            (
+                2025,
+                between(first_of(2025, 1, 1), first_of(2026, 1, 1) - 1),
+            ),
+        ] {
+            let named = times.year(year).unwrap();
+            assert_eq!(named.name, Name::Period(Period::Year(year)));
+            assert_eq!(named.between, expected, "{year}");
+        }
+        assert_eq!((times.year(1969), times.year(2027)), (None, None));
+        let none = Times::default();
+        assert_eq!((none.days(0, 0), none.year(1970)), (None, None));
+    }
+
+    #[test]
+    fn named_days_begin_and_end_at_local_midnights() {
+        for zone in [-11 * 3600, 14 * 3600] {
+            // 01:00 of the 24th there.
+            let now = utc(2026, 12, 24, 1, 0, 0) - i64::from(zone);
+            let times = Times::at(now as u64, move |_| zone);
+            let today = times.today();
+            assert_eq!(today, days_from_civil(2026, 12, 24), "{zone}");
+            let first = first_of(2026, 12, 22) - i64::from(zone);
+            let named = times.days(today - 2, today - 2).unwrap();
+            assert_eq!(named.between, between(first, first + DAY_SECONDS - 1));
+            let named = times.days(today - 2, today).unwrap();
+            assert_eq!(named.between, between(first, first + 4 * DAY_SECONDS - 1));
+        }
+        // Kyiv: 25 hours on 25 October 2026.
+        let autumn = utc(2026, 10, 25, 1, 0, 0);
+        let times = Times::at(noon(2026, 10, 27) as u64, move |at| {
+            if at < autumn { 10_800 } else { 7200 }
+        });
+        let changed = times.today() - 2;
+        let first = first_of(2026, 10, 25) - 10_800;
+        let last = first + 25 * 3600 - 1;
+        let named = times.days(changed, changed).unwrap();
+        assert_eq!(named.between, between(first, last));
     }
 
     #[test]
@@ -403,7 +567,10 @@ mod tests {
                 }
             }
             for named in times.named.iter().filter(|named| named.between.is_none()) {
-                assert!(times.span(named.period).is_some(), "{day}: {named:?}");
+                let Name::Period(period) = named.name else {
+                    panic!("{day}: {named:?}")
+                };
+                assert!(times.span(period).is_some(), "{day}: {named:?}");
             }
         }
     }
@@ -549,14 +716,14 @@ mod tests {
                 let (end, starts) = cuts(now, &|_| zone);
                 assert_eq!(starts[0].1, Period::Today, "{now} at {zone}");
                 assert!(starts[0].0 <= end && starts.len() < 9000);
-                let times = Times::at(now, |_| zone);
+                let times = Times::at(now, move |_| zone);
                 for between in times.named.iter().filter_map(|named| named.between) {
                     assert!(between.first <= between.last, "{now} at {zone}");
                 }
             }
             let (_, starts) = cuts(0, &|_| zone);
             assert_eq!(starts.len(), 1, "nothing before 1970");
-            let times = Times::at(0, |_| zone);
+            let times = Times::at(0, move |_| zone);
             assert!(times.newest_month(1).is_some());
             assert_eq!(times.newest_month(12), None, "it began before 1970");
         }

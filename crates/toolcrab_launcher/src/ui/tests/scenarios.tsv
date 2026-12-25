@@ -39,8 +39,16 @@ A	photos from november	photos	November	L'viv opera.jpg | Vacances d'été.jpg | 
 A	pdf from october	pdf	October	Quarterly report.pdf
 A	documents from september	documents	September	Minutes of the yearly meeting of all owners of the house about the roof the stairs the garden and the new bicycle ro.txt
 A	pdf from last month	pdf	November	December report.pdf | Facture été.pdf
-# A known limit: no phrase names a year, so its words are looked for in the name.
-A	photos from last year	photos		Last year party.jpg
+A	photos from last year	photos	2098	Last year party.jpg
+A	photos from the day before yesterday	photos	2099-12-22	Анна на морі.jpg
+A	pdf from this week	pdf	2099-12-21 – 2099-12-24	Invoice Anna.pdf | Invoice March.pdf | Weekly report.pdf
+A	documents since tuesday	documents	2099-12-22 – 2099-12-24	Meeting notes.docx | Weekly summary.docx | pdf.txt
+A	documents from last weekend	documents	2099-12-19 – 2099-12-20	yesterday notes.txt | Договор аренды.docx
+A	documents on friday	documents	2099-12-18	会議メモ.txt
+A	pdf from this year	pdf	2099	Invoice Anna.pdf | Invoice March.pdf | Invoice old contract.pdf | December report.pdf | Facture été.pdf | Quarterly report.pdf | Weekly report.pdf | İstanbul fatura.pdf | Рахунок за світло.pdf
+# A weekday or a year alone is a part of the name.
+A	documents friday	documents		
+A	pdf 2098	pdf		
 # A time and a name, without and with a kind.
 A	invoice from yesterday		Yesterday	Invoice March.pdf | invoice.py
 A	pdf invoice from december	pdf	December	Invoice Anna.pdf | Invoice March.pdf | Invoice old contract.pdf
@@ -95,9 +103,7 @@ A	можешь показать документы, которые я скача
 A	zeig mir die Tabellen, die ich gestern bekommen habe	Tabellen	Yesterday	Budget.xlsx
 A	quiero ver los vídeos que grabé ayer	vídeos	Yesterday	Birthday.mp4
 # Known limits: the lists lack these phrases, so a part of the words is looked for in the name.
-A	photos from the day before yesterday	photos	Yesterday	
 A	pdf from the past month	pdf		
-A	pdf from this week	pdf		
 A	pdf since yesterday	pdf	Yesterday	
 # Early in a month: the last 7 days and the month before go across its border.
 B	pdf from the last 7 days	pdf	Past 7 days	Invoice Anna.pdf | Invoice March.pdf | Weekly report.pdf | Рахунок за світло.pdf
@@ -106,4 +112,6 @@ B	files from january		January	Anna beach.jpg | Anna birthday.png | Backup.zip | 
 B	documents from january	documents	January	Meeting notes.docx | Weekly summary.docx | pdf.txt
 B	pdf from december	pdf	December 2099	Facture été.pdf | Invoice old contract.pdf | Weekly report.pdf | Рахунок за світло.pdf
 B	photos from december	photos	December 2099	İzmir.png
+B	photos on the weekend	photos	2100-01-02 – 2100-01-03	Anna beach.jpg | Anna birthday.png | Львів.heic
+B	pdf from last year	pdf	2099	December report.pdf | Facture été.pdf | Invoice old contract.pdf | Quarterly report.pdf | Weekly report.pdf | İstanbul fatura.pdf | Рахунок за світло.pdf
 B	documents from last month	documents	December 2099	Bericht Müller.odt | yesterday notes.txt | Договор аренды.docx | 会議メモ.txt

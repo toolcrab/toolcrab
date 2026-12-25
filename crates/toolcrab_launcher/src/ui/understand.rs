@@ -7,6 +7,9 @@
 //! follows without a blank, unless that begins with a consonant (`l'viv`). Of several kinds the
 //! first counts, but a document gives way to a PDF, a spreadsheet or a presentation; of several
 //! times the first.
+//! A weekday or the weekend is a time only with a word that makes it one (`last friday`, `on
+//! friday`), and no phrase is a bare weekday, a year or a season: those are words of names. A week
+//! begins on Monday in every language.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -37,14 +40,15 @@ pub struct Understood {
     /// Whether `name` lacks words of the text: those of the kind and the time, and glue.
     pub leaves_out: bool,
     pub kind: Option<Found<FileKind>>,
-    /// Always one that the `Times` it was understood with name.
+    /// Seen from the day of the `Times` it was understood with.
     pub time: Option<Found<Named>>,
 }
 
 /// What `text` says: the first kind and the first time in it, but a [`FileKind::Document`] gives
 /// way to the first PDF, spreadsheet or presentation. Words that say the kind or the time again,
 /// or a document beside one of those three, are left out of the name; those of another kind or
-/// time stay in it, without the glue among them. A time that `times` do not name counts as none.
+/// time stay in it, without the glue among them. A time that `times` do not name, as one before
+/// 1970, counts as none.
 /// Words in double quotes (`"…"`, `“…”`, `„…“`, `„…”`, `«…»`, `»…«`) or in `「…」` and `『…』` are
 /// only ever a name; a quote that is not closed goes on to the end. So is a word that begins or
 /// ends with a slash, or stands next to a lone one: it names a folder.
@@ -157,6 +161,20 @@ enum When {
     LastMonth,
     /// The newest month of this number, 1 to 12.
     Month(i64),
+    DayBeforeYesterday,
+    /// Its Monday to today.
+    ThisWeek,
+    ThisMonth,
+    ThisYear,
+    LastYear,
+    /// The newest Saturday and Sunday that are both before today.
+    LastWeekend,
+    /// The newest Saturday, which may be today, and the Sunday after it if that has begun.
+    Weekend,
+    /// The newest day before today that is this weekday, 1 (Monday) to 7.
+    OnWeekday(i64),
+    /// From the day of [`When::OnWeekday`] to today.
+    SinceWeekday(i64),
 }
 
 impl Meaning {
@@ -177,12 +195,23 @@ impl Meaning {
             "yesterday" => Meaning::Time(When::Yesterday),
             "past_week" => Meaning::Time(When::PastWeek),
             "last_month" => Meaning::Time(When::LastMonth),
+            "day_before_yesterday" => Meaning::Time(When::DayBeforeYesterday),
+            "this_week" => Meaning::Time(When::ThisWeek),
+            "this_month" => Meaning::Time(When::ThisMonth),
+            "this_year" => Meaning::Time(When::ThisYear),
+            "last_year" => Meaning::Time(When::LastYear),
+            "last_weekend" => Meaning::Time(When::LastWeekend),
+            "weekend" => Meaning::Time(When::Weekend),
             "skip" => Meaning::Skip,
             _ => {
-                let month = key.strip_prefix("month_")?.parse().ok()?;
-                (1..=12)
-                    .contains(&month)
-                    .then_some(Meaning::Time(When::Month(month)))?
+                let (name, number) = key.rsplit_once('_')?;
+                let number = number.parse().ok()?;
+                Meaning::Time(match (name, number) {
+                    ("month", 1..=12) => When::Month(number),
+                    ("on_weekday", 1..=7) => When::OnWeekday(number),
+                    ("since_weekday", 1..=7) => When::SinceWeekday(number),
+                    _ => return None,
+                })
             }
         })
     }
@@ -190,12 +219,13 @@ impl Meaning {
 
 /// All of the time that `when` means, if `times` name it.
 fn named(when: When, times: &Times) -> Option<Named> {
+    let today = times.today();
+    let (this_year, this_month, _) = civil_from_days(today);
     let period = match when {
         When::Today => Period::Today,
         When::Yesterday => Period::Yesterday,
         When::PastWeek => Period::PastWeek,
         When::LastMonth => {
-            let (this_year, this_month, _) = civil_from_days(times.today());
             if this_month == 1 {
                 Period::Month {
                     month: 12,
@@ -209,8 +239,35 @@ fn named(when: When, times: &Times) -> Option<Named> {
             }
         }
         When::Month(number) => return times.newest_month(number),
+        When::DayBeforeYesterday => return times.days(today - 2, today - 2),
+        When::ThisWeek => return times.days(newest_weekday(1, today), today),
+        When::ThisMonth => return times.newest_month(this_month),
+        When::ThisYear => return times.year(this_year),
+        When::LastYear => return times.year(this_year - 1),
+        When::LastWeekend => {
+            let sunday = newest_weekday(7, today - 1);
+            return times.days(sunday - 1, sunday);
+        }
+        When::Weekend => {
+            let saturday = newest_weekday(6, today);
+            return times.days(saturday, saturday + 1);
+        }
+        When::OnWeekday(number) => {
+            let day = newest_weekday(number, today - 1);
+            return times.days(day, day);
+        }
+        When::SinceWeekday(number) => {
+            return times.days(newest_weekday(number, today - 1), today);
+        }
     };
     times.named(period)
+}
+
+/// The newest day up to the day `last` that is the weekday `number`, 1 (Monday) to 7; all are local
+/// day numbers.
+fn newest_weekday(number: i64, last: i64) -> i64 {
+    // Day 0 was a Thursday.
+    last - (last + 4 - number).rem_euclid(7)
 }
 
 /// A part of the text between blanks and quote marks that has more than punctuation, or a slash.
@@ -455,6 +512,7 @@ mod tests {
 
     use super::*;
     use crate::service::files::find::Between;
+    use crate::ui::times::{Name, days_text};
 
     const LANGS: [&str; 10] = ["en", "uk", "ru", "de", "es", "fr", "it", "ja", "pt", "tr"];
 
@@ -505,7 +563,10 @@ mod tests {
         (
             name,
             kind.map(|found| (found.value, &text[found.range])),
-            time.map(|found| (found.value.period, &text[found.range])),
+            time.map(|found| match found.value.name {
+                Name::Period(period) => (period, &text[found.range]),
+                Name::Days { .. } => panic!("{text:?} names days"),
+            }),
         )
     }
 
@@ -990,15 +1051,21 @@ mod tests {
         let mut whens = Vec::new();
         for (lang, meaning, phrase) in parse(PHRASES).unwrap() {
             let between = format!("Zed, {phrase}. Quux");
-            let (kind, time) = match meaning {
+            let kind = match meaning {
                 Meaning::Kind(kind) => {
                     kinds.insert((lang, kind));
-                    (Some((kind, phrase)), None)
+                    Some((kind, phrase))
                 }
                 Meaning::Time(when) => {
                     whens.push((lang, when));
                     let named = named(when, &times).expect("each is named on any day");
-                    (None, Some((named.period, phrase)))
+                    for (text, name) in [(phrase, ""), (&*between, "Zed, Quux")] {
+                        let read = read(text, &times);
+                        assert_eq!((&*read.name, &read.kind), (name, &None), "{text:?}");
+                        let time = read.time.map(|found| (found.value, &text[found.range]));
+                        assert_eq!(time, Some((named, phrase)), "{text:?}");
+                    }
+                    continue;
                 }
                 Meaning::Skip => {
                     check_plain(phrase, phrase);
@@ -1009,8 +1076,8 @@ mod tests {
                     continue;
                 }
             };
-            check(phrase, "", kind, time);
-            check(&between, "Zed, Quux", kind, time);
+            check(phrase, "", kind, None);
+            check(&between, "Zed, Quux", kind, None);
         }
         for lang in LANGS {
             for kind in KINDS {
@@ -1021,8 +1088,17 @@ mod tests {
                 When::Yesterday,
                 When::PastWeek,
                 When::LastMonth,
+                When::DayBeforeYesterday,
+                When::ThisWeek,
+                When::ThisMonth,
+                When::ThisYear,
+                When::LastYear,
+                When::LastWeekend,
+                When::Weekend,
             ];
-            for when in named.into_iter().chain((1..=12).map(When::Month)) {
+            let weekdays = (1..=7).flat_map(|day| [When::OnWeekday(day), When::SinceWeekday(day)]);
+            let named = named.into_iter().chain(weekdays);
+            for when in named.chain((1..=12).map(When::Month)) {
                 assert!(whens.contains(&(lang, when)), "{lang} {when:?}");
             }
         }
@@ -1348,7 +1424,7 @@ mod tests {
         ] {
             let times = seen_from(today.0, today.1, today.2);
             let named = Named {
-                period,
+                name: Name::Period(period),
                 between: expected,
             };
             let time = read(text, &times).time.map(|found| found.value);
@@ -1582,15 +1658,523 @@ mod tests {
             "звіт про все",
             "файлы для  Анны",
             "draw.io,  C++ (beta) – 2",
-            "this week",
-            "this month",
-            "this year",
             "2025",
             "monday",
         ] {
             check_plain(text, text);
         }
         check_plain("  all of the files\t", "all of the files");
+    }
+
+    /// What the chip of the time in `text` shows for days and years, and its words.
+    fn dates<'t>(text: &'t str, times: &Times) -> Option<(String, &'t str)> {
+        let found = read(text, times).time?;
+        let shown = match found.value.name {
+            Name::Days { first, last } => days_text(first, last),
+            Name::Period(Period::Year(year)) => year.to_string(),
+            Name::Period(period) => format!("{period:?}"),
+        };
+        Some((shown, &text[found.range]))
+    }
+
+    type Date = (i64, i64, i64);
+
+    /// The first day of a time and the first day after it.
+    type Days = (Date, Date);
+
+    #[test]
+    fn a_time_of_days_has_its_first_and_its_last_second_and_its_dates() {
+        let start = |(year, month, day)| days_from_civil(year, month, day) * 86_400;
+        let monday = (2026, 12, 21);
+        let thursday = (2026, 12, 24);
+        let saturday = (2026, 12, 26);
+        let sunday = (2026, 12, 27);
+        let new_year = (2027, 1, 1);
+        let cases: &[(Date, &str, &str, Days)] = &[
+            // The day it is seen from, the text, what the chip shows, the days.
+            (
+                thursday,
+                "day before yesterday",
+                "2026-12-22",
+                ((2026, 12, 22), (2026, 12, 23)),
+            ),
+            (
+                new_year,
+                "day before yesterday",
+                "2026-12-30",
+                ((2026, 12, 30), (2026, 12, 31)),
+            ),
+            // A time that reaches today ends with tomorrow.
+            (
+                thursday,
+                "this week",
+                "2026-12-21 – 2026-12-24",
+                (monday, (2026, 12, 26)),
+            ),
+            (monday, "this week", "2026-12-21", (monday, (2026, 12, 23))),
+            (
+                sunday,
+                "this week",
+                "2026-12-21 – 2026-12-27",
+                (monday, (2026, 12, 29)),
+            ),
+            (
+                new_year,
+                "this week",
+                "2026-12-28 – 2027-01-01",
+                ((2026, 12, 28), (2027, 1, 3)),
+            ),
+            (
+                thursday,
+                "this year",
+                "2026",
+                ((2026, 1, 1), (2026, 12, 26)),
+            ),
+            (new_year, "this year", "2027", ((2027, 1, 1), (2027, 1, 3))),
+            (thursday, "last year", "2025", ((2025, 1, 1), (2026, 1, 1))),
+            (new_year, "last year", "2026", ((2026, 1, 1), (2027, 1, 1))),
+            (
+                monday,
+                "last weekend",
+                "2026-12-19 – 2026-12-20",
+                ((2026, 12, 19), (2026, 12, 21)),
+            ),
+            (
+                saturday,
+                "last weekend",
+                "2026-12-19 – 2026-12-20",
+                ((2026, 12, 19), (2026, 12, 21)),
+            ),
+            (
+                sunday,
+                "last weekend",
+                "2026-12-19 – 2026-12-20",
+                ((2026, 12, 19), (2026, 12, 21)),
+            ),
+            (
+                monday,
+                "this weekend",
+                "2026-12-19 – 2026-12-20",
+                ((2026, 12, 19), (2026, 12, 21)),
+            ),
+            (
+                new_year,
+                "this weekend",
+                "2026-12-26 – 2026-12-27",
+                (saturday, (2026, 12, 28)),
+            ),
+            (
+                saturday,
+                "this weekend",
+                "2026-12-26",
+                (saturday, (2026, 12, 28)),
+            ),
+            (
+                sunday,
+                "this weekend",
+                "2026-12-26 – 2026-12-27",
+                (saturday, (2026, 12, 29)),
+            ),
+            (
+                thursday,
+                "on thursday",
+                "2026-12-17",
+                ((2026, 12, 17), (2026, 12, 18)),
+            ),
+            (
+                thursday,
+                "on wednesday",
+                "2026-12-23",
+                ((2026, 12, 23), (2026, 12, 24)),
+            ),
+            (
+                thursday,
+                "on friday",
+                "2026-12-18",
+                ((2026, 12, 18), (2026, 12, 19)),
+            ),
+            (
+                monday,
+                "on sunday",
+                "2026-12-20",
+                ((2026, 12, 20), (2026, 12, 21)),
+            ),
+            (sunday, "on monday", "2026-12-21", (monday, (2026, 12, 22))),
+            (
+                new_year,
+                "on thursday",
+                "2026-12-31",
+                ((2026, 12, 31), new_year),
+            ),
+            (
+                thursday,
+                "since thursday",
+                "2026-12-17 – 2026-12-24",
+                ((2026, 12, 17), (2026, 12, 26)),
+            ),
+            (
+                saturday,
+                "since friday",
+                "2026-12-25 – 2026-12-26",
+                ((2026, 12, 25), (2026, 12, 28)),
+            ),
+        ];
+        for &(today, text, shown, (first, after)) in cases {
+            let times = seen_from(today.0, today.1, today.2);
+            assert_eq!(dates(text, &times), Some((shown.into(), text)), "{today:?}");
+            let expected = Between {
+                first: start(first),
+                last: start(after) - 1,
+            };
+            let between = read(text, &times).time.unwrap().value.between;
+            assert_eq!(between, Some(expected), "{text:?} on {today:?}");
+        }
+        let times = seen_from(2026, 12, 24);
+        let this_month = read("this month", &times).time.unwrap().value;
+        assert_eq!(Some(this_month), times.newest_month(12));
+        assert!(this_month.between.is_some());
+    }
+
+    #[test]
+    fn a_day_before_1970_is_no_time() {
+        let first_day = seen_from(1970, 1, 1);
+        for text in [
+            "report day before yesterday",
+            "report this week",
+            "report last year",
+            "report last weekend",
+            "report this weekend",
+            "report since friday",
+        ] {
+            check_none(text, &first_day);
+        }
+        assert_eq!(
+            dates("report this year", &first_day),
+            Some(("1970".into(), "this year"))
+        );
+        check_none("report this year", &Times::default());
+        check_none("report this month", &Times::default());
+    }
+
+    #[track_caller]
+    fn check_none(text: &str, times: &Times) {
+        let understood = understand(text, times);
+        assert_eq!((&*understood.name, understood.time), (text, None));
+    }
+
+    #[test]
+    fn each_language_says_each_time_of_days() {
+        const FRIDAY: &str = "2026-12-18";
+        const SINCE_FRIDAY: &str = "2026-12-18 – 2026-12-24";
+        const WEEK: &str = "2026-12-21 – 2026-12-24";
+        const WEEKEND: &str = "2026-12-19 – 2026-12-20";
+        // By the languages of `LANGS`.
+        for (shown, texts) in [
+            (
+                "2026-12-22",
+                [
+                    "the day before yesterday",
+                    "за позавчора",
+                    "позавчерашние",
+                    "von vorgestern",
+                    "de antes de ayer",
+                    "d'avant-hier",
+                    "dell'altro ieri",
+                    "一昨日の",
+                    "de anteontem",
+                    "önceki gün",
+                ],
+            ),
+            (
+                WEEK,
+                [
+                    "from this week",
+                    "на цьому тижні",
+                    "за эту неделю",
+                    "in dieser Woche",
+                    "de esta semana",
+                    "de cette semaine",
+                    "di questa settimana",
+                    "今週の",
+                    "desta semana",
+                    "bu haftaki",
+                ],
+            ),
+            (
+                "Month { month: 12, year: None }",
+                [
+                    "from this month",
+                    "цього місяця",
+                    "в этом месяце",
+                    "von diesem Monat",
+                    "de este mes",
+                    "de ce mois-ci",
+                    "di questo mese",
+                    "今月",
+                    "deste mês",
+                    "bu ay",
+                ],
+            ),
+            (
+                "2026",
+                [
+                    "from this year",
+                    "цього року",
+                    "за этот год",
+                    "aus diesem Jahr",
+                    "de este año",
+                    "de cette année",
+                    "di quest'anno",
+                    "今年の",
+                    "neste ano",
+                    "bu yılki",
+                ],
+            ),
+            (
+                "2025",
+                [
+                    "from last year",
+                    "торішні",
+                    "прошлогодние",
+                    "vom letzten Jahr",
+                    "del año pasado",
+                    "de l'année dernière",
+                    "dell'anno scorso",
+                    "去年の",
+                    "do ano passado",
+                    "geçen seneki",
+                ],
+            ),
+            (
+                WEEKEND,
+                [
+                    "from last weekend",
+                    "за минулі вихідні",
+                    "за прошлые выходные",
+                    "vom letzten Wochenende",
+                    "del fin de semana pasado",
+                    "du week-end dernier",
+                    "dello scorso fine settimana",
+                    "先週末の",
+                    "do fim de semana passado",
+                    "geçen hafta sonundan",
+                ],
+            ),
+            (
+                WEEKEND,
+                [
+                    "from the weekend",
+                    "за вихідні",
+                    "на выходных",
+                    "vom Wochenende",
+                    "del fin de semana",
+                    "du week-end",
+                    "del weekend",
+                    "週末に",
+                    "do final de semana",
+                    "hafta sonundan",
+                ],
+            ),
+            (
+                FRIDAY,
+                [
+                    "from friday",
+                    "у п’ятницю",
+                    "в пятницу",
+                    "am Freitag",
+                    "del viernes",
+                    "de vendredi",
+                    "di venerdì",
+                    "金曜日に",
+                    "na sexta-feira",
+                    "cuma günü",
+                ],
+            ),
+            (
+                FRIDAY,
+                [
+                    "from last friday",
+                    "за минулу п'ятницю",
+                    "в прошлую пятницу",
+                    "vom letzten Freitag",
+                    "del viernes pasado",
+                    "de vendredi dernier",
+                    "di venerdì scorso",
+                    "この前の金曜日の",
+                    "da sexta-feira passada",
+                    "geçen cuma",
+                ],
+            ),
+            (
+                SINCE_FRIDAY,
+                [
+                    "since friday",
+                    "з п'ятниці",
+                    "с пятницы",
+                    "seit Freitag",
+                    "desde el viernes",
+                    "depuis vendredi",
+                    "da venerdì",
+                    "金曜日から",
+                    "desde sexta-feira",
+                    "cumadan beri",
+                ],
+            ),
+            (
+                SINCE_FRIDAY,
+                [
+                    "since last friday",
+                    "з минулої п'ятниці",
+                    "с прошлой пятницы",
+                    "seit dem letzten Freitag",
+                    "desde el pasado viernes",
+                    "depuis vendredi dernier",
+                    "dallo scorso venerdì",
+                    "金曜日以降の",
+                    "desde a última sexta-feira",
+                    "geçen cumadan beri",
+                ],
+            ),
+        ] {
+            for (lang, text) in LANGS.into_iter().zip(texts) {
+                let text = format!("pdf Zed {text}");
+                let times = times();
+                let found = dates(&text, &times).map(|(shown, _)| shown);
+                assert_eq!(found.as_deref(), Some(shown), "{lang}: {text}");
+                assert_eq!(read(&text, &times).name, "Zed", "{lang}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_weekday_is_the_newest_before_today_in_each_language() {
+        // From Monday to Sunday; the 24th is a Thursday.
+        let dates_of = [21, 22, 23, 17, 18, 19, 20];
+        for days in [
+            "monday tuesday wednesday thursday friday saturday sunday",
+            "понеділок вівторок середу четвер п'ятницю суботу неділю",
+            "понедельник вторник среду четверг пятницу субботу воскресенье",
+            "Montag Dienstag Mittwoch Donnerstag Freitag Sonnabend Sonntag",
+            "lunes martes miércoles jueves viernes sábado domingo",
+            "lundi mardi mercredi jeudi vendredi samedi dimanche",
+            "lunedì martedì mercoledì giovedì venerdì sabato domenica",
+            "月曜日 火曜日 水曜日 木曜日 金曜日 土曜日 日曜日",
+            "segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado domingo",
+            "pazartesi salı çarşamba perşembe cuma cumartesi pazar",
+        ]
+        .into_iter()
+        .zip(LANGS)
+        {
+            let (days, lang) = days;
+            for (day, date) in days.split(' ').zip(dates_of) {
+                let text = match lang {
+                    "en" => format!("last {day}"),
+                    "uk" | "ru" => format!("за {day}"),
+                    "de" => format!("letzten {day}"),
+                    "es" => format!("el {day}"),
+                    "fr" => format!("de {day}"),
+                    "it" => format!("di {day}"),
+                    "ja" => format!("{day}に"),
+                    "pt" => format!("de {day}"),
+                    _ => format!("{day} günü"),
+                };
+                let shown = format!("2026-12-{date}");
+                assert_eq!(dates(&text, &times()), Some((shown, &*text)), "{lang}");
+            }
+        }
+    }
+
+    #[test]
+    fn of_two_times_of_days_the_first_counts_and_the_same_again_says_nothing() {
+        let times = times();
+        for (text, shown, name) in [
+            ("report on friday last friday", "2026-12-18", "report"),
+            (
+                "report this week last year",
+                "2026-12-21 – 2026-12-24",
+                "report last year",
+            ),
+            ("report last year this week", "2025", "report this week"),
+            (
+                "report from friday or from monday",
+                "2026-12-18",
+                "report or monday",
+            ),
+        ] {
+            let understood = understand(text, &times);
+            assert_eq!(understood.name, name, "{text}");
+            assert_eq!(dates(text, &times).unwrap().0, shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_clips_and_the_decks_are_kinds_only_as_whole_phrases() {
+        for (text, name, kind, words) in [
+            (
+                "pitch deck Zed",
+                "Zed",
+                FileKind::Presentation,
+                "pitch deck",
+            ),
+            ("video clips Zed", "Zed", FileKind::Video, "video clips"),
+            ("ролики Zed", "Zed", FileKind::Video, "ролики"),
+            ("снимки Zed", "Zed", FileKind::Image, "снимки"),
+            ("знімки Zed", "Zed", FileKind::Image, "знімки"),
+        ] {
+            check(text, name, Some((kind, words)), None);
+        }
+        for text in ["screenshot Zed", "Screenshot 2026-12-24", "скриншоты Zed"] {
+            check_plain(text, text);
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_file_says_no_kind_and_no_time() {
+        for text in [
+            "invoice 2023",
+            "2022 summary final",
+            "2024-05 budget",
+            "план 2025 черновик",
+            "кошторис 2024 остаточний",
+            "Steuer 2023 Entwurf",
+            "wednesday sync agenda",
+            "friday night playlist",
+            "sunday roast recipe",
+            "monday.com export",
+            "пятница отчет",
+            "планёрка понедельник",
+            "п'ятниця розклад",
+            "неділя меню",
+            "Freitag Protokoll",
+            "Sonntag Rezept",
+            "lundi matin",
+            "segunda versão contrato",
+            "quarta edição",
+            "na sexta edição",
+            "TAG Heuer Rechnung",
+            "pazar listesi",
+            "金曜日 メモ",
+            "winter tires receipt",
+            "summer camp packing",
+            "зимняя резина чек",
+            "літній табір",
+            "Winterreifen Rechnung",
+            "weekend getaway budget",
+            "выходные данные",
+            "вихідні плани",
+            "Wochenende Einkauf",
+            "deck stain colors",
+            "binder clips",
+            "final cut clips",
+            "clip art",
+            "week 12 schedule",
+            "year end summary",
+            "недельный отчет",
+            "річний звіт",
+            "Jahresbericht Entwurf",
+        ] {
+            check_plain(text, text);
+        }
     }
 
     #[test]

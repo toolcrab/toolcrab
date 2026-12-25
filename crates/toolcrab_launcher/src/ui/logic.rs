@@ -2317,7 +2317,7 @@ mod tests {
         let yesterday = |range| {
             Some(Found {
                 value: Named {
-                    period: Period::Yesterday,
+                    name: crate::ui::times::Name::Period(Period::Yesterday),
                     between: None,
                 },
                 range,

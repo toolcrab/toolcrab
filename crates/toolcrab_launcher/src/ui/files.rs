@@ -24,7 +24,7 @@ use super::logic::{
     Tile, TileKind,
 };
 use super::strip::{self, Bar};
-use super::times::{self, Named, Period, Times};
+use super::times::{self, Name, Named, Period, Times};
 use super::understand::literal;
 use super::{
     CHIP_OUTLINE, CHIP_PADDING, LINE_ICON_SIZE, LINE_NAME_SIZE, LauncherModel, LauncherSection, Ran,
@@ -654,13 +654,18 @@ impl LauncherSection {
             (kind.range.start, chip)
         });
         let time = self.asked.time.as_ref().map(|time| {
-            let Named { period, between } = time.value;
-            let is_chosen = self.answer.only == Some(period) && self.answer.mass.is_none();
+            let Named { name, between } = time.value;
+            let only = self.answer.only.map(Name::Period);
+            let is_chosen = only == Some(name) && self.answer.mass.is_none();
+            let text = match name {
+                Name::Period(period) => super::file_heading_name(FileHeading::Time(period), locale),
+                Name::Days { first, last } => times::days_text(first, last),
+            };
             let chip = UnderstoodChip {
                 part: Part::Time,
                 id: "launcher-understood-time",
                 icon: None,
-                text: super::file_heading_name(FileHeading::Time(period), locale),
+                text,
                 // Whatever is chosen, it is a part of the whole stretch.
                 is_in_force: between.is_some() || is_chosen,
             };

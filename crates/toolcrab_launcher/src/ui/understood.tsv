@@ -22,6 +22,8 @@ en	presentation	presentations
 en	presentation	slides
 en	presentation	slide deck
 en	presentation	slide decks
+en	presentation	pitch deck
+en	presentation	pitch decks
 en	presentation	slideshow
 en	presentation	slideshows
 en	presentation	powerpoint
@@ -46,6 +48,8 @@ en	video	movie
 en	video	movies
 en	video	film
 en	video	films
+en	video	video clip
+en	video	video clips
 en	archive	archive
 en	archive	archives
 en	code	code
@@ -77,6 +81,94 @@ en	month_9	september
 en	month_10	october
 en	month_11	november
 en	month_12	december
+en	day_before_yesterday	day before yesterday
+en	this_week	this week
+en	this_week	this week's
+en	this_week	current week
+en	this_month	this month
+en	this_month	this month's
+en	this_month	current month
+en	this_year	this year
+en	this_year	this year's
+en	this_year	current year
+en	last_year	last year
+en	last_year	last year's
+en	last_year	previous year
+en	last_weekend	last weekend
+en	last_weekend	last weekend's
+en	last_weekend	past weekend
+en	last_weekend	this past weekend
+en	last_weekend	previous weekend
+en	weekend	this weekend
+en	weekend	this weekend's
+en	weekend	from the weekend
+en	weekend	on the weekend
+en	weekend	at the weekend
+en	weekend	over the weekend
+en	weekend	during the weekend
+en	on_weekday_1	last monday
+en	on_weekday_1	last monday's
+en	on_weekday_1	past monday
+en	on_weekday_1	this past monday
+en	on_weekday_1	previous monday
+en	on_weekday_1	on monday
+en	on_weekday_1	from monday
+en	on_weekday_2	last tuesday
+en	on_weekday_2	last tuesday's
+en	on_weekday_2	past tuesday
+en	on_weekday_2	this past tuesday
+en	on_weekday_2	previous tuesday
+en	on_weekday_2	on tuesday
+en	on_weekday_2	from tuesday
+en	on_weekday_3	last wednesday
+en	on_weekday_3	last wednesday's
+en	on_weekday_3	past wednesday
+en	on_weekday_3	this past wednesday
+en	on_weekday_3	previous wednesday
+en	on_weekday_3	on wednesday
+en	on_weekday_3	from wednesday
+en	on_weekday_4	last thursday
+en	on_weekday_4	last thursday's
+en	on_weekday_4	past thursday
+en	on_weekday_4	this past thursday
+en	on_weekday_4	previous thursday
+en	on_weekday_4	on thursday
+en	on_weekday_4	from thursday
+en	on_weekday_5	last friday
+en	on_weekday_5	last friday's
+en	on_weekday_5	past friday
+en	on_weekday_5	this past friday
+en	on_weekday_5	previous friday
+en	on_weekday_5	on friday
+en	on_weekday_5	from friday
+en	on_weekday_6	last saturday
+en	on_weekday_6	last saturday's
+en	on_weekday_6	past saturday
+en	on_weekday_6	this past saturday
+en	on_weekday_6	previous saturday
+en	on_weekday_6	on saturday
+en	on_weekday_6	from saturday
+en	on_weekday_7	last sunday
+en	on_weekday_7	last sunday's
+en	on_weekday_7	past sunday
+en	on_weekday_7	this past sunday
+en	on_weekday_7	previous sunday
+en	on_weekday_7	on sunday
+en	on_weekday_7	from sunday
+en	since_weekday_1	since monday
+en	since_weekday_1	since last monday
+en	since_weekday_2	since tuesday
+en	since_weekday_2	since last tuesday
+en	since_weekday_3	since wednesday
+en	since_weekday_3	since last wednesday
+en	since_weekday_4	since thursday
+en	since_weekday_4	since last thursday
+en	since_weekday_5	since friday
+en	since_weekday_5	since last friday
+en	since_weekday_6	since saturday
+en	since_weekday_6	since last saturday
+en	since_weekday_7	since sunday
+en	since_weekday_7	since last sunday
 en	skip	a
 en	skip	an
 en	skip	the
@@ -302,6 +394,10 @@ uk	image	світлина
 uk	image	світлини
 uk	image	світлину
 uk	image	світлин
+uk	image	знімок
+uk	image	знімки
+uk	image	знімків
+uk	image	знімках
 uk	audio	аудіо
 uk	audio	музика
 uk	audio	музики
@@ -433,6 +529,143 @@ uk	month_11	листопаді
 uk	month_12	грудень
 uk	month_12	грудня
 uk	month_12	грудні
+uk	day_before_yesterday	позавчора
+uk	day_before_yesterday	позавчорашній
+uk	day_before_yesterday	позавчорашня
+uk	day_before_yesterday	позавчорашнє
+uk	day_before_yesterday	позавчорашні
+uk	day_before_yesterday	позавчорашнього
+uk	day_before_yesterday	позавчорашньої
+uk	day_before_yesterday	позавчорашню
+uk	day_before_yesterday	позавчорашніх
+uk	this_week	цей тиждень
+uk	this_week	цього тижня
+uk	this_week	цьому тижні
+uk	this_week	поточний тиждень
+uk	this_week	поточного тижня
+uk	this_week	поточному тижні
+uk	this_month	цей місяць
+uk	this_month	цього місяця
+uk	this_month	цьому місяці
+uk	this_month	поточний місяць
+uk	this_month	поточного місяця
+uk	this_month	поточному місяці
+uk	this_year	цей рік
+uk	this_year	цього року
+uk	this_year	цьому році
+uk	this_year	поточний рік
+uk	this_year	поточного року
+uk	this_year	поточному році
+uk	this_year	цьогорічний
+uk	this_year	цьогорічна
+uk	this_year	цьогорічне
+uk	this_year	цьогорічні
+uk	this_year	цьогорічного
+uk	this_year	цьогорічної
+uk	this_year	цьогорічну
+uk	this_year	цьогорічних
+uk	last_year	минулий рік
+uk	last_year	минулого року
+uk	last_year	минулому році
+uk	last_year	попередній рік
+uk	last_year	попереднього року
+uk	last_year	попередньому році
+uk	last_year	торік
+uk	last_year	торішній
+uk	last_year	торішня
+uk	last_year	торішнє
+uk	last_year	торішні
+uk	last_year	торішнього
+uk	last_year	торішньої
+uk	last_year	торішню
+uk	last_year	торішніх
+uk	last_year	минулорічний
+uk	last_year	минулорічна
+uk	last_year	минулорічне
+uk	last_year	минулорічні
+uk	last_year	минулорічного
+uk	last_year	минулорічної
+uk	last_year	минулорічну
+uk	last_year	минулорічних
+uk	last_weekend	минулі вихідні
+uk	last_weekend	минулих вихідних
+uk	last_weekend	попередні вихідні
+uk	last_weekend	попередніх вихідних
+uk	weekend	за вихідні
+uk	weekend	на вихідних
+uk	weekend	у вихідні
+uk	weekend	в вихідні
+uk	weekend	з вихідних
+uk	weekend	із вихідних
+uk	weekend	ці вихідні
+uk	weekend	цих вихідних
+uk	on_weekday_1	у понеділок
+uk	on_weekday_1	в понеділок
+uk	on_weekday_1	за понеділок
+uk	on_weekday_1	минулий понеділок
+uk	on_weekday_1	минулого понеділка
+uk	on_weekday_2	у вівторок
+uk	on_weekday_2	в вівторок
+uk	on_weekday_2	за вівторок
+uk	on_weekday_2	минулий вівторок
+uk	on_weekday_2	минулого вівторка
+uk	on_weekday_3	у середу
+uk	on_weekday_3	в середу
+uk	on_weekday_3	за середу
+uk	on_weekday_3	минула середа
+uk	on_weekday_3	минулу середу
+uk	on_weekday_3	минулої середи
+uk	on_weekday_4	у четвер
+uk	on_weekday_4	в четвер
+uk	on_weekday_4	за четвер
+uk	on_weekday_4	минулий четвер
+uk	on_weekday_4	минулого четверга
+uk	on_weekday_5	у п'ятницю
+uk	on_weekday_5	в п'ятницю
+uk	on_weekday_5	за п'ятницю
+uk	on_weekday_5	минула п'ятниця
+uk	on_weekday_5	минулу п'ятницю
+uk	on_weekday_5	минулої п'ятниці
+uk	on_weekday_6	у суботу
+uk	on_weekday_6	в суботу
+uk	on_weekday_6	за суботу
+uk	on_weekday_6	минула субота
+uk	on_weekday_6	минулу суботу
+uk	on_weekday_6	минулої суботи
+uk	on_weekday_7	у неділю
+uk	on_weekday_7	в неділю
+uk	on_weekday_7	за неділю
+uk	on_weekday_7	минула неділя
+uk	on_weekday_7	минулу неділю
+uk	on_weekday_7	минулої неділі
+uk	since_weekday_1	з понеділка
+uk	since_weekday_1	із понеділка
+uk	since_weekday_1	з минулого понеділка
+uk	since_weekday_1	із минулого понеділка
+uk	since_weekday_2	з вівторка
+uk	since_weekday_2	із вівторка
+uk	since_weekday_2	з минулого вівторка
+uk	since_weekday_2	із минулого вівторка
+uk	since_weekday_3	з середи
+uk	since_weekday_3	із середи
+uk	since_weekday_3	з минулої середи
+uk	since_weekday_3	із минулої середи
+uk	since_weekday_4	з четверга
+uk	since_weekday_4	із четверга
+uk	since_weekday_4	з минулого четверга
+uk	since_weekday_4	із минулого четверга
+uk	since_weekday_5	з п'ятниці
+uk	since_weekday_5	із п'ятниці
+uk	since_weekday_5	з минулої п'ятниці
+uk	since_weekday_5	із минулої п'ятниці
+uk	since_weekday_6	з суботи
+uk	since_weekday_6	із суботи
+uk	since_weekday_6	з минулої суботи
+uk	since_weekday_6	із минулої суботи
+uk	since_weekday_7	з неділі
+uk	since_weekday_7	із неділі
+uk	since_weekday_7	з минулої неділі
+uk	since_weekday_7	із минулої неділі
 uk	skip	з
 uk	skip	із
 uk	skip	зі
@@ -805,6 +1038,10 @@ ru	image	фотка
 ru	image	фотки
 ru	image	фотку
 ru	image	фоток
+ru	image	снимок
+ru	image	снимки
+ru	image	снимков
+ru	image	снимках
 ru	audio	аудио
 ru	audio	музыка
 ru	audio	музыки
@@ -829,6 +1066,9 @@ ru	video	видеофайлов
 ru	video	видеоролик
 ru	video	видеоролики
 ru	video	видеороликов
+ru	video	ролик
+ru	video	ролики
+ru	video	роликов
 ru	video	фильм
 ru	video	фильмы
 ru	video	фильма
@@ -926,6 +1166,111 @@ ru	month_11	ноябре
 ru	month_12	декабрь
 ru	month_12	декабря
 ru	month_12	декабре
+ru	day_before_yesterday	позавчера
+ru	day_before_yesterday	позавчерашний
+ru	day_before_yesterday	позавчерашняя
+ru	day_before_yesterday	позавчерашнее
+ru	day_before_yesterday	позавчерашние
+ru	day_before_yesterday	позавчерашнего
+ru	day_before_yesterday	позавчерашней
+ru	day_before_yesterday	позавчерашнюю
+ru	day_before_yesterday	позавчерашних
+ru	this_week	эта неделя
+ru	this_week	эту неделю
+ru	this_week	этой недели
+ru	this_week	этой неделе
+ru	this_week	текущая неделя
+ru	this_week	текущую неделю
+ru	this_week	текущей недели
+ru	this_week	текущей неделе
+ru	this_month	этот месяц
+ru	this_month	этого месяца
+ru	this_month	этом месяце
+ru	this_month	текущий месяц
+ru	this_month	текущего месяца
+ru	this_month	текущем месяце
+ru	this_year	этот год
+ru	this_year	этого года
+ru	this_year	этом году
+ru	this_year	текущий год
+ru	this_year	текущего года
+ru	this_year	текущем году
+ru	last_year	прошлый год
+ru	last_year	прошлого года
+ru	last_year	прошлом году
+ru	last_year	предыдущий год
+ru	last_year	предыдущего года
+ru	last_year	предыдущем году
+ru	last_year	прошлогодний
+ru	last_year	прошлогодняя
+ru	last_year	прошлогоднее
+ru	last_year	прошлогодние
+ru	last_year	прошлогоднего
+ru	last_year	прошлогодней
+ru	last_year	прошлогоднюю
+ru	last_year	прошлогодних
+ru	last_weekend	прошлые выходные
+ru	last_weekend	прошлых выходных
+ru	last_weekend	предыдущие выходные
+ru	last_weekend	предыдущих выходных
+ru	weekend	за выходные
+ru	weekend	на выходных
+ru	weekend	в выходные
+ru	weekend	с выходных
+ru	weekend	эти выходные
+ru	weekend	этих выходных
+ru	on_weekday_1	в понедельник
+ru	on_weekday_1	за понедельник
+ru	on_weekday_1	от понедельника
+ru	on_weekday_1	прошлый понедельник
+ru	on_weekday_1	прошлого понедельника
+ru	on_weekday_2	во вторник
+ru	on_weekday_2	за вторник
+ru	on_weekday_2	от вторника
+ru	on_weekday_2	прошлый вторник
+ru	on_weekday_2	прошлого вторника
+ru	on_weekday_3	в среду
+ru	on_weekday_3	за среду
+ru	on_weekday_3	от среды
+ru	on_weekday_3	прошлая среда
+ru	on_weekday_3	прошлую среду
+ru	on_weekday_3	прошлой среды
+ru	on_weekday_4	в четверг
+ru	on_weekday_4	за четверг
+ru	on_weekday_4	от четверга
+ru	on_weekday_4	прошлый четверг
+ru	on_weekday_4	прошлого четверга
+ru	on_weekday_5	в пятницу
+ru	on_weekday_5	за пятницу
+ru	on_weekday_5	от пятницы
+ru	on_weekday_5	прошлая пятница
+ru	on_weekday_5	прошлую пятницу
+ru	on_weekday_5	прошлой пятницы
+ru	on_weekday_6	в субботу
+ru	on_weekday_6	за субботу
+ru	on_weekday_6	от субботы
+ru	on_weekday_6	прошлая суббота
+ru	on_weekday_6	прошлую субботу
+ru	on_weekday_6	прошлой субботы
+ru	on_weekday_7	в воскресенье
+ru	on_weekday_7	за воскресенье
+ru	on_weekday_7	от воскресенья
+ru	on_weekday_7	прошлое воскресенье
+ru	on_weekday_7	прошлого воскресенья
+ru	since_weekday_1	с понедельника
+ru	since_weekday_1	с прошлого понедельника
+ru	since_weekday_2	со вторника
+ru	since_weekday_2	с прошлого вторника
+ru	since_weekday_3	со среды
+ru	since_weekday_3	с прошлой среды
+ru	since_weekday_4	с четверга
+ru	since_weekday_4	с прошлого четверга
+ru	since_weekday_5	с пятницы
+ru	since_weekday_5	с прошлой пятницы
+ru	since_weekday_6	с субботы
+ru	since_weekday_6	с прошлой субботы
+ru	since_weekday_7	с воскресенья
+ru	since_weekday_7	с прошлого воскресенья
 ru	skip	из
 ru	skip	с
 ru	skip	со
@@ -1331,6 +1676,246 @@ de	month_9	september
 de	month_10	oktober
 de	month_11	november
 de	month_12	dezember
+de	day_before_yesterday	vorgestern
+de	day_before_yesterday	vorgestrige
+de	day_before_yesterday	vorgestrigen
+de	day_before_yesterday	vorgestriger
+de	day_before_yesterday	vorgestriges
+de	day_before_yesterday	vorgestrigem
+de	this_week	diese woche
+de	this_week	dieser woche
+de	this_week	aktuelle woche
+de	this_week	aktuellen woche
+de	this_week	laufende woche
+de	this_week	laufenden woche
+de	this_month	dieser monat
+de	this_month	diesen monat
+de	this_month	diesem monat
+de	this_month	dieses monats
+de	this_month	aktueller monat
+de	this_month	aktuellen monat
+de	this_month	aktuellen monats
+de	this_month	laufender monat
+de	this_month	laufenden monat
+de	this_month	laufenden monats
+de	this_year	dieses jahr
+de	this_year	diesem jahr
+de	this_year	dieses jahres
+de	this_year	diesen jahres
+de	this_year	aktuelles jahr
+de	this_year	aktuellen jahr
+de	this_year	aktuellen jahres
+de	this_year	laufendes jahr
+de	this_year	laufenden jahr
+de	this_year	laufenden jahres
+de	last_year	letztes jahr
+de	last_year	letzten jahr
+de	last_year	letztem jahr
+de	last_year	letzten jahres
+de	last_year	vergangenes jahr
+de	last_year	vergangenen jahr
+de	last_year	vergangenem jahr
+de	last_year	vergangenen jahres
+de	last_year	voriges jahr
+de	last_year	vorigen jahr
+de	last_year	vorigem jahr
+de	last_year	vorigen jahres
+de	last_year	vorjahr
+de	last_year	vorjahres
+de	last_weekend	letztes wochenende
+de	last_weekend	letzten wochenende
+de	last_weekend	letztem wochenende
+de	last_weekend	letzten wochenendes
+de	last_weekend	vergangenes wochenende
+de	last_weekend	vergangenen wochenende
+de	last_weekend	vergangenem wochenende
+de	last_weekend	vergangenen wochenendes
+de	last_weekend	voriges wochenende
+de	last_weekend	vorigen wochenende
+de	last_weekend	vorigem wochenende
+de	last_weekend	vorigen wochenendes
+de	weekend	am wochenende
+de	weekend	vom wochenende
+de	weekend	übers wochenende
+de	weekend	dieses wochenende
+de	weekend	diesem wochenende
+de	weekend	dieses wochenendes
+de	on_weekday_1	am montag
+de	on_weekday_1	vom montag
+de	on_weekday_1	von montag
+de	on_weekday_1	letzter montag
+de	on_weekday_1	letzten montag
+de	on_weekday_1	letztem montag
+de	on_weekday_1	vergangener montag
+de	on_weekday_1	vergangenen montag
+de	on_weekday_1	vergangenem montag
+de	on_weekday_1	voriger montag
+de	on_weekday_1	vorigen montag
+de	on_weekday_1	vorigem montag
+de	on_weekday_2	am dienstag
+de	on_weekday_2	vom dienstag
+de	on_weekday_2	von dienstag
+de	on_weekday_2	letzter dienstag
+de	on_weekday_2	letzten dienstag
+de	on_weekday_2	letztem dienstag
+de	on_weekday_2	vergangener dienstag
+de	on_weekday_2	vergangenen dienstag
+de	on_weekday_2	vergangenem dienstag
+de	on_weekday_2	voriger dienstag
+de	on_weekday_2	vorigen dienstag
+de	on_weekday_2	vorigem dienstag
+de	on_weekday_3	am mittwoch
+de	on_weekday_3	vom mittwoch
+de	on_weekday_3	von mittwoch
+de	on_weekday_3	letzter mittwoch
+de	on_weekday_3	letzten mittwoch
+de	on_weekday_3	letztem mittwoch
+de	on_weekday_3	vergangener mittwoch
+de	on_weekday_3	vergangenen mittwoch
+de	on_weekday_3	vergangenem mittwoch
+de	on_weekday_3	voriger mittwoch
+de	on_weekday_3	vorigen mittwoch
+de	on_weekday_3	vorigem mittwoch
+de	on_weekday_4	am donnerstag
+de	on_weekday_4	vom donnerstag
+de	on_weekday_4	von donnerstag
+de	on_weekday_4	letzter donnerstag
+de	on_weekday_4	letzten donnerstag
+de	on_weekday_4	letztem donnerstag
+de	on_weekday_4	vergangener donnerstag
+de	on_weekday_4	vergangenen donnerstag
+de	on_weekday_4	vergangenem donnerstag
+de	on_weekday_4	voriger donnerstag
+de	on_weekday_4	vorigen donnerstag
+de	on_weekday_4	vorigem donnerstag
+de	on_weekday_5	am freitag
+de	on_weekday_5	vom freitag
+de	on_weekday_5	von freitag
+de	on_weekday_5	letzter freitag
+de	on_weekday_5	letzten freitag
+de	on_weekday_5	letztem freitag
+de	on_weekday_5	vergangener freitag
+de	on_weekday_5	vergangenen freitag
+de	on_weekday_5	vergangenem freitag
+de	on_weekday_5	voriger freitag
+de	on_weekday_5	vorigen freitag
+de	on_weekday_5	vorigem freitag
+de	on_weekday_6	am samstag
+de	on_weekday_6	vom samstag
+de	on_weekday_6	von samstag
+de	on_weekday_6	letzter samstag
+de	on_weekday_6	letzten samstag
+de	on_weekday_6	letztem samstag
+de	on_weekday_6	vergangener samstag
+de	on_weekday_6	vergangenen samstag
+de	on_weekday_6	vergangenem samstag
+de	on_weekday_6	voriger samstag
+de	on_weekday_6	vorigen samstag
+de	on_weekday_6	vorigem samstag
+de	on_weekday_6	am sonnabend
+de	on_weekday_6	vom sonnabend
+de	on_weekday_6	von sonnabend
+de	on_weekday_6	letzter sonnabend
+de	on_weekday_6	letzten sonnabend
+de	on_weekday_6	letztem sonnabend
+de	on_weekday_6	vergangener sonnabend
+de	on_weekday_6	vergangenen sonnabend
+de	on_weekday_6	vergangenem sonnabend
+de	on_weekday_6	voriger sonnabend
+de	on_weekday_6	vorigen sonnabend
+de	on_weekday_6	vorigem sonnabend
+de	on_weekday_7	am sonntag
+de	on_weekday_7	vom sonntag
+de	on_weekday_7	von sonntag
+de	on_weekday_7	letzter sonntag
+de	on_weekday_7	letzten sonntag
+de	on_weekday_7	letztem sonntag
+de	on_weekday_7	vergangener sonntag
+de	on_weekday_7	vergangenen sonntag
+de	on_weekday_7	vergangenem sonntag
+de	on_weekday_7	voriger sonntag
+de	on_weekday_7	vorigen sonntag
+de	on_weekday_7	vorigem sonntag
+de	since_weekday_1	seit montag
+de	since_weekday_1	seit letztem montag
+de	since_weekday_1	seit letzten montag
+de	since_weekday_1	seit vergangenem montag
+de	since_weekday_1	seit vergangenen montag
+de	since_weekday_1	seit vorigem montag
+de	since_weekday_1	seit vorigen montag
+de	since_weekday_1	seit dem letzten montag
+de	since_weekday_1	seit dem vergangenen montag
+de	since_weekday_1	seit dem vorigen montag
+de	since_weekday_2	seit dienstag
+de	since_weekday_2	seit letztem dienstag
+de	since_weekday_2	seit letzten dienstag
+de	since_weekday_2	seit vergangenem dienstag
+de	since_weekday_2	seit vergangenen dienstag
+de	since_weekday_2	seit vorigem dienstag
+de	since_weekday_2	seit vorigen dienstag
+de	since_weekday_2	seit dem letzten dienstag
+de	since_weekday_2	seit dem vergangenen dienstag
+de	since_weekday_2	seit dem vorigen dienstag
+de	since_weekday_3	seit mittwoch
+de	since_weekday_3	seit letztem mittwoch
+de	since_weekday_3	seit letzten mittwoch
+de	since_weekday_3	seit vergangenem mittwoch
+de	since_weekday_3	seit vergangenen mittwoch
+de	since_weekday_3	seit vorigem mittwoch
+de	since_weekday_3	seit vorigen mittwoch
+de	since_weekday_3	seit dem letzten mittwoch
+de	since_weekday_3	seit dem vergangenen mittwoch
+de	since_weekday_3	seit dem vorigen mittwoch
+de	since_weekday_4	seit donnerstag
+de	since_weekday_4	seit letztem donnerstag
+de	since_weekday_4	seit letzten donnerstag
+de	since_weekday_4	seit vergangenem donnerstag
+de	since_weekday_4	seit vergangenen donnerstag
+de	since_weekday_4	seit vorigem donnerstag
+de	since_weekday_4	seit vorigen donnerstag
+de	since_weekday_4	seit dem letzten donnerstag
+de	since_weekday_4	seit dem vergangenen donnerstag
+de	since_weekday_4	seit dem vorigen donnerstag
+de	since_weekday_5	seit freitag
+de	since_weekday_5	seit letztem freitag
+de	since_weekday_5	seit letzten freitag
+de	since_weekday_5	seit vergangenem freitag
+de	since_weekday_5	seit vergangenen freitag
+de	since_weekday_5	seit vorigem freitag
+de	since_weekday_5	seit vorigen freitag
+de	since_weekday_5	seit dem letzten freitag
+de	since_weekday_5	seit dem vergangenen freitag
+de	since_weekday_5	seit dem vorigen freitag
+de	since_weekday_6	seit samstag
+de	since_weekday_6	seit letztem samstag
+de	since_weekday_6	seit letzten samstag
+de	since_weekday_6	seit vergangenem samstag
+de	since_weekday_6	seit vergangenen samstag
+de	since_weekday_6	seit vorigem samstag
+de	since_weekday_6	seit vorigen samstag
+de	since_weekday_6	seit dem letzten samstag
+de	since_weekday_6	seit dem vergangenen samstag
+de	since_weekday_6	seit dem vorigen samstag
+de	since_weekday_6	seit sonnabend
+de	since_weekday_6	seit letztem sonnabend
+de	since_weekday_6	seit letzten sonnabend
+de	since_weekday_6	seit vergangenem sonnabend
+de	since_weekday_6	seit vergangenen sonnabend
+de	since_weekday_6	seit vorigem sonnabend
+de	since_weekday_6	seit vorigen sonnabend
+de	since_weekday_6	seit dem letzten sonnabend
+de	since_weekday_6	seit dem vergangenen sonnabend
+de	since_weekday_6	seit dem vorigen sonnabend
+de	since_weekday_7	seit sonntag
+de	since_weekday_7	seit letztem sonntag
+de	since_weekday_7	seit letzten sonntag
+de	since_weekday_7	seit vergangenem sonntag
+de	since_weekday_7	seit vergangenen sonntag
+de	since_weekday_7	seit vorigem sonntag
+de	since_weekday_7	seit vorigen sonntag
+de	since_weekday_7	seit dem letzten sonntag
+de	since_weekday_7	seit dem vergangenen sonntag
+de	since_weekday_7	seit dem vorigen sonntag
 de	skip	der
 de	skip	die
 de	skip	das
@@ -1673,6 +2258,109 @@ es	month_11	noviembre
 es	month_11	mes de noviembre
 es	month_12	diciembre
 es	month_12	mes de diciembre
+es	day_before_yesterday	anteayer
+es	day_before_yesterday	antes de ayer
+es	day_before_yesterday	antier
+es	this_week	esta semana
+es	this_week	semana actual
+es	this_week	semana en curso
+es	this_month	este mes
+es	this_month	mes actual
+es	this_month	mes en curso
+es	this_year	este año
+es	this_year	año actual
+es	this_year	año en curso
+es	last_year	año pasado
+es	last_year	pasado año
+es	last_year	año anterior
+es	last_weekend	fin de semana pasado
+es	last_weekend	el fin de semana pasado
+es	last_weekend	del fin de semana pasado
+es	last_weekend	pasado fin de semana
+es	last_weekend	último fin de semana
+es	last_weekend	fin de semana anterior
+es	last_weekend	el fin de semana anterior
+es	last_weekend	del fin de semana anterior
+es	weekend	este fin de semana
+es	weekend	el fin de semana
+es	weekend	del fin de semana
+es	on_weekday_1	el lunes
+es	on_weekday_1	del lunes
+es	on_weekday_1	lunes pasado
+es	on_weekday_1	el lunes pasado
+es	on_weekday_1	del lunes pasado
+es	on_weekday_1	pasado lunes
+es	on_weekday_1	último lunes
+es	on_weekday_2	el martes
+es	on_weekday_2	del martes
+es	on_weekday_2	martes pasado
+es	on_weekday_2	el martes pasado
+es	on_weekday_2	del martes pasado
+es	on_weekday_2	pasado martes
+es	on_weekday_2	último martes
+es	on_weekday_3	el miércoles
+es	on_weekday_3	del miércoles
+es	on_weekday_3	miércoles pasado
+es	on_weekday_3	el miércoles pasado
+es	on_weekday_3	del miércoles pasado
+es	on_weekday_3	pasado miércoles
+es	on_weekday_3	último miércoles
+es	on_weekday_4	el jueves
+es	on_weekday_4	del jueves
+es	on_weekday_4	jueves pasado
+es	on_weekday_4	el jueves pasado
+es	on_weekday_4	del jueves pasado
+es	on_weekday_4	pasado jueves
+es	on_weekday_4	último jueves
+es	on_weekday_5	el viernes
+es	on_weekday_5	del viernes
+es	on_weekday_5	viernes pasado
+es	on_weekday_5	el viernes pasado
+es	on_weekday_5	del viernes pasado
+es	on_weekday_5	pasado viernes
+es	on_weekday_5	último viernes
+es	on_weekday_6	el sábado
+es	on_weekday_6	del sábado
+es	on_weekday_6	sábado pasado
+es	on_weekday_6	el sábado pasado
+es	on_weekday_6	del sábado pasado
+es	on_weekday_6	pasado sábado
+es	on_weekday_6	último sábado
+es	on_weekday_7	el domingo
+es	on_weekday_7	del domingo
+es	on_weekday_7	domingo pasado
+es	on_weekday_7	el domingo pasado
+es	on_weekday_7	del domingo pasado
+es	on_weekday_7	pasado domingo
+es	on_weekday_7	último domingo
+es	since_weekday_1	desde el lunes
+es	since_weekday_1	desde el lunes pasado
+es	since_weekday_1	desde el pasado lunes
+es	since_weekday_1	desde el último lunes
+es	since_weekday_2	desde el martes
+es	since_weekday_2	desde el martes pasado
+es	since_weekday_2	desde el pasado martes
+es	since_weekday_2	desde el último martes
+es	since_weekday_3	desde el miércoles
+es	since_weekday_3	desde el miércoles pasado
+es	since_weekday_3	desde el pasado miércoles
+es	since_weekday_3	desde el último miércoles
+es	since_weekday_4	desde el jueves
+es	since_weekday_4	desde el jueves pasado
+es	since_weekday_4	desde el pasado jueves
+es	since_weekday_4	desde el último jueves
+es	since_weekday_5	desde el viernes
+es	since_weekday_5	desde el viernes pasado
+es	since_weekday_5	desde el pasado viernes
+es	since_weekday_5	desde el último viernes
+es	since_weekday_6	desde el sábado
+es	since_weekday_6	desde el sábado pasado
+es	since_weekday_6	desde el pasado sábado
+es	since_weekday_6	desde el último sábado
+es	since_weekday_7	desde el domingo
+es	since_weekday_7	desde el domingo pasado
+es	since_weekday_7	desde el pasado domingo
+es	since_weekday_7	desde el último domingo
 es	skip	el
 es	skip	la
 es	skip	lo
@@ -2031,6 +2719,104 @@ fr	month_11	novembre
 fr	month_11	mois de novembre
 fr	month_12	décembre
 fr	month_12	mois de décembre
+fr	day_before_yesterday	avant-hier
+fr	day_before_yesterday	avant hier
+fr	day_before_yesterday	d'avant-hier
+fr	day_before_yesterday	d'avant hier
+fr	this_week	cette semaine
+fr	this_week	semaine en cours
+fr	this_month	ce mois
+fr	this_month	ce mois-ci
+fr	this_month	mois en cours
+fr	this_year	cette année
+fr	this_year	année en cours
+fr	last_year	année dernière
+fr	last_year	an dernier
+fr	last_year	année passée
+fr	last_year	an passé
+fr	last_year	année précédente
+fr	last_weekend	week-end dernier
+fr	last_weekend	week-end passé
+fr	last_weekend	week-end précédent
+fr	last_weekend	dernier week-end
+fr	last_weekend	du week-end dernier
+fr	last_weekend	du week-end passé
+fr	last_weekend	du week-end précédent
+fr	last_weekend	weekend dernier
+fr	last_weekend	weekend passé
+fr	last_weekend	weekend précédent
+fr	last_weekend	dernier weekend
+fr	last_weekend	du weekend dernier
+fr	last_weekend	du weekend passé
+fr	last_weekend	du weekend précédent
+fr	last_weekend	pendant le week-end dernier
+fr	last_weekend	pendant le week-end passé
+fr	last_weekend	pendant le week-end précédent
+fr	last_weekend	pendant le weekend dernier
+fr	last_weekend	pendant le weekend passé
+fr	last_weekend	pendant le weekend précédent
+fr	weekend	ce week-end
+fr	weekend	du week-end
+fr	weekend	pendant le week-end
+fr	weekend	ce weekend
+fr	weekend	du weekend
+fr	weekend	pendant le weekend
+fr	on_weekday_1	de lundi
+fr	on_weekday_1	lundi dernier
+fr	on_weekday_1	lundi passé
+fr	on_weekday_1	de lundi dernier
+fr	on_weekday_1	de lundi passé
+fr	on_weekday_2	de mardi
+fr	on_weekday_2	mardi dernier
+fr	on_weekday_2	mardi passé
+fr	on_weekday_2	de mardi dernier
+fr	on_weekday_2	de mardi passé
+fr	on_weekday_3	de mercredi
+fr	on_weekday_3	mercredi dernier
+fr	on_weekday_3	mercredi passé
+fr	on_weekday_3	de mercredi dernier
+fr	on_weekday_3	de mercredi passé
+fr	on_weekday_4	de jeudi
+fr	on_weekday_4	jeudi dernier
+fr	on_weekday_4	jeudi passé
+fr	on_weekday_4	de jeudi dernier
+fr	on_weekday_4	de jeudi passé
+fr	on_weekday_5	de vendredi
+fr	on_weekday_5	vendredi dernier
+fr	on_weekday_5	vendredi passé
+fr	on_weekday_5	de vendredi dernier
+fr	on_weekday_5	de vendredi passé
+fr	on_weekday_6	de samedi
+fr	on_weekday_6	samedi dernier
+fr	on_weekday_6	samedi passé
+fr	on_weekday_6	de samedi dernier
+fr	on_weekday_6	de samedi passé
+fr	on_weekday_7	de dimanche
+fr	on_weekday_7	dimanche dernier
+fr	on_weekday_7	dimanche passé
+fr	on_weekday_7	de dimanche dernier
+fr	on_weekday_7	de dimanche passé
+fr	since_weekday_1	depuis lundi
+fr	since_weekday_1	depuis lundi dernier
+fr	since_weekday_1	depuis lundi passé
+fr	since_weekday_2	depuis mardi
+fr	since_weekday_2	depuis mardi dernier
+fr	since_weekday_2	depuis mardi passé
+fr	since_weekday_3	depuis mercredi
+fr	since_weekday_3	depuis mercredi dernier
+fr	since_weekday_3	depuis mercredi passé
+fr	since_weekday_4	depuis jeudi
+fr	since_weekday_4	depuis jeudi dernier
+fr	since_weekday_4	depuis jeudi passé
+fr	since_weekday_5	depuis vendredi
+fr	since_weekday_5	depuis vendredi dernier
+fr	since_weekday_5	depuis vendredi passé
+fr	since_weekday_6	depuis samedi
+fr	since_weekday_6	depuis samedi dernier
+fr	since_weekday_6	depuis samedi passé
+fr	since_weekday_7	depuis dimanche
+fr	since_weekday_7	depuis dimanche dernier
+fr	since_weekday_7	depuis dimanche passé
 fr	skip	le
 fr	skip	la
 fr	skip	les
@@ -2384,6 +3170,120 @@ it	month_11	novembre
 it	month_11	mese di novembre
 it	month_12	dicembre
 it	month_12	mese di dicembre
+it	day_before_yesterday	altro ieri
+it	day_before_yesterday	l'altro ieri
+it	day_before_yesterday	altroieri
+it	day_before_yesterday	l'altroieri
+it	day_before_yesterday	ieri l'altro
+it	this_week	questa settimana
+it	this_week	settimana corrente
+it	this_week	settimana in corso
+it	this_month	questo mese
+it	this_month	mese corrente
+it	this_month	mese in corso
+it	this_year	quest'anno
+it	this_year	anno corrente
+it	this_year	anno in corso
+it	last_year	anno scorso
+it	last_year	scorso anno
+it	last_year	anno passato
+it	last_year	anno precedente
+it	last_weekend	fine settimana scorso
+it	last_weekend	scorso fine settimana
+it	last_weekend	fine settimana passato
+it	last_weekend	fine settimana precedente
+it	last_weekend	nel fine settimana scorso
+it	last_weekend	nel fine settimana passato
+it	last_weekend	nel fine settimana precedente
+it	last_weekend	del fine settimana scorso
+it	last_weekend	del fine settimana passato
+it	last_weekend	del fine settimana precedente
+it	last_weekend	weekend scorso
+it	last_weekend	scorso weekend
+it	last_weekend	weekend passato
+it	last_weekend	weekend precedente
+it	last_weekend	nel weekend scorso
+it	last_weekend	nel weekend passato
+it	last_weekend	nel weekend precedente
+it	last_weekend	del weekend scorso
+it	last_weekend	del weekend passato
+it	last_weekend	del weekend precedente
+it	weekend	questo fine settimana
+it	weekend	nel fine settimana
+it	weekend	del fine settimana
+it	weekend	questo weekend
+it	weekend	nel weekend
+it	weekend	del weekend
+it	on_weekday_1	lunedì scorso
+it	on_weekday_1	scorso lunedì
+it	on_weekday_1	lunedì passato
+it	on_weekday_1	di lunedì
+it	on_weekday_1	di lunedì scorso
+it	on_weekday_1	di lunedì passato
+it	on_weekday_2	martedì scorso
+it	on_weekday_2	scorso martedì
+it	on_weekday_2	martedì passato
+it	on_weekday_2	di martedì
+it	on_weekday_2	di martedì scorso
+it	on_weekday_2	di martedì passato
+it	on_weekday_3	mercoledì scorso
+it	on_weekday_3	scorso mercoledì
+it	on_weekday_3	mercoledì passato
+it	on_weekday_3	di mercoledì
+it	on_weekday_3	di mercoledì scorso
+it	on_weekday_3	di mercoledì passato
+it	on_weekday_4	giovedì scorso
+it	on_weekday_4	scorso giovedì
+it	on_weekday_4	giovedì passato
+it	on_weekday_4	di giovedì
+it	on_weekday_4	di giovedì scorso
+it	on_weekday_4	di giovedì passato
+it	on_weekday_5	venerdì scorso
+it	on_weekday_5	scorso venerdì
+it	on_weekday_5	venerdì passato
+it	on_weekday_5	di venerdì
+it	on_weekday_5	di venerdì scorso
+it	on_weekday_5	di venerdì passato
+it	on_weekday_6	sabato scorso
+it	on_weekday_6	scorso sabato
+it	on_weekday_6	sabato passato
+it	on_weekday_6	di sabato
+it	on_weekday_6	di sabato scorso
+it	on_weekday_6	di sabato passato
+it	on_weekday_7	domenica scorsa
+it	on_weekday_7	scorsa domenica
+it	on_weekday_7	domenica passata
+it	on_weekday_7	di domenica
+it	on_weekday_7	di domenica scorsa
+it	on_weekday_7	di domenica passata
+it	since_weekday_1	da lunedì
+it	since_weekday_1	da lunedì scorso
+it	since_weekday_1	da lunedì passato
+it	since_weekday_1	dallo scorso lunedì
+it	since_weekday_2	da martedì
+it	since_weekday_2	da martedì scorso
+it	since_weekday_2	da martedì passato
+it	since_weekday_2	dallo scorso martedì
+it	since_weekday_3	da mercoledì
+it	since_weekday_3	da mercoledì scorso
+it	since_weekday_3	da mercoledì passato
+it	since_weekday_3	dallo scorso mercoledì
+it	since_weekday_4	da giovedì
+it	since_weekday_4	da giovedì scorso
+it	since_weekday_4	da giovedì passato
+it	since_weekday_4	dallo scorso giovedì
+it	since_weekday_5	da venerdì
+it	since_weekday_5	da venerdì scorso
+it	since_weekday_5	da venerdì passato
+it	since_weekday_5	dallo scorso venerdì
+it	since_weekday_6	da sabato
+it	since_weekday_6	da sabato scorso
+it	since_weekday_6	da sabato passato
+it	since_weekday_6	dallo scorso sabato
+it	since_weekday_7	da domenica
+it	since_weekday_7	da domenica scorsa
+it	since_weekday_7	da domenica passata
+it	since_weekday_7	dalla scorsa domenica
 it	skip	il
 it	skip	lo
 it	skip	la
@@ -2850,6 +3750,137 @@ ja	month_12	１２月
 ja	month_12	１２月の
 ja	month_12	十二月
 ja	month_12	十二月の
+ja	day_before_yesterday	一昨日
+ja	day_before_yesterday	一昨日の
+ja	day_before_yesterday	おととい
+ja	day_before_yesterday	おとといの
+ja	this_week	今週
+ja	this_week	今週の
+ja	this_week	こんしゅう
+ja	this_week	こんしゅうの
+ja	this_month	今月
+ja	this_month	今月の
+ja	this_month	こんげつ
+ja	this_month	こんげつの
+ja	this_year	今年
+ja	this_year	今年の
+ja	this_year	ことし
+ja	this_year	ことしの
+ja	last_year	去年
+ja	last_year	去年の
+ja	last_year	きょねん
+ja	last_year	きょねんの
+ja	last_year	昨年
+ja	last_year	昨年の
+ja	last_year	さくねん
+ja	last_year	さくねんの
+ja	last_weekend	先週末
+ja	last_weekend	先週末の
+ja	last_weekend	先週の週末
+ja	last_weekend	先週の週末の
+ja	weekend	今週末
+ja	weekend	今週末の
+ja	weekend	この週末
+ja	weekend	この週末の
+ja	weekend	週末に
+ja	on_weekday_1	月曜日に
+ja	on_weekday_1	月曜に
+ja	on_weekday_1	この前の月曜日
+ja	on_weekday_1	この前の月曜日の
+ja	on_weekday_1	この前の月曜
+ja	on_weekday_1	この前の月曜の
+ja	on_weekday_1	前の月曜日
+ja	on_weekday_1	前の月曜日の
+ja	on_weekday_2	火曜日に
+ja	on_weekday_2	火曜に
+ja	on_weekday_2	この前の火曜日
+ja	on_weekday_2	この前の火曜日の
+ja	on_weekday_2	この前の火曜
+ja	on_weekday_2	この前の火曜の
+ja	on_weekday_2	前の火曜日
+ja	on_weekday_2	前の火曜日の
+ja	on_weekday_3	水曜日に
+ja	on_weekday_3	水曜に
+ja	on_weekday_3	この前の水曜日
+ja	on_weekday_3	この前の水曜日の
+ja	on_weekday_3	この前の水曜
+ja	on_weekday_3	この前の水曜の
+ja	on_weekday_3	前の水曜日
+ja	on_weekday_3	前の水曜日の
+ja	on_weekday_4	木曜日に
+ja	on_weekday_4	木曜に
+ja	on_weekday_4	この前の木曜日
+ja	on_weekday_4	この前の木曜日の
+ja	on_weekday_4	この前の木曜
+ja	on_weekday_4	この前の木曜の
+ja	on_weekday_4	前の木曜日
+ja	on_weekday_4	前の木曜日の
+ja	on_weekday_5	金曜日に
+ja	on_weekday_5	金曜に
+ja	on_weekday_5	この前の金曜日
+ja	on_weekday_5	この前の金曜日の
+ja	on_weekday_5	この前の金曜
+ja	on_weekday_5	この前の金曜の
+ja	on_weekday_5	前の金曜日
+ja	on_weekday_5	前の金曜日の
+ja	on_weekday_6	土曜日に
+ja	on_weekday_6	土曜に
+ja	on_weekday_6	この前の土曜日
+ja	on_weekday_6	この前の土曜日の
+ja	on_weekday_6	この前の土曜
+ja	on_weekday_6	この前の土曜の
+ja	on_weekday_6	前の土曜日
+ja	on_weekday_6	前の土曜日の
+ja	on_weekday_7	日曜日に
+ja	on_weekday_7	日曜に
+ja	on_weekday_7	この前の日曜日
+ja	on_weekday_7	この前の日曜日の
+ja	on_weekday_7	この前の日曜
+ja	on_weekday_7	この前の日曜の
+ja	on_weekday_7	前の日曜日
+ja	on_weekday_7	前の日曜日の
+ja	since_weekday_1	月曜日から
+ja	since_weekday_1	月曜日からの
+ja	since_weekday_1	月曜から
+ja	since_weekday_1	月曜からの
+ja	since_weekday_1	月曜日以降
+ja	since_weekday_1	月曜日以降の
+ja	since_weekday_2	火曜日から
+ja	since_weekday_2	火曜日からの
+ja	since_weekday_2	火曜から
+ja	since_weekday_2	火曜からの
+ja	since_weekday_2	火曜日以降
+ja	since_weekday_2	火曜日以降の
+ja	since_weekday_3	水曜日から
+ja	since_weekday_3	水曜日からの
+ja	since_weekday_3	水曜から
+ja	since_weekday_3	水曜からの
+ja	since_weekday_3	水曜日以降
+ja	since_weekday_3	水曜日以降の
+ja	since_weekday_4	木曜日から
+ja	since_weekday_4	木曜日からの
+ja	since_weekday_4	木曜から
+ja	since_weekday_4	木曜からの
+ja	since_weekday_4	木曜日以降
+ja	since_weekday_4	木曜日以降の
+ja	since_weekday_5	金曜日から
+ja	since_weekday_5	金曜日からの
+ja	since_weekday_5	金曜から
+ja	since_weekday_5	金曜からの
+ja	since_weekday_5	金曜日以降
+ja	since_weekday_5	金曜日以降の
+ja	since_weekday_6	土曜日から
+ja	since_weekday_6	土曜日からの
+ja	since_weekday_6	土曜から
+ja	since_weekday_6	土曜からの
+ja	since_weekday_6	土曜日以降
+ja	since_weekday_6	土曜日以降の
+ja	since_weekday_7	日曜日から
+ja	since_weekday_7	日曜日からの
+ja	since_weekday_7	日曜から
+ja	since_weekday_7	日曜からの
+ja	since_weekday_7	日曜日以降
+ja	since_weekday_7	日曜日以降の
 ja	skip	の
 ja	skip	を
 ja	skip	に
@@ -3111,6 +4142,188 @@ pt	month_11	novembro
 pt	month_11	mês de novembro
 pt	month_12	dezembro
 pt	month_12	mês de dezembro
+pt	day_before_yesterday	anteontem
+pt	day_before_yesterday	antes de ontem
+pt	this_week	esta semana
+pt	this_week	desta semana
+pt	this_week	nesta semana
+pt	this_week	essa semana
+pt	this_week	dessa semana
+pt	this_week	nessa semana
+pt	this_week	semana atual
+pt	this_week	semana em curso
+pt	this_month	este mês
+pt	this_month	deste mês
+pt	this_month	neste mês
+pt	this_month	esse mês
+pt	this_month	desse mês
+pt	this_month	nesse mês
+pt	this_month	mês atual
+pt	this_month	mês em curso
+pt	this_year	este ano
+pt	this_year	deste ano
+pt	this_year	neste ano
+pt	this_year	esse ano
+pt	this_year	desse ano
+pt	this_year	nesse ano
+pt	this_year	ano atual
+pt	this_year	ano em curso
+pt	last_year	ano passado
+pt	last_year	passado ano
+pt	last_year	ano anterior
+pt	last_weekend	fim de semana passado
+pt	last_weekend	último fim de semana
+pt	last_weekend	passado fim de semana
+pt	last_weekend	fim de semana anterior
+pt	last_weekend	no fim de semana passado
+pt	last_weekend	no fim de semana anterior
+pt	last_weekend	do fim de semana passado
+pt	last_weekend	do fim de semana anterior
+pt	last_weekend	final de semana passado
+pt	last_weekend	último final de semana
+pt	last_weekend	passado final de semana
+pt	last_weekend	final de semana anterior
+pt	last_weekend	no final de semana passado
+pt	last_weekend	no final de semana anterior
+pt	last_weekend	do final de semana passado
+pt	last_weekend	do final de semana anterior
+pt	weekend	este fim de semana
+pt	weekend	deste fim de semana
+pt	weekend	neste fim de semana
+pt	weekend	esse fim de semana
+pt	weekend	desse fim de semana
+pt	weekend	nesse fim de semana
+pt	weekend	no fim de semana
+pt	weekend	do fim de semana
+pt	weekend	este final de semana
+pt	weekend	deste final de semana
+pt	weekend	neste final de semana
+pt	weekend	esse final de semana
+pt	weekend	desse final de semana
+pt	weekend	nesse final de semana
+pt	weekend	no final de semana
+pt	weekend	do final de semana
+pt	on_weekday_1	na segunda-feira
+pt	on_weekday_1	da segunda-feira
+pt	on_weekday_1	de segunda-feira
+pt	on_weekday_1	segunda-feira passada
+pt	on_weekday_1	passada segunda-feira
+pt	on_weekday_1	última segunda-feira
+pt	on_weekday_1	na segunda-feira passada
+pt	on_weekday_1	da segunda-feira passada
+pt	on_weekday_1	de segunda-feira passada
+pt	on_weekday_2	na terça-feira
+pt	on_weekday_2	da terça-feira
+pt	on_weekday_2	de terça-feira
+pt	on_weekday_2	terça-feira passada
+pt	on_weekday_2	passada terça-feira
+pt	on_weekday_2	última terça-feira
+pt	on_weekday_2	na terça-feira passada
+pt	on_weekday_2	da terça-feira passada
+pt	on_weekday_2	de terça-feira passada
+pt	on_weekday_2	na terça
+pt	on_weekday_2	terça passada
+pt	on_weekday_2	na terça passada
+pt	on_weekday_3	na quarta-feira
+pt	on_weekday_3	da quarta-feira
+pt	on_weekday_3	de quarta-feira
+pt	on_weekday_3	quarta-feira passada
+pt	on_weekday_3	passada quarta-feira
+pt	on_weekday_3	última quarta-feira
+pt	on_weekday_3	na quarta-feira passada
+pt	on_weekday_3	da quarta-feira passada
+pt	on_weekday_3	de quarta-feira passada
+pt	on_weekday_4	na quinta-feira
+pt	on_weekday_4	da quinta-feira
+pt	on_weekday_4	de quinta-feira
+pt	on_weekday_4	quinta-feira passada
+pt	on_weekday_4	passada quinta-feira
+pt	on_weekday_4	última quinta-feira
+pt	on_weekday_4	na quinta-feira passada
+pt	on_weekday_4	da quinta-feira passada
+pt	on_weekday_4	de quinta-feira passada
+pt	on_weekday_5	na sexta-feira
+pt	on_weekday_5	da sexta-feira
+pt	on_weekday_5	de sexta-feira
+pt	on_weekday_5	sexta-feira passada
+pt	on_weekday_5	passada sexta-feira
+pt	on_weekday_5	última sexta-feira
+pt	on_weekday_5	na sexta-feira passada
+pt	on_weekday_5	da sexta-feira passada
+pt	on_weekday_5	de sexta-feira passada
+pt	on_weekday_5	sexta passada
+pt	on_weekday_6	no sábado
+pt	on_weekday_6	do sábado
+pt	on_weekday_6	de sábado
+pt	on_weekday_6	sábado passado
+pt	on_weekday_6	passado sábado
+pt	on_weekday_6	último sábado
+pt	on_weekday_6	no sábado passado
+pt	on_weekday_6	do sábado passado
+pt	on_weekday_6	de sábado passado
+pt	on_weekday_7	no domingo
+pt	on_weekday_7	do domingo
+pt	on_weekday_7	de domingo
+pt	on_weekday_7	domingo passado
+pt	on_weekday_7	passado domingo
+pt	on_weekday_7	último domingo
+pt	on_weekday_7	no domingo passado
+pt	on_weekday_7	do domingo passado
+pt	on_weekday_7	de domingo passado
+pt	since_weekday_1	desde segunda-feira
+pt	since_weekday_1	desde a segunda-feira
+pt	since_weekday_1	desde segunda-feira passada
+pt	since_weekday_1	desde a segunda-feira passada
+pt	since_weekday_1	desde a última segunda-feira
+pt	since_weekday_1	desde a passada segunda-feira
+pt	since_weekday_2	desde terça-feira
+pt	since_weekday_2	desde a terça-feira
+pt	since_weekday_2	desde terça-feira passada
+pt	since_weekday_2	desde a terça-feira passada
+pt	since_weekday_2	desde a última terça-feira
+pt	since_weekday_2	desde a passada terça-feira
+pt	since_weekday_2	desde terça
+pt	since_weekday_2	desde a terça
+pt	since_weekday_2	desde terça passada
+pt	since_weekday_2	desde a terça passada
+pt	since_weekday_2	desde a última terça
+pt	since_weekday_2	desde a passada terça
+pt	since_weekday_3	desde quarta-feira
+pt	since_weekday_3	desde a quarta-feira
+pt	since_weekday_3	desde quarta-feira passada
+pt	since_weekday_3	desde a quarta-feira passada
+pt	since_weekday_3	desde a última quarta-feira
+pt	since_weekday_3	desde a passada quarta-feira
+pt	since_weekday_4	desde quinta-feira
+pt	since_weekday_4	desde a quinta-feira
+pt	since_weekday_4	desde quinta-feira passada
+pt	since_weekday_4	desde a quinta-feira passada
+pt	since_weekday_4	desde a última quinta-feira
+pt	since_weekday_4	desde a passada quinta-feira
+pt	since_weekday_5	desde sexta-feira
+pt	since_weekday_5	desde a sexta-feira
+pt	since_weekday_5	desde sexta-feira passada
+pt	since_weekday_5	desde a sexta-feira passada
+pt	since_weekday_5	desde a última sexta-feira
+pt	since_weekday_5	desde a passada sexta-feira
+pt	since_weekday_5	desde sexta
+pt	since_weekday_5	desde a sexta
+pt	since_weekday_5	desde sexta passada
+pt	since_weekday_5	desde a sexta passada
+pt	since_weekday_5	desde a última sexta
+pt	since_weekday_5	desde a passada sexta
+pt	since_weekday_6	desde sábado
+pt	since_weekday_6	desde o sábado
+pt	since_weekday_6	desde sábado passado
+pt	since_weekday_6	desde o sábado passado
+pt	since_weekday_6	desde o último sábado
+pt	since_weekday_6	desde o passado sábado
+pt	since_weekday_7	desde domingo
+pt	since_weekday_7	desde o domingo
+pt	since_weekday_7	desde domingo passado
+pt	since_weekday_7	desde o domingo passado
+pt	since_weekday_7	desde o último domingo
+pt	since_weekday_7	desde o passado domingo
 pt	skip	o
 pt	skip	a
 pt	skip	os
@@ -3749,6 +4962,206 @@ tr	month_12	aralık ayında
 tr	month_12	aralık ayından
 tr	month_12	aralık ayındaki
 tr	month_12	aralık ayının
+tr	day_before_yesterday	evvelsi gün
+tr	day_before_yesterday	evvelsi günkü
+tr	day_before_yesterday	evvelki gün
+tr	day_before_yesterday	evvelki günkü
+tr	day_before_yesterday	önceki gün
+tr	day_before_yesterday	önceki günkü
+tr	day_before_yesterday	dünden önceki gün
+tr	day_before_yesterday	dünden önceki günkü
+tr	this_week	bu hafta
+tr	this_week	bu haftaki
+tr	this_week	bu haftadan
+tr	this_week	bu haftanın
+tr	this_month	bu ay
+tr	this_month	bu ayki
+tr	this_month	bu aydan
+tr	this_month	bu ayın
+tr	this_year	bu yıl
+tr	this_year	bu yılki
+tr	this_year	bu yıldan
+tr	this_year	bu yılın
+tr	this_year	bu sene
+tr	this_year	bu seneki
+tr	this_year	bu seneden
+tr	this_year	bu senenin
+tr	last_year	geçen yıl
+tr	last_year	geçen yılki
+tr	last_year	geçen yıldan
+tr	last_year	geçen yılın
+tr	last_year	geçen sene
+tr	last_year	geçen seneki
+tr	last_year	geçen seneden
+tr	last_year	geçen senenin
+tr	last_year	geçtiğimiz yıl
+tr	last_year	geçtiğimiz yılki
+tr	last_year	geçtiğimiz yıldan
+tr	last_year	geçtiğimiz yılın
+tr	last_year	geçtiğimiz sene
+tr	last_year	geçtiğimiz seneki
+tr	last_year	geçtiğimiz seneden
+tr	last_year	geçtiğimiz senenin
+tr	last_year	önceki yıl
+tr	last_year	önceki yılki
+tr	last_year	önceki yıldan
+tr	last_year	önceki yılın
+tr	last_year	önceki sene
+tr	last_year	önceki seneki
+tr	last_year	önceki seneden
+tr	last_year	önceki senenin
+tr	last_weekend	geçen hafta sonu
+tr	last_weekend	geçen hafta sonundaki
+tr	last_weekend	geçen hafta sonundan
+tr	last_weekend	geçen hafta sonunun
+tr	last_weekend	geçtiğimiz hafta sonu
+tr	last_weekend	geçtiğimiz hafta sonundaki
+tr	last_weekend	geçtiğimiz hafta sonundan
+tr	last_weekend	geçtiğimiz hafta sonunun
+tr	last_weekend	önceki hafta sonu
+tr	last_weekend	önceki hafta sonundaki
+tr	last_weekend	önceki hafta sonundan
+tr	last_weekend	önceki hafta sonunun
+tr	weekend	bu hafta sonu
+tr	weekend	bu hafta sonundaki
+tr	weekend	bu hafta sonundan
+tr	weekend	bu hafta sonunun
+tr	weekend	hafta sonunda
+tr	weekend	hafta sonundaki
+tr	weekend	hafta sonundan
+tr	on_weekday_1	pazartesi günü
+tr	on_weekday_1	pazartesi günkü
+tr	on_weekday_1	pazartesi gününden
+tr	on_weekday_1	geçen pazartesi
+tr	on_weekday_1	geçen pazartesi günü
+tr	on_weekday_1	geçen pazartesi günkü
+tr	on_weekday_1	geçen pazartesi gününden
+tr	on_weekday_1	geçtiğimiz pazartesi
+tr	on_weekday_1	geçtiğimiz pazartesi günü
+tr	on_weekday_1	geçtiğimiz pazartesi günkü
+tr	on_weekday_1	geçtiğimiz pazartesi gününden
+tr	on_weekday_2	salı günü
+tr	on_weekday_2	salı günkü
+tr	on_weekday_2	salı gününden
+tr	on_weekday_2	geçen salı
+tr	on_weekday_2	geçen salı günü
+tr	on_weekday_2	geçen salı günkü
+tr	on_weekday_2	geçen salı gününden
+tr	on_weekday_2	geçtiğimiz salı
+tr	on_weekday_2	geçtiğimiz salı günü
+tr	on_weekday_2	geçtiğimiz salı günkü
+tr	on_weekday_2	geçtiğimiz salı gününden
+tr	on_weekday_3	çarşamba günü
+tr	on_weekday_3	çarşamba günkü
+tr	on_weekday_3	çarşamba gününden
+tr	on_weekday_3	geçen çarşamba
+tr	on_weekday_3	geçen çarşamba günü
+tr	on_weekday_3	geçen çarşamba günkü
+tr	on_weekday_3	geçen çarşamba gününden
+tr	on_weekday_3	geçtiğimiz çarşamba
+tr	on_weekday_3	geçtiğimiz çarşamba günü
+tr	on_weekday_3	geçtiğimiz çarşamba günkü
+tr	on_weekday_3	geçtiğimiz çarşamba gününden
+tr	on_weekday_4	perşembe günü
+tr	on_weekday_4	perşembe günkü
+tr	on_weekday_4	perşembe gününden
+tr	on_weekday_4	geçen perşembe
+tr	on_weekday_4	geçen perşembe günü
+tr	on_weekday_4	geçen perşembe günkü
+tr	on_weekday_4	geçen perşembe gününden
+tr	on_weekday_4	geçtiğimiz perşembe
+tr	on_weekday_4	geçtiğimiz perşembe günü
+tr	on_weekday_4	geçtiğimiz perşembe günkü
+tr	on_weekday_4	geçtiğimiz perşembe gününden
+tr	on_weekday_5	cuma günü
+tr	on_weekday_5	cuma günkü
+tr	on_weekday_5	cuma gününden
+tr	on_weekday_5	geçen cuma
+tr	on_weekday_5	geçen cuma günü
+tr	on_weekday_5	geçen cuma günkü
+tr	on_weekday_5	geçen cuma gününden
+tr	on_weekday_5	geçtiğimiz cuma
+tr	on_weekday_5	geçtiğimiz cuma günü
+tr	on_weekday_5	geçtiğimiz cuma günkü
+tr	on_weekday_5	geçtiğimiz cuma gününden
+tr	on_weekday_6	cumartesi günü
+tr	on_weekday_6	cumartesi günkü
+tr	on_weekday_6	cumartesi gününden
+tr	on_weekday_6	geçen cumartesi
+tr	on_weekday_6	geçen cumartesi günü
+tr	on_weekday_6	geçen cumartesi günkü
+tr	on_weekday_6	geçen cumartesi gününden
+tr	on_weekday_6	geçtiğimiz cumartesi
+tr	on_weekday_6	geçtiğimiz cumartesi günü
+tr	on_weekday_6	geçtiğimiz cumartesi günkü
+tr	on_weekday_6	geçtiğimiz cumartesi gününden
+tr	on_weekday_7	pazar günü
+tr	on_weekday_7	pazar günkü
+tr	on_weekday_7	pazar gününden
+tr	on_weekday_7	geçen pazar
+tr	on_weekday_7	geçen pazar günü
+tr	on_weekday_7	geçen pazar günkü
+tr	on_weekday_7	geçen pazar gününden
+tr	on_weekday_7	geçtiğimiz pazar
+tr	on_weekday_7	geçtiğimiz pazar günü
+tr	on_weekday_7	geçtiğimiz pazar günkü
+tr	on_weekday_7	geçtiğimiz pazar gününden
+tr	since_weekday_1	pazartesiden beri
+tr	since_weekday_1	pazartesiden bu yana
+tr	since_weekday_1	pazartesi gününden beri
+tr	since_weekday_1	pazartesi gününden bu yana
+tr	since_weekday_1	geçen pazartesiden beri
+tr	since_weekday_1	geçen pazartesiden bu yana
+tr	since_weekday_1	geçen pazartesi gününden beri
+tr	since_weekday_1	geçen pazartesi gününden bu yana
+tr	since_weekday_2	salıdan beri
+tr	since_weekday_2	salıdan bu yana
+tr	since_weekday_2	salı gününden beri
+tr	since_weekday_2	salı gününden bu yana
+tr	since_weekday_2	geçen salıdan beri
+tr	since_weekday_2	geçen salıdan bu yana
+tr	since_weekday_2	geçen salı gününden beri
+tr	since_weekday_2	geçen salı gününden bu yana
+tr	since_weekday_3	çarşambadan beri
+tr	since_weekday_3	çarşambadan bu yana
+tr	since_weekday_3	çarşamba gününden beri
+tr	since_weekday_3	çarşamba gününden bu yana
+tr	since_weekday_3	geçen çarşambadan beri
+tr	since_weekday_3	geçen çarşambadan bu yana
+tr	since_weekday_3	geçen çarşamba gününden beri
+tr	since_weekday_3	geçen çarşamba gününden bu yana
+tr	since_weekday_4	perşembeden beri
+tr	since_weekday_4	perşembeden bu yana
+tr	since_weekday_4	perşembe gününden beri
+tr	since_weekday_4	perşembe gününden bu yana
+tr	since_weekday_4	geçen perşembeden beri
+tr	since_weekday_4	geçen perşembeden bu yana
+tr	since_weekday_4	geçen perşembe gününden beri
+tr	since_weekday_4	geçen perşembe gününden bu yana
+tr	since_weekday_5	cumadan beri
+tr	since_weekday_5	cumadan bu yana
+tr	since_weekday_5	cuma gününden beri
+tr	since_weekday_5	cuma gününden bu yana
+tr	since_weekday_5	geçen cumadan beri
+tr	since_weekday_5	geçen cumadan bu yana
+tr	since_weekday_5	geçen cuma gününden beri
+tr	since_weekday_5	geçen cuma gününden bu yana
+tr	since_weekday_6	cumartesiden beri
+tr	since_weekday_6	cumartesiden bu yana
+tr	since_weekday_6	cumartesi gününden beri
+tr	since_weekday_6	cumartesi gününden bu yana
+tr	since_weekday_6	geçen cumartesiden beri
+tr	since_weekday_6	geçen cumartesiden bu yana
+tr	since_weekday_6	geçen cumartesi gününden beri
+tr	since_weekday_6	geçen cumartesi gününden bu yana
+tr	since_weekday_7	pazardan beri
+tr	since_weekday_7	pazardan bu yana
+tr	since_weekday_7	pazar gününden beri
+tr	since_weekday_7	pazar gününden bu yana
+tr	since_weekday_7	geçen pazardan beri
+tr	since_weekday_7	geçen pazardan bu yana
+tr	since_weekday_7	geçen pazar gününden beri
+tr	since_weekday_7	geçen pazar gününden bu yana
 tr	skip	ve
 tr	skip	ile
 tr	skip	için

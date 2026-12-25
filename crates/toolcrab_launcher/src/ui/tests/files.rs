@@ -5440,6 +5440,38 @@ fn a_bar_narrows_a_stretch_of_time_and_each_way_back_leads_to_it(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_time_of_days_shows_its_dates_and_a_bar_narrows_it(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_stretches("launcher-stretch-days", cx);
+    // Today is a Saturday.
+    rig.type_stretch("files since friday");
+    let all = [REPORT_PDF, INVOICE_PDF, REPORT_TXT];
+    assert_eq!(rig.titles(), all);
+    let bars = [(Period::Today, 1, false), (Period::Yesterday, 2, false)];
+    assert_eq!(rig.counted_bars(), bars);
+    assert_eq!(rig.bounds(BACK), None);
+    let today = rig.view(|view| view.answer.times.today());
+    let (yesterday, today) = (
+        times::days_text(today - 1, today - 1),
+        times::days_text(today, today),
+    );
+    let dates = format!("{yesterday} – {today}");
+    assert_eq!(rig.understood(), [(dates.clone(), true)]);
+
+    rig.click_drawn(bar_id(Period::Yesterday, ""));
+    rig.wait("yesterday", |rig| rig.is_answered(Some(Period::Yesterday)));
+    assert_eq!(rig.titles(), [INVOICE_PDF, REPORT_TXT]);
+    assert_eq!(rig.understood(), [(dates, true)]);
+    rig.click_drawn(BACK);
+    rig.wait("the days", |rig| rig.is_answered(None));
+    assert_eq!(rig.titles(), all);
+
+    rig.type_stretch("pdf on friday");
+    assert_eq!(rig.titles(), [INVOICE_PDF]);
+    let chips = [("pdf".into(), true), (yesterday, true)];
+    assert_eq!(rig.understood(), chips);
+}
+
+#[gpui::test]
 fn on_a_new_day_a_stretch_of_time_moves_and_is_asked_for_once(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_kinds("launcher-stretch-day", cx);
     let (oldest, talk) = ("Oldest.txt", "Talk.pptx");
