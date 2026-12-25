@@ -151,6 +151,19 @@ impl Rig {
         }
     }
 
+    /// Waits until the file service has done all it was asked for: the first activation of the
+    /// window asks for a look too, which may still be ahead when the state is known.
+    #[track_caller]
+    fn settle(&self, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let deadline = Instant::now() + PATIENCE;
+        self.files.look_again();
+        while self.files.seen().is_looking_again {
+            assert!(Instant::now() < deadline, "the file service is not done");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn looks(&self) -> usize {
         self.disk.looks.load(Ordering::SeqCst)
     }
@@ -173,6 +186,7 @@ fn settings_opened_straight_read_a_refused_folder_again(cx: &mut TestAppContext)
     rig.wait_state(FolderState::Ready, &mut cx);
     assert!(cx.debug_bounds("launcher-folder-access-0").is_none());
 
+    rig.settle(&mut cx);
     let looks = rig.looks();
     leave_and_return(&mut cx);
     thread::sleep(Duration::from_millis(50));
@@ -222,6 +236,7 @@ fn the_section_kept_behind_the_settings_reads_a_refused_folder_again(cx: &mut Te
         assert_eq!(built.len(), 1);
         view.update(cx, |view, _| view.tools.extend(built));
     });
+    rig.settle(&mut cx);
     let looks = rig.looks();
     leave_and_return(&mut cx);
     let deadline = Instant::now() + PATIENCE;

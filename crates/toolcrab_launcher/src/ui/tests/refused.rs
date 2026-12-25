@@ -801,6 +801,7 @@ fn the_field_gets_the_keyboard_when_the_notice_goes_with_it(cx: &mut TestAppCont
     assert_eq!(rig.view(|view| view.query.clone()), "r");
 }
 
+#[cfg(unix)]
 impl FileRig {
     /// Chooses the empty folders `names` too, after `docs` when `with_docs`; the system lets the
     /// app look at them and refuses their listing, as macOS does.
@@ -874,6 +875,8 @@ impl FileRig {
     }
 }
 
+/// The refusal of the fake disk is the error 1, which is none for Windows.
+#[cfg(unix)]
 #[gpui::test]
 fn a_refused_folder_that_is_read_again_has_no_line(cx: &mut TestAppContext) {
     for with_docs in [true, false] {
