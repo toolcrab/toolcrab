@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{SharedString, div};
+use gpui::{AnyElement, Div, SharedString, div};
 use gpui_component::button::Button;
 use gpui_component::{Disableable, Sizable, ThemeMode as Mode, h_flex, v_flex};
 use serde_json::json;
@@ -157,15 +157,18 @@ fn launch_at_login_row() -> Row {
 
 /// Every permission the features that are on need (`permissions::entries`), each with its
 /// state or the button that asks for it; one that this OS does not ask for, or that nothing on
-/// needs, is left out.
+/// needs, is left out. After them the folders that the system refuses the launcher, while there are
+/// any: whether one is allowed is not known without reading it.
 fn permissions_row() -> Row {
     let list = Control::custom("permissions", |options, _, cx| {
         let entries: Vec<_> = crate::permissions::entries(cx)
             .into_iter()
             .filter(|entry| entry.shown())
             .collect();
-        if entries.is_empty() {
+        let folders = toolcrab_launcher::ui::contract::refused_folder_names(cx);
+        if entries.is_empty() && folders.is_none() {
             return div()
+                .debug_selector(|| "permissions-none".into())
                 .text_xs()
                 .child(t!("settings.permissions.none"))
                 .into_any_element();
@@ -187,31 +190,43 @@ fn permissions_row() -> Row {
                     .child(t!("settings.permissions.allowed"))
                     .into_any_element(),
             };
-            list = list.child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .justify_between()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .child(div().text_sm().child(permission_name(need)))
-                            .child(div().text_xs().child(permission_why(need)))
-                            .children(
-                                (need == crate::permissions::Need::Accessibility)
-                                    .then(|| toolcrab_ui::permission::accessibility_hint(cx))
-                                    .flatten()
-                                    .map(|hint| div().text_xs().child(hint)),
-                            ),
-                    )
-                    .child(control),
-            );
+            let hint = (need == crate::permissions::Need::Accessibility)
+                .then(|| toolcrab_ui::permission::accessibility_hint(cx))
+                .flatten();
+            let (name, why) = (permission_name(need), permission_why(need));
+            list = list.child(permission_line(name, why, hint, control));
         }
-        list.into_any_element()
+        list.children(folders.map(|names| {
+            let open = capped(Button::new("permissions-folders-open"), options.layout())
+                .debug_selector(|| "permissions-folders-open".into())
+                .label(t!("settings.permissions.open_settings"))
+                .small()
+                .on_click(|_, _, cx| toolcrab_launcher::ui::contract::open_folder_access(cx))
+                .into_any_element();
+            let name = t!("settings.permissions.folders");
+            let why = t!("settings.permissions.folders_why", names = names);
+            permission_line(name, why, None, open).debug_selector(|| "permissions-folders".into())
+        }))
+        .into_any_element()
     });
     Row::new(Text::Key(key!("settings.permissions.title")), list)
         .description(Text::Key(key!("settings.permissions.description")))
         .vertical()
+}
+
+fn permission_line(name: String, why: String, hint: Option<String>, control: AnyElement) -> Div {
+    h_flex()
+        .w_full()
+        .gap_2()
+        .justify_between()
+        .child(
+            v_flex()
+                .flex_1()
+                .child(div().text_sm().child(name))
+                .child(div().text_xs().child(why))
+                .children(hint.map(|hint| div().text_xs().child(hint))),
+        )
+        .child(control)
 }
 
 fn permission_name(need: crate::permissions::Need) -> String {

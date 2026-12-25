@@ -434,6 +434,8 @@ settings:
     launch_at_login: "Lancer à l’ouverture de session"
     notifications: "Notifications"
     notifications_why: "Affiche « Minuteur terminé » quand l’îlot est désactivé."
+    folders: "Fichiers et dossiers"
+    folders_why: "Le lanceur ne peut pas chercher dans : %{names}."
     allowed: "Autorisé"
     allow: "Autoriser"
     open_settings:
@@ -1957,7 +1959,7 @@ launcher:
     files_type: "Saisir un nom pour trouver un fichier"
     files_off: "La recherche de fichiers est désactivée. Activez-la dans les réglages."
     files_reading: "Lecture de vos dossiers…"
-    files_refused: "macOS bloque l’accès à : %{names}. Cliquez sur le bouton, trouvez Toolcrab dans la liste et autorisez l’accès."
+    files_refused: "macOS bloque l’accès à : %{names}. Cliquez sur « Ouvrir Réglages Système », trouvez Toolcrab dans la liste et autorisez l’accès."
     files_refused_more: "%{names} et %{number} de plus"
     files_refused_skip: "Ignorer ces dossiers"
     card_title: "Choisir les dossiers à parcourir"

@@ -746,7 +746,12 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   asks for the same reading while it has no section of the launcher, for the Settings page, whose
   row of a refused folder keeps its text and button meanwhile and has no Stop. A walk
   keeps the guarded folders below its root (Desktop, Documents, Downloads) that answer as refused,
-  and the status of the chosen folder carries them, so the notice and its row name them too. At a
+  and the status of the chosen folder carries them, so the notice and its row name them too. The
+  General page's Permissions group has a row with the names of the notice and the button to the
+  pane (`contract::refused_folder_names`, `open_folder_access`) while the model holds a refused
+  folder, whatever a section shows. It is no `permissions::Need`: a `Need` reads the platform
+  without the launcher's model and also feeds the island's warnings and `toolcrab doctor`, and
+  whether a folder is allowed is not known without reading it, so there is no "Allowed" either. At a
   look the service asks those folders again and reads the chosen folder when one is allowed now.
   Other unreadable places below a chosen folder, those that only Full Disk Access opens, are
   counted, not named.

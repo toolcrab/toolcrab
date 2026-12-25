@@ -50,7 +50,10 @@ fn state_text(status: &FolderStatus, guarded: &[PathBuf]) -> String {
             let itself = std::slice::from_ref(&status.chosen);
             match logic::named_as_guarded(itself, guarded) {
                 named if named == itself => t!("settings.launcher.folder.privacy_refused"),
-                named => refused::sentence(&named, &i18n::locale()),
+                named => {
+                    let locale = i18n::locale();
+                    refused::sentence(&refused::names(&named, &locale), &locale)
+                }
             }
         }
         FolderState::NoRights => t!("settings.launcher.folder.no_rights"),
@@ -292,11 +295,7 @@ fn line(
                     let button = refused::access_button(("launcher-folder-access", i), cx)
                         .debug_selector(|| selector)
                         .small()
-                        .on_click(|_, _, cx| {
-                            if let Some(ui) = cx.try_global::<LauncherUi>() {
-                                ui.0.read(cx).open_folder_access();
-                            }
-                        });
+                        .on_click(|_, _, cx| super::contract::open_folder_access(cx));
                     text.child(h_flex().pt_1().child(button))
                 }),
         )
@@ -732,14 +731,14 @@ pub(super) mod tests {
                 )
             })
         });
-        let step = "Press the button, find Toolcrab in the list and allow it.";
+        let step = "find Toolcrab in the list and allow it.";
         assert_eq!(
             told[0],
-            format!("macOS blocks access to this folder. {step}")
+            format!("macOS blocks access to this folder. Press the button, {step}")
         );
         assert_eq!(
             told[1],
-            format!("macOS blocks access to: Documents. {step}")
+            format!("macOS blocks access to: Documents. Press “Open System Settings”, {step}")
         );
     }
 

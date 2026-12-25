@@ -1,4 +1,5 @@
-//! A return to the window reads again the folders of the file search that the system refuses.
+//! A return to the window reads again the folders of the file search that the system refuses, and
+//! the General page names them meanwhile.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -176,6 +177,37 @@ fn settings_opened_straight_read_a_refused_folder_again(cx: &mut TestAppContext)
     leave_and_return(&mut cx);
     thread::sleep(Duration::from_millis(50));
     assert_eq!(rig.looks(), looks, "nothing is refused, so nothing is read");
+}
+
+#[gpui::test]
+fn the_general_page_names_a_refused_folder_until_it_is_allowed(cx: &mut TestAppContext) {
+    let page = Request::Settings(Some(SettingsPage("general")));
+    let (rig, mut cx) = Rig::open("main-window-refused-general", page, cx);
+    // The group is the last one of a long page, and only what is in view is drawn.
+    cx.simulate_resize(gpui::size(px(1000.0), px(3000.0)));
+    cx.run_until_parked();
+    for shown in ["permissions-folders", "permissions-folders-open"] {
+        assert!(cx.debug_bounds(shown).is_some(), "{shown}");
+    }
+    assert!(cx.debug_bounds("permissions-none").is_none());
+
+    rig.disk.refuses.store(false, Ordering::SeqCst);
+    leave_and_return(&mut cx);
+    rig.wait_state(FolderState::Ready, &mut cx);
+    assert!(cx.debug_bounds("permissions-folders").is_none());
+    let is_empty = cx.read(|cx| {
+        let entries = crate::permissions::entries(cx);
+        !entries.into_iter().any(|entry| entry.shown())
+    });
+    let none = cx.debug_bounds("permissions-none");
+    assert_eq!(none.is_some(), is_empty, "as without the feature");
+
+    // Refused again while the page is open.
+    rig.disk.refuses.store(true, Ordering::SeqCst);
+    rig.files.refresh_now();
+    rig.wait_state(FolderState::PrivacyRefused, &mut cx);
+    assert!(cx.debug_bounds("permissions-folders").is_some());
+    assert!(cx.debug_bounds("permissions-none").is_none());
 }
 
 #[gpui::test]

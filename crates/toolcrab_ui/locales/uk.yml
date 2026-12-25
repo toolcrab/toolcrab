@@ -440,6 +440,8 @@ settings:
     launch_at_login: "Запуск під час входу"
     notifications: "Сповіщення"
     notifications_why: "Показують «Час вийшов», коли острів вимкнено."
+    folders: "Файли та папки"
+    folders_why: "Вікно запуску не може шукати в папках: %{names}."
     allowed: "Дозволено"
     allow: "Дозволити"
     open_settings:
@@ -2004,7 +2006,7 @@ launcher:
     files_type: "Введіть назву, щоб знайти файл"
     files_off: "Пошук файлів вимкнено. Увімкніть його в налаштуваннях."
     files_reading: "Читаємо ваші папки…"
-    files_refused: "macOS закрила доступ до папок: %{names}. Натисніть кнопку, знайдіть Toolcrab у списку й дозвольте доступ."
+    files_refused: "macOS закрила доступ до папок: %{names}. Натисніть «Відкрити Системні параметри», знайдіть Toolcrab у списку й дозвольте доступ."
     files_refused_more: "%{names} і ще %{number}"
     files_refused_skip: "Не шукати в цих папках"
     card_title: "Виберіть папки для пошуку"

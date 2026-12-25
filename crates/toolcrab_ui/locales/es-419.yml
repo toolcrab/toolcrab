@@ -434,6 +434,8 @@ settings:
     launch_at_login: "Abrir al iniciar sesión"
     notifications: "Notificaciones"
     notifications_why: "Muestra “Temporizador terminado” cuando la isla está desactivada."
+    folders: "Archivos y carpetas"
+    folders_why: "El lanzador no puede buscar en: %{names}."
     allowed: "Permitido"
     allow: "Permitir"
     open_settings:
@@ -1957,7 +1959,7 @@ launcher:
     files_type: "Escribe un nombre para buscar un archivo"
     files_off: "La búsqueda de archivos está desactivada. Actívala en Configuración."
     files_reading: "Leyendo tus carpetas…"
-    files_refused: "macOS bloquea el acceso a: %{names}. Presiona el botón, busca Toolcrab en la lista y permite el acceso."
+    files_refused: "macOS bloquea el acceso a: %{names}. Presiona “Abrir Configuración del Sistema”, busca Toolcrab en la lista y permite el acceso."
     files_refused_more: "%{names} y %{number} más"
     files_refused_skip: "No buscar en estas carpetas"
     card_title: "Elige dónde buscar archivos"

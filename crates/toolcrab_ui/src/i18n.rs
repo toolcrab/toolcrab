@@ -893,6 +893,17 @@ mod tests {
     }
 
     #[test]
+    fn the_notice_about_refused_folders_names_its_button_in_every_language() {
+        for language in LANGUAGES {
+            let code = language.code;
+            let text = &messages(code)["launcher.section.files_refused"];
+            let button = text_for(code, &MACOS, "settings.permissions.open_settings", &[]);
+            assert!(text.contains(&button), "{code}: no “{button}” in {text}");
+            assert_eq!(text.matches("%{names}").count(), 1, "{code}: {text}");
+        }
+    }
+
+    #[test]
     fn no_translation_is_empty_and_plain_words_are_translated() {
         let english = messages(SOURCE);
         let words = [

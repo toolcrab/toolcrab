@@ -422,6 +422,8 @@ settings:
     launch_at_login: "ログイン時に起動"
     notifications: "通知"
     notifications_why: "アイランドがオフのとき「タイマー終了」を表示します。"
+    folders: "ファイルとフォルダ"
+    folders_why: "ランチャーが検索できないフォルダ：%{names}。"
     allowed: "許可済み"
     allow: "許可"
     open_settings:
@@ -1863,7 +1865,7 @@ launcher:
     files_type: "名前を入力してファイルを探します"
     files_off: "ファイル検索はオフです。設定でオンにしてください。"
     files_reading: "フォルダを読み込んでいます…"
-    files_refused: "macOSが次のフォルダへのアクセスをブロックしています：%{names}。ボタンを押し、リストでToolcrabを見つけて許可してください。"
+    files_refused: "macOSが次のフォルダへのアクセスをブロックしています：%{names}。「システム設定を開く」を押し、リストでToolcrabを見つけて許可してください。"
     files_refused_more: "%{names}、他%{number}件"
     files_refused_skip: "これらのフォルダを検索しない"
     card_title: "検索するフォルダを選択"

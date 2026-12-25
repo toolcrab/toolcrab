@@ -113,6 +113,21 @@ pub fn refresh_refused_folders(cx: &App) {
     }
 }
 
+/// The folders of the file search that the system refuses, by the names the launcher's notice gives
+/// them; `None` when none is refused, the search or the module is off, or the feature has no model.
+pub fn refused_folder_names(cx: &App) -> Option<String> {
+    let names = cx.try_global::<LauncherUi>()?.0.read(cx).refused_names(cx);
+    (!names.is_empty()).then_some(names)
+}
+
+/// Opens the system's settings where the user allows Toolcrab to read the folders of
+/// [`refused_folder_names`]. Nothing when the feature has no model.
+pub fn open_folder_access(cx: &App) {
+    if let Some(ui) = cx.try_global::<LauncherUi>() {
+        ui.0.read(cx).open_folder_access();
+    }
+}
+
 /// The height the section wants in the launcher window (`Presentation::Centre`) before its view
 /// exists.
 pub fn centre_height(cx: &App) -> f32 {

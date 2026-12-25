@@ -436,6 +436,8 @@ settings:
     launch_at_login: "Start at login"
     notifications: "Notifications"
     notifications_why: "Shows “Timer done” when the island is off."
+    folders: "Files and folders"
+    folders_why: "The launcher cannot search: %{names}."
     allowed: "Allowed"
     allow: "Allow"
     open_settings:
@@ -1937,7 +1939,7 @@ launcher:
     files_type: "Type a name to find a file"
     files_off: "File search is off. Turn it on in Settings."
     files_reading: "Reading your folders…"
-    files_refused: "macOS blocks access to: %{names}. Press the button, find Toolcrab in the list and allow it."
+    files_refused: "macOS blocks access to: %{names}. Press “Open System Settings”, find Toolcrab in the list and allow it."
     files_refused_more: "%{names} and %{number} more"
     files_refused_skip: "Don't search these folders"
     card_title: "Choose the folders to search"

@@ -66,8 +66,8 @@ pub(super) fn names(folders: &[PathBuf], locale: &str) -> String {
     }
 }
 
-pub(super) fn sentence(folders: &[PathBuf], locale: &str) -> String {
-    let names = names(folders, locale);
+/// `names` is what [`names`] gave.
+pub(super) fn sentence(names: &str, locale: &str) -> String {
     let key = key!("launcher.section.files_refused");
     i18n::text_in(locale, key, &[("names", &names)])
 }
@@ -85,11 +85,16 @@ impl LauncherModel {
         self.launcher.open_folder_access();
     }
 
+    /// The refused folders by the names the system's settings have for them; empty when none is.
+    pub(super) fn refused_names(&self, cx: &App) -> String {
+        let folders = logic::named_as_guarded(&self.refused, &self.files.guarded());
+        names(&folders, &shown_locale(cx))
+    }
+
     /// The text of the notice; `None` when it does not show for `files` and `filter`.
     fn refused_text(&self, files: FileState, filter: Filter, cx: &App) -> Option<String> {
         logic::shows_refused(files, filter, &self.refused)
-            .then(|| logic::named_as_guarded(&self.refused, &self.files.guarded()))
-            .map(|folders| sentence(&folders, &shown_locale(cx)))
+            .then(|| sentence(&self.refused_names(cx), &shown_locale(cx)))
     }
 
     /// What the notice holds in a section `width` points wide. In the theme's font, as `Root` draws,
@@ -220,15 +225,15 @@ mod tests {
 
     fn text(folders: &[&str]) -> String {
         let folders: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
-        sentence(&folders, "en")
+        sentence(&names(&folders, "en"), "en")
     }
 
     #[test]
     fn it_names_at_most_three_folders_by_their_own_names() {
         let expected = |names: &str| {
             format!(
-                "macOS blocks access to: {names}. Press the button, find Toolcrab in the list and \
-                 allow it."
+                "macOS blocks access to: {names}. Press “Open System Settings”, find Toolcrab in \
+                 the list and allow it."
             )
         };
         assert_eq!(text(&["/u/Desktop"]), expected("Desktop"));

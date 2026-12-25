@@ -434,6 +434,8 @@ settings:
     launch_at_login: "Avvia al login"
     notifications: "Notifiche"
     notifications_why: "Mostra «Timer terminato» quando l’isola è disattivata."
+    folders: "File e cartelle"
+    folders_why: "La finestra di avvio non può cercare in: %{names}."
     allowed: "Consentito"
     allow: "Consenti"
     open_settings:
@@ -1960,7 +1962,7 @@ launcher:
     files_type: "Digita un nome per trovare un file"
     files_off: "La ricerca dei file è disattivata. Attivala nelle impostazioni."
     files_reading: "Lettura delle cartelle…"
-    files_refused: "macOS blocca l’accesso a: %{names}. Premi il pulsante, trova Toolcrab nell’elenco e consenti l’accesso."
+    files_refused: "macOS blocca l’accesso a: %{names}. Premi «Apri Impostazioni di Sistema», trova Toolcrab nell’elenco e consenti l’accesso."
     files_refused_more: "%{names} e %{number} in più"
     files_refused_skip: "Non cercare in queste cartelle"
     card_title: "Scegli le cartelle in cui cercare"

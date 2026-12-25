@@ -428,6 +428,8 @@ settings:
     launch_at_login: "Bei der Anmeldung starten"
     notifications: "Mitteilungen"
     notifications_why: "Zeigt „Timer fertig“, wenn die Island aus ist."
+    folders: "Dateien und Ordner"
+    folders_why: "Das Startfenster kann hier nicht suchen: %{names}."
     allowed: "Erlaubt"
     allow: "Erlauben"
     open_settings:
@@ -1910,7 +1912,7 @@ launcher:
     files_type: "Namen eingeben, um eine Datei zu finden"
     files_off: "Die Dateisuche ist aus. In den Einstellungen einschalten."
     files_reading: "Ordner werden gelesen …"
-    files_refused: "macOS blockiert den Zugriff auf: %{names}. Klicke auf die Taste, suche Toolcrab in der Liste und erlaube den Zugriff."
+    files_refused: "macOS blockiert den Zugriff auf: %{names}. Klicke auf „Systemeinstellungen öffnen“, suche Toolcrab in der Liste und erlaube den Zugriff."
     files_refused_more: "%{names} und %{number} mehr"
     files_refused_skip: "Diese Ordner nicht durchsuchen"
     card_title: "Ordner für die Suche auswählen"

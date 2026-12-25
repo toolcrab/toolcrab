@@ -309,6 +309,49 @@ fn a_folder_inside_a_guarded_one_goes_by_the_name_of_that_one(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn the_shell_gets_the_names_of_the_notice_while_a_folder_is_refused(cx: &mut TestAppContext) {
+    use crate::ui::contract::{LauncherUi, open_folder_access, refused_folder_names};
+    let mut rig = FileRig::open("launcher-refused-shell", &[], true, false, cx);
+    let names = |rig: &mut FileRig| rig.rig.window.read(refused_folder_names);
+    let documents = rig.dir.join("home/Documents");
+    rig.disk.set(|world| world.guarded = vec![documents]);
+    rig.refuse(&["Desktop"]);
+    assert_eq!(names(&mut rig), None, "no model");
+    let opened = |rig: &FileRig| rig.rig.system.get(|world| world.folder_access_opened);
+    rig.rig.window.read(open_folder_access);
+
+    let model = rig.rig.model.clone();
+    (rig.rig.window).update(|_, cx| cx.set_global(LauncherUi(model)));
+    for (refused, expected) in [
+        (vec!["Desktop"], "Desktop"),
+        (vec!["home/Documents/Work"], "Documents"),
+        (
+            vec!["home/Documents/Work", "disk", "home/Documents/Plans"],
+            "Documents, disk",
+        ),
+    ] {
+        rig.refuse(&refused);
+        assert_eq!(names(&mut rig).as_deref(), Some(expected));
+        let notice = rig.notice().expect("shown");
+        assert!(notice.contains(&format!(": {expected}. ")), "{notice}");
+    }
+    rig.rig.window.read(open_folder_access);
+    wait_for("the pane", || opened(&rig) == 1);
+
+    let docs = rig.dir.join("docs");
+    let work = rig.dir.join("home/Documents/Work");
+    rig.set(false, &[&work, &docs]);
+    rig.wait("the search is off", |rig| rig.refused() == 0);
+    assert_eq!(names(&mut rig), None, "off");
+    rig.set(true, &[&work, &docs]);
+    rig.wait("the refusal", |rig| rig.refused() == 1);
+    assert_eq!(names(&mut rig).as_deref(), Some("Documents"));
+    rig.set(true, &[&docs]);
+    rig.wait("none is refused", |rig| rig.refused() == 0);
+    assert_eq!(names(&mut rig), None, "none is refused");
+}
+
+#[gpui::test]
 fn the_second_button_takes_the_refused_folders_out_of_the_setting(cx: &mut TestAppContext) {
     let names = ["Desktop", "Documents"];
     for by_keyboard in [false, true] {
@@ -556,8 +599,8 @@ fn it_fits_in_every_language_width_and_layout(cx: &mut TestAppContext) {
                 assert!(!text.contains("launcher."), "{why}: {text}");
                 if locale == "en" {
                     let expected = "macOS blocks access to: Desktop, Documents, A folder with \
-                                    quite a long na… and 1 more. Press the button, find Toolcrab \
-                                    in the list and allow it.";
+                                    quite a long na… and 1 more. Press “Open System Settings”, \
+                                    find Toolcrab in the list and allow it.";
                     assert_eq!(text, expected, "{why}");
                 }
                 let lines = rig.lines();

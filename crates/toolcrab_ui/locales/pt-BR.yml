@@ -434,6 +434,8 @@ settings:
     launch_at_login: "Abrir ao iniciar sessão"
     notifications: "Notificações"
     notifications_why: "Mostra “Fim do timer” quando a ilha está desativada."
+    folders: "Arquivos e pastas"
+    folders_why: "O lançador não pode buscar em: %{names}."
     allowed: "Permitido"
     allow: "Permitir"
     open_settings:
@@ -1957,7 +1959,7 @@ launcher:
     files_type: "Digite um nome para encontrar um arquivo"
     files_off: "A busca de arquivos está desativada. Ative-a nas configurações."
     files_reading: "Lendo suas pastas…"
-    files_refused: "O macOS bloqueia o acesso a: %{names}. Clique no botão, encontre o Toolcrab na lista e permita o acesso."
+    files_refused: "O macOS bloqueia o acesso a: %{names}. Clique em “Abrir Ajustes do Sistema”, encontre o Toolcrab na lista e permita o acesso."
     files_refused_more: "%{names} e mais %{number}"
     files_refused_skip: "Não buscar nestas pastas"
     card_title: "Escolha as pastas para a busca"

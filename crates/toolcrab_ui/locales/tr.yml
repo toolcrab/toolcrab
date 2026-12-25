@@ -428,6 +428,8 @@ settings:
     launch_at_login: "Oturum açınca başlat"
     notifications: "Bildirimler"
     notifications_why: "Ada kapalıyken “Süre doldu” bildirimini gösterir."
+    folders: "Dosyalar ve klasörler"
+    folders_why: "Başlatıcı şuralarda arama yapamıyor: %{names}."
     allowed: "İzin verildi"
     allow: "İzin ver"
     open_settings:
@@ -1910,7 +1912,7 @@ launcher:
     files_type: "Dosya bulmak için bir ad yaz"
     files_off: "Dosya arama kapalı. Ayarlar’dan aç."
     files_reading: "Klasörlerin okunuyor…"
-    files_refused: "macOS şunlara erişimi engelliyor: %{names}. Düğmeye bas, listede Toolcrab'ı bul ve erişime izin ver."
+    files_refused: "macOS şunlara erişimi engelliyor: %{names}. “Sistem Ayarları’nı aç” düğmesine bas, listede Toolcrab'ı bul ve erişime izin ver."
     files_refused_more: "%{names} ve %{number} tane daha"
     files_refused_skip: "Bu klasörlerde arama yapma"
     card_title: "Aranacak klasörleri seç"
