@@ -59,13 +59,27 @@ fn offer(rig: &mut Rig, dir: Option<&Path>) {
     });
 }
 
-/// The section of [`Rig::ready`] in a window that shows the whole card for three folders.
+/// The section of [`Rig::ready`] in a window that shows the whole card for three folders: the
+/// user switched the search off before any was chosen.
 fn ready(name: &str, shown: Presentation, cx: &mut TestAppContext) -> Rig {
     let mut rig = Rig::ready(name, shown, cx);
     offer(&mut rig, Some(Path::new(ROOT)));
+    write(&mut rig, &[("files", json!(false))]);
     resize(&mut rig, 308.0);
     rig.click_chip(Filter::Files);
     rig
+}
+
+/// Makes `values` all that the config holds for the launcher.
+fn write(rig: &mut Rig, values: &[(&str, Value)]) {
+    let mut settings = Settings::default();
+    let specs = crate::settings();
+    for (key, value) in values {
+        let spec = specs.iter().find(|spec| spec.key == *key).unwrap();
+        setting::put(&mut settings, spec, value).unwrap();
+    }
+    rig.window
+        .update(|_, cx| cx.set_global(TestSettings(settings)));
 }
 
 /// Absolute on every OS, and not there.
@@ -318,23 +332,16 @@ fn with_an_empty_list_one_click_chooses_the_folders_and_the_refused_ones_are_nam
 }
 
 #[gpui::test]
-fn nothing_is_read_before_the_click_and_the_folders_are_after_it(cx: &mut TestAppContext) {
-    let mut rig = FileRig::open("launcher-card-read", &[("a", "Mail")], false, false, cx);
-    let dir = rig.dir.join("home");
-    for name in NAMES {
-        std::fs::create_dir_all(dir.join(name)).unwrap();
-    }
-    for name in NAMES {
-        std::fs::write(dir.join(name).join(format!("Report {name}.txt")), "").unwrap();
-    }
-    offer(&mut rig.rig, Some(&dir));
-    rig.rig
-        .window
-        .update(|_, cx| cx.set_global(TestSettings(Settings::default())));
+fn a_search_switched_off_stays_off_until_the_click_which_reads_the_folders(
+    cx: &mut TestAppContext,
+) {
+    let (mut rig, dir) = with_reports("launcher-card-read", cx);
+    write(&mut rig.rig, &[("files", json!(false))]);
     rig.disk.set(|world| world.stuck_walks = NAMES.to_vec());
-    let calls = |rig: &FileRig| rig.disk.get(|world| (world.looks, world.plans));
     let before = calls(&rig);
     rig.apply();
+    rig.rig.reopen();
+    assert!(stored(&mut rig.rig).is_empty());
     resize(&mut rig.rig, 308.0);
     rig.rig.click_chip(Filter::Files);
     rig.rig.window.simulate_input("report");
@@ -359,4 +366,94 @@ fn nothing_is_read_before_the_click_and_the_folders_are_after_it(cx: &mut TestAp
     rig.wait("the files of all folders, without a letter", |rig| {
         rig.titles().len() == NAMES.len()
     });
+}
+
+/// A section whose services run, with a config that says nothing of files; the folders `NAMES`,
+/// each with a report, are in the directory given back and offered.
+fn with_reports(name: &str, cx: &mut TestAppContext) -> (FileRig, PathBuf) {
+    let mut rig = FileRig::open(name, &[("a", "Mail")], false, false, cx);
+    let dir = rig.dir.join("home");
+    for name in NAMES {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        std::fs::write(dir.join(name).join(format!("Report {name}.txt")), "").unwrap();
+    }
+    offer(&mut rig.rig, Some(&dir));
+    write(&mut rig.rig, &[]);
+    rig.apply();
+    (rig, dir)
+}
+
+/// How often the disk was asked for the folders.
+fn calls(rig: &FileRig) -> (usize, usize) {
+    rig.disk.get(|world| (world.looks, world.plans))
+}
+
+#[gpui::test]
+fn the_first_opening_chooses_the_offered_folders_and_all_finds_their_files(
+    cx: &mut TestAppContext,
+) {
+    let (mut rig, dir) = with_reports("launcher-card-first", cx);
+    rig.settle_disk();
+    let before = calls(&rig);
+    rig.apply();
+    rig.settle_disk();
+    assert_eq!(rig.file_state(), FileState::NotSetUp);
+    assert!(stored(&mut rig.rig).is_empty(), "nothing before an opening");
+    assert_eq!(calls(&rig), before);
+
+    rig.rig.reopen();
+    assert_eq!(stored(&mut rig.rig), choice(&dir, &NAMES));
+    rig.apply();
+    rig.wait("the reading", |rig| rig.file_state() == FileState::Ready);
+    assert_eq!(rig.view(|view| view.filter), Filter::All);
+    rig.rig.window.simulate_input("report downloads");
+    rig.wait_titles(&["Report Downloads.txt"]);
+
+    rig.rig.reopen();
+    assert_eq!(stored(&mut rig.rig).len(), 2, "only once");
+}
+
+#[gpui::test]
+fn an_opening_leaves_what_the_user_wrote_and_an_unread_config(cx: &mut TestAppContext) {
+    let (mut rig, dir) = with_reports("launcher-card-written", cx);
+    let docs = json!([dir.join("docs")]);
+    let written: [&[(&str, Value)]; 4] = [
+        &[("files", json!(true)), ("folders", json!([]))],
+        &[("files", json!(false)), ("folders", docs)],
+        &[("files", json!(false))],
+        // It does not fit, so it reads as absent.
+        &[("folders", json!("/one path"))],
+    ];
+    for values in written {
+        write(&mut rig.rig, values);
+        rig.rig.reopen();
+        assert!(stored(&mut rig.rig).is_empty(), "{values:?}");
+    }
+    write(&mut rig.rig, &[]);
+    let set_unread = |rig: &mut FileRig, unread: fn(&App) -> bool| {
+        let window = &mut rig.rig.window;
+        window.update(|_, cx| cx.global_mut::<Host>().config_unread = unread);
+    };
+    set_unread(&mut rig, |_| true);
+    rig.rig.reopen();
+    assert!(stored(&mut rig.rig).is_empty(), "the config is not known");
+    set_unread(&mut rig, |_| false);
+    rig.rig.reopen();
+    assert_eq!(stored(&mut rig.rig), choice(&dir, &NAMES));
+}
+
+#[gpui::test]
+fn an_opening_with_nothing_offered_stores_nothing_and_a_later_one_tries_again(
+    cx: &mut TestAppContext,
+) {
+    let (mut rig, dir) = with_reports("launcher-card-nothing", cx);
+    offer(&mut rig.rig, None);
+    rig.rig.reopen();
+    assert!(stored(&mut rig.rig).is_empty());
+    assert_eq!(rig.file_state(), FileState::NotSetUp);
+    rig.rig.click_chip(Filter::Files);
+    assert!(has_card(&mut rig.rig));
+    offer(&mut rig.rig, Some(&dir));
+    rig.rig.reopen();
+    assert_eq!(stored(&mut rig.rig), choice(&dir, &NAMES));
 }

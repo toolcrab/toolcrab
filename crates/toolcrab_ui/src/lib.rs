@@ -268,17 +268,28 @@ pub fn line_width_in(
 /// The lines `text` takes in the font `window` draws with now at `size`, wrapped at `width`
 /// points; `usize::MAX` when it cannot be shaped.
 pub fn wrapped_lines(text: &str, size: Pixels, width: f32, window: &Window) -> usize {
+    let font = window.text_style().font();
+    wrapped_lines_in(text, font, size, width, window.text_system())
+}
+
+/// [`wrapped_lines`] in `font`, for a caller without a window.
+pub fn wrapped_lines_in(
+    text: &str,
+    font: gpui::Font,
+    size: Pixels,
+    width: f32,
+    text_system: &gpui::WindowTextSystem,
+) -> usize {
     let run = gpui::TextRun {
         len: text.len(),
-        font: window.text_style().font(),
+        font,
         color: gpui::white(),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
     let text = SharedString::from(text.to_string());
-    window
-        .text_system()
+    text_system
         .shape_text(text, size, &[run], Some(px(width.max(1.0))), None)
         .map_or(usize::MAX, |lines| {
             lines

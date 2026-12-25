@@ -366,7 +366,7 @@ pub enum StateLine {
 /// How far the search for files is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
-    /// The user has not chosen folders yet, not even none.
+    /// `launcher.folders` is absent or does not fit: no folder was chosen yet, not even none.
     NotSetUp,
     Off,
     /// On, but no folder is chosen.
@@ -880,9 +880,12 @@ pub fn refused_folders(before: &[PathBuf], folders: &[FolderStatus]) -> Vec<Path
     all
 }
 
-/// Whether the notice about `refused`, what [`refused_folders`] gave, shows above the files.
+/// Whether the notice about `refused`, what [`refused_folders`] gave, shows above the list:
+/// wherever files are listed, whatever the text.
 pub fn shows_refused(files: FileState, filter: Filter, refused: &[PathBuf]) -> bool {
-    !refused.is_empty() && shows_refresh(files, filter)
+    let lists_files = matches!(filter, Filter::All | Filter::Files);
+    let is_on = matches!(files, FileState::Reading | FileState::Ready);
+    !refused.is_empty() && lists_files && is_on
 }
 
 /// The tooltip of the button of [`shows_refresh`] and its name for assistive technology.
@@ -2162,12 +2165,13 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_about_refused_folders_shows_for_files_with_the_search_on() {
+    fn the_notice_about_refused_folders_shows_where_files_are_listed_with_the_search_on() {
         use FileState::*;
         let refused = [PathBuf::from("/a")];
         for filter in Filter::ALL {
             for files in [NotSetUp, Off, NoFolders, Reading, Ready] {
-                let expected = filter == Filter::Files && matches!(files, Reading | Ready);
+                let lists_files = matches!(filter, Filter::All | Filter::Files);
+                let expected = lists_files && matches!(files, Reading | Ready);
                 assert_eq!(shows_refused(files, filter, &refused), expected);
                 assert!(!shows_refused(files, filter, &[]));
             }

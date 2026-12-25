@@ -16,15 +16,15 @@ pre-release.
   colour, start a dictation, open a module and more. A click or Enter runs one; a switch such as
   Keep awake shows its state and leaves the list open. All, Apps, Actions and Files under the
   search field choose what is listed. Only you can run an action from the list, never an agent.
-- Launcher: it finds your files by name, in the folders you choose. This is off until you turn it
-  on: Files under the search field offers your Desktop, Documents and Downloads folders, also when
-  the search is on and the list of folders is empty. Settings → Launcher has the switch and the
-  list. The search reads the names, dates and sizes there, never what is in a file. All shows up to
+- Launcher: it finds your files by name. From the first time you open the launcher it searches the
+  names in your Desktop, Documents and Downloads folders; before that it reads no folder. Settings →
+  Launcher switches this off or changes the folders. When you empty the list, Files under the
+  search field offers the three folders again. The search reads the names, dates and sizes there, never what is in a file. All shows up to
   five files among the other matches, Files shows more. Agents cannot search your files or change
   the folders.
-- Launcher (macOS): when macOS does not let Toolcrab read one of the folders you chose, or Desktop,
-  Documents or Downloads inside one, Files names that folder above the list, with a button that
-  opens System Settings. Allow the access there and come back: the folder is read again by itself.
+- Launcher (macOS): when macOS does not let Toolcrab read one of the searched folders, or Desktop,
+  Documents or Downloads inside one, All and Files name that folder above the list, also before you
+  type, with a button that opens System Settings. Allow the access there and come back: the folder is read again by itself.
   Settings → Launcher names it too and has the same button.
 - Launcher: a click or Enter opens a file in its usual app. A program or a script is shown in its
   folder instead. The folder button on the row, or Cmd+Enter (Ctrl+Enter on Windows and Linux),

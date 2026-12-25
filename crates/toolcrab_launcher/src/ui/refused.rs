@@ -1,17 +1,18 @@
-//! The notice above the files that names the folders macOS does not let Toolcrab read, chosen ones
-//! and those below a chosen one, with a button to the place in the system's settings where the user
-//! allows it.
+//! The notice above the list, under All and Files, that names the folders macOS does not let
+//! Toolcrab read, chosen ones and those below a chosen one, with a button to the place in the
+//! system's settings where the user allows it.
 
 use std::path::PathBuf;
 
 use gpui::prelude::*;
-use gpui::{App, Context, ElementId, SharedString, Window, div, px};
+use gpui::{App, Context, ElementId, SharedString, Window, WindowTextSystem, div, px};
 use gpui_component::button::Button;
 use gpui_component::{ActiveTheme, v_flex};
 use toolcrab_ui::{i18n, key, tokens};
 
 use super::card::{self, BORDER, PADDING, TEXT_LINE};
-use super::{LauncherModel, LauncherSection, logic, shown_locale};
+use super::logic::{self, FileState, Filter};
+use super::{LauncherModel, LauncherSection, shown_locale};
 
 const BUTTON_HEIGHT: f32 = 28.0;
 /// The most folders that are named.
@@ -71,35 +72,55 @@ impl LauncherModel {
     pub(super) fn open_folder_access(&self) {
         self.launcher.open_folder_access();
     }
+
+    /// The text of the notice; `None` when it does not show for `files` and `filter`.
+    fn refused_text(&self, files: FileState, filter: Filter, cx: &App) -> Option<String> {
+        logic::shows_refused(files, filter, &self.refused)
+            .then(|| sentence(&self.refused, &shown_locale(cx)))
+    }
+
+    /// The lines of the notice in a section `width` points wide; 0 when it does not show. In the
+    /// theme's font, as `Root` draws, so it needs no window.
+    pub(super) fn refused_lines(
+        &self,
+        files: FileState,
+        filter: Filter,
+        width: f32,
+        text_system: &WindowTextSystem,
+        cx: &App,
+    ) -> usize {
+        self.refused_text(files, filter, cx).map_or(0, |text| {
+            let font = gpui::font(cx.theme().font_family.clone());
+            let (size, width) = (px(tokens::TEXT_BODY), width - 2.0 * (PADDING + BORDER));
+            match toolcrab_ui::wrapped_lines_in(&text, font, size, width, text_system) {
+                // It cannot be shaped: nothing of it shows then.
+                usize::MAX => 1,
+                lines => lines,
+            }
+        })
+    }
 }
 
 impl LauncherSection {
     /// The text of the notice; `None` while it does not show.
     pub(super) fn refused_text(&self, cx: &App) -> Option<String> {
-        let refused = &self.model.read(cx).refused;
-        logic::shows_refused(self.file_state, self.filter, refused)
-            .then(|| sentence(refused, &shown_locale(cx)))
+        let model = self.model.read(cx);
+        model.refused_text(self.file_state, self.filter, cx)
     }
 
     /// Counts the lines of the notice at the section's width. Holds the rows that it moves when
     /// other folders are refused than at the last call, unless the user did something since then
     /// that shows or hides it (`refused_seen` is `None`).
     pub(super) fn measure_refused(&mut self, window: &mut Window, cx: &App) {
-        let refused = &self.model.read(cx).refused;
-        let shown = match logic::shows_refused(self.file_state, self.filter, refused) {
-            true => refused.clone(),
+        let model = self.model.read(cx);
+        let (files, filter, width) = (self.file_state, self.filter, self.width.get());
+        let shown = match logic::shows_refused(files, filter, &model.refused) {
+            true => model.refused.clone(),
             false => Vec::new(),
         };
         let seen = self.refused_seen.replace(shown);
         let is_by_itself = seen.is_some() && seen != self.refused_seen;
-        let lines = self.refused_text(cx).map_or(0, |text| {
-            let width = self.width.get() - 2.0 * (PADDING + BORDER);
-            match toolcrab_ui::wrapped_lines(&text, px(tokens::TEXT_BODY), width, window) {
-                // It cannot be shaped: nothing of it shows then.
-                usize::MAX => 1,
-                lines => lines,
-            }
-        });
+        let lines = model.refused_lines(files, filter, width, window.text_system(), cx);
         if lines != self.refused_lines {
             self.refused_lines = lines;
             if is_by_itself && !self.tiles.is_empty() {

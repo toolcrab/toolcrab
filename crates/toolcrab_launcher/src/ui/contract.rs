@@ -80,6 +80,16 @@ fn apply_folders(cx: &mut App) {
     }
 }
 
+/// [`apply_folders`] after a change of the switch, which chooses the offered folders when it is
+/// turned on before the user chose any.
+fn apply_files(cx: &mut App) {
+    if let Some(ui) = cx.try_global::<LauncherUi>() {
+        let model = ui.0.clone();
+        super::card::take_offered(&model, cx);
+    }
+    apply_folders(cx);
+}
+
 impl HasUi for LauncherFeature {
     fn ui(&self) -> Rc<dyn FeatureUi> {
         Rc::new(LauncherFeatureUi {
@@ -278,7 +288,8 @@ impl FeatureUi for LauncherFeatureUi {
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         match key {
             "hotkey" => Some(toolcrab_ui::hotkeys::rebind),
-            "files" | "folders" => Some(apply_folders),
+            "files" => Some(apply_files),
+            "folders" => Some(apply_folders),
             "recent" => Some(|_| {}),
             _ => None,
         }
@@ -427,6 +438,65 @@ mod tests {
         cx.update(|cx| host::store("launcher.folders", serde_json::json!([]), cx));
         assert!(files.folders().is_empty());
         files.stop();
+    }
+
+    #[gpui::test]
+    fn the_switch_chooses_the_offered_folders_once_and_its_off_stays(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use toolcrab_platform::UserFolders;
+        use toolcrab_ui::testing::TestSettings;
+        cx.executor().allow_parking();
+        let root = std::env::temp_dir().join("toolcrab no such home");
+        let known = UserFolders {
+            desktop: Some(root.join("Desktop")),
+            documents: None,
+            downloads: Some(root.join("Downloads")),
+        };
+        let offered = Some(vec![root.join("Desktop"), root.join("Downloads")]);
+        let offer = |folders: &UserFolders, cx: &mut App| {
+            let model = model(cx).clone();
+            model.update(cx, |model, _| model.offer_folders(folders));
+        };
+        let open = |cx: &mut App| {
+            let model = model(cx).clone();
+            crate::ui::card::take_offered(&model, cx);
+        };
+        let turn = |on: bool, cx: &mut App| {
+            host::store("launcher.files", serde_json::json!(on), cx);
+        };
+        let now = |cx: &App| {
+            let settings = host::section::<LauncherSettings>(cx, ID);
+            (settings.files, settings.folders)
+        };
+        cx.update(|cx| {
+            let mut on = Settings::default();
+            on.set_key(ID, "files", true);
+            cx.set_global(TestSettings(on));
+            cx.set_global(folders::tests::storing_host());
+            LauncherFeature::default().ui().install(cx);
+            offer(&known, cx);
+            assert_eq!(now(cx), (true, None), "a start stores nothing");
+
+            cx.set_global(TestSettings(Settings::default()));
+            turn(true, cx);
+            assert_eq!(now(cx), (true, offered.clone()));
+            turn(false, cx);
+            open(cx);
+            assert_eq!(now(cx), (false, offered.clone()));
+
+            // Nothing was offered while the user turned the switch.
+            cx.set_global(TestSettings(Settings::default()));
+            offer(&UserFolders::default(), cx);
+            turn(true, cx);
+            assert_eq!(now(cx), (true, None));
+            turn(false, cx);
+            offer(&known, cx);
+            open(cx);
+            assert_eq!(now(cx), (false, None), "switched off by the user");
+            turn(true, cx);
+            assert_eq!(now(cx), (true, offered.clone()));
+        });
     }
 
     #[gpui::test]

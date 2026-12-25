@@ -142,12 +142,17 @@ pinned = []                    # the ids of the text actions shown as buttons (t
 hotkey = "ctrl+opt+cmd+a"      # opens or closes the launcher window in the centre
                                # of the screen; none by default
 files = false                  # search the names of the files in the folders below; while
-                               # it is off (the default) no folder is read
+                               # it is off no folder is read. Absent (the default): off until
+                               # the launcher is first opened, which turns it on. An opening
+                               # never turns on a written false
 folders = ["/Users/me/Documents"]   # those folders, as absolute paths, with the folders
                                # inside them; a network disk inside one needs an entry of
-                               # its own. Absent (the default): nothing is searched, also
-                               # with files = true, and Files in the launcher offers your
-                               # own folders. A removed one takes the opened files in it
+                               # its own. Absent (the default): the next opening of the
+                               # launcher writes your Desktop, Documents and Downloads
+                               # folders here, unless files = false is written; until then
+                               # nothing is searched. [] searches nothing, and with
+                               # files = true Files in the launcher offers those three
+                               # folders. A removed one takes the opened files in it
                                # out of launcher/usage.json: at once, or when the launcher is
                                # turned on again. One removed while the app is closed (or
                                # with the launcher off until the app closes) does so only

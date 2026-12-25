@@ -59,10 +59,11 @@ Copies an app marks as concealed or transient (a password manager, for example) 
 saved, and a likely password Toolcrab copies back is marked concealed too, so other clipboard
 managers skip it.
 
-**Files in the launcher.** The file search is off by default. Until you choose folders, Files in the
-launcher offers your Desktop, Documents and Downloads folders; Settings → Launcher has the switch
-and the list. The search reads the names, dates and sizes of what is in them, never the content, and
-downloads nothing from the cloud. That list is kept in memory only; Toolcrab stores just which files
+**Files in the launcher.** From the first time you open the launcher, it searches the names of the
+files in your Desktop, Documents and Downloads folders; before that it reads no folder. macOS may
+ask you about each of the three then. Settings → Launcher switches the search off or changes the
+folders, and an opening never undoes that. The search reads the names, dates and sizes of what is
+in them, never the content, and downloads nothing from the cloud. That list is kept in memory only; Toolcrab stores just which files
 you opened from the launcher (at most 500), how often and when last, to put them higher and to offer
 them again. A click or Enter opens a file; one that could run something is shown in its folder
 instead. The best match stands on top, the others under headings by time; a click on a heading, or
@@ -250,7 +251,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |
-| macOS | Files & Folders | the launcher's file search, asked when a chosen folder that macOS protects (Desktop, Documents, Downloads, another disk) is first read | the files in that folder are not found; Files in the launcher and Settings → Launcher name the folder, also one inside a folder you chose, with a button to this pane |
+| macOS | Files & Folders | the launcher's file search, asked when a searched folder that macOS protects (Desktop, Documents, Downloads, another disk) is first read, for the first three at the first opening of the launcher | the files in that folder are not found; the launcher (under All and Files) and Settings → Launcher name the folder, also one inside a folder you chose, with a button to this pane |
 | Linux | desktop portal (asked once) | pasting into other apps, hotkeys | those are off |
 | Linux | the desktop's screenshot portal | picking a colour | a refused pick changes nothing and a notice says why |
 | Linux | the desktop's startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
@@ -264,7 +265,7 @@ permission shows the system's prompt while the system can still show one, and ot
 that permission's pane; a permission you grant there shows in Toolcrab within a second,
 without a restart. The General page's Permissions group lists every permission the features
 you turned on need, and the island warns about each one that is missing; only Files & Folders is
-not among them: Files in the launcher and Settings → Launcher name each folder macOS refuses:
+not among them: the launcher and Settings → Launcher name each folder macOS refuses:
 one you chose, or Desktop, Documents or Downloads inside one you chose.
 Everything else needs no permission.
 

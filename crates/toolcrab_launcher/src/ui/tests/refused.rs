@@ -91,6 +91,16 @@ impl FileRig {
             .read(|cx| model.read(cx).refresh_refused_folders());
     }
 
+    /// The rows stand under `notice`, and the section's height ends with them.
+    #[track_caller]
+    fn assert_height_counts(&mut self, notice: Bounds<Pixels>) {
+        let (height, rows) = self.view(|view| {
+            let rows = logic::rows_height(view.rows.keys(), view.layout);
+            (view.height(), rows)
+        });
+        assert_eq!(notice.bottom() + px(tokens::GAP + rows), px(height));
+    }
+
     fn lines(&mut self) -> usize {
         self.view(|view| view.refused_lines)
     }
@@ -126,7 +136,7 @@ impl FileRig {
 }
 
 #[gpui::test]
-fn it_shows_under_files_only_and_goes_when_the_user_comes_back_with_the_access(
+fn it_shows_under_all_and_files_and_goes_when_the_user_comes_back_with_the_access(
     cx: &mut TestAppContext,
 ) {
     let mut rig = FileRig::open("launcher-refused", &[("a", "Mail")], true, false, cx);
@@ -139,7 +149,7 @@ fn it_shows_under_files_only_and_goes_when_the_user_comes_back_with_the_access(
     assert_eq!(rig.looks(), looks, "nothing is refused, so nothing is read");
 
     rig.refuse(&["Desktop", "Documents"]);
-    for filter in [Filter::All, Filter::Apps, Filter::Actions] {
+    for filter in [Filter::Apps, Filter::Actions] {
         rig.rig.click_chip(filter);
         assert_eq!(
             (rig.notice(), rig.bounds(NOTICE)),
@@ -147,10 +157,12 @@ fn it_shows_under_files_only_and_goes_when_the_user_comes_back_with_the_access(
             "{filter:?}"
         );
     }
-    rig.rig.click_chip(Filter::Files);
-    let text = rig.notice().expect("shown");
-    assert!(text.contains(": Desktop, Documents. "), "{text}");
-    assert!(rig.bounds(NOTICE).is_some());
+    for filter in [Filter::All, Filter::Files] {
+        rig.rig.click_chip(filter);
+        let text = rig.notice().expect("shown");
+        assert!(text.contains(": Desktop, Documents. "), "{text}");
+        assert!(rig.bounds(NOTICE).is_some(), "{filter:?}");
+    }
 
     std::fs::write(rig.dir.join("Desktop").join("Budget.txt"), "").unwrap();
     rig.rig.window.simulate_input("budget");
@@ -317,12 +329,7 @@ fn it_fits_in_every_language_width_and_layout(cx: &mut TestAppContext) {
                 assert!(button.bottom() < notice.bottom(), "{why}");
                 assert_eq!((notice.left(), notice.right()), (px(0.0), px(width)));
 
-                let (height, rows) = rig.view(|view| {
-                    let rows = logic::rows_height(view.rows.keys(), view.layout);
-                    (view.height(), rows)
-                });
-                let list = notice.bottom() + px(tokens::GAP);
-                assert_eq!(list + px(rows), px(height), "{why}: the height counts it");
+                rig.assert_height_counts(notice);
             }
         }
     }
@@ -361,12 +368,24 @@ fn no_row_is_held_when_the_user_shows_hides_or_wraps_the_notice(cx: &mut TestApp
     rig.redraw();
     assert!((1..narrow).contains(&rig.lines()));
     assert!(!rig.holds_every(), "a resize");
-    rig.rig.click_chip(Filter::All);
+    let wide = rig.lines();
+    rig.rig.click_chip(Filter::Apps);
     assert_eq!((rig.lines(), rig.holds_every()), (0, false), "it goes");
-    rig.rig.click_chip(Filter::Files);
-    assert!(rig.lines() > 0 && !rig.holds_every(), "it comes");
+    for filter in [Filter::Files, Filter::All, Filter::Files] {
+        rig.rig.click_chip(filter);
+        assert_eq!(
+            (rig.lines(), rig.holds_every()),
+            (wide, false),
+            "{filter:?}"
+        );
+    }
+    rig.rig.click_chip(Filter::Apps);
     rig.rig.reopen();
-    assert_eq!((rig.lines(), rig.holds_every()), (0, false), "an opening");
+    assert_eq!(
+        (rig.lines(), rig.holds_every()),
+        (wide, false),
+        "an opening"
+    );
     // The access came while the section was away.
     rig.rig.click_chip(Filter::Files);
     rig.surface_away(|rig| {
@@ -375,6 +394,88 @@ fn no_row_is_held_when_the_user_shows_hides_or_wraps_the_notice(cx: &mut TestApp
         rig.wait("the folders are read", |rig| rig.refused() == 0);
     });
     assert_eq!((rig.lines(), rig.holds_every()), (0, false), "a late look");
+}
+
+#[gpui::test]
+fn under_all_it_stands_above_the_list_and_the_height_counts_it(cx: &mut TestAppContext) {
+    for (shown, width) in [
+        (Presentation::Popover, 308.0),
+        (Presentation::Centre, 616.0),
+    ] {
+        let name = format!("launcher-refused-all-{shown:?}");
+        let mut rig = FileRig::open_as(&name, &[("a", "Mail")], true, false, shown, cx);
+        rig.refuse(&["Desktop", "Documents"]);
+        rig.rig.window.simulate_resize(size(px(width), px(800.0)));
+        rig.rig.window.run_until_parked();
+        rig.redraw();
+        let blank = rig.bounds(NOTICE).expect("with a blank field");
+        rig.assert_height_counts(blank);
+        let chip_rows = rig.view(|view| view.chip_rows);
+        let layout = Layout::of(shown);
+        let model = rig.rig.model.clone();
+        let window = &mut rig.rig.window;
+        let first = window.read(|cx| model.read(cx).first_height(layout, width, cx));
+        assert_eq!(first, rig.rig.height(), "{shown:?}: before the view exists");
+        let unseen = rig.rig.window.update(|window, cx| {
+            let close: CloseSection = Rc::new(|_, _| {});
+            let new = cx.new(|cx| LauncherSection::new(model, close, shown, window, cx));
+            new.read(cx).refused_lines
+        });
+        assert!(unseen > 0, "{shown:?}: before the view is drawn");
+        // It came by itself a moment ago.
+        rig.rig.advance(OPEN_GUARD);
+
+        rig.rig.click_chip(Filter::Files);
+        // The refresh button after the chips takes a row of its own in the narrow section.
+        let rows = rig.view(|view| view.chip_rows) - chip_rows;
+        assert_eq!(rows, usize::from(shown == Presentation::Popover));
+        let mut under_files = blank;
+        under_files.origin.y += px(rows as f32 * (logic::CHIP_HEIGHT + tokens::GAP));
+        assert_eq!(rig.bounds(NOTICE), Some(under_files), "{shown:?}: Files");
+        assert!(!rig.holds_every());
+        rig.rig.click_chip(Filter::All);
+        assert_eq!(rig.bounds(NOTICE), Some(blank), "{shown:?}: All again");
+        assert!(!rig.holds_every());
+
+        rig.rig.window.simulate_input("report");
+        rig.wait("the files", |rig| rig.titles().len() == 2);
+        assert_eq!(rig.bounds(NOTICE), Some(blank), "{shown:?}: a text");
+        rig.assert_height_counts(blank);
+    }
+}
+
+#[gpui::test]
+fn under_all_the_rows_are_held_when_it_comes_or_goes_by_itself(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-refused-all-hold", &[], true, false, cx);
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| rig.titles().len() == 2);
+    rig.rig.advance(OPEN_GUARD);
+    assert!(!rig.holds_every());
+    rig.refuse(&["Desktop"]);
+    assert!(rig.lines() > 0 && rig.holds_every(), "it comes");
+    rig.rig.advance(OPEN_GUARD);
+    assert!(!rig.holds_every());
+    rig.disk.set(|world| world.unusable.clear());
+    rig.leave_and_return();
+    rig.wait("the notice goes", |rig| rig.lines() == 0);
+    assert!(rig.holds_every(), "it goes");
+}
+
+#[gpui::test]
+fn under_all_the_keyboard_reaches_its_button_and_goes_back_to_the_field(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-refused-all-keys", &[], true, false, cx);
+    rig.refuse(&["Desktop"]);
+    let to_button = "tab ".repeat(Filter::ALL.len() + 1);
+    rig.rig.keys(&format!("{to_button}enter"));
+    let system = rig.rig.system.clone();
+    wait_for("Enter", || {
+        system.get(|world| world.folder_access_opened) == 1
+    });
+    assert!(!rig.rig.field_focused());
+    rig.disk.set(|world| world.unusable.clear());
+    rig.leave_and_return();
+    rig.wait("the notice goes", |rig| rig.bounds(NOTICE).is_none());
+    assert!(rig.rig.field_focused());
 }
 
 #[gpui::test]

@@ -1,5 +1,6 @@
-//! The card of the file search while no folder is chosen: it offers the user's own folders with
-//! check marks, and one button chooses them. Until that click nothing is stored and no folder is
+//! The user's own folders for the file search. The first opening of the launcher chooses them all
+//! (`take_offered`). While none is chosen, as after the user removed them, a card offers them with
+//! check marks, and one button chooses them; until that click nothing is stored and no folder is
 //! listed. On Linux the system is asked at each start whether a folder exists that `user-dirs.dirs`
 //! does not name.
 
@@ -7,7 +8,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, FontWeight, SharedString, Window, div, px};
+use gpui::{AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Disableable, v_flex};
@@ -18,7 +19,7 @@ use toolcrab_ui::{host, i18n, key, tokens};
 use super::folders::with_added;
 use super::logic::{self, Row};
 use super::{LauncherModel, LauncherSection, shown_locale};
-use crate::ID;
+use crate::{ID, LauncherSettings};
 
 pub(super) const PADDING: f32 = 12.0;
 pub(super) const BORDER: f32 = 1.0;
@@ -213,9 +214,27 @@ fn folders_to_store(section: &LauncherSection, cx: &App) -> Option<Vec<PathBuf>>
     with_added(&[], section.checked_folders(cx))
 }
 
-/// The folders first: the search must not be on without them. At once, as the system's question
-/// about the first folder may close the section.
+/// Chooses the folders `model` offers and turns the file search on, unless the user has decided
+/// either: `launcher.folders` is in the config, whatever it holds, or `launcher.files` is there and
+/// off. For an opening of the launcher and for the switch; the system may ask the user about each
+/// folder then.
+pub(super) fn take_offered(model: &Entity<LauncherModel>, cx: &mut App) {
+    let settings = host::settings(cx);
+    let is_off = settings.has_key(ID, "files") && !host::section::<LauncherSettings>(cx, ID).files;
+    if is_off || settings.has_key(ID, "folders") {
+        return;
+    }
+    if let Some(folders) = with_added(&[], model.read(cx).offered.clone()) {
+        store(folders, cx);
+    }
+}
+
+/// The folders first: the card must not turn the search on without them. At once, as the system's
+/// question about the first folder may close the section.
 fn store(folders: Vec<PathBuf>, cx: &mut App) {
     host::store("launcher.folders", json!(folders), cx);
-    host::store("launcher.files", json!(true), cx);
+    // Refused by the host: the switch would ask for them again, without end.
+    if host::settings(cx).has_key(ID, "folders") {
+        host::store("launcher.files", json!(true), cx);
+    }
 }

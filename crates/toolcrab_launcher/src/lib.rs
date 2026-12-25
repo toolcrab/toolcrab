@@ -36,7 +36,8 @@ pub struct LauncherSettings {
     /// System-wide hotkey that opens or closes the launcher window, e.g. `"ctrl+opt+cmd+a"`; empty
     /// (the default) for none.
     pub hotkey: String,
-    /// Whether the files in `folders` are searched; until then no folder is read.
+    /// Whether the files in `folders` are searched; while off, no folder is read. The first opening
+    /// of the launcher turns it on, unless the config has it as off.
     pub files: bool,
     /// The folders whose files are searched, as absolute paths. `None` when the key is absent or
     /// does not fit, which does not mean that the user removed them all.

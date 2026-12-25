@@ -689,10 +689,15 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   (`leave_drag`). When no window is left to end it in, `LauncherModel::left_drag` keeps it for the
   next section that opens (`end_old_drags`). The drag of another view and one that the system owns
   go on.
-- **Choosing folders.** While `[launcher] folders` is absent, or empty with the search on, Files
-  shows a card (`ui/card.rs`) with the user's Desktop, Documents and Downloads folders. Until its
-  button is pressed nothing is stored and no folder is read; then it stores the checked folders
-  first and `files` after them, so the card never turns the search on without folders. The Settings
+- **Choosing folders.** Each opening of the launcher, in any window, calls `take_offered`
+  (`ui/card.rs`): while `[launcher] folders` is not in the config, and `files` is not there as off,
+  it stores the user's Desktop, Documents and Downloads folders and then `files = true`. A start of
+  the app does not, nor does an opening while the config file could not be read. The switch in
+  Settings does the same when it is turned on. So a search the user switched off stays off, and a
+  list the user emptied stays empty. When the system names none of these folders nothing is stored
+  and the next opening tries again. While the list is absent, or empty with the search on, Files
+  shows a card with the same folders. Until its button is pressed it stores nothing and no folder
+  is read; then it stores the checked folders first and `files` after them. The Settings
   page (`ui/folders.rs`) has the switch, each folder with its state, a Stop for a first reading, Add
   folder, remove and Refresh.
 - **Fresh files.** The folders are not watched. Each time the section shows, `Files::refresh` reads
@@ -701,10 +706,11 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one
   after the chips spins and does nothing meanwhile. While a folder is in its first reading and
   nothing matches, Files says that the folders are being read.
-- **Refused folders** (`ui/refused.rs`). Under Files a notice above the list names the folders macOS
-  does not let Toolcrab read and opens System Settings. When the section's window becomes active
-  again while a folder is refused or in its first reading, which tells its refusals only at its
-  end, `Files::refresh` runs as at an opening. The notice stays while a refused folder is read
+- **Refused folders** (`ui/refused.rs`). Under All and Files, whatever the text, a notice above the
+  list names the folders macOS does not let Toolcrab read and opens System Settings. The height a
+  section asks for before it is drawn counts it (`LauncherModel::refused_lines`). When the
+  section's window becomes active again while a folder is refused or in its first reading, which
+  tells its refusals only at its end, `Files::refresh` runs as at an opening. The notice stays while a refused folder is read
   again, so nothing moves under a click that activates the window. When it comes, goes or
   changes its height by itself, the rows are held as after a change of the list. The main window
   asks for the same reading while it has no section of the launcher, for the Settings page, whose

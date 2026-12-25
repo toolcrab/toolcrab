@@ -146,7 +146,10 @@ impl Global for Runs {}
 fn app(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_component::init(cx);
-        crate::settings::store_for_test(cx, Settings::default());
+        let mut settings = Settings::default();
+        // Else an opening would search the real folders of the user who runs the tests.
+        settings.set_key(ID, "files", false);
+        crate::settings::store_for_test(cx, settings);
         cx.set_global(Runs(true));
         cx.set_global(Host {
             settings: crate::settings::get,

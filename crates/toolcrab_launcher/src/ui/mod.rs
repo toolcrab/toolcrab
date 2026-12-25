@@ -166,7 +166,7 @@ pub struct LauncherModel {
     readings: u64,
     /// `Files::index` as last looked at, also after a reading that no state shows.
     index: Weak<FileIndex>,
-    /// What the card of `card.rs` offers to search; none until `offer_folders`.
+    /// The user's own folders, which `card.rs` offers to search; none until `offer_folders`.
     offered: Vec<std::path::PathBuf>,
     /// Whether the last try to open the system's folder window failed.
     picker_failed: bool,
@@ -379,9 +379,11 @@ impl LauncherModel {
         let tiles = logic::tiles(&snapshot, &actions, &files, &snapshot.usage, &asked, now);
         let state = logic::state_line(&snapshot, FileState::Ready, &asked, tiles.len());
         let rows = logic::rows(&tiles, layout.columns(width), state);
-        let widths = chip_widths(&WindowTextSystem::new(cx.text_system().clone()), cx);
-        let chip_rows = logic::chip_rows(&widths, tokens::GAP, width);
-        logic::section_height(&rows, layout, chip_rows, false, false, 0)
+        let text_system = WindowTextSystem::new(cx.text_system().clone());
+        let chip_rows = logic::chip_rows(&chip_widths(&text_system, cx), tokens::GAP, width);
+        let refused =
+            self.refused_lines(self.file_state(cx), asked.filter, width, &text_system, cx);
+        logic::section_height(&rows, layout, chip_rows, false, false, 0) + refused::room(refused)
     }
 
     /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
@@ -625,6 +627,13 @@ impl LauncherSection {
         let width = host::expected_width(cx, presentation, None);
         let layout = Layout::of(presentation);
         let widths = chip_widths(window.text_system(), cx);
+        let refused_lines = model.read(cx).refused_lines(
+            file_state,
+            Filter::default(),
+            width,
+            window.text_system(),
+            cx,
+        );
         let mut section = Self {
             model,
             close,
@@ -646,7 +655,7 @@ impl LauncherSection {
             has_first_reading: false,
             readings: 0,
             card: card::Card::default(),
-            refused_lines: 0,
+            refused_lines,
             refused_seen: None,
             refused_focus: cx.focus_handle(),
             picture: Default::default(),
@@ -1439,6 +1448,14 @@ impl Render for LauncherSection {
         if self.shown.replace(shown.entity_id()) != Some(shown.entity_id()) {
             self.model.read(cx).launcher.refresh();
             self.model.read(cx).refresh_old_folders();
+            // Stored outside of an update of the view: the host may look at any section.
+            let model = self.model.clone();
+            cx.defer(move |cx| {
+                // Else the settings in use are not the user's.
+                if !host::config_unread(cx) {
+                    card::take_offered(&model, cx);
+                }
+            });
             self.filter = Filter::default();
             self.refused_seen = None;
             self.read_field(cx);
