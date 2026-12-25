@@ -20,8 +20,8 @@ use toolcrab_platform::utc_offset;
 use toolcrab_ui::{Lucide, Presentation, host, i18n, key, labelled_icon_button, t, tokens};
 
 use super::logic::{
-    self, Asked, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Filter, Layout, Row,
-    Tile, TileKind,
+    self, Asked, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Filter, Group, Layout,
+    Row, Tile, TileKind,
 };
 use super::strip::{self, Bar};
 use super::times::{self, Name, Named, Period, Times};
@@ -930,6 +930,7 @@ impl LauncherSection {
     /// stretch of time that the text names become the wanted ones.
     pub(super) fn ask_files(&mut self, cx: &App) {
         self.follow_offer(cx);
+        self.asked_index = self.model.read(cx).index.clone();
         let times = Times::at(self.model.read(cx).launcher.unix_now(), utc_offset);
         // On another day the same words, and the same name of a period, mean another time.
         let is_same_day = times.today() == self.answer.times.today();
@@ -962,7 +963,6 @@ impl LauncherSection {
             self.answer.newest = model.ask_files(&asked.name, spans, wanted, kind, between);
         } else if self.wants_recent() {
             let model = self.model.read(cx);
-            self.recent_index = model.index.clone();
             self.newest_recent = model.ask_recent_files();
         }
     }
@@ -1012,18 +1012,19 @@ impl LauncherSection {
     /// the files are asked for again unless some are shown. When a reading the user waited for
     /// ended, or the first one of a folder, those of a text are asked for in any case: files may be
     /// new, and the answer that came with the first of several folders lacks those of the others.
-    /// The files to go on with are asked for again with each new index, also after a reading that
-    /// nothing shows or without a folder that was removed: a blank text has no next letter that
-    /// would ask. Files are asked for too on a new day when they stand under times or the text
-    /// names a stretch of time, when the search was turned off while those of one time or one mass
-    /// were listed, which both lead back to all times or to that stretch, and when files to go on
-    /// with may be offered again.
+    /// All are asked for again with each new index, also after a reading that nothing shows or
+    /// without a folder that was removed. Files are asked for too on a new day when they stand
+    /// under times or the text names a stretch of time, when the search was turned off while those
+    /// of one time or one mass were listed, which both lead back to all times or to that stretch,
+    /// and when files to go on with may be offered again.
     pub(super) fn follow_file_state(&mut self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let (state, readings) = (model.file_state(cx), model.readings);
         let has_first_reading = model.has_first_reading();
         let changed = state != self.file_state;
-        let line_changed = changed || has_first_reading != self.has_first_reading;
+        let has_looked = self.is_looking_again && !model.is_looking_again;
+        self.is_looking_again &= !has_looked;
+        let line_changed = changed || has_looked || has_first_reading != self.has_first_reading;
         let ended = readings != self.readings;
         (self.file_state, self.readings) = (state, readings);
         self.has_first_reading = has_first_reading;
@@ -1045,9 +1046,10 @@ impl LauncherSection {
         if is_off {
             (self.answer.only, self.answer.mass) = (None, None);
         }
+        let is_new_index = !Weak::ptr_eq(&self.model.read(cx).index, &self.asked_index);
         let is_new = match self.wants_recent() {
-            true => !Weak::ptr_eq(&self.model.read(cx).index, &self.recent_index),
-            false => ended,
+            true => is_new_index,
+            false => ended || answers && self.asked.asks_files() && is_new_index,
         };
         let is_offered = offer_changed && self.wants_recent();
         let is_without = changed && !self.tiles.iter().any(is_file);
@@ -1064,6 +1066,30 @@ impl LauncherSection {
             self.lay_out();
         }
         line_changed || is_withdrawn
+    }
+
+    /// Whether the answer for the text lists no file and the folders were not looked at again for
+    /// that yet. Not while a reading the user waits for runs, which may bring files itself.
+    pub(super) fn wants_look(&self) -> bool {
+        self.looked_at.is_none()
+            && self.file_state == FileState::Ready
+            && !self.has_first_reading
+            && self.asked.asks_files()
+            && self.answer.is_for(&self.asked.name)
+            && !self.tiles.iter().any(|tile| tile.group == Group::Files)
+    }
+
+    /// Has the folders looked at again when [`Self::wants_look`]; true when the line changed.
+    pub(super) fn look_again(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.wants_look() {
+            return false;
+        }
+        self.looked_at = Some(cx.background_executor().now());
+        self.is_looking_again = self.model.update(cx, |model, _| model.look_again());
+        if !self.is_looking_again {
+            self.lay_out();
+        }
+        !self.is_looking_again
     }
 }
 

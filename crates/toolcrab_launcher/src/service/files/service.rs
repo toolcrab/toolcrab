@@ -18,6 +18,9 @@ pub const FRESH: Duration = Duration::from_secs(5 * 60);
 /// [`Files::refresh`] always reads a folder again that took less than this.
 pub const QUICK: Duration = Duration::from_millis(300);
 
+/// [`Files::look_again`] reads a folder again when the last time was longer ago than this.
+pub const JUST_READ: Duration = Duration::from_secs(10);
+
 /// The least time between two signals about the progress of one reading.
 const PROGRESS: Duration = Duration::from_millis(250);
 
@@ -186,8 +189,16 @@ impl Folder {
         self.device = None;
     }
 
-    /// Whether to read it now that it can be used.
-    fn is_due(&self, index: &FileIndex, room: usize, now: SystemTime, quick: Duration) -> bool {
+    /// Whether to read it now that it can be used. One that is `Ready` is when it was read longer
+    /// than `fresh` ago or that took less than `quick`.
+    fn is_due(
+        &self,
+        index: &FileIndex,
+        room: usize,
+        now: SystemTime,
+        fresh: Duration,
+        quick: Duration,
+    ) -> bool {
         match self.state {
             FolderState::Stopped => return false,
             FolderState::Ready => {}
@@ -202,9 +213,29 @@ impl Folder {
         // From the future: the clock was moved back, so the age is unknown.
         let is_old = now
             .duration_since(walked.at)
-            .map_or(true, |age| age > FRESH);
+            .map_or(true, |age| age > fresh);
         has_new_room || is_old || walked.took < quick || walked.has_grant
     }
+}
+
+/// What a look at the folders is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// [`Files::refresh`], and what else is not for `Again` alone.
+    Refresh,
+    /// [`Files::look_again`]: that a folder is quick to read is no reason to read it.
+    Again,
+}
+
+/// What a section of the launcher follows, all of one moment.
+pub struct Seen {
+    /// [`Files::folders`].
+    pub folders: Vec<FolderStatus>,
+    /// [`Files::index`] for the UI thread, which must not come to hold the last `Arc`: freeing a
+    /// large index takes long.
+    pub index: Weak<FileIndex>,
+    /// Whether what [`Files::look_again`] asked for has not ended.
+    pub is_looking_again: bool,
 }
 
 /// A folder whose turn to be read comes.
@@ -255,7 +286,9 @@ struct Inner {
     folders: Vec<Folder>,
     index: Arc<FileIndex>,
     /// The folders are to be looked at.
-    asked: bool,
+    asked: Option<Ask>,
+    /// From [`Files::look_again`] until the worker has nothing left to do; never without a worker.
+    is_looking_again: bool,
     queue: VecDeque<Queued>,
     /// Taken away by whoever cancels the walk, so its result changes nothing.
     current: Option<Current>,
@@ -446,14 +479,8 @@ impl Files {
         lock(&self.inner).index.clone()
     }
 
-    /// [`Files::index`] for the UI thread, which must not come to hold the last `Arc`: freeing a
-    /// large index takes long.
-    pub fn index_weak(&self) -> Weak<FileIndex> {
-        Arc::downgrade(&lock(&self.inner).index)
-    }
-
     /// The part of the index that holds the files at and under `path`, weak as in
-    /// [`Files::index_weak`]; one without a part when no folder that was read is around it.
+    /// [`Seen::index`]; one without a part when no folder that was read is around it.
     pub(crate) fn part_around(&self, path: &Path) -> Weak<RootFiles> {
         let inner = lock(&self.inner);
         // A chosen folder inside another one has a part of its own only when the walk of the
@@ -467,7 +494,20 @@ impl Files {
 
     /// One for each chosen folder, in the given order; none while the search for files is off.
     pub fn folders(&self) -> Vec<FolderStatus> {
+        Self::statuses(&lock(&self.inner))
+    }
+
+    /// The folders, the index and whether a second look runs, taken under one lock.
+    pub fn seen(&self) -> Seen {
         let inner = lock(&self.inner);
+        Seen {
+            folders: Self::statuses(&inner),
+            index: Arc::downgrade(&inner.index),
+            is_looking_again: inner.is_looking_again,
+        }
+    }
+
+    fn statuses(inner: &Inner) -> Vec<FolderStatus> {
         let status = |folder: &Folder| {
             let part = match folder.read_with() {
                 Some(_) => None,
@@ -530,9 +570,9 @@ impl Files {
         answered.recv_timeout(self.silence).unwrap_or(false)
     }
 
-    /// Sets the one callback that runs when [`Files::index`] or [`Files::folders`] changed, on the
-    /// worker thread or on that of the caller who changed it. While a folder shows as `Reading`,
-    /// at most four times a second for its count.
+    /// Sets the one callback that runs when a part of [`Files::seen`] changed, on the worker thread or
+    /// on that of the caller who changed it. While a folder shows as `Reading`, at most four times a
+    /// second for its count.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *lock(&self.on_change) = Some(Arc::new(callback));
     }
@@ -595,7 +635,7 @@ impl Files {
             if (inner.current.as_ref()).is_some_and(|current| !chosen.contains(&current.chosen)) {
                 inner.cancel_current();
             }
-            inner.asked = !chosen.is_empty();
+            inner.asked = (!chosen.is_empty()).then_some(Ask::Refresh);
             self.wake(&mut inner);
         }
         self.notify();
@@ -606,8 +646,22 @@ impl Files {
     /// whose reading the user stopped stays as it is.
     pub fn refresh(self: &Arc<Self>) {
         let mut inner = lock(&self.inner);
-        inner.asked = !inner.folders.is_empty();
+        inner.asked = (!inner.folders.is_empty()).then_some(Ask::Refresh);
         self.wake(&mut inner);
+    }
+
+    /// For when a search found nothing: as [`Files::refresh`], but a `Ready` folder is read when its
+    /// last reading is older than [`JUST_READ`], whatever that took. False when there is nothing to
+    /// look at; else [`Seen::is_looking_again`] holds until all is read, also when nothing was due.
+    pub fn look_again(self: &Arc<Self>) -> bool {
+        let mut inner = lock(&self.inner);
+        if inner.folders.is_empty() {
+            return false;
+        }
+        inner.asked.get_or_insert(Ask::Again);
+        inner.is_looking_again = true;
+        self.wake(&mut inner);
+        inner.is_looking_again
     }
 
     /// Reads all folders again, whatever their age. One that is being read is not read twice.
@@ -627,7 +681,7 @@ impl Files {
                     _ => FolderState::Waiting,
                 };
             }
-            inner.asked = true;
+            inner.asked = Some(Ask::Refresh);
             self.wake(inner);
         }
         self.notify();
@@ -676,7 +730,8 @@ impl Files {
             inner.version += 1;
             inner.folders.clear();
             inner.drop_parts();
-            inner.asked = false;
+            inner.asked = None;
+            inner.is_looking_again = false;
             inner.queue.clear();
             inner.cancel_current();
             self.changed.notify_all();
@@ -721,7 +776,11 @@ impl Files {
     /// Makes sure that the worker sees what was asked.
     fn wake(self: &Arc<Self>, inner: &mut Inner) {
         self.changed.notify_all();
-        if inner.working || (!inner.asked && inner.queue.is_empty()) {
+        if inner.working {
+            return;
+        }
+        if inner.asked.is_none() && inner.queue.is_empty() {
+            inner.is_looking_again = false;
             return;
         }
         let files = self.clone();
@@ -730,6 +789,7 @@ impl Files {
             .spawn(move || files.work());
         inner.working = worker.is_ok();
         if let Err(error) = worker {
+            inner.is_looking_again = false;
             log::error!("no thread to read the chosen folders: {error}");
         }
     }
@@ -740,17 +800,21 @@ impl Files {
         let mut held_up: Option<Instant> = None;
         loop {
             let mut inner = lock(&self.inner);
-            if inner.asked {
-                inner.asked = false;
+            if let Some(ask) = inner.asked.take() {
                 held_up = None;
                 let version = inner.version;
                 let folders = inner.folders.iter();
                 let chosen = folders.map(|folder| folder.chosen.clone()).collect();
                 drop(inner);
-                self.look_and_plan(version, chosen);
+                self.look_and_plan(version, chosen, ask);
                 continue;
             }
             if inner.queue.is_empty() {
+                if std::mem::take(&mut inner.is_looking_again) {
+                    drop(inner);
+                    self.notify();
+                    continue;
+                }
                 inner.working = false;
                 return;
             }
@@ -777,7 +841,7 @@ impl Files {
         }
     }
 
-    fn look_and_plan(self: &Arc<Self>, version: u64, chosen: Vec<PathBuf>) {
+    fn look_and_plan(self: &Arc<Self>, version: u64, chosen: Vec<PathBuf>, ask: Ask) {
         let Some(looks) = self.look_at(version, &chosen) else {
             return;
         };
@@ -797,7 +861,7 @@ impl Files {
             }
             match plan {
                 Some(plan) => {
-                    self.apply(&mut inner, &looks, plan, &guarded, now);
+                    self.apply(&mut inner, &looks, plan, &guarded, now, ask);
                     let places = looks.iter().map(|(_, look)| match look {
                         Look::Folder { path, .. } => Some(path.clone()),
                         Look::Unusable(_) => None,
@@ -977,6 +1041,7 @@ impl Files {
         plan: Plan,
         guarded: &[PathBuf],
         now: SystemTime,
+        ask: Ask,
     ) {
         let real_of = |chosen: &Path| {
             let (_, look) = looks.iter().find(|(path, _)| path == chosen)?;
@@ -1032,7 +1097,15 @@ impl Files {
         }
         inner.drop_parts();
 
-        inner.queue.clear();
+        let fresh = match inner.is_looking_again {
+            true => JUST_READ,
+            false => FRESH,
+        };
+        let quick = match ask {
+            Ask::Refresh => self.quick,
+            Ask::Again => Duration::ZERO,
+        };
+        let queued = std::mem::take(&mut inner.queue);
         inner.walks.retain(|_, walk| !walk.has_ended());
         for root in plan.roots {
             let place =
@@ -1042,7 +1115,11 @@ impl Files {
             let is_silent =
                 folder.state == FolderState::NotAnswering && inner.walks.contains_key(&root.path);
             let room = self.room_for(&inner.index, &root.path);
-            if is_silent || !folder.is_due(&inner.index, room, now, self.quick) {
+            // Due by an earlier look, whatever that was for.
+            let is_queued = folder.state == FolderState::Ready
+                && queued.iter().any(|queued| queued.chosen == root.chosen);
+            let is_due = is_queued || folder.is_due(&inner.index, room, now, fresh, quick);
+            if is_silent || !is_due {
                 continue;
             }
             if folder.state != FolderState::Ready {

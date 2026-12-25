@@ -522,7 +522,7 @@ impl FileAnswer {
 
     /// Whether it answers the newest request and this very [`Asked::name`], for the files wanted
     /// now.
-    fn is_for(&self, name: &str) -> bool {
+    pub fn is_for(&self, name: &str) -> bool {
         self.results.generation == self.newest && self.results.text == name && self.is_of_wanted()
     }
 
@@ -897,15 +897,18 @@ pub fn refresh_label(is_reading: bool) -> String {
 }
 
 /// `line`, what [`state_line`] gave for the same arguments, but for one that says nothing was found
-/// while `answer` is not yet that for `asked`: files may still come.
+/// while files may still come: `answer` is not yet that for `asked`, or the folders are looked at
+/// again for it (`is_looking_again`).
 pub fn settled_line(
     line: Option<StateLine>,
     files: FileState,
     answer: &FileAnswer,
     asked: &Asked,
+    is_looking_again: bool,
 ) -> Option<StateLine> {
     let answers = matches!(files, FileState::Reading | FileState::Ready);
-    let is_waiting = answers && asked.asks_files() && !answer.is_for(&asked.name);
+    let is_owed = is_looking_again || !answer.is_for(&asked.name);
+    let is_waiting = answers && asked.asks_files() && is_owed;
     line.filter(|line| !(is_waiting && matches!(line, StateLine::NoMatch(_))))
 }
 
@@ -1325,7 +1328,7 @@ mod tests {
         filter: Filter,
         query: &str,
     ) -> Option<StateLine> {
-        super::settled_line(line, files, answer, &Asked::plain(filter, query))
+        super::settled_line(line, files, answer, &Asked::plain(filter, query), false)
     }
 
     fn action(id: &'static str, title: &'static str, on: Option<bool>) -> Action {
@@ -2758,6 +2761,17 @@ mod tests {
                 assert_eq!(line(files, Filter::Files, query), Some(other));
             }
         }
+        for (filter, query, expected) in [
+            (Filter::All, "repo", None),
+            (Filter::Files, "repo", None),
+            (Filter::All, "r", Some(StateLine::NoMatch(Filter::All))),
+            (Filter::Apps, "repo", Some(StateLine::NoMatch(Filter::Apps))),
+        ] {
+            let asked = Asked::plain(filter, query);
+            let no_match = Some(StateLine::NoMatch(filter));
+            let shown = super::settled_line(no_match, Ready, &empty, &asked, true);
+            assert_eq!(shown, expected, "looked at again: {filter:?}, {query}");
+        }
         let failed = line(&Snapshot::default(), Ready, &late[0], Filter::All, "repo");
         assert_eq!(failed, Some(StateLine::Failed), "the apps are missing");
     }
@@ -3672,7 +3686,7 @@ mod tests {
         let asked = Asked::new(Filter::Files, "all pdf", &found.times);
         let line = |files, answer: &FileAnswer| {
             let line = super::state_line(&listed, files, &asked, 0);
-            super::settled_line(line, files, answer, &asked)
+            super::settled_line(line, files, answer, &asked, false)
         };
         let no_match = Some(StateLine::NoMatch(Filter::Files));
         assert_eq!(line(FileState::Ready, &found), no_match);

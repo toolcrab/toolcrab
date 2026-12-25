@@ -957,25 +957,185 @@ fn each_opening_reads_a_quick_folder_again_and_none_without_the_search(cx: &mut 
     }
 }
 
+impl FileRig {
+    /// The section with a folder that counts as slow to read, on a disk of its own.
+    fn open_slow(name: &str, cx: &mut TestAppContext) -> Self {
+        let window = Presentation::Window;
+        Self::open_on(
+            files_tests::slow_files,
+            name,
+            &FEW_APPS,
+            true,
+            false,
+            window,
+            cx,
+        )
+    }
+
+    /// Lets more time pass than after which a folder counts as read just now, and less than after
+    /// which an opening reads it.
+    fn pass_some_time(&self) {
+        let time = crate::service::files::service::JUST_READ.as_secs() + 1;
+        self.disk.set(|world| world.clock += time);
+    }
+
+    #[track_caller]
+    fn wait_standing(&mut self) {
+        self.wait("the walk stands still", |rig| {
+            rig.disk.get(|world| world.standing == ["docs"])
+        });
+    }
+
+    fn is_answered_now(&mut self) -> bool {
+        self.view(|view| view.answer.is_for(&view.asked.name))
+    }
+}
+
 #[gpui::test]
-fn a_new_index_changes_nothing_until_the_user_types(cx: &mut TestAppContext) {
+fn a_file_that_a_quiet_reading_finds_is_listed_without_another_key(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-index", &FEW_APPS, true, false, cx);
+    rig.make_newest("contract.pdf");
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    rig.rig.reopen();
+    rig.wait_standing();
     rig.rig.click_chip(Filter::Files);
-    rig.rig.window.simulate_input("repor");
-    rig.wait_titles(&REPORTS);
-    let newest = rig.view(|view| view.answer.newest);
-    std::fs::write(rig.dir.join("docs/Report zero.txt"), "").unwrap();
-    rig.age_folders();
+    rig.rig.window.simulate_input("contract");
+    rig.wait("the answer", |rig| rig.is_answered_now());
+    assert!(rig.titles().is_empty());
+    assert_eq!(rig.file_state(), FileState::Ready, "nothing shows of it");
+    let newest = rig.newest();
+
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait_titles(&["contract.pdf"]);
+    assert_eq!(rig.newest(), newest + 1, "asked once");
+    assert!(rig.holds("contract.pdf"), "it came by itself");
+    assert_eq!(rig.rig.line(), None);
+}
+
+#[gpui::test]
+fn a_new_index_without_a_new_match_moves_no_row_and_keeps_the_selection(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-index-same", &FEW_APPS, true, false, cx);
+    rig.list_under_files();
+    rig.rig.keys("down");
+    assert_eq!(rig.selected(), REPORTS[1]);
+    let place = rig.drawn(REPORTS[1], "");
+    let newest = rig.newest();
+    rig.make_newest("other.txt");
     rig.files.refresh();
-    rig.wait("the folder is read again", |rig| {
-        let read = &rig.files.folders()[0];
-        read.state == FolderState::Ready && read.entries == 3
+    rig.settle_disk();
+    rig.wait("the answer for the new index", |rig| {
+        rig.newest() == newest + 1 && rig.is_answered_now()
     });
     rig.settle();
+    assert_eq!(rig.newest(), newest + 1, "asked once");
     assert_eq!(rig.titles(), REPORTS);
-    assert_eq!(rig.view(|view| view.answer.newest), newest, "not asked");
-    rig.rig.window.simulate_input("t");
-    rig.wait("the new file", |rig| rig.titles().len() == 3);
+    assert_eq!(rig.selected(), REPORTS[1]);
+    assert_eq!(rig.drawn(REPORTS[1], ""), place);
+    assert!(!rig.holds(REPORTS[0]) && !rig.holds(REPORTS[1]));
+}
+
+#[gpui::test]
+fn no_match_is_said_only_after_one_fresh_look_in_each_opening(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_slow("launcher-files-look", cx);
+    let no_match = Some(StateLine::NoMatch(Filter::Files));
+    for opening in ["the first opening", "the next one"] {
+        // Else the opening itself looks for the text that is still there.
+        rig.rig.keys("backspace backspace backspace backspace");
+        rig.rig.reopen();
+        rig.rig.click_chip(Filter::Files);
+        rig.settle_disk();
+        rig.pass_some_time();
+        rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+        let walks = rig.walks();
+        rig.rig.window.simulate_input("zzz");
+        rig.wait_standing();
+        rig.wait("the answer", |rig| rig.is_answered_now());
+        rig.settle();
+        assert_eq!(rig.rig.line(), None, "{opening}: held");
+        assert_eq!(rig.file_state(), FileState::Ready, "{opening}: quiet");
+        rig.disk.set(|world| world.stuck_walks.clear());
+        rig.wait("the line", |rig| rig.rig.line() == no_match);
+        assert_eq!(rig.walks(), walks + 1, "{opening}");
+
+        rig.pass_some_time();
+        rig.rig.window.simulate_input("z");
+        rig.wait("the line of the next text", |rig| {
+            rig.is_answered_now() && rig.rig.line() == no_match
+        });
+        rig.settle_disk();
+        assert_eq!(rig.walks(), walks + 1, "{opening}: no second look");
+    }
+
+    // A section that stays open.
+    rig.rig.advance(LOOK_GAP + Duration::from_secs(1));
+    rig.settle();
+    let walks = rig.walks();
+    assert_eq!(rig.rig.line(), no_match, "time alone changes nothing");
+    rig.rig.window.simulate_input("z");
+    rig.wait("another look", |rig| rig.walks() == walks + 1);
+    rig.wait("the line", |rig| rig.rig.line() == no_match);
+}
+
+#[gpui::test]
+fn a_fresh_look_lists_the_file_that_was_missing(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_slow("launcher-files-look-finds", cx);
+    rig.rig.click_chip(Filter::Files);
+    rig.make_newest("contract.pdf");
+    rig.pass_some_time();
+    rig.rig.window.simulate_input("contract");
+    rig.wait_titles(&["contract.pdf"]);
+    assert_eq!(rig.rig.line(), None);
+}
+
+#[gpui::test]
+fn a_fresh_look_with_nothing_due_reads_nothing_and_the_line_shows(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_slow("launcher-files-look-idle", cx);
+    rig.rig.click_chip(Filter::Files);
+    rig.settle_disk();
+    let looks = |rig: &FileRig| rig.disk.get(|world| world.looks);
+    let before = (looks(&rig), rig.walks());
+    rig.rig.window.simulate_input("zzz");
+    let no_match = Some(StateLine::NoMatch(Filter::Files));
+    rig.wait("the line", |rig| rig.rig.line() == no_match);
+    assert_eq!((looks(&rig), rig.walks()), (before.0 + 1, before.1));
+
+    rig.settle_disk();
+    rig.settle();
+    let (model, told) = (rig.rig.model.clone(), Rc::new(Cell::new(0)));
+    let _told = rig.rig.window.update(|_, cx| {
+        let told = told.clone();
+        cx.observe(&model, move |_, _| told.set(told.get() + 1))
+    });
+    assert!(model.update(&mut rig.rig.window, |model, _| model.look_again()));
+    rig.wait("the end", |rig| {
+        rig.rig.window.read(|cx| !model.read(cx).is_looking_again)
+    });
+    assert_eq!(told.get(), 1, "the end alone wakes the section");
+}
+
+#[gpui::test]
+fn a_fresh_look_under_all_moves_no_app(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_slow("launcher-files-look-all", cx);
+    rig.pass_some_time();
+    rig.make_newest("zed notes.txt");
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    let app = |rig: &mut FileRig| {
+        let id = rig.view(|view| {
+            let tile = &view.tiles[0];
+            assert_eq!(tile.title, "Zed");
+            format!("launcher-{:?}-{}", tile.group, tile.key)
+        });
+        rig.rig.window.debug_bounds(id.leak()).expect("drawn")
+    };
+    rig.rig.window.simulate_input("zed");
+    rig.wait_standing();
+    assert_eq!(rig.titles(), ["Zed"]);
+    let place = app(&mut rig);
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait_titles(&["Zed", "zed notes.txt"]);
+    assert_eq!(app(&mut rig), place);
+    assert_eq!(rig.selected(), "Zed");
+    assert!(!rig.holds("Zed") && rig.holds("zed notes.txt"));
 }
 
 #[gpui::test]
@@ -2685,7 +2845,10 @@ impl FileRig {
             let path = self.dir.join("docs").join("clone").join(file);
             self.search.forget(&path);
         }
-        self.wait("no file", |rig| rig.titles().is_empty());
+        self.wait("no file, and the look for one ended", |rig| {
+            let is_looking = rig.view(|view| view.wants_look() || view.is_looking_again);
+            rig.titles().is_empty() && !is_looking
+        });
     }
 
     #[track_caller]
@@ -3419,7 +3582,7 @@ fn the_files_to_go_on_with_follow_a_reading_that_shows_nothing(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_new_index_asks_for_nothing_where_no_file_to_go_on_with_is_listed(cx: &mut TestAppContext) {
+fn a_new_index_asks_only_for_what_is_listed(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-offer-none", &FEW_APPS, true, false, cx);
     rig.list_offered();
     let asked = |rig: &mut FileRig| (rig.newest(), rig.asked_recent());
@@ -3435,7 +3598,7 @@ fn a_new_index_asks_for_nothing_where_no_file_to_go_on_with_is_listed(cx: &mut T
     rig.wait_titles(&REPORTS);
     let before = asked(&mut rig);
     rig.read_quietly();
-    assert_eq!(asked(&mut rig), before, "a text");
+    assert_eq!(asked(&mut rig), (before.0 + 1, before.1), "a text");
     rig.rig
         .keys(["backspace"; "report".len()].join(" ").as_str());
     rig.wait_offered();

@@ -73,6 +73,8 @@ const NAME_LINE: f32 = 15.0;
 /// Longer than the wait before a held key's first repeat (660 ms by default on X11), and short
 /// enough that a release the section never saw does not block Enter for long.
 const REPEAT_GAP: Duration = Duration::from_secs(1);
+/// How long after a second look at the folders a section that stays open may ask for the next one.
+const LOOK_GAP: Duration = Duration::from_secs(5 * 60);
 
 actions!(
     launcher,
@@ -164,6 +166,8 @@ pub struct LauncherModel {
     /// Grows when `is_reading` ended, and when the first reading of a folder did while others are
     /// still read: a section then asks for its files again.
     readings: u64,
+    /// Whether what [`Self::look_again`] asked for has not ended, as last looked at.
+    is_looking_again: bool,
     /// `Files::index` as last looked at, also after a reading that no state shows.
     index: Weak<FileIndex>,
     /// The user's own folders, which `card.rs` offers to search; none until `offer_folders`.
@@ -212,6 +216,7 @@ impl LauncherModel {
                 refused_themselves: Vec::new(),
                 is_reading: false,
                 readings: 0,
+                is_looking_again: false,
                 index: Weak::new(),
                 offered: Vec::new(),
                 picker_failed: false,
@@ -237,12 +242,14 @@ impl LauncherModel {
     }
 
     /// Takes the folders' states and the index from the service; true when one changed or a reading
-    /// ended.
+    /// or a look ended.
     fn take_folders(&mut self) -> bool {
         use crate::service::files::roots::FolderState::{Reading, Waiting};
-        let now = self.files.folders();
-        // After the states: with the end of a reading its index is seen too.
-        let index = self.files.index_weak();
+        // Of one moment: with the end of a reading or a look its index is seen too.
+        let seen = self.files.seen();
+        let (now, index) = (seen.folders, seen.index);
+        let has_looked = self.is_looking_again && !seen.is_looking_again;
+        self.is_looking_again = seen.is_looking_again;
         let is_new_index = !Weak::ptr_eq(&index, &self.index);
         self.index = index;
         let is_reading = now
@@ -261,7 +268,7 @@ impl LauncherModel {
         self.is_reading = is_reading;
         self.readings += u64::from(ended || !read.is_subset(&self.read_before));
         if now == self.folders {
-            return ended || is_new_index;
+            return ended || is_new_index || has_looked;
         }
         self.read_before = read;
         self.refused = logic::refused_folders(&self.refused_themselves, &now);
@@ -350,6 +357,13 @@ impl LauncherModel {
     /// Reads again the folders that are old or quick to read; returns at once and shows nothing.
     fn refresh_old_folders(&self) {
         self.files.refresh();
+    }
+
+    /// Reads again the folders that were not read just now, and shows nothing of it. True when that
+    /// is under way: the model wakes its observers when it ends, whether or not a folder was due.
+    fn look_again(&mut self) -> bool {
+        self.is_looking_again = self.files.look_again();
+        self.is_looking_again
     }
 
     /// [`Self::refresh_old_folders`], which reads a folder too that is refused no more, itself or
@@ -495,8 +509,13 @@ pub struct LauncherSection {
     /// The number of its newest request for the files to go on with, or of a newer one of another
     /// section whose answer it took.
     newest_recent: u64,
-    /// `LauncherModel::index` at its newest request for them.
-    recent_index: Weak<FileIndex>,
+    /// `LauncherModel::index` when the files were last asked for.
+    asked_index: Weak<FileIndex>,
+    /// When it last had the folders looked at again because a text found no file; `None` after an
+    /// opening, and once the user asks for something [`LOOK_GAP`] later.
+    looked_at: Option<Instant>,
+    /// That look has not ended: a file may still come.
+    is_looking_again: bool,
     /// Whether files to go on with may be offered, by the settings and `file_state`, as last looked
     /// at. While they may not, `answer` holds none.
     offers_recent: bool,
@@ -651,7 +670,9 @@ impl LauncherSection {
             usage: Usage::default(),
             answer: FileAnswer::default(),
             newest_recent: 0,
-            recent_index: Weak::new(),
+            asked_index: Weak::new(),
+            looked_at: None,
+            is_looking_again: false,
             offers_recent: false,
             file_state,
             has_first_reading: false,
@@ -822,6 +843,9 @@ impl LauncherSection {
         self.file_state = self.model.read(cx).file_state(cx);
         self.has_first_reading = self.model.read(cx).has_first_reading();
         self.readings = self.model.read(cx).readings;
+        let now = cx.background_executor().now();
+        self.looked_at
+            .take_if(|at| now.duration_since(*at) > LOOK_GAP);
         self.ask_files(cx);
         self.tiles = self.fresh_tiles(cx);
         self.selected = 0;
@@ -870,7 +894,9 @@ impl LauncherSection {
             state => state,
         };
         let state = logic::state_line(&self.snapshot, files, asked, count);
-        let state = logic::settled_line(state, files, &self.answer, asked);
+        // The line would else show until the section is drawn, which asks for the look.
+        let is_looking_again = self.is_looking_again || self.wants_look();
+        let state = logic::settled_line(state, files, &self.answer, asked, is_looking_again);
         let mut rows = logic::rows(&self.tiles, self.columns, state);
         if logic::shows_card(files, asked.filter, count) {
             rows.push(self.card.row());
@@ -1454,6 +1480,7 @@ impl Render for LauncherSection {
             self.awaits_user = true;
             self.filter = Filter::default();
             self.refused_seen = None;
+            (self.looked_at, self.is_looking_again) = (None, false);
             self.read_field(cx);
             self.end_phrase(cx);
             self.end_picture(Some(window), cx);
@@ -1474,7 +1501,7 @@ impl Render for LauncherSection {
         let mic = self.phrase.mic(cx);
         // A changed setting only redraws. A section that is not drawn must not ask: its request
         // would take the place of that of the one the user sees.
-        if self.follow_file_state(cx) {
+        if self.follow_file_state(cx) | self.look_again(cx) {
             // For the island, as below.
             window.request_animation_frame();
         }

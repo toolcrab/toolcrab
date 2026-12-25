@@ -565,6 +565,104 @@ fn a_folder_whose_first_reading_was_slow_is_read_again_only_when_it_is_old() {
 }
 
 #[test]
+fn a_second_look_reads_a_slow_folder_that_was_not_read_just_now() {
+    let rig = Rig::new("files-again", LONG, &["a/x"]);
+    rig.read(&["a"]);
+    rig.take_walks();
+    rig.add("a/new");
+    let just_read = JUST_READ.as_secs();
+    for (clock, walks) in [(just_read, 0), (just_read + 1, 1), (just_read + 2, 0)] {
+        rig.disk.set(|world| world.clock = clock);
+        rig.refresh();
+        assert!(rig.take_walks().is_empty(), "an opening does not read it");
+        assert!(rig.files.look_again());
+        rig.settle();
+        assert_eq!(rig.take_walks().len(), walks, "after {clock} s");
+        assert!(!rig.files.seen().is_looking_again);
+    }
+    assert_eq!(rig.names(), ["new", "x"]);
+}
+
+#[test]
+fn a_second_look_reads_no_quick_folder_that_was_read_just_now() {
+    let mut rig = Rig::new("files-again-quick", LONG, &["a/x"]);
+    rig.idle().quick = Duration::MAX;
+    rig.read(&["a"]);
+    rig.take_walks();
+    assert!(rig.files.look_again());
+    rig.settle();
+    assert!(rig.take_walks().is_empty());
+}
+
+#[test]
+fn a_second_look_drops_no_folder_that_an_opening_has_queued() {
+    let mut rig = Rig::new("files-again-queued", LONG, &["a/x", "b/y"]);
+    rig.idle().quick = Duration::MAX;
+    rig.read(&["a", "b"]);
+    rig.take_walks();
+    rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+    rig.files.refresh();
+    rig.wait_standing("a");
+    rig.add("b/new");
+    assert!(rig.files.look_again());
+    rig.disk.release();
+    rig.settle();
+    assert_eq!(rig.take_walks(), ["a", "b"]);
+    assert_eq!(rig.names(), ["new", "x", "y"]);
+}
+
+#[test]
+fn a_second_look_shows_no_reading_and_leaves_a_stopped_folder_stopped() {
+    let rig = Rig::new("files-again-quiet", LONG, &["a/x", "b/y"]);
+    rig.read(&["a"]);
+    rig.disk.set(|world| world.stuck_walks = vec!["b"]);
+    rig.choose(&["a", "b"]);
+    rig.wait_standing("b");
+    rig.files.stop_reading(&rig.dir.join("b"));
+    rig.disk.release();
+    rig.settle();
+    rig.take_walks();
+    rig.disk.set(|world| {
+        world.clock = JUST_READ.as_secs() + 1;
+        world.stuck_walks = vec!["a"];
+    });
+    assert!(rig.files.look_again());
+    rig.wait_standing("a");
+    assert_eq!(rig.states(), [Ready, Stopped]);
+    assert!(rig.files.seen().is_looking_again);
+    rig.disk.release();
+    rig.settle();
+    assert_eq!(rig.states(), [Ready, Stopped]);
+    assert_eq!(rig.take_walks(), ["a"]);
+}
+
+#[test]
+fn the_end_of_a_second_look_is_told_also_when_nothing_was_due() {
+    let rig = Rig::new("files-again-end", LONG, &["a/x"]);
+    assert!(!rig.files.look_again(), "no folder");
+    rig.read(&["a"]);
+    rig.take_walks();
+    let ends = Arc::new(AtomicUsize::new(0));
+    let (files, counted) = (Arc::downgrade(&rig.files), ends.clone());
+    rig.files.on_change(move || {
+        let is_over = |files: Arc<Files>| !files.seen().is_looking_again;
+        counted.fetch_add(
+            usize::from(files.upgrade().is_some_and(is_over)),
+            Ordering::SeqCst,
+        );
+    });
+    assert!(rig.files.look_again());
+    rig.settle();
+    assert!(rig.take_walks().is_empty());
+    assert_eq!(ends.load(Ordering::SeqCst), 1);
+
+    rig.disk.set(|world| world.stuck_plan = true);
+    assert!(rig.files.look_again());
+    rig.files.stop();
+    assert!(!rig.files.seen().is_looking_again);
+}
+
+#[test]
 fn a_refresh_of_a_ready_folder_does_not_show() {
     let rig = Rig::new("files-quiet", LONG, &["a/x"]);
     rig.read(&["a"]);

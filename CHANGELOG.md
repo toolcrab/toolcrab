@@ -36,7 +36,8 @@ pre-release.
   never downloads it. A network disk inside a chosen folder is searched only when you add it to
   the list itself.
 - Launcher: new files show up after you open the launcher again. A large folder is read again when
-  its last reading is more than 5 minutes old. Refresh, beside the four choices while Files
+  its last reading is more than 5 minutes old, or when a search finds no file: the launcher looks
+  once more before it says that nothing matches. Refresh, beside the four choices while Files
   is chosen and in Settings → Launcher, reads all folders at once.
 - Launcher: under Files the best match stands on top, and the other files stand under headings by
   time, the newest first: Today, Yesterday, Past 7 days, then months and years. A file counts by the
