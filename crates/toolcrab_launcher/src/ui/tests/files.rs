@@ -536,7 +536,8 @@ fn the_lines_and_the_placeholder_follow_the_settings(cx: &mut TestAppContext) {
     assert!(has_card(&mut rig.rig));
     rig.set(true, &[&docs]);
     rig.wait_titles(&REPORTS);
-    assert_eq!(rig.rig.line(), None);
+    // The files may be listed just before the section takes the end of the first reading.
+    rig.wait("the end of the reading", |rig| rig.rig.line().is_none());
     assert!(!has_card(&mut rig.rig));
     rig.set(true, &[]);
     assert_eq!(
@@ -1077,6 +1078,9 @@ fn a_section_that_is_not_drawn_asks_nothing_when_a_reading_ends(cx: &mut TestApp
             surface.shown = drawn;
             cx.notify();
         });
+        rig.settle();
+        // Being drawn anew reads the quick folder again, and the section asks for what that found.
+        rig.settle_disk();
         rig.settle();
         let (newest, before) = (rig.newest(), readings(&mut rig));
         rig.refresh_folders();
