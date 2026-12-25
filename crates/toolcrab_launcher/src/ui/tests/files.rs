@@ -6911,3 +6911,239 @@ fn the_way_back_from_a_mass_leads_to_the_stretch_of_time_it_was_chosen_in(cx: &m
     assert_eq!((rig.counted_bars(), rig.between()), (bars, stretch));
     assert_eq!((rig.understood().pop(), rig.text().as_str()), (week, WEEK));
 }
+
+const FILM_SCRIPT: &str = "Film script.docx";
+const DECEMBER_BUDGET: &str = "December budget.xlsx";
+
+impl FileRig {
+    /// [`Self::open_kinds`] with `DECEMBER_BUDGET` of today, `FILM_SCRIPT` of yesterday and
+    /// "Budget.txt" of the day before.
+    fn open_named_like_phrases(name: &str, cx: &mut TestAppContext) -> Self {
+        let mut rig = Self::open_kinds(name, cx);
+        rig.make_newer(DECEMBER_BUDGET, NOW - 2);
+        rig.make_newer(FILM_SCRIPT, NOW - DAY - 2);
+        rig.make_newer("Budget.txt", NOW - 2 * DAY);
+        rig.read_new_files();
+        rig
+    }
+
+    fn is_whole(&mut self) -> bool {
+        self.view(|view| view.asked.is_whole)
+    }
+
+    /// Whether each chip of what was understood is filled.
+    fn filled(&mut self) -> Vec<bool> {
+        let chips = self.view(|view| view.understood_chips("en"));
+        chips.into_iter().map(|chip| chip.is_in_force).collect()
+    }
+}
+
+const DECEMBER: Period = Period::Month {
+    month: 12,
+    year: Some(2099),
+};
+
+#[gpui::test]
+fn a_file_named_like_a_phrase_about_a_time_is_found(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_named_like_phrases("launcher-whole-time", cx);
+    for filter in [Filter::All, Filter::Files] {
+        rig.rig.click_chip(filter);
+        rig.type_anew("december budget", None);
+        assert_eq!(rig.titles(), [DECEMBER_BUDGET], "{filter:?}");
+        assert_eq!(rig.filled(), [false], "{filter:?}");
+        assert!(rig.bounds("launcher-understood-time-outlined").is_some());
+        assert_eq!(rig.counted_bars(), [(Period::Today, 1, false)]);
+        assert!(rig.has_best(), "{filter:?}");
+    }
+
+    // The time that still runs is asked for as a stretch.
+    rig.make_newer("March invoice.txt", 1);
+    rig.read_new_files();
+    rig.type_anew("march invoice.txt", None);
+    assert_eq!(rig.titles(), ["March invoice.txt"]);
+    assert_eq!((rig.filled(), rig.between()), (vec![false], None));
+    assert_eq!(rig.counted_bars(), [(DECEMBER, 1, false)]);
+}
+
+#[gpui::test]
+fn a_file_named_like_a_phrase_about_a_kind_is_found(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_named_like_phrases("launcher-whole-kind", cx);
+    for filter in [Filter::Files, Filter::All] {
+        rig.rig.click_chip(filter);
+        rig.type_anew("film script", None);
+        assert_eq!(rig.titles(), [FILM_SCRIPT], "{filter:?}");
+        assert_eq!(rig.filled(), [false], "{filter:?}");
+        assert!(rig.bounds("launcher-understood-kind-outlined").is_some());
+    }
+}
+
+#[gpui::test]
+fn a_phrase_with_a_file_is_not_taken_for_a_name(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_named_like_phrases("launcher-whole-not", cx);
+    rig.make_newer("Script.mp4", 1);
+    rig.make_newer("Old budget.txt", 2);
+    rig.read_new_files();
+    rig.type_anew("film script", None);
+    assert_eq!(
+        (rig.titles(), rig.filled()),
+        (vec!["Script.mp4".into()], vec![true])
+    );
+    rig.type_anew("december budget", Some(DECEMBER));
+    assert_eq!(rig.titles(), ["Old budget.txt"]);
+    assert_eq!(rig.filled(), [true]);
+
+    // Another time chosen by the user is a part of the phrase, not of the name.
+    rig.rig.keys("escape");
+    rig.wait("all times", |rig| rig.is_answered(None));
+    assert_eq!(rig.titles().len(), 3);
+    assert!(!rig.is_whole());
+}
+
+#[gpui::test]
+fn a_file_for_the_phrase_that_comes_later_ends_the_search_by_name(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_named_like_phrases("launcher-whole-ends", cx);
+    rig.type_anew("december budget", None);
+    assert!(rig.is_whole());
+    rig.make_newer("Old budget.txt", 2);
+    rig.read_new_files();
+    rig.wait_titles(&["Old budget.txt"]);
+    assert!(rig.is_answered(Some(DECEMBER)) && !rig.is_whole());
+    assert_eq!(rig.filled(), [true]);
+
+    // It turns out to be gone.
+    let gone = rig.dir.join("docs").join("Old budget.txt");
+    rig.search.forget(&gone);
+    rig.wait_titles(&[DECEMBER_BUDGET]);
+    assert!(rig.is_answered(None) && rig.is_whole());
+    let gone = rig.dir.join("docs").join(DECEMBER_BUDGET);
+    rig.search.forget(&gone);
+    rig.wait("the phrase", |rig| rig.is_answered(Some(DECEMBER)));
+    assert_eq!((rig.titles().len(), rig.filled()), (0, vec![true]));
+}
+
+#[gpui::test]
+fn neither_a_file_for_the_phrase_nor_for_the_name_shows_the_phrase(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_slow("launcher-whole-none", cx);
+    rig.settle_disk();
+    rig.pass_some_time();
+    let walks = rig.walks();
+    rig.rig.window.simulate_input("film walrus");
+    let rows = [
+        Row::Heading(Group::Files),
+        Row::Understood,
+        Row::State(StateLine::NoMatch(Filter::All)),
+        Row::Searched { lines: 1 },
+    ];
+    rig.wait("the line", |rig| rig.file_rows() == rows);
+    assert_eq!((rig.is_whole(), rig.filled()), (false, vec![true]));
+    rig.settle_disk();
+    rig.settle();
+    assert_eq!(rig.walks(), walks + 1, "one look for both");
+    assert_eq!(rig.file_rows(), rows);
+}
+
+#[gpui::test]
+fn nothing_is_said_of_a_phrase_before_the_name_was_searched_too(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_named_like_phrases("launcher-whole-early", cx);
+    let next = rig.newest() + 1;
+    search_tests::hold_answer(&rig.search, next);
+    let view = rig.rig.view.clone();
+    rig.rig.window.update(|_, cx| {
+        view.update(cx, |view, cx| view.search_for("film script".into(), cx));
+    });
+    assert_eq!(rig.newest(), next, "one request");
+    rig.settle();
+    assert_eq!((rig.rig.line(), rig.titles().len()), (None, 0));
+    let lines = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _seen = rig.rig.window.update(|_, cx| {
+        let lines = lines.clone();
+        cx.observe(&view, move |view, cx| {
+            let rows = view.read(cx).rows.keys();
+            let is_line = |row: &&Row| matches!(row, Row::State(_));
+            lines
+                .borrow_mut()
+                .extend(rows.iter().find(is_line).cloned());
+        })
+    });
+    search_tests::release(&rig.search);
+    rig.wait_titles(&[FILM_SCRIPT]);
+    assert_eq!(*lines.borrow(), []);
+    assert_eq!(rig.newest(), next, "still one request");
+}
+
+#[gpui::test]
+fn a_phrase_in_quotes_is_a_name_from_the_start(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_named_like_phrases("launcher-whole-quotes", cx);
+    for (text, titles) in [
+        ("\"film script\"", &[FILM_SCRIPT][..]),
+        ("\"december\" budget", &[DECEMBER_BUDGET]),
+        ("\"film\" walrus", &[]),
+    ] {
+        rig.type_anew(text, None);
+        assert_eq!(rig.titles(), titles, "{text}");
+        assert!(rig.is_plain(), "{text}");
+        assert!(!rig.view(|view| view.answer.results.is_whole), "{text}");
+    }
+}
+
+#[gpui::test]
+fn files_found_by_the_name_do_not_stand_in_for_another_text(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_named_like_phrases("launcher-whole-old", cx);
+    for (text, title, only) in [
+        ("film script", FILM_SCRIPT, None),
+        ("december budget", DECEMBER_BUDGET, Some(DECEMBER)),
+    ] {
+        rig.type_anew(text, None);
+        assert_eq!(rig.titles(), [title]);
+        rig.search_held_back(&format!("{text} "), only);
+        assert!(rig.titles().is_empty(), "{text}");
+        assert_eq!((rig.is_whole(), rig.rig.line()), (false, None), "{text}");
+        rig.let_through();
+        assert_eq!((rig.titles(), rig.is_whole()), (vec![title.into()], true));
+    }
+}
+
+#[gpui::test]
+fn bars_escape_and_chips_work_on_files_found_by_the_name(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_named_like_phrases("launcher-whole-controls", cx);
+    let late = "Late december budget.txt";
+    rig.make_newer(late, NOW - DAY);
+    rig.read_new_files();
+    rig.type_anew("december budget", None);
+    assert_eq!(rig.titles(), [DECEMBER_BUDGET, late]);
+    let yesterday = Some(Period::Yesterday);
+    rig.click_drawn(bar_id(Period::Yesterday, ""));
+    rig.wait("yesterday", |rig| rig.is_answered(yesterday));
+    let bars = [(Period::Today, 1, false), (Period::Yesterday, 1, true)];
+    assert_eq!(
+        (rig.titles(), rig.counted_bars()),
+        (vec![late.into()], bars.into())
+    );
+    assert_eq!((rig.is_whole(), rig.filled()), (true, vec![false]));
+
+    // A new index leaves the choice.
+    let newest = rig.newest();
+    rig.read_new_files();
+    rig.wait("yesterday again", |rig| {
+        rig.newest() > newest && rig.is_answered(yesterday)
+    });
+    assert_eq!((rig.titles(), rig.is_whole()), (vec![late.into()], true));
+
+    rig.rig.keys("escape");
+    rig.wait("all times", |rig| rig.is_answered(None));
+    assert_eq!(rig.titles(), [DECEMBER_BUDGET, late]);
+    assert_eq!(
+        (rig.is_whole(), rig.rig.state().0),
+        (true, "december budget".into())
+    );
+
+    rig.click_drawn(TIME_CHIP);
+    rig.wait("the quotes", |rig| rig.is_answered(None));
+    assert_eq!(rig.rig.state().0, "\"december\" budget");
+    assert_eq!(rig.titles(), [DECEMBER_BUDGET, late]);
+    assert!(rig.is_plain());
+
+    rig.type_anew("december budget", None);
+    rig.rig.keys("escape");
+    assert_eq!(rig.rig.state().0, "", "no time was chosen");
+}

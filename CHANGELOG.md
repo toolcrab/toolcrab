@@ -96,7 +96,8 @@ pre-release.
   their number ("last 30 days", "past two weeks"), or a year ("from 2023"), and the list covers all
   of it. A weekday or a year alone, as in `invoice 2023`, stays a part of the name. Japanese needs a
   space between the words. A word Toolcrab does not know stays a part of the name, so the list can
-  be empty.
+  be empty. When a phrase finds no file, the whole text is searched as a name, so `film script`
+  finds `Film script.docx`; the row Understood then shows its words outlined.
 - Launcher: the row Understood, above the bars, shows the kind and the time found in the phrase,
   under All also when no file is found. The time is outlined instead of filled when it is not what
   the list shows, as after you chose all times. A click on either one puts its words in quotes in

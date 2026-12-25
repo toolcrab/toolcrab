@@ -610,25 +610,36 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   2023") is a row with the place `{n}`, which takes digits or a word for 2 to 10; a row without the
   place wins over it. A row `name` keeps in the name what only looks like such a time (`antes de
   {n}`, before that year). A week begins on Monday in every language. Japanese is understood only
-  between blanks. The kind goes to `ask_kind` as a filter, so
+  between blanks. The kind goes to `ask_phrase` as a filter, so
   the counts leave out files of any other. It comes from the extension, never from the content; only
   a folder is known as one from the disk. Without a name every file of the kind and the time
   matches, the newest first, and none is the best.
+- **A phrase that finds no file** is searched as a name (`Asked::is_whole`,
+  `FileResults::is_whole`): "film script" lists `Film script.docx` when no video is named so. The
+  search itself falls back: the request carries the whole text too (`ask_phrase`), and only when no
+  file has the kind, the time and the rest of the name does the one answer hold the files with the
+  whole text in the name, of every kind and time. So nothing is said between the two searches, and
+  the folders are looked at again once for both. The time is the phrase's own: files of other times
+  do not count as found. The section then takes the text for a name as that answer does
+  (`follow_meaning`): no time is chosen, and a bar, a mass and Escape work as for a plain name. When
+  the name finds nothing either, the answer is that of the phrase. Each later request asks for the
+  phrase first again, unless the user chose a time or a mass. A file named with such a word is still
+  missed while the phrase finds others.
 - **Row of what was understood** (`understood_chips`, `render_understood`). Above the list under
   Files, and under All a row of the list (`Row::Understood`) between the name Files and the strip,
   also when no file is found, so that the user sees why. One chip for the kind, with the user's
   words, and one for the time, with the name of its heading, or with its dates when it is no period
   of the headings (`Name::Days`). A filled chip is in force; that of the time is outlined when the
   user left the time it chose for another or for all of them, and always filled when the time is a
-  range (next point). A press puts the words in double quotes in the field (`literal`), so they are
-  a name from then on.
+  range (next point). Both are outlined while the whole text is taken for a name. A press puts the
+  words in double quotes in the field (`literal`), so they are a name from then on.
 - **The time a phrase names** (`Named`, `Between`). It is all of the calendar time, while the
   headings do not overlap: Past 7 days lacks today and yesterday, and a month lacks the days that
   newer headings took. When the span of one heading holds all of it (today, yesterday, most past
   months), `between` is `None` and the phrase chooses that time, as a click on its bar does, but
   under All the selection stays on the first tile, which may be an app. Else (the past 7 days, the
   month that still runs, last month in the first 7 days of a month, and always for a year and for
-  days called by their dates, `Times::year` and `Times::days`) `between` goes to `ask_kind` as a
+  days called by their dates, `Times::year` and `Times::days`) `between` goes to `ask_phrase` as a
   filter and no bar is chosen: the files stand under their own headings, and a bar or a heading
   narrows the list inside the range. The arrow, then named Back, the chosen bar or Escape leads back
   to the whole range. On a new day the text is understood anew, so the range moves, and the files

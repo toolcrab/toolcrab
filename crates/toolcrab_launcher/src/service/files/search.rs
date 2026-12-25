@@ -100,11 +100,14 @@ impl FileRow {
     }
 }
 
-/// The answer to one [`FileSearch::ask_kind`].
+/// The answer to one [`FileSearch::ask_phrase`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileResults {
-    /// What `ask_kind` returned for it.
+    /// What `ask_phrase` returned for it.
     pub generation: u64,
+    /// Whether no file was found for what was asked, and these are the files for the whole phrase
+    /// instead: `text` is that phrase, and `only`, `kind` and `between` are `None`.
+    pub is_whole: bool,
     /// The text asked for, as given.
     pub text: String,
     /// The spans asked for.
@@ -126,6 +129,14 @@ pub struct FileResults {
 }
 
 impl FileResults {
+    /// Whether a file matches that was asked for, also one without a row.
+    fn has_files(&self) -> bool {
+        match self.only {
+            Some(Only::Span(span)) => self.counts.get(span).is_some_and(|count| *count > 0),
+            Some(Only::Mass(_)) | None => self.counts.iter().any(|count| *count > 0),
+        }
+    }
+
     /// Takes out the rows of the files that are `gone`, and those files out of the counts. The row
     /// of a mass stays, for the files that are left in it.
     fn leave_out(&mut self, gone: impl Fn(&Path) -> bool) {
@@ -172,6 +183,7 @@ struct Request {
     only: Option<Only>,
     kind: Option<FileKind>,
     between: Option<Between>,
+    whole: Option<String>,
 }
 
 /// What the search thread does next.
@@ -208,7 +220,7 @@ struct Inner {
 ///
 /// Only the newest request of each kind counts: it takes the place of one that waits and stops the
 /// work for one before. A typed text comes first: it stops a pick, which starts anew after the
-/// search, and no pick stops a search. Only [`FileSearch::ask_kind`] starts a search and only
+/// search, and no pick stops a search. Only [`FileSearch::ask_phrase`] starts a search and only
 /// [`FileSearch::ask_recent`] a pick; new files in the index do neither.
 pub struct FileSearch {
     launcher: Arc<Launcher>,
@@ -249,12 +261,7 @@ impl FileSearch {
         self.ask_kind(text, spans, only, None, None)
     }
 
-    /// Asks for the files that match `text`, counted by `spans`, with rows for those that `only`
-    /// allows, and returns the generation of this request, larger than any before. A `kind` leaves
-    /// out the files of every other one, a `between` those whose [`time_of`] it does not hold. The
-    /// answer is published once, as [`FileSearch::results`], unless a newer request or a stop comes
-    /// first. A text without a word ([`has_word`]) matches every file, also when none of `only`,
-    /// `kind` and `between` is given. While the feature is off there is no answer.
+    /// [`FileSearch::ask_phrase`] without a phrase to fall back on.
     pub fn ask_kind(
         self: &Arc<Self>,
         text: &str,
@@ -262,6 +269,28 @@ impl FileSearch {
         only: Option<Only>,
         kind: Option<FileKind>,
         between: Option<Between>,
+    ) -> u64 {
+        self.ask_phrase(text, spans, only, kind, between, None)
+    }
+
+    /// Asks for the files that match `text`, counted by `spans`, with rows for those that `only`
+    /// allows, and returns the generation of this request, larger than any before. A `kind` leaves
+    /// out the files of every other one, a `between` those whose [`time_of`] it does not hold. The
+    /// answer is published once, as [`FileSearch::results`], unless a newer request or a stop comes
+    /// first. A text without a word ([`has_word`]) matches every file, also when none of `only`,
+    /// `kind` and `between` is given. While the feature is off there is no answer.
+    ///
+    /// `whole` is the phrase that all of these were read from. When no file is found for them (with
+    /// a span as `only`, none in that span), the answer is that for `whole` as a name, of every
+    /// kind and time ([`FileResults::is_whole`]), unless that finds no file either.
+    pub fn ask_phrase(
+        self: &Arc<Self>,
+        text: &str,
+        spans: &Spans,
+        only: Option<Only>,
+        kind: Option<FileKind>,
+        between: Option<Between>,
+        whole: Option<&str>,
     ) -> u64 {
         let mut inner = lock(&self.inner);
         let generation = self.next_generation();
@@ -275,6 +304,7 @@ impl FileSearch {
             only,
             kind,
             between,
+            whole: whole.map(str::to_string),
         });
         self.wake(&mut inner);
         generation
@@ -449,7 +479,32 @@ impl FileSearch {
     }
 
     /// `None` when `request` is not the newest any more.
-    fn search(&self, request: Request) -> Option<FileResults> {
+    fn search(&self, mut request: Request) -> Option<FileResults> {
+        let whole = request.whole.take().map(|text| Request {
+            generation: request.generation,
+            text,
+            spans: request.spans.clone(),
+            only: None,
+            kind: None,
+            between: None,
+            whole: None,
+        });
+        let found = self.search_one(request)?;
+        let Some(whole) = whole.filter(|_| !found.has_files()) else {
+            return Some(found);
+        };
+        let of_whole = self.search_one(whole)?;
+        Some(match of_whole.has_files() {
+            true => FileResults {
+                is_whole: true,
+                ..of_whole
+            },
+            false => found,
+        })
+    }
+
+    /// [`Self::search`] without the phrase to fall back on.
+    fn search_one(&self, request: Request) -> Option<FileResults> {
         let Request {
             generation,
             text,
@@ -457,6 +512,7 @@ impl FileSearch {
             only,
             kind,
             between,
+            whole: _,
         } = request;
         let (index, gone) = self.index_and_gone();
         let snapshot = self.launcher.snapshot();
@@ -496,6 +552,7 @@ impl FileSearch {
         }
         Some(FileResults {
             generation,
+            is_whole: false,
             text,
             rows,
             counts: matches.counts,

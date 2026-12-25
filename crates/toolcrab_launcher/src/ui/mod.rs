@@ -56,7 +56,7 @@ use logic::{
     Asked, FileAnswer, FileHeading, FileState, Filter, Group, Guard, Layout, Row, StateLine, Step,
     Tile, TileKind,
 };
-use times::{Name, Named, Period, Times};
+use times::{Period, Times};
 
 const CONTEXT: &str = "LauncherSection";
 const ICON_SIZE: f32 = 32.0;
@@ -949,13 +949,7 @@ impl LauncherSection {
     fn read_field(&mut self, cx: &App) {
         let times = Times::at(self.model.read(cx).launcher.unix_now(), utc_offset);
         self.asked = Asked::new(self.filter, &self.query, &times);
-        self.answer.only = match self.asked.time.as_ref().map(|time| time.value) {
-            Some(Named {
-                name: Name::Period(period),
-                between: None,
-            }) => Some(period),
-            _ => None,
-        };
+        self.answer.only = self.asked.wanted_period();
         self.answer.mass = None;
         // Else `ask_files` would take the time for one of an earlier day.
         self.answer.times = times;

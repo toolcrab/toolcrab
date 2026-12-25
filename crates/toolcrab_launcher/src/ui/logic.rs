@@ -13,7 +13,7 @@ use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
 use super::card;
 use super::searched;
 use super::strip;
-use super::times::{Named, Period, Times};
+use super::times::{Name, Named, Period, Times};
 use super::understand::{Found, understand};
 use crate::LauncherSettings;
 use crate::service::files::find::{Between, MassKey, Only, has_word, score_paths};
@@ -435,7 +435,7 @@ pub fn file_state(
 pub struct FileAnswer {
     /// `FileSearch::results`.
     pub results: Arc<FileResults>,
-    /// What `FileSearch::ask_kind` returned last.
+    /// What `FileSearch::ask_phrase` returned last.
     pub newest: u64,
     /// The periods the files are wanted by now.
     pub times: Times,
@@ -469,11 +469,14 @@ pub struct Asked {
     /// The field's text exactly as it is, to match apps and actions with.
     pub text: String,
     /// The text to match the names of files with: `text`, but the words left over when some were
-    /// left out (`Understood::leaves_out`). Those may be none.
+    /// left out (`Understood::leaves_out`). Those may be none. All of `text` when `is_whole`.
     pub name: String,
     /// The range is one of `text`, as that of `time`.
     pub kind: Option<Found<FileKind>>,
     pub time: Option<Found<Named>>,
+    /// Whether the files wanted are those with all of `text` in the name, as none was found for
+    /// the phrase: `kind` and `time` only tell then what its words could mean.
+    pub is_whole: bool,
 }
 
 impl Asked {
@@ -504,6 +507,45 @@ impl Asked {
             name: text.to_string(),
             kind: None,
             time: None,
+            is_whole: false,
+        }
+    }
+
+    /// Whether a kind or a time was found in the text.
+    pub fn is_phrase(&self) -> bool {
+        self.kind.is_some() || self.time.is_some()
+    }
+
+    /// Takes all of the text for a name ([`Self::is_whole`]).
+    pub fn take_whole(&mut self) {
+        self.name.clone_from(&self.text);
+        self.is_whole = true;
+    }
+
+    /// The only kind of file that is wanted.
+    pub fn wanted_kind(&self) -> Option<FileKind> {
+        let kind = self.kind.as_ref().filter(|_| !self.is_whole);
+        kind.map(|kind| kind.value)
+    }
+
+    fn wanted_time(&self) -> Option<Named> {
+        let time = self.time.as_ref().filter(|_| !self.is_whole);
+        time.map(|time| time.value)
+    }
+
+    /// The only stretch of time that is wanted, unless a period holds it all.
+    pub fn wanted_between(&self) -> Option<Between> {
+        self.wanted_time().and_then(|time| time.between)
+    }
+
+    /// The period that the text chooses: the one that holds all of the time it names.
+    pub fn wanted_period(&self) -> Option<Period> {
+        match self.wanted_time() {
+            Some(Named {
+                name: Name::Period(period),
+                between: None,
+            }) => Some(period),
+            _ => None,
         }
     }
 
@@ -519,9 +561,7 @@ impl Asked {
             Filter::Files => MIN_LETTERS_IN_FILES,
             Filter::Apps | Filter::Actions => return false,
         };
-        self.kind.is_some()
-            || self.time.is_some()
-            || self.name.chars().filter(|c| c.is_alphanumeric()).count() >= least
+        self.is_phrase() || self.name.chars().filter(|c| c.is_alphanumeric()).count() >= least
     }
 
     /// Whether the files to go on with are what is listed.
@@ -973,8 +1013,7 @@ pub fn shows_searched(line: Option<StateLine>, files: FileState, asked: &Asked) 
 /// Whether what was understood in the text of `asked` is shown while the search has the state
 /// `files`: never by an answer or by the chosen time, so that neither moves a row.
 pub fn shows_understood(asked: &Asked, files: FileState) -> bool {
-    matches!(files, FileState::Reading | FileState::Ready)
-        && (asked.kind.is_some() || asked.time.is_some())
+    matches!(files, FileState::Reading | FileState::Ready) && asked.is_phrase()
 }
 
 /// The rows above the files among `tiles`, for [`rows`]: the name of their part of the list where

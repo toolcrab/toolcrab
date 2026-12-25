@@ -136,7 +136,7 @@ pub(super) fn end_drag(drag: &WeakEntity<DraggedName>, window: &mut Window, cx: 
 }
 
 impl LauncherModel {
-    /// Asks for the files that match `text`; the number of the request (`FileSearch::ask_kind`).
+    /// Asks for the files that match `text`; the number of the request (`FileSearch::ask_phrase`).
     pub fn ask_files(
         &self,
         text: &str,
@@ -144,8 +144,10 @@ impl LauncherModel {
         only: Option<Only>,
         kind: Option<FileKind>,
         between: Option<Between>,
+        whole: Option<&str>,
     ) -> u64 {
-        self.file_search.ask_kind(text, spans, only, kind, between)
+        self.file_search
+            .ask_phrase(text, spans, only, kind, between, whole)
     }
 
     /// The last answer that the observers were told of, which may be that to another section.
@@ -654,15 +656,17 @@ impl LauncherSection {
         self.filter == Filter::Files && logic::shows_understood(&self.asked, self.file_state)
     }
 
-    /// The chips of what was understood, in the order of their words in the text.
+    /// The chips of what was understood, in the order of their words in the text. None is in force
+    /// while the whole text is taken for a name.
     pub(super) fn understood_chips(&self, locale: &str) -> Vec<UnderstoodChip> {
+        let is_phrase = !self.asked.is_whole;
         let kind = self.asked.kind.as_ref().map(|kind| {
             let chip = UnderstoodChip {
                 part: Part::Kind,
                 id: "launcher-understood-kind",
                 icon: Some(logic::kind_icon(kind.value)),
                 text: self.query[kind.range.clone()].to_string(),
-                is_in_force: true,
+                is_in_force: is_phrase,
             };
             (kind.range.start, chip)
         });
@@ -680,7 +684,7 @@ impl LauncherSection {
                 icon: None,
                 text,
                 // Whatever is chosen, it is a part of the whole stretch.
-                is_in_force: between.is_some() || is_chosen,
+                is_in_force: is_phrase && (between.is_some() || is_chosen),
             };
             (time.range.start, chip)
         });
@@ -940,19 +944,27 @@ impl LauncherSection {
     /// Asks for the files that the field asks for, if any, or for those to go on with where
     /// they are listed. The last answer stays until the new one is there, so its files that match
     /// this text too do not blink. Every request goes out from here, so here the kind and the
-    /// stretch of time that the text names become the wanted ones.
+    /// stretch of time that the text names become the wanted ones. Unless the user chose a time or
+    /// a mass, a phrase is asked for with its whole text to fall back on, also while that is taken
+    /// for a name: there may be files for the phrase by now.
     pub(super) fn ask_files(&mut self, cx: &App) {
         self.follow_offer(cx);
         self.asked_index = self.model.read(cx).index.clone();
         let times = Times::at(self.model.read(cx).launcher.unix_now(), utc_offset);
         // On another day the same words, and the same name of a period, mean another time.
         let is_same_day = times.today() == self.answer.times.today();
-        if !is_same_day {
-            self.asked = Asked::new(self.filter, &self.query, &times);
+        let is_not_set_up = self.file_state == FileState::NotSetUp;
+        let is_whole = self.asked.is_whole;
+        let phrase = match is_same_day && !is_whole {
+            true => self.asked.clone(),
+            false => Asked::new(self.filter, &self.query, &times),
+        };
+        self.asked = phrase.clone();
+        if is_whole && phrase.is_phrase() && !is_not_set_up {
+            self.asked.take_whole();
         }
-        let kind = self.asked.kind.as_ref().map(|kind| kind.value);
-        let between = (self.asked.time.as_ref()).and_then(|time| time.value.between);
-        if self.file_state == FileState::NotSetUp {
+        let (kind, between) = (self.asked.wanted_kind(), self.asked.wanted_between());
+        if is_not_set_up {
             // An old answer must not be matched with a new text.
             self.answer = FileAnswer {
                 kind,
@@ -972,8 +984,23 @@ impl LauncherSection {
             self.answer.only = only.filter(|period| times.span(*period).is_some());
             self.answer.mass = self.answer.mass.take().filter(|_| is_same_day);
             self.answer.times = times;
-            let (spans, wanted) = (self.answer.times.spans(), self.answer.wanted());
-            self.answer.newest = model.ask_files(&asked.name, spans, wanted, kind, between);
+            let answer = &self.answer;
+            let (spans, wanted) = (answer.times.spans(), answer.wanted());
+            let is_own_choice = answer.mass.is_some()
+                || answer.only.is_some() && answer.only != asked.wanted_period();
+            self.answer.newest = if is_own_choice || !phrase.is_phrase() {
+                model.ask_files(&asked.name, spans, wanted, kind, between, None)
+            } else {
+                let only = match asked.is_whole {
+                    true => (phrase.wanted_period())
+                        .and_then(|period| answer.times.span(period))
+                        .map(Only::Span),
+                    false => wanted,
+                };
+                let (kind, between) = (phrase.wanted_kind(), phrase.wanted_between());
+                let whole = Some(&*phrase.text);
+                model.ask_files(&phrase.name, spans, only, kind, between, whole)
+            };
         } else if self.wants_recent() {
             let model = self.model.read(cx);
             self.newest_recent = model.ask_recent_files();
@@ -1007,7 +1034,14 @@ impl LauncherSection {
             && recent.generation >= self.newest_recent
             && !Arc::ptr_eq(&recent, &self.answer.recent);
         if has_results {
+            let is_same = results.generation == self.answer.results.generation;
+            let has_lost_all = is_same && results.rows.is_empty();
             self.answer.results = results;
+            self.follow_meaning();
+            // The last file turned out to be gone: the text taken the other way may find some.
+            if has_lost_all && self.asked.is_phrase() {
+                self.ask_files(cx);
+            }
         }
         if has_recent {
             self.newest_recent = recent.generation;
@@ -1018,6 +1052,23 @@ impl LauncherSection {
         }
         let tiles = logic::with_files_of(&self.tiles, self.fresh_tiles(cx));
         self.replace_tiles(tiles, cx);
+    }
+
+    /// Takes the text as the answer to the newest request does: for a phrase, or all of it for a
+    /// name. The kind and the time that are wanted follow.
+    fn follow_meaning(&mut self) {
+        let results = &self.answer.results;
+        if results.is_whole && !self.asked.is_whole {
+            self.asked.take_whole();
+        } else if self.asked.is_whole && results.text != self.asked.name {
+            self.asked = Asked::new(self.filter, &self.query, &self.answer.times);
+        } else {
+            return;
+        }
+        let (asked, answer) = (&self.asked, &mut self.answer);
+        (answer.kind, answer.between) = (asked.wanted_kind(), asked.wanted_between());
+        let period = asked.wanted_period();
+        answer.only = period.filter(|period| answer.times.span(*period).is_some());
     }
 
     /// Takes how far the file search is now, and whether files to go on with may be offered; true

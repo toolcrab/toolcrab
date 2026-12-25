@@ -76,16 +76,17 @@ month by name, this week, month or year, last year, the weekend, a weekday as in
 `since friday`, a number of days, weeks or months as in `3 days ago` and `last 2 weeks`, or a year
 as in `from 2023`; a year alone, as in `invoice 2023`, stays a part of the name); the other words
 must be in the name. The row Understood shows both, and a click on one, or double quotes around the
-words, makes them a part of the name again. A word it does not know stays in the name, so the list
-can be empty. Before you type, Files offers up to five files you opened, changed or added in the
-last 30 days; Settings → Launcher turns that off. On macOS you can drag a file from its row into
-another app. In the launcher window a pane beside the list shows the selected file with its date,
-its size and a picture. The system makes that picture on this computer (Quick Look on macOS; on
-Linux only one it already has; none on Windows), and nothing is sent anywhere. Before you type, it
-shows only after you press an arrow key. The launcher never asks for the picture of a file that is
-still in the cloud. Hidden files and some folders, such as `node_modules`, are left out; Settings →
-Launcher lists them. There is no command for it: neither the CLI nor an agent can search or open
-your files through the launcher ([settings](docs/configuration.md)).
+words, makes them a part of the name again. When a phrase finds no file, the whole text is searched
+as a name. A word it does not know stays in the name, so the list can be empty. Before you type,
+Files offers up to five files you opened, changed or added in the last 30 days; Settings → Launcher
+turns that off. On macOS you can drag a file from its row into another app. In the launcher window a
+pane beside the list shows the selected file with its date, its size and a picture. The system makes
+that picture on this computer (Quick Look on macOS; on Linux only one it already has; none on
+Windows), and nothing is sent anywhere. Before you type, it shows only after you press an arrow key.
+The launcher never asks for the picture of a file that is still in the cloud. Hidden files and some
+folders, such as `node_modules`, are left out; Settings → Launcher lists them. There is no command
+for it: neither the CLI nor an agent can search or open your files through the launcher
+([settings](docs/configuration.md)).
 
 **Dictation.** Press the button or a hotkey, speak, stop. The text is copied, pasted into the
 app in front, pasted and sent with Enter, or first shown in a small panel to edit. The list of

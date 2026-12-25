@@ -1377,3 +1377,75 @@ fn a_new_index_or_use_starts_no_pick() {
     assert_eq!(next.generation, before.generation + 1);
     assert_eq!(next.files.len(), 2);
 }
+
+impl Rig {
+    /// Asks for `text` with `whole` to fall back on and waits until the search is over.
+    #[track_caller]
+    fn ask_phrase(
+        &self,
+        text: &str,
+        spans: &Spans,
+        only: Option<Only>,
+        kind: Option<FileKind>,
+        between: Option<Between>,
+        whole: &str,
+    ) -> Arc<FileResults> {
+        let search = &self.search;
+        let generation = search.ask_phrase(text, spans, only, kind, between, Some(whole));
+        search.probe.wait(Stage::Ended, generation);
+        let results = search.results();
+        assert_eq!((results.generation, &results.spans), (generation, spans));
+        assert_eq!(self.take_published(), [generation], "one answer");
+        results
+    }
+}
+
+#[test]
+fn a_phrase_without_a_file_of_its_kind_is_searched_as_a_name() {
+    let rig = Rig::new("search-whole-kind", &["a"], &["a/Pdf script.txt"]);
+    let spans = Spans::default();
+    let ask = |text, whole| rig.ask_phrase(text, &spans, None, PDF, None, whole);
+    let found = ask("script", "pdf script");
+    assert_eq!(names(&found), ["Pdf script.txt"]);
+    assert_eq!((found.is_whole, &*found.text), (true, "pdf script"));
+    assert_eq!(
+        (&found.only, found.kind, found.between),
+        (&None, None, None)
+    );
+    assert_eq!(found.counts, [1]);
+
+    let neither = ask("walrus", "pdf walrus");
+    assert!(neither.rows.is_empty() && !neither.is_whole);
+    assert_eq!((&*neither.text, neither.kind), ("walrus", PDF));
+
+    rig.add("a/My script.pdf");
+    rig.read_again();
+    let phrase = ask("script", "pdf script");
+    assert_eq!(names(&phrase), ["My script.pdf"]);
+    assert_eq!((phrase.is_whole, &*phrase.text), (false, "script"));
+}
+
+#[test]
+fn a_phrase_without_a_file_of_its_time_is_searched_as_a_name() {
+    let rig = Rig::new("search-whole-time", &["a"], &["a/March budget"]);
+    rig.add_dated("a/budget", DATE + 10);
+    rig.read_again();
+    // They hold the later file, the earlier one, and nothing.
+    let date = DATE as i64;
+    let spans = Spans::new(date + 10, vec![date + 1, date]);
+    let ask = |only, between| {
+        let found = rig.ask_phrase("budget", &spans, only, None, between, "march budget");
+        let names: Vec<String> = names(&found).into_iter().map(Into::into).collect();
+        (names, found.is_whole, found.counts.clone())
+    };
+    let whole = (vec!["March budget".to_string()], true, vec![0, 1, 0]);
+    assert_eq!(ask(None, after_date(1, 9)), whole);
+    assert_eq!(
+        ask(Some(Only::Span(2)), None),
+        whole,
+        "other spans have files"
+    );
+    let later = |counts| (vec!["budget".to_string()], false, counts);
+    assert_eq!(ask(None, after_date(1, 10)), later(vec![1, 0, 0]));
+    assert_eq!(ask(Some(Only::Span(0)), None), later(vec![1, 1, 0]));
+}
