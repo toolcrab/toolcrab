@@ -2,8 +2,8 @@
 //! (no permission), and `read` asks the Accessibility API (`ax`) for the selected text of the
 //! focused element, else of the element under the release point: its `AXSelectedText`, else the
 //! string of its selected range or text markers; else whether the app's own Copy menu item is
-//! enabled, which `press_copy` presses, unless the gesture's press worked a control
-//! (`on_control`). A drag's too-short text read while the focus lies away from both its ends
+//! enabled, which `press_copy` presses, unless the gesture worked a control
+//! (`control_sign`). A drag's too-short text read while the focus lies away from both its ends
 //! (`held_back`) counts as nothing until no Copy is offered. The window server's window list
 //! (`on_screen_windows`) tells the gesture whether a window moved under it. Apps that show no
 //! tree to a reader get the switch that builds it (`TreeFlag`) while a watch or a hold is alive,
@@ -498,7 +498,7 @@ impl MacSelection {
     /// gesture's cursor and what the read gave at debug.
     fn read_in(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
         let (press, release) = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from);
-        let read = selected_after(press.kind, || self.read_unlogged(asked, end));
+        let read = selected_after(press.kind, || self.read_unlogged(asked, end, press.kind));
         if log::log_enabled!(log::Level::Debug) {
             let gave = match &read {
                 Ok(Some(Selected::Text(read))) => {
@@ -517,8 +517,14 @@ impl MacSelection {
     /// The selection the focused element gives, else the element under the release point, else
     /// the app's Copy (`copy_offer`). A text `held_back` (a drag's too-short text while the focus
     /// lies away from the pointer: a page that draws its own text, Google Docs) counts as
-    /// nothing; the first one held comes back only when no Copy is offered.
-    fn read_unlogged(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
+    /// nothing; the first one held comes back only when no Copy is offered. `cursor` (at the
+    /// press) decides on the Copy only, never on a text.
+    fn read_unlogged(
+        &self,
+        asked: &Owned,
+        end: SelectionEnd,
+        cursor: CursorKind,
+    ) -> Result<Option<Selected>> {
         let deadline = Instant::now() + READ_BUDGET;
         let mut focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
         if focused.is_none() && self.build_frontmost_tree() {
@@ -594,20 +600,28 @@ impl MacSelection {
             _ => {}
         }
         Ok(self
-            .copy_offer(focused.as_ref(), under.as_ref(), pressed.as_ref(), deadline)
+            .copy_offer(
+                focused.as_ref(),
+                under.as_ref(),
+                pressed.as_ref(),
+                cursor,
+                deadline,
+            )
             .map(Selected::CanCopy)
             .or_else(|| held.map(Selected::Text)))
     }
 
     /// The app in front's own Copy, when it is enabled and `under` (the element at the end of
     /// the gesture) is that app's: never Toolcrab's, nor when the gesture worked a control
-    /// (`pressed`: the element at its press). Asked when no text was read or the text read was
-    /// held back (`held_back`). Logs why not at debug.
+    /// (`control_sign`; `pressed` and `cursor`: the element and the cursor at its press). Asked
+    /// when no text was read or the text read was held back (`held_back`). Logs why not at
+    /// debug.
     fn copy_offer(
         &self,
         focused: Option<&Owned>,
         under: Option<&Owned>,
         pressed: Option<&Owned>,
+        cursor: CursorKind,
         deadline: Instant,
     ) -> Option<CopyOffer> {
         let (pid, _) = frontmost()?;
@@ -619,12 +633,12 @@ impl MacSelection {
             log::debug!("copy on select: menu not asked, the gesture ended outside {app}");
             return None;
         }
+        let focused = focused.filter(|focused| ax::pid(focused) == Some(pid));
         let debug = log::log_enabled!(log::Level::Debug);
         let pressed_up = pressed.map(|pressed| roles_up(pressed, deadline, debug));
         if debug {
             let up =
                 |element: Option<&Owned>| element.map(|element| roles_up(element, deadline, true));
-            let focused = focused.filter(|focused| ax::pid(focused) == Some(pid));
             log::debug!(
                 "copy on select: pressed {}, released {}, focused {} in {app}",
                 chain_text(pressed_up.as_deref()),
@@ -632,13 +646,23 @@ impl MacSelection {
                 chain_text(up(focused).as_deref()),
             );
         }
-        let released = under.and_then(|under| ax::string_attribute(under, ns_string!("AXRole")));
-        if released.as_deref() == Some("AXSplitter")
-            || pressed_up.is_some_and(|up| {
-                on_control(&up.into_iter().map(|(role, _)| role).collect::<Vec<_>>())
-            })
-        {
-            log::debug!("copy on select: menu not asked, the gesture worked a control in {app}");
+        let role = |element: Option<&Owned>| {
+            element.and_then(|element| ax::string_attribute(element, ns_string!("AXRole")))
+        };
+        let pressed_roles: Vec<String> = pressed_up
+            .into_iter()
+            .flatten()
+            .map(|(role, _)| role)
+            .collect();
+        if let Some(sign) = control_sign(
+            cursor,
+            &pressed_roles,
+            role(under).as_deref(),
+            role(focused).as_deref(),
+        ) {
+            log::debug!(
+                "copy on select: menu not asked, the gesture worked a control in {app} ({sign})"
+            );
             return None;
         }
         let Some(enabled) = self.copy_enabled(pid, deadline) else {
@@ -649,7 +673,7 @@ impl MacSelection {
             log::debug!("copy on select: menu Copy not enabled in {app}");
             return None;
         }
-        let focus = match focused.filter(|focused| ax::pid(focused) == Some(pid)) {
+        let focus = match focused {
             Some(focused) => {
                 let Some(focus) = focus_of(focused) else {
                     log::debug!("copy on select: menu not offered, a password field in {app}");
@@ -738,6 +762,37 @@ fn chain_text(chain: Option<&[(String, Option<String>)]>) -> String {
         })
         .collect();
     format!("[{}]", entries.join(" > "))
+}
+
+/// Why a gesture worked a control rather than selected text, in words for the log; `None` when
+/// nothing tells so. `cursor` and `pressed` (roles as for `on_control`) are those at its press,
+/// `released` the role under its release, `focus` the focused element's own role. A page's slider
+/// may show only plain groups under the pointer: then the pointing hand or the focus tells it.
+/// A button with the focus is no sign: it keeps the focus through later selections.
+fn control_sign(
+    cursor: CursorKind,
+    pressed: &[String],
+    released: Option<&str>,
+    focus: Option<&str>,
+) -> Option<&'static str> {
+    const DRAGGED: [&str; 5] = [
+        "AXSlider",
+        "AXScrollBar",
+        "AXSplitter",
+        "AXValueIndicator",
+        "AXIncrementor",
+    ];
+    if released == Some("AXSplitter") {
+        Some("released on a splitter")
+    } else if on_control(pressed) {
+        Some("pressed on a control")
+    } else if cursor == CursorKind::PointingHand {
+        Some("pressed with a pointing hand")
+    } else if focus.is_some_and(|role| DRAGGED.contains(&role)) {
+        Some("the focus is a dragged control")
+    } else {
+        None
+    }
 }
 
 /// Whether a press on an element with `roles` (its own first, then its parents') worked a
@@ -2084,8 +2139,9 @@ fn editability(traits: Traits) -> Editability {
     }
 }
 
-/// What the system cursor looked like: `Hand` at a press selects nothing (`selected_after`);
-/// the debug log tells every kind.
+/// What the system cursor looked like: `Hand` at a press selects nothing (`selected_after`),
+/// `PointingHand` gets no offer of the app's Copy (`control_sign`); the debug log tells every
+/// kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CursorKind {
     IBeam,
@@ -2149,8 +2205,8 @@ struct GestureCursor {
     release: Option<CursorReading>,
 }
 
-/// Filled by the mouse monitor at each press; read by `read_in` for `selected_after` and by the
-/// debug log.
+/// Filled by the mouse monitor at each press; read by `read_in` for `selected_after`,
+/// `control_sign` and the debug log.
 static GESTURE_CURSOR: Mutex<Option<GestureCursor>> = Mutex::new(None);
 
 /// How far a hot spot or size may be from a standard cursor's and still be it, in points.
@@ -3385,6 +3441,90 @@ mod tests {
         }
     }
 
+    /// `control_sign` for a press on plain groups and a release on one.
+    fn sign_on_groups(cursor: CursorKind, focus: Option<&str>) -> Option<&'static str> {
+        let groups = ["AXGroup", "AXGroup", "AXWebArea", "AXWindow"].map(String::from);
+        control_sign(cursor, &groups, Some("AXGroup"), focus)
+    }
+
+    #[test]
+    fn a_drag_of_a_pages_slider_shows_by_the_pointing_hand_or_the_focus() {
+        let hand = Some("pressed with a pointing hand");
+        let dragged = Some("the focus is a dragged control");
+        assert_eq!(
+            sign_on_groups(CursorKind::PointingHand, Some("AXSlider")),
+            hand,
+            "a video's seek bar in Chrome"
+        );
+        for focus in [Some("AXWebArea"), Some("AXTextArea"), None] {
+            assert_eq!(sign_on_groups(CursorKind::PointingHand, focus), hand);
+        }
+        for role in [
+            "AXSlider",
+            "AXScrollBar",
+            "AXSplitter",
+            "AXValueIndicator",
+            "AXIncrementor",
+        ] {
+            for cursor in [CursorKind::Arrow, CursorKind::NotRead] {
+                assert_eq!(sign_on_groups(cursor, Some(role)), dragged, "{role}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_selection_drag_in_google_docs_keeps_the_apps_copy() {
+        // Docs keeps the focus on a hidden text area away from the drag, so one char is held back.
+        let outside = || Some((false, false));
+        assert!(held_back(GestureKind::Drag, "a", outside));
+        for cursor in [CursorKind::Arrow, CursorKind::IBeam] {
+            assert_eq!(sign_on_groups(cursor, Some("AXTextArea")), None);
+        }
+    }
+
+    #[test]
+    fn a_gesture_on_plain_groups_with_no_sign_keeps_the_apps_copy() {
+        for cursor in [
+            CursorKind::IBeam,
+            CursorKind::VerticalIBeam,
+            CursorKind::Arrow,
+            CursorKind::Other,
+            CursorKind::NoneReturned,
+            CursorKind::NotRead,
+        ] {
+            for focus in [
+                Some("AXTextArea"),
+                Some("AXWebArea"),
+                Some("AXGroup"),
+                Some("AXWindow"),
+                Some("AXButton"),
+                Some("AXCheckBox"),
+                None,
+            ] {
+                assert_eq!(sign_on_groups(cursor, focus), None, "{cursor:?} {focus:?}");
+            }
+        }
+        assert_eq!(control_sign(CursorKind::NotRead, &[], None, None), None);
+    }
+
+    #[test]
+    fn a_control_under_the_press_or_a_splitter_under_the_release_is_a_sign() {
+        let sign = |pressed: &str, released| {
+            control_sign(
+                CursorKind::Arrow,
+                &[pressed.to_string()],
+                Some(released),
+                None,
+            )
+        };
+        assert_eq!(sign("AXSlider", "AXGroup"), Some("pressed on a control"));
+        assert_eq!(
+            sign("AXGroup", "AXSplitter"),
+            Some("released on a splitter")
+        );
+        assert_eq!(sign("AXGroup", "AXSlider"), None);
+    }
+
     #[test]
     fn the_window_list_tells_frames_and_never_toolcrabs_own() {
         // Reads the window server only; on a machine without a screen the list is empty.
@@ -3580,6 +3720,11 @@ mod tests {
             after(CursorKind::PointingHand, Ok(Some(apps_copy()))),
             (Some(apps_copy()), true),
             "a link's pointing hand is not a pan"
+        );
+        assert_eq!(
+            after(CursorKind::PointingHand, Ok(Some(selected_text()))),
+            (Some(selected_text()), true),
+            "a text in a clickable row is still read"
         );
     }
 

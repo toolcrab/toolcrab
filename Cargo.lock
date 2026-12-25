@@ -2088,6 +2088,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "frizbee"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19435f276a44d90570cb403d22fbe4b20c80eabc134f718d6ec0ae888eb47edc"
+
+[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7382,6 +7388,7 @@ dependencies = [
  "toolcrab_homebrew",
  "toolcrab_ipc",
  "toolcrab_island",
+ "toolcrab_launcher",
  "toolcrab_llm",
  "toolcrab_media",
  "toolcrab_monitor",
@@ -7554,6 +7561,25 @@ dependencies = [
  "futures",
  "gpui-component",
  "gpui-pre",
+ "log",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_platform",
+ "toolcrab_ui",
+]
+
+[[package]]
+name = "toolcrab_launcher"
+version = "0.4.1"
+dependencies = [
+ "anyhow",
+ "frizbee",
+ "futures",
+ "gpui-component",
+ "gpui-pre",
+ "icu_normalizer",
+ "ignore",
  "log",
  "serde",
  "serde_json",

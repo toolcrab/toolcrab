@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use ksni::blocking::TrayMethods;
 
 use crate::tray_mark::{self, PixelOrder};
@@ -264,15 +264,10 @@ impl Tray for LinuxTray {
         None
     }
 
-    fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()> {
-        let applied = self.handle.update(|item| {
-            if !crate::same_menu_layout(&item.menu, menu) {
-                bail!("the tray menu can only get new titles, not new items");
-            }
-            item.menu = menu.to_vec();
-            Ok(())
-        });
-        applied.context("the tray icon is gone")?
+    fn set_menu(&self, menu: &[TrayMenuItem]) -> Result<()> {
+        self.handle
+            .update(|item| item.menu = menu.to_vec())
+            .context("the tray icon is gone")
     }
 
     fn set_marks(&self, marks: &[TrayMark]) {

@@ -24,11 +24,12 @@ use crate::settings_page::{Control, Text};
 use crate::t;
 
 /// Per owner, the registry setting (`section.key`) its row stores the combination in.
-pub const SETTINGS: [(&str, &str); 4] = [
+pub const SETTINGS: [(&str, &str); 5] = [
     ("open", "general.hotkey"),
     ("island", "island.hotkey"),
     ("clipboard", "clipboard.hotkey"),
     ("dictation", "dictation.hotkey"),
+    ("launcher", "launcher.hotkey"),
 ];
 
 /// The setting of `owner`'s hotkey; `None` for an owner `SETTINGS` does not name.
@@ -144,6 +145,22 @@ pub fn set_bound(cx: &mut App, texts: Vec<(&'static str, String)>) {
 /// The hotkey text of each owner as registered last; empty before the first registration.
 pub fn bound(cx: &App) -> &[(&'static str, String)] {
     cx.try_global::<Bound>().map_or(&[], |bound| &bound.0)
+}
+
+/// `owner`'s hotkey while it works, as the app shows keys: the key the desktop assigned, else the
+/// text registered last (`shown_text`).
+pub fn working_key(cx: &App, owner: &str) -> Option<String> {
+    let (_, text) = bound(cx).iter().find(|(bound, _)| *bound == owner)?;
+    working_in(status(cx), owner, text)
+}
+
+fn working_in(status: Option<&HotkeysStatus>, owner: &str, text: &str) -> Option<String> {
+    let status = status.filter(|status| status.state == HotkeysState::Ready)?;
+    match status.binding(owner) {
+        HotkeyBinding::Active { shown: Some(shown) } => Some(shown.clone()),
+        HotkeyBinding::Active { shown: None } => shown_text(text),
+        HotkeyBinding::Unassigned | HotkeyBinding::Failed { .. } => None,
+    }
 }
 
 /// Asks the desktop for the keys again (its dialog shows once more).
@@ -885,6 +902,53 @@ mod tests {
                 ),
             ],
         }
+    }
+
+    #[test]
+    fn a_key_is_working_only_while_its_owner_has_it() {
+        let ready = |binding| HotkeysStatus {
+            state: HotkeysState::Ready,
+            bindings: vec![("island", HotkeyBinding::Unassigned), ("open", binding)],
+        };
+        let working = |status: &HotkeysStatus, text| working_in(Some(status), "open", text);
+        let desktop = ready(HotkeyBinding::Active {
+            shown: Some("Shift+Super+T".into()),
+        });
+        assert_eq!(
+            working(&desktop, "ctrl+opt+cmd+t").as_deref(),
+            Some("Shift+Super+T"),
+            "the desktop's key wins over the configured one"
+        );
+        let asked = ready(HotkeyBinding::Active { shown: None });
+        assert_eq!(
+            working(&asked, " cmd+shift+t "),
+            shown_text("cmd+shift+t"),
+            "as the settings show it"
+        );
+        assert_eq!(working(&asked, "  "), None);
+        assert_eq!(working(&ready(HotkeyBinding::Unassigned), "cmd+t"), None);
+        let taken = ready(HotkeyBinding::Failed {
+            message: "taken".into(),
+            taken: true,
+        });
+        assert_eq!(working(&taken, "cmd+shift+t"), None);
+        for state in [
+            HotkeysState::Pending,
+            HotkeysState::Cancelled,
+            HotkeysState::Failed("no bus".into()),
+        ] {
+            let stopped = HotkeysStatus {
+                state,
+                ..desktop.clone()
+            };
+            assert_eq!(working(&stopped, "cmd+shift+t"), None, "{stopped:?}");
+        }
+        assert_eq!(working_in(None, "open", "cmd+t"), None, "none registered");
+        assert_eq!(
+            working_in(Some(&desktop), "audio", "cmd+t"),
+            None,
+            "an owner the status does not know"
+        );
     }
 
     fn nothing(problem: Option<&'static str>, ask: bool) -> Assigned {
@@ -1771,6 +1835,7 @@ mod tests {
         assert_eq!(setting("island"), Some("island.hotkey"));
         assert_eq!(setting("clipboard"), Some("clipboard.hotkey"));
         assert_eq!(setting("dictation"), Some("dictation.hotkey"));
+        assert_eq!(setting("launcher"), Some("launcher.hotkey"));
         assert_eq!(setting("audio"), None);
         assert_eq!(setting(""), None);
         for (owner, _) in MACOS

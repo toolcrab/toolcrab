@@ -111,9 +111,10 @@ fn the_settings_pages_keep_their_order_ids_titles_and_icons() {
 }
 
 /// The sources in the order `attention::current` asks them.
-const ATTENTION_ORDER: [&str; 7] = [
+const ATTENTION_ORDER: [&str; 8] = [
     "homebrew",
     "clipboard",
+    "launcher",
     "settings",
     "permissions",
     crate::agents::permission::SOURCE,
@@ -131,6 +132,8 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     use toolcrab_clipboard::service::LoadDamage;
     use toolcrab_clipboard::ui::contract::{agent_delete_items, clipboard_items, damage_items};
     use toolcrab_homebrew::ui::contract::homebrew_items;
+    use toolcrab_launcher::ui::Ran;
+    use toolcrab_launcher::ui::contract::failed_items;
     use toolcrab_update::machine::{Notice, State};
     use toolcrab_update::service::{Offer, Status};
     use toolcrab_update::version::Version;
@@ -191,6 +194,20 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
         items.push(json!({
             "clipboard_damage": dropped,
             "items": row(&damage_items(Some(&damage))),
+        }));
+    }
+    for (name, failed) in [
+        ("launcher_failed", None),
+        ("launcher_failed", Some((Ran::App, "Zed", 1))),
+        (
+            "launcher_action_failed",
+            Some((Ran::Action, "Next track", 1)),
+        ),
+        ("launcher_file_failed", Some((Ran::File, "Taxes.pdf", 1))),
+    ] {
+        items.push(json!({
+            name: failed.map(|(_, title, number)| (title, number)),
+            "items": row(&failed_items(failed)),
         }));
     }
     for (granted, needed) in [(true, true), (false, false), (false, true)] {
@@ -291,14 +308,15 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     let mut clipboard = clipboard_items(1, true);
     clipboard.extend(agent_delete_items(3, "codex", Some("Codex")));
     all.set(ATTENTION_ORDER[1], clipboard);
-    all.set(ATTENTION_ORDER[2], config_items(Some(path)));
-    all.set(ATTENTION_ORDER[3], accessibility_items(false, true));
-    all.set(ATTENTION_ORDER[4], several);
+    all.set(ATTENTION_ORDER[2], failed_items(Some((Ran::App, "Zed", 1))));
+    all.set(ATTENTION_ORDER[3], config_items(Some(path)));
+    all.set(ATTENTION_ORDER[4], accessibility_items(false, true));
+    all.set(ATTENTION_ORDER[5], several);
     all.set(
-        ATTENTION_ORDER[5],
+        ATTENTION_ORDER[6],
         crate::update::view::attention_items(Some(&updates[0].1), true, 0, false),
     );
-    all.set(ATTENTION_ORDER[6], crash_items(None));
+    all.set(ATTENTION_ORDER[7], crash_items(None));
     items.push(json!({ "listing": listing(&all) }));
     check("ui_attention.jsonl", &lines(&items));
 }
@@ -387,6 +405,7 @@ fn every_registered_feature_ui_declares_what_it_shows() {
                 "feature": ui.id(),
                 "section": ui.section().map(|section| json!({
                     "title_key": section.title_key,
+                    "icon": format!("{:?}", section.icon),
                     "shows_clipboard": section.shows_clipboard,
                 })),
                 "quick": ui.quick_items().iter().map(|item| json!({
@@ -409,4 +428,96 @@ fn every_registered_feature_ui_declares_what_it_shows() {
         })
         .collect();
     check("ui_features.jsonl", &lines(&items));
+}
+
+#[gpui::test]
+fn the_actions_run_commands_of_the_app_and_open_every_section_but_the_launchers(
+    cx: &mut gpui::TestAppContext,
+) {
+    use toolcrab_ui::feature::Run;
+    use toolcrab_ui::testing::{TestSettings, check_actions, quiet_host};
+    let commands: Vec<_> = crate::all_features()
+        .features
+        .iter()
+        .flat_map(|feature| feature.commands())
+        .collect();
+    let uis = crate::features::uis();
+    let launcher = toolcrab_launcher::ID;
+    cx.update(|cx| {
+        cx.set_global(quiet_host());
+        cx.set_global(TestSettings(Default::default()));
+        let actions = uis.actions(launcher, cx);
+        check_actions(&actions, &commands);
+        let mut opened = Vec::new();
+        for action in &actions {
+            match &action.run {
+                Run::ShowTool(id) => {
+                    assert_eq!(action.id, format!("section.{id}"));
+                    opened.push(*id);
+                }
+                Run::Command(command) => assert_eq!(
+                    action.id.split('.').next(),
+                    command.name.split('.').next(),
+                    "an id starts with its feature"
+                ),
+            }
+        }
+        let sections: Vec<&str> = uis
+            .section_ids()
+            .into_iter()
+            .filter(|id| *id != launcher)
+            .collect();
+        assert_eq!(opened, sections);
+        for id in ["awake.toggle", "color.pick", "timer.start.300"] {
+            assert!(actions.iter().any(|action| action.id == id), "{id}");
+        }
+
+        cx.set_global(toolcrab_ui::host::Host {
+            is_running: |_, _| false,
+            ..quiet_host()
+        });
+        assert!(uis.actions(launcher, cx).is_empty(), "nothing runs");
+    });
+}
+
+#[gpui::test]
+fn the_launcher_lists_every_action_but_the_media_buttons_and_the_mutes(
+    cx: &mut gpui::TestAppContext,
+) {
+    use toolcrab_ui::testing::{TestSettings, quiet_host};
+    const LEFT_OUT: [&str; 4] = [
+        "media.play_pause",
+        "media.next",
+        "audio.mute_all",
+        "audio.mic_mute",
+    ];
+    let commands: Vec<_> = crate::all_features()
+        .features
+        .iter()
+        .flat_map(|feature| feature.commands())
+        .collect();
+    for id in LEFT_OUT {
+        assert!(commands.iter().any(|command| command.name == id), "{id}");
+    }
+    let uis = crate::features::uis();
+    cx.update(|cx| {
+        cx.set_global(quiet_host());
+        cx.set_global(TestSettings(Default::default()));
+        cx.set_global(uis.clone());
+        let ids = |actions: Vec<toolcrab_ui::feature::Action>| -> Vec<String> {
+            actions.iter().map(|action| action.id.to_string()).collect()
+        };
+        let mut expected = ids(uis.actions(toolcrab_launcher::ID, cx));
+        // The mutes need an audio device, and macOS allows the media keys only with a permission.
+        if !toolcrab_platform::media_keys_need_accessibility()
+            || toolcrab_platform::accessibility_granted()
+        {
+            for id in ["media.play_pause", "media.next"] {
+                assert!(expected.iter().any(|given| given == id), "{id}");
+            }
+        }
+        expected.retain(|id| !LEFT_OUT.contains(&id.as_str()));
+        assert!(!expected.is_empty());
+        assert_eq!(ids(toolcrab_launcher::ui::offered(cx)), expected);
+    });
 }

@@ -138,8 +138,37 @@ pinned = []                    # the ids of the text actions shown as buttons (t
                                # absent: this system's terminals as "everywhere"; a table
                                # you write replaces that list
 
+[launcher]
+hotkey = "ctrl+opt+cmd+a"      # opens or closes the launcher window in the centre
+                               # of the screen; none by default
+files = false                  # search the names of the files in the folders below; while
+                               # it is off no folder is read. Absent (the default): off until
+                               # the launcher is first opened, which turns it on. An opening
+                               # never turns on a written false, and one by an agent chooses
+                               # nothing: neither this nor the folders
+folders = ["/Users/me/Documents"]   # those folders, as absolute paths, with the folders
+                               # inside them; a network disk inside one needs an entry of
+                               # its own. Absent (the default): the next opening of the
+                               # launcher writes your Desktop, Documents and Downloads
+                               # folders here, those that exist, unless files = false is
+                               # written; until then nothing is searched. A folder added in
+                               # Settings before that is written after those three. Adding
+                               # one there also writes files = true if files is absent.
+                               # [] searches nothing, and with files = true Files in the
+                               # launcher offers those three folders. A removed one takes the opened files in it
+                               # out of launcher/usage.json: at once, or when the launcher is
+                               # turned on again. One removed while the app is closed (or
+                               # with the launcher off until the app closes) does so only
+                               # when files are searched and every folder left in the list
+                               # can be read. On Windows write paths in single quotes:
+                               # 'C:\Users\me\Documents'. An agent can read both settings
+                               # but not change them
+recent = true                  # with an empty field, Files in the launcher offers up to 5 files
+                               # you opened, changed or added lately; false: none until you
+                               # type. An agent can read it but not change it
+
 [popover]
-quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
+quick = ["launcher.window", "audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
 
 [island]
 hotkey = "ctrl+opt+cmd+i"      # none by default
@@ -147,7 +176,7 @@ sections = ["audio", "clipboard"]   # the island's tabs in this order, not [gene
                                     # tab_order; absent: dictation, agent_hub, clipboard
                                     # and audio
                                     # (those that run; none of them: the first tab)
-quick = ["audio.output_mute", "monitor.gpu"]
+quick = ["launcher.window", "audio.output_mute", "monitor.gpu"]
 widgets = ["cpu", "memory", "media", "timer"]
 wide_widgets = ["media"]
 activities_in = "tray"         # where a running timer and keep awake show: "tray" (the tray /
@@ -278,7 +307,8 @@ history_limit = 50             # 1 to 500: colours the history keeps; older ones
 [timer]
 sound = true                   # a system sound when a timer ends
 default_minutes = 25           # 1 to 1440: what the quick-strip button starts
-presets = [5, 10, 15, 25, 45]  # minutes of the preset buttons, at most 8
+presets = [5, 10, 15, 25, 45]  # minutes of the preset buttons, at most 8; each
+                               # is an action in the launcher too
 keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or "7d" after
                                # it ended (or after its end was announced, when that was
                                # later: sleep, app closed); "forever" keeps it until you
@@ -337,8 +367,8 @@ one wins.
 
 | Used in | Ids |
 | --- | --- |
-| `[features]` | `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media`, `read_aloud`, `text` |
-| `[popover] quick`, `[island] quick` | `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate`, `read_aloud.read_selection`, `read_aloud.read_clipboard` |
+| `[features]` | `clipboard`, `launcher`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media`, `read_aloud`, `text` |
+| `[popover] quick`, `[island] quick` | `launcher.window`, `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate`, `read_aloud.read_selection`, `read_aloud.read_clipboard` |
 | `[island] widgets`, `[window] home_widgets` | `cpu`, `gpu`, `memory`, `media`, `timer`, `output` |
 
 - A widget shows only while its feature runs.

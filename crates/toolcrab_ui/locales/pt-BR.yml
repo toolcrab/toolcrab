@@ -39,6 +39,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Ativado"
+    "off": "Desativado"
   sortable:
     with_drag_hint: "%{tooltip} (arraste para reordenar)"
   tabs:
@@ -78,6 +81,9 @@ features:
     description:
       macos: "O macOS não permite que apps leiam os dados da faixa. O Toolcrab pode enviar reproduzir/pausar, próxima e anterior como as teclas de mídia."
       others: "O Toolcrab pode enviar reproduzir/pausar, próxima e anterior como as teclas de mídia."
+  launcher:
+    name: "Lançador"
+    description: "Encontra um app instalado com poucas letras e o abre; os mais usados aparecem primeiro."
   monitor:
     name: "Monitor do sistema"
     description: "Carga de GPU, CPU, memória e swap, e os modelos que o Ollama ou o LM Studio carregaram."
@@ -97,6 +103,7 @@ features:
 menus:
   app:
     open: "Abrir Toolcrab"
+    launcher: "Lançador"
     settings: "Ajustes…"
     hide: "Ocultar Toolcrab"
     hide_others: "Ocultar Outros"
@@ -190,6 +197,17 @@ settings:
         label: "Modo de privacidade"
       apps:
         label: "Regras por app"
+    launcher:
+      hotkey:
+        label: "Atalho global"
+      files:
+        label: "Buscar arquivos"
+        description: "Busca também nos nomes dos arquivos das pastas escolhidas. Desativado: nenhuma pasta é lida."
+      recent:
+        label: "Arquivos para continuar"
+        description: "Com o campo vazio, Arquivos no lançador oferece até 5 arquivos que você abriu, alterou ou adicionou recentemente. Desativado: nenhum arquivo é oferecido até você digitar."
+      folders:
+        label: "Pastas"
     selection:
       quick_action:
         label: "Ação rápida"
@@ -389,6 +407,7 @@ settings:
     agents: "Agentes"
     clipboard: "Área de Transferência"
     selection: "Seleção"
+    launcher: "Lançador"
     audio: "Áudio"
     island: "Ilha"
     color: "Cor"
@@ -415,6 +434,8 @@ settings:
     launch_at_login: "Abrir ao iniciar sessão"
     notifications: "Notificações"
     notifications_why: "Mostra “Fim do timer” quando a ilha está desativada."
+    folders: "Arquivos e pastas"
+    folders_why: "O lançador não pode buscar em: %{names}."
     allowed: "Permitido"
     allow: "Permitir"
     open_settings:
@@ -646,6 +667,10 @@ settings:
     voice_phrase_busy: "Não enquanto um ditado grava ou está sendo transcrito."
     voice_phrase_no_model: "O modelo de voz ainda não foi baixado."
     voice_phrase_failed: "Não foi possível reconhecer a frase: %{reason}"
+    voice_phrase_mic_asked: "Permita o acesso ao microfone para o Toolcrab e diga a frase de novo."
+    voice_phrase_mic_blocked:
+      macos: "Sem acesso ao microfone. Permita em Ajustes do Sistema → Privacidade e Segurança."
+      others: "Sem acesso ao microfone. Permita em %{settings_app}."
     voice_command_add: "Adicionar comando"
     voice_command_name: "Nome do comando"
     voice_command_text: "Texto a inserir; as quebras de linha ficam"
@@ -753,6 +778,53 @@ settings:
     keep_day: "1 dia"
     keep_week: "7 dias"
     keep_forever: "Para sempre"
+  launcher:
+    hotkey_description: "Abre ou fecha a janela do lançador de apps e ações em qualquer app."
+    folders_description: "Os arquivos destas pastas e das subpastas são buscados pelo nome."
+    no_folders: "Nenhuma pasta escolhida."
+    upcoming_folders: "Serão adicionadas quando você abrir o lançador pela primeira vez: %{names}."
+    remove_folder: "Remover esta pasta da lista"
+    stop: "Parar"
+    refresh: "Atualizar"
+    add_folder: "Adicionar pasta…"
+    picker_add: "Adicionar"
+    picker_failed: "Não foi possível abrir a janela para escolher pastas. Você pode encerrar o Toolcrab e adicionar a pasta a “folders”, em [launcher], no config.toml."
+    picker_portal: "A janela precisa do xdg-desktop-portal, que talvez esteja faltando."
+    skipped: "Dentro de uma pasta escolhida, a busca ignora: %{rules}"
+    skipped_mounts: "Um disco de rede, ou um disco fornecido por outro programa, não é buscado como parte da pasta em que está. Para buscar nele, adicione-o à lista."
+    skip:
+      hidden: "arquivos e pastas ocultos"
+      link: "o conteúdo de pastas vinculadas"
+      node_modules: "pastas “node_modules”"
+      cargo_target: "pastas “target” ao lado de um Cargo.toml"
+      home_library: "a pasta Biblioteca (Library) da sua pasta de início"
+      home_snap: "a pasta “snap” da sua pasta pessoal"
+      system_volumes: "/System/Volumes"
+      media_library: "o conteúdo de bibliotecas de fotos, músicas e vídeos"
+      package: "o conteúdo de apps e outros pacotes"
+      not_downloaded: "o conteúdo de pastas que ainda estão na nuvem"
+    folder:
+      waiting: "Aguardando leitura"
+      reading:
+        one: "Lendo: %{number} item até agora"
+        many: "Lendo: %{number} itens até agora"
+        other: "Lendo: %{number} itens até agora"
+      ready:
+        one: "Pronta: %{number} item"
+        many: "Pronta: %{number} itens"
+        other: "Pronta: %{number} itens"
+      cut: "Faltam alguns arquivos: todas as pastas juntas têm mais de %{limit} itens."
+      stopped: "Parada: nada nesta pasta é buscado. “Atualizar” lê a pasta."
+      privacy_refused: "O macOS bloqueia o acesso a esta pasta. Clique no botão, encontre o Toolcrab na lista e permita o acesso."
+      privacy_refused_inside: "O macOS bloqueia dentro dela o acesso a: %{names}. Clique no botão, encontre o Toolcrab na lista e permita o acesso."
+      no_rights: "Você não tem permissão para ler esta pasta."
+      not_connected: "Não encontrada: foi apagada ou o disco dela não está conectado."
+      not_answering: "Não responde: o disco ou a rede podem estar lentos."
+      not_a_folder: "Isto não é uma pasta."
+      not_downloaded: "Ainda na nuvem: baixe esta pasta primeiro; ela será lida de novo quando você abrir o lançador."
+      same_as: "A mesma pasta que %{path}"
+      inside: "Buscada como parte de %{path}"
+      kept: "Os arquivos da última leitura ainda são buscados."
   processes:
     agents: "Agentes e processos"
     agents_description: "Se os agentes MCP podem encerrar processos é definido na página Agentes. A CLI sempre pode encerrar."
@@ -1167,6 +1239,10 @@ attention:
       one: "%{count} ditado não pôde ser copiado nem colado"
       many: "%{count} ditados não puderam ser copiados nem colados"
       other: "%{count} ditados não puderam ser copiados nem colados"
+  launcher:
+    open_failed: "Não foi possível abrir %{file}"
+    file_failed: "Não foi possível abrir um arquivo"
+    action_failed: "“%{file}” não funcionou"
   accessibility:
     missing:
       macos: "Falta a permissão de Acessibilidade"
@@ -1199,6 +1275,8 @@ attention:
 media:
   quick:
     title: "Controles de mídia"
+  action:
+    next: "Próxima faixa"
   button:
     previous: "Anterior"
     play_pause: "Reproduzir/Pausar"
@@ -1345,6 +1423,8 @@ audio:
       title: "Silenciar todo o som"
     mic_mute:
       title: "Silenciar o microfone"
+    muted: "Silenciado"
+    not_muted: "Não silenciado"
     mute_all: "Silenciar todo o som"
     unmute_all: "Reativar todo o som"
     no_mute_control: "Este dispositivo de saída não tem controle de silêncio"
@@ -1813,6 +1893,89 @@ island:
     empty: "Nada foi escolhido para a ilha ainda."
     choose: "Escolher o que a ilha mostra…"
     open_in_window: "Abrir em janela"
+
+launcher:
+  window:
+    title: "Abrir o lançador"
+    tooltip: "Abrir o lançador (%{key})"
+    tooltip_no_hotkey: "Abrir o lançador. Defina um atalho em Ajustes"
+  section:
+    title: "Lançador"
+    search: "Buscar apps"
+    search_all: "Buscar apps, ações e arquivos"
+    search_all_without_files: "Buscar apps e ações"
+    search_actions: "Buscar ações"
+    search_files: "Buscar arquivos"
+    mic_say: "Dizer o que buscar"
+    mic_stop: "Parar de ouvir"
+    mic_set_up: "Configurar o ditado"
+    filter_all: "Tudo"
+    filter_apps: "Apps"
+    filter_actions: "Ações"
+    filter_files: "Arquivos"
+    most_used: "Mais usados"
+    all: "Todos os apps"
+    all_actions: "Todas as ações"
+    files: "Arquivos"
+    files_best: "Melhor resultado"
+    files_today: "Hoje"
+    files_yesterday: "Ontem"
+    files_past_week: "Últimos 7 dias"
+    files_no_date: "Sem data"
+    files_all_times: "Todas as datas"
+    files_only_these: "%{heading}. Mostrar só estes"
+    files_understood: "Entendido:"
+    files_in_name_instead: "%{words}. Buscar estas palavras no nome em vez disso"
+    files_back: "Voltar"
+    files_show_them: "%{name}. Mostrar estes arquivos"
+    files_recent: "Continuar"
+    files_opened: "Abertura: %{ago}"
+    files_changed: "Alteração: %{ago}"
+    files_added: "Adição: %{ago}"
+    files_recent_hide: "Não oferecer arquivos para continuar"
+    files_number:
+      one: "%{count} arquivo"
+      many: "%{count} arquivos"
+      other: "%{count} arquivos"
+    files_month_year: "%{month} de %{year}"
+    files_month:
+      january: "Janeiro"
+      february: "Fevereiro"
+      march: "Março"
+      april: "Abril"
+      may: "Maio"
+      june: "Junho"
+      july: "Julho"
+      august: "Agosto"
+      september: "Setembro"
+      october: "Outubro"
+      november: "Novembro"
+      december: "Dezembro"
+    no_matches: "Nenhum app corresponde"
+    no_matches_all: "Nada corresponde"
+    no_matches_actions: "Nenhuma ação corresponde"
+    no_matches_files: "Nenhum arquivo corresponde"
+    files_searched: "Busca feita em: %{names}"
+    files_searched_all: "Arquivos buscados em: %{names}"
+    files_not_searched: "Busca não feita em: %{names}"
+    files_searched_part: "%{name} (em parte)"
+    no_actions: "Sem ações: os outros módulos estão desativados"
+    files_type: "Digite um nome para encontrar um arquivo"
+    files_off: "A busca de arquivos está desativada. Ative-a nas configurações."
+    files_reading: "Lendo suas pastas…"
+    files_refused: "O macOS bloqueia o acesso a: %{names}. Clique em “Abrir Ajustes do Sistema”, encontre o Toolcrab na lista e permita o acesso."
+    files_refused_more: "%{names} e mais %{number}"
+    files_refused_skip: "Não buscar nestas pastas"
+    card_title: "Escolha as pastas para a busca"
+    card_text: "O Toolcrab lê apenas os nomes nas pastas que você escolher, e nada antes da sua confirmação."
+    card_confirm: "Buscar nestas pastas"
+    card_more: "Mais pastas…"
+    show_in_folder: "Mostrar na pasta"
+    show_file_in_folder: "Mostrar %{file} na pasta"
+    in_cloud: "Ainda na nuvem"
+    loading: "Procurando apps…"
+    failed: "Não foi possível obter a lista de apps instalados."
+    try_again: "Tentar de novo"
 
 monitor:
   section:

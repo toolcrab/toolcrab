@@ -8,8 +8,8 @@
 //! Choices:
 //! - Two protocol eras, chosen per request: one whose `params._meta` names
 //!   `io.modelcontextprotocol/protocolVersion` is served statelessly as MCP 2026-07-28
-//!   (`server/discover`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`); every other one as the `initialize`
-//!   handshake era ([`SUPPORTED_VERSIONS`]), which is unchanged.
+//!   (`server/discover`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`); every other
+//!   one as the `initialize` handshake era ([`SUPPORTED_VERSIONS`]), which is unchanged.
 //! - Legacy requests are served before `initialize` too (lenient: some clients probe
 //!   `tools/list`), as for the newest legacy protocol version.
 //! - Every `--full` tool carries `annotations` derived from its command's `Effect`, and a
@@ -318,9 +318,9 @@ fn module_phrase(id: &str) -> Option<&'static str> {
 const COPY_ON_SELECT: &str = " Clipboard history can also copy on select; only the user turns \
                               that on, in Settings → Selection.";
 
-/// The `instructions` of `initialize` and `server/discover`: a short map of the app for an agent (under 1500
-/// characters), for the tools of `mode`. The first 512 characters stand alone: what the app
-/// does with the modules that are on (`modules`: id, name and on / off) and how to start.
+/// The `instructions` of `initialize` and `server/discover`: a short map of the app for an agent
+/// (under 1500 characters), for the tools of `mode`. The first 512 characters stand alone: what the
+/// app does with the modules that are on (`modules`: id, name and on / off) and how to start.
 /// `capabilities` are this session's: a feature this OS lacks is not named.
 pub fn instructions(
     modules: &[(&str, &str, bool)],
@@ -591,7 +591,8 @@ fn respond_modern(
 }
 
 /// The ready-made requests of `prompts/list`: name, title, description and the text `prompts/get`
-/// sends as a user message; `{discover}` and `{settings}` in a text are the calls that list the commands and the settings in the session's mode.
+/// sends as a user message; `{discover}` and `{settings}` in a text are the calls that list the
+/// commands and the settings in the session's mode.
 const PROMPTS: [(&str, &str, &str, &str); 2] = [
     (
         "tour",
@@ -1071,8 +1072,9 @@ fn unknown_keys(arguments: &Value, valid: &[&str]) -> String {
 
 /// `run_readonly`, `run_change` and `run_action` (`run_tool`): run the command `arguments`
 /// name, as its own tool in [`Mode::Full`] would, when `run_tool` takes its effect (a refusal
-/// names [`run_tool_for`] it). Past that, every run tool sends the same request. An argument error, and a key beside `command` and `args`, get
-/// the command's input schema appended; for such a key nothing reaches the app.
+/// names [`run_tool_for`] it). Past that, every run tool sends the same request. An argument error,
+/// and a key beside `command` and `args`, get the command's input schema appended; for such a key
+/// nothing reaches the app.
 fn run_compact(
     run_tool: &str,
     arguments: &Value,
@@ -1657,7 +1659,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (124, 125));
+        assert_eq!((off.len(), on.len()), (127, 128));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1750,7 +1752,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            124
+            127
         );
     }
 
@@ -1937,6 +1939,7 @@ mod tests {
                 "clipboard_apps",
                 "clipboard_app_rule",
                 "clipboard_select_app",
+                "launcher_list",
                 "audio_list",
                 "audio_set",
                 "audio_balance",
@@ -2038,6 +2041,8 @@ mod tests {
                 "island_status",
                 "popover_open",
                 "popover_close",
+                "launcher_window_open",
+                "launcher_window_close",
                 "window_open",
                 "window_close",
                 "attention_list",
@@ -2541,7 +2546,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 125] = {
+    const EFFECTS: [(&str, Effect); 128] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2554,6 +2559,7 @@ mod tests {
             ("clipboard_apps", ReadOnly),
             ("clipboard_app_rule", Idempotent),
             ("clipboard_select_app", Idempotent),
+            ("launcher_list", ReadOnly),
             ("audio_list", ReadOnly),
             ("audio_set", Idempotent),
             ("audio_balance", Idempotent),
@@ -2656,6 +2662,8 @@ mod tests {
             ("island_status", ReadOnly),
             ("popover_open", Idempotent),
             ("popover_close", Idempotent),
+            ("launcher_window_open", Idempotent),
+            ("launcher_window_close", Idempotent),
             ("window_open", Idempotent),
             ("window_close", Idempotent),
             ("attention_list", ReadOnly),
@@ -3099,7 +3107,7 @@ mod tests {
             .map(|g| g["group"].as_str().unwrap())
             .collect();
         assert_eq!(groups, super::groups(&specs));
-        assert_eq!(groups[..3], ["clipboard", "audio", "awake"]);
+        assert_eq!(groups[..4], ["clipboard", "launcher", "audio", "awake"]);
         let listed: usize = list
             .as_array()
             .unwrap()
@@ -3114,10 +3122,14 @@ mod tests {
         );
         assert_eq!(
             list[1]["commands"][0],
+            "launcher.list: List the installed apps, or the matches for `query`, the best first."
+        );
+        assert_eq!(
+            list[2]["commands"][0],
             "audio.list: List apps that use audio, playing first."
         );
         assert_eq!(
-            list[1]["commands"][1],
+            list[2]["commands"][1],
             "audio.set (idempotent): Set an app's volume in percent."
         );
         let marked = |name: &str, effect: Effect| {
@@ -3185,7 +3197,10 @@ mod tests {
         );
         assert_eq!(result["isError"], true);
         let text = text_of(&result);
-        assert!(text.contains("clipboard, audio, awake, color"), "{text}");
+        assert!(
+            text.contains("clipboard, launcher, audio, awake, color"),
+            "{text}"
+        );
         let result = compact(
             LIST_COMMANDS,
             json!({ "detail": "all" }),
@@ -3474,7 +3489,7 @@ mod tests {
         let result = compact(RUN_READONLY, json!({ "command": "nothing_here" }), &backend);
         let text = text_of(&result);
         assert!(
-            text.contains("clipboard, audio") && text.contains(LIST_COMMANDS),
+            text.contains("clipboard, launcher, audio") && text.contains(LIST_COMMANDS),
             "{text}"
         );
         let result = compact(RUN_ACTION, json!({}), &backend);
@@ -3666,8 +3681,8 @@ mod tests {
     }
 
     /// Modules named only in "Modules on": the first 512 characters have no room for them, and
-    /// they offer agents nothing to use yet but their own status and model.
-    const NO_PHRASE: [&str; 2] = ["text", "read_aloud"];
+    /// they offer agents little: the list of the apps, or their own status and model.
+    const NO_PHRASE: [&str; 3] = ["launcher", "text", "read_aloud"];
 
     #[test]
     fn the_first_512_characters_of_the_instructions_say_how_to_start() {

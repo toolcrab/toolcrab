@@ -415,7 +415,17 @@ pub struct Probe {
     /// Counts the probes of this run of the service from 1, so a view tells a result from an
     /// earlier one's.
     pub seq: u64,
+    /// Who started it, by an id of the starter's making: only they take its result.
+    pub owner: Option<u64>,
     pub state: ProbeState,
+}
+
+/// The last probe start that named an owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeAsked {
+    pub owner: u64,
+    /// Refused because another probe ran, which stays in `Snapshot::probe`.
+    pub refused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -498,6 +508,7 @@ pub struct Snapshot {
     pub voice_commands: Vec<OwnCommandRow>,
     /// The last probe, until the next one or its cancel.
     pub probe: Option<Probe>,
+    pub probe_asked: Option<ProbeAsked>,
     /// The dictation in review (`AfterStop::Review`); `None` after a restart.
     pub review: Option<Review>,
     /// The line the panel shows after a quiet stop, until its time is up, the next start or
@@ -818,9 +829,9 @@ enum Call {
     /// Takes the text service's status after a change made on the caller's thread.
     TextLook(Reply<()>),
     Settings(Box<DictationSettings>, Reply<()>),
-    ProbeStart(Reply<u64>),
-    ProbeStop(Reply<()>),
-    ProbeCancel(Reply<()>),
+    ProbeStart(Option<u64>, Reply<u64>),
+    ProbeStop(Option<u64>, Reply<()>),
+    ProbeCancel(Option<u64>, Reply<()>),
     /// Id, the chain of action ids, the edited text.
     ActionRun(
         String,
@@ -1007,6 +1018,7 @@ impl DictationHandle {
             recording: None,
             draft_stop: None,
             probe: None,
+            probe_asked: None,
             probe_seq: 0,
             slow_drafts: Vec::new(),
             language_hint: None,
@@ -1404,22 +1416,25 @@ impl DictationHandle {
         self.call(|reply| Call::Settings(Box::new(settings), reply))
     }
 
-    /// Opens the microphone for a probe (`Probe`); its `seq`. It ends on a pause after speech,
-    /// `probe_stop` or `PROBE_MAX_MS`, then decodes once in the chosen languages. Refused while
-    /// a dictation records or is being decoded and while another probe runs (`Error::Busy`),
-    /// and without the model; a refusal also stands in `Snapshot::probe` as its failure.
-    pub fn probe_start(&self) -> Result<u64, Error> {
-        self.call(Call::ProbeStart)
+    /// Opens the microphone for a probe (`Probe`) of `owner`; its `seq`. It ends on a pause
+    /// after speech, `probe_stop` or `PROBE_MAX_MS`, then decodes once in the chosen languages.
+    /// Refused while a dictation records or is being decoded and without the model, which also
+    /// stands in `Snapshot::probe` as its failure, and while another probe runs
+    /// (`Snapshot::probe_asked`).
+    pub fn probe_start(&self, owner: Option<u64>) -> Result<u64, Error> {
+        self.call(|reply| Call::ProbeStart(owner, reply))
     }
 
-    /// Ends the listening of the probe now; what was heard so far is decoded.
-    pub fn probe_stop(&self) -> Result<(), Error> {
-        self.call(Call::ProbeStop)
+    /// Ends the listening of `owner`'s probe (`None`: of any) now; what was heard so far is
+    /// decoded.
+    pub fn probe_stop(&self, owner: Option<u64>) -> Result<(), Error> {
+        self.call(|reply| Call::ProbeStop(owner, reply))
     }
 
-    /// Ends the probe and clears `Snapshot::probe`; nothing when none runs.
-    pub fn probe_cancel(&self) -> Result<(), Error> {
-        self.call(Call::ProbeCancel)
+    /// Ends `owner`'s probe (`None`: any) and clears `Snapshot::probe`; nothing when there is
+    /// none.
+    pub fn probe_cancel(&self, owner: Option<u64>) -> Result<(), Error> {
+        self.call(|reply| Call::ProbeCancel(owner, reply))
     }
 
     /// Every text action, as `Snapshot::actions`.
@@ -1627,6 +1642,7 @@ impl Current {
 
 struct Probing {
     seq: u64,
+    owner: Option<u64>,
     state: ProbeState,
     /// Some while it listens.
     recorder: Option<Recorder>,
@@ -1698,6 +1714,7 @@ struct Controller {
     /// job ends.
     draft_stop: Option<(String, String)>,
     probe: Option<Probing>,
+    probe_asked: Option<ProbeAsked>,
     probe_seq: u64,
     /// The models whose drafts were too slow in this run of the service (`Drafts::took`).
     slow_drafts: Vec<&'static str>,
@@ -1844,8 +1861,10 @@ impl Controller {
             voice_commands: self.command_rows(),
             probe: self.probe.as_ref().map(|p| Probe {
                 seq: p.seq,
+                owner: p.owner,
                 state: p.state.clone(),
             }),
+            probe_asked: self.probe_asked,
             review: self.review.clone(),
             saved_note: self.saved_note.clone(),
             actions: actions::offered(&self.saved_actions, self.text_models.chosen),
@@ -2270,13 +2289,17 @@ impl Controller {
                 self.apply(*settings);
                 answer(reply, Ok(()))
             }
-            Call::ProbeStart(reply) => answer(reply, self.probe_start()),
-            Call::ProbeStop(reply) => {
-                self.probe_listened();
+            Call::ProbeStart(owner, reply) => answer(reply, self.probe_start(owner)),
+            Call::ProbeStop(owner, reply) => {
+                if self.probe_is_of(owner) {
+                    self.probe_listened();
+                }
                 answer(reply, Ok(()))
             }
-            Call::ProbeCancel(reply) => {
-                self.probe_cancel();
+            Call::ProbeCancel(owner, reply) => {
+                if self.probe_is_of(owner) {
+                    self.probe_cancel();
+                }
                 answer(reply, Ok(()))
             }
             Call::ActionRun(id, chain, text, to, reply) => {
@@ -2320,6 +2343,9 @@ impl Controller {
         if self.dirty {
             self.dirty = false;
             self.shared.publish(self.snapshot(true));
+        }
+        if let Some(rewriting) = &mut self.rewriting {
+            rewriting.let_go();
         }
     }
 
@@ -2701,12 +2727,20 @@ impl Controller {
         Ok(recorder)
     }
 
-    fn probe_start(&mut self) -> Result<u64, Error> {
-        if self
+    /// Whether the probe is `owner`'s; `None` asks for anyone's.
+    fn probe_is_of(&self, owner: Option<u64>) -> bool {
+        owner.is_none() || self.probe.as_ref().is_some_and(|p| p.owner == owner)
+    }
+
+    fn probe_start(&mut self, owner: Option<u64>) -> Result<u64, Error> {
+        let refused = self
             .probe
             .as_ref()
-            .is_some_and(|p| p.recorder.is_some() || p.state == ProbeState::Decoding)
-        {
+            .is_some_and(|p| p.recorder.is_some() || p.state == ProbeState::Decoding);
+        if let Some(owner) = owner {
+            self.probe_asked = Some(ProbeAsked { owner, refused });
+        }
+        if refused {
             return Err(Error::Busy);
         }
         self.probe_seq += 1;
@@ -2725,6 +2759,7 @@ impl Controller {
         };
         self.probe = Some(Probing {
             seq,
+            owner,
             state,
             recorder,
             started_at,

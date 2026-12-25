@@ -3,7 +3,7 @@
 //! a UI part asks the capabilities before it offers something, so a missing function is
 //! hidden or said, never a silent no-op or an empty list that looks normal.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// How far this session offers each function. A function whose capability is `Absent` returns
@@ -84,12 +84,17 @@ pub struct Capabilities {
     pub caret_position: Support,
     /// Bringing another app to the front (`activate_app`).
     pub app_activation: Support,
+    /// Listing the installed apps (`installed_apps`) and starting one (`launch_app`).
+    pub app_list: Support,
     /// Playing a named system sound (`play_system_sound`).
     pub system_sound: Support,
     /// Noticing a finished text selection in another app and reading its text
     /// (`system_selection`): copy on select and the buttons at a selection. Offered on macOS and
     /// on Windows where UI Automation starts.
     pub selection_copy: Support,
+    /// Dragging a file out of one of the app's windows into another app: gpui hands the drag to
+    /// the system.
+    pub drag_out: Support,
     /// A GPU the app's local models run on (Metal on Apple silicon): a fact of the build, never
     /// probed.
     pub model_gpu: Support,
@@ -128,14 +133,16 @@ pub enum Capability {
     AppEqualizer,
     CaretPosition,
     AppActivation,
+    AppList,
     SystemSound,
     SelectionCopy,
+    DragOut,
     ModelGpu,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 32] = [
+    pub const ALL: [Capability; 34] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -165,8 +172,10 @@ impl Capability {
         Capability::AppEqualizer,
         Capability::CaretPosition,
         Capability::AppActivation,
+        Capability::AppList,
         Capability::SystemSound,
         Capability::SelectionCopy,
+        Capability::DragOut,
         Capability::ModelGpu,
     ];
 
@@ -202,8 +211,10 @@ impl Capability {
             Capability::AppEqualizer => "app_equalizer",
             Capability::CaretPosition => "caret_position",
             Capability::AppActivation => "app_activation",
+            Capability::AppList => "app_list",
             Capability::SystemSound => "system_sound",
             Capability::SelectionCopy => "selection_copy",
+            Capability::DragOut => "drag_out",
             Capability::ModelGpu => "model_gpu",
         }
     }
@@ -298,8 +309,8 @@ pub(crate) fn update_capabilities(change: impl FnOnce(Capabilities) -> Capabilit
 }
 
 /// The capabilities withdrawn while running, one bit per position in `Capability::ALL`.
-static WITHDRAWN: AtomicU32 = AtomicU32::new(0);
-const _: () = assert!(Capability::ALL.len() <= 32);
+static WITHDRAWN: AtomicU64 = AtomicU64::new(0);
+const _: () = assert!(Capability::ALL.len() <= u64::BITS as usize);
 
 /// Takes `capability` away for the rest of this run: a function that turned out not to work
 /// here (an undocumented system interface that changed) is hidden from then on, like one the
@@ -309,7 +320,7 @@ pub(crate) fn withdraw(capability: Capability) {
     WITHDRAWN.fetch_or(bit(capability), Ordering::SeqCst);
 }
 
-fn bit(capability: Capability) -> u32 {
+fn bit(capability: Capability) -> u64 {
     let position = Capability::ALL
         .iter()
         .position(|listed| *listed == capability)
@@ -318,7 +329,7 @@ fn bit(capability: Capability) -> u32 {
 }
 
 /// `capabilities` with every capability in the `withdrawn` bits absent.
-fn without(capabilities: Capabilities, withdrawn: u32) -> Capabilities {
+fn without(capabilities: Capabilities, withdrawn: u64) -> Capabilities {
     Capability::ALL
         .into_iter()
         .filter(|capability| withdrawn & bit(*capability) != 0)
@@ -359,6 +370,8 @@ fn probe() -> Capabilities {
             source_app: crate::linux::source_app_support(pasteboard),
             // Held to macOS and Windows until the selection features work well on Linux.
             selection_copy: Support::Absent,
+            // gpui drags out on native Wayland too, but that is untried; on X11 it cannot.
+            drag_out: Support::Absent,
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
             gpu_sample: crate::linux::gpu::support(),
@@ -374,6 +387,7 @@ fn probe() -> Capabilities {
             homebrew: Support::Available,
             launch_at_login: crate::login_item::support(),
             app_activation: crate::linux::activation_support(),
+            app_list: Support::Available,
             system_sound: crate::linux::sound::system_sound_support(),
             ..Capabilities::NONE
         };
@@ -408,8 +422,10 @@ fn probe() -> Capabilities {
         capture_hiding: crate::windows::overlay::capture_support(),
         caret_position: Support::Available,
         app_activation: crate::windows::clipboard_support(),
+        app_list: Support::Available,
         system_sound: crate::windows::sound_support(),
         selection_copy: crate::windows::selection::support(),
+        drag_out: Support::Absent,
         ..Capabilities::NONE
     };
 
@@ -454,8 +470,10 @@ impl Capabilities {
             app_equalizer: support,
             caret_position: support,
             app_activation: support,
+            app_list: support,
             system_sound: support,
             selection_copy: support,
+            drag_out: support,
             model_gpu: support,
         }
     }
@@ -492,8 +510,10 @@ impl Capabilities {
             Capability::AppEqualizer => self.app_equalizer,
             Capability::CaretPosition => self.caret_position,
             Capability::AppActivation => self.app_activation,
+            Capability::AppList => self.app_list,
             Capability::SystemSound => self.system_sound,
             Capability::SelectionCopy => self.selection_copy,
+            Capability::DragOut => self.drag_out,
             Capability::ModelGpu => self.model_gpu,
         }
     }
@@ -539,8 +559,10 @@ impl Capabilities {
             Capability::AppEqualizer => &mut self.app_equalizer,
             Capability::CaretPosition => &mut self.caret_position,
             Capability::AppActivation => &mut self.app_activation,
+            Capability::AppList => &mut self.app_list,
             Capability::SystemSound => &mut self.system_sound,
             Capability::SelectionCopy => &mut self.selection_copy,
+            Capability::DragOut => &mut self.drag_out,
             Capability::ModelGpu => &mut self.model_gpu,
         };
         *field = support;
@@ -548,7 +570,7 @@ impl Capabilities {
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 32] {
+    pub fn entries(&self) -> [(&'static str, Support); 34] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -580,8 +602,10 @@ impl Capabilities {
             app_equalizer,
             caret_position,
             app_activation,
+            app_list,
             system_sound,
             selection_copy,
+            drag_out,
             model_gpu,
         } = *self;
         [
@@ -614,8 +638,10 @@ impl Capabilities {
             ("app_equalizer", app_equalizer),
             ("caret_position", caret_position),
             ("app_activation", app_activation),
+            ("app_list", app_list),
             ("system_sound", system_sound),
             ("selection_copy", selection_copy),
+            ("drag_out", drag_out),
             ("model_gpu", model_gpu),
         ]
     }
@@ -796,7 +822,7 @@ mod tests {
         assert!(!left.offers(Some(Capability::OutputChoice)));
         assert!(left.offers(Some(Capability::PerAppVolume)));
         assert_eq!(without(Capabilities::ALL, 0), Capabilities::ALL);
-        let bits: Vec<u32> = Capability::ALL.into_iter().map(bit).collect();
+        let bits: Vec<u64> = Capability::ALL.into_iter().map(bit).collect();
         assert!(
             bits.iter()
                 .enumerate()
@@ -857,6 +883,25 @@ mod tests {
     }
 
     #[test]
+    fn the_app_list_is_offered_on_macos_linux_and_windows_and_refused_as_unsupported_elsewhere() {
+        let offered = capabilities().offers(Some(Capability::AppList));
+        assert_eq!(
+            offered,
+            cfg!(any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
+            ))
+        );
+        assert_eq!(Capability::AppList.requires(), None);
+        if !offered {
+            let app = crate::AppId::new(crate::AppIdKind::Desktop, "org.mozilla.firefox");
+            assert!(is_unsupported(&crate::installed_apps().unwrap_err()));
+            assert!(is_unsupported(&crate::launch_app(&app).unwrap_err()));
+        }
+    }
+
+    #[test]
     fn the_models_have_a_gpu_only_on_apple_silicon() {
         let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
         assert_eq!(
@@ -888,6 +933,7 @@ mod tests {
             Capability::OverlayWindows,
             Capability::GlobalPointer,
             Capability::CaretPosition,
+            Capability::AppList,
         ];
         #[cfg(target_os = "windows")]
         assert_eq!(
@@ -1088,6 +1134,7 @@ mod tests {
                 homebrew: Support::Absent,
                 caret_position: Support::Absent,
                 app_activation: Support::Absent,
+                app_list: Support::Absent,
                 system_sound: Support::Absent,
                 ..capabilities()
             };

@@ -31,7 +31,7 @@ use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is
 use toolcrab_ui::attention::{Choice, Item as AttentionItem, State};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
-    CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection,
+    CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection, opener,
     quick_strip_height, tokens,
 };
 
@@ -203,6 +203,7 @@ impl Island {
         self.window
             .update(cx, |_, window, cx| {
                 view.update(cx, |view, cx| {
+                    opener::note_shown(window, cx);
                     if !matches!(view.machine.phase(), Phase::Expanded { .. }) {
                         view.handle(Event::Hotkey, window, cx);
                     }
@@ -432,6 +433,10 @@ impl Island {
         let _ = self.window.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| {
                 if view.built {
+                    // The user's change of the tabs opens none of them.
+                    if opener::agent_acts(cx) {
+                        opener::note_shown(window, cx);
+                    }
                     view.build(window, cx);
                     cx.notify();
                 }
@@ -1186,6 +1191,10 @@ impl IslandView {
             on_open(cx);
         }
         if opened {
+            match phase {
+                Phase::Expanded { by_hover: true } => opener::note_hovered(window, cx),
+                _ => opener::note_shown(window, cx),
+            }
             self.open_errors(cx);
         }
         if matches!(phase, Phase::Expanded { .. }) && !self.built {
@@ -1677,6 +1686,10 @@ impl IslandView {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A click in an island that opened by hover does not open it anew.
+        if !opener::opened_by_hover(window, cx) {
+            opener::note_shown(window, cx);
+        }
         self.active = index;
         if self.takes_keys && matches!(self.machine.phase(), Phase::Expanded { by_hover: false }) {
             self.focus_section(window, cx);
@@ -2412,7 +2425,179 @@ fn render_ears(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
     use super::*;
+
+    /// A tab that notes at each drawing whether an agent asked for it and whether the island opened
+    /// by hover.
+    struct Probe(Rc<RefCell<Vec<(bool, bool)>>>);
+
+    impl Render for Probe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let by_agent = opener::shown_by_agent(window, cx);
+            let by_hover = opener::opened_by_hover(window, cx);
+            self.0.borrow_mut().push((by_agent, by_hover));
+            div()
+        }
+    }
+
+    /// An island with the tabs "other" and "probe".
+    struct Probed {
+        island: Island,
+        drawn: Rc<RefCell<Vec<(bool, bool)>>>,
+    }
+
+    fn probed(cx: &mut gpui::TestAppContext) -> Probed {
+        let drawn: Rc<RefCell<Vec<(bool, bool)>>> = Rc::default();
+        let record = drawn.clone();
+        let build: BuildSections = Rc::new(move |_, _, _, cx| {
+            let tab = |id, view| Section {
+                id,
+                title_key: "launcher.section.title",
+                icon: Lucide::LayoutGrid.into(),
+                view,
+                height: Rc::new(|_| 100.0),
+                focus: Rc::new(|_, _| {}),
+                preferred_width: None,
+            };
+            vec![
+                tab("other", cx.new(|_| gpui::Empty).into()),
+                tab("probe", cx.new(|_| Probe(record.clone())).into()),
+            ]
+        });
+        let screen = screen_from(
+            toolcrab_platform::TopOfScreen {
+                screen: toolcrab_platform::ScreenRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1440.0,
+                    height: 900.0,
+                },
+                menu_bar_height: 24.0,
+                notch: None,
+                centre_x: None,
+                over_foreign_content: true,
+            },
+            4.0,
+        );
+        cx.update(gpui_component::init);
+        let mut made = None;
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| {
+                let hidden: CaptureHidden = Rc::new(|_, _| false);
+                IslandView::new(screen, build, Rc::new(|_| {}), false, hidden, window, cx)
+            });
+            made = Some(view.downgrade());
+            Root::new(view, window, cx)
+        });
+        let island = Island {
+            window,
+            view: made.unwrap(),
+        };
+        Probed { island, drawn }
+    }
+
+    impl Probed {
+        /// What the tab sees when it is next drawn, by an agent and by hover, the same at each
+        /// drawing; the island first grows, by the real clock.
+        #[track_caller]
+        fn seen(&self, cx: &mut gpui::TestAppContext) -> (bool, bool) {
+            cx.run_until_parked();
+            self.drawn.borrow_mut().clear();
+            let started = Instant::now();
+            while self.drawn.borrow().is_empty() && started.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(2));
+                cx.update(|cx| self.island.redraw(cx));
+                cx.run_until_parked();
+            }
+            let seen = std::mem::take(&mut *self.drawn.borrow_mut());
+            assert!(seen.windows(2).all(|pair| pair[0] == pair[1]), "{seen:?}");
+            *seen.first().expect("the tab is drawn")
+        }
+
+        fn step(&self, event: Event, now: Instant, cx: &mut gpui::TestAppContext) {
+            let view = self.island.view.upgrade().unwrap();
+            let window = self.island.window;
+            let stepped = cx.update(|cx| {
+                window.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        let before = view.machine.phase();
+                        let effect = view.machine.step(event, now);
+                        view.after_step(before, effect, window, cx);
+                    })
+                })
+            });
+            stepped.unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn a_tab_knows_whether_an_agent_or_the_user_brought_it_up(cx: &mut gpui::TestAppContext) {
+        let probed = probed(cx);
+        let island = &probed.island;
+        let by_agent = |section, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| opener::run_for_agent(cx, |cx| island.open_on(section, cx)));
+        };
+
+        by_agent(Some("probe"), cx);
+        assert_eq!(probed.seen(cx), (true, false), "opened by an agent");
+        cx.update(|cx| island.reload(cx));
+        assert_eq!(probed.seen(cx), (true, false), "rebuilt, not opened");
+        cx.update(|cx| island.open_on(Some("other"), cx));
+        cx.update(|cx| island.open_on(Some("probe"), cx));
+        assert_eq!(
+            probed.seen(cx),
+            (false, false),
+            "the user came back to the tab"
+        );
+        cx.update(|cx| opener::run_for_agent(cx, |cx| island.reload(cx)));
+        assert_eq!(probed.seen(cx), (true, false), "an agent changed the tabs");
+
+        cx.update(|cx| island.collapse(cx));
+        cx.update(|cx| island.hotkey(cx));
+        assert_eq!(probed.seen(cx), (false, false), "the user's hotkey");
+        cx.update(|cx| island.collapse(cx));
+        by_agent(None, cx);
+        assert_eq!(
+            probed.seen(cx),
+            (true, false),
+            "opened by an agent on the last tab"
+        );
+    }
+
+    #[gpui::test]
+    fn a_tab_knows_that_the_island_opened_by_hover_until_it_opens_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let probed = probed(cx);
+        cx.update(|cx| probed.island.open_on(Some("probe"), cx));
+        assert_eq!(probed.seen(cx), (false, false));
+        cx.update(|cx| probed.island.collapse(cx));
+
+        let view = probed.island.view.upgrade().unwrap();
+        cx.update(|cx| probed.island.set_open_on_hover(true, Duration::ZERO, cx));
+        let now = Instant::now();
+        probed.step(Event::Pointer(true), now, cx);
+        probed.step(Event::Tick, now + Duration::from_secs(60), cx);
+        let phase = cx.update(|cx| probed.island.state(cx).unwrap().0);
+        assert_eq!(phase, Phase::Expanded { by_hover: true });
+        assert_eq!(probed.seen(cx), (false, true));
+        probed.step(Event::Press(Place::Content), now, cx);
+        assert_eq!(probed.seen(cx), (false, true), "a click in it");
+        let shown = cx.update(|cx| {
+            (probed.island.window).update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.show(1, window, cx))
+            })
+        });
+        shown.unwrap();
+        assert_eq!(probed.seen(cx), (false, true), "a click on a tab");
+
+        cx.update(|cx| probed.island.collapse(cx));
+        cx.update(|cx| probed.island.hotkey(cx));
+        assert_eq!(probed.seen(cx), (false, false), "the hotkey");
+    }
 
     #[test]
     fn only_a_recording_draws_its_glyph_in_the_danger_colour() {

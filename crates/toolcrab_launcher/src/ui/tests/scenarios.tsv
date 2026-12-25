@@ -1,0 +1,119 @@
+# What each phrase about files lists. The day (A: the 24th of December, B: the 3rd of January
+# after it), the phrase, the kind and the time that the chips show, and the names, sorted.
+# One kind and a word of the name.
+A	pdf invoice	pdf		Invoice Anna.pdf | Invoice March.pdf | Invoice last winter.pdf | Invoice old contract.pdf
+A	photos anna	photos		Anna beach.jpg | Anna birthday.png | Анна на морі.jpg
+A	documents resume	documents		Résumé.docx
+A	spreadsheets budget	spreadsheets		Budget Anna.xlsx | Budget.xlsx
+A	presentations strategy	presentations		Strategy.odp
+A	music interview	music		Interview Anna.mp3
+A	videos recording	videos		Screen recording.webm
+A	archives site	archives		Old site.tar.gz
+A	code index	code		index.html
+A	folders reports	folders		Reports
+# Each kind today and yesterday. A folder has the date of its making, which is long past here.
+A	pdf from today	pdf	Today	Invoice Anna.pdf
+A	pdf from yesterday	pdf	Yesterday	Invoice March.pdf
+A	documents from today	documents	Today	pdf.txt
+A	documents from yesterday	documents	Yesterday	Meeting notes.docx
+A	spreadsheets from today	spreadsheets	Today	Витрати сім'ї.xlsx
+A	spreadsheets from yesterday	spreadsheets	Yesterday	Budget.xlsx
+A	presentations from today	presentations	Today	Team talk.pptx
+A	presentations from yesterday	presentations	Yesterday	Präsentation Kunde.key
+A	photos from today	photos	Today	Anna birthday.png
+A	music from today	music	Today	Voice memo.m4a
+A	music from yesterday	music	Yesterday	Interview Anna.mp3
+A	videos from today	videos	Today	Beach clip.mov
+A	videos from yesterday	videos	Yesterday	Birthday.mp4
+A	archives from today	archives	Today	Fonts.7z
+A	archives from yesterday	archives	Yesterday	Backup.zip
+A	source code from today	source code	Today	build.sh
+A	source code from yesterday	source code	Yesterday	invoice.py
+A	folders from today	folders	Today	
+# Each time. The current month and the last 7 days have today and yesterday too.
+A	pdf from the last 7 days	pdf	Past 7 days	Invoice Anna.pdf | Invoice March.pdf | Weekly report.pdf | Рахунок за світло.pdf
+A	pdf from last week	pdf	Past 7 days	Invoice Anna.pdf | Invoice March.pdf | Weekly report.pdf | Рахунок за світло.pdf
+A	pdf from december	pdf	December	Invoice Anna.pdf | Invoice March.pdf | Invoice old contract.pdf | Weekly report.pdf | Рахунок за світло.pdf
+A	documents from december	documents	December	Bericht Müller.odt | Meeting notes.docx | Weekly summary.docx | pdf.txt | yesterday notes.txt | Договор аренды.docx | 会議メモ.txt
+A	photos from november	photos	November	L'viv opera.jpg | Vacances d'été.jpg | 海.jpg
+A	pdf from october	pdf	October	Quarterly report.pdf
+A	documents from september	documents	September	Minutes of the yearly meeting of all owners of the house about the roof the stairs the garden and the new bicycle ro.txt
+A	pdf from last month	pdf	November	December report.pdf | Facture été.pdf
+A	photos from last year	photos	2098	Last year party.jpg
+A	photos from the day before yesterday	photos	2099-12-22	Анна на морі.jpg
+A	pdf from this week	pdf	2099-12-21 – 2099-12-24	Invoice Anna.pdf | Invoice March.pdf | Weekly report.pdf
+A	documents since tuesday	documents	2099-12-22 – 2099-12-24	Meeting notes.docx | Weekly summary.docx | pdf.txt
+A	documents from last weekend	documents	2099-12-19 – 2099-12-20	yesterday notes.txt | Договор аренды.docx
+A	documents on friday	documents	2099-12-18	会議メモ.txt
+A	pdf from this year	pdf	2099	Invoice Anna.pdf | Invoice March.pdf | Invoice old contract.pdf | December report.pdf | Facture été.pdf | Quarterly report.pdf | Weekly report.pdf | İstanbul fatura.pdf | Рахунок за світло.pdf
+A	documents from the last 2 days	documents	2099-12-22 – 2099-12-24	Meeting notes.docx | Weekly summary.docx | pdf.txt
+A	photos from 2098	photos	2098	Last year party.jpg
+# A weekday or a year alone is a part of the name.
+A	documents friday	documents		
+A	pdf 2098	pdf		
+# A time and a name, without and with a kind.
+A	invoice from yesterday		Yesterday	Invoice March.pdf | invoice.py
+A	pdf invoice from december	pdf	December	Invoice Anna.pdf | Invoice March.pdf | Invoice old contract.pdf
+# One request in each language.
+A	photos from yesterday	photos	Yesterday	Anna beach.jpg | Львів.heic
+A	фото за вчора	фото	Yesterday	Anna beach.jpg | Львів.heic
+A	фотографии за вчера	фотографии	Yesterday	Anna beach.jpg | Львів.heic
+A	Fotos von gestern	Fotos	Yesterday	Anna beach.jpg | Львів.heic
+A	fotos de ayer	fotos	Yesterday	Anna beach.jpg | Львів.heic
+A	photos d'hier	photos	Yesterday	Anna beach.jpg | Львів.heic
+A	foto di ieri	foto	Yesterday	Anna beach.jpg | Львів.heic
+A	昨日の 写真	写真	Yesterday	Anna beach.jpg | Львів.heic
+A	fotos de ontem	fotos	Yesterday	Anna beach.jpg | Львів.heic
+A	dünkü fotoğraflar	fotoğraflar	Yesterday	Anna beach.jpg | Львів.heic
+A	¿fotos de ayer?	fotos	Yesterday	Anna beach.jpg | Львів.heic
+A	les photos d'Anna d'hier	photos	Yesterday	Anna beach.jpg
+# Words in quotes are only a name.
+A	"pdf" invoice			Invoice Anna.pdf | Invoice March.pdf | Invoice last winter.pdf | Invoice old contract.pdf
+A	pdf "yesterday" notes	pdf		
+A	documents "yesterday" notes	documents		yesterday notes.txt
+A	"December" report			December report.pdf
+A	pdf »invoice« yesterday	pdf	Yesterday	Invoice March.pdf
+A	pdf „invoice” yesterday	pdf	Yesterday	Invoice March.pdf
+# What stands before a slash is looked for in the folders, and says no kind.
+A	photos/ anna			Anna album | Anna beach.jpg | Anna birthday.png | Анна на морі.jpg
+A	Photos / Anna			Anna album | Anna beach.jpg | Anna birthday.png | Анна на морі.jpg
+A	pdf Work/Reports/weekly	pdf		Weekly report.pdf
+A	documents Work/weekly from last week	documents	Past 7 days	Weekly summary.docx
+# No PDF there has "reports" in its name, so one letter too many is forgiven.
+A	pdf Work / Reports	pdf		Quarterly report.pdf | Weekly report.pdf
+# A second word for the kind says nothing.
+A	excel spreadsheets budget	excel		Budget Anna.xlsx | Budget.xlsx
+A	music пісня	music		Interview Anna.mp3 | Voice memo.m4a | Пісня.flac
+A	pdf documents istanbul	pdf		İstanbul fatura.pdf
+# An apostrophe before a consonant parts no word; the name is found in both scripts.
+A	photos l'viv	photos		L'viv opera.jpg | Львів.heic
+# No match: no such name, and no file of the kind in that time.
+A	pdf zebra	pdf		
+A	presentations from september	presentations	September	
+# One word is only a name, also when it is a kind or a time.
+A	pdf			Conference plan.pdf | December report.pdf | Facture été.pdf | Invoice Anna.pdf | Invoice March.pdf | Invoice last winter.pdf | Invoice old contract.pdf | Old lease.pdf | Quarterly report.pdf | Weekly report.pdf | pdf.txt | İstanbul fatura.pdf | Рахунок за світло.pdf
+A	yesterday			yesterday notes.txt
+A	photos			Photos
+# A file far in the future and one of three years ago are found without a time alone.
+A	pdf conference	pdf		Conference plan.pdf
+A	pdf lease	pdf		Old lease.pdf
+# Whole sentences.
+A	show me the photos I took yesterday	photos	Yesterday	Anna beach.jpg | Львів.heic
+A	I want to see the pdf files we received last week	pdf	Past 7 days	Invoice Anna.pdf | Invoice March.pdf | Weekly report.pdf | Рахунок за світло.pdf
+A	покажи фото, зроблені вчора	фото	Yesterday	Anna beach.jpg | Львів.heic
+A	можешь показать документы, которые я скачал на прошлой неделе	документы	Past 7 days	Meeting notes.docx | Weekly summary.docx | pdf.txt | yesterday notes.txt | Договор аренды.docx | 会議メモ.txt
+A	zeig mir die Tabellen, die ich gestern bekommen habe	Tabellen	Yesterday	Budget.xlsx
+A	quiero ver los vídeos que grabé ayer	vídeos	Yesterday	Birthday.mp4
+# Known limits: the lists lack these phrases, so a part of the words is looked for in the name.
+A	pdf from the past month	pdf		
+A	pdf since yesterday	pdf	Yesterday	
+# Early in a month: the last 7 days and the month before go across its border.
+B	pdf from the last 7 days	pdf	Past 7 days	Invoice Anna.pdf | Invoice March.pdf | Weekly report.pdf | Рахунок за світло.pdf
+B	files from last week		Past 7 days	Anna beach.jpg | Anna birthday.png | Backup.zip | Beach clip.mov | Birthday.mp4 | Budget.xlsx | Contacts.vcf | Design.sketch | Fonts.7z | Interview Anna.mp3 | Invoice Anna.pdf | Invoice March.pdf | Makefile | Meeting notes.docx | Präsentation Kunde.key | Team talk.pptx | Umsatz.csv | Voice memo.m4a | Weekly report.pdf | Weekly summary.docx | build.sh | invoice.py | pdf.txt | yesterday notes.txt | Анна на морі.jpg | Витрати сім'ї.xlsx | Договор аренды.docx | Львів.heic | Рахунок за світло.pdf | 会議メモ.txt
+B	files from january		January	Anna beach.jpg | Anna birthday.png | Backup.zip | Beach clip.mov | Birthday.mp4 | Budget.xlsx | Contacts.vcf | Design.sketch | Fonts.7z | Interview Anna.mp3 | Invoice Anna.pdf | Invoice March.pdf | Meeting notes.docx | Präsentation Kunde.key | Team talk.pptx | Voice memo.m4a | Weekly summary.docx | build.sh | invoice.py | pdf.txt | Анна на морі.jpg | Витрати сім'ї.xlsx | Львів.heic
+B	documents from january	documents	January	Meeting notes.docx | Weekly summary.docx | pdf.txt
+B	pdf from december	pdf	December 2099	Facture été.pdf | Invoice old contract.pdf | Weekly report.pdf | Рахунок за світло.pdf
+B	photos from december	photos	December 2099	İzmir.png
+B	photos on the weekend	photos	2100-01-02 – 2100-01-03	Anna beach.jpg | Anna birthday.png | Львів.heic
+B	pdf from last year	pdf	2099	December report.pdf | Facture été.pdf | Invoice old contract.pdf | Quarterly report.pdf | Weekly report.pdf | İstanbul fatura.pdf | Рахунок за світло.pdf
+B	documents from last month	documents	December 2099	Bericht Müller.odt | yesterday notes.txt | Договор аренды.docx | 会議メモ.txt

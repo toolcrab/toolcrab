@@ -1,5 +1,6 @@
-use super::layout::{origin, press_closes};
+use super::layout::origin;
 use super::*;
+use crate::panel_closing::press_closes;
 use toolcrab_clipboard::ui::section_height;
 use toolcrab_ui::QuickShape;
 
@@ -257,118 +258,6 @@ fn the_height_cap_is_half_of_the_display_under_the_icon() {
         (1440.0 - 24.0) / 2.0,
         "the taller one"
     );
-}
-
-/// An icon at x 1000 and the 400-point-tall popover opened under it.
-fn press_frames() -> (ScreenRect, ScreenRect) {
-    let icon = icon_at(1000.0);
-    let (x, y) = origin(icon, 0.0, 1728.0);
-    let popover = ScreenRect {
-        x: f64::from(x),
-        y: f64::from(y),
-        width: f64::from(WIDTH),
-        height: 400.0,
-    };
-    (popover, icon)
-}
-
-#[test]
-fn a_press_in_the_menu_bar_beside_the_icon_closes_and_one_on_the_icon_does_not() {
-    let (popover, icon) = press_frames();
-    let closes = |x: f64, y: f64| press_closes(x, y, popover, Some(icon));
-    assert!(
-        !closes(1015.0, 12.0),
-        "the icon's middle: its own click toggles"
-    );
-    assert!(!closes(1000.0, 0.0), "the icon's top left corner");
-    assert!(!closes(1030.0, 24.0), "the icon's bottom right corner");
-    assert!(
-        closes(999.5, 12.0),
-        "just left of the icon: another status item"
-    );
-    assert!(closes(1030.5, 12.0), "just right of the icon");
-    assert!(closes(400.0, 5.0), "the empty menu bar or an app menu");
-    assert!(closes(0.0, 0.0), "the Apple menu");
-    assert!(
-        closes(popover.x - 1.0, 12.0),
-        "the menu bar above the popover's left edge"
-    );
-}
-
-#[test]
-fn a_press_inside_the_popover_up_to_its_edges_keeps_it_and_one_past_them_closes() {
-    let (popover, icon) = press_frames();
-    let closes = |x: f64, y: f64| press_closes(x, y, popover, Some(icon));
-    let (left, top) = (popover.x, popover.y);
-    let (right, bottom) = (left + popover.width, top + popover.height);
-    let middle = left + popover.width / 2.0;
-    assert!(
-        !closes(middle, top + 200.0),
-        "a row, a dropdown or a tooltip"
-    );
-    for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
-        assert!(!closes(x, y), "corner {x}, {y}");
-    }
-    assert!(closes(left - 0.5, top + 10.0), "the desktop to the left");
-    assert!(closes(right + 0.5, top + 10.0), "the desktop to the right");
-    assert!(closes(middle, bottom + 0.5), "below");
-    assert!(
-        !closes(middle, top - 0.5),
-        "the icon, right above the popover's middle"
-    );
-    assert!(
-        closes(left + 1.0, top - 0.5),
-        "the menu bar right above the popover"
-    );
-}
-
-#[test]
-fn a_press_closes_only_when_both_where_it_happened_and_where_the_pointer_was_are_outside() {
-    use toolcrab_platform::PointerEvent;
-    let (popover, icon) = press_frames();
-    let closes = |event| event_closes(event, popover, Some(icon));
-    let down = |at, from| PointerEvent::Down { at, from };
-    let inside = (popover.x + 10.0, popover.y + 10.0);
-    let edge = (popover.x, popover.y + popover.height);
-    let on_icon = (icon.x + 5.0, icon.y + 5.0);
-    let beside = (popover.x - 50.0, popover.y + 10.0);
-    let below = (popover.x + 10.0, popover.y + popover.height + 0.5);
-    assert!(
-        !closes(down(inside, beside)),
-        "a quick move in, then a click within one poll"
-    );
-    assert!(
-        !closes(down(below, inside)),
-        "a slider knob dragged out past the edge before the next poll"
-    );
-    assert!(
-        !closes(down(beside, edge)),
-        "dragged out from the very edge"
-    );
-    assert!(!closes(down(beside, on_icon)), "from the icon");
-    assert!(!closes(down(inside, inside)), "both inside");
-    assert!(
-        closes(down(beside, below)),
-        "both outside: a real outside click"
-    );
-    assert!(
-        !closes(PointerEvent::down(inside.0, inside.1)),
-        "macOS: inside"
-    );
-    assert!(
-        !closes(PointerEvent::down(edge.0, edge.1)),
-        "macOS: on the edge"
-    );
-    assert!(
-        closes(PointerEvent::down(beside.0, beside.1)),
-        "macOS: outside"
-    );
-    for other in [
-        PointerEvent::Moved(beside.0, beside.1),
-        PointerEvent::Up(beside.0, beside.1),
-    ] {
-        assert!(!closes(other), "{other:?}");
-    }
 }
 
 #[test]
@@ -1036,57 +925,6 @@ fn without_an_icon_or_a_display_it_goes_to_the_origin() {
         0.0,
         "kept right of 0"
     );
-}
-
-#[test]
-fn each_panel_window_is_created_as_its_gpui_kind() {
-    assert_eq!(window_kind(PanelWindow::PopUp), WindowKind::PopUp);
-    assert_eq!(window_kind(PanelWindow::Managed), WindowKind::Normal);
-}
-
-#[test]
-fn one_long_focus_loss_closes() {
-    let mut focus = FocusLoss::default();
-    let token = focus.lost();
-    assert!(focus.still_lost(token));
-}
-
-#[test]
-fn a_short_loss_then_another_does_not_close_on_the_first_timer() {
-    let mut focus = FocusLoss::default();
-    let first = focus.lost();
-    focus.regained();
-    let second = focus.lost();
-    assert!(
-        !focus.still_lost(first),
-        "focus came back since the first loss"
-    );
-    focus.regained();
-    assert!(!focus.still_lost(first));
-    assert!(
-        !focus.still_lost(second),
-        "regained before the second timer"
-    );
-}
-
-#[test]
-fn the_second_timer_closes_when_the_second_loss_lasts() {
-    let mut focus = FocusLoss::default();
-    let first = focus.lost();
-    focus.regained();
-    let second = focus.lost();
-    assert!(!focus.still_lost(first));
-    assert!(focus.still_lost(second));
-}
-
-#[test]
-fn a_regain_alone_never_closes() {
-    let mut focus = FocusLoss::default();
-    focus.regained();
-    let token = focus.lost();
-    focus.regained();
-    focus.regained();
-    assert!(!focus.still_lost(token));
 }
 
 /// A display at `frame` whose taskbar leaves `visible`, at scale 1.25.

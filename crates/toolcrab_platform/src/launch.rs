@@ -13,13 +13,17 @@ use crate::AwakeGuard;
 /// and logs a failure, naming the program by its file name.
 pub fn spawn_and_reap(mut command: Command) -> anyhow::Result<()> {
     let name = program_name(&command);
-    let mut child = command.spawn()?;
+    reap(command.spawn()?, name)
+}
+
+/// Waits for `child` on a small thread, which logs its failure.
+fn reap(mut child: Child, name: String) -> anyhow::Result<()> {
     std::thread::Builder::new()
         .name(format!("toolcrab-{name}"))
         .spawn(move || match child.wait() {
             Ok(status) if status.success() => {}
             Ok(status) => log::warn!("`{name}` ended with {status}"),
-            Err(error) => log::warn!("cannot wait for `{name}`: {error}"),
+            Err(error) => log::warn!("cannot wait for `{name}`: {:?}", error.kind()),
         })?;
     Ok(())
 }
@@ -28,13 +32,51 @@ pub fn spawn_and_reap(mut command: Command) -> anyhow::Result<()> {
 /// the child runs in a session of its own and keeps no other descriptor of this process (Unix)
 /// or in a new process group without a console (Windows). It is reaped like `spawn_and_reap`
 /// while this process runs.
-pub fn spawn_detached(mut command: Command) -> anyhow::Result<()> {
+pub fn spawn_detached(command: Command) -> anyhow::Result<()> {
+    spawn_and_reap(detached(command))
+}
+
+/// Starts `command` like `spawn_detached` and waits up to `timeout` for its exit: an error when
+/// it cannot start or exits with a failure, which names the program and its status. One that
+/// still runs then counts as started: it goes on, and is reaped while this process runs.
+pub fn spawn_detached_and_check(command: Command, timeout: Duration) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    let name = program_name(&command);
+    let mut child = detached(command)
+        .spawn()
+        .with_context(|| format!("cannot start `{name}`"))?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => anyhow::bail!("`{name}` ended with {status}"),
+            Ok(None) if started.elapsed() < timeout => std::thread::sleep(EXIT_POLL),
+            Ok(None) => {
+                log::info!("`{name}` still runs after {timeout:?}; it counts as started");
+                return reap(child, name);
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot wait for `{name}`"));
+            }
+        }
+    }
+}
+
+/// How long opening a file waits for `open` or `xdg-open` to end. `open` tells in milliseconds that
+/// no app opens the file; `xdg-open` is a slower script, and some of its back ends stay until the
+/// opened app ends.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) const OPEN_WAIT: Duration = Duration::from_secs(2);
+
+/// `command` with null stdio and apart from this process (see `spawn_detached`).
+fn detached(mut command: Command) -> Command {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     detach(&mut command);
-    spawn_and_reap(command)
+    command
 }
 
 #[cfg(unix)]
@@ -381,6 +423,32 @@ mod tests {
     fn a_detached_program_that_cannot_start_is_an_error() {
         let missing = Command::new("/nonexistent/toolcrab-test-no-such-program");
         assert!(spawn_detached(missing).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_checked_detached_program_gives_its_failure_and_a_slow_one_counts_as_started() {
+        let limit = Duration::from_secs(10);
+        spawn_detached_and_check(Command::new("true"), limit).unwrap();
+        for (command, code) in [(Command::new("false"), 1), (shell("sleep 0.1; exit 4"), 4)] {
+            let error = spawn_detached_and_check(command, limit).unwrap_err();
+            let text = error.to_string();
+            assert!(text.ends_with(&format!("exit status: {code}")), "{text}");
+        }
+        let started = Instant::now();
+        let mut slow = Command::new("sleep");
+        slow.arg("10");
+        spawn_detached_and_check(slow, Duration::from_millis(100)).unwrap();
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(100), "{waited:?}");
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
+
+    #[test]
+    fn a_checked_detached_program_that_is_missing_is_an_error_without_waiting() {
+        let missing = Command::new("/nonexistent/toolcrab-test-no-such-program");
+        let error = spawn_detached_and_check(missing, Duration::from_secs(30)).unwrap_err();
+        assert!(error.to_string().contains("cannot start"), "{error}");
     }
 
     #[cfg(unix)]

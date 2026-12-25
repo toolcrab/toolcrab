@@ -43,6 +43,11 @@ toolcrab clipboard list --limit 5                  # the five newest entries
 toolcrab clipboard app-rule com.apple.Notes never  # stop saving what is copied in Notes
 toolcrab clipboard get <id> --reveal               # show a likely password (masked in list and get)
 
+# Launcher
+toolcrab launcher list                             # the installed apps, the most used first (never Toolcrab's actions)
+toolcrab launcher list saf --limit 5               # the five best matches for "saf", each with its id
+toolcrab launcher open com.apple.Safari            # open an app by its id (on macOS a running one comes to the front)
+
 # Audio, timer, keep awake, dictation, read aloud, text, processes, Homebrew
 toolcrab audio set Music 50                        # play Music at half its volume
 toolcrab audio device-balance -20                  # move the output device's balance a little left
@@ -79,6 +84,8 @@ toolcrab island close                              # like Esc
 toolcrab island status                             # closed, peek or open; the tab shown; its tabs
 toolcrab popover open timer                        # the menu-bar panel on the timer tab
 toolcrab popover close
+toolcrab launcher_window open                      # the launcher in the centre of the screen, as its hotkey does
+toolcrab launcher_window close
 toolcrab window open homebrew                      # the main window on a tool (or `home`)
 toolcrab window open --page island                 # the main window on a settings page
 toolcrab window close                              # Toolcrab keeps running
@@ -109,6 +116,9 @@ toolcrab update restart                            # quit and start the download
 - `settings set` takes the value as text: `true` / `false`, a whole number, a word, or a list
   as comma-separated words (`settings set monitor.cards gpu,cpu,memory`). An agent may also
   send JSON (`true`, `800`, `["gpu", "cpu"]`).
+- `launcher.folders` takes one absolute path, commas and spaces included, or several as a JSON
+  list (`settings set launcher.folders '["/Users/me/Documents", "/Volumes/Work"]'`). It replaces
+  the whole list.
 - A key without a section is named alone (`theme`). Features are `features.<id>`.
 - A change goes through the same code as the Settings window: it shows at once and is saved.
   The result says when a setting needs a restart (the hotkeys).
@@ -259,9 +269,16 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 | Stop a process (`processes.stop`); the app checks the switch again on each call | `[processes] agent_stop` |
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
-action; those commands are the user's only. The same goes for starting, pausing, resuming or
-moving a reading aloud and for its voice samples. Of a reading, an agent may only stop it. An
-agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
+action; those commands are the user's only. The same goes for opening an app
+(`launcher.open`) and for starting, pausing, resuming or moving a reading aloud and for its voice
+samples. Over MCP, `launcher.list` gives an agent the installed apps without how often you open
+them, but an agent that runs `toolcrab launcher list` in a shell counts as you and sees it.
+An agent may open the launcher window, but only your click or Enter there opens an app or a file
+or runs one of the listed actions. The launcher's file search has no command, neither for the CLI
+nor for agents. Over MCP an agent can read `launcher.files`, `launcher.folders`, with the paths
+of the folders, and `launcher.recent`, but not change them. When an agent opens the launcher, no
+folders are chosen; that waits for your own opening.
+Of a reading, an agent may only stop it. An agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
 the app in front. An agent's stop never presses Enter in any other way either: a stop with no
 `ending` that `dictation.after_stop` (`paste_and_send`) would send, and an agent's
 `dictation.retry` of a dictation stopped to be sent, only paste. The ending is fixed when the

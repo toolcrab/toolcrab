@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use block2::RcBlock;
 use objc2::AnyThread;
+use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSWorkspace;
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSError, NSString, NSURL};
@@ -25,15 +26,18 @@ const WAIT: Duration = Duration::from_secs(5);
 /// Blocks while Quick Look works (it answers on its own queue): never call it on the main
 /// thread.
 pub(crate) fn file_thumbnail(path: &Path, width: f64, height: f64, scale: f64) -> Result<Vec<u8>> {
-    crate::thumbnail_with(
-        path,
-        width,
-        height,
-        scale,
-        Path::exists,
-        |pixels| quick_look(path, width, height, scale, pixels),
-        |pixels| type_icon(path, pixels),
-    )
+    // The caller's thread may live long and have no pool of its own.
+    autoreleasepool(|_| {
+        crate::thumbnail_with(
+            path,
+            width,
+            height,
+            scale,
+            Path::exists,
+            |pixels| quick_look(path, width, height, scale, pixels),
+            |pixels| type_icon(path, pixels),
+        )
+    })
 }
 
 fn quick_look(path: &Path, width: f64, height: f64, scale: f64, pixels: u32) -> Result<Vec<u8>> {
@@ -70,16 +74,20 @@ fn quick_look(path: &Path, width: f64, height: f64, scale: f64, pixels: u32) -> 
             let _ = sender.send(outcome);
         },
     );
-    // SAFETY: the shared generator is valid for the whole run; the request and the block are
-    // retained by Quick Look until the handler ran.
+    // SAFETY: the shared generator is valid for the whole run.
+    let generator = unsafe { QLThumbnailGenerator::sharedGenerator() };
+    // SAFETY: the request and the block are retained by Quick Look until the handler ran.
     unsafe {
-        QLThumbnailGenerator::sharedGenerator()
-            .generateBestRepresentationForRequest_completionHandler(&request, &block);
+        generator.generateBestRepresentationForRequest_completionHandler(&request, &block);
     }
     match answer.recv_timeout(WAIT) {
         Ok(Ok(png)) => Ok(png),
         Ok(Err(reason)) => bail!("Quick Look: {reason}"),
-        Err(_) => bail!("Quick Look did not answer within {WAIT:?}"),
+        Err(_) => {
+            // SAFETY: the request is the valid one given to this generator above.
+            unsafe { generator.cancelRequest(&request) };
+            bail!("Quick Look did not answer within {WAIT:?}")
+        }
     }
 }
 

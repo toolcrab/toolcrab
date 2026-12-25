@@ -45,6 +45,7 @@ use logic::{
     move_selection, mute_tooltip, on_screen, percent_text, permission_refused, row_gap, row_height,
     row_key, row_layout, shows_boost, shows_reset, snap, sort_tooltip, step,
 };
+use toolcrab_platform::AudioSide;
 use toolcrab_platform::equalizer::{BAND_HZ, BANDS, MAX_BAND_DB};
 
 const CONTEXT: &str = "MixerSection";
@@ -606,7 +607,7 @@ pub struct MixerSection {
     levels: BTreeMap<String, f32>,
     master: master::MasterSliders,
     /// The smoothed level of each running device level, read on the timer.
-    device_levels: BTreeMap<toolcrab_platform::AudioSide, f32>,
+    device_levels: BTreeMap<AudioSide, f32>,
     /// The spectrum of each narrow row's meter: the latest reading and the bands shown,
     /// which fall towards it between reads (empty while the rows are wide).
     spectrum: BTreeMap<String, Bands>,
@@ -1228,7 +1229,7 @@ impl MixerSection {
 
     fn toggle_mute_selected(&mut self, _: &ToggleMute, _: &mut Window, cx: &mut Context<Self>) {
         if self.speakers_targeted(cx) {
-            master::toggle_device_mute(&self.model, toolcrab_platform::AudioSide::Output, cx);
+            master::toggle_device_mute(&self.model, AudioSide::Output, cx);
         } else if let Some(app) = self.selected_app(cx) {
             self.toggle_mute(&app, cx);
         }
@@ -1560,7 +1561,7 @@ impl MixerSection {
                 picker_cell(master::device_picker(
                     &self.model,
                     "mixer-input",
-                    toolcrab_platform::AudioSide::Input,
+                    AudioSide::Input,
                     true,
                     cx,
                 )),
@@ -1916,13 +1917,7 @@ fn output_picker(
     with_name: bool,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    master::device_picker(
-        model,
-        id,
-        toolcrab_platform::AudioSide::Output,
-        with_name,
-        cx,
-    )
+    master::device_picker(model, id, AudioSide::Output, with_name, cx)
 }
 
 pub const OUTPUT_ID: &str = "audio.output";
@@ -2013,18 +2008,18 @@ pub fn quick_items(model: Entity<AudioModel>, cx: &mut App) -> Vec<QuickItem> {
         (
             OUTPUT_MUTE_ID,
             toolcrab_ui::key!("audio.quick.output_mute.title"),
-            QuickMute::Output,
+            AudioSide::Output,
         ),
         (
             MIC_MUTE_ID,
             toolcrab_ui::key!("audio.quick.mic_mute.title"),
-            QuickMute::Microphone,
+            AudioSide::Input,
         ),
     ]
     .into_iter()
-    .map(|(id, title, kind)| {
+    .map(|(id, title, side)| {
         let model = model.clone();
-        let view = cx.new(|cx| QuickMuteButton::new(model, kind, cx));
+        let view = cx.new(|cx| QuickMuteButton::new(model, side, cx));
         QuickItem {
             id,
             title_key: title,
@@ -2035,25 +2030,19 @@ pub fn quick_items(model: Entity<AudioModel>, cx: &mut App) -> Vec<QuickItem> {
     .collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum QuickMute {
-    Output,
-    Microphone,
-}
-
 /// A quick-strip toggle for the output or the microphone mute.
 struct QuickMuteButton {
     model: Entity<AudioModel>,
-    kind: QuickMute,
+    side: AudioSide,
     _model: Subscription,
 }
 
 impl QuickMuteButton {
-    fn new(model: Entity<AudioModel>, kind: QuickMute, cx: &mut Context<Self>) -> Self {
+    fn new(model: Entity<AudioModel>, side: AudioSide, cx: &mut Context<Self>) -> Self {
         Self {
             _model: cx.observe(&model, |_, _, cx| cx.notify()),
             model,
-            kind,
+            side,
         }
     }
 }
@@ -2061,14 +2050,14 @@ impl QuickMuteButton {
 impl Render for QuickMuteButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
-        let (id, icon_on, icon_off, (tooltip, muted, no_control)) = match self.kind {
-            QuickMute::Output => (
+        let (id, icon_on, icon_off, (tooltip, muted, no_control)) = match self.side {
+            AudioSide::Output => (
                 "quick-output-mute",
                 Lucide::VolumeX,
                 Lucide::Volume2,
                 logic::mute_all_button(model.output_muted),
             ),
-            QuickMute::Microphone => (
+            AudioSide::Input => (
                 "quick-mic-mute",
                 Lucide::MicOff,
                 Lucide::Mic,
@@ -2076,20 +2065,11 @@ impl Render for QuickMuteButton {
             ),
         };
         let icon = if muted { icon_on } else { icon_off };
-        let handle = model.handle.clone();
-        let kind = self.kind;
-        let refresh = self.model.clone();
+        let (model, side) = (self.model.clone(), self.side);
         toolcrab_ui::quick_toggle(id, icon, false, muted, tooltip)
             .disabled(no_control)
             .on_click(move |_, _, cx| {
-                let result = match kind {
-                    QuickMute::Output => handle.mute_all(None),
-                    QuickMute::Microphone => handle.mic_mute(None),
-                };
-                if let Err(error) = result {
-                    log::error!("{error}");
-                }
-                refresh.update(cx, |model, cx| model.refresh(cx));
+                master::toggle_device_mute(&model, side, cx);
             })
     }
 }

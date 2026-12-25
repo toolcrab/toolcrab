@@ -148,6 +148,15 @@ pub(crate) fn displays() -> Vec<Display> {
     }
 }
 
+/// The pointer in the points of `displays`. Right only in an X11 session (`x11_knows_pointer`):
+/// XWayland gives the last place it had over an X window.
+pub(crate) fn pointer_position() -> Option<(f64, f64)> {
+    let screen = connect().ok()?;
+    let pointer = screen.conn.query_pointer(screen.root).ok()?.reply().ok()?;
+    let point = |pixels: i16| f64::from(pixels) / screen.scale;
+    Some((point(pointer.root_x), point(pointer.root_y)))
+}
+
 /// The first desktop's work area (`_NET_WORKAREA`), if the window manager sets one.
 fn workarea(screen: &Screen) -> Result<Option<PixelRect>> {
     let reply = screen

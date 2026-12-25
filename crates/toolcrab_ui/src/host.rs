@@ -27,18 +27,21 @@ pub struct Host {
     pub store: fn(&str, Value, &mut App),
     /// Runs a command through the feature registry; false (logged) when it fails.
     pub dispatch: fn(Command, &mut App) -> bool,
-    /// Whether command `name`, sent from the popover or the island, closes them: the user's
-    /// attention moves elsewhere (the app's one list).
+    /// Whether command `name`, sent from a panel (the popover, the island, the launcher window),
+    /// closes the panels: the user's attention moves elsewhere (the app's one list).
     pub leaves_panels: fn(&str) -> bool,
     pub is_running: fn(&App, &str) -> bool,
     /// Opens a tool (a feature id) in the main window.
     pub show_tool: fn(&'static str, &mut App),
     /// Opens a settings page (its id) in the main window.
     pub show_settings: fn(&'static str, &mut App),
+    /// Opens the launcher window in place of the popover and the island; an open one stays.
+    pub open_launcher: fn(&mut App),
     /// Whether the main window is the active window; false when it is not open. Asks nothing
     /// of the window, so it can be read from any poll.
     pub main_window_active: fn(&App) -> bool,
-    /// Closes the popover and collapses the island (before the screen is sampled).
+    /// Closes the popover and the launcher window and collapses the island (before the screen is
+    /// sampled).
     pub close_panels: fn(&mut App),
     /// Where the config file is; `None` when unknown.
     pub config_path: fn(&App) -> Option<PathBuf>,
@@ -121,11 +124,23 @@ pub fn dispatch(command: Command, cx: &mut App) -> bool {
     (host(cx).dispatch)(command, cx)
 }
 
-/// Runs `command` sent from a section shown in `from`: from the popover or the island, a
+/// Runs `command` sent from a section shown in `from`: from a panel, not the main window, a
 /// command of `Host::leaves_panels` that succeeds closes them. True on success.
 pub fn dispatch_from(from: Presentation, command: Command, cx: &mut App) -> bool {
-    let leaves = leaves_panel(from, &command.name, cx);
-    let succeeded = dispatch(command, cx);
+    let name = command.name.clone();
+    run_from(from, &name, |cx| dispatch(command, cx), cx)
+}
+
+/// `dispatch_from` for a feature that does what command `name` does in its own way: `run` tells
+/// whether it succeeded.
+pub fn run_from(
+    from: Presentation,
+    name: &str,
+    run: impl FnOnce(&mut App) -> bool,
+    cx: &mut App,
+) -> bool {
+    let leaves = leaves_panel(from, name, cx);
+    let succeeded = run(cx);
     if closes_after(leaves, succeeded) {
         close_panels(cx);
     }
@@ -184,6 +199,10 @@ pub fn show_settings(page: &'static str, cx: &mut App) {
     (host(cx).show_settings)(page, cx)
 }
 
+pub fn open_launcher(cx: &mut App) {
+    (host(cx).open_launcher)(cx)
+}
+
 pub fn main_window_active(cx: &App) -> bool {
     (host(cx).main_window_active)(cx)
 }
@@ -220,6 +239,7 @@ mod tests {
     fn a_listed_command_that_succeeds_closes_the_popover_and_the_island() {
         assert!(closes(Presentation::Popover, "dictation.toggle", true));
         assert!(closes(Presentation::Island, "dictation.toggle", true));
+        assert!(closes(Presentation::Centre, "dictation.toggle", true));
     }
 
     #[test]

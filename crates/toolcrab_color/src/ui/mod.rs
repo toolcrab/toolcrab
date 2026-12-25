@@ -15,6 +15,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::feature::Done;
 use toolcrab_ui::{
     Lucide, Presentation, QuickItem, QuickShape, Section, host, icon_button, t, tokens,
 };
@@ -71,13 +72,18 @@ impl ColorModel {
     }
 }
 
-/// Starts a pick once the panels had time to close, so the loupe never samples them.
-fn pick_after_closing(dispatch: Dispatch, cx: &mut App) {
+/// Closes the panels when the pick comes from one (`from`) and starts it once they had time to
+/// close, so the loupe never samples them; then tells `done` whether it started.
+fn pick_from(from: Presentation, dispatch: Dispatch, done: Done, cx: &mut App) {
+    host::close_before(from, crate::PICK, cx);
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(crate::PANEL_CLOSE_DELAY)
             .await;
-        let _ = cx.update(|cx| dispatch(Command::new(crate::PICK, json!({})), cx));
+        cx.update(|cx| {
+            let started = dispatch(Command::new(crate::PICK, json!({})), cx);
+            done(started, cx);
+        });
     })
     .detach();
 }
@@ -279,8 +285,7 @@ impl Render for ColorSection {
                     .tab_stop(true)
                     .tooltip(toolcrab_ui::tooltip::text(t!("color.section.pick_tooltip")))
                     .on_click(move |_, _, cx| {
-                        host::close_before(from, crate::PICK, cx);
-                        pick_after_closing(dispatch.clone(), cx);
+                        pick_from(from, dispatch.clone(), Box::new(|_, _| {}), cx);
                     }),
             )
             .child(swatch(current, HEADER_HEIGHT - 4.0, border))
@@ -528,8 +533,8 @@ impl Render for QuickPick {
             t!("color.section.pick_tooltip"),
         )
         .on_click(move |_, _, cx| {
-            host::close_before(host::QUICK_STRIP, crate::PICK, cx);
-            pick_after_closing(dispatch.clone(), cx);
+            let done = Box::new(|_, _: &mut App| {});
+            pick_from(host::QUICK_STRIP, dispatch.clone(), done, cx);
         })
     }
 }

@@ -37,6 +37,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "On"
+    "off": "Off"
   sortable:
     with_drag_hint: "%{tooltip} (drag to reorder)"
   tabs:
@@ -78,6 +81,9 @@ features:
     description:
       macos: macOS does not let apps read track details. Toolcrab can send play / pause, next and previous like the media keys.
       others: "Toolcrab can send play / pause, next and previous like the media keys."
+  launcher:
+    name: "Launcher"
+    description: "Find an installed app by a few letters and open it; the most used ones come first."
   monitor:
     name: System monitor
     description: GPU, CPU, memory and swap load, and the models Ollama or LM Studio have loaded.
@@ -97,6 +103,7 @@ features:
 menus:
   app:
     open: Open Toolcrab
+    launcher: "Launcher"
     settings: Settings…
     hide: Hide Toolcrab
     hide_others: Hide Others
@@ -192,6 +199,17 @@ settings:
         label: "Privacy mode"
       apps:
         label: "App rules"
+    launcher:
+      hotkey:
+        label: "Global hotkey"
+      files:
+        label: "Search files"
+        description: "Search the names of the files in the chosen folders too. Off: no folder is read."
+      recent:
+        label: "Files to continue with"
+        description: "With an empty field, Files in the launcher offers up to 5 files that you opened, changed or added lately. Off: no file is offered until you type."
+      folders:
+        label: "Folders"
     selection:
       quick_action:
         label: "Quick action"
@@ -391,6 +409,7 @@ settings:
     agents: Agents
     clipboard: Clipboard
     selection: "Selection"
+    launcher: "Launcher"
     audio: Audio
     island: Island
     color: Colour
@@ -417,6 +436,8 @@ settings:
     launch_at_login: "Start at login"
     notifications: "Notifications"
     notifications_why: "Shows “Timer done” when the island is off."
+    folders: "Files and folders"
+    folders_why: "The launcher cannot search: %{names}."
     allowed: "Allowed"
     allow: "Allow"
     open_settings:
@@ -648,6 +669,10 @@ settings:
     voice_phrase_busy: "Not while a dictation records or is being transcribed."
     voice_phrase_no_model: "The speech model is not downloaded yet."
     voice_phrase_failed: "The phrase could not be recognized: %{reason}"
+    voice_phrase_mic_asked: "Allow microphone access for Toolcrab, then say the phrase again."
+    voice_phrase_mic_blocked:
+      macos: "Microphone access is off. Allow it in System Settings → Privacy & Security."
+      others: "Microphone access is off. Allow it in %{settings_app}."
     voice_command_add: "Add command"
     voice_command_name: "Command name"
     voice_command_text: "Text to insert; line breaks stay"
@@ -755,6 +780,51 @@ settings:
     keep_day: "1 day"
     keep_week: "7 days"
     keep_forever: "Forever"
+  launcher:
+    hotkey_description: "Opens or closes the launcher window for apps and actions from any app."
+    folders_description: "The files in these folders, and in the folders inside them, are searched by name."
+    no_folders: "No folder is chosen."
+    upcoming_folders: "Added when you first open the launcher: %{names}."
+    remove_folder: "Remove this folder from the list"
+    stop: "Stop"
+    refresh: "Refresh"
+    add_folder: "Add folder…"
+    picker_add: "Add"
+    picker_failed: "The folder window could not be opened. You can quit Toolcrab and add the folder to “folders” under [launcher] in config.toml."
+    picker_portal: "The window needs xdg-desktop-portal, which may be missing."
+    skipped: "Not searched inside a chosen folder: %{rules}"
+    skipped_mounts: "A network disk, or a disk that another program provides, is not searched as a part of the folder it is in. Add it to the list to search it."
+    skip:
+      hidden: "hidden files and folders"
+      link: "what is inside linked folders"
+      node_modules: "“node_modules” folders"
+      cargo_target: "“target” folders next to a Cargo.toml"
+      home_library: "the Library folder of your home folder"
+      home_snap: "the “snap” folder of your home folder"
+      system_volumes: "/System/Volumes"
+      media_library: "what is inside photo, music and video libraries"
+      package: "what is inside apps and other packages"
+      not_downloaded: "what is inside folders that are still in the cloud"
+    folder:
+      waiting: "Waiting to be read"
+      reading:
+        one: "Reading: %{number} item so far"
+        other: "Reading: %{number} items so far"
+      ready:
+        one: "Ready: %{number} item"
+        other: "Ready: %{number} items"
+      cut: "Some files are missing: all folders together have more than %{limit} items."
+      stopped: "Stopped: nothing in this folder is searched. Refresh reads it."
+      privacy_refused: "macOS blocks access to this folder. Press the button, find Toolcrab in the list and allow it."
+      privacy_refused_inside: "macOS blocks access inside it to: %{names}. Press the button, find Toolcrab in the list and allow it."
+      no_rights: "You do not have the rights to read this folder."
+      not_connected: "Not found: it was deleted, or its disk is not connected."
+      not_answering: "Not answering: the disk or the network may be slow."
+      not_a_folder: "This is not a folder."
+      not_downloaded: "Still in the cloud: download this folder first; it is read again when you open the launcher."
+      same_as: "The same folder as %{path}"
+      inside: "Searched as a part of %{path}"
+      kept: "The files from the last reading are still searched."
   processes:
     agents: Agents and processes
     agents_description: Whether MCP agents may stop processes is set on the Agents page. The CLI may always stop.
@@ -1156,6 +1226,10 @@ attention:
     copy_failed:
       one: "%{count} dictation could not be copied or pasted"
       other: "%{count} dictations could not be copied or pasted"
+  launcher:
+    open_failed: "%{file} could not be opened"
+    file_failed: "A file could not be opened"
+    action_failed: "“%{file}” did not work"
   accessibility:
     missing:
       macos: Accessibility permission is missing
@@ -1186,6 +1260,8 @@ attention:
 media:
   quick:
     title: Media controls
+  action:
+    next: "Next track"
   button:
     previous: Previous
     play_pause: Play / Pause
@@ -1332,6 +1408,9 @@ audio:
       title: Mute all sound
     mic_mute:
       title: Mute the microphone
+    # Under the title of either mute, for its state: the sound or the microphone.
+    muted: "Muted"
+    not_muted: "Not muted"
     mute_all: Mute all sound
     unmute_all: Unmute all sound
     no_mute_control: This output device has no mute control
@@ -1795,6 +1874,88 @@ island:
     empty: Nothing is chosen for the island yet.
     choose: Choose what the island shows…
     open_in_window: Open in window
+
+launcher:
+  window:
+    title: "Open the launcher"
+    tooltip: "Open the launcher (%{key})"
+    tooltip_no_hotkey: "Open the launcher. Set a hotkey in Settings"
+  section:
+    title: "Launcher"
+    search: "Search apps"
+    search_all: "Search apps, actions and files"
+    search_all_without_files: "Search apps and actions"
+    search_actions: "Search actions"
+    search_files: "Search files"
+    mic_say: "Say what to find"
+    mic_stop: "Stop listening"
+    mic_set_up: "Set up dictation"
+    filter_all: "All"
+    filter_apps: "Apps"
+    filter_actions: "Actions"
+    filter_files: "Files"
+    most_used: "Most used"
+    all: "All apps"
+    all_actions: "All actions"
+    files: "Files"
+    files_best: "Best match"
+    files_today: "Today"
+    files_yesterday: "Yesterday"
+    files_past_week: "Past 7 days"
+    files_no_date: "No date"
+    files_all_times: "All times"
+    files_only_these: "%{heading}. Show only these"
+    files_understood: "Understood:"
+    files_in_name_instead: "%{words}. Search for these words in the name instead"
+    files_back: "Back"
+    files_show_them: "%{name}. Show them"
+    files_recent: "Continue"
+    files_opened: "Opened %{ago}"
+    files_changed: "Changed %{ago}"
+    files_added: "Added %{ago}"
+    files_recent_hide: "Do not offer files to continue with"
+    files_number:
+      one: "%{count} file"
+      other: "%{count} files"
+    files_month_year: "%{month} %{year}"
+    files_month:
+      january: "January"
+      february: "February"
+      march: "March"
+      april: "April"
+      may: "May"
+      june: "June"
+      july: "July"
+      august: "August"
+      september: "September"
+      october: "October"
+      november: "November"
+      december: "December"
+    no_matches: "No app matches"
+    no_matches_all: "Nothing matches"
+    no_matches_actions: "No action matches"
+    no_matches_files: "No file matches"
+    files_searched: "Searched in: %{names}"
+    files_searched_all: "Files searched in: %{names}"
+    files_not_searched: "Not searched: %{names}"
+    files_searched_part: "%{name} (in part)"
+    no_actions: "No actions: other modules are off"
+    files_type: "Type a name to find a file"
+    files_off: "File search is off. Turn it on in Settings."
+    files_reading: "Reading your folders…"
+    files_refused: "macOS blocks access to: %{names}. Press “Open System Settings”, find Toolcrab in the list and allow it."
+    files_refused_more: "%{names} and %{number} more"
+    files_refused_skip: "Don't search these folders"
+    card_title: "Choose the folders to search"
+    card_text: "Toolcrab reads only the names in the folders you choose, and nothing before you confirm."
+    card_confirm: "Search these folders"
+    card_more: "More folders…"
+    show_in_folder: "Show in folder"
+    show_file_in_folder: "Show %{file} in folder"
+    in_cloud: "Still in the cloud"
+    loading: "Looking for apps…"
+    failed: "The installed apps could not be listed."
+    try_again: "Try again"
 
 monitor:
   section:

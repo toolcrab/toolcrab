@@ -9,7 +9,7 @@ use gpui_component::Disableable;
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Capability;
-use toolcrab_ui::feature::{Automatic, QuickSpec};
+use toolcrab_ui::feature::{self, Automatic, QuickSpec, Run};
 use toolcrab_ui::paste::after_focus_left;
 use toolcrab_ui::{Lucide, QuickItem, QuickShape, host, key};
 
@@ -192,6 +192,26 @@ pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Sh
     }
 }
 
+/// Read clipboard while the voice model can read, and Stop reading while its button shows
+/// (`automatic`). Read selection is none: the list that shows the actions holds the focus.
+pub(crate) fn actions(status: Option<&Status>) -> Vec<feature::Action> {
+    let stops = !automatic(status).is_empty();
+    [Action::ReadClipboard, Action::Stop]
+        .into_iter()
+        .filter(|action| !action.while_reading() || stops)
+        .filter_map(|action| {
+            let shown = shown(action, status, &toolcrab_ui::i18n::locale());
+            (shown.enabled && !shown.sets_up).then(|| feature::Action {
+                id: action.command().into(),
+                title: shown.tooltip.into(),
+                icon: action.icon(shown.command),
+                toggle: None,
+                run: Run::Command(Command::new(shown.command, json!({}))),
+            })
+        })
+        .collect()
+}
+
 /// The views of those of `ids` that are Read aloud's.
 pub(crate) fn build(ids: &[&str], cx: &mut App) -> Vec<QuickItem> {
     let Some(model) = cx
@@ -282,12 +302,12 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use toolcrab_core::Settings;
+    use toolcrab_core::{Feature, Settings};
     use toolcrab_fetch::set::{DownloadFailure, FailureCause, ModelState};
     use toolcrab_tts::models::Q8;
     use toolcrab_ui::i18n::{LANGUAGES, text_in};
     use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
-    use toolcrab_ui::testing::{TestSettings, quiet_host};
+    use toolcrab_ui::testing::{TestSettings, check_actions, quiet_host};
 
     use super::*;
 
@@ -396,6 +416,35 @@ mod tests {
             ..sample
         };
         assert!(automatic(Some(&paused_sample)).is_empty());
+    }
+
+    #[test]
+    fn the_actions_are_what_a_click_would_read_or_stop_now() {
+        let commands = crate::ReadAloudFeature::default().commands();
+        let ids = |status: Option<&Status>| -> Vec<String> {
+            let actions = actions(status);
+            check_actions(&actions, &commands);
+            actions.iter().map(|action| action.id.to_string()).collect()
+        };
+        assert!(ids(None).is_empty(), "the service does not run");
+        assert_eq!(ids(Some(&status(State::Ready, false))), [READ_CLIPBOARD]);
+        let reading = status(State::Ready, true);
+        assert_eq!(ids(Some(&reading)), [READ_CLIPBOARD, STOP]);
+        assert_eq!(actions(Some(&reading))[1].title, "Stop reading");
+        for reason in reasons() {
+            let unready = |reading| status(State::Unready(reason.clone()), reading);
+            assert!(ids(Some(&unready(false))).is_empty(), "{reason:?}");
+            assert_eq!(ids(Some(&unready(true))), [STOP], "{reason:?}");
+        }
+        let sample = Status {
+            sample: Some(crate::service::Sampled {
+                reading: 3,
+                language: toolcrab_tts::Language::En,
+                voice: Some("en-m1"),
+            }),
+            ..reading
+        };
+        assert_eq!(ids(Some(&sample)), [READ_CLIPBOARD], "a sample's own stop");
     }
 
     #[test]

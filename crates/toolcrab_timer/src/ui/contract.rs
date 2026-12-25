@@ -5,17 +5,19 @@ use std::rc::Rc;
 
 use gpui::{AnyView, App, Entity, Global, SharedString, Subscription, Window};
 use serde_json::json;
+use toolcrab_core::Command;
 use toolcrab_core::setting::Kind;
 use toolcrab_platform::{Capability, TrayMark};
 use toolcrab_ui::feature::{
-    Automatic, FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec, WidgetSpec,
+    Action, Automatic, FeatureUi, HasUi, OnChange, QuickSpec, Run, SectionContext, SectionSpec,
+    WidgetSpec,
 };
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
-use toolcrab_ui::{Lucide, QuickItem, QuickShape, Section, ShowSection, host, key, t};
+use toolcrab_ui::{Lucide, QuickItem, QuickShape, Section, ShowSection, host, key, t, tn};
 
 use super::{QUICK_ID, TimerModel};
 use crate::service::retention::KeepDone;
-use crate::{ID, TimerFeature, TimerHandle, TimerSettings};
+use crate::{ID, START, TimerFeature, TimerHandle, TimerSettings};
 
 /// The timers as a GPUI entity, for the section and the quick strip.
 pub struct TimerUi(pub Entity<TimerModel>);
@@ -64,6 +66,24 @@ pub fn presets_value(text: &str) -> Vec<u64> {
         ..TimerSettings::default()
     }
     .presets()
+}
+
+/// One action per preset of `settings`, that starts a timer this long.
+fn start_actions(settings: &TimerSettings) -> Vec<Action> {
+    settings
+        .presets()
+        .into_iter()
+        .map(|minutes| Action {
+            id: format!("{START}.{}", minutes * 60).into(),
+            title: tn!("timer.section.preset_tooltip", minutes).into(),
+            icon: Lucide::Timer,
+            toggle: None,
+            run: Run::Command(Command::new(
+                START,
+                json!({ "duration": format!("{minutes}m") }),
+            )),
+        })
+        .collect()
 }
 
 const DEFAULT_MINUTES: &str = "default_minutes";
@@ -133,6 +153,7 @@ impl FeatureUi for TimerFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("timer.section.title"),
+            icon: Lucide::Timer,
             shows_clipboard: false,
         })
     }
@@ -186,6 +207,10 @@ impl FeatureUi for TimerFeatureUi {
             return QuickShape::TOGGLE;
         }
         super::logic::quick_item_shape(has_timers(cx).into())
+    }
+
+    fn actions(&self, cx: &App) -> Vec<Action> {
+        start_actions(&timer_settings(cx))
     }
 
     fn build_quick(
@@ -343,7 +368,61 @@ fn page_groups() -> Vec<Group> {
 
 #[cfg(test)]
 mod tests {
+    use toolcrab_core::Feature;
+    use toolcrab_ui::testing::check_actions;
+
     use super::*;
+    use crate::service::duration::parse_duration;
+
+    /// The ids of the actions for `presets`, each checked against the timer's commands and
+    /// against the time its id tells.
+    fn started(presets: &[i64]) -> Vec<String> {
+        let actions = start_actions(&TimerSettings {
+            presets: presets.to_vec(),
+            ..TimerSettings::default()
+        });
+        check_actions(&actions, &TimerFeature::default().commands());
+        for action in &actions {
+            let Run::Command(command) = &action.run else {
+                panic!("{} runs a command", action.id);
+            };
+            let duration = parse_duration(command.args["duration"].as_str().unwrap()).unwrap();
+            assert_eq!(action.id, format!("timer.start.{}", duration.as_secs()));
+        }
+        actions.iter().map(|action| action.id.to_string()).collect()
+    }
+
+    #[test]
+    fn each_preset_is_one_start_action_at_the_edges_of_the_range_too() {
+        assert_eq!(started(&[5]), ["timer.start.300"]);
+        assert_eq!(started(&[1440, 1]), ["timer.start.86400", "timer.start.60"]);
+        let most: Vec<i64> = (1..=crate::MAX_PRESETS as i64).collect();
+        assert_eq!(started(&most).len(), crate::MAX_PRESETS);
+        let more: Vec<i64> = (1..=crate::MAX_PRESETS as i64 + 1).collect();
+        assert_eq!(started(&more), started(&most), "one too many is left out");
+    }
+
+    #[test]
+    fn an_invalid_or_repeated_preset_gives_no_action_and_none_left_gives_the_defaults() {
+        assert_eq!(started(&[0, -5, 1441, i64::MAX, 7, 7]), ["timer.start.420"]);
+        let defaults = started(&crate::DEFAULT_PRESETS);
+        assert_eq!(defaults.len(), crate::DEFAULT_PRESETS.len());
+        assert_eq!(started(&[]), defaults);
+        assert_eq!(started(&[0]), defaults);
+    }
+
+    #[test]
+    fn a_start_action_says_how_long() {
+        let title = |minutes| {
+            let settings = TimerSettings {
+                presets: vec![minutes],
+                ..TimerSettings::default()
+            };
+            start_actions(&settings)[0].title.to_string()
+        };
+        assert_eq!(title(5), "Start a 5 minute timer");
+        assert_eq!(title(1), "Start a 1 minute timer");
+    }
 
     #[test]
     fn preset_text_reads_commas_and_spaces_and_skips_words() {

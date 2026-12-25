@@ -25,11 +25,14 @@ mod home;
 mod ipc;
 mod island;
 mod language;
+mod launcher_window;
 mod login_item;
 mod main_window;
 mod mcp;
 mod move_app;
+mod panel_closing;
 mod panel_commands;
+mod panel_window;
 mod permissions;
 mod pill;
 mod poll;
@@ -111,6 +114,7 @@ fn main() {
             toolcrab_island::ui::init(cx);
             toolcrab_ui::sortable::init(cx);
             popover::init(cx);
+            launcher_window::init(cx);
             main_window::init(cx);
             settings::init(cx);
             agent_log::init(cx);
@@ -209,7 +213,7 @@ fn app_menus() -> Vec<Menu> {
 /// Sets the menu bar and the tray menu again in the current language (after a change of it).
 pub fn retitle_menus(cx: &mut App) {
     cx.set_menus(app_menus());
-    tray::retitle(cx);
+    tray::update_menu(cx);
 }
 
 /// Sets the menu bar and the keys of its app-wide items.

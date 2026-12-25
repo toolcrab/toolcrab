@@ -22,10 +22,10 @@ use toolcrab_platform::{
     HotkeysStatus, ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
 };
 use toolcrab_ui::feature::UiRegistry;
-use toolcrab_ui::t;
+use toolcrab_ui::{Presentation, t};
 
 use crate::settings_window::SettingsPage;
-use crate::{island, main_window, popover, settings};
+use crate::{island, launcher_window, main_window, popover, settings};
 
 /// What happened on the tray icon or the hotkeys.
 enum AppEvent {
@@ -40,11 +40,13 @@ enum AppEvent {
 /// The id of the hotkey that toggles the popover as a tray click does.
 pub const OPEN: &str = "open";
 const ISLAND: &str = toolcrab_island::ID;
+const LAUNCHER: &str = toolcrab_launcher::ID;
 
 pub(crate) const SECTION: &str = "general";
 pub(crate) const KEY: &str = "hotkey";
 
 const MENU_OPEN: &str = "open";
+const MENU_LAUNCHER: &str = "launcher";
 const MENU_SETTINGS: &str = "settings";
 const MENU_QUIT: &str = "quit";
 
@@ -81,60 +83,48 @@ pub fn open_hotkey(settings: &Settings) -> String {
 /// The tray icon's menu. `with_open` adds an entry that toggles the popover as a click does, for
 /// a tray whose clicks do not reach the app (`toolcrab_platform::tray_reports_clicks`); a
 /// working "open" hotkey (`open_key`, as shown) adds it too, with the key in its title.
-fn tray_menu(with_open: bool, open_key: Option<&str>) -> Vec<TrayMenuItem> {
-    let open = (with_open || open_key.is_some()).then(|| TrayMenuItem::Action {
-        id: MENU_OPEN.into(),
-        title: match open_key {
-            Some(key) => format!("{} ({key})", t!("menus.app.open")),
-            None => t!("menus.app.open"),
+/// `launcher`: the launcher runs, with its working hotkey.
+fn tray_menu(
+    with_open: bool,
+    open_key: Option<&str>,
+    launcher: Option<Option<&str>>,
+) -> Vec<TrayMenuItem> {
+    let entry = |id: &str, title: String, key: Option<&str>| TrayMenuItem::Action {
+        id: id.into(),
+        title: match key {
+            Some(key) => format!("{title} ({key})"),
+            None => title,
         },
-    });
+    };
+    let open =
+        (with_open || open_key.is_some()).then(|| entry(MENU_OPEN, t!("menus.app.open"), open_key));
+    let launcher = launcher.map(|key| entry(MENU_LAUNCHER, t!("menus.app.launcher"), key));
     open.into_iter()
+        .chain(launcher)
         .chain([
-            TrayMenuItem::Action {
-                id: MENU_SETTINGS.into(),
-                title: t!("menus.app.settings"),
-            },
+            entry(MENU_SETTINGS, t!("menus.app.settings"), None),
             TrayMenuItem::Separator,
-            TrayMenuItem::Action {
-                id: MENU_QUIT.into(),
-                title: t!("menus.app.quit"),
-            },
+            entry(MENU_QUIT, t!("menus.app.quit"), None),
         ])
         .collect()
 }
 
-/// The menu for this system's tray, with the "open" hotkey as it works now.
+/// The menu for this system's tray, with the hotkeys and the launcher as they work now.
 fn this_tray_menu(cx: &App) -> Vec<TrayMenuItem> {
-    let open_key = open_key(
-        toolcrab_ui::hotkeys::status(cx),
-        &open_hotkey(settings::get(cx)),
-    );
+    let key = |owner| toolcrab_ui::hotkeys::working_key(cx, owner);
+    let launcher = toolcrab_ui::host::is_running(cx, LAUNCHER).then(|| key(LAUNCHER));
     tray_menu(
         !toolcrab_platform::tray_reports_clicks(),
-        open_key.as_deref(),
+        key(OPEN).as_deref(),
+        launcher.as_ref().map(Option::as_deref),
     )
 }
 
-/// The "open" hotkey as the menu shows it: the key the desktop assigned, else `configured`
-/// once registered; `None` while it does not work. On macOS, where the hotkeys' status never
-/// changes, the menu's layout stays as created.
-fn open_key(status: Option<&HotkeysStatus>, configured: &str) -> Option<String> {
-    let status = status.filter(|status| status.state == HotkeysState::Ready)?;
-    match status.binding(OPEN) {
-        HotkeyBinding::Active { shown: Some(shown) } => Some(shown.clone()),
-        HotkeyBinding::Active { shown: None } => {
-            Some(configured.trim().to_string()).filter(|key| !key.is_empty())
-        }
-        HotkeyBinding::Unassigned | HotkeyBinding::Failed { .. } => None,
-    }
-}
-
-/// Sets the tray menu again: in the current language (after a change of it) and with the
-/// "open" hotkey as it works now.
-pub fn retitle(cx: &App) {
+/// Sets the tray menu again: in the current language (after a change of it), with the hotkeys
+/// as they work now and the launcher's entry while it runs.
+pub fn update_menu(cx: &App) {
     if let Some(tray) = cx.try_global::<TrayIcon>()
-        && let Err(error) = tray.tray.retitle(&this_tray_menu(cx))
+        && let Err(error) = tray.tray.set_menu(&this_tray_menu(cx))
     {
         log::warn!("tray menu: {error:#}");
     }
@@ -174,8 +164,8 @@ fn open_unless_icon(wait: Duration, icon: fn(&App) -> bool, open: fn(&mut App), 
 
 /// Registers the hotkeys, creates the tray icon (with its menu) where the session has one and
 /// starts a foreground task that toggles the popover on a left click or the "open" hotkey
-/// (last section shown) or a feature's hotkey press (its section, unless the feature handles
-/// the press itself: `FeatureUi::hotkey_action`). A tray that cannot be created is reported in
+/// (last section shown) or a feature's hotkey press (its section, unless `feature_hotkey` handles
+/// the press). A tray that cannot be created is reported in
 /// one line and the app runs with its main window. `seen`: the capabilities read before the
 /// features started; a change since is caught up with.
 pub fn start(seen: Capabilities, cx: &mut App) {
@@ -208,7 +198,7 @@ pub fn start(seen: Capabilities, cx: &mut App) {
                 }
                 AppEvent::Tray(TrayEvent::Click(_)) => continue,
                 AppEvent::Tray(TrayEvent::MenuOpened) => {
-                    cx.update(popover::close);
+                    cx.update(island::close_other_panels);
                     continue;
                 }
                 AppEvent::Hotkeys(HotkeyEvent::Pressed(id))
@@ -228,7 +218,7 @@ pub fn start(seen: Capabilities, cx: &mut App) {
                         let texts = toolcrab_ui::hotkeys::bound(cx).to_vec();
                         report(previous.as_ref(), &status, &texts, cx);
                         toolcrab_ui::hotkeys::set_status(cx, status);
-                        retitle(cx);
+                        update_menu(cx);
                         cx.refresh_windows();
                     });
                     continue;
@@ -236,6 +226,7 @@ pub fn start(seen: Capabilities, cx: &mut App) {
                 AppEvent::Tray(TrayEvent::Menu(id)) => {
                     cx.update(|cx| match id.as_str() {
                         MENU_OPEN => popover::toggle_app(tray_anchor(cx), None, cx),
+                        MENU_LAUNCHER => launcher_window::open(cx),
                         MENU_SETTINGS => main_window::show_settings(SettingsPage::GENERAL, cx),
                         MENU_QUIT => cx.quit(),
                         _ => {}
@@ -330,7 +321,7 @@ pub fn rebind_hotkeys(cx: &mut App) {
         return;
     }
     bind_hotkeys(cx);
-    retitle(cx);
+    update_menu(cx);
 }
 
 /// Registers the hotkeys the settings give, in place of those registered before, and records
@@ -447,11 +438,20 @@ fn click_frame(click: TrayClick) -> Option<ScreenRect> {
     })
 }
 
-/// Lets the feature of hotkey `id` handle its press (`FeatureUi::hotkey_action`); `false` when
-/// it did not, or no feature has that id.
-fn feature_hotkey(id: &str, cx: &mut App) -> bool {
+/// Lets the feature of hotkey `id` handle its press (`FeatureUi::hotkey_action`), or toggles the
+/// launcher window for one that opens there (`FeatureUi::hotkey_opens`); `false` when the popover
+/// is to open, or no feature has that id.
+pub(crate) fn feature_hotkey(id: &str, cx: &mut App) -> bool {
     let ui = cx.global::<UiRegistry>().get(id).cloned();
-    ui.is_some_and(|ui| ui.hotkey_action(cx))
+    let Some(ui) = ui else { return false };
+    if ui.hotkey_action(cx) {
+        return true;
+    }
+    let centre = ui.hotkey_opens() == Presentation::Centre;
+    if centre {
+        launcher_window::toggle(cx);
+    }
+    centre
 }
 
 /// The tray icon, for placing the popover under it without a click, with the marks it shows.
@@ -802,7 +802,7 @@ mod tests {
 
     #[test]
     fn tray_menu_has_settings_separator_quit() {
-        let menu = tray_menu(false, None);
+        let menu = tray_menu(false, None, None);
         assert_eq!(
             toolcrab_platform::menu_choice(&menu, 0),
             Some(MENU_SETTINGS)
@@ -812,103 +812,68 @@ mod tests {
         assert_eq!(menu.len(), 3);
         assert_eq!(menu[0], settings_item(MENU_SETTINGS, "Settings…"));
         assert_eq!(menu[2], settings_item(MENU_QUIT, "Quit Toolcrab"));
-        assert!(
-            toolcrab_platform::same_menu_layout(&menu, &tray_menu(false, None)),
-            "a new language only retitles"
-        );
     }
 
     #[test]
     fn a_tray_without_clicks_opens_the_app_from_its_first_entry() {
-        let menu = tray_menu(true, None);
+        let menu = tray_menu(true, None, None);
         assert_eq!(menu[0], settings_item(MENU_OPEN, "Open Toolcrab"));
         assert_eq!(
             menu[1..],
-            tray_menu(false, None)[..],
+            tray_menu(false, None, None)[..],
             "the rest stays as it is"
-        );
-        assert!(toolcrab_platform::same_menu_layout(
-            &menu,
-            &tray_menu(true, None)
-        ));
-        assert!(
-            !toolcrab_platform::same_menu_layout(&menu, &tray_menu(false, None)),
-            "the two menus are not retitles of each other"
         );
     }
 
     #[test]
     fn a_working_open_hotkey_is_shown_in_the_open_entry() {
-        let menu = tray_menu(true, Some("Shift+Super+T"));
-        assert_eq!(
-            menu[0],
-            settings_item(MENU_OPEN, "Open Toolcrab (Shift+Super+T)")
-        );
-        assert!(
-            toolcrab_platform::same_menu_layout(&menu, &tray_menu(true, None)),
-            "a key assigned later only retitles"
-        );
-        let clicks = tray_menu(false, Some("cmd+shift+t"));
-        assert_eq!(
-            clicks[0],
-            settings_item(MENU_OPEN, "Open Toolcrab (cmd+shift+t)"),
-            "a tray whose clicks arrive gets the entry only to show the key"
-        );
-        assert_eq!(clicks[1..], tray_menu(false, None)[..]);
+        for with_open in [true, false] {
+            let menu = tray_menu(with_open, Some("Shift+Super+T"), None);
+            assert_eq!(
+                menu[0],
+                settings_item(MENU_OPEN, "Open Toolcrab (Shift+Super+T)"),
+                "a tray whose clicks arrive gets the entry only to show the key"
+            );
+            assert_eq!(menu[1..], tray_menu(false, None, None)[..]);
+        }
     }
 
     #[test]
-    fn the_menu_shows_the_open_key_only_while_it_works() {
-        let ready = |binding| HotkeysStatus {
-            state: HotkeysState::Ready,
-            bindings: vec![(ISLAND, HotkeyBinding::Unassigned), (OPEN, binding)],
-        };
-        let desktop = ready(HotkeyBinding::Active {
-            shown: Some("Shift+Super+T".into()),
-        });
-        assert_eq!(
-            open_key(Some(&desktop), "ctrl+opt+cmd+t").as_deref(),
-            Some("Shift+Super+T"),
-            "the desktop's key wins over the configured one"
-        );
-        let asked = ready(HotkeyBinding::Active { shown: None });
-        assert_eq!(
-            open_key(Some(&asked), " cmd+shift+t ").as_deref(),
-            Some("cmd+shift+t")
-        );
-        assert_eq!(open_key(Some(&asked), "  "), None);
-        assert_eq!(
-            open_key(Some(&ready(HotkeyBinding::Unassigned)), "cmd+t"),
-            None
-        );
-        let taken = ready(HotkeyBinding::Failed {
-            message: "taken".into(),
-            taken: true,
-        });
-        assert_eq!(open_key(Some(&taken), "cmd+shift+t"), None);
-        for state in [
-            HotkeysState::Pending,
-            HotkeysState::Cancelled,
-            HotkeysState::Failed("no bus".into()),
-        ] {
-            let stopped = HotkeysStatus {
-                state,
-                ..desktop.clone()
+    fn the_launcher_entry_is_between_open_and_settings_with_its_key() {
+        let menu = tray_menu(true, None, Some(Some("⌃⌥⌘A")));
+        assert_eq!(menu[0], settings_item(MENU_OPEN, "Open Toolcrab"));
+        assert_eq!(menu[1], settings_item(MENU_LAUNCHER, "Launcher (⌃⌥⌘A)"));
+        assert_eq!(menu[2..], tray_menu(false, None, None)[..]);
+        let no_key = tray_menu(false, None, Some(None));
+        assert_eq!(no_key[0], settings_item(MENU_LAUNCHER, "Launcher"));
+    }
+
+    #[gpui::test]
+    fn the_menu_follows_the_launcher_and_its_hotkey(cx: &mut gpui::TestAppContext) {
+        struct Runs(bool);
+        impl Global for Runs {}
+        let launcher = |cx: &App| {
+            let title = |item| match item {
+                TrayMenuItem::Action { id, title } if id == MENU_LAUNCHER => Some(title),
+                _ => None,
             };
-            assert_eq!(open_key(Some(&stopped), "cmd+shift+t"), None, "{stopped:?}");
-        }
-        assert_eq!(open_key(None, "cmd+shift+t"), None, "none registered");
-        assert_eq!(
-            open_key(
-                Some(&HotkeysStatus {
-                    state: HotkeysState::Ready,
-                    bindings: Vec::new()
-                }),
-                "cmd+t"
-            ),
-            None,
-            "an \"open\" the status does not know"
-        );
+            this_tray_menu(cx).into_iter().find_map(title)
+        };
+        cx.update(|cx| {
+            cx.set_global(toolcrab_ui::host::Host {
+                is_running: |cx, id| id == LAUNCHER && cx.global::<Runs>().0,
+                ..toolcrab_ui::testing::quiet_host()
+            });
+            cx.set_global(Runs(true));
+            assert_eq!(launcher(cx).as_deref(), Some("Launcher"), "no hotkey");
+            for text in ["ctrl+opt+cmd+a", "cmd+shift+y"] {
+                toolcrab_ui::testing::bind_hotkey(LAUNCHER, text, cx);
+                let key = toolcrab_ui::hotkeys::shown_text(text).unwrap();
+                assert_eq!(launcher(cx), Some(format!("Launcher ({key})")));
+            }
+            cx.set_global(Runs(false));
+            assert_eq!(launcher(cx), None);
+        });
     }
 
     #[test]
@@ -1172,7 +1137,7 @@ mod tests {
             .iter()
             .map(|(owner, _)| *owner)
             .collect();
-        assert_eq!(owners, [OPEN, ISLAND, "clipboard", "dictation"]);
+        assert_eq!(owners, [OPEN, ISLAND, "clipboard", "dictation", "launcher"]);
         for (owner, name) in toolcrab_ui::hotkeys::SETTINGS {
             let spec = toolcrab_core::setting::find(&registry, name)
                 .unwrap_or_else(|error| panic!("{owner}: {error}"));
@@ -1183,7 +1148,7 @@ mod tests {
                 .then_some("after Toolcrab restarts");
             assert_eq!(spec.restart, restart, "{name}");
         }
-        for id in ["clipboard", "dictation"] {
+        for id in ["clipboard", "dictation", "launcher"] {
             assert!(
                 crate::features::uis().get(id).is_some(),
                 "{id} is a feature"

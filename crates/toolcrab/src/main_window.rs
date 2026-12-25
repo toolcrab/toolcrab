@@ -189,7 +189,10 @@ pub fn raise_or_open(cx: &mut App) {
     if let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned() {
         cx.activate(true);
         if window
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                toolcrab_ui::opener::note_shown(window, cx);
+            })
             .is_ok()
         {
             close_overlays(cx);
@@ -290,13 +293,15 @@ fn show(request: Request, cx: &mut App) {
     }
 }
 
-/// Closes the popover and the island, which would otherwise stay on top of the window.
+/// Closes the popover, the island and the launcher window, which would otherwise stay on top of the
+/// window.
 fn close_overlays(cx: &mut App) {
     // Deferred: a click in the popover or the island calls in while that window is busy, and
     // closing it then would fail and forget it.
     cx.defer(|cx| {
         crate::popover::close(cx);
         crate::island::collapse(cx);
+        crate::launcher_window::close(cx);
     });
 }
 
@@ -390,11 +395,16 @@ impl MainWindow {
             theme::follow_system(window, cx),
             // The Accessibility state is read on every redraw; coming back from System Settings
             // activates this window, which redraws it. Coming back may also follow a restart of
-            // Claude Desktop that the Agents page and tab ask for.
+            // Claude Desktop that the Agents page and tab ask for, or an access to a folder that
+            // Settings (General and Launcher) show as refused.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.agents
                         .update(cx, |agents, cx| agents.recheck_restart(cx));
+                    // The launcher's section does it by itself, also while Settings show.
+                    if !(this.tools.iter()).any(|tool| tool.id == toolcrab_launcher::ID) {
+                        toolcrab_launcher::ui::contract::refresh_refused_folders(cx);
+                    }
                 }
                 cx.notify();
             }),
@@ -462,6 +472,7 @@ impl MainWindow {
 
     /// Shows `request` and gives a shown tool keyboard focus.
     fn go(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        toolcrab_ui::opener::note_shown(window, cx);
         if self.nav.mode == Mode::Settings {
             self.nav.page = self.shown_page.get();
         }
@@ -592,7 +603,8 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// A tool's title (with a gear to its settings page when it has one) above its view.
+    /// A tool's title (with a gear to its settings page when it has one, and for the launcher a
+    /// button that opens its window) above its view.
     fn render_tool(&self, section: &Section, cx: &Context<Self>) -> AnyElement {
         let title = toolcrab_ui::t!(section.title_key);
         let gear = page_for_feature(section.id).map(|page| {
@@ -602,9 +614,23 @@ impl MainWindow {
                 toolcrab_ui::t!("main_window.tool.settings_tooltip", title = title),
             )
             .on_click(self.on_go(Request::Settings(Some(page)), cx))
-            .into_any_element()
         });
-        self.render_page(title.into(), gear, section.view.clone(), cx)
+        let launcher = (section.id == toolcrab_launcher::ID).then(|| {
+            icon_button(
+                "main-window-launcher",
+                Lucide::Search,
+                toolcrab_launcher::ui::contract::window_tooltip(cx),
+            )
+            .debug_selector(|| "main-window-launcher".into())
+            .on_click(|_, _, cx| crate::launcher_window::open(cx))
+        });
+        let actions = h_flex().gap_1().children(launcher).children(gear);
+        self.render_page(
+            title.into(),
+            Some(actions.into_any_element()),
+            section.view.clone(),
+            cx,
+        )
     }
 
     /// `title` (and `action` at its right) above `view`, which gets the rest of the window and
@@ -857,6 +883,8 @@ impl Render for MainWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod refused;
 
     const ALL: [&str; 7] = [
         "clipboard",

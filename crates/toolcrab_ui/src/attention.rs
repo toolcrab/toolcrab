@@ -31,11 +31,11 @@ pub struct Item {
     /// The feature (or app part) that produced it.
     pub source: &'static str,
     /// Stable for `attention.list`: what the item says, such as `homebrew.updates`; its text
-    /// is the key `attention.<id>`.
+    /// is the key `attention.<id>`, or names more than `attention.list` may tell.
     pub id: &'static str,
     /// How many of the thing there are (updates, copies), for an item that counts.
     pub count: Option<u64>,
-    /// A file name the text names (`%{file}`).
+    /// A file, an app or an action the text names (`%{file}`).
     pub file: Option<String>,
     /// The key of the agent the text names (`%{agent}`); its name is resolved per language.
     pub agent: Option<String>,

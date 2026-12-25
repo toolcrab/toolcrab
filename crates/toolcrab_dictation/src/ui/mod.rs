@@ -7,6 +7,7 @@ mod language_picker;
 pub mod logic;
 pub mod panel;
 pub mod panel_actions;
+mod phrase;
 mod quick;
 mod replacements;
 mod section;
@@ -26,8 +27,8 @@ use toolcrab_ui::model_block::{self, ModelView};
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
-    Action, Dictation, MicProblem, ModelState, OwnCommandRow, Playing, Probe, Replacement,
-    RewriterState, SpeakerProblem, TagUse, Trouble, UserPhrase,
+    Action, Dictation, MicProblem, ModelState, OwnCommandRow, Playing, Probe, ProbeAsked,
+    Replacement, RewriterState, SpeakerProblem, TagUse, Trouble, UserPhrase,
 };
 
 /// The tray mark for a service that `recording`.
@@ -88,6 +89,8 @@ pub struct DictationModel {
     pub downloaded: Vec<&'static str>,
     /// `Snapshot::probe`.
     pub probe: Option<Probe>,
+    /// `Snapshot::probe_asked`.
+    pub probe_asked: Option<ProbeAsked>,
     /// `Snapshot::actions`.
     pub actions: Rc<Vec<Action>>,
     /// `Snapshot::rewriter`.
@@ -130,6 +133,7 @@ impl DictationModel {
                 voice_commands: Rc::default(),
                 downloaded: Vec::new(),
                 probe: None,
+                probe_asked: None,
                 actions: Rc::default(),
                 rewriter: RewriterState::default(),
                 text_actions: panel_actions::ActionsState::default(),
@@ -241,9 +245,11 @@ impl DictationModel {
             self.voice_commands = Rc::new(voice_commands);
             changed = true;
         }
-        let probe = shared.read_snapshot(|s| s.probe.clone()).flatten();
-        if self.probe != probe {
-            self.probe = probe;
+        let (probe, asked) = shared
+            .read_snapshot(|s| (s.probe.clone(), s.probe_asked))
+            .unwrap_or_default();
+        if self.probe != probe || self.probe_asked != asked {
+            (self.probe, self.probe_asked) = (probe, asked);
             changed = true;
         }
         let (actions, rewriter) = shared

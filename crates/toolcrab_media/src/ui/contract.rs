@@ -5,11 +5,13 @@
 use std::time::{Duration, Instant};
 
 use gpui::{AnyView, App, Subscription};
-use toolcrab_ui::feature::{Automatic, FeatureUi, OnChange, QuickSpec, WidgetSpec};
+use serde_json::json;
+use toolcrab_core::Command;
+use toolcrab_ui::feature::{Action, Automatic, FeatureUi, OnChange, QuickSpec, Run, WidgetSpec};
 use toolcrab_ui::playback::PlayingApp;
-use toolcrab_ui::{QuickItem, QuickShape, ShowSection};
+use toolcrab_ui::{Lucide, QuickItem, QuickShape, ShowSection, t};
 
-use crate::{ID, QUICK_ID};
+use crate::{ID, NEXT, PLAY_PAUSE, QUICK_ID};
 
 /// The media controls show by themselves this long after the last moment something played
 /// (a paused browser closes its stream, and must still be resumable).
@@ -46,6 +48,26 @@ pub fn automatic(shows: Option<bool>) -> Vec<Automatic> {
     }
 }
 
+/// Play / pause and next; none while the media keys may not be sent (`allowed`).
+fn actions(allowed: bool) -> Vec<Action> {
+    if !allowed {
+        return Vec::new();
+    }
+    [
+        (PLAY_PAUSE, t!("media.button.play_pause"), Lucide::Play),
+        (NEXT, t!("media.action.next"), Lucide::SkipForward),
+    ]
+    .into_iter()
+    .map(|(command, title, icon)| Action {
+        id: command.into(),
+        title: title.into(),
+        icon,
+        toggle: None,
+        run: Run::Command(Command::new(command, json!({}))),
+    })
+    .collect()
+}
+
 pub struct MediaUi;
 
 impl FeatureUi for MediaUi {
@@ -71,6 +93,10 @@ impl FeatureUi for MediaUi {
         } else {
             QuickShape::TOGGLE
         }
+    }
+
+    fn actions(&self, _: &App) -> Vec<Action> {
+        actions(super::keys_allowed())
     }
 
     fn build_quick(&self, ids: &[&str], _: &ShowSection, cx: &mut App) -> Vec<QuickItem> {
@@ -118,6 +144,9 @@ impl FeatureUi for MediaUi {
 
 #[cfg(test)]
 mod tests {
+    use toolcrab_core::Feature;
+    use toolcrab_ui::testing::check_actions;
+
     use super::*;
 
     fn app(playing: bool) -> PlayingApp {
@@ -201,6 +230,16 @@ mod tests {
             automatic(Some(false)).is_empty(),
             "the source hears nothing"
         );
+    }
+
+    #[test]
+    fn the_actions_are_there_only_while_the_media_keys_may_be_sent() {
+        let offered = actions(true);
+        let ids: Vec<&str> = offered.iter().map(|action| action.id.as_ref()).collect();
+        assert_eq!(ids, ["media.play_pause", "media.next"]);
+        assert_eq!(offered[1].title, "Next track");
+        check_actions(&offered, &crate::MediaFeature::default().commands());
+        assert!(actions(false).is_empty());
     }
 
     #[test]

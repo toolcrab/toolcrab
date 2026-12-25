@@ -34,6 +34,7 @@ flowchart TD
     app["toolcrab (binary)"]
     subgraph features["feature crates"]
         clipboard[toolcrab_clipboard]
+        launcher[toolcrab_launcher]
         audio[toolcrab_audio]
         awake[toolcrab_awake]
         color[toolcrab_color]
@@ -82,9 +83,9 @@ flowchart TD
     ui --> kit
     core --> platform
     platform -- Linux --> pulse
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> core
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> ui
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> platform
+    clipboard & launcher & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> core
+    clipboard & launcher & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> ui
+    clipboard & launcher & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> platform
     clipboard --> secret
     dictation & read_aloud --> speech
     dictation & text_module --> llm
@@ -120,19 +121,21 @@ Rules the diagram encodes:
   own ggml (omnivoice.cpp), which must never meet the app's in one binary.
 - A feature crate never depends on another feature crate or on the binary. What one feature
   needs of another goes through `toolcrab_ui` (the media controls read the mixer's apps through
-  `toolcrab_ui::playback`).
+  `toolcrab_ui::playback`; a field hears one spoken phrase of dictation through
+  `toolcrab_ui::phrase`).
 
 ## 3. Crates
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
+| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, launcher window, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`) |
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the pure `equalizer` (10 bands, the presets, a peaking biquad cascade), played by a macOS tap and used by `toolcrab_audio`; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
-| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
+| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `phrase`, `capture`), who asked for what a window shows (`opener`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
+| `toolcrab_launcher` | The module "Launcher": the installed apps with a search and the most used first, opened through the platform (`launch_app`). `service` (no gpui): `launcher` (`Launcher`, one thread that scans and opens the apps and a thread per file that is opened, the OS behind its `System` trait), `files` (the index of the files in the chosen folders, in memory only, and `FileSearch`, one thread that searches it for the newest typed text (`find`: the matches counted by spans of time, a mass of files folded into one) and picks the files to go on with (`recent`), and `Pictures`, one thread that gets the picture of one file (`preview`); on and its folders by `[launcher] files` and `folders`, which the Settings page shows with the state of each folder), `score` (how well a query matches: prefix, initials, substring, letters in order, one typo), `rank` (the order: score, then usage, which loses half its weight every 30 days, then name) and `usage` (the opens per app, action and file; at most 500 files). `ui`: the section (search field, the chips All / Apps / Actions / Files, tiles of apps and actions, rows of files under headings by time, whose cut points `times` computes, the strip of these times above them (`strip`), the kind and the time in a phrase about files (`understand`), the pane of the selected file with its picture (`picture`), the drag of a file out of its row, the card that offers folders while none is chosen), its hotkey, the attention items of an app or a file that did not open and of an action that failed, and the Settings page. Its rules: section 6, "The launcher" |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute; the mixer section in two layouts (`[audio] layout`): rows, and vertical channel strips (`ui/strips.rs`, the default) in the island and the main window (the popover always shows rows, `ui::logic::shown_layout`) |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
@@ -193,7 +196,7 @@ A `CommandError` has a stable `ErrorCode` (`unknown_feature`, `feature_not_runni
 `unknown_command`, `invalid_args`, `failed`, `unavailable`, `unsupported`,
 `agent_not_allowed`, `agent_denied`, `confirmation_needed`) and a message.
 
-A command that finishes later (a colour pick) answers `{"poll": {"command": …, "args": …}}`.
+A command that finishes later (a colour pick, an app being opened) answers `{"poll": {"command": …, "args": …}}`.
 The CLI and MCP ask again every 250 ms for at most 120 s (`crates/toolcrab/src/poll.rs`).
 
 **Settings.** `Settings` is the whole `config.toml`: `theme`, `[features]` (id → enabled; a
@@ -225,7 +228,7 @@ validate, every enum word must round-trip.
 | `Open` | Anyone, agents included |
 | `Privacy` | Agents only while `[agents] privacy_write` is on. The password mode and signal, privacy mode, capture hiding, the app rules, the clipboard and island feature switches (the island shows the user what agents do) |
 | `AgentSwitch` | Never an agent. `[agents]`, `[processes] agent_stop`, and the per-agent records `[agents.permissions.<key>]` |
-| `UserOnly` | Never an agent. `[update]`: what changes the installed program is the user's |
+| `UserOnly` | Never an agent. `[update]`: what changes the installed program is the user's; `[launcher] files`, `folders` and `recent`: so is which folders are searched and whether files from them are offered unasked. An opening of the launcher that an agent caused stores none of them |
 
 Reading is always allowed. The permission records (`decision`, `clipboard_reads`) are one
 table setting: `settings.set` refuses it for everyone, `agents.permit` passes `check_write`
@@ -240,12 +243,13 @@ that does not parse is "not asked".
 | Methods | What the app does with them |
 | --- | --- |
 | `init`, `install` | Key bindings; models and saved settings, before the features start |
-| `section`, `first_height`, `build_section` | Its tab in the popover and island, its tool in the main window |
+| `section`, `first_height`, `build_section` | Its tab in the popover and island, its tool in the main window (the launcher: its own window too) |
 | `quick_items`, `quick_shape*`, `build_quick`, `automatic_quick` | Its quick items, with the commands that do the same for agents |
+| `actions`, `run_action` | What the user can do with one click now, listed by name in the launcher; how its own button runs that command (section 6, "Actions") |
 | `widgets`, `build_widget` | Its widgets |
 | `attention`, `attention_rank`, `needs_accessibility` | Its attention items |
-| `observe_attention`, `observe_quick`, `has_badge`, `badge` | When to rebuild; the sidebar count |
-| `hotkey` | A global hotkey that opens its section |
+| `observe_attention`, `observe_quick`, `has_badge`, `badge` | When to rebuild (`observe_quick` also tells of changed `actions`); the sidebar count |
+| `hotkey`, `hotkey_action`, `hotkey_opens` | A global hotkey that opens its section, unless the feature handles the press itself; where it opens: the popover, or `Presentation::Centre`, the launcher window, which only the launcher has |
 | `selection_actions` | Its actions on a selected text, shown by the popup at a selection after Copy and Paste by `rank` (equal ranks in registry order); each runs in process on the main thread on a `Given`: the text, its blocks and its `Origin` (the app in front, the app it was selected in, whether it takes text, the selection's rect, where the button went up), `None` for a text from no selection |
 | `settings`, `settings_page`, `live` | Its registry settings, its declared page, what applies a change at once |
 
@@ -314,10 +318,10 @@ sequenceDiagram
 `crates/toolcrab/src/ipc.rs` sends each command to the main thread, where
 `agent_log::dispatch` → `settings_commands::dispatch` (CLI) or `dispatch_agent` (agents) runs
 the app-level commands itself and sends the rest to `Registry::dispatch`. A spec with
-`clears_screen` first closes the popover and the island, so the colour loupe never samples a
-panel. If the main thread does not answer in 10 s, the error is `unavailable`: a command not
-yet started is dropped and never runs late; one already started finishes and its result is
-unknown, so a client must not blindly resend a changing command.
+`clears_screen` first closes the popover, the island and the launcher window, so the colour
+loupe never samples a panel. If the main thread does not answer in 10 s, the error is
+`unavailable`: a command not yet started is dropped and never runs late; one already started
+finishes and its result is unknown, so a client must not blindly resend a changing command.
 
 The UI calls `Registry::dispatch` directly (`crate::dispatch`); the agent checks apply to socket
 callers only. A few fast paths (a volume slider) call the feature handle method the command uses.
@@ -348,9 +352,10 @@ a client whose file an update replaced) counts as an unnamed agent.
 2. **Content reads.** A call that reads content (`reads_content`: `clipboard.list`,
    `clipboard.get`, `dictation.get`; `reads_content_with`: `dictation.list` with `query`) is
    refused while the record's `clipboard_reads` is off. `clipboard.copy` and `clipboard.apps`
-   return no history content.
+   return no history content. `launcher.list` gives an agent the apps by name, without how often
+   each was opened, and never the launcher's actions.
 3. **User-only.** A `user_only` command (`dictation.toggle`, `dictation.start`, the text-action
-   and review commands, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
+   and review commands, `launcher.open`, `launcher.open_status`, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
    `read_aloud.read_result`, `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,
    `read_aloud.repeat`, `read_aloud.seek`, `read_aloud.play_sample`, `update.install`,
    `update.skip`, `update.later`, `update.restart`, `update.cancel`, `agents.permit`) is never
@@ -389,7 +394,7 @@ rule (both need `privacy_write`).
 | Commands | File | Notes |
 | --- | --- | --- |
 | `settings.list / get / set / reset` | `settings_commands.rs` | Parse, validate, `check_write`, store inside `settings::update`, apply (`live`), redraw. The Settings window uses the same path without the guard (`change_by_user`), so no control has its own setter. A table setting refuses `set` and names its command |
-| `island.*`, `popover.*`, `window.*`, `widgets.*`, `attention.list` | `ui_commands.rs` | Reuse the UI's own actions; `widgets.*` store through the `settings.set` path. A test checks every section, page, widget, quick item and feature is reachable by a command or setting |
+| `island.*`, `popover.*`, `launcher_window.*`, `window.*`, `widgets.*`, `attention.list` | `ui_commands.rs` | Reuse the UI's own actions; `widgets.*` store through the `settings.set` path. A test checks every section, page, widget, quick item and feature is reachable by a command or setting |
 | `toolcrab.capabilities` | `settings_commands.rs` | Version, features, commands, settings; only registry keys are read, so no content or unknown config key |
 | `agents.log` | `agent_log.rs` | The newest 50 rows |
 | `events.list` | `events.rs` | Polled; see below |
@@ -444,6 +449,7 @@ the volume before Toolcrab took it to 0 (memory only). Outside changes never tri
 ```mermaid
 flowchart LR
     tray["Tray icon (tray.rs)"] -->|left click or a feature's hotkey| popover
+    tray -->|the launcher's hotkey| launcherWin["Launcher window (launcher_window.rs)"]
     tray -->|right click menu| mainWin
     subgraph popover["Popover (popover.rs)"]
         pq["Quick strip (quick.rs)"]
@@ -463,6 +469,7 @@ flowchart LR
     build["popover::build_sections (FeatureUi::build_section)"] --> pt
     build --> it
     build --> mt
+    build --> launcherWin
     pf --> mainWin
     islandWin -->|open settings or open in window| mainWin
 ```
@@ -471,19 +478,33 @@ flowchart LR
 | --- | --- | --- |
 | Popover | `popover.rs`, `popover/layout.rs` (pure placement) | Under the tray icon, on that display. Height fixed when it opens (tallest section, ≤ half the visible area) |
 | Island | `crates/toolcrab_island`, glue `island.rs` | One transparent, non-activating panel for the whole run; clicks pass through except over the shape. Knows no feature: the app hands it builders. Where the top centre belongs to other programs (X11, Windows) it is a thin strip (`TopOfScreen::over_foreign_content`) |
+| Launcher window | `launcher_window.rs` (pure placement in `place`) | The launcher's section alone, in the centre of a display: the one under the pointer on macOS and in an X11 session, the primary one on Windows and in a Wayland session. Top edge at one place, height fixed when it opens |
 | Main window | `main_window.rs`, `home.rs`, `settings_window.rs` | Sidebar with Tools mode (Home first, then running features' sections) and Settings mode (General, Modules, Agents, then the declared pages by rank, Island and Selection among them, About last). Closing it keeps the app running |
 
 Invariants:
 
-- Only one of popover and island shows at a time. Showing the main window closes both.
-- The popover and island are non-activating, so they never bring the main window forward.
+- Only one of popover, island and launcher window shows at a time. Showing the main window
+  closes them. The island does not open on hover while another of them is open.
+- The popover and the launcher window are the same kind of window: `panel_window.rs`
+  (`OpenPanel`) opens it, `panel_closing.rs` (`ClosingWatch`) closes it when it loses focus or a
+  press lands outside it. Neither closes it while macOS may be asking about a folder
+  (`contract::may_be_asking`): the question takes the keyboard, and its buttons are outside the
+  panel. After the answer the panel takes the keyboard back once, unless another app came to the
+  front, and the next loss or press outside closes it. A panel that is still without the keyboard
+  about a second after the answer closes by itself, and so does one whose question got no answer in
+  time (`contract::question_ended_by_age`), without taking the keyboard, as the user may be typing
+  elsewhere. When the watch closes a panel during the first reading of a folder that macOS may ask
+  about, the launcher keeps the typed text for the next opening.
+- The popover, island and launcher window are non-activating, so they never bring the main
+  window forward.
 - Home's user name is drawn, never stored.
 - On Windows the island is never activated by a click (`WM_MOUSEACTIVATE`), takes the
   foreground only when opened by click or hotkey, and hides while a full-screen window or a
   presentation is on the primary monitor.
 
 **Sections.** `popover::build_sections` builds each feature's `Section` for a `Presentation`
-(`Popover`, `Island`, `Window`). An id with no section is left out, never replaced by another.
+(`Popover`, `Island`, `Window`, `Centre`: the launcher window). An id with no section is left
+out, never replaced by another.
 `[general] tab_order` orders tabs everywhere; the island shows only `[island] sections`.
 
 **Quick strip** (`quick.rs`). `quick::decide` shows the user's chosen items
@@ -491,6 +512,348 @@ Invariants:
 the automatic items (`FeatureUi::automatic_quick`: a timer exists, media played in the last ten
 minutes). In the island an automatic item is skipped while its widget shows. `ShowSection` lets
 a quick item open a tab of its own panel.
+
+**Actions** (`toolcrab_ui::feature`). An `Action` is one click's work with a name: a stable id,
+a title in the user's language, an icon, a `Toggle` (on or off, and the state in a word) for what
+is one, and a `Run`: a command, never a destructive one, or `ShowTool`, which opens a section in
+the main window. `FeatureUi::actions` gives those that work now. `UiRegistry::actions` lists them
+for the running features, then one per section (`section.<feature>`), without the section of the
+feature that shows the list. `UiRegistry::run` hands a command to `FeatureUi::run_action` of the
+feature its id starts with, and `Done` hears once whether it succeeded, at once or later.
+
+- An action runs as the feature's own button does. By default it is dispatched as a command. A
+  feature whose button does more overrides `run_action` with the button's own way: the colour
+  picker and the dictation wait until the panels are gone, and the mutes, which the launcher
+  leaves out, do not wait for the audio server on the UI thread (`host::run_from` keeps the rule
+  which commands close the panels).
+- Actions run only from the user's click or Enter. They are compiled-in declarations, never built
+  from config text or an agent's input. No command lists or runs one: `launcher.list` gives apps
+  only, and `launcher.open`, the user's alone, refuses an action's key like any key that is not in
+  the list of apps. An agent may open the launcher window, which starts nothing; a command an
+  action runs stays open to agents under its own rules (section 5).
+
+**Phrases** (`toolcrab_ui::phrase`). A field of any feature can be filled by one spoken phrase.
+The dictation installs the `PhraseSource`; a view keeps a `Phrase` beside its field and draws its
+microphone button from `Mic` (none while the dictation is off, the way to the setup while the
+speech model is not ready). Each start gets an owner of its own, and the text goes only to the
+view that started it; no other view shows or gets it. One phrase is heard at a time in the whole
+app; a start while another phrase or a dictation runs is refused with the reason.
+
+**The launcher** (`toolcrab_launcher::ui`, pure rules in `ui/logic.rs`). One section in every
+surface: a grid of tiles in the popover, the island and the main window (`Layout::Grid`), a row
+per tile in the launcher window (`Layout::List`). The hotkey toggles that window, and
+`launcher_window.open` / `.close` do it as commands. Three buttons open it and never close it:
+the quick item `launcher.window` (through `Host::open_launcher`), by default the first of both
+quick strips, the tray menu's Launcher entry while the launcher runs, and the search button on the
+main window's Launcher page. Each names the hotkey while it works (`hotkeys::working_key`).
+
+- **What it lists.** The chips All / Apps / Actions / Files filter the list; each opening starts
+  with All, but for one that goes on with a kept search (below). Play / pause, next track and both
+  mutes are left out (`LEFT_OUT`): their own sections have a button for each. An empty field shows
+  the most used (apps, and actions under All) and then every app, or every action under Actions. A
+  typed text shows the matches, the best first, then the most used, then by title. Titles sort with
+  their numbers by value ("5" before "10"). Under All files need two typed letters or digits, and
+  then all of the answer shows, by time and under the heading Files, between the good and the weak
+  matches of the rest; when no file matches well, all of them stand behind the weak ones
+  (`Group::WeakFiles`), but not those of a phrase that leaves no name to match. A kind or a time in
+  words is enough under both. Under Files one letter is enough too, and the same files show alone;
+  an empty field shows the files to go on with.
+- **Order.** Tiles keep their places until the text or the filter changes or the section opens
+  again; what the user runs meanwhile, a new state or a new title moves none. Only the first list
+  of apps, when it comes, is ordered anew.
+- **Running a tile.** An app, an action or a file closes the panel; the main window stays. A toggle
+  leaves the section open and shows its new state. For 600 ms (`Guard`) the same toggle ignores a
+  second press; after an app or another action every tile does. So does every tile when, by itself,
+  another tile became the selected one: the selected tile went, or one came before the selected
+  first tile. Files that come by themselves (the answer for a text, the files of a mass, those to go
+  on with) are held the same way, each that was not seen at its place, so a click or Enter opens
+  none the user has not seen. A new text or filter ends that hold at once, but never the one after a
+  run. The list the user asks for by a heading of time or the row of a mass, and the way back from
+  it, is held whole for as long, as other rows come under the pointer. A file's row stays held until
+  its opening ended, as a slow disk may answer late. A failure becomes an attention item.
+- **Microphone.** A heard phrase becomes the search text and opens nothing by itself. Typing ends
+  the phrase, and so does closing the section.
+- **Opening a file** (`Launcher::open_file`, `reveal`). Only the user's click or Enter opens a
+  file, never a command. One that could run something, or of which the system does not tell, is
+  shown in its folder instead of opened. The row's folder button and Enter with the secondary key
+  (Cmd on macOS, Ctrl elsewhere) show any file in its folder, which counts as no use. Each opening
+  has a thread of its own, never joined, so a dead network share holds neither the apps nor a stop.
+  An opened file is counted in the usage under `file:` and its path. No log line, error text or
+  command gives its name, its path or the system's text about it; only the attention item drawn for
+  the user names it. A file that is not found is forgotten, by the answers and the usage, only when
+  it is known to be deleted: each chosen folder that holds it is there, on the disk it was last
+  read from. The files of a disk that is not connected keep their rows and their uses.
+- **Files by time** (`ui/times.rs`, `find.rs`). The service knows no calendar. The UI computes the
+  cut points from the user's local day (`Times`) and hands them to `ask` as `Spans`; the service
+  counts by them. The time of a file is the later of its created and modified dates. The best match
+  for a name stands first, under a heading of its own; the others stand under Today, Yesterday, Past
+  7 days, this month and the 11 before it, then years. A date up to the end of tomorrow is still
+  Today; a later one, one before 1970 or none is No date. The number in a heading counts all matches
+  of that time, also those without a row: an answer has at most 300 rows (`MAX_HITS`), and beside
+  them every match that was opened before. So a click on a heading asks again, with `Only::Span`,
+  for the best of that time alone. The cut points of all requests of one day are equal; on a new day
+  the section asks again.
+- **A phrase about files** (`ui/understand.rs`, `ui/understood.tsv`). Under All and Files,
+  `Asked::new` takes the text apart into a kind (`FileKind`), a time (`Named`) and the name that is
+  left for the file search. Apps and actions are matched and ranked by the whole text
+  (`Asked::text`), never by that name: "power point" leaves none, and every app would match. Under
+  Apps and Actions nothing is understood. `understand` is pure and compares whole words with the
+  phrases of all ten languages at once; the table is built once from the `.tsv`. The first kind and
+  the first time count, but a document gives way to a PDF, a spreadsheet or a presentation. Words of
+  another kind or time stay in the name. Glue ("from", "the") is dropped only beside a kind, a time
+  or words in quotes. An elision (`d'`, `l'`) is a word of its own, but not before a consonant
+  (`l'viv`), unless what follows has no small letter (`l'SMS`). Only ever a name are a text of one
+  word, words in quotes (`closing_marks`), a word with a slash at its edge and the words next to a
+  lone slash. A weekday or the weekend is a time only with a word that makes it one ("last friday",
+  "since friday"), and so is a year: `from 2023` is the year, and the 2023 of `invoice 2023` stays a
+  part of the name, as a season always does. A counted phrase ("3 days ago", "last 2 weeks", "from
+  2023") is a row with the place `{n}`, which takes digits or a word for 2 to 10; a row without the
+  place wins over it. A row `name` keeps in the name what only looks like such a time (`antes de
+  {n}`, before that year). A week begins on Monday in every language. Japanese is understood only
+  between blanks. The kind goes to `ask_phrase` as a filter, so
+  the counts leave out files of any other. It comes from the extension, never from the content; only
+  a folder is known as one from the disk. Without a name every file of the kind and the time
+  matches, the newest first, and none is the best.
+- **A phrase that finds no file** is searched as a name (`Asked::is_whole`,
+  `FileResults::is_whole`): "film script" lists `Film script.docx` when no video is named so. The
+  search itself falls back: the request carries the whole text too (`ask_phrase`), and only when no
+  file has the kind, the time and the rest of the name does the one answer hold the files with the
+  whole text in the name, of every kind and time. So nothing is said between the two searches, and
+  the folders are looked at again once for both. The time is the phrase's own: files of other times
+  do not count as found. The section then takes the text for a name as that answer does
+  (`follow_meaning`): no time is chosen, and a bar, a mass and Escape work as for a plain name. When
+  the name finds nothing either, the answer is that of the phrase. Each later request asks for the
+  phrase first again, unless the user chose a time or a mass. A file named with such a word is still
+  missed while the phrase finds others.
+- **Row of what was understood** (`understood_chips`, `render_understood`). Above the list under
+  Files, and under All a row of the list (`Row::Understood`) between the name Files and the strip,
+  also when no file is found, so that the user sees why. Without a file this head stands last, after
+  every app and action, with the line that no file matches under it, so no app looks like its
+  content. Only while the files of another time or mass are awaited does it keep the place they had
+  (`bare_head_place`), so a click on a bar does not move the strip. That holds only while the held
+  answer has rows: when no file was listed before the click, the head stands last, and the good files
+  of the answer move it up past the weak apps. One chip for the kind, with the
+  user's words, and one for the time, with the name of its heading, or with its dates when it is no
+  period of the headings (`Name::Days`). A filled chip is in force; that of the time is outlined
+  when the user left the time it chose for another or for all of them, and always filled when the
+  time is a range (next point). Both are outlined while the whole text is taken for a name. A press
+  puts the words in double quotes in the field (`literal`), so they are a name from then on.
+- **The time a phrase names** (`Named`, `Between`). It is all of the calendar time, while the
+  headings do not overlap: Past 7 days lacks today and yesterday, and a month lacks the days that
+  newer headings took. When the span of one heading holds all of it (today, yesterday, most past
+  months), `between` is `None` and the phrase chooses that time, as a click on its bar does, but
+  under All the selection stays on the first tile, which may be an app. Else (the past 7 days, the
+  month that still runs, last month in the first 7 days of a month, and always for a year and for
+  days called by their dates, `Times::year` and `Times::days`) `between` goes to `ask_phrase` as a
+  filter and no bar is chosen: the files stand under their own headings, and a bar or a heading
+  narrows the list inside the range. The arrow, then named Back, the chosen bar or Escape leads back
+  to the whole range. On a new day the text is understood anew, so the range moves, and the files
+  are asked for again.
+- **A mass of files** (`Only::Mass`, `MassKey`). More than 20 matches that lie directly in one
+  folder and have their time in the same minute come from a program, such as an unpacked archive,
+  and would bury the rest. They are one hit, the best of them, with their number. The service folds
+  them, not the UI: after the cut to 300 rows neither the number nor the files pushed out could be
+  known. A file opened before is no member and keeps its own row. The row is drawn as the
+  folder, and a click or Enter asks for its files, at most 300. The way back from them, or from one
+  time, stands where the files do, under All beside the apps and actions.
+- **Files to go on with** (`recent.rs`). Under Files with an empty field: at most five that were
+  opened from the launcher, changed or added in the last 30 days, the newest first, each with the
+  latest of these as its reason. They come from the index and the launcher's own usage only, never
+  from a list of the system, and the pick looks at no disk. A date after now does not count, but the
+  other date of the file does. Of more than 20 files of one chosen folder, at any depth, with a date
+  in the same minute only the opened ones are offered, and a folder only when it was opened. They
+  are asked for only while they are listed: `[launcher] recent` on and the search on with a folder.
+  The button in the heading stores `recent = false`.
+- **Asking for files** (`ui/files.rs`). `FileSearch::ask` gives each request a generation, replaces
+  the request before it and stops its search; each answer is published once, as a whole, and a late
+  one is dropped. For a typed text the section takes only the answer to its newest request. An
+  answer names its text, its `Spans`, its `Only`, its kind and its `Between`, so that one made for
+  another view is never taken for the wanted one. `ask_recent` counts its requests apart: no pick
+  may stop a search, while a typed text goes first and stops a pick, which starts anew after it. The
+  files to go on with are the same for every section, so there the section takes an answer whose
+  generation is at least the newest it knows, and takes that number over (`follow_answer`). Until
+  the answer to a text comes, the section shows the files of the last answer that match the new text
+  too, and does not say that nothing matches. A file that is gone (`forget`) stays out until its
+  folder has been read again. A section that is drawn asks again with each new index, for a text as
+  for the files to go on with. It also asks again when a reading the user waits for ended, when a
+  folder's first reading did while others are still read, and when the state of the search changed
+  while no file shows. It asks once more when the request of another drawn section overtook its own,
+  which then gets no answer. It learns of that from the answer as the model told it to all sections
+  at once (`LauncherModel::file_results`), so the other section holds its answer by then. A section
+  that is not drawn never asks: its request would replace that of the one the user sees.
+- **Strip of times** (`ui/strip.rs`). With a text that asks for files, in every surface: above the
+  list under Files, and under All a row of the list (`Row::Strip`) below the name Files, while files
+  are listed or a time or a mass is chosen. One bar for each time with matches, from the counts of
+  the answer, so also for a time without a row. The chosen time keeps its bar without a match. The
+  height goes by the logarithm of the count. A bar does what the heading of its time does
+  (`show_only`); the chosen one leads back to all times, or to the whole range that a phrase names.
+  The strip scrolls by itself only to a bar that got the keyboard or was chosen, and to its start
+  with a new text or filter or a new opening. It stays when the keyboard leaves a bar: a press takes
+  the keyboard to the field, and a bar that moved before the release would lose the click. As a row
+  it leaves a vertical turn of the wheel to the list. The list keeps one row built for the keyboard,
+  that of a heading, of the strip, of what was understood or of the card that offers folders; when
+  a heading or that card leaves the list with the keyboard, the field gets it (`follow_row_focus`).
+- **The selection after narrowing.** Under All a bar, a heading of a time or a mass selects the first
+  of its files (`sort_narrowed`), also when the files come only with the answer, unless the user
+  moved the selection before. The list does not move while the rows from the strip to that file are
+  in view (`Rows::show`, by the heights of the rows, as gpui has measured none right after a
+  change); else the name Files goes to the top. Without a file the list keeps its place until the
+  answer. That then scrolls once, unless the user turned the wheel since, and holds every tile, as
+  other apps come under the pointer. A way back goes to the top.
+- **Room of the strip and the pane** (`has_strip`, `has_pane`). The filter, the text (for the
+  strip), the surface (for the pane) and whether the search is on decide it, never what an answer
+  holds or which file is selected. The row of what was understood has its room by the filter, the
+  text and the search alone (`has_understood`), and by the same rule it is a row of the list under
+  All (`shows_understood`), but there it moves with the files. So no answer moves the list under
+  Files. The strip under All has no such room: it comes and goes with the files, below the good
+  matches of the rest.
+- **Pane of the selected file** (`render_pane`, `ui/picture.rs`). Only in the launcher window, under
+  Files: the picture or else the icon of the kind, the name, and the date and size. The picture is
+  asked for once the selection stayed on the file for 150 ms (`PICTURE_REST`). Under a text that
+  asks for no files none shows by itself: the user must have pressed an arrow key, also one that led
+  nowhere. A new text or filter, a new opening and a list that selects another tile by itself take
+  that back.
+- **What has no picture.** A mass of files, a package and a cloud-only file. The files inside a
+  package may still be in the cloud, and the look at the package sees only its outer folder. The
+  mark in the index may be old, so the picture thread looks at the file again just before it asks
+  the system, and asks for nothing when that look fails. A file it finds in the cloud gets the mark
+  in the pane and on its selected row. The thread forbids downloads for itself first, as the walk
+  does; that does not cover Quick Look, which works in another process.
+- **Asking for a picture** (`service/files/preview.rs`). The thread `toolcrab-launcher-picture`
+  makes one call to the system at a time, and the newest request wins: it replaces the one that
+  waits, and a late answer is dropped. Quick Look is told to stop when it takes longer than 5 s. The
+  picture is asked for again when the date of change or the size in the file's row changed; the
+  refresh button asks again for one that did not come.
+- **Releasing a picture.** The section holds one picture. gpui would keep each for good, so
+  `PanePicture::release` takes a replaced one out of gpui's decode cache and out of the atlas of the
+  window. The same happens when the section is no longer drawn.
+- **Dragging a file out** (`logic::drag_offer`, `drag_out`; macOS only). A row of a file, in every
+  surface, gives the one path of its file and whether that is a directory, as a package is. A mass,
+  a cloud-only file and a row that is held give nothing, and neither does the selected row once the
+  picture thread found its file in the cloud.
+- **End of a drag.** gpui keeps a drag for the whole app, so one whose window closed would go on in
+  the next window. A section that is no longer drawn or is released ends its own drag
+  (`leave_drag`). When no window is left to end it in, `LauncherModel::left_drag` keeps it for the
+  next section that opens (`end_old_drags`). The drag of another view and one that the system owns
+  go on.
+- **Choosing folders.** Each opening of the launcher by the user, in any window, calls `take_offered`
+  (`ui/card.rs`): while `[launcher] folders` is not in the config, and `files` is not there as off,
+  it stores the user's Desktop, Documents and Downloads folders and then `files = true`. A start of
+  the app does not, nor does an opening while the config file could not be read. An opening that an
+  agent caused chooses nothing: `settings_commands::dispatch_as` runs an agent's command in
+  `toolcrab_ui::opener::run_for_agent`, and each window with sections notes with `note_shown` who
+  asked for what it shows. The note is the window's and the next one replaces it, so the user's next
+  opening, tab click or hotkey chooses the folders. A window that shows sections must call
+  `note_shown` wherever it opens or changes its section (the island opened by hover:
+  `note_hovered`, which chooses the folders all the same). The switch in
+  Settings does the same when it is turned on. So a search the user switched off stays off, and a
+  list the user emptied stays empty. Only folders that exist are offered: a start asks the disk for
+  the facts of each (`offer_existing`). That lists nothing, so macOS asks the user nothing, and it
+  runs off the UI thread, as a dead network disk may never answer. When none exists, or the disk
+  has not told yet, nothing is stored and a later opening tries again. While the list is absent, or
+  empty with the search on, Files
+  shows a card with the same folders, and so does All, as its last row, for a text that asks for
+  files (`logic::shows_card`); under All only with at least one folder to offer and while no file is
+  listed. Until its button is pressed it stores nothing and no folder
+  is read; then it stores the checked folders first and `files` after them. The Settings
+  page (`ui/folders.rs`) has the switch, each folder with its state, a Stop for a first reading, Add
+  folder, remove and Refresh. While an opening would still choose the folders, the page names them.
+  A folder added then is stored after them, as the written list takes that choice from the opening.
+  Adding a folder also stores `files = true`, unless `files` is in the config.
+- **Fresh files.** The folders are not watched. Each time the section shows, `Files::refresh` reads
+  again the folders whose last reading is older than 5 minutes, took less than 300 ms or failed,
+  but none whose reading the user stopped. A folder that was read well shows nothing of it. When a
+  reading brings another index, the open section asks for its files again, so a new file shows
+  without another key. When a text finds no file, or a phrase only files by its whole text as a name
+  (with no time or mass chosen by the user), the section asks once per opening for a second look
+  (`Files::look_again`): it also reads the well-read folders whose last reading is older than 10
+  seconds, and until it ends the line that nothing matches is held back. The files found by the name
+  stay listed meanwhile, and a new index asks for the phrase first. A section that stays open
+  may ask again 5 minutes later, at the next text. A folder whose reading the user stops is not read
+  by a second look that was asked before the stop.
+  Under that line a smaller text names the folders that were searched, with a mark on one whose
+  files are not all in the index, and the chosen ones that were not (`ui/searched.rs`): under Files,
+  and under All when nothing at all is listed for a text that asks for files, or when the head of
+  the files has none under it (`logic::state_line`). The state of a folder decides (`Ready` or not),
+  not whether it still has entries. One that was read before keeps its part of the text while it is
+  read again (`searched::settled`), so Refresh does not change the text. The text is a row of its own (`Row::Searched`) and comes and
+  goes with the line (`logic::shows_searched`), so it claims nothing before the answer or during the
+  second look. Its lines are measured before it shows.
+  Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one
+  after the chips spins and does nothing meanwhile. While a folder is in its first reading and the
+  text asks for files, a line says that the folders are being read: under All until a file is
+  listed, under Files also below the files that are. It is the last row of the list, so nothing
+  above it moves when it comes or goes, and it does not wait for the answer to the text. A folder
+  that was read keeps out of this while it is read again, also an empty one
+  (`FolderStatus::is_in_index`), and so does a refused one that the system still refuses
+  (`FolderStatus::is_still_refused`, `LauncherModel::has_first_reading`).
+- **The question of macOS** (`files/asking.rs`). macOS asks at the first listing of a guarded
+  folder and holds that call until the user answered. So a walk lists such a folder once by itself
+  (`Files::list_first`) before the crate does, and only that call counts as a question that may
+  stand (`Files::may_be_asking`), for at most 2 minutes: from before it, because the keyboard is
+  gone the moment it blocks, and not over the reading of what is in the folder. An end by these 2
+  minutes is told from one by an answer (`Files::question_ended_by_age`).
+- **Refused folders** (`ui/refused.rs`). Under All and Files, whatever the text, a notice above the
+  list names the folders macOS does not let Toolcrab read and opens System Settings. A folder
+  inside a guarded one (Desktop, Documents, Downloads) goes by the name of that one, as macOS lists
+  it (`logic::named_as_guarded`). A second button takes the chosen folders that are refused
+  themselves out of `launcher.folders`; the key stays, also as an empty list, so no opening chooses
+  them again. The button is not there when only a folder below a chosen one is refused: that notice
+  ends with the access or with the chosen folder. The height a section asks for before it is drawn
+  counts the notice with its buttons (`LauncherModel::refused_content`). When the
+  section's window becomes active again while a folder is refused or in its first reading, which
+  tells its refusals only at its end, `Files::refresh` runs as at an opening. The notice stays while a refused folder is read
+  again, so nothing moves under a click that activates the window. When it comes, goes or
+  changes its height by itself, the rows are held as after a change of the list. The main window
+  asks for the same reading while it has no section of the launcher, for the Settings page, whose
+  row of a refused folder keeps its text and button meanwhile and has no Stop. A walk
+  keeps the guarded folders below its root (Desktop, Documents, Downloads) that answer as refused,
+  and the status of the chosen folder carries them, so the notice and its row name them too. The
+  General page's Permissions group has a row with the names of the notice and the button to the
+  pane (`contract::refused_folder_names`, `open_folder_access`) while the model holds a refused
+  folder, whatever a section shows. It is no `permissions::Need`: a `Need` reads the platform
+  without the launcher's model and also feeds the island's warnings and `toolcrab doctor`, and
+  whether a folder is allowed is not known without reading it, so there is no "Allowed" either. At a
+  look the service asks those folders again and reads the chosen folder when one is allowed now.
+  It asks a chosen folder that was refused itself too, before its reading shows (`Disk::is_closed`):
+  one that is allowed now is in its first reading, and one still refused shows nothing of it.
+  Other unreadable places below a chosen folder, those that only Full Disk Access opens, are
+  counted, not named.
+- **The kept search** (`ui/kept.rs`). A panel closes when System Settings comes to the front, and its
+  next opening builds a new section. So the notice's button first keeps the section's text and
+  filter in the model (`LauncherModel::keep_search`, which knows no reason), and the next opening by
+  the user whose field is empty takes them (`restore_search`), once and within 10 minutes
+  (`KEPT_FOR`, by the system's clock, which counts sleep too). A panel closed by its watch keeps
+  them too (`contract::keep_search_of`), but only while a guarded folder, or one around or inside
+  it, is in its first reading: never on Linux and Windows, which guard none. Only the kind of
+  surface that kept a search takes it (`takes_from`): the popover and the launcher window are one
+  kind, the island is another. An opening of the island by hover (`opener::opened_by_hover`) neither
+  takes nor forgets a kept search, also when the user then clicks in it: that waits for one by a
+  click or the hotkey, as the island drops its sections when the pointer leaves. The main window's
+  page neither keeps nor takes: it does not close, so its text stays by itself. A blank
+  text keeps nothing and leaves what was kept before. An opening by an agent leaves
+  the search for the user, as with the choice of folders, and one of another kind leaves it for the
+  kind that kept it. A section that still has a text neither takes nor changes anything, and a new
+  text in any section forgets what was kept. Nothing is stored on disk.
+- **What is not read** (`skip.rs`, `walk.rs`). The walk reads listings and metadata, never the
+  content of a file, and downloads nothing: a cloud-only file is listed with a mark, a cloud-only
+  folder is not entered. Hidden items, `node_modules`, `target` next to a `Cargo.toml`, `Library`
+  or `snap` in the home folder and `/System/Volumes` are left out; links, media libraries and other
+  macOS packages are listed but not entered. A network, FUSE or autofs mount inside a chosen folder
+  is not even looked at, as it may never answer; it must be chosen itself. The Settings page names
+  these rules.
+- **Folders and the usage.** The settings reach `Files::set_folders` at the start of the app and at
+  every change; `Files` keeps them while the module is off. A folder that is gone from the list
+  takes its files out of the usage at once, also while the search is off or another folder cannot
+  be looked at; when the module is off, at its next start. Files that a folder still in the list
+  covers stay. A linked folder counts as its target too, once a look has found it since the app
+  started. A list that cannot be read removes nothing. After each plan the usage also loses the
+  files that are under no chosen folder, but nothing while one of the folders cannot be looked at,
+  as on an unplugged disk, or while the search is off with folders chosen. Only this finds a folder
+  removed while the app was closed, or while the module was off when the app closed before the next
+  start of the module.
+- **Escape** ends the drag of a file first, then the listening, then leads back from the files of a
+  mass, then from those of one time to all times, then clears the text, then closes.
 
 **Widget panels** (`widgets.rs`). One widget set and one view serve two places: the island
 (at most two rows; `[island] widgets`, `wide_widgets`) and Home (`[window] home_widgets`,
@@ -629,7 +992,10 @@ reading never silences a newer one.
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`
 (Homebrew updates or a failed check; clipboard likely-password count, never text; an agent's
-held deletes; a clipboard history that did not load whole), then the app's (missing Accessibility, a broken `config.toml`, a failed write of it, one question per
+held deletes; a clipboard history that did not load whole; an app the launcher
+could not open, `launcher.open_failed`, a file it could not, `launcher.file_failed`, whose
+name only the drawn text gives, or an action that failed, `launcher.action_failed`), then
+the app's (missing Accessibility, a broken `config.toml`, a failed write of it, one question per
 agent not answered yet; the update: a new version or a downloaded one not put off, a failure
 whose notice the user has not seen, never a failed timed check; an error report whose newest the
 About page has not shown in this run). `attention.list` stays English. Severity is shown by icon and count as
@@ -715,6 +1081,7 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Devices, volume, mute | Core Audio HAL (`devices.rs`, `volume.rs`, `mute.rs`, `balance.rs`) | `pulse-native` (`audio.rs`, `audio/`) | COM worker thread (`audio.rs`) |
 | Per-app volume / meter taps | process taps, macOS 14.4+ (`tap.rs`) | `pulse-native`; changes given back at the end (`audio/restore.rs`) | session volume ≤ 100 %, boost above via process loopback (`audio_boost.rs`) |
 | Per-app equalizer (`app_equalizer`) | the volume tap plays through the portable `../equalizer.rs` (`tap.rs`) | absent | absent |
+| App list and launch (`app_list`) | a scan of the application folders, `NSWorkspace` opens (`app_list.rs`, rules in `../app_list.rs`) | the desktop entries this desktop shows, `gio launch` (its exit status is awaited for up to 5 s), else the entry's `Exec` (`app_list.rs`, `apps.rs`) | the shell's `shell:AppsFolder` without its web links, documents, folders and uninstallers, ids are AUMIDs; `IApplicationActivationManager`, else the shell's open (`app_list.rs`, rules in `app_list_model.rs`) |
 | Colour pick | `NSColorSampler` (`color.rs`) | portal `PickColor` (`color.rs`) | own loupe with hooks (`color.rs`, rules in `loupe.rs`) |
 | Keep awake | `caffeinate -di -w <pid>` child (`awake.rs`) | portal Inhibit, else ScreenSaver (`awake.rs`) | power request (`awake.rs`) |
 | Machine load | mach, sysctl, IOKit (`monitor.rs`) | `/proc`, sysfs, `nvidia-smi` (`monitor.rs`, `gpu.rs`) | `GetSystemTimes`, PDH GPU counter (`load.rs`, `sampler.rs`) |
@@ -725,12 +1092,13 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Backup exclusion | `NSURLIsExcludedFromBackupKey` (`backup.rs`) | absent | absent |
 | Selection read (`selection_copy`) | a global mouse monitor feeds `select_gesture::pump_gestures`; Accessibility reads the text, else the app's Copy is pressed (`selection.rs`, `ax.rs`) | absent; the X11 reader (`primary.rs`) waits for its return | a `WH_MOUSE_LL` hook thread feeds `pump_gestures_except`; UI Automation's text pattern reads the text; no permission, never the app's Copy, no password field, no app with higher rights (`selection.rs`, rules in `selection_model.rs`) |
 | Key, Escape and app watches | key-down monitors, need Accessibility (`modifier_taps.rs`); the workspace's activation notice (`overlay.rs`) | absent | one `WH_KEYBOARD_LL` hook on the `toolcrab-keys` thread; a WinEvent foreground hook (`watches.rs`, rules in `watch_model.rs`) |
+| Dragging a file out of a window (`drag_out`) | gpui hands the drag to the system (`capabilities.rs`) | absent; gpui could on native Wayland, untried | absent |
 | GPU for the local models (`model_gpu`) | Metal on Apple silicon, absent on Intel (`capabilities.rs`) | absent | absent |
 
 macOS offers every function except per-app playback, the output level and `delayed_boost`
 (and `model_gpu` on an Intel Mac).
-Linux has no capture hiding, caret position, `delayed_boost` or `app_equalizer`. Windows has no
-Homebrew, no terminal opening and no `app_equalizer`. Reading selections in other apps (`selection_copy`: the quick actions and
+Linux has no capture hiding, caret position, `delayed_boost`, `app_equalizer` or `drag_out`.
+Windows has no Homebrew, no terminal opening, no `app_equalizer` and no `drag_out`. Reading selections in other apps (`selection_copy`: the quick actions and
 the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
 Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also
 needs `global_pointer`. Linux answers it absent until the selection features work well on
@@ -757,6 +1125,9 @@ macOS.
   Wayland the app's windows go through XWayland (`session::backend`), because GNOME lets no
   client place its windows or keep them on top. The clipboard watch and the island need an X
   server; `linux/wayland.rs` is a placeholder (a native Wayland backend is still open).
+- **Pointer position.** `pointer_position` answers on macOS and in an X11 session. XWayland knows
+  the pointer only over X windows, and on Windows GPUI opens a window meant for another monitor on
+  the primary one, so both give `None` and the launcher window opens on the primary display.
 - **Windows audio.** One COM thread (`toolcrab-audio-com`) owns every COM object; callers wait
   at most 5 s. The default-device pickers (`IPolicyConfig`) and one-app-on-another-output
   (`IAudioPolicyConfig`) are undocumented interfaces: offered only when a probe finds the
@@ -1263,6 +1634,19 @@ activity. Agents never record and never run text actions (section 5, step 3).
     before.
   - Audio: a controller thread for taps; the platform's HAL listeners only send a message, and
     one watcher thread merges bursts and does all HAL reads.
+  - Launcher: `toolcrab-launcher` lists the installed apps and opens them, one job at a time.
+    It scans at the feature's start, then when the section shows or `launcher.list` runs and the
+    list is older than 30 s; meanwhile the list at hand stays.
+  - Files of the launcher (`service/files`): `toolcrab-launcher-match` searches the index and picks
+    the files to go on with, one request at a time, a search first; `toolcrab-launcher-file` opens
+    one file and ends. `toolcrab-launcher-picture` starts at the first request and gets the picture
+    of one file at a time, the newest asked for; it never asks for that of a cloud-only file, as
+    this could download it. `toolcrab-files` lives only while there is work. It looks at the chosen
+    folders (`file-look`, one thread each, 10 s at most), plans which to walk (`file-plan`), then
+    reads them one after another (`file-walk`) and publishes a new `Arc<FileIndex>` after each.
+    Nothing is read before folders are set. A thread a dead disk holds is never joined, and its
+    folder gets no second one until it ends, not even after a stop and a start. `file-gone` looks
+    whether a file that was not found is deleted.
   - Timer: a waiter thread sleeps until the nearest end; no ticking.
   - Homebrew: one operation at a time; stop kills a read at once, gives an operation SIGTERM,
     then SIGKILL after 3 s. Timed checks run on wall-clock time, sleep included.
@@ -1326,7 +1710,7 @@ activity. Agents never record and never run text actions (section 5, step 3).
 | --- | --- | --- | --- | --- |
 | config | `~/Library/Application Support/toolcrab` | `$XDG_CONFIG_HOME/toolcrab` | `%APPDATA%\toolcrab` | `config.toml`, a broken config's copy (`config.toml.broken`) and the copies kept by a migration (`config.toml.v<n>`) |
 | data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/`, `color/`, `dictation/`, `models/` (`models/text/`, `models/voice/`) |
-| state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `timer/timers.json`, `agents-log.jsonl` |
+| state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `launcher/usage.json`, `timer/timers.json`, `agents-log.jsonl` |
 | cache | same | `$XDG_CACHE_HOME/toolcrab` | `…\toolcrab\cache` | `updates/`: the downloaded Windows installer (see Update worker) |
 | runtime | same | `$XDG_RUNTIME_DIR/toolcrab` (else data) | none (named pipe) | `toolcrab.sock` |
 
@@ -1337,6 +1721,7 @@ History and logs are data or state, never config.
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `clipboard/history.json`, `images/`, `rich/` | History, images as PNG, RTF / HTML formatting |
 | `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: the app's own preset id or `custom`, absent while it follows the master; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0) by `AppId` (defaults left out); at the top `master_equalizer` (absent when flat) and `master_equalizer_custom` (absent when all 0) |
+| `launcher/usage.json` (state) | How often and when last each app was opened from Toolcrab and each action was run from the launcher, by `AppId` or `action:<id>`; an app or action that is gone keeps its entry. Also each file opened from it, by `file:` and its path (at most 500), until the file is found to be deleted or its folder is removed from `[launcher] folders`; after a removal while the app was closed or the module off until the app closed, until the next search in which every listed folder can be read |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 | `dictation/` | One folder per dictation, plus language, tags, replacements, voice phrases, text actions |
@@ -1354,8 +1739,8 @@ Invariants:
   the profile ACL makes them private. Files are not encrypted.
 - **Out of backups.** `clipboard/` and `models/` get `NSURLIsExcludedFromBackupKey` at every
   start, because a remade folder loses the flag. A failure is one stderr line; the service runs.
-- **Versioned files.** The clipboard history, `audio/volumes.json`, the colour history,
-  `timer/timers.json`, the dictation's JSON files and `update.json` use `toolcrab_core::VersionedFile`: missing means
+- **Versioned files.** The clipboard history, `audio/volumes.json`, `launcher/usage.json`,
+  the colour history, `timer/timers.json`, the dictation's JSON files and `update.json` use `toolcrab_core::VersionedFile`: missing means
   empty; a broken file or another version is moved to `<name>.broken` (`.broken.1`, …, never
   replaced) and the feature starts empty. `VersionedFile` has no migration yet: a store's
   version is not bumped without a migration path, and the fixture tests fail when it is.
@@ -1404,7 +1789,7 @@ Invariants:
   not only the usual case.
 - **Fakes for the OS.** Services reach the OS through traits: `FakeSource`, `FakePasteboard`,
   `FakeClock`, `FakeRunner` (every Homebrew upgrade is tested only against it), `FakeBackend`
-  (MCP), `FakeHal`, `FakeSystem` (agents), fake speech engines, `toolcrab_llm::fake` and
+  (MCP), `FakeHal`, `FakeSystem` (agents, launcher), fake speech engines, `toolcrab_llm::fake` and
   `toolcrab_tts::fake`; `toolcrab_tts`'s process tests run a scripted `toolcrab-tts`.
   `toolcrab_core::testing` (feature `test-support`) gives a temporary directory guard and a
   logger that keeps the log lines of a test binary (`capture_logs`, `logged`).

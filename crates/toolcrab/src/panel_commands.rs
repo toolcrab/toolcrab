@@ -1,7 +1,7 @@
-//! The one list of commands that close the popover and the island when the user runs them
-//! there (`toolcrab_ui::host::dispatch_from`): after them the user's attention moves elsewhere.
-//! Every other command keeps them open; from the main window, the CLI or an agent no command
-//! closes anything.
+//! The one list of commands that close the panels (the popover, the island, the launcher
+//! window) when the user runs them there (`toolcrab_ui::host::dispatch_from`): after them the
+//! user's attention moves elsewhere. Every other command keeps them open; from the main window, the
+//! CLI or an agent no command closes anything.
 
 /// Commands after which the panel they were sent from closes.
 const LEAVE: &[&str] = &[
@@ -13,11 +13,12 @@ const LEAVE: &[&str] = &[
     "dictation.start",
     "dictation.stop",
     "dictation.toggle",
+    "launcher.open",
     "read_aloud.read_selection",
     "window.open",
 ];
 
-/// Whether command `name` sent from the popover or the island closes them (`LEAVE`).
+/// Whether command `name` sent from a panel closes them (`LEAVE`).
 pub fn leaves_panels(name: &str) -> bool {
     LEAVE.contains(&name)
 }
@@ -39,6 +40,8 @@ mod tests {
         "island.close",
         "island.open",
         "island.status",
+        "launcher_window.close",
+        "launcher_window.open",
         "popover.close",
         "popover.open",
         "window.close",
@@ -136,6 +139,8 @@ mod tests {
         "dictation.voice_phrases",
         "homebrew.outdated",
         "homebrew.refresh",
+        "launcher.list",
+        "launcher.open_status",
         "media.next",
         "media.play_pause",
         "media.previous",
@@ -214,6 +219,7 @@ mod tests {
     fn only_the_listed_commands_leave() {
         assert!(leaves_panels("dictation.review_continue"));
         assert!(leaves_panels("color.pick"));
+        assert!(leaves_panels("launcher.open"));
         assert!(
             leaves_panels("read_aloud.read_selection"),
             "the selection is read without them"

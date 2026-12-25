@@ -229,8 +229,9 @@ fn an_absent_capability_hides_only_its_features_items() {
     }
 }
 
-const TABS: [&str; 9] = [
+const TABS: [&str; 10] = [
     "clipboard",
+    "launcher",
     "audio",
     "color",
     "monitor",
@@ -240,7 +241,8 @@ const TABS: [&str; 9] = [
     "agent_hub",
     "timer",
 ];
-const QUICK: [&str; 7] = [
+const QUICK: [&str; 8] = [
+    "launcher.window",
     "audio.output_mute",
     "audio.mic_mute",
     "awake.keep",

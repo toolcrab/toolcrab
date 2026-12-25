@@ -85,6 +85,7 @@ impl FeatureUi for MonitorFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("monitor.section.title"),
+            icon: Lucide::Gauge,
             shows_clipboard: false,
         })
     }

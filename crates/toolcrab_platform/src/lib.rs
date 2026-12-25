@@ -17,12 +17,16 @@ pub const APP_ID: &str = if cfg!(debug_assertions) {
 mod app_bundle;
 mod app_group;
 mod app_id;
+mod app_list;
 mod audio;
 mod capabilities;
+mod cloud;
 mod dirs;
 mod double_tap;
 pub mod equalizer;
+mod file_runs;
 mod geometry;
+mod hidden;
 mod hotkey;
 pub mod keeper;
 mod launch;
@@ -31,6 +35,7 @@ pub mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod media;
+mod network;
 pub mod os_words;
 mod own_program;
 pub mod own_windows;
@@ -47,6 +52,7 @@ pub mod spectrum;
 pub mod tray_mark;
 #[cfg(unix)]
 mod unix;
+mod user_folders;
 pub mod windows;
 
 pub use app_bundle::{
@@ -54,6 +60,7 @@ pub use app_bundle::{
 };
 pub use app_group::{AppGroup, app_group_of, macos_app_group};
 pub use app_id::{AppId, AppIdKind};
+pub use app_list::AppListing;
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
     BoostProblem, ChannelGains, DeviceFacts, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX,
@@ -68,14 +75,20 @@ pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
     on_capabilities_changed,
 };
+pub use cloud::{
+    forbid_downloads_on_this_thread, is_cloud_only, is_cloud_only_by_path, macos_cloud_only,
+    windows_cloud_only, windows_cloud_only_by_path,
+};
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};
+pub use file_runs::{file_runs, linux_file_runs, macos_file_runs, windows_file_runs};
 pub use geometry::{
     Caret, CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, MAX_FIELD_HEIGHT,
     SELECTION_REACH, below_selection, bottom_centre, caret_clearance, caret_known, caret_side,
     click_anchor, display_holding, display_under, near_caret, near_selection, preferred_side,
     pushed_in, within_reach,
 };
+pub use hidden::{is_marked_hidden, macos_marked_hidden, windows_marked_hidden};
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
     HotkeysStatus, Key, KeySide, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one,
@@ -85,10 +98,14 @@ pub use hotkey::{
 pub use launch::no_console_window;
 pub use launch::{
     ChildGuard, RevealTarget, files_by_folder, output_within, reveal_target, spawn_and_reap,
-    spawn_detached,
+    spawn_detached, spawn_detached_and_check,
 };
 pub use login_item::{
     LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
+};
+pub use network::{
+    is_network_folder, linux_mounts_that_can_go_away, linux_network_folder,
+    mounts_that_can_go_away, windows_network_folder,
 };
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program, own_appimage};
@@ -97,6 +114,9 @@ pub use process::{
 };
 pub use select_gesture::{
     DRAG_MIN, GestureInput, SETTLE, SelectGesture, pump_gestures, pump_gestures_except,
+};
+pub use user_folders::{
+    UserFolders, macos_user_folders, user_folders, windows_user_folders, xdg_user_folders,
 };
 
 /// Mouse button that clicked the tray icon.
@@ -149,17 +169,6 @@ pub fn menu_choice(items: &[TrayMenuItem], position: isize) -> Option<&str> {
     }
 }
 
-/// Whether `new` has the layout of `old`: the same ids and separators in the same places, so
-/// only titles differ.
-pub fn same_menu_layout(old: &[TrayMenuItem], new: &[TrayMenuItem]) -> bool {
-    old.len() == new.len()
-        && old.iter().zip(new).all(|pair| match pair {
-            (TrayMenuItem::Separator, TrayMenuItem::Separator) => true,
-            (TrayMenuItem::Action { id: a, .. }, TrayMenuItem::Action { id: b, .. }) => a == b,
-            _ => false,
-        })
-}
-
 /// A click on the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrayClick {
@@ -178,9 +187,8 @@ pub trait Tray {
     /// icon is not laid out (for example hidden by a full menu bar).
     fn anchor(&self) -> Option<ScreenRect>;
 
-    /// Gives the right-click menu's items the titles of `menu` (after a language change).
-    /// `menu` must have the layout the tray was created with (`same_menu_layout`). Main thread.
-    fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()>;
+    /// Puts `menu` in place of the right-click menu. Main thread.
+    fn set_menu(&self, menu: &[TrayMenuItem]) -> Result<()>;
 
     /// Shows `marks` on the icon, in the order given, or the plain icon for none. Where the
     /// icon has room for one mark only, the first shows. Main thread.
@@ -234,8 +242,8 @@ pub fn tray_reports_clicks() -> bool {
 
 /// Adds the app's icon to the menu bar. A right click shows `menu` (when it is not empty);
 /// `on_event` gets clicks and chosen menu items, on the main thread on macOS and on the tray's
-/// own thread on Linux and Windows, so it only hands them on (to a channel the main thread reads). Must
-/// be called on the main thread after the app has launched.
+/// own thread on Linux and Windows, so it only hands them on (to a channel the main thread reads).
+/// Must be called on the main thread after the app has launched.
 pub fn create_tray(
     menu: Vec<TrayMenuItem>,
     on_event: Box<dyn Fn(TrayEvent) + Send>,
@@ -986,6 +994,48 @@ pub fn installed_app(app: &AppId, pixels: u32) -> Option<InstalledApp> {
     }
 }
 
+/// Every app the OS would list for the user, one entry per `AppId`, in no particular order.
+/// Offered where `app_list` is, `Unsupported` elsewhere. Reads many files: never call it on the
+/// UI thread.
+pub fn installed_apps() -> Result<Vec<AppListing>> {
+    #[cfg(target_os = "macos")]
+    return Ok(app_list::tidy(macos::installed_apps()));
+
+    #[cfg(target_os = "linux")]
+    return Ok(app_list::tidy(linux::app_list::installed_apps()));
+
+    #[cfg(target_os = "windows")]
+    return Ok(app_list::tidy(windows::app_list::installed_apps()?));
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    Err(Unsupported("listing the installed apps").into())
+}
+
+/// Starts `app`, or brings it to the front when it runs. An error when it is not installed or
+/// the system refused; a start that takes longer than 10 s (5 s on Linux) goes on and counts as
+/// started. On Linux without `gio`, an app that fails right after its start counts as started.
+/// Offered where `app_list` is, `Unsupported` elsewhere. Blocks until the system answers: never
+/// call it on the UI thread.
+pub fn launch_app(app: &AppId) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return match app.as_bundle() {
+        Some(bundle) => macos::launch_app(bundle),
+        None => anyhow::bail!("{app} is not a macOS app"),
+    };
+
+    #[cfg(target_os = "linux")]
+    return linux::app_list::launch_app(app);
+
+    #[cfg(target_os = "windows")]
+    return windows::app_list::launch_app(app);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = app;
+        Err(Unsupported("starting an app").into())
+    }
+}
+
 /// The running apps with a Dock icon (a taskbar window on Windows) and an `AppId`, in no
 /// particular order.
 pub fn running_apps() -> Vec<AppInfo> {
@@ -1517,6 +1567,21 @@ pub fn displays() -> Vec<Display> {
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Vec::new()
+}
+
+/// Where the pointer is now, in the global points of `displays`, for a window to open on its
+/// display. `None` in a Wayland session, whose X server knows the pointer only over X windows,
+/// and on Windows, where GPUI opens no window on a display other than the primary one. Main
+/// thread only.
+pub fn pointer_position() -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    return macos::pointer_position();
+
+    #[cfg(target_os = "linux")]
+    return linux::pointer_position();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    None
 }
 
 /// How the window of a panel opened from the tray (the popover) is created on this backend.
@@ -2791,7 +2856,12 @@ pub fn pick_color(on_done: OnColorPicked) -> Result<()> {
     }
 }
 
-/// Opens a file in its default app (an image in Preview, and so on).
+/// Opens a file in its default app (an image in Preview, and so on). An error when the
+/// system could not open it, such as when no app opens its type; on macOS and Linux it does not
+/// name the file.
+///
+/// Not for the UI thread: it may wait up to two seconds for the system's answer. Without one by
+/// then the file counts as opened.
 pub fn open_file(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::open_file(path);
@@ -2812,8 +2882,11 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
 /// Opens `folder` in the file manager; where `REVEALS_FILES` is false, the way to show a file
 /// is to open its folder.
 pub fn open_folder(folder: &std::path::Path) -> Result<()> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    return open_file(folder);
+    #[cfg(target_os = "macos")]
+    return macos::start_open(folder);
+
+    #[cfg(target_os = "linux")]
+    return linux::start_open(folder);
 
     // The shell's "open" of a folder is Explorer on it.
     #[cfg(target_os = "windows")]
@@ -2868,6 +2941,8 @@ pub enum SystemSetting {
     AudioCapture,
     /// Where apps are allowed to use the microphone.
     Microphone,
+    /// Where apps are allowed to read the user's folders.
+    FilesAndFolders,
 }
 
 /// The macOS System Settings pane where audio capture is allowed for apps.
@@ -2876,6 +2951,10 @@ const AUDIO_CAPTURE_SETTINGS_URL: &str =
 /// The macOS System Settings pane where the microphone is allowed for apps.
 const MICROPHONE_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+/// The macOS System Settings pane where apps are allowed to read the user's folders.
+#[cfg(any(target_os = "macos", test))]
+const FILES_AND_FOLDERS_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
 /// The macOS System Settings pane where apps are allowed to control the computer.
 #[cfg(any(target_os = "macos", test))]
 const ACCESSIBILITY_SETTINGS_URL: &str =
@@ -2892,6 +2971,7 @@ pub fn open_system_settings(setting: SystemSetting) -> Result<()> {
     return match setting {
         SystemSetting::AudioCapture => open_url(AUDIO_CAPTURE_SETTINGS_URL),
         SystemSetting::Microphone => open_url(MICROPHONE_SETTINGS_URL),
+        SystemSetting::FilesAndFolders => open_url(FILES_AND_FOLDERS_SETTINGS_URL),
     };
 
     #[cfg(target_os = "windows")]
@@ -2937,7 +3017,7 @@ pub fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
 /// `Capabilities::terminal` is.
 pub fn open_terminal() -> Result<()> {
     #[cfg(target_os = "macos")]
-    return open_file(std::path::Path::new(
+    return macos::start_open(std::path::Path::new(
         "/System/Applications/Utilities/Terminal.app",
     ));
 
@@ -3820,6 +3900,7 @@ mod tests {
             (ACCESSIBILITY_SETTINGS_URL, "Privacy_Accessibility"),
             (MICROPHONE_SETTINGS_URL, "Privacy_Microphone"),
             (AUDIO_CAPTURE_SETTINGS_URL, "Privacy_AudioCapture"),
+            (FILES_AND_FOLDERS_SETTINGS_URL, "Privacy_FilesAndFolders"),
         ];
         for (url, anchor) in panes {
             assert_eq!(
@@ -3882,36 +3963,6 @@ mod tests {
         assert_eq!(menu_choice(&menu(), -1), None, "negative tag");
         assert_eq!(menu_choice(&menu(), isize::MAX), None);
         assert_eq!(menu_choice(&[], 0), None, "empty menu");
-    }
-
-    #[test]
-    fn only_new_titles_keep_the_menu_layout() {
-        let retitled: Vec<TrayMenuItem> = menu()
-            .into_iter()
-            .map(|item| match item {
-                TrayMenuItem::Action { id, .. } => TrayMenuItem::Action {
-                    id,
-                    title: "Einstellungen".into(),
-                },
-                separator => separator,
-            })
-            .collect();
-        assert!(same_menu_layout(&menu(), &retitled));
-        assert!(same_menu_layout(&menu(), &menu()));
-        assert!(same_menu_layout(&[], &[]), "both empty");
-        assert!(!same_menu_layout(&menu(), &menu()[..2]), "an item fewer");
-        let mut swapped = menu();
-        swapped.swap(0, 2);
-        assert!(!same_menu_layout(&menu(), &swapped), "ids moved");
-        let mut separator_for_action = menu();
-        separator_for_action[0] = TrayMenuItem::Separator;
-        assert!(!same_menu_layout(&menu(), &separator_for_action));
-        let mut action_for_separator = menu();
-        action_for_separator[1] = TrayMenuItem::Action {
-            id: "x".into(),
-            title: "X".into(),
-        };
-        assert!(!same_menu_layout(&menu(), &action_for_separator));
     }
 
     mod thumbnail {

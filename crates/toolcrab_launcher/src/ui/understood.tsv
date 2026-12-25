@@ -1,0 +1,5907 @@
+en	folder	folder
+en	folder	folders
+en	folder	directory
+en	folder	directories
+en	document	document
+en	document	documents
+en	document	doc
+en	document	docs
+en	document	word document
+en	document	word documents
+en	document	word doc
+en	document	word docs
+en	document	word file
+en	document	word files
+en	pdf	pdf
+en	pdf	pdfs
+en	spreadsheet	spreadsheet
+en	spreadsheet	spreadsheets
+en	spreadsheet	excel
+en	presentation	presentation
+en	presentation	presentations
+en	presentation	slides
+en	presentation	slide deck
+en	presentation	slide decks
+en	presentation	pitch deck
+en	presentation	pitch decks
+en	presentation	slideshow
+en	presentation	slideshows
+en	presentation	powerpoint
+en	presentation	power point
+en	image	image
+en	image	images
+en	image	picture
+en	image	pictures
+en	image	photo
+en	image	photos
+en	image	photograph
+en	image	photographs
+en	image	pic
+en	image	pics
+en	audio	audio
+en	audio	music
+en	audio	song
+en	audio	songs
+en	video	video
+en	video	videos
+en	video	movie
+en	video	movies
+en	video	film
+en	video	films
+en	video	video clip
+en	video	video clips
+en	archive	archive
+en	archive	archives
+en	code	code
+en	code	source code
+en	today	today
+en	today	today's
+en	yesterday	yesterday
+en	yesterday	yesterday's
+en	past_week	last week
+en	past_week	last week's
+en	past_week	past week
+en	past_week	previous week
+en	past_week	last 7 days
+en	past_week	last seven days
+en	past_week	past 7 days
+en	past_week	past seven days
+en	last_month	last month
+en	last_month	last month's
+en	last_month	previous month
+en	month_1	january
+en	month_2	february
+en	month_3	march
+en	month_4	april
+en	month_5	may
+en	month_6	june
+en	month_7	july
+en	month_8	august
+en	month_9	september
+en	month_10	october
+en	month_11	november
+en	month_12	december
+en	day_before_yesterday	day before yesterday
+en	this_week	this week
+en	this_week	this week's
+en	this_week	current week
+en	this_week	since the start of the week
+en	this_week	since the start of this week
+en	this_week	since the beginning of the week
+en	this_week	since the beginning of this week
+en	this_week	from the start of the week
+en	this_week	from the start of this week
+en	this_week	from the beginning of the week
+en	this_week	from the beginning of this week
+en	this_month	this month
+en	this_month	this month's
+en	this_month	current month
+en	this_month	since the start of the month
+en	this_month	since the start of this month
+en	this_month	since the beginning of the month
+en	this_month	since the beginning of this month
+en	this_month	from the start of the month
+en	this_month	from the start of this month
+en	this_month	from the beginning of the month
+en	this_month	from the beginning of this month
+en	this_year	this year
+en	this_year	this year's
+en	this_year	current year
+en	this_year	since the start of the year
+en	this_year	since the start of this year
+en	this_year	since the beginning of the year
+en	this_year	since the beginning of this year
+en	this_year	from the start of the year
+en	this_year	from the start of this year
+en	this_year	from the beginning of the year
+en	this_year	from the beginning of this year
+en	last_year	last year
+en	last_year	last year's
+en	last_year	previous year
+en	last_weekend	last weekend
+en	last_weekend	last weekend's
+en	last_weekend	past weekend
+en	last_weekend	this past weekend
+en	last_weekend	previous weekend
+en	weekend	this weekend
+en	weekend	this weekend's
+en	weekend	from the weekend
+en	weekend	on the weekend
+en	weekend	at the weekend
+en	weekend	over the weekend
+en	weekend	during the weekend
+en	on_weekday_1	last monday
+en	on_weekday_1	last monday's
+en	on_weekday_1	past monday
+en	on_weekday_1	this past monday
+en	on_weekday_1	previous monday
+en	on_weekday_1	on monday
+en	on_weekday_1	from monday
+en	on_weekday_2	last tuesday
+en	on_weekday_2	last tuesday's
+en	on_weekday_2	past tuesday
+en	on_weekday_2	this past tuesday
+en	on_weekday_2	previous tuesday
+en	on_weekday_2	on tuesday
+en	on_weekday_2	from tuesday
+en	on_weekday_3	last wednesday
+en	on_weekday_3	last wednesday's
+en	on_weekday_3	past wednesday
+en	on_weekday_3	this past wednesday
+en	on_weekday_3	previous wednesday
+en	on_weekday_3	on wednesday
+en	on_weekday_3	from wednesday
+en	on_weekday_4	last thursday
+en	on_weekday_4	last thursday's
+en	on_weekday_4	past thursday
+en	on_weekday_4	this past thursday
+en	on_weekday_4	previous thursday
+en	on_weekday_4	on thursday
+en	on_weekday_4	from thursday
+en	on_weekday_5	last friday
+en	on_weekday_5	last friday's
+en	on_weekday_5	past friday
+en	on_weekday_5	this past friday
+en	on_weekday_5	previous friday
+en	on_weekday_5	on friday
+en	on_weekday_5	from friday
+en	on_weekday_6	last saturday
+en	on_weekday_6	last saturday's
+en	on_weekday_6	past saturday
+en	on_weekday_6	this past saturday
+en	on_weekday_6	previous saturday
+en	on_weekday_6	on saturday
+en	on_weekday_6	from saturday
+en	on_weekday_7	last sunday
+en	on_weekday_7	last sunday's
+en	on_weekday_7	past sunday
+en	on_weekday_7	this past sunday
+en	on_weekday_7	previous sunday
+en	on_weekday_7	on sunday
+en	on_weekday_7	from sunday
+en	since_weekday_1	since monday
+en	since_weekday_1	since last monday
+en	since_weekday_2	since tuesday
+en	since_weekday_2	since last tuesday
+en	since_weekday_3	since wednesday
+en	since_weekday_3	since last wednesday
+en	since_weekday_4	since thursday
+en	since_weekday_4	since last thursday
+en	since_weekday_5	since friday
+en	since_weekday_5	since last friday
+en	since_weekday_6	since saturday
+en	since_weekday_6	since last saturday
+en	since_weekday_7	since sunday
+en	since_weekday_7	since last sunday
+en	days_ago	{n} day ago
+en	days_ago	{n} days ago
+en	last_days	last {n} day
+en	last_days	last {n} days
+en	last_days	past {n} day
+en	last_days	past {n} days
+en	last_weeks	last {n} week
+en	last_weeks	last {n} weeks
+en	last_weeks	past {n} week
+en	last_weeks	past {n} weeks
+en	last_months	last {n} month
+en	last_months	last {n} months
+en	last_months	past {n} month
+en	last_months	past {n} months
+en	year	from {n}
+en	year	in {n}
+en	year	from the year {n}
+en	year	in the year {n}
+en	name	from {n} onward
+en	name	from {n} onwards
+en	name	from the year {n} onward
+en	name	from the year {n} onwards
+en	name	starting from {n}
+en	name	starting in {n}
+en	name	from {n} and earlier
+en	name	from {n} and later
+en	name	from {n} or earlier
+en	name	from {n} or later
+en	skip	a
+en	skip	an
+en	skip	the
+en	skip	from
+en	skip	about
+en	skip	of
+en	skip	for
+en	skip	in
+en	skip	on
+en	skip	at
+en	skip	by
+en	skip	to
+en	skip	with
+en	skip	and
+en	skip	that
+en	skip	which
+en	skip	where
+en	skip	is
+en	skip	are
+en	skip	was
+en	skip	were
+en	skip	i
+en	skip	me
+en	skip	my
+en	skip	all
+en	skip	any
+en	skip	some
+en	skip	named
+en	skip	called
+en	skip	titled
+en	skip	file
+en	skip	files
+en	skip	show
+en	skip	find
+en	skip	search
+en	skip	get
+en	skip	give
+en	skip	please
+en	skip	made
+en	skip	created
+en	skip	saved
+en	skip	edited
+en	skip	modified
+en	skip	changed
+en	skip	display
+en	skip	list
+en	skip	open
+en	skip	bring up
+en	skip	pull up
+en	skip	look for
+en	skip	looking for
+en	skip	where's
+en	skip	want
+en	skip	need
+en	skip	would like
+en	skip	i'd like
+en	skip	i'm
+en	skip	can you
+en	skip	could you
+en	skip	would you
+en	skip	can i
+en	skip	could i
+en	skip	let me
+en	skip	see
+en	skip	view
+en	skip	look at
+en	skip	looking at
+en	skip	taken
+en	skip	took
+en	skip	shot
+en	skip	filmed
+en	skip	written
+en	skip	wrote
+en	skip	recorded
+en	skip	scanned
+en	skip	downloaded
+en	skip	received
+en	skip	sent
+en	skip	added
+en	skip	has
+en	skip	have
+en	skip	been
+en	skip	i've
+en	skip	we've
+en	skip	i got
+en	skip	we got
+en	skip	we
+en	skip	our
+en	skip	of mine
+en	skip	of ours
+en	skip	who
+en	skip	over
+en	skip	during
+en	skip	within
+uk	folder	папка
+uk	folder	папки
+uk	folder	папку
+uk	folder	папці
+uk	folder	папок
+uk	folder	папках
+uk	folder	тека
+uk	folder	теки
+uk	folder	теку
+uk	folder	теці
+uk	folder	теках
+uk	document	документ
+uk	document	документи
+uk	document	документа
+uk	document	документу
+uk	document	документі
+uk	document	документів
+uk	document	документах
+uk	document	word документ
+uk	document	word документи
+uk	document	документ word
+uk	document	документи word
+uk	document	word документа
+uk	document	word документу
+uk	document	word документі
+uk	document	word документів
+uk	document	word документах
+uk	document	документа word
+uk	document	документу word
+uk	document	документі word
+uk	document	документів word
+uk	document	документах word
+uk	document	ворд документ
+uk	document	ворд документи
+uk	document	ворд документів
+uk	document	документ ворд
+uk	document	документи ворд
+uk	document	документів ворд
+uk	document	word-документ
+uk	document	word-документи
+uk	document	word-документів
+uk	document	вордівський документ
+uk	document	вордівські документи
+uk	document	вордівських документів
+uk	document	вордовський документ
+uk	document	вордовські документи
+uk	document	вордовських документів
+uk	document	word файл
+uk	document	word файли
+uk	document	word файлу
+uk	document	word файлі
+uk	document	word файлів
+uk	document	word файлах
+uk	document	файл word
+uk	document	файли word
+uk	document	файлу word
+uk	document	файлі word
+uk	document	файлів word
+uk	document	файлах word
+uk	document	ворд файл
+uk	document	ворд файли
+uk	document	ворд файлів
+uk	document	файл ворд
+uk	document	файли ворд
+uk	document	файлів ворд
+uk	document	word-файл
+uk	document	word-файли
+uk	document	word-файлів
+uk	document	вордівський файл
+uk	document	вордівські файли
+uk	document	вордівських файлів
+uk	document	вордовський файл
+uk	document	вордовські файли
+uk	document	вордовських файлів
+uk	pdf	pdf
+uk	pdf	пдф
+uk	pdf	pdf-ка
+uk	pdf	pdf-ки
+uk	pdf	pdf-ку
+uk	pdf	пдфка
+uk	pdf	пдфки
+uk	pdf	пдфку
+uk	pdf	pdf-файл
+uk	pdf	pdf-файли
+uk	pdf	pdf-файлів
+uk	pdf	pdf-документ
+uk	pdf	pdf-документи
+uk	spreadsheet	таблиця
+uk	spreadsheet	таблиці
+uk	spreadsheet	таблицю
+uk	spreadsheet	таблиць
+uk	spreadsheet	таблицях
+uk	spreadsheet	табличка
+uk	spreadsheet	таблички
+uk	spreadsheet	табличку
+uk	spreadsheet	електронна таблиця
+uk	spreadsheet	електронні таблиці
+uk	spreadsheet	електронну таблицю
+uk	spreadsheet	електронних таблиць
+uk	spreadsheet	excel
+uk	spreadsheet	ексель
+uk	presentation	презентація
+uk	presentation	презентації
+uk	presentation	презентацію
+uk	presentation	презентацій
+uk	presentation	презентаціях
+uk	presentation	слайди
+uk	presentation	слайдів
+uk	presentation	powerpoint
+uk	image	картинка
+uk	image	картинки
+uk	image	картинку
+uk	image	картинок
+uk	image	картинках
+uk	image	зображення
+uk	image	зображень
+uk	image	зображеннях
+uk	image	фото
+uk	image	фотографія
+uk	image	фотографії
+uk	image	фотографію
+uk	image	фотографій
+uk	image	фотографіях
+uk	image	фотка
+uk	image	фотки
+uk	image	фотку
+uk	image	фоток
+uk	image	світлина
+uk	image	світлини
+uk	image	світлину
+uk	image	світлин
+uk	image	знімок
+uk	image	знімки
+uk	image	знімків
+uk	image	знімках
+uk	audio	аудіо
+uk	audio	музика
+uk	audio	музики
+uk	audio	музику
+uk	audio	пісня
+uk	audio	пісні
+uk	audio	пісню
+uk	audio	пісень
+uk	audio	аудіозапис
+uk	audio	аудіозаписи
+uk	audio	аудіозапису
+uk	audio	аудіозаписів
+uk	audio	аудіофайл
+uk	audio	аудіофайли
+uk	audio	аудіофайлів
+uk	video	відео
+uk	video	відеозапис
+uk	video	відеозаписи
+uk	video	відеозапису
+uk	video	відеозаписів
+uk	video	відеофайл
+uk	video	відеофайли
+uk	video	відеофайлів
+uk	video	відеоролик
+uk	video	відеоролики
+uk	video	відеороликів
+uk	video	фільм
+uk	video	фільми
+uk	video	фільму
+uk	video	фільмів
+uk	video	кіно
+uk	archive	архів
+uk	archive	архіви
+uk	archive	архіву
+uk	archive	архіві
+uk	archive	архівів
+uk	archive	архівах
+uk	code	код
+uk	code	коду
+uk	code	кодом
+uk	code	вихідний код
+uk	code	програмний код
+uk	today	сьогодні
+uk	today	сьогоднішній
+uk	today	сьогоднішня
+uk	today	сьогоднішнє
+uk	today	сьогоднішні
+uk	today	сьогоднішнього
+uk	today	сьогоднішньої
+uk	today	сьогоднішню
+uk	today	сьогоднішніх
+uk	yesterday	вчора
+uk	yesterday	учора
+uk	yesterday	вчорашній
+uk	yesterday	вчорашня
+uk	yesterday	вчорашнє
+uk	yesterday	вчорашні
+uk	yesterday	вчорашнього
+uk	yesterday	вчорашньої
+uk	yesterday	вчорашню
+uk	yesterday	вчорашніх
+uk	yesterday	учорашній
+uk	yesterday	учорашня
+uk	yesterday	учорашнє
+uk	yesterday	учорашні
+uk	yesterday	учорашнього
+uk	yesterday	учорашньої
+uk	yesterday	учорашню
+uk	yesterday	учорашніх
+uk	past_week	минулий тиждень
+uk	past_week	минулого тижня
+uk	past_week	минулому тижні
+uk	past_week	попередній тиждень
+uk	past_week	попереднього тижня
+uk	past_week	попередньому тижні
+uk	past_week	останній тиждень
+uk	past_week	останнього тижня
+uk	past_week	останньому тижні
+uk	past_week	за тиждень
+uk	past_week	останні 7 днів
+uk	past_week	останніх 7 днів
+uk	past_week	останні сім днів
+uk	past_week	останніх семи днів
+uk	past_week	останніх сім днів
+uk	past_week	минулі 7 днів
+uk	past_week	минулих 7 днів
+uk	past_week	минулі сім днів
+uk	past_week	минулих семи днів
+uk	past_week	минулих сім днів
+uk	last_month	минулий місяць
+uk	last_month	минулого місяця
+uk	last_month	минулому місяці
+uk	last_month	попередній місяць
+uk	last_month	попереднього місяця
+uk	last_month	попередньому місяці
+uk	month_1	січень
+uk	month_1	січня
+uk	month_1	січні
+uk	month_2	лютий
+uk	month_2	лютого
+uk	month_2	лютому
+uk	month_3	березень
+uk	month_3	березня
+uk	month_3	березні
+uk	month_4	квітень
+uk	month_4	квітня
+uk	month_4	квітні
+uk	month_5	травень
+uk	month_5	травня
+uk	month_5	травні
+uk	month_6	червень
+uk	month_6	червня
+uk	month_6	червні
+uk	month_7	липень
+uk	month_7	липня
+uk	month_7	липні
+uk	month_8	серпень
+uk	month_8	серпня
+uk	month_8	серпні
+uk	month_9	вересень
+uk	month_9	вересня
+uk	month_9	вересні
+uk	month_10	жовтень
+uk	month_10	жовтня
+uk	month_10	жовтні
+uk	month_11	листопад
+uk	month_11	листопада
+uk	month_11	листопаді
+uk	month_12	грудень
+uk	month_12	грудня
+uk	month_12	грудні
+uk	day_before_yesterday	позавчора
+uk	day_before_yesterday	позавчорашній
+uk	day_before_yesterday	позавчорашня
+uk	day_before_yesterday	позавчорашнє
+uk	day_before_yesterday	позавчорашні
+uk	day_before_yesterday	позавчорашнього
+uk	day_before_yesterday	позавчорашньої
+uk	day_before_yesterday	позавчорашню
+uk	day_before_yesterday	позавчорашніх
+uk	this_week	цей тиждень
+uk	this_week	цього тижня
+uk	this_week	цьому тижні
+uk	this_week	поточний тиждень
+uk	this_week	поточного тижня
+uk	this_week	поточному тижні
+uk	this_week	з початку тижня
+uk	this_week	з початку цього тижня
+uk	this_week	від початку тижня
+uk	this_week	від початку цього тижня
+uk	this_month	цей місяць
+uk	this_month	цього місяця
+uk	this_month	цьому місяці
+uk	this_month	поточний місяць
+uk	this_month	поточного місяця
+uk	this_month	поточному місяці
+uk	this_month	з початку місяця
+uk	this_month	з початку цього місяця
+uk	this_month	від початку місяця
+uk	this_month	від початку цього місяця
+uk	this_year	цей рік
+uk	this_year	цього року
+uk	this_year	цьому році
+uk	this_year	поточний рік
+uk	this_year	поточного року
+uk	this_year	поточному році
+uk	this_year	цьогорічний
+uk	this_year	цьогорічна
+uk	this_year	цьогорічне
+uk	this_year	цьогорічні
+uk	this_year	цьогорічного
+uk	this_year	цьогорічної
+uk	this_year	цьогорічну
+uk	this_year	цьогорічних
+uk	this_year	з початку року
+uk	this_year	з початку цього року
+uk	this_year	від початку року
+uk	this_year	від початку цього року
+uk	last_year	минулий рік
+uk	last_year	минулого року
+uk	last_year	минулому році
+uk	last_year	попередній рік
+uk	last_year	попереднього року
+uk	last_year	попередньому році
+uk	last_year	торік
+uk	last_year	торішній
+uk	last_year	торішня
+uk	last_year	торішнє
+uk	last_year	торішні
+uk	last_year	торішнього
+uk	last_year	торішньої
+uk	last_year	торішню
+uk	last_year	торішніх
+uk	last_year	минулорічний
+uk	last_year	минулорічна
+uk	last_year	минулорічне
+uk	last_year	минулорічні
+uk	last_year	минулорічного
+uk	last_year	минулорічної
+uk	last_year	минулорічну
+uk	last_year	минулорічних
+uk	last_weekend	минулі вихідні
+uk	last_weekend	минулих вихідних
+uk	last_weekend	попередні вихідні
+uk	last_weekend	попередніх вихідних
+uk	weekend	за вихідні
+uk	weekend	на вихідних
+uk	weekend	у вихідні
+uk	weekend	в вихідні
+uk	weekend	з вихідних
+uk	weekend	із вихідних
+uk	weekend	ці вихідні
+uk	weekend	цих вихідних
+uk	on_weekday_1	у понеділок
+uk	on_weekday_1	в понеділок
+uk	on_weekday_1	за понеділок
+uk	on_weekday_1	минулий понеділок
+uk	on_weekday_1	минулого понеділка
+uk	on_weekday_2	у вівторок
+uk	on_weekday_2	в вівторок
+uk	on_weekday_2	за вівторок
+uk	on_weekday_2	минулий вівторок
+uk	on_weekday_2	минулого вівторка
+uk	on_weekday_3	у середу
+uk	on_weekday_3	в середу
+uk	on_weekday_3	за середу
+uk	on_weekday_3	минула середа
+uk	on_weekday_3	минулу середу
+uk	on_weekday_3	минулої середи
+uk	on_weekday_4	у четвер
+uk	on_weekday_4	в четвер
+uk	on_weekday_4	за четвер
+uk	on_weekday_4	минулий четвер
+uk	on_weekday_4	минулого четверга
+uk	on_weekday_5	у п'ятницю
+uk	on_weekday_5	в п'ятницю
+uk	on_weekday_5	за п'ятницю
+uk	on_weekday_5	минула п'ятниця
+uk	on_weekday_5	минулу п'ятницю
+uk	on_weekday_5	минулої п'ятниці
+uk	on_weekday_6	у суботу
+uk	on_weekday_6	в суботу
+uk	on_weekday_6	за суботу
+uk	on_weekday_6	минула субота
+uk	on_weekday_6	минулу суботу
+uk	on_weekday_6	минулої суботи
+uk	on_weekday_7	у неділю
+uk	on_weekday_7	в неділю
+uk	on_weekday_7	за неділю
+uk	on_weekday_7	минула неділя
+uk	on_weekday_7	минулу неділю
+uk	on_weekday_7	минулої неділі
+uk	since_weekday_1	з понеділка
+uk	since_weekday_1	із понеділка
+uk	since_weekday_1	з минулого понеділка
+uk	since_weekday_1	із минулого понеділка
+uk	since_weekday_2	з вівторка
+uk	since_weekday_2	із вівторка
+uk	since_weekday_2	з минулого вівторка
+uk	since_weekday_2	із минулого вівторка
+uk	since_weekday_3	з середи
+uk	since_weekday_3	із середи
+uk	since_weekday_3	з минулої середи
+uk	since_weekday_3	із минулої середи
+uk	since_weekday_4	з четверга
+uk	since_weekday_4	із четверга
+uk	since_weekday_4	з минулого четверга
+uk	since_weekday_4	із минулого четверга
+uk	since_weekday_5	з п'ятниці
+uk	since_weekday_5	із п'ятниці
+uk	since_weekday_5	з минулої п'ятниці
+uk	since_weekday_5	із минулої п'ятниці
+uk	since_weekday_6	з суботи
+uk	since_weekday_6	із суботи
+uk	since_weekday_6	з минулої суботи
+uk	since_weekday_6	із минулої суботи
+uk	since_weekday_7	з неділі
+uk	since_weekday_7	із неділі
+uk	since_weekday_7	з минулої неділі
+uk	since_weekday_7	із минулої неділі
+uk	days_ago	{n} день тому
+uk	days_ago	{n} день назад
+uk	days_ago	{n} дні тому
+uk	days_ago	{n} дні назад
+uk	days_ago	{n} днів тому
+uk	days_ago	{n} днів назад
+uk	last_days	останні {n} дні
+uk	last_days	останні {n} днів
+uk	last_days	останніх {n} днів
+uk	last_days	минулі {n} дні
+uk	last_days	минулі {n} днів
+uk	last_days	минулих {n} днів
+uk	last_weeks	останні {n} тижні
+uk	last_weeks	останні {n} тижнів
+uk	last_weeks	останніх {n} тижнів
+uk	last_weeks	минулі {n} тижні
+uk	last_weeks	минулі {n} тижнів
+uk	last_weeks	минулих {n} тижнів
+uk	last_months	останні {n} місяці
+uk	last_months	останні {n} місяців
+uk	last_months	останніх {n} місяців
+uk	last_months	минулі {n} місяці
+uk	last_months	минулі {n} місяців
+uk	last_months	минулих {n} місяців
+uk	year	за {n}
+uk	year	з {n}
+uk	year	із {n}
+uk	year	у {n}
+uk	year	в {n}
+uk	year	{n} рік
+uk	year	{n} року
+uk	year	{n} році
+uk	year	за {n} рік
+uk	year	з {n} року
+uk	year	із {n} року
+uk	year	у {n} році
+uk	year	в {n} році
+uk	name	на {n} рік
+uk	name	до {n} року
+uk	name	після {n} року
+uk	name	по {n} рік
+uk	name	раніше {n} року
+uk	name	раніше за {n}
+uk	name	раніше за {n} рік
+uk	name	раніше ніж у {n}
+uk	name	раніше ніж в {n}
+uk	name	раніше ніж у {n} році
+uk	name	раніше ніж в {n} році
+uk	name	пізніше {n} року
+uk	name	пізніше за {n}
+uk	name	пізніше за {n} рік
+uk	name	пізніше ніж у {n}
+uk	name	пізніше ніж в {n}
+uk	name	пізніше ніж у {n} році
+uk	name	пізніше ніж в {n} році
+uk	name	починаючи з {n}
+uk	name	починаючи із {n}
+uk	name	починаючи з {n} року
+uk	name	починаючи із {n} року
+uk	name	починаючи від {n} року
+uk	skip	з
+uk	skip	із
+uk	skip	зі
+uk	skip	від
+uk	skip	про
+uk	skip	щодо
+uk	skip	для
+uk	skip	в
+uk	skip	у
+uk	skip	на
+uk	skip	за
+uk	skip	по
+uk	skip	і
+uk	skip	й
+uk	skip	та
+uk	skip	файл
+uk	skip	файли
+uk	skip	файлу
+uk	skip	файлі
+uk	skip	файлів
+uk	skip	файлах
+uk	skip	мій
+uk	skip	моя
+uk	skip	моє
+uk	skip	мої
+uk	skip	мою
+uk	skip	мого
+uk	skip	моєї
+uk	skip	моїх
+uk	skip	всі
+uk	skip	усі
+uk	skip	все
+uk	skip	усе
+uk	skip	всіх
+uk	skip	усіх
+uk	skip	мені
+uk	skip	який
+uk	skip	яка
+uk	skip	яке
+uk	skip	які
+uk	skip	де
+uk	skip	покажи
+uk	skip	показати
+uk	skip	знайди
+uk	skip	знайти
+uk	skip	шукай
+uk	skip	шукати
+uk	skip	будь ласка
+uk	skip	під назвою
+uk	skip	з назвою
+uk	skip	назвою
+uk	skip	створений
+uk	skip	створені
+uk	skip	збережений
+uk	skip	збережені
+uk	skip	змінений
+uk	skip	змінені
+uk	skip	покажіть
+uk	skip	відобрази
+uk	skip	відобразити
+uk	skip	відкрий
+uk	skip	відкрийте
+uk	skip	відкрити
+uk	skip	виведи
+uk	skip	вивести
+uk	skip	дай
+uk	skip	дайте
+uk	skip	знайдіть
+uk	skip	шукаю
+uk	skip	пошукай
+uk	skip	відшукай
+uk	skip	відшукати
+uk	skip	хочу
+uk	skip	хочемо
+uk	skip	хотів би
+uk	skip	хотіла б
+uk	skip	хотіла би
+uk	skip	потрібен
+uk	skip	потрібна
+uk	skip	потрібне
+uk	skip	потрібні
+uk	skip	треба
+uk	skip	можеш
+uk	skip	можете
+uk	skip	чи можеш
+uk	skip	чи можете
+uk	skip	можна
+uk	skip	чи можна
+uk	skip	бачити
+uk	skip	побачити
+uk	skip	подивитися
+uk	skip	подивитись
+uk	skip	глянути
+uk	skip	переглянути
+uk	skip	зроблений
+uk	skip	зроблена
+uk	skip	зроблене
+uk	skip	зроблені
+uk	skip	зроблених
+uk	skip	створена
+uk	skip	створене
+uk	skip	створених
+uk	skip	збережена
+uk	skip	збережене
+uk	skip	збережених
+uk	skip	змінена
+uk	skip	змінене
+uk	skip	змінених
+uk	skip	редагований
+uk	skip	редагована
+uk	skip	редаговане
+uk	skip	редаговані
+uk	skip	редагованих
+uk	skip	відредагований
+uk	skip	відредагована
+uk	skip	відредаговане
+uk	skip	відредаговані
+uk	skip	відредагованих
+uk	skip	написаний
+uk	skip	написана
+uk	skip	написане
+uk	skip	написані
+uk	skip	написаних
+uk	skip	записаний
+uk	skip	записана
+uk	skip	записане
+uk	skip	записані
+uk	skip	записаних
+uk	skip	знятий
+uk	skip	знята
+uk	skip	зняте
+uk	skip	зняті
+uk	skip	знятих
+uk	skip	відсканований
+uk	skip	відсканована
+uk	skip	відскановане
+uk	skip	відскановані
+uk	skip	відсканованих
+uk	skip	завантажений
+uk	skip	завантажена
+uk	skip	завантажене
+uk	skip	завантажені
+uk	skip	завантажених
+uk	skip	скачаний
+uk	skip	скачана
+uk	skip	скачане
+uk	skip	скачані
+uk	skip	скачаних
+uk	skip	отриманий
+uk	skip	отримана
+uk	skip	отримане
+uk	skip	отримані
+uk	skip	отриманих
+uk	skip	надісланий
+uk	skip	надіслана
+uk	skip	надіслане
+uk	skip	надіслані
+uk	skip	надісланих
+uk	skip	відправлений
+uk	skip	відправлена
+uk	skip	відправлене
+uk	skip	відправлені
+uk	skip	відправлених
+uk	skip	доданий
+uk	skip	додана
+uk	skip	додане
+uk	skip	додані
+uk	skip	доданих
+uk	skip	зробив
+uk	skip	зробила
+uk	skip	зробили
+uk	skip	створив
+uk	skip	створила
+uk	skip	створили
+uk	skip	змінив
+uk	skip	змінила
+uk	skip	змінили
+uk	skip	редагував
+uk	skip	редагувала
+uk	skip	редагували
+uk	skip	відредагував
+uk	skip	відредагувала
+uk	skip	відредагували
+uk	skip	написав
+uk	skip	написала
+uk	skip	написали
+uk	skip	записав
+uk	skip	записала
+uk	skip	записали
+uk	skip	зняв
+uk	skip	зняла
+uk	skip	зняли
+uk	skip	відсканував
+uk	skip	відсканувала
+uk	skip	відсканували
+uk	skip	завантажив
+uk	skip	завантажила
+uk	skip	завантажили
+uk	skip	скачав
+uk	skip	скачала
+uk	skip	скачали
+uk	skip	отримав
+uk	skip	отримала
+uk	skip	отримали
+uk	skip	надіслав
+uk	skip	надіслала
+uk	skip	надіслали
+uk	skip	прислав
+uk	skip	прислала
+uk	skip	прислали
+uk	skip	відправив
+uk	skip	відправила
+uk	skip	відправили
+uk	skip	додав
+uk	skip	додала
+uk	skip	додали
+uk	skip	робив
+uk	skip	робила
+uk	skip	робили
+uk	skip	зберіг
+uk	skip	зберегла
+uk	skip	зберегли
+uk	skip	був
+uk	skip	була
+uk	skip	було
+uk	skip	були
+uk	skip	я
+uk	skip	ми
+uk	skip	мною
+uk	skip	нами
+uk	skip	нам
+uk	skip	наш
+uk	skip	наша
+uk	skip	наше
+uk	skip	наші
+uk	skip	нашу
+uk	skip	нашого
+uk	skip	нашої
+uk	skip	наших
+uk	skip	у мене
+uk	skip	у нас
+uk	skip	що
+uk	skip	яку
+uk	skip	якого
+uk	skip	яких
+uk	skip	хто
+uk	skip	протягом
+uk	skip	упродовж
+uk	skip	впродовж
+uk	skip	під час
+uk	skip	файлом
+uk	skip	файлами
+uk	skip	файлам
+uk	skip	файлові
+ru	folder	папка
+ru	folder	папки
+ru	folder	папку
+ru	folder	папке
+ru	folder	папок
+ru	folder	папках
+ru	folder	директория
+ru	folder	директории
+ru	folder	директорию
+ru	document	документ
+ru	document	документы
+ru	document	документа
+ru	document	документе
+ru	document	документов
+ru	document	документах
+ru	document	word документ
+ru	document	word документы
+ru	document	документ word
+ru	document	документы word
+ru	document	word документа
+ru	document	word документе
+ru	document	word документов
+ru	document	word документах
+ru	document	документа word
+ru	document	документе word
+ru	document	документов word
+ru	document	документах word
+ru	document	ворд документ
+ru	document	ворд документы
+ru	document	ворд документов
+ru	document	документ ворд
+ru	document	документы ворд
+ru	document	документов ворд
+ru	document	word-документ
+ru	document	word-документы
+ru	document	word-документов
+ru	document	вордовский документ
+ru	document	вордовские документы
+ru	document	вордовских документов
+ru	document	word файл
+ru	document	word файлы
+ru	document	word файла
+ru	document	word файле
+ru	document	word файлов
+ru	document	word файлах
+ru	document	файл word
+ru	document	файлы word
+ru	document	файла word
+ru	document	файле word
+ru	document	файлов word
+ru	document	файлах word
+ru	document	ворд файл
+ru	document	ворд файлы
+ru	document	ворд файлов
+ru	document	файл ворд
+ru	document	файлы ворд
+ru	document	файлов ворд
+ru	document	word-файл
+ru	document	word-файлы
+ru	document	word-файлов
+ru	document	вордовский файл
+ru	document	вордовские файлы
+ru	document	вордовских файлов
+ru	pdf	pdf
+ru	pdf	пдф
+ru	pdf	pdf-ка
+ru	pdf	pdf-ки
+ru	pdf	pdf-ку
+ru	pdf	пдфка
+ru	pdf	пдфки
+ru	pdf	пдфку
+ru	pdf	pdf-файл
+ru	pdf	pdf-файлы
+ru	pdf	pdf-файлов
+ru	pdf	pdf-документ
+ru	pdf	pdf-документы
+ru	spreadsheet	таблица
+ru	spreadsheet	таблицы
+ru	spreadsheet	таблицу
+ru	spreadsheet	таблице
+ru	spreadsheet	таблиц
+ru	spreadsheet	таблицах
+ru	spreadsheet	табличка
+ru	spreadsheet	таблички
+ru	spreadsheet	табличку
+ru	spreadsheet	электронная таблица
+ru	spreadsheet	электронные таблицы
+ru	spreadsheet	электронную таблицу
+ru	spreadsheet	электронных таблиц
+ru	spreadsheet	excel
+ru	spreadsheet	эксель
+ru	presentation	презентация
+ru	presentation	презентации
+ru	presentation	презентацию
+ru	presentation	презентаций
+ru	presentation	презентациях
+ru	presentation	слайды
+ru	presentation	слайдов
+ru	presentation	powerpoint
+ru	image	картинка
+ru	image	картинки
+ru	image	картинку
+ru	image	картинок
+ru	image	картинках
+ru	image	изображение
+ru	image	изображения
+ru	image	изображений
+ru	image	изображениях
+ru	image	фото
+ru	image	фотография
+ru	image	фотографии
+ru	image	фотографию
+ru	image	фотографий
+ru	image	фотографиях
+ru	image	фотка
+ru	image	фотки
+ru	image	фотку
+ru	image	фоток
+ru	image	снимок
+ru	image	снимки
+ru	image	снимков
+ru	image	снимках
+ru	audio	аудио
+ru	audio	музыка
+ru	audio	музыки
+ru	audio	музыку
+ru	audio	песня
+ru	audio	песни
+ru	audio	песню
+ru	audio	песен
+ru	audio	аудиозапись
+ru	audio	аудиозаписи
+ru	audio	аудиозаписей
+ru	audio	аудиофайл
+ru	audio	аудиофайлы
+ru	audio	аудиофайлов
+ru	video	видео
+ru	video	видеозапись
+ru	video	видеозаписи
+ru	video	видеозаписей
+ru	video	видеофайл
+ru	video	видеофайлы
+ru	video	видеофайлов
+ru	video	видеоролик
+ru	video	видеоролики
+ru	video	видеороликов
+ru	video	ролик
+ru	video	ролики
+ru	video	роликов
+ru	video	фильм
+ru	video	фильмы
+ru	video	фильма
+ru	video	фильмов
+ru	video	кино
+ru	archive	архив
+ru	archive	архивы
+ru	archive	архива
+ru	archive	архиве
+ru	archive	архивов
+ru	archive	архивах
+ru	code	код
+ru	code	кода
+ru	code	кодом
+ru	code	исходный код
+ru	code	программный код
+ru	today	сегодня
+ru	today	сегодняшний
+ru	today	сегодняшняя
+ru	today	сегодняшнее
+ru	today	сегодняшние
+ru	today	сегодняшнего
+ru	today	сегодняшней
+ru	today	сегодняшнюю
+ru	today	сегодняшних
+ru	yesterday	вчера
+ru	yesterday	вчерашний
+ru	yesterday	вчерашняя
+ru	yesterday	вчерашнее
+ru	yesterday	вчерашние
+ru	yesterday	вчерашнего
+ru	yesterday	вчерашней
+ru	yesterday	вчерашнюю
+ru	yesterday	вчерашних
+ru	past_week	прошлая неделя
+ru	past_week	прошлую неделю
+ru	past_week	прошлой недели
+ru	past_week	прошлой неделе
+ru	past_week	предыдущая неделя
+ru	past_week	предыдущую неделю
+ru	past_week	предыдущей недели
+ru	past_week	предыдущей неделе
+ru	past_week	последняя неделя
+ru	past_week	последнюю неделю
+ru	past_week	последней недели
+ru	past_week	последней неделе
+ru	past_week	за неделю
+ru	past_week	последние 7 дней
+ru	past_week	последних 7 дней
+ru	past_week	последние семь дней
+ru	past_week	последних семи дней
+ru	past_week	прошлые 7 дней
+ru	past_week	прошлых 7 дней
+ru	past_week	прошлые семь дней
+ru	past_week	прошлых семи дней
+ru	last_month	прошлый месяц
+ru	last_month	прошлого месяца
+ru	last_month	прошлом месяце
+ru	last_month	предыдущий месяц
+ru	last_month	предыдущего месяца
+ru	last_month	предыдущем месяце
+ru	month_1	январь
+ru	month_1	января
+ru	month_1	январе
+ru	month_2	февраль
+ru	month_2	февраля
+ru	month_2	феврале
+ru	month_3	март
+ru	month_3	марта
+ru	month_3	марте
+ru	month_4	апрель
+ru	month_4	апреля
+ru	month_4	апреле
+ru	month_5	май
+ru	month_5	мая
+ru	month_5	мае
+ru	month_6	июнь
+ru	month_6	июня
+ru	month_6	июне
+ru	month_7	июль
+ru	month_7	июля
+ru	month_7	июле
+ru	month_8	август
+ru	month_8	августа
+ru	month_8	августе
+ru	month_9	сентябрь
+ru	month_9	сентября
+ru	month_9	сентябре
+ru	month_10	октябрь
+ru	month_10	октября
+ru	month_10	октябре
+ru	month_11	ноябрь
+ru	month_11	ноября
+ru	month_11	ноябре
+ru	month_12	декабрь
+ru	month_12	декабря
+ru	month_12	декабре
+ru	day_before_yesterday	позавчера
+ru	day_before_yesterday	позавчерашний
+ru	day_before_yesterday	позавчерашняя
+ru	day_before_yesterday	позавчерашнее
+ru	day_before_yesterday	позавчерашние
+ru	day_before_yesterday	позавчерашнего
+ru	day_before_yesterday	позавчерашней
+ru	day_before_yesterday	позавчерашнюю
+ru	day_before_yesterday	позавчерашних
+ru	this_week	эта неделя
+ru	this_week	эту неделю
+ru	this_week	этой недели
+ru	this_week	этой неделе
+ru	this_week	текущая неделя
+ru	this_week	текущую неделю
+ru	this_week	текущей недели
+ru	this_week	текущей неделе
+ru	this_week	с начала недели
+ru	this_week	с начала этой недели
+ru	this_month	этот месяц
+ru	this_month	этого месяца
+ru	this_month	этом месяце
+ru	this_month	текущий месяц
+ru	this_month	текущего месяца
+ru	this_month	текущем месяце
+ru	this_month	с начала месяца
+ru	this_month	с начала этого месяца
+ru	this_year	этот год
+ru	this_year	этого года
+ru	this_year	этом году
+ru	this_year	текущий год
+ru	this_year	текущего года
+ru	this_year	текущем году
+ru	this_year	с начала года
+ru	this_year	с начала этого года
+ru	last_year	прошлый год
+ru	last_year	прошлого года
+ru	last_year	прошлом году
+ru	last_year	предыдущий год
+ru	last_year	предыдущего года
+ru	last_year	предыдущем году
+ru	last_year	прошлогодний
+ru	last_year	прошлогодняя
+ru	last_year	прошлогоднее
+ru	last_year	прошлогодние
+ru	last_year	прошлогоднего
+ru	last_year	прошлогодней
+ru	last_year	прошлогоднюю
+ru	last_year	прошлогодних
+ru	last_weekend	прошлые выходные
+ru	last_weekend	прошлых выходных
+ru	last_weekend	предыдущие выходные
+ru	last_weekend	предыдущих выходных
+ru	weekend	за выходные
+ru	weekend	на выходных
+ru	weekend	в выходные
+ru	weekend	с выходных
+ru	weekend	эти выходные
+ru	weekend	этих выходных
+ru	on_weekday_1	в понедельник
+ru	on_weekday_1	за понедельник
+ru	on_weekday_1	от понедельника
+ru	on_weekday_1	прошлый понедельник
+ru	on_weekday_1	прошлого понедельника
+ru	on_weekday_2	во вторник
+ru	on_weekday_2	за вторник
+ru	on_weekday_2	от вторника
+ru	on_weekday_2	прошлый вторник
+ru	on_weekday_2	прошлого вторника
+ru	on_weekday_3	в среду
+ru	on_weekday_3	за среду
+ru	on_weekday_3	от среды
+ru	on_weekday_3	прошлая среда
+ru	on_weekday_3	прошлую среду
+ru	on_weekday_3	прошлой среды
+ru	on_weekday_4	в четверг
+ru	on_weekday_4	за четверг
+ru	on_weekday_4	от четверга
+ru	on_weekday_4	прошлый четверг
+ru	on_weekday_4	прошлого четверга
+ru	on_weekday_5	в пятницу
+ru	on_weekday_5	за пятницу
+ru	on_weekday_5	от пятницы
+ru	on_weekday_5	прошлая пятница
+ru	on_weekday_5	прошлую пятницу
+ru	on_weekday_5	прошлой пятницы
+ru	on_weekday_6	в субботу
+ru	on_weekday_6	за субботу
+ru	on_weekday_6	от субботы
+ru	on_weekday_6	прошлая суббота
+ru	on_weekday_6	прошлую субботу
+ru	on_weekday_6	прошлой субботы
+ru	on_weekday_7	в воскресенье
+ru	on_weekday_7	за воскресенье
+ru	on_weekday_7	от воскресенья
+ru	on_weekday_7	прошлое воскресенье
+ru	on_weekday_7	прошлого воскресенья
+ru	since_weekday_1	с понедельника
+ru	since_weekday_1	с прошлого понедельника
+ru	since_weekday_2	со вторника
+ru	since_weekday_2	с прошлого вторника
+ru	since_weekday_3	со среды
+ru	since_weekday_3	с прошлой среды
+ru	since_weekday_4	с четверга
+ru	since_weekday_4	с прошлого четверга
+ru	since_weekday_5	с пятницы
+ru	since_weekday_5	с прошлой пятницы
+ru	since_weekday_6	с субботы
+ru	since_weekday_6	с прошлой субботы
+ru	since_weekday_7	с воскресенья
+ru	since_weekday_7	с прошлого воскресенья
+ru	days_ago	{n} день назад
+ru	days_ago	{n} дня назад
+ru	days_ago	{n} дней назад
+ru	last_days	последние {n} дня
+ru	last_days	последние {n} дней
+ru	last_days	последних {n} дней
+ru	last_days	прошлые {n} дня
+ru	last_days	прошлые {n} дней
+ru	last_days	прошлых {n} дней
+ru	last_weeks	последние {n} недели
+ru	last_weeks	последние {n} недель
+ru	last_weeks	последних {n} недель
+ru	last_weeks	прошлые {n} недели
+ru	last_weeks	прошлые {n} недель
+ru	last_weeks	прошлых {n} недель
+ru	last_months	последние {n} месяца
+ru	last_months	последние {n} месяцев
+ru	last_months	последних {n} месяцев
+ru	last_months	прошлые {n} месяца
+ru	last_months	прошлые {n} месяцев
+ru	last_months	прошлых {n} месяцев
+ru	year	за {n}
+ru	year	из {n}
+ru	year	в {n}
+ru	year	{n} год
+ru	year	{n} года
+ru	year	{n} году
+ru	year	за {n} год
+ru	year	из {n} года
+ru	year	в {n} году
+ru	name	на {n} год
+ru	name	с {n} года
+ru	name	до {n} года
+ru	name	после {n} года
+ru	name	к {n} году
+ru	name	по {n} год
+ru	name	раньше {n} года
+ru	name	ранее {n} года
+ru	name	позже {n} года
+ru	name	позднее {n} года
+ru	name	раньше чем в {n}
+ru	name	раньше чем в {n} году
+ru	name	позже чем в {n}
+ru	name	позже чем в {n} году
+ru	skip	из
+ru	skip	с
+ru	skip	со
+ru	skip	от
+ru	skip	про
+ru	skip	о
+ru	skip	об
+ru	skip	для
+ru	skip	в
+ru	skip	во
+ru	skip	на
+ru	skip	за
+ru	skip	по
+ru	skip	и
+ru	skip	файл
+ru	skip	файлы
+ru	skip	файла
+ru	skip	файле
+ru	skip	файлов
+ru	skip	файлах
+ru	skip	мой
+ru	skip	моя
+ru	skip	моё
+ru	skip	мои
+ru	skip	мою
+ru	skip	моего
+ru	skip	моей
+ru	skip	моих
+ru	skip	все
+ru	skip	всех
+ru	skip	мне
+ru	skip	который
+ru	skip	которая
+ru	skip	которое
+ru	skip	которые
+ru	skip	где
+ru	skip	покажи
+ru	skip	показать
+ru	skip	найди
+ru	skip	найти
+ru	skip	ищи
+ru	skip	искать
+ru	skip	пожалуйста
+ru	skip	под названием
+ru	skip	с названием
+ru	skip	названием
+ru	skip	созданный
+ru	skip	созданные
+ru	skip	сохранённый
+ru	skip	сохранённые
+ru	skip	изменённый
+ru	skip	изменённые
+ru	skip	покажите
+ru	skip	отобрази
+ru	skip	отобразить
+ru	skip	открой
+ru	skip	откройте
+ru	skip	открыть
+ru	skip	выведи
+ru	skip	вывести
+ru	skip	дай
+ru	skip	дайте
+ru	skip	найдите
+ru	skip	ищу
+ru	skip	поищи
+ru	skip	отыщи
+ru	skip	отыскать
+ru	skip	хочу
+ru	skip	хотим
+ru	skip	хотел бы
+ru	skip	хотела бы
+ru	skip	нужен
+ru	skip	нужна
+ru	skip	нужно
+ru	skip	нужны
+ru	skip	надо
+ru	skip	можешь
+ru	skip	можете
+ru	skip	можно
+ru	skip	не мог бы ты
+ru	skip	не могла бы ты
+ru	skip	не могли бы вы
+ru	skip	видеть
+ru	skip	увидеть
+ru	skip	посмотреть
+ru	skip	просмотреть
+ru	skip	глянуть
+ru	skip	взглянуть
+ru	skip	сделанный
+ru	skip	сделанная
+ru	skip	сделанное
+ru	skip	сделанные
+ru	skip	сделанных
+ru	skip	созданная
+ru	skip	созданное
+ru	skip	созданных
+ru	skip	сохранённая
+ru	skip	сохранённое
+ru	skip	сохранённых
+ru	skip	изменённая
+ru	skip	изменённое
+ru	skip	изменённых
+ru	skip	отредактированный
+ru	skip	отредактированная
+ru	skip	отредактированное
+ru	skip	отредактированные
+ru	skip	отредактированных
+ru	skip	написанный
+ru	skip	написанная
+ru	skip	написанное
+ru	skip	написанные
+ru	skip	написанных
+ru	skip	записанный
+ru	skip	записанная
+ru	skip	записанное
+ru	skip	записанные
+ru	skip	записанных
+ru	skip	снятый
+ru	skip	снятая
+ru	skip	снятое
+ru	skip	снятые
+ru	skip	снятых
+ru	skip	отсканированный
+ru	skip	отсканированная
+ru	skip	отсканированное
+ru	skip	отсканированные
+ru	skip	отсканированных
+ru	skip	скачанный
+ru	skip	скачанная
+ru	skip	скачанное
+ru	skip	скачанные
+ru	skip	скачанных
+ru	skip	загруженный
+ru	skip	загруженная
+ru	skip	загруженное
+ru	skip	загруженные
+ru	skip	загруженных
+ru	skip	полученный
+ru	skip	полученная
+ru	skip	полученное
+ru	skip	полученные
+ru	skip	полученных
+ru	skip	присланный
+ru	skip	присланная
+ru	skip	присланное
+ru	skip	присланные
+ru	skip	присланных
+ru	skip	отправленный
+ru	skip	отправленная
+ru	skip	отправленное
+ru	skip	отправленные
+ru	skip	отправленных
+ru	skip	добавленный
+ru	skip	добавленная
+ru	skip	добавленное
+ru	skip	добавленные
+ru	skip	добавленных
+ru	skip	сделал
+ru	skip	сделала
+ru	skip	сделали
+ru	skip	создал
+ru	skip	создала
+ru	skip	создали
+ru	skip	сохранил
+ru	skip	сохранила
+ru	skip	сохранили
+ru	skip	изменил
+ru	skip	изменила
+ru	skip	изменили
+ru	skip	редактировал
+ru	skip	редактировала
+ru	skip	редактировали
+ru	skip	отредактировал
+ru	skip	отредактировала
+ru	skip	отредактировали
+ru	skip	написал
+ru	skip	написала
+ru	skip	написали
+ru	skip	записал
+ru	skip	записала
+ru	skip	записали
+ru	skip	снял
+ru	skip	сняла
+ru	skip	сняли
+ru	skip	отсканировал
+ru	skip	отсканировала
+ru	skip	отсканировали
+ru	skip	скачал
+ru	skip	скачала
+ru	skip	скачали
+ru	skip	загрузил
+ru	skip	загрузила
+ru	skip	загрузили
+ru	skip	получил
+ru	skip	получила
+ru	skip	получили
+ru	skip	прислал
+ru	skip	прислала
+ru	skip	прислали
+ru	skip	отправил
+ru	skip	отправила
+ru	skip	отправили
+ru	skip	добавил
+ru	skip	добавила
+ru	skip	добавили
+ru	skip	был
+ru	skip	была
+ru	skip	было
+ru	skip	были
+ru	skip	я
+ru	skip	мы
+ru	skip	мной
+ru	skip	нами
+ru	skip	нам
+ru	skip	наш
+ru	skip	наша
+ru	skip	наше
+ru	skip	наши
+ru	skip	нашу
+ru	skip	нашего
+ru	skip	нашей
+ru	skip	наших
+ru	skip	у меня
+ru	skip	у нас
+ru	skip	что
+ru	skip	которую
+ru	skip	которого
+ru	skip	которых
+ru	skip	кто
+ru	skip	в течение
+ru	skip	во время
+ru	skip	файлу
+ru	skip	файлом
+ru	skip	файлами
+ru	skip	файлам
+de	folder	ordner
+de	folder	ordnern
+de	folder	ordners
+de	folder	verzeichnis
+de	folder	verzeichnisse
+de	folder	verzeichnissen
+de	folder	unterordner
+de	document	dokument
+de	document	dokumente
+de	document	dokumenten
+de	document	dokuments
+de	document	word-dokument
+de	document	word-dokumente
+de	document	word-dokumenten
+de	document	word dokument
+de	document	word dokumente
+de	document	word dokumenten
+de	document	word-datei
+de	document	word-dateien
+de	document	word datei
+de	document	word dateien
+de	document	textdokument
+de	document	textdokumente
+de	pdf	pdf
+de	pdf	pdfs
+de	pdf	pdf-datei
+de	pdf	pdf-dateien
+de	pdf	pdf-dokument
+de	pdf	pdf-dokumente
+de	pdf	pdf-dokumenten
+de	pdf	pdf dokument
+de	pdf	pdf dokumente
+de	pdf	pdf dokumenten
+de	spreadsheet	tabelle
+de	spreadsheet	tabellen
+de	spreadsheet	excel
+de	spreadsheet	excel-tabelle
+de	spreadsheet	excel-tabellen
+de	spreadsheet	excel tabelle
+de	spreadsheet	excel tabellen
+de	spreadsheet	excel-datei
+de	spreadsheet	excel-dateien
+de	spreadsheet	tabellenkalkulation
+de	spreadsheet	tabellenkalkulationen
+de	spreadsheet	arbeitsmappe
+de	spreadsheet	arbeitsmappen
+de	presentation	präsentation
+de	presentation	präsentationen
+de	presentation	praesentation
+de	presentation	praesentationen
+de	presentation	folien
+de	presentation	diashow
+de	presentation	powerpoint
+de	presentation	powerpoint-präsentation
+de	presentation	powerpoint-präsentationen
+de	presentation	powerpoint präsentation
+de	presentation	powerpoint präsentationen
+de	image	bild
+de	image	bilder
+de	image	bildern
+de	image	bildes
+de	image	foto
+de	image	fotos
+de	image	fotografie
+de	image	fotografien
+de	image	grafik
+de	image	grafiken
+de	image	bilddatei
+de	image	bilddateien
+de	audio	audio
+de	audio	audios
+de	audio	musik
+de	audio	lied
+de	audio	lieder
+de	audio	liedern
+de	audio	song
+de	audio	songs
+de	audio	audiodatei
+de	audio	audiodateien
+de	audio	audioaufnahme
+de	audio	audioaufnahmen
+de	audio	tonaufnahme
+de	audio	tonaufnahmen
+de	audio	sprachaufnahme
+de	audio	sprachaufnahmen
+de	video	video
+de	video	videos
+de	video	film
+de	video	filme
+de	video	filmen
+de	video	videodatei
+de	video	videodateien
+de	video	videoaufnahme
+de	video	videoaufnahmen
+de	archive	archiv
+de	archive	archive
+de	archive	archiven
+de	archive	archivs
+de	archive	zip
+de	archive	zip-datei
+de	archive	zip-dateien
+de	archive	zip-archiv
+de	archive	zip-archive
+de	archive	zip archiv
+de	archive	zip archive
+de	code	code
+de	code	quellcode
+de	code	quellcodes
+de	code	quelltext
+de	code	quelltexte
+de	code	programmcode
+de	today	heute
+de	today	heutige
+de	today	heutigen
+de	today	heutiger
+de	today	heutiges
+de	today	heutigem
+de	yesterday	gestern
+de	yesterday	gestrige
+de	yesterday	gestrigen
+de	yesterday	gestriger
+de	yesterday	gestriges
+de	yesterday	gestrigem
+de	past_week	letzte woche
+de	past_week	letzten woche
+de	past_week	letzter woche
+de	past_week	vergangene woche
+de	past_week	vergangenen woche
+de	past_week	vergangener woche
+de	past_week	vorige woche
+de	past_week	vorigen woche
+de	past_week	voriger woche
+de	past_week	vorwoche
+de	past_week	letzte 7 tage
+de	past_week	letzten 7 tage
+de	past_week	letzten 7 tagen
+de	past_week	letzten sieben tage
+de	past_week	letzten sieben tagen
+de	past_week	vergangenen 7 tage
+de	past_week	vergangenen 7 tagen
+de	past_week	vergangenen sieben tage
+de	past_week	vergangenen sieben tagen
+de	last_month	letzter monat
+de	last_month	letzten monat
+de	last_month	letztem monat
+de	last_month	letzten monats
+de	last_month	vergangener monat
+de	last_month	vergangenen monat
+de	last_month	vergangenem monat
+de	last_month	vergangenen monats
+de	last_month	voriger monat
+de	last_month	vorigen monat
+de	last_month	vorigem monat
+de	last_month	vorigen monats
+de	last_month	vormonat
+de	last_month	vormonats
+de	month_1	januar
+de	month_1	jänner
+de	month_2	februar
+de	month_3	märz
+de	month_3	maerz
+de	month_4	april
+de	month_5	mai
+de	month_6	juni
+de	month_7	juli
+de	month_8	august
+de	month_9	september
+de	month_10	oktober
+de	month_11	november
+de	month_12	dezember
+de	day_before_yesterday	vorgestern
+de	day_before_yesterday	vorgestrige
+de	day_before_yesterday	vorgestrigen
+de	day_before_yesterday	vorgestriger
+de	day_before_yesterday	vorgestriges
+de	day_before_yesterday	vorgestrigem
+de	this_week	diese woche
+de	this_week	dieser woche
+de	this_week	aktuelle woche
+de	this_week	aktuellen woche
+de	this_week	laufende woche
+de	this_week	laufenden woche
+de	this_week	seit wochenanfang
+de	this_week	seit wochenbeginn
+de	this_week	seit anfang der woche
+de	this_week	seit anfang dieser woche
+de	this_week	seit beginn der woche
+de	this_week	seit beginn dieser woche
+de	this_month	dieser monat
+de	this_month	diesen monat
+de	this_month	diesem monat
+de	this_month	dieses monats
+de	this_month	aktueller monat
+de	this_month	aktuellen monat
+de	this_month	aktuellen monats
+de	this_month	laufender monat
+de	this_month	laufenden monat
+de	this_month	laufenden monats
+de	this_month	seit monatsanfang
+de	this_month	seit monatsbeginn
+de	this_month	seit anfang des monats
+de	this_month	seit anfang dieses monats
+de	this_month	seit beginn des monats
+de	this_month	seit beginn dieses monats
+de	this_year	dieses jahr
+de	this_year	diesem jahr
+de	this_year	dieses jahres
+de	this_year	diesen jahres
+de	this_year	aktuelles jahr
+de	this_year	aktuellen jahr
+de	this_year	aktuellen jahres
+de	this_year	laufendes jahr
+de	this_year	laufenden jahr
+de	this_year	laufenden jahres
+de	this_year	seit jahresanfang
+de	this_year	seit jahresbeginn
+de	this_year	seit anfang des jahres
+de	this_year	seit anfang dieses jahres
+de	this_year	seit beginn des jahres
+de	this_year	seit beginn dieses jahres
+de	last_year	letztes jahr
+de	last_year	letzten jahr
+de	last_year	letztem jahr
+de	last_year	letzten jahres
+de	last_year	vergangenes jahr
+de	last_year	vergangenen jahr
+de	last_year	vergangenem jahr
+de	last_year	vergangenen jahres
+de	last_year	voriges jahr
+de	last_year	vorigen jahr
+de	last_year	vorigem jahr
+de	last_year	vorigen jahres
+de	last_year	vorjahr
+de	last_year	vorjahres
+de	last_weekend	letztes wochenende
+de	last_weekend	letzten wochenende
+de	last_weekend	letztem wochenende
+de	last_weekend	letzten wochenendes
+de	last_weekend	vergangenes wochenende
+de	last_weekend	vergangenen wochenende
+de	last_weekend	vergangenem wochenende
+de	last_weekend	vergangenen wochenendes
+de	last_weekend	voriges wochenende
+de	last_weekend	vorigen wochenende
+de	last_weekend	vorigem wochenende
+de	last_weekend	vorigen wochenendes
+de	weekend	am wochenende
+de	weekend	vom wochenende
+de	weekend	übers wochenende
+de	weekend	dieses wochenende
+de	weekend	diesem wochenende
+de	weekend	dieses wochenendes
+de	on_weekday_1	am montag
+de	on_weekday_1	vom montag
+de	on_weekday_1	von montag
+de	on_weekday_1	letzter montag
+de	on_weekday_1	letzten montag
+de	on_weekday_1	letztem montag
+de	on_weekday_1	vergangener montag
+de	on_weekday_1	vergangenen montag
+de	on_weekday_1	vergangenem montag
+de	on_weekday_1	voriger montag
+de	on_weekday_1	vorigen montag
+de	on_weekday_1	vorigem montag
+de	on_weekday_2	am dienstag
+de	on_weekday_2	vom dienstag
+de	on_weekday_2	von dienstag
+de	on_weekday_2	letzter dienstag
+de	on_weekday_2	letzten dienstag
+de	on_weekday_2	letztem dienstag
+de	on_weekday_2	vergangener dienstag
+de	on_weekday_2	vergangenen dienstag
+de	on_weekday_2	vergangenem dienstag
+de	on_weekday_2	voriger dienstag
+de	on_weekday_2	vorigen dienstag
+de	on_weekday_2	vorigem dienstag
+de	on_weekday_3	am mittwoch
+de	on_weekday_3	vom mittwoch
+de	on_weekday_3	von mittwoch
+de	on_weekday_3	letzter mittwoch
+de	on_weekday_3	letzten mittwoch
+de	on_weekday_3	letztem mittwoch
+de	on_weekday_3	vergangener mittwoch
+de	on_weekday_3	vergangenen mittwoch
+de	on_weekday_3	vergangenem mittwoch
+de	on_weekday_3	voriger mittwoch
+de	on_weekday_3	vorigen mittwoch
+de	on_weekday_3	vorigem mittwoch
+de	on_weekday_4	am donnerstag
+de	on_weekday_4	vom donnerstag
+de	on_weekday_4	von donnerstag
+de	on_weekday_4	letzter donnerstag
+de	on_weekday_4	letzten donnerstag
+de	on_weekday_4	letztem donnerstag
+de	on_weekday_4	vergangener donnerstag
+de	on_weekday_4	vergangenen donnerstag
+de	on_weekday_4	vergangenem donnerstag
+de	on_weekday_4	voriger donnerstag
+de	on_weekday_4	vorigen donnerstag
+de	on_weekday_4	vorigem donnerstag
+de	on_weekday_5	am freitag
+de	on_weekday_5	vom freitag
+de	on_weekday_5	von freitag
+de	on_weekday_5	letzter freitag
+de	on_weekday_5	letzten freitag
+de	on_weekday_5	letztem freitag
+de	on_weekday_5	vergangener freitag
+de	on_weekday_5	vergangenen freitag
+de	on_weekday_5	vergangenem freitag
+de	on_weekday_5	voriger freitag
+de	on_weekday_5	vorigen freitag
+de	on_weekday_5	vorigem freitag
+de	on_weekday_6	am samstag
+de	on_weekday_6	vom samstag
+de	on_weekday_6	von samstag
+de	on_weekday_6	letzter samstag
+de	on_weekday_6	letzten samstag
+de	on_weekday_6	letztem samstag
+de	on_weekday_6	vergangener samstag
+de	on_weekday_6	vergangenen samstag
+de	on_weekday_6	vergangenem samstag
+de	on_weekday_6	voriger samstag
+de	on_weekday_6	vorigen samstag
+de	on_weekday_6	vorigem samstag
+de	on_weekday_6	am sonnabend
+de	on_weekday_6	vom sonnabend
+de	on_weekday_6	von sonnabend
+de	on_weekday_6	letzter sonnabend
+de	on_weekday_6	letzten sonnabend
+de	on_weekday_6	letztem sonnabend
+de	on_weekday_6	vergangener sonnabend
+de	on_weekday_6	vergangenen sonnabend
+de	on_weekday_6	vergangenem sonnabend
+de	on_weekday_6	voriger sonnabend
+de	on_weekday_6	vorigen sonnabend
+de	on_weekday_6	vorigem sonnabend
+de	on_weekday_7	am sonntag
+de	on_weekday_7	vom sonntag
+de	on_weekday_7	von sonntag
+de	on_weekday_7	letzter sonntag
+de	on_weekday_7	letzten sonntag
+de	on_weekday_7	letztem sonntag
+de	on_weekday_7	vergangener sonntag
+de	on_weekday_7	vergangenen sonntag
+de	on_weekday_7	vergangenem sonntag
+de	on_weekday_7	voriger sonntag
+de	on_weekday_7	vorigen sonntag
+de	on_weekday_7	vorigem sonntag
+de	since_weekday_1	seit montag
+de	since_weekday_1	seit letztem montag
+de	since_weekday_1	seit letzten montag
+de	since_weekday_1	seit vergangenem montag
+de	since_weekday_1	seit vergangenen montag
+de	since_weekday_1	seit vorigem montag
+de	since_weekday_1	seit vorigen montag
+de	since_weekday_1	seit dem letzten montag
+de	since_weekday_1	seit dem vergangenen montag
+de	since_weekday_1	seit dem vorigen montag
+de	since_weekday_2	seit dienstag
+de	since_weekday_2	seit letztem dienstag
+de	since_weekday_2	seit letzten dienstag
+de	since_weekday_2	seit vergangenem dienstag
+de	since_weekday_2	seit vergangenen dienstag
+de	since_weekday_2	seit vorigem dienstag
+de	since_weekday_2	seit vorigen dienstag
+de	since_weekday_2	seit dem letzten dienstag
+de	since_weekday_2	seit dem vergangenen dienstag
+de	since_weekday_2	seit dem vorigen dienstag
+de	since_weekday_3	seit mittwoch
+de	since_weekday_3	seit letztem mittwoch
+de	since_weekday_3	seit letzten mittwoch
+de	since_weekday_3	seit vergangenem mittwoch
+de	since_weekday_3	seit vergangenen mittwoch
+de	since_weekday_3	seit vorigem mittwoch
+de	since_weekday_3	seit vorigen mittwoch
+de	since_weekday_3	seit dem letzten mittwoch
+de	since_weekday_3	seit dem vergangenen mittwoch
+de	since_weekday_3	seit dem vorigen mittwoch
+de	since_weekday_4	seit donnerstag
+de	since_weekday_4	seit letztem donnerstag
+de	since_weekday_4	seit letzten donnerstag
+de	since_weekday_4	seit vergangenem donnerstag
+de	since_weekday_4	seit vergangenen donnerstag
+de	since_weekday_4	seit vorigem donnerstag
+de	since_weekday_4	seit vorigen donnerstag
+de	since_weekday_4	seit dem letzten donnerstag
+de	since_weekday_4	seit dem vergangenen donnerstag
+de	since_weekday_4	seit dem vorigen donnerstag
+de	since_weekday_5	seit freitag
+de	since_weekday_5	seit letztem freitag
+de	since_weekday_5	seit letzten freitag
+de	since_weekday_5	seit vergangenem freitag
+de	since_weekday_5	seit vergangenen freitag
+de	since_weekday_5	seit vorigem freitag
+de	since_weekday_5	seit vorigen freitag
+de	since_weekday_5	seit dem letzten freitag
+de	since_weekday_5	seit dem vergangenen freitag
+de	since_weekday_5	seit dem vorigen freitag
+de	since_weekday_6	seit samstag
+de	since_weekday_6	seit letztem samstag
+de	since_weekday_6	seit letzten samstag
+de	since_weekday_6	seit vergangenem samstag
+de	since_weekday_6	seit vergangenen samstag
+de	since_weekday_6	seit vorigem samstag
+de	since_weekday_6	seit vorigen samstag
+de	since_weekday_6	seit dem letzten samstag
+de	since_weekday_6	seit dem vergangenen samstag
+de	since_weekday_6	seit dem vorigen samstag
+de	since_weekday_6	seit sonnabend
+de	since_weekday_6	seit letztem sonnabend
+de	since_weekday_6	seit letzten sonnabend
+de	since_weekday_6	seit vergangenem sonnabend
+de	since_weekday_6	seit vergangenen sonnabend
+de	since_weekday_6	seit vorigem sonnabend
+de	since_weekday_6	seit vorigen sonnabend
+de	since_weekday_6	seit dem letzten sonnabend
+de	since_weekday_6	seit dem vergangenen sonnabend
+de	since_weekday_6	seit dem vorigen sonnabend
+de	since_weekday_7	seit sonntag
+de	since_weekday_7	seit letztem sonntag
+de	since_weekday_7	seit letzten sonntag
+de	since_weekday_7	seit vergangenem sonntag
+de	since_weekday_7	seit vergangenen sonntag
+de	since_weekday_7	seit vorigem sonntag
+de	since_weekday_7	seit vorigen sonntag
+de	since_weekday_7	seit dem letzten sonntag
+de	since_weekday_7	seit dem vergangenen sonntag
+de	since_weekday_7	seit dem vorigen sonntag
+de	days_ago	vor {n} tag
+de	days_ago	vor {n} tagen
+de	last_days	letzte {n} tage
+de	last_days	letzten {n} tage
+de	last_days	vergangene {n} tage
+de	last_days	vergangenen {n} tage
+de	last_days	letzten {n} tagen
+de	last_days	vergangenen {n} tagen
+de	last_weeks	letzte {n} wochen
+de	last_weeks	letzten {n} wochen
+de	last_weeks	vergangene {n} wochen
+de	last_weeks	vergangenen {n} wochen
+de	last_months	letzte {n} monate
+de	last_months	letzten {n} monate
+de	last_months	vergangene {n} monate
+de	last_months	vergangenen {n} monate
+de	last_months	letzten {n} monaten
+de	last_months	vergangenen {n} monaten
+de	year	aus {n}
+de	year	von {n}
+de	year	in {n}
+de	year	aus dem jahr {n}
+de	year	aus dem jahre {n}
+de	year	im jahr {n}
+de	year	im jahre {n}
+de	year	vom jahr {n}
+de	name	von {n} ab
+de	name	vom jahr {n} ab
+de	name	spätestens in {n}
+de	name	spätestens im jahr {n}
+de	skip	der
+de	skip	die
+de	skip	das
+de	skip	den
+de	skip	dem
+de	skip	des
+de	skip	ein
+de	skip	eine
+de	skip	einen
+de	skip	einem
+de	skip	einer
+de	skip	eines
+de	skip	von
+de	skip	vom
+de	skip	aus
+de	skip	über
+de	skip	ueber
+de	skip	für
+de	skip	fuer
+de	skip	in
+de	skip	im
+de	skip	am
+de	skip	an
+de	skip	auf
+de	skip	bei
+de	skip	mit
+de	skip	zu
+de	skip	zum
+de	skip	zur
+de	skip	seit
+de	skip	um
+de	skip	und
+de	skip	wo
+de	skip	ist
+de	skip	sind
+de	skip	wurde
+de	skip	wurden
+de	skip	welche
+de	skip	welcher
+de	skip	welches
+de	skip	ich
+de	skip	habe
+de	skip	mir
+de	skip	mein
+de	skip	meine
+de	skip	meinen
+de	skip	meinem
+de	skip	meiner
+de	skip	meines
+de	skip	alle
+de	skip	allen
+de	skip	aller
+de	skip	alles
+de	skip	datei
+de	skip	dateien
+de	skip	zeig
+de	skip	zeige
+de	skip	zeigen
+de	skip	finde
+de	skip	finden
+de	skip	such
+de	skip	suche
+de	skip	suchen
+de	skip	gib
+de	skip	bitte
+de	skip	namens
+de	skip	genannt
+de	skip	mit dem namen
+de	skip	mit namen
+de	skip	mit dem titel
+de	skip	heißt
+de	skip	heißen
+de	skip	erstellt
+de	skip	erstellte
+de	skip	erstellten
+de	skip	gemacht
+de	skip	gemachte
+de	skip	gemachten
+de	skip	gespeichert
+de	skip	gespeicherte
+de	skip	gespeicherten
+de	skip	bearbeitet
+de	skip	bearbeitete
+de	skip	bearbeiteten
+de	skip	geändert
+de	skip	geänderte
+de	skip	geänderten
+de	skip	als
+de	skip	aufgenommen
+de	skip	aufgenommene
+de	skip	aufgenommenen
+de	skip	zeigt
+de	skip	anzeigen
+de	skip	öffne
+de	skip	öffnen
+de	skip	hol mir
+de	skip	hole mir
+de	skip	gib mir
+de	skip	suche nach
+de	skip	such nach
+de	skip	suchen nach
+de	skip	möchte
+de	skip	möchten
+de	skip	ich will
+de	skip	will ich
+de	skip	wir wollen
+de	skip	brauche
+de	skip	brauchen
+de	skip	benötige
+de	skip	hätte gern
+de	skip	hätte gerne
+de	skip	würde gern
+de	skip	würde gerne
+de	skip	kannst
+de	skip	kannst du
+de	skip	können sie
+de	skip	könntest du
+de	skip	könnten sie
+de	skip	kann ich
+de	skip	können wir
+de	skip	sehen
+de	skip	ansehen
+de	skip	anschauen
+de	skip	anzusehen
+de	skip	erstellter
+de	skip	erstelltes
+de	skip	gemachter
+de	skip	gemachtes
+de	skip	gespeicherter
+de	skip	gespeichertes
+de	skip	bearbeiteter
+de	skip	bearbeitetes
+de	skip	geänderter
+de	skip	geändertes
+de	skip	aufgenommener
+de	skip	aufgenommenes
+de	skip	geschossen
+de	skip	geschossene
+de	skip	geschossenen
+de	skip	geschossener
+de	skip	geschossenes
+de	skip	geschrieben
+de	skip	geschriebene
+de	skip	geschriebenen
+de	skip	geschriebener
+de	skip	geschriebenes
+de	skip	gescannt
+de	skip	gescannte
+de	skip	gescannten
+de	skip	gescannter
+de	skip	gescanntes
+de	skip	eingescannt
+de	skip	eingescannte
+de	skip	eingescannten
+de	skip	eingescannter
+de	skip	eingescanntes
+de	skip	heruntergeladen
+de	skip	heruntergeladene
+de	skip	heruntergeladenen
+de	skip	heruntergeladener
+de	skip	heruntergeladenes
+de	skip	empfangen
+de	skip	empfangene
+de	skip	empfangenen
+de	skip	empfangener
+de	skip	empfangenes
+de	skip	gesendet
+de	skip	gesendete
+de	skip	gesendeten
+de	skip	gesendeter
+de	skip	gesendetes
+de	skip	geschickt
+de	skip	geschickte
+de	skip	geschickten
+de	skip	geschickter
+de	skip	geschicktes
+de	skip	hinzugefügt
+de	skip	hinzugefügte
+de	skip	hinzugefügten
+de	skip	hinzugefügter
+de	skip	hinzugefügtes
+de	skip	gedreht
+de	skip	gedrehte
+de	skip	gedrehten
+de	skip	gedrehter
+de	skip	gedrehtes
+de	skip	gefilmt
+de	skip	gefilmte
+de	skip	gefilmten
+de	skip	gefilmter
+de	skip	gefilmtes
+de	skip	erhalten
+de	skip	erhaltene
+de	skip	erhaltenen
+de	skip	erhaltener
+de	skip	erhaltenes
+de	skip	bekommen
+de	skip	haben
+de	skip	worden
+de	skip	gemacht hat
+de	skip	erstellt hat
+de	skip	gespeichert hat
+de	skip	bearbeitet hat
+de	skip	geändert hat
+de	skip	aufgenommen hat
+de	skip	geschrieben hat
+de	skip	gescannt hat
+de	skip	heruntergeladen hat
+de	skip	gesendet hat
+de	skip	geschickt hat
+de	skip	hinzugefügt hat
+de	skip	wir
+de	skip	uns
+de	skip	unser
+de	skip	unsere
+de	skip	unseren
+de	skip	unserem
+de	skip	unserer
+de	skip	unseres
+de	skip	von mir
+de	skip	von uns
+de	skip	wer
+de	skip	während
+de	skip	innerhalb
+de	skip	binnen
+es	folder	carpeta
+es	folder	carpetas
+es	folder	directorio
+es	folder	directorios
+es	document	documento
+es	document	documentos
+es	document	doc
+es	document	docs
+es	document	documento de word
+es	document	documentos de word
+es	document	documento word
+es	document	documentos word
+es	document	archivo de word
+es	document	archivos de word
+es	document	archivo word
+es	document	archivos word
+es	document	fichero de word
+es	document	ficheros de word
+es	pdf	pdf
+es	pdf	pdfs
+es	pdf	documento pdf
+es	pdf	documentos pdf
+es	pdf	documento en pdf
+es	pdf	documentos en pdf
+es	spreadsheet	hoja de cálculo
+es	spreadsheet	hojas de cálculo
+es	spreadsheet	planilla
+es	spreadsheet	planillas
+es	spreadsheet	tabla
+es	spreadsheet	tablas
+es	spreadsheet	excel
+es	spreadsheet	hoja de excel
+es	spreadsheet	hojas de excel
+es	spreadsheet	tabla de excel
+es	spreadsheet	tablas de excel
+es	spreadsheet	planilla de excel
+es	spreadsheet	planillas de excel
+es	spreadsheet	documento de excel
+es	spreadsheet	documentos de excel
+es	presentation	presentación
+es	presentation	presentaciones
+es	presentation	diapositiva
+es	presentation	diapositivas
+es	presentation	powerpoint
+es	presentation	presentación de powerpoint
+es	presentation	presentaciones de powerpoint
+es	image	imagen
+es	image	imágenes
+es	image	foto
+es	image	fotos
+es	image	fotografía
+es	image	fotografías
+es	audio	audio
+es	audio	audios
+es	audio	música
+es	audio	canción
+es	audio	canciones
+es	audio	grabación de audio
+es	audio	grabaciones de audio
+es	audio	grabación de voz
+es	audio	grabaciones de voz
+es	audio	nota de voz
+es	audio	notas de voz
+es	video	video
+es	video	videos
+es	video	película
+es	video	películas
+es	video	film
+es	video	films
+es	archive	zip
+es	archive	archivo comprimido
+es	archive	archivos comprimidos
+es	archive	fichero comprimido
+es	archive	ficheros comprimidos
+es	archive	carpeta comprimida
+es	archive	carpetas comprimidas
+es	code	código
+es	code	código fuente
+es	code	códigos fuente
+es	today	hoy
+es	yesterday	ayer
+es	past_week	semana pasada
+es	past_week	pasada semana
+es	past_week	última semana
+es	past_week	semana anterior
+es	past_week	últimos 7 días
+es	past_week	últimos siete días
+es	last_month	mes pasado
+es	last_month	pasado mes
+es	last_month	último mes
+es	last_month	mes anterior
+es	month_1	enero
+es	month_1	mes de enero
+es	month_2	febrero
+es	month_2	mes de febrero
+es	month_3	marzo
+es	month_3	mes de marzo
+es	month_4	abril
+es	month_4	mes de abril
+es	month_5	mayo
+es	month_5	mes de mayo
+es	month_6	junio
+es	month_6	mes de junio
+es	month_7	julio
+es	month_7	mes de julio
+es	month_8	agosto
+es	month_8	mes de agosto
+es	month_9	septiembre
+es	month_9	mes de septiembre
+es	month_9	setiembre
+es	month_9	mes de setiembre
+es	month_10	octubre
+es	month_10	mes de octubre
+es	month_11	noviembre
+es	month_11	mes de noviembre
+es	month_12	diciembre
+es	month_12	mes de diciembre
+es	day_before_yesterday	anteayer
+es	day_before_yesterday	antes de ayer
+es	day_before_yesterday	antier
+es	this_week	esta semana
+es	this_week	semana actual
+es	this_week	semana en curso
+es	this_week	desde el principio de la semana
+es	this_week	desde el comienzo de la semana
+es	this_week	desde el inicio de la semana
+es	this_week	desde principios de semana
+es	this_month	este mes
+es	this_month	mes actual
+es	this_month	mes en curso
+es	this_month	desde el principio del mes
+es	this_month	desde el comienzo del mes
+es	this_month	desde el inicio del mes
+es	this_month	desde principios de mes
+es	this_year	este año
+es	this_year	año actual
+es	this_year	año en curso
+es	this_year	desde el principio del año
+es	this_year	desde el comienzo del año
+es	this_year	desde el inicio del año
+es	this_year	desde principios de año
+es	last_year	año pasado
+es	last_year	pasado año
+es	last_year	año anterior
+es	last_weekend	fin de semana pasado
+es	last_weekend	el fin de semana pasado
+es	last_weekend	del fin de semana pasado
+es	last_weekend	pasado fin de semana
+es	last_weekend	último fin de semana
+es	last_weekend	fin de semana anterior
+es	last_weekend	el fin de semana anterior
+es	last_weekend	del fin de semana anterior
+es	weekend	este fin de semana
+es	weekend	el fin de semana
+es	weekend	del fin de semana
+es	on_weekday_1	el lunes
+es	on_weekday_1	del lunes
+es	on_weekday_1	lunes pasado
+es	on_weekday_1	el lunes pasado
+es	on_weekday_1	del lunes pasado
+es	on_weekday_1	pasado lunes
+es	on_weekday_1	último lunes
+es	on_weekday_2	el martes
+es	on_weekday_2	del martes
+es	on_weekday_2	martes pasado
+es	on_weekday_2	el martes pasado
+es	on_weekday_2	del martes pasado
+es	on_weekday_2	pasado martes
+es	on_weekday_2	último martes
+es	on_weekday_3	el miércoles
+es	on_weekday_3	del miércoles
+es	on_weekday_3	miércoles pasado
+es	on_weekday_3	el miércoles pasado
+es	on_weekday_3	del miércoles pasado
+es	on_weekday_3	pasado miércoles
+es	on_weekday_3	último miércoles
+es	on_weekday_4	el jueves
+es	on_weekday_4	del jueves
+es	on_weekday_4	jueves pasado
+es	on_weekday_4	el jueves pasado
+es	on_weekday_4	del jueves pasado
+es	on_weekday_4	pasado jueves
+es	on_weekday_4	último jueves
+es	on_weekday_5	el viernes
+es	on_weekday_5	del viernes
+es	on_weekday_5	viernes pasado
+es	on_weekday_5	el viernes pasado
+es	on_weekday_5	del viernes pasado
+es	on_weekday_5	pasado viernes
+es	on_weekday_5	último viernes
+es	on_weekday_6	el sábado
+es	on_weekday_6	del sábado
+es	on_weekday_6	sábado pasado
+es	on_weekday_6	el sábado pasado
+es	on_weekday_6	del sábado pasado
+es	on_weekday_6	pasado sábado
+es	on_weekday_6	último sábado
+es	on_weekday_7	el domingo
+es	on_weekday_7	del domingo
+es	on_weekday_7	domingo pasado
+es	on_weekday_7	el domingo pasado
+es	on_weekday_7	del domingo pasado
+es	on_weekday_7	pasado domingo
+es	on_weekday_7	último domingo
+es	since_weekday_1	desde el lunes
+es	since_weekday_1	desde el lunes pasado
+es	since_weekday_1	desde el pasado lunes
+es	since_weekday_1	desde el último lunes
+es	since_weekday_2	desde el martes
+es	since_weekday_2	desde el martes pasado
+es	since_weekday_2	desde el pasado martes
+es	since_weekday_2	desde el último martes
+es	since_weekday_3	desde el miércoles
+es	since_weekday_3	desde el miércoles pasado
+es	since_weekday_3	desde el pasado miércoles
+es	since_weekday_3	desde el último miércoles
+es	since_weekday_4	desde el jueves
+es	since_weekday_4	desde el jueves pasado
+es	since_weekday_4	desde el pasado jueves
+es	since_weekday_4	desde el último jueves
+es	since_weekday_5	desde el viernes
+es	since_weekday_5	desde el viernes pasado
+es	since_weekday_5	desde el pasado viernes
+es	since_weekday_5	desde el último viernes
+es	since_weekday_6	desde el sábado
+es	since_weekday_6	desde el sábado pasado
+es	since_weekday_6	desde el pasado sábado
+es	since_weekday_6	desde el último sábado
+es	since_weekday_7	desde el domingo
+es	since_weekday_7	desde el domingo pasado
+es	since_weekday_7	desde el pasado domingo
+es	since_weekday_7	desde el último domingo
+es	days_ago	hace {n} día
+es	days_ago	hace {n} días
+es	days_ago	{n} días atrás
+es	last_days	últimos {n} días
+es	last_days	{n} últimos días
+es	last_days	los {n} últimos días
+es	last_weeks	últimas {n} semanas
+es	last_weeks	{n} últimas semanas
+es	last_weeks	las {n} últimas semanas
+es	last_months	últimos {n} meses
+es	last_months	{n} últimos meses
+es	last_months	los {n} últimos meses
+es	year	de {n}
+es	year	en {n}
+es	year	del {n}
+es	year	del año {n}
+es	year	en el año {n}
+es	name	antes de {n}
+es	name	después de {n}
+es	name	a partir de {n}
+es	name	antes del año {n}
+es	name	después del año {n}
+es	name	a partir del año {n}
+es	name	antes del {n}
+es	name	después del {n}
+es	name	luego de {n}
+es	name	luego del {n}
+es	name	luego del año {n}
+es	name	a partir del {n}
+es	name	de {n} en adelante
+es	name	del {n} en adelante
+es	name	del año {n} en adelante
+es	name	a más tardar en {n}
+es	skip	el
+es	skip	la
+es	skip	lo
+es	skip	los
+es	skip	las
+es	skip	un
+es	skip	una
+es	skip	unos
+es	skip	unas
+es	skip	de
+es	skip	del
+es	skip	desde
+es	skip	a
+es	skip	al
+es	skip	en
+es	skip	por
+es	skip	para
+es	skip	con
+es	skip	sobre
+es	skip	acerca de
+es	skip	acerca del
+es	skip	y
+es	skip	e
+es	skip	que
+es	skip	donde
+es	skip	es
+es	skip	fue
+es	skip	yo
+es	skip	me
+es	skip	mi
+es	skip	mis
+es	skip	todos
+es	skip	todas
+es	skip	archivo
+es	skip	archivos
+es	skip	fichero
+es	skip	ficheros
+es	skip	muestra
+es	skip	muéstrame
+es	skip	mostrar
+es	skip	mostrame
+es	skip	enseña
+es	skip	enséñame
+es	skip	encuentra
+es	skip	encuéntrame
+es	skip	encontrar
+es	skip	encontrame
+es	skip	busca
+es	skip	búscame
+es	skip	buscar
+es	skip	dame
+es	skip	por favor
+es	skip	llamado
+es	skip	llamada
+es	skip	llamados
+es	skip	llamadas
+es	skip	titulado
+es	skip	titulada
+es	skip	titulados
+es	skip	tituladas
+es	skip	se llama
+es	skip	se llaman
+es	skip	con el nombre
+es	skip	con nombre
+es	skip	que he
+es	skip	hecho
+es	skip	hecha
+es	skip	hechos
+es	skip	hechas
+es	skip	creado
+es	skip	creada
+es	skip	creados
+es	skip	creadas
+es	skip	creé
+es	skip	guardado
+es	skip	guardada
+es	skip	guardados
+es	skip	guardadas
+es	skip	guardé
+es	skip	editado
+es	skip	editada
+es	skip	editados
+es	skip	editadas
+es	skip	edité
+es	skip	modificado
+es	skip	modificada
+es	skip	modificados
+es	skip	modificadas
+es	skip	modifiqué
+es	skip	cambiado
+es	skip	cambiada
+es	skip	cambiados
+es	skip	cambiadas
+es	skip	quiero
+es	skip	ver
+es	skip	tomado
+es	skip	tomada
+es	skip	tomados
+es	skip	tomadas
+es	skip	tomé
+es	skip	grabado
+es	skip	grabada
+es	skip	grabados
+es	skip	grabadas
+es	skip	grabé
+es	skip	muestre
+es	skip	muéstreme
+es	skip	muéstranos
+es	skip	mostrarme
+es	skip	mostrarnos
+es	skip	enseñar
+es	skip	enseñarme
+es	skip	abre
+es	skip	abrir
+es	skip	abra
+es	skip	ábreme
+es	skip	listar
+es	skip	visualizar
+es	skip	encuentre
+es	skip	busco
+es	skip	busque
+es	skip	dónde está
+es	skip	dónde están
+es	skip	queremos
+es	skip	quisiera
+es	skip	me gustaría
+es	skip	nos gustaría
+es	skip	necesito
+es	skip	necesitamos
+es	skip	puedes
+es	skip	puede
+es	skip	puedo
+es	skip	podrías
+es	skip	podría
+es	skip	podés
+es	skip	mirar
+es	skip	sacado
+es	skip	sacada
+es	skip	sacados
+es	skip	sacadas
+es	skip	escrito
+es	skip	escrita
+es	skip	escritos
+es	skip	escritas
+es	skip	escaneado
+es	skip	escaneada
+es	skip	escaneados
+es	skip	escaneadas
+es	skip	descargado
+es	skip	descargada
+es	skip	descargados
+es	skip	descargadas
+es	skip	recibido
+es	skip	recibida
+es	skip	recibidos
+es	skip	recibidas
+es	skip	enviado
+es	skip	enviada
+es	skip	enviados
+es	skip	enviadas
+es	skip	añadido
+es	skip	añadida
+es	skip	añadidos
+es	skip	añadidas
+es	skip	agregado
+es	skip	agregada
+es	skip	agregados
+es	skip	agregadas
+es	skip	filmado
+es	skip	filmada
+es	skip	filmados
+es	skip	filmadas
+es	skip	hice
+es	skip	hicimos
+es	skip	creamos
+es	skip	guardamos
+es	skip	editamos
+es	skip	modificamos
+es	skip	cambié
+es	skip	cambiamos
+es	skip	tomamos
+es	skip	saqué
+es	skip	sacamos
+es	skip	grabamos
+es	skip	filmamos
+es	skip	escribí
+es	skip	escribimos
+es	skip	escaneé
+es	skip	escaneamos
+es	skip	descargué
+es	skip	descargamos
+es	skip	recibí
+es	skip	recibimos
+es	skip	envié
+es	skip	enviamos
+es	skip	me envió
+es	skip	nos envió
+es	skip	me enviaron
+es	skip	nos enviaron
+es	skip	me mandó
+es	skip	nos mandó
+es	skip	me mandaron
+es	skip	nos mandaron
+es	skip	mandé
+es	skip	añadí
+es	skip	añadimos
+es	skip	agregué
+es	skip	agregamos
+es	skip	hemos
+es	skip	me ha
+es	skip	nos ha
+es	skip	me han
+es	skip	nos han
+es	skip	fueron
+es	skip	nosotros
+es	skip	nos
+es	skip	nuestro
+es	skip	nuestra
+es	skip	nuestros
+es	skip	nuestras
+es	skip	mío
+es	skip	mía
+es	skip	míos
+es	skip	mías
+es	skip	quien
+es	skip	durante
+es	skip	dentro de
+fr	folder	dossier
+fr	folder	dossiers
+fr	folder	répertoire
+fr	folder	répertoires
+fr	document	document
+fr	document	documents
+fr	document	doc
+fr	document	docs
+fr	document	document word
+fr	document	documents word
+fr	document	fichier word
+fr	document	fichiers word
+fr	pdf	pdf
+fr	pdf	pdfs
+fr	pdf	document pdf
+fr	pdf	documents pdf
+fr	pdf	document en pdf
+fr	pdf	documents en pdf
+fr	spreadsheet	tableau
+fr	spreadsheet	tableaux
+fr	spreadsheet	tableur
+fr	spreadsheet	tableurs
+fr	spreadsheet	chiffrier
+fr	spreadsheet	chiffriers
+fr	spreadsheet	classeur
+fr	spreadsheet	classeurs
+fr	spreadsheet	feuille de calcul
+fr	spreadsheet	feuilles de calcul
+fr	spreadsheet	excel
+fr	spreadsheet	tableau excel
+fr	spreadsheet	tableaux excel
+fr	spreadsheet	feuille excel
+fr	spreadsheet	feuilles excel
+fr	spreadsheet	classeur excel
+fr	spreadsheet	classeurs excel
+fr	spreadsheet	document excel
+fr	spreadsheet	documents excel
+fr	presentation	présentation
+fr	presentation	présentations
+fr	presentation	diapositive
+fr	presentation	diapositives
+fr	presentation	diapo
+fr	presentation	diapos
+fr	presentation	diaporama
+fr	presentation	diaporamas
+fr	presentation	powerpoint
+fr	presentation	présentation powerpoint
+fr	presentation	présentations powerpoint
+fr	image	image
+fr	image	images
+fr	image	l'image
+fr	image	d'image
+fr	image	d'images
+fr	image	photo
+fr	image	photos
+fr	image	photographie
+fr	image	photographies
+fr	audio	audio
+fr	audio	audios
+fr	audio	l'audio
+fr	audio	musique
+fr	audio	musiques
+fr	audio	chanson
+fr	audio	chansons
+fr	audio	enregistrement audio
+fr	audio	enregistrements audio
+fr	audio	enregistrement vocal
+fr	audio	enregistrements vocaux
+fr	audio	mémo vocal
+fr	audio	mémos vocaux
+fr	video	vidéo
+fr	video	vidéos
+fr	video	film
+fr	video	films
+fr	archive	archive
+fr	archive	archives
+fr	archive	l'archive
+fr	archive	d'archive
+fr	archive	d'archives
+fr	archive	zip
+fr	archive	fichier compressé
+fr	archive	fichiers compressés
+fr	archive	dossier compressé
+fr	archive	dossiers compressés
+fr	code	code
+fr	code	codes
+fr	code	code source
+fr	code	codes source
+fr	today	aujourd'hui
+fr	today	d'aujourd'hui
+fr	yesterday	hier
+fr	yesterday	d'hier
+fr	past_week	semaine dernière
+fr	past_week	dernière semaine
+fr	past_week	semaine passée
+fr	past_week	semaine précédente
+fr	past_week	7 derniers jours
+fr	past_week	sept derniers jours
+fr	past_week	derniers 7 jours
+fr	past_week	derniers sept jours
+fr	last_month	mois dernier
+fr	last_month	dernier mois
+fr	last_month	mois passé
+fr	last_month	mois précédent
+fr	month_1	janvier
+fr	month_1	mois de janvier
+fr	month_2	février
+fr	month_2	mois de février
+fr	month_3	mars
+fr	month_3	mois de mars
+fr	month_4	avril
+fr	month_4	d'avril
+fr	month_4	mois d'avril
+fr	month_5	mai
+fr	month_5	mois de mai
+fr	month_6	juin
+fr	month_6	mois de juin
+fr	month_7	juillet
+fr	month_7	mois de juillet
+fr	month_8	août
+fr	month_8	d'août
+fr	month_8	mois d'août
+fr	month_9	septembre
+fr	month_9	mois de septembre
+fr	month_10	octobre
+fr	month_10	d'octobre
+fr	month_10	mois d'octobre
+fr	month_11	novembre
+fr	month_11	mois de novembre
+fr	month_12	décembre
+fr	month_12	mois de décembre
+fr	day_before_yesterday	avant-hier
+fr	day_before_yesterday	avant hier
+fr	day_before_yesterday	d'avant-hier
+fr	day_before_yesterday	d'avant hier
+fr	this_week	cette semaine
+fr	this_week	semaine en cours
+fr	this_week	depuis le début de la semaine
+fr	this_month	ce mois
+fr	this_month	ce mois-ci
+fr	this_month	mois en cours
+fr	this_month	depuis le début du mois
+fr	this_year	cette année
+fr	this_year	année en cours
+fr	this_year	depuis le début de l'année
+fr	last_year	année dernière
+fr	last_year	an dernier
+fr	last_year	année passée
+fr	last_year	an passé
+fr	last_year	année précédente
+fr	last_weekend	week-end dernier
+fr	last_weekend	week-end passé
+fr	last_weekend	week-end précédent
+fr	last_weekend	dernier week-end
+fr	last_weekend	du week-end dernier
+fr	last_weekend	du week-end passé
+fr	last_weekend	du week-end précédent
+fr	last_weekend	weekend dernier
+fr	last_weekend	weekend passé
+fr	last_weekend	weekend précédent
+fr	last_weekend	dernier weekend
+fr	last_weekend	du weekend dernier
+fr	last_weekend	du weekend passé
+fr	last_weekend	du weekend précédent
+fr	last_weekend	pendant le week-end dernier
+fr	last_weekend	pendant le week-end passé
+fr	last_weekend	pendant le week-end précédent
+fr	last_weekend	pendant le weekend dernier
+fr	last_weekend	pendant le weekend passé
+fr	last_weekend	pendant le weekend précédent
+fr	weekend	ce week-end
+fr	weekend	du week-end
+fr	weekend	pendant le week-end
+fr	weekend	ce weekend
+fr	weekend	du weekend
+fr	weekend	pendant le weekend
+fr	on_weekday_1	de lundi
+fr	on_weekday_1	lundi dernier
+fr	on_weekday_1	lundi passé
+fr	on_weekday_1	de lundi dernier
+fr	on_weekday_1	de lundi passé
+fr	on_weekday_2	de mardi
+fr	on_weekday_2	mardi dernier
+fr	on_weekday_2	mardi passé
+fr	on_weekday_2	de mardi dernier
+fr	on_weekday_2	de mardi passé
+fr	on_weekday_3	de mercredi
+fr	on_weekday_3	mercredi dernier
+fr	on_weekday_3	mercredi passé
+fr	on_weekday_3	de mercredi dernier
+fr	on_weekday_3	de mercredi passé
+fr	on_weekday_4	de jeudi
+fr	on_weekday_4	jeudi dernier
+fr	on_weekday_4	jeudi passé
+fr	on_weekday_4	de jeudi dernier
+fr	on_weekday_4	de jeudi passé
+fr	on_weekday_5	de vendredi
+fr	on_weekday_5	vendredi dernier
+fr	on_weekday_5	vendredi passé
+fr	on_weekday_5	de vendredi dernier
+fr	on_weekday_5	de vendredi passé
+fr	on_weekday_6	de samedi
+fr	on_weekday_6	samedi dernier
+fr	on_weekday_6	samedi passé
+fr	on_weekday_6	de samedi dernier
+fr	on_weekday_6	de samedi passé
+fr	on_weekday_7	de dimanche
+fr	on_weekday_7	dimanche dernier
+fr	on_weekday_7	dimanche passé
+fr	on_weekday_7	de dimanche dernier
+fr	on_weekday_7	de dimanche passé
+fr	since_weekday_1	depuis lundi
+fr	since_weekday_1	depuis lundi dernier
+fr	since_weekday_1	depuis lundi passé
+fr	since_weekday_2	depuis mardi
+fr	since_weekday_2	depuis mardi dernier
+fr	since_weekday_2	depuis mardi passé
+fr	since_weekday_3	depuis mercredi
+fr	since_weekday_3	depuis mercredi dernier
+fr	since_weekday_3	depuis mercredi passé
+fr	since_weekday_4	depuis jeudi
+fr	since_weekday_4	depuis jeudi dernier
+fr	since_weekday_4	depuis jeudi passé
+fr	since_weekday_5	depuis vendredi
+fr	since_weekday_5	depuis vendredi dernier
+fr	since_weekday_5	depuis vendredi passé
+fr	since_weekday_6	depuis samedi
+fr	since_weekday_6	depuis samedi dernier
+fr	since_weekday_6	depuis samedi passé
+fr	since_weekday_7	depuis dimanche
+fr	since_weekday_7	depuis dimanche dernier
+fr	since_weekday_7	depuis dimanche passé
+fr	days_ago	il y a {n} jour
+fr	days_ago	il y a {n} jours
+fr	last_days	{n} derniers jours
+fr	last_days	derniers {n} jours
+fr	last_days	ces {n} derniers jours
+fr	last_weeks	{n} dernières semaines
+fr	last_weeks	dernières {n} semaines
+fr	last_weeks	ces {n} dernières semaines
+fr	last_months	{n} derniers mois
+fr	last_months	derniers {n} mois
+fr	last_months	ces {n} derniers mois
+fr	year	de {n}
+fr	year	en {n}
+fr	year	de l'année {n}
+fr	year	de l'an {n}
+fr	year	dans l'année {n}
+fr	name	à partir de {n}
+fr	name	à partir de l'année {n}
+fr	name	à partir de l'an {n}
+fr	name	à compter de {n}
+fr	name	à compter de l'année {n}
+fr	name	à compter de l'an {n}
+fr	name	au-delà de {n}
+fr	name	au plus tard en {n}
+fr	skip	le
+fr	skip	la
+fr	skip	les
+fr	skip	un
+fr	skip	une
+fr	skip	des
+fr	skip	du
+fr	skip	d'
+fr	skip	l'
+fr	skip	qu'
+fr	skip	n'
+fr	skip	s'
+fr	skip	c'
+fr	skip	j'
+fr	skip	m'
+fr	skip	t'
+fr	skip	de
+fr	skip	au
+fr	skip	aux
+fr	skip	à
+fr	skip	en
+fr	skip	dans
+fr	skip	sur
+fr	skip	pour
+fr	skip	par
+fr	skip	avec
+fr	skip	depuis
+fr	skip	concernant
+fr	skip	à propos de
+fr	skip	à propos du
+fr	skip	à propos des
+fr	skip	à propos d'
+fr	skip	au sujet de
+fr	skip	au sujet du
+fr	skip	au sujet des
+fr	skip	au sujet d'
+fr	skip	et
+fr	skip	où
+fr	skip	que
+fr	skip	qui
+fr	skip	dont
+fr	skip	est
+fr	skip	sont
+fr	skip	était
+fr	skip	je
+fr	skip	j'ai
+fr	skip	moi
+fr	skip	mon
+fr	skip	ma
+fr	skip	mes
+fr	skip	tous
+fr	skip	toutes
+fr	skip	tout
+fr	skip	toute
+fr	skip	fichier
+fr	skip	fichiers
+fr	skip	montre
+fr	skip	montrer
+fr	skip	montre-moi
+fr	skip	affiche
+fr	skip	afficher
+fr	skip	affiche-moi
+fr	skip	trouve
+fr	skip	trouver
+fr	skip	trouve-moi
+fr	skip	cherche
+fr	skip	chercher
+fr	skip	cherche-moi
+fr	skip	recherche
+fr	skip	rechercher
+fr	skip	donne
+fr	skip	donne-moi
+fr	skip	s'il te plaît
+fr	skip	s'il vous plaît
+fr	skip	svp
+fr	skip	stp
+fr	skip	nommé
+fr	skip	nommée
+fr	skip	nommés
+fr	skip	nommées
+fr	skip	appelé
+fr	skip	appelée
+fr	skip	appelés
+fr	skip	appelées
+fr	skip	intitulé
+fr	skip	intitulée
+fr	skip	intitulés
+fr	skip	intitulées
+fr	skip	s'appelle
+fr	skip	s'appellent
+fr	skip	fait
+fr	skip	faite
+fr	skip	faits
+fr	skip	faites
+fr	skip	créé
+fr	skip	créée
+fr	skip	créés
+fr	skip	créées
+fr	skip	enregistré
+fr	skip	enregistrée
+fr	skip	enregistrés
+fr	skip	enregistrées
+fr	skip	sauvegardé
+fr	skip	sauvegardée
+fr	skip	sauvegardés
+fr	skip	sauvegardées
+fr	skip	modifié
+fr	skip	modifiée
+fr	skip	modifiés
+fr	skip	modifiées
+fr	skip	je veux
+fr	skip	voir
+fr	skip	pris
+fr	skip	prise
+fr	skip	prises
+fr	skip	montrez
+fr	skip	montrez-moi
+fr	skip	montre-nous
+fr	skip	affichez
+fr	skip	ouvre
+fr	skip	ouvrir
+fr	skip	ouvrez
+fr	skip	ouvre-moi
+fr	skip	lister
+fr	skip	donnez-moi
+fr	skip	trouvez
+fr	skip	trouvez-moi
+fr	skip	cherchez
+fr	skip	veux
+fr	skip	voudrais
+fr	skip	voudrions
+fr	skip	voulons
+fr	skip	aimerais
+fr	skip	aimerions
+fr	skip	besoin
+fr	skip	peux-tu
+fr	skip	peux tu
+fr	skip	tu peux
+fr	skip	pourrais-tu
+fr	skip	pourrais tu
+fr	skip	pouvez-vous
+fr	skip	pouvez vous
+fr	skip	vous pouvez
+fr	skip	pourriez-vous
+fr	skip	pourriez vous
+fr	skip	puis-je
+fr	skip	est-ce que
+fr	skip	regarder
+fr	skip	visualiser
+fr	skip	consulter
+fr	skip	écrit
+fr	skip	écrite
+fr	skip	écrits
+fr	skip	écrites
+fr	skip	numérisé
+fr	skip	numérisée
+fr	skip	numérisés
+fr	skip	numérisées
+fr	skip	scanné
+fr	skip	scannée
+fr	skip	scannés
+fr	skip	scannées
+fr	skip	téléchargé
+fr	skip	téléchargée
+fr	skip	téléchargés
+fr	skip	téléchargées
+fr	skip	envoyé
+fr	skip	envoyée
+fr	skip	envoyés
+fr	skip	envoyées
+fr	skip	ajouté
+fr	skip	ajoutée
+fr	skip	ajoutés
+fr	skip	ajoutées
+fr	skip	édité
+fr	skip	éditée
+fr	skip	édités
+fr	skip	éditées
+fr	skip	filmée
+fr	skip	filmées
+fr	skip	j'ai filmé
+fr	skip	j'ai filmés
+fr	skip	avons filmé
+fr	skip	avons filmés
+fr	skip	changée
+fr	skip	changées
+fr	skip	j'ai changé
+fr	skip	j'ai changés
+fr	skip	avons changé
+fr	skip	avons changés
+fr	skip	reçue
+fr	skip	reçues
+fr	skip	j'ai reçu
+fr	skip	j'ai reçus
+fr	skip	avons reçu
+fr	skip	avons reçus
+fr	skip	on a reçu
+fr	skip	on a reçus
+fr	skip	avons
+fr	skip	ont
+fr	skip	ont été
+fr	skip	a été
+fr	skip	étaient
+fr	skip	nous
+fr	skip	on
+fr	skip	notre
+fr	skip	nos
+fr	skip	à moi
+fr	skip	à nous
+fr	skip	durant
+fr	skip	pendant le
+fr	skip	pendant la
+fr	skip	pendant les
+fr	skip	au cours
+it	folder	cartella
+it	folder	cartelle
+it	folder	directory
+it	document	documento
+it	document	documenti
+it	document	doc
+it	document	docs
+it	document	documento word
+it	document	documenti word
+it	document	documento di word
+it	document	documenti di word
+it	document	file word
+it	document	file di word
+it	pdf	pdf
+it	pdf	documento pdf
+it	pdf	documenti pdf
+it	pdf	documento in pdf
+it	pdf	documenti in pdf
+it	spreadsheet	foglio di calcolo
+it	spreadsheet	fogli di calcolo
+it	spreadsheet	foglio elettronico
+it	spreadsheet	fogli elettronici
+it	spreadsheet	tabella
+it	spreadsheet	tabelle
+it	spreadsheet	excel
+it	spreadsheet	foglio excel
+it	spreadsheet	fogli excel
+it	spreadsheet	foglio di excel
+it	spreadsheet	fogli di excel
+it	spreadsheet	tabella excel
+it	spreadsheet	tabelle excel
+it	spreadsheet	documento excel
+it	spreadsheet	documenti excel
+it	presentation	presentazione
+it	presentation	presentazioni
+it	presentation	diapositiva
+it	presentation	diapositive
+it	presentation	slide
+it	presentation	slides
+it	presentation	powerpoint
+it	presentation	presentazione powerpoint
+it	presentation	presentazioni powerpoint
+it	image	immagine
+it	image	immagini
+it	image	l'immagine
+it	image	un'immagine
+it	image	dell'immagine
+it	image	foto
+it	image	fotografia
+it	image	fotografie
+it	audio	audio
+it	audio	l'audio
+it	audio	dell'audio
+it	audio	musica
+it	audio	musiche
+it	audio	canzone
+it	audio	canzoni
+it	audio	brano
+it	audio	brani
+it	audio	registrazione audio
+it	audio	registrazioni audio
+it	audio	registrazione vocale
+it	audio	registrazioni vocali
+it	audio	nota vocale
+it	audio	note vocali
+it	video	video
+it	video	film
+it	video	filmato
+it	video	filmati
+it	archive	archivio
+it	archive	archivi
+it	archive	l'archivio
+it	archive	dell'archivio
+it	archive	nell'archivio
+it	archive	zip
+it	archive	file compresso
+it	archive	file compressi
+it	archive	cartella compressa
+it	archive	cartelle compresse
+it	code	codice sorgente
+it	code	codici sorgente
+it	code	codice del programma
+it	today	oggi
+it	today	d'oggi
+it	today	odierno
+it	today	odierna
+it	today	odierni
+it	today	odierne
+it	yesterday	ieri
+it	past_week	settimana scorsa
+it	past_week	scorsa settimana
+it	past_week	ultima settimana
+it	past_week	l'ultima settimana
+it	past_week	dell'ultima settimana
+it	past_week	nell'ultima settimana
+it	past_week	dall'ultima settimana
+it	past_week	settimana passata
+it	past_week	settimana precedente
+it	past_week	ultimi 7 giorni
+it	past_week	ultimi sette giorni
+it	last_month	mese scorso
+it	last_month	scorso mese
+it	last_month	ultimo mese
+it	last_month	l'ultimo mese
+it	last_month	dell'ultimo mese
+it	last_month	nell'ultimo mese
+it	last_month	dall'ultimo mese
+it	last_month	mese passato
+it	last_month	mese precedente
+it	month_1	gennaio
+it	month_1	mese di gennaio
+it	month_2	febbraio
+it	month_2	mese di febbraio
+it	month_3	marzo
+it	month_3	mese di marzo
+it	month_4	aprile
+it	month_4	d'aprile
+it	month_4	mese d'aprile
+it	month_4	mese di aprile
+it	month_5	maggio
+it	month_5	mese di maggio
+it	month_6	giugno
+it	month_6	mese di giugno
+it	month_7	luglio
+it	month_7	mese di luglio
+it	month_8	agosto
+it	month_8	d'agosto
+it	month_8	mese d'agosto
+it	month_8	mese di agosto
+it	month_9	settembre
+it	month_9	mese di settembre
+it	month_10	ottobre
+it	month_10	d'ottobre
+it	month_10	mese d'ottobre
+it	month_10	mese di ottobre
+it	month_11	novembre
+it	month_11	mese di novembre
+it	month_12	dicembre
+it	month_12	mese di dicembre
+it	day_before_yesterday	altro ieri
+it	day_before_yesterday	l'altro ieri
+it	day_before_yesterday	altroieri
+it	day_before_yesterday	l'altroieri
+it	day_before_yesterday	ieri l'altro
+it	this_week	questa settimana
+it	this_week	settimana corrente
+it	this_week	settimana in corso
+it	this_week	dall'inizio della settimana
+it	this_month	questo mese
+it	this_month	mese corrente
+it	this_month	mese in corso
+it	this_month	dall'inizio del mese
+it	this_month	da inizio mese
+it	this_year	quest'anno
+it	this_year	anno corrente
+it	this_year	anno in corso
+it	this_year	dall'inizio dell'anno
+it	this_year	da inizio anno
+it	last_year	anno scorso
+it	last_year	scorso anno
+it	last_year	anno passato
+it	last_year	anno precedente
+it	last_weekend	fine settimana scorso
+it	last_weekend	scorso fine settimana
+it	last_weekend	fine settimana passato
+it	last_weekend	fine settimana precedente
+it	last_weekend	nel fine settimana scorso
+it	last_weekend	nel fine settimana passato
+it	last_weekend	nel fine settimana precedente
+it	last_weekend	del fine settimana scorso
+it	last_weekend	del fine settimana passato
+it	last_weekend	del fine settimana precedente
+it	last_weekend	weekend scorso
+it	last_weekend	scorso weekend
+it	last_weekend	weekend passato
+it	last_weekend	weekend precedente
+it	last_weekend	nel weekend scorso
+it	last_weekend	nel weekend passato
+it	last_weekend	nel weekend precedente
+it	last_weekend	del weekend scorso
+it	last_weekend	del weekend passato
+it	last_weekend	del weekend precedente
+it	weekend	questo fine settimana
+it	weekend	nel fine settimana
+it	weekend	del fine settimana
+it	weekend	questo weekend
+it	weekend	nel weekend
+it	weekend	del weekend
+it	on_weekday_1	lunedì scorso
+it	on_weekday_1	scorso lunedì
+it	on_weekday_1	lunedì passato
+it	on_weekday_1	di lunedì
+it	on_weekday_1	di lunedì scorso
+it	on_weekday_1	di lunedì passato
+it	on_weekday_2	martedì scorso
+it	on_weekday_2	scorso martedì
+it	on_weekday_2	martedì passato
+it	on_weekday_2	di martedì
+it	on_weekday_2	di martedì scorso
+it	on_weekday_2	di martedì passato
+it	on_weekday_3	mercoledì scorso
+it	on_weekday_3	scorso mercoledì
+it	on_weekday_3	mercoledì passato
+it	on_weekday_3	di mercoledì
+it	on_weekday_3	di mercoledì scorso
+it	on_weekday_3	di mercoledì passato
+it	on_weekday_4	giovedì scorso
+it	on_weekday_4	scorso giovedì
+it	on_weekday_4	giovedì passato
+it	on_weekday_4	di giovedì
+it	on_weekday_4	di giovedì scorso
+it	on_weekday_4	di giovedì passato
+it	on_weekday_5	venerdì scorso
+it	on_weekday_5	scorso venerdì
+it	on_weekday_5	venerdì passato
+it	on_weekday_5	di venerdì
+it	on_weekday_5	di venerdì scorso
+it	on_weekday_5	di venerdì passato
+it	on_weekday_6	sabato scorso
+it	on_weekday_6	scorso sabato
+it	on_weekday_6	sabato passato
+it	on_weekday_6	di sabato
+it	on_weekday_6	di sabato scorso
+it	on_weekday_6	di sabato passato
+it	on_weekday_7	domenica scorsa
+it	on_weekday_7	scorsa domenica
+it	on_weekday_7	domenica passata
+it	on_weekday_7	di domenica
+it	on_weekday_7	di domenica scorsa
+it	on_weekday_7	di domenica passata
+it	since_weekday_1	da lunedì
+it	since_weekday_1	da lunedì scorso
+it	since_weekday_1	da lunedì passato
+it	since_weekday_1	dallo scorso lunedì
+it	since_weekday_2	da martedì
+it	since_weekday_2	da martedì scorso
+it	since_weekday_2	da martedì passato
+it	since_weekday_2	dallo scorso martedì
+it	since_weekday_3	da mercoledì
+it	since_weekday_3	da mercoledì scorso
+it	since_weekday_3	da mercoledì passato
+it	since_weekday_3	dallo scorso mercoledì
+it	since_weekday_4	da giovedì
+it	since_weekday_4	da giovedì scorso
+it	since_weekday_4	da giovedì passato
+it	since_weekday_4	dallo scorso giovedì
+it	since_weekday_5	da venerdì
+it	since_weekday_5	da venerdì scorso
+it	since_weekday_5	da venerdì passato
+it	since_weekday_5	dallo scorso venerdì
+it	since_weekday_6	da sabato
+it	since_weekday_6	da sabato scorso
+it	since_weekday_6	da sabato passato
+it	since_weekday_6	dallo scorso sabato
+it	since_weekday_7	da domenica
+it	since_weekday_7	da domenica scorsa
+it	since_weekday_7	da domenica passata
+it	since_weekday_7	dalla scorsa domenica
+it	days_ago	{n} giorno fa
+it	days_ago	{n} giorni fa
+it	last_days	ultimi {n} giorni
+it	last_weeks	ultime {n} settimane
+it	last_months	ultimi {n} mesi
+it	year	del {n}
+it	year	nel {n}
+it	year	dell'anno {n}
+it	year	nell'anno {n}
+it	name	prima del {n}
+it	name	prima dell'anno {n}
+it	name	dopo del {n}
+it	name	al più tardi nel {n}
+it	skip	il
+it	skip	lo
+it	skip	la
+it	skip	i
+it	skip	gli
+it	skip	le
+it	skip	un
+it	skip	uno
+it	skip	una
+it	skip	di
+it	skip	del
+it	skip	dello
+it	skip	della
+it	skip	dei
+it	skip	degli
+it	skip	delle
+it	skip	da
+it	skip	dal
+it	skip	dallo
+it	skip	dalla
+it	skip	dai
+it	skip	dagli
+it	skip	dalle
+it	skip	in
+it	skip	nel
+it	skip	nello
+it	skip	nella
+it	skip	nei
+it	skip	negli
+it	skip	nelle
+it	skip	a
+it	skip	ad
+it	skip	al
+it	skip	allo
+it	skip	alla
+it	skip	agli
+it	skip	alle
+it	skip	su
+it	skip	sul
+it	skip	sullo
+it	skip	sulla
+it	skip	sui
+it	skip	sugli
+it	skip	sulle
+it	skip	d'
+it	skip	l'
+it	skip	un'
+it	skip	dell'
+it	skip	nell'
+it	skip	all'
+it	skip	sull'
+it	skip	dall'
+it	skip	quell'
+it	skip	quest'
+it	skip	c'
+it	skip	m'
+it	skip	s'
+it	skip	t'
+it	skip	v'
+it	skip	dov'
+it	skip	con
+it	skip	per
+it	skip	riguardo
+it	skip	riguardante
+it	skip	riguardanti
+it	skip	e
+it	skip	ed
+it	skip	che
+it	skip	dove
+it	skip	sono
+it	skip	mi
+it	skip	mio
+it	skip	mia
+it	skip	miei
+it	skip	mie
+it	skip	tutti
+it	skip	tutte
+it	skip	tutto
+it	skip	tutta
+it	skip	file
+it	skip	mostra
+it	skip	mostrami
+it	skip	mostrare
+it	skip	trova
+it	skip	trovami
+it	skip	trovare
+it	skip	cerca
+it	skip	cercami
+it	skip	cercare
+it	skip	dammi
+it	skip	per favore
+it	skip	per piacere
+it	skip	chiamato
+it	skip	chiamata
+it	skip	chiamati
+it	skip	chiamate
+it	skip	intitolato
+it	skip	intitolata
+it	skip	intitolati
+it	skip	intitolate
+it	skip	si chiama
+it	skip	si chiamano
+it	skip	di nome
+it	skip	dal nome
+it	skip	con nome
+it	skip	con il nome
+it	skip	che ho
+it	skip	fatto
+it	skip	fatta
+it	skip	fatti
+it	skip	fatte
+it	skip	creato
+it	skip	creata
+it	skip	creati
+it	skip	create
+it	skip	salvato
+it	skip	salvata
+it	skip	salvati
+it	skip	salvate
+it	skip	modificato
+it	skip	modificata
+it	skip	modificati
+it	skip	modificate
+it	skip	cambiato
+it	skip	cambiata
+it	skip	cambiati
+it	skip	cambiate
+it	skip	voglio
+it	skip	vorrei
+it	skip	vedere
+it	skip	scattato
+it	skip	scattata
+it	skip	scattati
+it	skip	scattate
+it	skip	mostrarmi
+it	skip	mostratemi
+it	skip	mostraci
+it	skip	fammi
+it	skip	fai vedere
+it	skip	apri
+it	skip	aprire
+it	skip	aprimi
+it	skip	elenca
+it	skip	elencare
+it	skip	visualizza
+it	skip	visualizzare
+it	skip	trovarmi
+it	skip	cerco
+it	skip	sto cercando
+it	skip	si trova
+it	skip	si trovano
+it	skip	vogliamo
+it	skip	vorremmo
+it	skip	ho bisogno
+it	skip	bisogno
+it	skip	mi serve
+it	skip	mi servono
+it	skip	puoi
+it	skip	può
+it	skip	potresti
+it	skip	potrebbe
+it	skip	posso
+it	skip	guardare
+it	skip	guarda
+it	skip	registrato
+it	skip	registrata
+it	skip	registrati
+it	skip	registrate
+it	skip	scritto
+it	skip	scritta
+it	skip	scritti
+it	skip	scritte
+it	skip	scansionato
+it	skip	scansionata
+it	skip	scansionati
+it	skip	scansionate
+it	skip	scannerizzato
+it	skip	scannerizzata
+it	skip	scannerizzati
+it	skip	scannerizzate
+it	skip	scaricato
+it	skip	scaricata
+it	skip	scaricati
+it	skip	scaricate
+it	skip	inviato
+it	skip	inviata
+it	skip	inviati
+it	skip	inviate
+it	skip	aggiunto
+it	skip	aggiunta
+it	skip	aggiunti
+it	skip	aggiunte
+it	skip	girato
+it	skip	girata
+it	skip	girati
+it	skip	girate
+it	skip	ricevuto
+it	skip	ricevuti
+it	skip	che ho ricevuta
+it	skip	che ho ricevute
+it	skip	abbiamo ricevuta
+it	skip	abbiamo ricevute
+it	skip	abbiamo
+it	skip	mi ha
+it	skip	ci ha
+it	skip	mi hanno
+it	skip	ci hanno
+it	skip	mi ha mandato
+it	skip	che ho mandato
+it	skip	è stato
+it	skip	è stata
+it	skip	sono stati
+it	skip	sono state
+it	skip	io
+it	skip	noi
+it	skip	nostro
+it	skip	nostra
+it	skip	nostri
+it	skip	nostre
+it	skip	chi
+it	skip	durante
+it	skip	nel corso
+ja	folder	フォルダ
+ja	folder	フォルダを
+ja	folder	フォルダー
+ja	folder	フォルダーを
+ja	folder	ディレクトリ
+ja	folder	ディレクトリを
+ja	document	文書
+ja	document	文書を
+ja	document	書類
+ja	document	書類を
+ja	document	ドキュメント
+ja	document	ドキュメントを
+ja	document	資料
+ja	document	資料を
+ja	document	ワード
+ja	document	ワードを
+ja	document	ワード文書
+ja	document	ワード文書を
+ja	document	word文書
+ja	document	word文書を
+ja	document	wordファイル
+ja	document	wordファイルを
+ja	document	ワードファイル
+ja	document	ワードファイルを
+ja	pdf	pdf
+ja	pdf	pdfを
+ja	pdf	ｐｄｆ
+ja	pdf	ｐｄｆを
+ja	pdf	pdfファイル
+ja	pdf	pdfファイルを
+ja	pdf	pdf文書
+ja	pdf	pdf文書を
+ja	pdf	ピーディーエフ
+ja	pdf	ピーディーエフを
+ja	spreadsheet	スプレッドシート
+ja	spreadsheet	スプレッドシートを
+ja	spreadsheet	表計算
+ja	spreadsheet	表計算を
+ja	spreadsheet	表
+ja	spreadsheet	表を
+ja	spreadsheet	エクセル
+ja	spreadsheet	エクセルを
+ja	spreadsheet	excel
+ja	spreadsheet	excelを
+ja	spreadsheet	エクセルファイル
+ja	spreadsheet	エクセルファイルを
+ja	spreadsheet	excelファイル
+ja	spreadsheet	excelファイルを
+ja	presentation	プレゼンテーション
+ja	presentation	プレゼンテーションを
+ja	presentation	プレゼン
+ja	presentation	プレゼンを
+ja	presentation	プレゼン資料
+ja	presentation	プレゼン資料を
+ja	presentation	スライド
+ja	presentation	スライドを
+ja	presentation	スライドショー
+ja	presentation	スライドショーを
+ja	presentation	パワーポイント
+ja	presentation	パワーポイントを
+ja	presentation	パワポ
+ja	presentation	パワポを
+ja	presentation	powerpoint
+ja	presentation	powerpointを
+ja	image	画像
+ja	image	画像を
+ja	image	写真
+ja	image	写真を
+ja	image	イメージ
+ja	image	イメージを
+ja	image	ピクチャ
+ja	image	ピクチャを
+ja	image	画像ファイル
+ja	image	画像ファイルを
+ja	audio	音声
+ja	audio	音声を
+ja	audio	音楽
+ja	audio	音楽を
+ja	audio	オーディオ
+ja	audio	オーディオを
+ja	audio	曲
+ja	audio	曲を
+ja	audio	歌
+ja	audio	歌を
+ja	audio	録音
+ja	audio	録音を
+ja	audio	音声ファイル
+ja	audio	音声ファイルを
+ja	audio	音楽ファイル
+ja	audio	音楽ファイルを
+ja	video	動画
+ja	video	動画を
+ja	video	ビデオ
+ja	video	ビデオを
+ja	video	映像
+ja	video	映像を
+ja	video	映画
+ja	video	映画を
+ja	video	ムービー
+ja	video	ムービーを
+ja	video	動画ファイル
+ja	video	動画ファイルを
+ja	video	ビデオファイル
+ja	video	ビデオファイルを
+ja	archive	アーカイブ
+ja	archive	アーカイブを
+ja	archive	書庫
+ja	archive	書庫を
+ja	archive	圧縮ファイル
+ja	archive	圧縮ファイルを
+ja	archive	zip
+ja	archive	zipを
+ja	archive	ｚｉｐ
+ja	archive	ｚｉｐを
+ja	archive	zipファイル
+ja	archive	zipファイルを
+ja	code	コード
+ja	code	コードを
+ja	code	ソースコード
+ja	code	ソースコードを
+ja	code	プログラムコード
+ja	code	プログラムコードを
+ja	today	今日
+ja	today	今日の
+ja	today	きょう
+ja	today	きょうの
+ja	today	本日
+ja	today	本日の
+ja	yesterday	昨日
+ja	yesterday	昨日の
+ja	yesterday	きのう
+ja	yesterday	きのうの
+ja	past_week	先週
+ja	past_week	先週の
+ja	past_week	せんしゅう
+ja	past_week	せんしゅうの
+ja	past_week	前週
+ja	past_week	前週の
+ja	past_week	過去7日間
+ja	past_week	過去7日間の
+ja	past_week	過去７日間
+ja	past_week	過去７日間の
+ja	past_week	過去七日間
+ja	past_week	過去七日間の
+ja	past_week	過去1週間
+ja	past_week	過去1週間の
+ja	past_week	過去１週間
+ja	past_week	過去１週間の
+ja	past_week	過去一週間
+ja	past_week	過去一週間の
+ja	past_week	この1週間
+ja	past_week	この1週間の
+ja	past_week	この１週間
+ja	past_week	この１週間の
+ja	past_week	この一週間
+ja	past_week	この一週間の
+ja	past_week	ここ1週間
+ja	past_week	ここ1週間の
+ja	past_week	ここ１週間
+ja	past_week	ここ１週間の
+ja	past_week	ここ一週間
+ja	past_week	ここ一週間の
+ja	past_week	直近7日間
+ja	past_week	直近7日間の
+ja	past_week	直近1週間
+ja	past_week	直近1週間の
+ja	last_month	先月
+ja	last_month	先月の
+ja	last_month	せんげつ
+ja	last_month	せんげつの
+ja	last_month	前月
+ja	last_month	前月の
+ja	month_1	1月
+ja	month_1	1月の
+ja	month_1	１月
+ja	month_1	１月の
+ja	month_1	一月
+ja	month_1	一月の
+ja	month_2	2月
+ja	month_2	2月の
+ja	month_2	２月
+ja	month_2	２月の
+ja	month_2	二月
+ja	month_2	二月の
+ja	month_3	3月
+ja	month_3	3月の
+ja	month_3	３月
+ja	month_3	３月の
+ja	month_3	三月
+ja	month_3	三月の
+ja	month_4	4月
+ja	month_4	4月の
+ja	month_4	４月
+ja	month_4	４月の
+ja	month_4	四月
+ja	month_4	四月の
+ja	month_5	5月
+ja	month_5	5月の
+ja	month_5	５月
+ja	month_5	５月の
+ja	month_5	五月
+ja	month_5	五月の
+ja	month_6	6月
+ja	month_6	6月の
+ja	month_6	６月
+ja	month_6	６月の
+ja	month_6	六月
+ja	month_6	六月の
+ja	month_7	7月
+ja	month_7	7月の
+ja	month_7	７月
+ja	month_7	７月の
+ja	month_7	七月
+ja	month_7	七月の
+ja	month_8	8月
+ja	month_8	8月の
+ja	month_8	８月
+ja	month_8	８月の
+ja	month_8	八月
+ja	month_8	八月の
+ja	month_9	9月
+ja	month_9	9月の
+ja	month_9	９月
+ja	month_9	９月の
+ja	month_9	九月
+ja	month_9	九月の
+ja	month_10	10月
+ja	month_10	10月の
+ja	month_10	１０月
+ja	month_10	１０月の
+ja	month_10	十月
+ja	month_10	十月の
+ja	month_11	11月
+ja	month_11	11月の
+ja	month_11	１１月
+ja	month_11	１１月の
+ja	month_11	十一月
+ja	month_11	十一月の
+ja	month_12	12月
+ja	month_12	12月の
+ja	month_12	１２月
+ja	month_12	１２月の
+ja	month_12	十二月
+ja	month_12	十二月の
+ja	day_before_yesterday	一昨日
+ja	day_before_yesterday	一昨日の
+ja	day_before_yesterday	おととい
+ja	day_before_yesterday	おとといの
+ja	this_week	今週
+ja	this_week	今週の
+ja	this_week	こんしゅう
+ja	this_week	こんしゅうの
+ja	this_week	週の初めから
+ja	this_week	週の初めからの
+ja	this_week	週初めから
+ja	this_week	週初めからの
+ja	this_month	今月
+ja	this_month	今月の
+ja	this_month	こんげつ
+ja	this_month	こんげつの
+ja	this_month	月の初めから
+ja	this_month	月の初めからの
+ja	this_month	月初めから
+ja	this_month	月初めからの
+ja	this_month	月初から
+ja	this_month	月初からの
+ja	this_year	今年
+ja	this_year	今年の
+ja	this_year	ことし
+ja	this_year	ことしの
+ja	this_year	年の初めから
+ja	this_year	年の初めからの
+ja	this_year	年初めから
+ja	this_year	年初めからの
+ja	this_year	年初から
+ja	this_year	年初からの
+ja	last_year	去年
+ja	last_year	去年の
+ja	last_year	きょねん
+ja	last_year	きょねんの
+ja	last_year	昨年
+ja	last_year	昨年の
+ja	last_year	さくねん
+ja	last_year	さくねんの
+ja	last_weekend	先週末
+ja	last_weekend	先週末の
+ja	last_weekend	先週の週末
+ja	last_weekend	先週の週末の
+ja	weekend	今週末
+ja	weekend	今週末の
+ja	weekend	この週末
+ja	weekend	この週末の
+ja	weekend	週末に
+ja	on_weekday_1	月曜日に
+ja	on_weekday_1	月曜に
+ja	on_weekday_1	この前の月曜日
+ja	on_weekday_1	この前の月曜日の
+ja	on_weekday_1	この前の月曜
+ja	on_weekday_1	この前の月曜の
+ja	on_weekday_1	前の月曜日
+ja	on_weekday_1	前の月曜日の
+ja	on_weekday_2	火曜日に
+ja	on_weekday_2	火曜に
+ja	on_weekday_2	この前の火曜日
+ja	on_weekday_2	この前の火曜日の
+ja	on_weekday_2	この前の火曜
+ja	on_weekday_2	この前の火曜の
+ja	on_weekday_2	前の火曜日
+ja	on_weekday_2	前の火曜日の
+ja	on_weekday_3	水曜日に
+ja	on_weekday_3	水曜に
+ja	on_weekday_3	この前の水曜日
+ja	on_weekday_3	この前の水曜日の
+ja	on_weekday_3	この前の水曜
+ja	on_weekday_3	この前の水曜の
+ja	on_weekday_3	前の水曜日
+ja	on_weekday_3	前の水曜日の
+ja	on_weekday_4	木曜日に
+ja	on_weekday_4	木曜に
+ja	on_weekday_4	この前の木曜日
+ja	on_weekday_4	この前の木曜日の
+ja	on_weekday_4	この前の木曜
+ja	on_weekday_4	この前の木曜の
+ja	on_weekday_4	前の木曜日
+ja	on_weekday_4	前の木曜日の
+ja	on_weekday_5	金曜日に
+ja	on_weekday_5	金曜に
+ja	on_weekday_5	この前の金曜日
+ja	on_weekday_5	この前の金曜日の
+ja	on_weekday_5	この前の金曜
+ja	on_weekday_5	この前の金曜の
+ja	on_weekday_5	前の金曜日
+ja	on_weekday_5	前の金曜日の
+ja	on_weekday_6	土曜日に
+ja	on_weekday_6	土曜に
+ja	on_weekday_6	この前の土曜日
+ja	on_weekday_6	この前の土曜日の
+ja	on_weekday_6	この前の土曜
+ja	on_weekday_6	この前の土曜の
+ja	on_weekday_6	前の土曜日
+ja	on_weekday_6	前の土曜日の
+ja	on_weekday_7	日曜日に
+ja	on_weekday_7	日曜に
+ja	on_weekday_7	この前の日曜日
+ja	on_weekday_7	この前の日曜日の
+ja	on_weekday_7	この前の日曜
+ja	on_weekday_7	この前の日曜の
+ja	on_weekday_7	前の日曜日
+ja	on_weekday_7	前の日曜日の
+ja	since_weekday_1	月曜日から
+ja	since_weekday_1	月曜日からの
+ja	since_weekday_1	月曜から
+ja	since_weekday_1	月曜からの
+ja	since_weekday_1	月曜日以降
+ja	since_weekday_1	月曜日以降の
+ja	since_weekday_2	火曜日から
+ja	since_weekday_2	火曜日からの
+ja	since_weekday_2	火曜から
+ja	since_weekday_2	火曜からの
+ja	since_weekday_2	火曜日以降
+ja	since_weekday_2	火曜日以降の
+ja	since_weekday_3	水曜日から
+ja	since_weekday_3	水曜日からの
+ja	since_weekday_3	水曜から
+ja	since_weekday_3	水曜からの
+ja	since_weekday_3	水曜日以降
+ja	since_weekday_3	水曜日以降の
+ja	since_weekday_4	木曜日から
+ja	since_weekday_4	木曜日からの
+ja	since_weekday_4	木曜から
+ja	since_weekday_4	木曜からの
+ja	since_weekday_4	木曜日以降
+ja	since_weekday_4	木曜日以降の
+ja	since_weekday_5	金曜日から
+ja	since_weekday_5	金曜日からの
+ja	since_weekday_5	金曜から
+ja	since_weekday_5	金曜からの
+ja	since_weekday_5	金曜日以降
+ja	since_weekday_5	金曜日以降の
+ja	since_weekday_6	土曜日から
+ja	since_weekday_6	土曜日からの
+ja	since_weekday_6	土曜から
+ja	since_weekday_6	土曜からの
+ja	since_weekday_6	土曜日以降
+ja	since_weekday_6	土曜日以降の
+ja	since_weekday_7	日曜日から
+ja	since_weekday_7	日曜日からの
+ja	since_weekday_7	日曜から
+ja	since_weekday_7	日曜からの
+ja	since_weekday_7	日曜日以降
+ja	since_weekday_7	日曜日以降の
+ja	days_ago	{n}日前
+ja	days_ago	{n}日前の
+ja	days_ago	{n}日前に
+ja	last_days	過去{n}日間
+ja	last_days	過去{n}日間の
+ja	last_days	直近{n}日間
+ja	last_days	直近{n}日間の
+ja	last_days	この{n}日間
+ja	last_days	この{n}日間の
+ja	last_days	ここ{n}日間
+ja	last_days	ここ{n}日間の
+ja	last_weeks	過去{n}週間
+ja	last_weeks	過去{n}週間の
+ja	last_weeks	直近{n}週間
+ja	last_weeks	直近{n}週間の
+ja	last_weeks	この{n}週間
+ja	last_weeks	この{n}週間の
+ja	last_weeks	ここ{n}週間
+ja	last_weeks	ここ{n}週間の
+ja	last_months	過去{n}か月
+ja	last_months	過去{n}か月の
+ja	last_months	過去{n}か月間
+ja	last_months	過去{n}か月間の
+ja	last_months	過去{n}ヶ月
+ja	last_months	過去{n}ヶ月の
+ja	last_months	過去{n}ヶ月間
+ja	last_months	過去{n}ヶ月間の
+ja	last_months	過去{n}カ月
+ja	last_months	過去{n}カ月の
+ja	last_months	過去{n}カ月間
+ja	last_months	過去{n}カ月間の
+ja	last_months	直近{n}か月
+ja	last_months	直近{n}か月の
+ja	last_months	直近{n}か月間
+ja	last_months	直近{n}か月間の
+ja	last_months	直近{n}ヶ月
+ja	last_months	直近{n}ヶ月の
+ja	last_months	直近{n}ヶ月間
+ja	last_months	直近{n}ヶ月間の
+ja	last_months	直近{n}カ月
+ja	last_months	直近{n}カ月の
+ja	last_months	直近{n}カ月間
+ja	last_months	直近{n}カ月間の
+ja	last_months	この{n}か月
+ja	last_months	この{n}か月の
+ja	last_months	この{n}か月間
+ja	last_months	この{n}か月間の
+ja	last_months	この{n}ヶ月
+ja	last_months	この{n}ヶ月の
+ja	last_months	この{n}ヶ月間
+ja	last_months	この{n}ヶ月間の
+ja	last_months	この{n}カ月
+ja	last_months	この{n}カ月の
+ja	last_months	この{n}カ月間
+ja	last_months	この{n}カ月間の
+ja	last_months	ここ{n}か月
+ja	last_months	ここ{n}か月の
+ja	last_months	ここ{n}か月間
+ja	last_months	ここ{n}か月間の
+ja	last_months	ここ{n}ヶ月
+ja	last_months	ここ{n}ヶ月の
+ja	last_months	ここ{n}ヶ月間
+ja	last_months	ここ{n}ヶ月間の
+ja	last_months	ここ{n}カ月
+ja	last_months	ここ{n}カ月の
+ja	last_months	ここ{n}カ月間
+ja	last_months	ここ{n}カ月間の
+ja	year	{n}年
+ja	year	{n}年の
+ja	year	{n}年に
+ja	name	{n}年 以前
+ja	name	{n}年 以前の
+ja	name	{n}年 以降
+ja	name	{n}年 以降の
+ja	name	{n}年 以後
+ja	name	{n}年 以後の
+ja	name	{n}年 より前
+ja	name	{n}年 より前の
+ja	name	{n}年 より後
+ja	name	{n}年 より後の
+ja	name	{n}年 まで
+ja	name	{n}年 までの
+ja	name	{n}年 までに
+ja	name	{n}年 から
+ja	name	{n}年 からの
+ja	skip	の
+ja	skip	を
+ja	skip	に
+ja	skip	は
+ja	skip	が
+ja	skip	で
+ja	skip	と
+ja	skip	も
+ja	skip	や
+ja	skip	へ
+ja	skip	から
+ja	skip	まで
+ja	skip	という
+ja	skip	という名前
+ja	skip	という名前の
+ja	skip	名前
+ja	skip	名前の
+ja	skip	について
+ja	skip	についての
+ja	skip	に関する
+ja	skip	私
+ja	skip	私の
+ja	skip	全部
+ja	skip	全部の
+ja	skip	全て
+ja	skip	全ての
+ja	skip	すべて
+ja	skip	すべての
+ja	skip	ファイル
+ja	skip	ファイルを
+ja	skip	ファイルの
+ja	skip	見せて
+ja	skip	表示
+ja	skip	表示して
+ja	skip	探して
+ja	skip	探す
+ja	skip	検索
+ja	skip	検索して
+ja	skip	見つけて
+ja	skip	ください
+ja	skip	下さい
+ja	skip	お願い
+ja	skip	お願いします
+ja	skip	ある
+ja	skip	した
+ja	skip	作った
+ja	skip	作成した
+ja	skip	作成された
+ja	skip	保存した
+ja	skip	保存された
+ja	skip	編集した
+ja	skip	編集された
+ja	skip	変更した
+ja	skip	変更された
+ja	skip	更新した
+ja	skip	更新された
+ja	skip	見せてください
+ja	skip	見せて下さい
+ja	skip	表示する
+ja	skip	表示してください
+ja	skip	表示して下さい
+ja	skip	一覧表示して
+ja	skip	開いて
+ja	skip	開く
+ja	skip	開いてください
+ja	skip	開いて下さい
+ja	skip	出して
+ja	skip	出してください
+ja	skip	探してください
+ja	skip	探して下さい
+ja	skip	探しています
+ja	skip	検索する
+ja	skip	検索してください
+ja	skip	見つける
+ja	skip	見つけてください
+ja	skip	どこ
+ja	skip	どこに
+ja	skip	どこですか
+ja	skip	どこにありますか
+ja	skip	見たい
+ja	skip	見たいです
+ja	skip	開きたい
+ja	skip	探したい
+ja	skip	欲しい
+ja	skip	欲しいです
+ja	skip	ほしい
+ja	skip	ほしいです
+ja	skip	必要
+ja	skip	必要です
+ja	skip	見せてくれる
+ja	skip	見せてくれますか
+ja	skip	見せてもらえますか
+ja	skip	開いてくれますか
+ja	skip	探してくれますか
+ja	skip	見る
+ja	skip	閲覧する
+ja	skip	確認したい
+ja	skip	撮った
+ja	skip	撮影した
+ja	skip	撮影された
+ja	skip	作られた
+ja	skip	書いた
+ja	skip	書かれた
+ja	skip	変えた
+ja	skip	修正した
+ja	skip	録音した
+ja	skip	録画した
+ja	skip	記録した
+ja	skip	スキャンした
+ja	skip	スキャンされた
+ja	skip	ダウンロードした
+ja	skip	ダウンロードされた
+ja	skip	受け取った
+ja	skip	受信した
+ja	skip	もらった
+ja	skip	送った
+ja	skip	送信した
+ja	skip	送られた
+ja	skip	送られてきた
+ja	skip	送ってくれた
+ja	skip	追加した
+ja	skip	追加された
+ja	skip	私が
+ja	skip	私は
+ja	skip	僕
+ja	skip	僕が
+ja	skip	僕の
+ja	skip	自分
+ja	skip	自分が
+ja	skip	自分の
+ja	skip	私たち
+ja	skip	私たちが
+ja	skip	私たちの
+ja	skip	誰が
+ja	skip	間
+ja	skip	間に
+ja	skip	の間
+ja	skip	の間に
+ja	skip	以内
+ja	skip	以内に
+ja	skip	以内の
+ja	skip	ファイルが
+ja	skip	ファイルは
+pt	folder	pasta
+pt	folder	pastas
+pt	folder	diretório
+pt	folder	diretórios
+pt	document	documento
+pt	document	documentos
+pt	document	doc
+pt	document	docs
+pt	document	documento do word
+pt	document	documentos do word
+pt	document	documento word
+pt	document	documentos word
+pt	document	arquivo do word
+pt	document	arquivos do word
+pt	document	arquivo word
+pt	document	arquivos word
+pt	pdf	pdf
+pt	pdf	pdfs
+pt	pdf	documento pdf
+pt	pdf	documentos pdf
+pt	pdf	documento em pdf
+pt	pdf	documentos em pdf
+pt	spreadsheet	planilha
+pt	spreadsheet	planilhas
+pt	spreadsheet	tabela
+pt	spreadsheet	tabelas
+pt	spreadsheet	folha de cálculo
+pt	spreadsheet	folhas de cálculo
+pt	spreadsheet	excel
+pt	spreadsheet	planilha do excel
+pt	spreadsheet	planilhas do excel
+pt	spreadsheet	planilha excel
+pt	spreadsheet	planilhas excel
+pt	spreadsheet	planilha de excel
+pt	spreadsheet	planilhas de excel
+pt	spreadsheet	tabela do excel
+pt	spreadsheet	tabelas do excel
+pt	spreadsheet	documento do excel
+pt	spreadsheet	documentos do excel
+pt	presentation	apresentação
+pt	presentation	apresentações
+pt	presentation	slide
+pt	presentation	slides
+pt	presentation	powerpoint
+pt	presentation	apresentação do powerpoint
+pt	presentation	apresentações do powerpoint
+pt	presentation	apresentação de slides
+pt	presentation	apresentações de slides
+pt	image	imagem
+pt	image	imagens
+pt	image	foto
+pt	image	fotos
+pt	image	fotografia
+pt	image	fotografias
+pt	audio	áudio
+pt	audio	áudios
+pt	audio	música
+pt	audio	músicas
+pt	audio	canção
+pt	audio	canções
+pt	audio	gravação de áudio
+pt	audio	gravações de áudio
+pt	audio	gravação de voz
+pt	audio	gravações de voz
+pt	audio	mensagem de voz
+pt	audio	mensagens de voz
+pt	video	vídeo
+pt	video	vídeos
+pt	video	filme
+pt	video	filmes
+pt	archive	zip
+pt	archive	arquivo compactado
+pt	archive	arquivos compactados
+pt	archive	arquivo zipado
+pt	archive	arquivos zipados
+pt	archive	pasta compactada
+pt	archive	pastas compactadas
+pt	archive	pasta zipada
+pt	archive	pastas zipadas
+pt	code	código
+pt	code	código-fonte
+pt	code	códigos-fonte
+pt	code	código fonte
+pt	code	códigos fonte
+pt	today	hoje
+pt	yesterday	ontem
+pt	past_week	semana passada
+pt	past_week	última semana
+pt	past_week	semana anterior
+pt	past_week	últimos 7 dias
+pt	past_week	últimos sete dias
+pt	last_month	mês passado
+pt	last_month	último mês
+pt	last_month	mês anterior
+pt	month_1	janeiro
+pt	month_1	mês de janeiro
+pt	month_2	fevereiro
+pt	month_2	mês de fevereiro
+pt	month_3	março
+pt	month_3	mês de março
+pt	month_4	abril
+pt	month_4	mês de abril
+pt	month_5	maio
+pt	month_5	mês de maio
+pt	month_6	junho
+pt	month_6	mês de junho
+pt	month_7	julho
+pt	month_7	mês de julho
+pt	month_8	agosto
+pt	month_8	mês de agosto
+pt	month_9	setembro
+pt	month_9	mês de setembro
+pt	month_10	outubro
+pt	month_10	mês de outubro
+pt	month_11	novembro
+pt	month_11	mês de novembro
+pt	month_12	dezembro
+pt	month_12	mês de dezembro
+pt	day_before_yesterday	anteontem
+pt	day_before_yesterday	antes de ontem
+pt	this_week	esta semana
+pt	this_week	desta semana
+pt	this_week	nesta semana
+pt	this_week	essa semana
+pt	this_week	dessa semana
+pt	this_week	nessa semana
+pt	this_week	semana atual
+pt	this_week	semana em curso
+pt	this_week	desde o início da semana
+pt	this_week	desde o começo da semana
+pt	this_month	este mês
+pt	this_month	deste mês
+pt	this_month	neste mês
+pt	this_month	esse mês
+pt	this_month	desse mês
+pt	this_month	nesse mês
+pt	this_month	mês atual
+pt	this_month	mês em curso
+pt	this_month	desde o início do mês
+pt	this_month	desde o começo do mês
+pt	this_year	este ano
+pt	this_year	deste ano
+pt	this_year	neste ano
+pt	this_year	esse ano
+pt	this_year	desse ano
+pt	this_year	nesse ano
+pt	this_year	ano atual
+pt	this_year	ano em curso
+pt	this_year	desde o início do ano
+pt	this_year	desde o começo do ano
+pt	last_year	ano passado
+pt	last_year	passado ano
+pt	last_year	ano anterior
+pt	last_weekend	fim de semana passado
+pt	last_weekend	último fim de semana
+pt	last_weekend	passado fim de semana
+pt	last_weekend	fim de semana anterior
+pt	last_weekend	no fim de semana passado
+pt	last_weekend	no fim de semana anterior
+pt	last_weekend	do fim de semana passado
+pt	last_weekend	do fim de semana anterior
+pt	last_weekend	final de semana passado
+pt	last_weekend	último final de semana
+pt	last_weekend	passado final de semana
+pt	last_weekend	final de semana anterior
+pt	last_weekend	no final de semana passado
+pt	last_weekend	no final de semana anterior
+pt	last_weekend	do final de semana passado
+pt	last_weekend	do final de semana anterior
+pt	weekend	este fim de semana
+pt	weekend	deste fim de semana
+pt	weekend	neste fim de semana
+pt	weekend	esse fim de semana
+pt	weekend	desse fim de semana
+pt	weekend	nesse fim de semana
+pt	weekend	no fim de semana
+pt	weekend	do fim de semana
+pt	weekend	este final de semana
+pt	weekend	deste final de semana
+pt	weekend	neste final de semana
+pt	weekend	esse final de semana
+pt	weekend	desse final de semana
+pt	weekend	nesse final de semana
+pt	weekend	no final de semana
+pt	weekend	do final de semana
+pt	on_weekday_1	na segunda-feira
+pt	on_weekday_1	da segunda-feira
+pt	on_weekday_1	de segunda-feira
+pt	on_weekday_1	segunda-feira passada
+pt	on_weekday_1	passada segunda-feira
+pt	on_weekday_1	última segunda-feira
+pt	on_weekday_1	na segunda-feira passada
+pt	on_weekday_1	da segunda-feira passada
+pt	on_weekday_1	de segunda-feira passada
+pt	on_weekday_2	na terça-feira
+pt	on_weekday_2	da terça-feira
+pt	on_weekday_2	de terça-feira
+pt	on_weekday_2	terça-feira passada
+pt	on_weekday_2	passada terça-feira
+pt	on_weekday_2	última terça-feira
+pt	on_weekday_2	na terça-feira passada
+pt	on_weekday_2	da terça-feira passada
+pt	on_weekday_2	de terça-feira passada
+pt	on_weekday_2	na terça
+pt	on_weekday_2	terça passada
+pt	on_weekday_2	na terça passada
+pt	on_weekday_3	na quarta-feira
+pt	on_weekday_3	da quarta-feira
+pt	on_weekday_3	de quarta-feira
+pt	on_weekday_3	quarta-feira passada
+pt	on_weekday_3	passada quarta-feira
+pt	on_weekday_3	última quarta-feira
+pt	on_weekday_3	na quarta-feira passada
+pt	on_weekday_3	da quarta-feira passada
+pt	on_weekday_3	de quarta-feira passada
+pt	on_weekday_4	na quinta-feira
+pt	on_weekday_4	da quinta-feira
+pt	on_weekday_4	de quinta-feira
+pt	on_weekday_4	quinta-feira passada
+pt	on_weekday_4	passada quinta-feira
+pt	on_weekday_4	última quinta-feira
+pt	on_weekday_4	na quinta-feira passada
+pt	on_weekday_4	da quinta-feira passada
+pt	on_weekday_4	de quinta-feira passada
+pt	on_weekday_5	na sexta-feira
+pt	on_weekday_5	da sexta-feira
+pt	on_weekday_5	de sexta-feira
+pt	on_weekday_5	sexta-feira passada
+pt	on_weekday_5	passada sexta-feira
+pt	on_weekday_5	última sexta-feira
+pt	on_weekday_5	na sexta-feira passada
+pt	on_weekday_5	da sexta-feira passada
+pt	on_weekday_5	de sexta-feira passada
+pt	on_weekday_5	sexta passada
+pt	on_weekday_6	no sábado
+pt	on_weekday_6	do sábado
+pt	on_weekday_6	de sábado
+pt	on_weekday_6	sábado passado
+pt	on_weekday_6	passado sábado
+pt	on_weekday_6	último sábado
+pt	on_weekday_6	no sábado passado
+pt	on_weekday_6	do sábado passado
+pt	on_weekday_6	de sábado passado
+pt	on_weekday_7	no domingo
+pt	on_weekday_7	do domingo
+pt	on_weekday_7	de domingo
+pt	on_weekday_7	domingo passado
+pt	on_weekday_7	passado domingo
+pt	on_weekday_7	último domingo
+pt	on_weekday_7	no domingo passado
+pt	on_weekday_7	do domingo passado
+pt	on_weekday_7	de domingo passado
+pt	since_weekday_1	desde segunda-feira
+pt	since_weekday_1	desde a segunda-feira
+pt	since_weekday_1	desde segunda-feira passada
+pt	since_weekday_1	desde a segunda-feira passada
+pt	since_weekday_1	desde a última segunda-feira
+pt	since_weekday_1	desde a passada segunda-feira
+pt	since_weekday_2	desde terça-feira
+pt	since_weekday_2	desde a terça-feira
+pt	since_weekday_2	desde terça-feira passada
+pt	since_weekday_2	desde a terça-feira passada
+pt	since_weekday_2	desde a última terça-feira
+pt	since_weekday_2	desde a passada terça-feira
+pt	since_weekday_2	desde terça
+pt	since_weekday_2	desde a terça
+pt	since_weekday_2	desde terça passada
+pt	since_weekday_2	desde a terça passada
+pt	since_weekday_2	desde a última terça
+pt	since_weekday_2	desde a passada terça
+pt	since_weekday_3	desde quarta-feira
+pt	since_weekday_3	desde a quarta-feira
+pt	since_weekday_3	desde quarta-feira passada
+pt	since_weekday_3	desde a quarta-feira passada
+pt	since_weekday_3	desde a última quarta-feira
+pt	since_weekday_3	desde a passada quarta-feira
+pt	since_weekday_4	desde quinta-feira
+pt	since_weekday_4	desde a quinta-feira
+pt	since_weekday_4	desde quinta-feira passada
+pt	since_weekday_4	desde a quinta-feira passada
+pt	since_weekday_4	desde a última quinta-feira
+pt	since_weekday_4	desde a passada quinta-feira
+pt	since_weekday_5	desde sexta-feira
+pt	since_weekday_5	desde a sexta-feira
+pt	since_weekday_5	desde sexta-feira passada
+pt	since_weekday_5	desde a sexta-feira passada
+pt	since_weekday_5	desde a última sexta-feira
+pt	since_weekday_5	desde a passada sexta-feira
+pt	since_weekday_5	desde sexta
+pt	since_weekday_5	desde a sexta
+pt	since_weekday_5	desde sexta passada
+pt	since_weekday_5	desde a sexta passada
+pt	since_weekday_5	desde a última sexta
+pt	since_weekday_5	desde a passada sexta
+pt	since_weekday_6	desde sábado
+pt	since_weekday_6	desde o sábado
+pt	since_weekday_6	desde sábado passado
+pt	since_weekday_6	desde o sábado passado
+pt	since_weekday_6	desde o último sábado
+pt	since_weekday_6	desde o passado sábado
+pt	since_weekday_7	desde domingo
+pt	since_weekday_7	desde o domingo
+pt	since_weekday_7	desde domingo passado
+pt	since_weekday_7	desde o domingo passado
+pt	since_weekday_7	desde o último domingo
+pt	since_weekday_7	desde o passado domingo
+pt	days_ago	há {n} dia
+pt	days_ago	há {n} dias
+pt	days_ago	há {n} dias atrás
+pt	days_ago	faz {n} dias
+pt	days_ago	{n} dias atrás
+pt	last_days	últimos {n} dias
+pt	last_weeks	últimas {n} semanas
+pt	last_months	últimos {n} meses
+pt	year	de {n}
+pt	year	em {n}
+pt	year	do ano {n}
+pt	year	no ano {n}
+pt	year	do ano de {n}
+pt	year	no ano de {n}
+pt	name	antes de {n}
+pt	name	depois de {n}
+pt	name	a partir de {n}
+pt	name	antes do ano {n}
+pt	name	depois do ano {n}
+pt	name	antes do ano de {n}
+pt	name	depois do ano de {n}
+pt	name	dos últimos dias
+pt	name	dos últimos meses
+pt	name	a partir do ano {n}
+pt	name	a partir do ano de {n}
+pt	name	após o ano de {n}
+pt	name	até o ano de {n}
+pt	name	até ao ano de {n}
+pt	name	desde o ano de {n}
+pt	name	para o ano de {n}
+pt	name	anterior ao ano de {n}
+pt	name	anteriores ao ano de {n}
+pt	name	posterior ao ano de {n}
+pt	name	posteriores ao ano de {n}
+pt	name	de {n} em diante
+pt	name	do ano {n} em diante
+pt	name	do ano de {n} em diante
+pt	name	de {n} para cá
+pt	name	o mais tardar em {n}
+pt	skip	o
+pt	skip	a
+pt	skip	os
+pt	skip	as
+pt	skip	um
+pt	skip	uma
+pt	skip	uns
+pt	skip	umas
+pt	skip	de
+pt	skip	do
+pt	skip	da
+pt	skip	dos
+pt	skip	das
+pt	skip	desde
+pt	skip	em
+pt	skip	no
+pt	skip	na
+pt	skip	nos
+pt	skip	nas
+pt	skip	num
+pt	skip	numa
+pt	skip	ao
+pt	skip	aos
+pt	skip	com
+pt	skip	por
+pt	skip	pelo
+pt	skip	pela
+pt	skip	pelos
+pt	skip	pelas
+pt	skip	para
+pt	skip	pra
+pt	skip	sobre
+pt	skip	e
+pt	skip	que
+pt	skip	onde
+pt	skip	são
+pt	skip	foi
+pt	skip	foram
+pt	skip	eu
+pt	skip	me
+pt	skip	meu
+pt	skip	minha
+pt	skip	meus
+pt	skip	minhas
+pt	skip	todos
+pt	skip	todas
+pt	skip	arquivo
+pt	skip	arquivos
+pt	skip	ficheiro
+pt	skip	ficheiros
+pt	skip	mostra
+pt	skip	mostre
+pt	skip	mostrar
+pt	skip	mostre-me
+pt	skip	encontra
+pt	skip	encontre
+pt	skip	encontrar
+pt	skip	ache
+pt	skip	achar
+pt	skip	busca
+pt	skip	busque
+pt	skip	buscar
+pt	skip	procura
+pt	skip	procure
+pt	skip	procurar
+pt	skip	pesquise
+pt	skip	pesquisar
+pt	skip	por favor
+pt	skip	chamado
+pt	skip	chamada
+pt	skip	chamados
+pt	skip	chamadas
+pt	skip	intitulado
+pt	skip	intitulada
+pt	skip	intitulados
+pt	skip	intituladas
+pt	skip	se chama
+pt	skip	se chamam
+pt	skip	com o nome
+pt	skip	com nome
+pt	skip	feito
+pt	skip	feita
+pt	skip	feitos
+pt	skip	feitas
+pt	skip	criado
+pt	skip	criada
+pt	skip	criados
+pt	skip	criadas
+pt	skip	criei
+pt	skip	salvo
+pt	skip	salva
+pt	skip	salvos
+pt	skip	salvas
+pt	skip	salvei
+pt	skip	editado
+pt	skip	editada
+pt	skip	editados
+pt	skip	editadas
+pt	skip	editei
+pt	skip	modificado
+pt	skip	modificada
+pt	skip	modificados
+pt	skip	modificadas
+pt	skip	alterado
+pt	skip	alterada
+pt	skip	alterados
+pt	skip	alteradas
+pt	skip	quero
+pt	skip	ver
+pt	skip	tirado
+pt	skip	tirada
+pt	skip	tirados
+pt	skip	tiradas
+pt	skip	tirei
+pt	skip	gravado
+pt	skip	gravada
+pt	skip	gravados
+pt	skip	gravadas
+pt	skip	gravei
+pt	skip	mostra-me
+pt	skip	mostrar-me
+pt	skip	mostre-nos
+pt	skip	abre
+pt	skip	abra
+pt	skip	abrir
+pt	skip	exibe
+pt	skip	exiba
+pt	skip	exibir
+pt	skip	listar
+pt	skip	visualizar
+pt	skip	dá-me
+pt	skip	dê-me
+pt	skip	encontra-me
+pt	skip	encontre-me
+pt	skip	procuro
+pt	skip	procurando
+pt	skip	estou procurando
+pt	skip	estou à procura
+pt	skip	onde está
+pt	skip	onde estão
+pt	skip	queremos
+pt	skip	queria
+pt	skip	gostaria
+pt	skip	gostaríamos
+pt	skip	gostava
+pt	skip	preciso
+pt	skip	precisamos
+pt	skip	pode
+pt	skip	podes
+pt	skip	poderia
+pt	skip	você
+pt	skip	posso
+pt	skip	olhar
+pt	skip	veja
+pt	skip	guardado
+pt	skip	guardada
+pt	skip	guardados
+pt	skip	guardadas
+pt	skip	filmado
+pt	skip	filmada
+pt	skip	filmados
+pt	skip	filmadas
+pt	skip	escrito
+pt	skip	escrita
+pt	skip	escritos
+pt	skip	escritas
+pt	skip	digitalizado
+pt	skip	digitalizada
+pt	skip	digitalizados
+pt	skip	digitalizadas
+pt	skip	escaneado
+pt	skip	escaneada
+pt	skip	escaneados
+pt	skip	escaneadas
+pt	skip	baixado
+pt	skip	baixada
+pt	skip	baixados
+pt	skip	baixadas
+pt	skip	descarregado
+pt	skip	descarregada
+pt	skip	descarregados
+pt	skip	descarregadas
+pt	skip	recebido
+pt	skip	recebida
+pt	skip	recebidos
+pt	skip	recebidas
+pt	skip	enviado
+pt	skip	enviada
+pt	skip	enviados
+pt	skip	enviadas
+pt	skip	adicionado
+pt	skip	adicionada
+pt	skip	adicionados
+pt	skip	adicionadas
+pt	skip	fiz
+pt	skip	fizemos
+pt	skip	criamos
+pt	skip	salvamos
+pt	skip	guardei
+pt	skip	guardamos
+pt	skip	editamos
+pt	skip	modifiquei
+pt	skip	modificamos
+pt	skip	alterei
+pt	skip	alteramos
+pt	skip	tiramos
+pt	skip	gravamos
+pt	skip	filmei
+pt	skip	filmamos
+pt	skip	escrevi
+pt	skip	escrevemos
+pt	skip	digitalizei
+pt	skip	digitalizamos
+pt	skip	escaneei
+pt	skip	baixei
+pt	skip	baixamos
+pt	skip	descarreguei
+pt	skip	descarregamos
+pt	skip	recebi
+pt	skip	recebemos
+pt	skip	enviei
+pt	skip	enviamos
+pt	skip	enviou
+pt	skip	enviaram
+pt	skip	mandou
+pt	skip	mandaram
+pt	skip	adicionei
+pt	skip	adicionamos
+pt	skip	nosso
+pt	skip	nossa
+pt	skip	nossos
+pt	skip	nossas
+pt	skip	quem
+pt	skip	durante
+pt	skip	dentro de
+pt	skip	ao longo
+tr	folder	klasör
+tr	folder	klasörler
+tr	folder	klasörü
+tr	folder	klasörleri
+tr	folder	klasörüm
+tr	folder	klasörlerim
+tr	folder	klasörde
+tr	folder	klasördeki
+tr	folder	klasörden
+tr	folder	dizin
+tr	folder	dizinler
+tr	folder	dizini
+tr	folder	dizinleri
+tr	folder	klasörünü
+tr	folder	klasörlerini
+tr	folder	klasörlerimi
+tr	folder	klasörlerimizi
+tr	folder	dizinini
+tr	folder	dizinlerini
+tr	document	belge
+tr	document	belgeler
+tr	document	belgeyi
+tr	document	belgeleri
+tr	document	belgesi
+tr	document	belgem
+tr	document	belgelerim
+tr	document	belgelerimi
+tr	document	doküman
+tr	document	dokümanlar
+tr	document	dokümanı
+tr	document	dokümanları
+tr	document	evrak
+tr	document	evraklar
+tr	document	evrakı
+tr	document	evrakları
+tr	document	word belgesi
+tr	document	word belgeleri
+tr	document	word dosyası
+tr	document	word dosyaları
+tr	document	belgesini
+tr	document	belgelerini
+tr	document	belgelerimiz
+tr	document	belgelerimizi
+tr	document	dokümanını
+tr	document	dokümanlarını
+tr	document	dokümanlarım
+tr	document	dokümanlarımı
+tr	document	evrakını
+tr	document	evraklarını
+tr	document	word belgesini
+tr	document	word belgelerini
+tr	document	word dosyasını
+tr	document	word dosyalarını
+tr	pdf	pdf
+tr	pdf	pdf'i
+tr	pdf	pdf'ler
+tr	pdf	pdf'leri
+tr	pdf	pdf'lerim
+tr	pdf	pdf'lerimi
+tr	pdf	pdfler
+tr	pdf	pdfleri
+tr	pdf	pdf belgesi
+tr	pdf	pdf belgeleri
+tr	pdf	pdf'ini
+tr	pdf	pdf'lerini
+tr	pdf	pdflerini
+tr	pdf	pdf belgesini
+tr	pdf	pdf belgelerini
+tr	spreadsheet	tablo
+tr	spreadsheet	tablolar
+tr	spreadsheet	tabloyu
+tr	spreadsheet	tabloları
+tr	spreadsheet	tablosu
+tr	spreadsheet	e-tablo
+tr	spreadsheet	e-tablolar
+tr	spreadsheet	e-tabloyu
+tr	spreadsheet	e-tabloları
+tr	spreadsheet	elektronik tablo
+tr	spreadsheet	elektronik tablolar
+tr	spreadsheet	elektronik tabloyu
+tr	spreadsheet	elektronik tabloları
+tr	spreadsheet	hesap tablosu
+tr	spreadsheet	hesap tabloları
+tr	spreadsheet	excel
+tr	spreadsheet	excel'i
+tr	spreadsheet	excel'ler
+tr	spreadsheet	excel'leri
+tr	spreadsheet	excel tablosu
+tr	spreadsheet	excel tabloları
+tr	spreadsheet	tablosunu
+tr	spreadsheet	tablolarını
+tr	spreadsheet	tablolarım
+tr	spreadsheet	tablolarımı
+tr	spreadsheet	tablolarımızı
+tr	spreadsheet	e-tablosunu
+tr	spreadsheet	e-tablolarını
+tr	spreadsheet	elektronik tablosunu
+tr	spreadsheet	elektronik tablolarını
+tr	spreadsheet	hesap tablosunu
+tr	spreadsheet	hesap tablolarını
+tr	spreadsheet	excel'ini
+tr	spreadsheet	excel'lerini
+tr	spreadsheet	excel tablosunu
+tr	spreadsheet	excel tablolarını
+tr	presentation	sunum
+tr	presentation	sunumlar
+tr	presentation	sunumu
+tr	presentation	sunumları
+tr	presentation	sunumlarım
+tr	presentation	sunumlarımı
+tr	presentation	sunu
+tr	presentation	sunular
+tr	presentation	slayt
+tr	presentation	slaytlar
+tr	presentation	slaytı
+tr	presentation	slaytları
+tr	presentation	slayt gösterisi
+tr	presentation	slayt gösterileri
+tr	presentation	powerpoint
+tr	presentation	powerpoint sunumu
+tr	presentation	powerpoint sunumları
+tr	presentation	sunumunu
+tr	presentation	sunumlarını
+tr	presentation	sunumlarımız
+tr	presentation	sunumlarımızı
+tr	presentation	sunuyu
+tr	presentation	sunuları
+tr	presentation	sunularını
+tr	presentation	slaytını
+tr	presentation	slaytlarını
+tr	presentation	slayt gösterisini
+tr	presentation	slayt gösterilerini
+tr	presentation	powerpoint sunumunu
+tr	presentation	powerpoint sunumlarını
+tr	image	resim
+tr	image	resimler
+tr	image	resimleri
+tr	image	resimlerim
+tr	image	resimlerimi
+tr	image	foto
+tr	image	fotolar
+tr	image	fotoları
+tr	image	fotoğraf
+tr	image	fotoğraflar
+tr	image	fotoğrafı
+tr	image	fotoğrafları
+tr	image	fotoğraflarım
+tr	image	fotoğraflarımı
+tr	image	görsel
+tr	image	görseller
+tr	image	görseli
+tr	image	görselleri
+tr	image	görüntü
+tr	image	görüntüler
+tr	image	görüntüleri
+tr	image	resmini
+tr	image	resimlerini
+tr	image	resimlerimiz
+tr	image	resimlerimizi
+tr	image	fotoyu
+tr	image	fotosunu
+tr	image	fotolarını
+tr	image	fotoğrafını
+tr	image	fotoğraflarını
+tr	image	fotoğraflarımız
+tr	image	fotoğraflarımızı
+tr	image	görselini
+tr	image	görsellerini
+tr	image	görüntüsünü
+tr	image	görüntülerini
+tr	audio	müzik
+tr	audio	müzikler
+tr	audio	müziği
+tr	audio	müzikleri
+tr	audio	müziklerim
+tr	audio	müziklerimi
+tr	audio	şarkı
+tr	audio	şarkılar
+tr	audio	şarkıyı
+tr	audio	şarkıları
+tr	audio	şarkılarım
+tr	audio	şarkılarımı
+tr	audio	ses dosyası
+tr	audio	ses dosyaları
+tr	audio	ses kaydı
+tr	audio	ses kayıtları
+tr	audio	ses kayıtlarım
+tr	audio	müziğini
+tr	audio	müziklerini
+tr	audio	şarkısını
+tr	audio	şarkılarını
+tr	audio	ses dosyasını
+tr	audio	ses dosyalarını
+tr	audio	ses kaydını
+tr	audio	ses kayıtlarını
+tr	video	video
+tr	video	videolar
+tr	video	videoyu
+tr	video	videoları
+tr	video	videosu
+tr	video	videolarım
+tr	video	videolarımı
+tr	video	film
+tr	video	filmler
+tr	video	filmi
+tr	video	filmleri
+tr	video	video kaydı
+tr	video	video kayıtları
+tr	video	videosunu
+tr	video	videolarını
+tr	video	videolarımız
+tr	video	videolarımızı
+tr	video	filmini
+tr	video	filmlerini
+tr	video	video kaydını
+tr	video	video kayıtlarını
+tr	archive	arşiv
+tr	archive	arşivler
+tr	archive	arşivi
+tr	archive	arşivleri
+tr	archive	zip
+tr	archive	sıkıştırılmış dosya
+tr	archive	sıkıştırılmış dosyalar
+tr	archive	sıkıştırılmış dosyayı
+tr	archive	sıkıştırılmış dosyaları
+tr	archive	sıkıştırılmış klasör
+tr	archive	sıkıştırılmış klasörler
+tr	archive	arşivini
+tr	archive	arşivlerini
+tr	archive	sıkıştırılmış dosyasını
+tr	archive	sıkıştırılmış dosyalarını
+tr	archive	sıkıştırılmış klasörü
+tr	archive	sıkıştırılmış klasörleri
+tr	code	kod
+tr	code	kodlar
+tr	code	kodu
+tr	code	kodları
+tr	code	kodlarım
+tr	code	kaynak kod
+tr	code	kaynak kodu
+tr	code	kaynak kodlar
+tr	code	kaynak kodları
+tr	code	kodunu
+tr	code	kodlarını
+tr	code	kaynak kodunu
+tr	code	kaynak kodlarını
+tr	today	bugün
+tr	today	bugünkü
+tr	today	bugünden
+tr	today	bugünün
+tr	yesterday	dün
+tr	yesterday	dünkü
+tr	yesterday	dünden
+tr	yesterday	dünün
+tr	past_week	geçen hafta
+tr	past_week	geçen haftaki
+tr	past_week	geçen haftadan
+tr	past_week	geçen haftanın
+tr	past_week	geçtiğimiz hafta
+tr	past_week	geçtiğimiz haftaki
+tr	past_week	geçtiğimiz haftadan
+tr	past_week	geçtiğimiz haftanın
+tr	past_week	önceki hafta
+tr	past_week	önceki haftaki
+tr	past_week	önceki haftadan
+tr	past_week	önceki haftanın
+tr	past_week	son hafta
+tr	past_week	son haftaki
+tr	past_week	son haftanın
+tr	past_week	son bir hafta
+tr	past_week	son bir haftadaki
+tr	past_week	son bir haftanın
+tr	past_week	son 7 gün
+tr	past_week	son 7 günde
+tr	past_week	son 7 gündeki
+tr	past_week	son 7 günden
+tr	past_week	son 7 günün
+tr	past_week	son yedi gün
+tr	past_week	son yedi günde
+tr	past_week	son yedi gündeki
+tr	past_week	son yedi günden
+tr	past_week	son yedi günün
+tr	last_month	geçen ay
+tr	last_month	geçen ayki
+tr	last_month	geçen aydan
+tr	last_month	geçen ayın
+tr	last_month	geçtiğimiz ay
+tr	last_month	geçtiğimiz ayki
+tr	last_month	geçtiğimiz aydan
+tr	last_month	geçtiğimiz ayın
+tr	last_month	önceki ay
+tr	last_month	önceki ayki
+tr	last_month	önceki aydan
+tr	last_month	önceki ayın
+tr	month_1	ocak
+tr	month_1	ocakta
+tr	month_1	ocaktan
+tr	month_1	ocaktaki
+tr	month_1	ocak ayı
+tr	month_1	ocak ayında
+tr	month_1	ocak ayından
+tr	month_1	ocak ayındaki
+tr	month_1	ocak ayının
+tr	month_2	şubat
+tr	month_2	şubatta
+tr	month_2	şubattan
+tr	month_2	şubattaki
+tr	month_2	şubat ayı
+tr	month_2	şubat ayında
+tr	month_2	şubat ayından
+tr	month_2	şubat ayındaki
+tr	month_2	şubat ayının
+tr	month_3	mart
+tr	month_3	martta
+tr	month_3	marttan
+tr	month_3	marttaki
+tr	month_3	mart ayı
+tr	month_3	mart ayında
+tr	month_3	mart ayından
+tr	month_3	mart ayındaki
+tr	month_3	mart ayının
+tr	month_4	nisan
+tr	month_4	nisanda
+tr	month_4	nisandan
+tr	month_4	nisandaki
+tr	month_4	nisan ayı
+tr	month_4	nisan ayında
+tr	month_4	nisan ayından
+tr	month_4	nisan ayındaki
+tr	month_4	nisan ayının
+tr	month_5	mayıs
+tr	month_5	mayısta
+tr	month_5	mayıstan
+tr	month_5	mayıstaki
+tr	month_5	mayıs ayı
+tr	month_5	mayıs ayında
+tr	month_5	mayıs ayından
+tr	month_5	mayıs ayındaki
+tr	month_5	mayıs ayının
+tr	month_6	haziran
+tr	month_6	haziranda
+tr	month_6	hazirandan
+tr	month_6	hazirandaki
+tr	month_6	haziran ayı
+tr	month_6	haziran ayında
+tr	month_6	haziran ayından
+tr	month_6	haziran ayındaki
+tr	month_6	haziran ayının
+tr	month_7	temmuz
+tr	month_7	temmuzda
+tr	month_7	temmuzdan
+tr	month_7	temmuzdaki
+tr	month_7	temmuz ayı
+tr	month_7	temmuz ayında
+tr	month_7	temmuz ayından
+tr	month_7	temmuz ayındaki
+tr	month_7	temmuz ayının
+tr	month_8	ağustos
+tr	month_8	ağustosta
+tr	month_8	ağustostan
+tr	month_8	ağustostaki
+tr	month_8	ağustos ayı
+tr	month_8	ağustos ayında
+tr	month_8	ağustos ayından
+tr	month_8	ağustos ayındaki
+tr	month_8	ağustos ayının
+tr	month_9	eylül
+tr	month_9	eylülde
+tr	month_9	eylülden
+tr	month_9	eylüldeki
+tr	month_9	eylül ayı
+tr	month_9	eylül ayında
+tr	month_9	eylül ayından
+tr	month_9	eylül ayındaki
+tr	month_9	eylül ayının
+tr	month_10	ekim
+tr	month_10	ekimde
+tr	month_10	ekimden
+tr	month_10	ekimdeki
+tr	month_10	ekim ayı
+tr	month_10	ekim ayında
+tr	month_10	ekim ayından
+tr	month_10	ekim ayındaki
+tr	month_10	ekim ayının
+tr	month_11	kasım
+tr	month_11	kasımda
+tr	month_11	kasımdan
+tr	month_11	kasımdaki
+tr	month_11	kasım ayı
+tr	month_11	kasım ayında
+tr	month_11	kasım ayından
+tr	month_11	kasım ayındaki
+tr	month_11	kasım ayının
+tr	month_12	aralık
+tr	month_12	aralıkta
+tr	month_12	aralıktan
+tr	month_12	aralıktaki
+tr	month_12	aralık ayı
+tr	month_12	aralık ayında
+tr	month_12	aralık ayından
+tr	month_12	aralık ayındaki
+tr	month_12	aralık ayının
+tr	day_before_yesterday	evvelsi gün
+tr	day_before_yesterday	evvelsi günkü
+tr	day_before_yesterday	evvelki gün
+tr	day_before_yesterday	evvelki günkü
+tr	day_before_yesterday	önceki gün
+tr	day_before_yesterday	önceki günkü
+tr	day_before_yesterday	dünden önceki gün
+tr	day_before_yesterday	dünden önceki günkü
+tr	this_week	bu hafta
+tr	this_week	bu haftaki
+tr	this_week	bu haftadan
+tr	this_week	bu haftanın
+tr	this_week	haftanın başından beri
+tr	this_week	haftanın başından bu yana
+tr	this_week	bu haftanın başından beri
+tr	this_week	bu haftanın başından bu yana
+tr	this_week	hafta başından beri
+tr	this_week	hafta başından bu yana
+tr	this_month	bu ay
+tr	this_month	bu ayki
+tr	this_month	bu aydan
+tr	this_month	bu ayın
+tr	this_month	ayın başından beri
+tr	this_month	ayın başından bu yana
+tr	this_month	bu ayın başından beri
+tr	this_month	bu ayın başından bu yana
+tr	this_month	ay başından beri
+tr	this_month	ay başından bu yana
+tr	this_year	bu yıl
+tr	this_year	bu yılki
+tr	this_year	bu yıldan
+tr	this_year	bu yılın
+tr	this_year	bu sene
+tr	this_year	bu seneki
+tr	this_year	bu seneden
+tr	this_year	bu senenin
+tr	this_year	yılın başından beri
+tr	this_year	yılın başından bu yana
+tr	this_year	bu yılın başından beri
+tr	this_year	bu yılın başından bu yana
+tr	this_year	yıl başından beri
+tr	this_year	yıl başından bu yana
+tr	this_year	yılbaşından beri
+tr	this_year	yılbaşından bu yana
+tr	last_year	geçen yıl
+tr	last_year	geçen yılki
+tr	last_year	geçen yıldan
+tr	last_year	geçen yılın
+tr	last_year	geçen sene
+tr	last_year	geçen seneki
+tr	last_year	geçen seneden
+tr	last_year	geçen senenin
+tr	last_year	geçtiğimiz yıl
+tr	last_year	geçtiğimiz yılki
+tr	last_year	geçtiğimiz yıldan
+tr	last_year	geçtiğimiz yılın
+tr	last_year	geçtiğimiz sene
+tr	last_year	geçtiğimiz seneki
+tr	last_year	geçtiğimiz seneden
+tr	last_year	geçtiğimiz senenin
+tr	last_year	önceki yıl
+tr	last_year	önceki yılki
+tr	last_year	önceki yıldan
+tr	last_year	önceki yılın
+tr	last_year	önceki sene
+tr	last_year	önceki seneki
+tr	last_year	önceki seneden
+tr	last_year	önceki senenin
+tr	last_weekend	geçen hafta sonu
+tr	last_weekend	geçen hafta sonundaki
+tr	last_weekend	geçen hafta sonundan
+tr	last_weekend	geçen hafta sonunun
+tr	last_weekend	geçtiğimiz hafta sonu
+tr	last_weekend	geçtiğimiz hafta sonundaki
+tr	last_weekend	geçtiğimiz hafta sonundan
+tr	last_weekend	geçtiğimiz hafta sonunun
+tr	last_weekend	önceki hafta sonu
+tr	last_weekend	önceki hafta sonundaki
+tr	last_weekend	önceki hafta sonundan
+tr	last_weekend	önceki hafta sonunun
+tr	weekend	bu hafta sonu
+tr	weekend	bu hafta sonundaki
+tr	weekend	bu hafta sonundan
+tr	weekend	bu hafta sonunun
+tr	weekend	hafta sonunda
+tr	weekend	hafta sonundaki
+tr	weekend	hafta sonundan
+tr	on_weekday_1	pazartesi günü
+tr	on_weekday_1	pazartesi günkü
+tr	on_weekday_1	pazartesi gününden
+tr	on_weekday_1	geçen pazartesi
+tr	on_weekday_1	geçen pazartesi günü
+tr	on_weekday_1	geçen pazartesi günkü
+tr	on_weekday_1	geçen pazartesi gününden
+tr	on_weekday_1	geçtiğimiz pazartesi
+tr	on_weekday_1	geçtiğimiz pazartesi günü
+tr	on_weekday_1	geçtiğimiz pazartesi günkü
+tr	on_weekday_1	geçtiğimiz pazartesi gününden
+tr	on_weekday_2	salı günü
+tr	on_weekday_2	salı günkü
+tr	on_weekday_2	salı gününden
+tr	on_weekday_2	geçen salı
+tr	on_weekday_2	geçen salı günü
+tr	on_weekday_2	geçen salı günkü
+tr	on_weekday_2	geçen salı gününden
+tr	on_weekday_2	geçtiğimiz salı
+tr	on_weekday_2	geçtiğimiz salı günü
+tr	on_weekday_2	geçtiğimiz salı günkü
+tr	on_weekday_2	geçtiğimiz salı gününden
+tr	on_weekday_3	çarşamba günü
+tr	on_weekday_3	çarşamba günkü
+tr	on_weekday_3	çarşamba gününden
+tr	on_weekday_3	geçen çarşamba
+tr	on_weekday_3	geçen çarşamba günü
+tr	on_weekday_3	geçen çarşamba günkü
+tr	on_weekday_3	geçen çarşamba gününden
+tr	on_weekday_3	geçtiğimiz çarşamba
+tr	on_weekday_3	geçtiğimiz çarşamba günü
+tr	on_weekday_3	geçtiğimiz çarşamba günkü
+tr	on_weekday_3	geçtiğimiz çarşamba gününden
+tr	on_weekday_4	perşembe günü
+tr	on_weekday_4	perşembe günkü
+tr	on_weekday_4	perşembe gününden
+tr	on_weekday_4	geçen perşembe
+tr	on_weekday_4	geçen perşembe günü
+tr	on_weekday_4	geçen perşembe günkü
+tr	on_weekday_4	geçen perşembe gününden
+tr	on_weekday_4	geçtiğimiz perşembe
+tr	on_weekday_4	geçtiğimiz perşembe günü
+tr	on_weekday_4	geçtiğimiz perşembe günkü
+tr	on_weekday_4	geçtiğimiz perşembe gününden
+tr	on_weekday_5	cuma günü
+tr	on_weekday_5	cuma günkü
+tr	on_weekday_5	cuma gününden
+tr	on_weekday_5	geçen cuma
+tr	on_weekday_5	geçen cuma günü
+tr	on_weekday_5	geçen cuma günkü
+tr	on_weekday_5	geçen cuma gününden
+tr	on_weekday_5	geçtiğimiz cuma
+tr	on_weekday_5	geçtiğimiz cuma günü
+tr	on_weekday_5	geçtiğimiz cuma günkü
+tr	on_weekday_5	geçtiğimiz cuma gününden
+tr	on_weekday_6	cumartesi günü
+tr	on_weekday_6	cumartesi günkü
+tr	on_weekday_6	cumartesi gününden
+tr	on_weekday_6	geçen cumartesi
+tr	on_weekday_6	geçen cumartesi günü
+tr	on_weekday_6	geçen cumartesi günkü
+tr	on_weekday_6	geçen cumartesi gününden
+tr	on_weekday_6	geçtiğimiz cumartesi
+tr	on_weekday_6	geçtiğimiz cumartesi günü
+tr	on_weekday_6	geçtiğimiz cumartesi günkü
+tr	on_weekday_6	geçtiğimiz cumartesi gününden
+tr	on_weekday_7	pazar günü
+tr	on_weekday_7	pazar günkü
+tr	on_weekday_7	pazar gününden
+tr	on_weekday_7	geçen pazar
+tr	on_weekday_7	geçen pazar günü
+tr	on_weekday_7	geçen pazar günkü
+tr	on_weekday_7	geçen pazar gününden
+tr	on_weekday_7	geçtiğimiz pazar
+tr	on_weekday_7	geçtiğimiz pazar günü
+tr	on_weekday_7	geçtiğimiz pazar günkü
+tr	on_weekday_7	geçtiğimiz pazar gününden
+tr	since_weekday_1	pazartesiden beri
+tr	since_weekday_1	pazartesiden bu yana
+tr	since_weekday_1	pazartesiden itibaren
+tr	since_weekday_1	pazartesi gününden beri
+tr	since_weekday_1	pazartesi gününden bu yana
+tr	since_weekday_1	pazartesi gününden itibaren
+tr	since_weekday_1	geçen pazartesiden beri
+tr	since_weekday_1	geçen pazartesiden bu yana
+tr	since_weekday_1	geçen pazartesiden itibaren
+tr	since_weekday_1	geçen pazartesi gününden beri
+tr	since_weekday_1	geçen pazartesi gününden bu yana
+tr	since_weekday_1	geçen pazartesi gününden itibaren
+tr	since_weekday_2	salıdan beri
+tr	since_weekday_2	salıdan bu yana
+tr	since_weekday_2	salıdan itibaren
+tr	since_weekday_2	salı gününden beri
+tr	since_weekday_2	salı gününden bu yana
+tr	since_weekday_2	salı gününden itibaren
+tr	since_weekday_2	geçen salıdan beri
+tr	since_weekday_2	geçen salıdan bu yana
+tr	since_weekday_2	geçen salıdan itibaren
+tr	since_weekday_2	geçen salı gününden beri
+tr	since_weekday_2	geçen salı gününden bu yana
+tr	since_weekday_2	geçen salı gününden itibaren
+tr	since_weekday_3	çarşambadan beri
+tr	since_weekday_3	çarşambadan bu yana
+tr	since_weekday_3	çarşambadan itibaren
+tr	since_weekday_3	çarşamba gününden beri
+tr	since_weekday_3	çarşamba gününden bu yana
+tr	since_weekday_3	çarşamba gününden itibaren
+tr	since_weekday_3	geçen çarşambadan beri
+tr	since_weekday_3	geçen çarşambadan bu yana
+tr	since_weekday_3	geçen çarşambadan itibaren
+tr	since_weekday_3	geçen çarşamba gününden beri
+tr	since_weekday_3	geçen çarşamba gününden bu yana
+tr	since_weekday_3	geçen çarşamba gününden itibaren
+tr	since_weekday_4	perşembeden beri
+tr	since_weekday_4	perşembeden bu yana
+tr	since_weekday_4	perşembeden itibaren
+tr	since_weekday_4	perşembe gününden beri
+tr	since_weekday_4	perşembe gününden bu yana
+tr	since_weekday_4	perşembe gününden itibaren
+tr	since_weekday_4	geçen perşembeden beri
+tr	since_weekday_4	geçen perşembeden bu yana
+tr	since_weekday_4	geçen perşembeden itibaren
+tr	since_weekday_4	geçen perşembe gününden beri
+tr	since_weekday_4	geçen perşembe gününden bu yana
+tr	since_weekday_4	geçen perşembe gününden itibaren
+tr	since_weekday_5	cumadan beri
+tr	since_weekday_5	cumadan bu yana
+tr	since_weekday_5	cumadan itibaren
+tr	since_weekday_5	cuma gününden beri
+tr	since_weekday_5	cuma gününden bu yana
+tr	since_weekday_5	cuma gününden itibaren
+tr	since_weekday_5	geçen cumadan beri
+tr	since_weekday_5	geçen cumadan bu yana
+tr	since_weekday_5	geçen cumadan itibaren
+tr	since_weekday_5	geçen cuma gününden beri
+tr	since_weekday_5	geçen cuma gününden bu yana
+tr	since_weekday_5	geçen cuma gününden itibaren
+tr	since_weekday_6	cumartesiden beri
+tr	since_weekday_6	cumartesiden bu yana
+tr	since_weekday_6	cumartesiden itibaren
+tr	since_weekday_6	cumartesi gününden beri
+tr	since_weekday_6	cumartesi gününden bu yana
+tr	since_weekday_6	cumartesi gününden itibaren
+tr	since_weekday_6	geçen cumartesiden beri
+tr	since_weekday_6	geçen cumartesiden bu yana
+tr	since_weekday_6	geçen cumartesiden itibaren
+tr	since_weekday_6	geçen cumartesi gününden beri
+tr	since_weekday_6	geçen cumartesi gününden bu yana
+tr	since_weekday_6	geçen cumartesi gününden itibaren
+tr	since_weekday_7	pazardan beri
+tr	since_weekday_7	pazardan bu yana
+tr	since_weekday_7	pazardan itibaren
+tr	since_weekday_7	pazar gününden beri
+tr	since_weekday_7	pazar gününden bu yana
+tr	since_weekday_7	pazar gününden itibaren
+tr	since_weekday_7	geçen pazardan beri
+tr	since_weekday_7	geçen pazardan bu yana
+tr	since_weekday_7	geçen pazardan itibaren
+tr	since_weekday_7	geçen pazar gününden beri
+tr	since_weekday_7	geçen pazar gününden bu yana
+tr	since_weekday_7	geçen pazar gününden itibaren
+tr	days_ago	{n} gün önce
+tr	days_ago	{n} gün önceki
+tr	last_days	son {n} gün
+tr	last_days	son {n} günde
+tr	last_days	son {n} gündeki
+tr	last_days	son {n} günden
+tr	last_days	son {n} günün
+tr	last_weeks	son {n} hafta
+tr	last_weeks	son {n} haftada
+tr	last_weeks	son {n} haftadaki
+tr	last_weeks	son {n} haftadan
+tr	last_weeks	son {n} haftanın
+tr	last_months	son {n} ay
+tr	last_months	son {n} ayda
+tr	last_months	son {n} aydaki
+tr	last_months	son {n} aydan
+tr	last_months	son {n} ayın
+tr	year	{n} yılı
+tr	year	{n} yılında
+tr	year	{n} yılındaki
+tr	year	{n} yılından
+tr	year	{n} yılının
+tr	year	{n} senesi
+tr	year	{n} senesinde
+tr	year	{n} senesindeki
+tr	year	{n} senesinden
+tr	year	{n} senesinin
+tr	year	{n}'de
+tr	year	{n}'da
+tr	year	{n}'te
+tr	year	{n}'ta
+tr	year	{n}'deki
+tr	year	{n}'daki
+tr	year	{n}'teki
+tr	year	{n}'taki
+tr	year	{n}'den
+tr	year	{n}'dan
+tr	year	{n}'ten
+tr	year	{n}'tan
+tr	name	{n} yılından beri
+tr	name	{n} yılından bu yana
+tr	name	{n} senesinden beri
+tr	name	{n} senesinden bu yana
+tr	name	{n}'den beri
+tr	name	{n}'den bu yana
+tr	name	{n}'dan beri
+tr	name	{n}'dan bu yana
+tr	name	{n}'ten beri
+tr	name	{n}'ten bu yana
+tr	name	{n}'tan beri
+tr	name	{n}'tan bu yana
+tr	name	{n} yılından önce
+tr	name	{n} yılından önceki
+tr	name	{n} yılından öncesi
+tr	name	{n} yılından sonra
+tr	name	{n} yılından sonraki
+tr	name	{n} yılından sonrası
+tr	name	{n} yılından itibaren
+tr	name	{n} senesinden önce
+tr	name	{n} senesinden önceki
+tr	name	{n} senesinden öncesi
+tr	name	{n} senesinden sonra
+tr	name	{n} senesinden sonraki
+tr	name	{n} senesinden sonrası
+tr	name	{n} senesinden itibaren
+tr	name	{n}'den önce
+tr	name	{n}'den önceki
+tr	name	{n}'den öncesi
+tr	name	{n}'den sonra
+tr	name	{n}'den sonraki
+tr	name	{n}'den sonrası
+tr	name	{n}'den itibaren
+tr	name	{n}'dan önce
+tr	name	{n}'dan önceki
+tr	name	{n}'dan öncesi
+tr	name	{n}'dan sonra
+tr	name	{n}'dan sonraki
+tr	name	{n}'dan sonrası
+tr	name	{n}'dan itibaren
+tr	name	{n}'ten önce
+tr	name	{n}'ten önceki
+tr	name	{n}'ten öncesi
+tr	name	{n}'ten sonra
+tr	name	{n}'ten sonraki
+tr	name	{n}'ten sonrası
+tr	name	{n}'ten itibaren
+tr	name	{n}'tan önce
+tr	name	{n}'tan önceki
+tr	name	{n}'tan öncesi
+tr	name	{n}'tan sonra
+tr	name	{n}'tan sonraki
+tr	name	{n}'tan sonrası
+tr	name	{n}'tan itibaren
+tr	name	{n} yılı öncesi
+tr	name	{n} yılı öncesinde
+tr	name	{n} yılı öncesindeki
+tr	name	{n} yılı sonrası
+tr	name	{n} yılı sonrasında
+tr	name	{n} yılı sonrasındaki
+tr	name	{n} yılı ve öncesi
+tr	name	{n} yılı ve sonrası
+tr	name	{n} yılı itibarıyla
+tr	name	{n} yılı itibariyle
+tr	name	{n} senesi öncesi
+tr	name	{n} senesi öncesinde
+tr	name	{n} senesi öncesindeki
+tr	name	{n} senesi sonrası
+tr	name	{n} senesi sonrasında
+tr	name	{n} senesi sonrasındaki
+tr	name	{n} senesi ve öncesi
+tr	name	{n} senesi ve sonrası
+tr	name	{n} senesi itibarıyla
+tr	name	{n} senesi itibariyle
+tr	skip	ve
+tr	skip	ile
+tr	skip	için
+tr	skip	hakkında
+tr	skip	hakkındaki
+tr	skip	ilgili
+tr	skip	bir
+tr	skip	bana
+tr	skip	benim
+tr	skip	da
+tr	skip	de
+tr	skip	ki
+tr	skip	tüm
+tr	skip	bütün
+tr	skip	hepsi
+tr	skip	hepsini
+tr	skip	dosya
+tr	skip	dosyalar
+tr	skip	dosyayı
+tr	skip	dosyaları
+tr	skip	dosyası
+tr	skip	dosyam
+tr	skip	dosyamı
+tr	skip	dosyalarım
+tr	skip	dosyalarımı
+tr	skip	göster
+tr	skip	bul
+tr	skip	ara
+tr	skip	getir
+tr	skip	ver
+tr	skip	lütfen
+tr	skip	adlı
+tr	skip	isimli
+tr	skip	adında
+tr	skip	başlıklı
+tr	skip	olan
+tr	skip	yapılan
+tr	skip	yaptığım
+tr	skip	oluşturulan
+tr	skip	oluşturduğum
+tr	skip	kaydedilen
+tr	skip	kaydettiğim
+tr	skip	düzenlenen
+tr	skip	düzenlediğim
+tr	skip	değiştirilen
+tr	skip	değiştirdiğim
+tr	skip	dosyasını
+tr	skip	adı
+tr	skip	ismi
+tr	skip	çekilen
+tr	skip	çektiğim
+tr	skip	istiyorum
+tr	skip	gösterin
+tr	skip	gösterir
+tr	skip	gösterebilir
+tr	skip	görüntüle
+tr	skip	listele
+tr	skip	aç
+tr	skip	açar
+tr	skip	açabilir
+tr	skip	verir
+tr	skip	bulun
+tr	skip	bulur
+tr	skip	bulabilir
+tr	skip	arar
+tr	skip	arıyorum
+tr	skip	arıyoruz
+tr	skip	nerede
+tr	skip	neredeler
+tr	skip	istiyoruz
+tr	skip	isterim
+tr	skip	lazım
+tr	skip	gerekiyor
+tr	skip	ihtiyacım var
+tr	skip	misin
+tr	skip	misiniz
+tr	skip	musun
+tr	skip	musunuz
+tr	skip	miyim
+tr	skip	görmek
+tr	skip	görebilir
+tr	skip	görüntülemek
+tr	skip	bakmak
+tr	skip	yaptığımız
+tr	skip	oluşturduğumuz
+tr	skip	kaydettiğimiz
+tr	skip	düzenlediğimiz
+tr	skip	değiştirdiğimiz
+tr	skip	çektiğimiz
+tr	skip	yazılan
+tr	skip	yazdığım
+tr	skip	yazdığımız
+tr	skip	taranan
+tr	skip	taradığım
+tr	skip	taradığımız
+tr	skip	indirilen
+tr	skip	indirdiğim
+tr	skip	indirdiğimiz
+tr	skip	alınan
+tr	skip	aldığım
+tr	skip	aldığımız
+tr	skip	gelen
+tr	skip	gönderilen
+tr	skip	gönderdiğim
+tr	skip	gönderdiğimiz
+tr	skip	gönderdiği
+tr	skip	eklenen
+tr	skip	eklediğim
+tr	skip	eklediğimiz
+tr	skip	biz
+tr	skip	bizim
+tr	skip	hangi
+tr	skip	içinde
+tr	skip	içindeki
+tr	skip	boyunca
+tr	skip	sırasında
+tr	skip	dosyalarını
+tr	skip	dosyalarından
+tr	skip	dosyanın
+tr	skip	dosyaların
+tr	skip	dosyadan
+tr	skip	dosyamız
+tr	skip	dosyalarımız
+tr	skip	dosyalarımızı

@@ -75,7 +75,8 @@ pub const VOICE_COMMAND_UPDATE: &str = "dictation.voice_command_update";
 pub const VOICE_COMMAND_REMOVE: &str = "dictation.voice_command_remove";
 pub const DELETE_PROMPTS: &str = "dictation.delete_prompts";
 pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
-/// The "say the phrase" capture of the phrase form (`DictationHandle::probe_start`).
+/// The "say the phrase" capture (`DictationHandle::probe_start`) without an owner, so no field
+/// takes what it hears.
 pub const PROBE_START: &str = "dictation.probe_start";
 pub const PROBE_STOP: &str = "dictation.probe_stop";
 pub const PROBE_CANCEL: &str = "dictation.probe_cancel";
@@ -923,8 +924,8 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         plain(
             PROBE_START,
-            "Hear one phrase from the microphone for the phrase field in Settings. It is \
-             decoded once and is never a dictation. Only the user runs it; agents never record.",
+            "Hear one phrase from the microphone, as a phrase field does. It is decoded once and \
+             is never a dictation. Only the user runs it; agents never record.",
             Effect::Changes,
         )
         .user_only(),

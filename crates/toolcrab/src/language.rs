@@ -201,6 +201,27 @@ mod tests {
         }
     }
 
+    /// The user chooses other disks, but not Desktop, Documents and Downloads.
+    #[test]
+    fn the_folders_searched_by_themselves_have_a_question_of_their_own_in_every_language() {
+        let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bundle");
+        for language in i18n::LANGUAGES {
+            let path = bundle.join(format!("lproj/{}.lproj/InfoPlist.strings", language.lproj));
+            let pairs = strings_pairs(&std::fs::read_to_string(&path).unwrap());
+            let text = |key: &str| {
+                let key = format!("NS{key}UsageDescription");
+                let pair = pairs.iter().find(|(name, _)| *name == key);
+                pair.expect(&key).1.as_str()
+            };
+            let own = text("DesktopFolder");
+            assert_eq!(own, text("DocumentsFolder"), "{}", language.code);
+            assert_eq!(own, text("DownloadsFolder"), "{}", language.code);
+            for chosen in ["RemovableVolumes", "NetworkVolumes", "FileProviderDomain"] {
+                assert_ne!(own, text(chosen), "{}: {chosen}", language.code);
+            }
+        }
+    }
+
     #[test]
     fn the_strings_reader_takes_only_complete_pairs() {
         let text = "/* note */\n\"A\" = \"one\";\n\"B\" = \"two\"\n\"C\" = \"\";\nD = \"x\";";

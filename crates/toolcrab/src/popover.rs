@@ -5,27 +5,23 @@
 //! rows in the same window, and longer lists scroll.
 //! Resizing an open window showed one stretched frame (see `open`).
 
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use futures::StreamExt;
-use futures::channel::mpsc;
 use gpui::prelude::*;
-use gpui::{
-    App, Bounds, Context, FocusHandle, Global, KeyBinding, Subscription, Task, WeakEntity, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div, point, px, size,
-};
+use gpui::{App, Context, FocusHandle, Global, KeyBinding, Subscription, Window, actions, div, px};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
-use toolcrab_platform::{PanelWindow, PointerWatch, ScreenRect};
+use toolcrab_platform::ScreenRect;
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
 };
 
+use crate::panel_closing::{ClosingWatch, PanelRules, keep_search};
+use crate::panel_window::{self, OpenPanel};
 use crate::settings_window::{SettingsPage, page_for_feature};
 use crate::{Features, main_window, quick, settings, theme};
 
@@ -46,9 +42,7 @@ mod sections;
 mod tests;
 
 pub(crate) use layout::cycle;
-use layout::{
-    FocusLoss, Request, event_closes, pick_section, place, request, sections_popover_height,
-};
+use layout::{Request, pick_section, place, request, sections_popover_height};
 #[cfg(test)]
 use layout::{body_height, popover_height};
 use sections::first_section_height;
@@ -114,13 +108,6 @@ pub fn setting() -> toolcrab_core::setting::SettingSpec {
     ))
 }
 
-/// The open popover, kept so a second request can close it or switch its section.
-pub struct OpenPopover {
-    window: WindowHandle<Root>,
-    /// Weak, so the view goes (and saves the shown section) when the window closes.
-    view: WeakEntity<Popover>,
-}
-
 /// Which settings page the footer's "Settings" opens: the page of the section on show.
 fn settings_page_for(section: Option<&str>) -> SettingsPage {
     section
@@ -132,7 +119,7 @@ fn settings_page_for(section: Option<&str>) -> SettingsPage {
 /// on the `wanted` section (else the last one shown), closes it, or switches it to `wanted`
 /// (see `request`). `popover` may hold an already closed one.
 pub fn toggle(
-    popover: &mut Option<OpenPopover>,
+    popover: &mut Option<OpenPanel<Popover>>,
     icon: Option<ScreenRect>,
     wanted: Option<&str>,
     cx: &mut App,
@@ -157,18 +144,15 @@ pub fn toggle(
             // Fails when the window is already gone (closed by deactivation or an outside
             // press); then a new one opens.
             _ => {
-                if open
-                    .window
-                    .update(cx, |_, window, _| window.remove_window())
-                    .is_ok()
-                {
+                if open.close(cx) {
                     return;
                 }
             }
         }
     }
-    // The popover and the island never show together.
+    // Only one of the popover, the island and the launcher window shows.
     crate::island::collapse(cx);
+    crate::launcher_window::close(cx);
     match open(icon, wanted, cx) {
         Ok(open) => *popover = Some(open),
         Err(error) => log::error!("cannot open popover: {error:#}"),
@@ -176,7 +160,7 @@ pub fn toggle(
 }
 
 /// The app's popover (it may already be closed by losing focus).
-struct PopoverUi(Option<OpenPopover>);
+struct PopoverUi(Option<OpenPanel<Popover>>);
 
 impl Global for PopoverUi {}
 
@@ -187,7 +171,7 @@ pub fn toggle_app(icon: Option<ScreenRect>, wanted: Option<&str>, cx: &mut App) 
     cx.set_global(PopoverUi(popover));
 }
 
-fn take_popover(cx: &mut App) -> Option<OpenPopover> {
+fn take_popover(cx: &mut App) -> Option<OpenPanel<Popover>> {
     if !cx.has_global::<PopoverUi>() {
         return None;
     }
@@ -198,7 +182,7 @@ fn take_popover(cx: &mut App) -> Option<OpenPopover> {
 pub fn is_open(cx: &App) -> bool {
     cx.try_global::<PopoverUi>()
         .and_then(|ui| ui.0.as_ref())
-        .is_some_and(|open| open.view.upgrade().is_some())
+        .is_some_and(OpenPanel::is_open)
 }
 
 /// The tab the open popover shows; `None` while it is closed or has no tab.
@@ -209,14 +193,21 @@ pub fn shown_section(cx: &App) -> Option<&'static str> {
     view.ids().get(view.active).copied()
 }
 
-/// Closes the popover if it is open (the island or the tray menu is opening).
+/// The open popover was asked for again and stays as it is.
+pub fn asked_again(cx: &mut App) {
+    let open = cx.try_global::<PopoverUi>().and_then(|ui| ui.0.as_ref());
+    if let Some(window) = open.map(|open| open.window) {
+        let _ = window.update(cx, |_, window, cx| {
+            toolcrab_ui::opener::note_shown(window, cx)
+        });
+    }
+}
+
+/// Closes the popover if it is open (another panel or the tray menu is opening).
 pub fn close(cx: &mut App) {
-    let Some(open) = take_popover(cx) else {
-        return;
-    };
-    let _ = open
-        .window
-        .update(cx, |_, window, _| window.remove_window());
+    if let Some(open) = take_popover(cx) {
+        open.close(cx);
+    }
 }
 
 /// The section shown last, from `[popover] section`.
@@ -239,7 +230,7 @@ fn open(
     icon: Option<ScreenRect>,
     wanted: Option<&str>,
     cx: &mut App,
-) -> anyhow::Result<OpenPopover> {
+) -> anyhow::Result<OpenPanel<Popover>> {
     let displays = toolcrab_platform::displays();
     let display = match icon {
         Some(icon) => toolcrab_platform::display_under(icon, &displays),
@@ -263,54 +254,15 @@ fn open(
     // primary display), so the placement made on the display is handed back in those.
     let (x, y) = place(icon, display, height);
 
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(px(x), px(y)),
-            size(px(WIDTH), px(height)),
-        ))),
-        titlebar: None,
-        kind: window_kind(toolcrab_platform::panel_window()),
-        focus: true,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        app_id: Some(crate::APP_ID.into()),
-        ..Default::default()
-    };
     let frame = ScreenRect {
         x: f64::from(x),
         y: f64::from(y),
         width: f64::from(WIDTH),
         height: f64::from(height),
     };
-    let mut created = None;
-    let window = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| Popover::new(&ids, &quick_ids, active, (frame, icon), window, cx));
-        created = Some(view.clone());
-        cx.new(|cx| {
-            toolcrab_ui::paste::report_focus(window, cx);
-            Root::new(view, window, cx)
-        })
-    })?;
-    let view = created.ok_or_else(|| anyhow::anyhow!("the popover view was not created"))?;
-    let finished = window.update(cx, |_, window, _| {
-        toolcrab_platform::finish_panel(window, frame)
-    })?;
-    if let Err(error) = finished {
-        log::warn!("the popover is not finished as a panel: {error:#}");
-    }
-    Ok(OpenPopover {
-        window,
-        view: view.downgrade(),
+    OpenPanel::open("popover", frame, cx, |window, cx| {
+        cx.new(|cx| Popover::new(&ids, &quick_ids, active, (frame, icon), window, cx))
     })
-}
-
-/// The GPUI window kind for the backend's `PanelWindow`.
-fn window_kind(panel: PanelWindow) -> WindowKind {
-    match panel {
-        PanelWindow::PopUp => WindowKind::PopUp,
-        PanelWindow::Managed => WindowKind::Normal,
-    }
 }
 
 pub struct Popover {
@@ -330,9 +282,7 @@ pub struct Popover {
     /// When the last tab switch started, for the `TOOLCRAB_DEBUG_TIMING` log.
     switched_at: Option<Instant>,
     capture: crate::capture::Flag,
-    _activation: Subscription,
-    _presses: Option<Box<dyn PointerWatch>>,
-    _close_on_press: Task<()>,
+    _closing: ClosingWatch,
     _appearance: Subscription,
     _remember: Subscription,
     /// Redraws the attention row when a feature's attention items may have changed.
@@ -343,7 +293,7 @@ pub struct Popover {
 
 impl Popover {
     /// `frames` is the popover's own frame and the tray icon's (if one was given), for
-    /// `press_closes`.
+    /// `ClosingWatch`.
     fn new(
         ids: &[&str],
         quick_ids: &[&'static str],
@@ -376,50 +326,16 @@ impl Popover {
             }),
             cx,
         );
-        // Losing key status closes it (another app or window comes forward) …
-        let grace = toolcrab_platform::focus_loss_grace();
-        let focus_loss = Rc::new(RefCell::new(FocusLoss::default()));
-        let activation = cx.observe_window_activation(window, move |_, window, cx| {
-            if window.is_window_active() {
-                focus_loss.borrow_mut().regained();
-                return;
-            }
-            if grace.is_zero() {
-                window.remove_window();
-                return;
-            }
-            let token = focus_loss.borrow_mut().lost();
-            let focus_loss = focus_loss.clone();
-            let handle = window.window_handle();
-            cx.spawn(async move |_, cx| {
-                cx.background_executor().timer(grace).await;
-                if focus_loss.borrow().still_lost(token) {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
-                }
-            })
-            .detach();
-        });
-        // … and so does any press outside it: a click in the menu bar takes no key status.
-        let (sender, mut presses) = mpsc::unbounded::<()>();
-        let watch = toolcrab_platform::capabilities()
-            .global_pointer
-            .usable()
-            .then(|| {
-                toolcrab_platform::watch_pointer(Box::new(move |event| {
-                    if event_closes(event, frames.0, frames.1) {
-                        let _ = sender.unbounded_send(());
-                    }
-                }))
-                .map_err(|error| log::warn!("the popover cannot watch clicks: {error:#}"))
-                .ok()
-            })
-            .flatten();
-        let handle = window.window_handle();
-        let close_on_press = cx.spawn(async move |_, cx| {
-            if presses.next().await.is_some() {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
-            }
-        });
+        let closing = ClosingWatch::new(
+            "popover",
+            frames.0,
+            frames.1,
+            PanelRules::new(crate::tray::tray_anchor, |popover: &Self, cx| {
+                keep_search(popover.sections.get(popover.active), cx)
+            }),
+            window,
+            cx,
+        );
         let sections = build_sections(
             ids,
             Presentation::Popover,
@@ -446,9 +362,7 @@ impl Popover {
             focus,
             switched_at: None,
             capture: crate::capture::Flag::default(),
-            _activation: activation,
-            _presses: watch,
-            _close_on_press: close_on_press,
+            _closing: closing,
             _appearance: theme::follow_system(window, cx),
             _remember: remember,
             _attention: crate::attention::observe(cx),
@@ -504,6 +418,7 @@ impl Popover {
     /// Shows section `index` and gives it focus. Only swaps which existing view is drawn; the
     /// window keeps its size.
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        toolcrab_ui::opener::note_shown(window, cx);
         // A section that takes no focus (or the old section's now-hidden handle) would leave
         // nothing drawn focused, and the popover's keys need a focused element inside it.
         window.focus(&self.focus, cx);
@@ -740,15 +655,6 @@ impl Render for Popover {
                     )
                     .children(open_in_window),
             )
-            // An overlay, so the content keeps its size.
-            .when(!toolcrab_platform::SYSTEM_FRAMES_PANELS, |popover| {
-                popover.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_1()
-                        .border_color(cx.theme().border),
-                )
-            })
+            .children(panel_window::edge(cx))
     }
 }

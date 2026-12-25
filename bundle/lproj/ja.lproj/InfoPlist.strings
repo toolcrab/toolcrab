@@ -1,3 +1,9 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrabは、ほかのアプリの音量を変更するためだけにそのオーディオを読み取ります。オーディオを録音したり保存したりすることはありません。";
 "NSMicrophoneUsageDescription" = "Toolcrabは、聞き取りがオンの間、サウンドパネルにマイクのレベルを表示し、音声入力を録音します。録音はこのMacにのみ保存され、どこにも送信されることはありません。";
+"NSDesktopFolderUsageDescription" = "このフォルダ内のファイルをランチャーで名前から見つけられるようにするためです。Toolcrabは名前、日付、サイズを読み取りますが、内容は読み取らず、どこにも何も送信しません。";
+"NSDocumentsFolderUsageDescription" = "このフォルダ内のファイルをランチャーで名前から見つけられるようにするためです。Toolcrabは名前、日付、サイズを読み取りますが、内容は読み取らず、どこにも何も送信しません。";
+"NSDownloadsFolderUsageDescription" = "このフォルダ内のファイルをランチャーで名前から見つけられるようにするためです。Toolcrabは名前、日付、サイズを読み取りますが、内容は読み取らず、どこにも何も送信しません。";
+"NSRemovableVolumesUsageDescription" = "Toolcrabは、選択したフォルダ内のファイルをランチャーで見つけられるように、ファイルの名前と日付を読み取ります。それらがどこかに送信されることはありません。";
+"NSNetworkVolumesUsageDescription" = "Toolcrabは、選択したフォルダ内のファイルをランチャーで見つけられるように、ファイルの名前と日付を読み取ります。それらがどこかに送信されることはありません。";
+"NSFileProviderDomainUsageDescription" = "Toolcrabは、選択したフォルダ内のファイルをランチャーで見つけられるように、ファイルの名前と日付を読み取ります。それらがどこかに送信されることはありません。";

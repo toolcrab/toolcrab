@@ -6,6 +6,7 @@
 //! and sets the language of the text (`Dictation::text_lang`).
 
 use std::collections::VecDeque;
+use std::sync::mpsc::{self, Sender};
 
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_text_service::job::{self, Job};
@@ -75,6 +76,8 @@ pub(super) struct Rewriting {
     /// Set for a chain run by itself after Stop.
     then: Option<Then>,
     job: Job,
+    /// The step waits for this to drop before it calls the rewriter (`let_go`).
+    held: Option<Sender<()>>,
     partial: String,
     /// `Running::partial`.
     shown: String,
@@ -104,6 +107,11 @@ impl Rewriting {
 
     pub(super) fn is_on(&self, id: &str) -> bool {
         self.id == id
+    }
+
+    /// Lets the step call the rewriter, once a snapshot names it.
+    pub(super) fn let_go(&mut self) {
+        self.held = None;
     }
 
     pub(super) fn cancel(&mut self) {
@@ -321,9 +329,13 @@ impl Controller {
         let seq = self.rewrite_seq;
         let (rewriter, tx) = (self.rewriter.clone(), self.tx.clone());
         let opts = actions::options(&action);
+        let (held, go) = mpsc::channel::<()>();
         let started = Job::start(
             "toolcrab-dictation-rewrite",
-            move |on_piece, flag| rewriter.rewrite(&system, &user, &opts, on_piece, flag),
+            move |on_piece, flag| {
+                let _ = go.recv();
+                rewriter.rewrite(&system, &user, &opts, on_piece, flag)
+            },
             move |event| drop(tx.send(Msg::Rewrite { seq, event })),
         );
         match started {
@@ -337,6 +349,7 @@ impl Controller {
                     target,
                     then,
                     job,
+                    held: Some(held),
                     partial: String::new(),
                     shown: String::new(),
                     shown_at: None,

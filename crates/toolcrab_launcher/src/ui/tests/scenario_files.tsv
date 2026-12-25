@@ -1,0 +1,54 @@
+# The files the scenarios list: the path, how many days before the day of the test the file was
+# changed (less than 0: after it), and the local hour.
+Invoice Anna.pdf	0	9
+Work/Invoice March.pdf	1	10
+Work/Reports/Weekly report.pdf	3	11
+Рахунок за світло.pdf	7	8
+Work/Invoice old contract.pdf	8	15
+December report.pdf	40	12
+Facture été.pdf	24	12
+Work/Reports/Quarterly report.pdf	54	9
+İstanbul fatura.pdf	100	10
+Invoice last winter.pdf	370	10
+Old lease.pdf	1096	10
+Conference plan.pdf	-40	10
+pdf.txt	0	8
+Meeting notes.docx	1	16
+Work/Reports/Weekly summary.docx	2	9
+Договор аренды.docx	4	13
+yesterday notes.txt	5	10
+会議メモ.txt	6	10
+Bericht Müller.odt	23	10
+Résumé.docx	53	10
+Minutes of the yearly meeting of all owners of the house about the roof the stairs the garden and the new bicycle ro.txt	85	10
+Витрати сім'ї.xlsx	0	10
+Budget.xlsx	1	9
+Umsatz.csv	3	14
+Work/Budget Anna.xlsx	30	10
+Team talk.pptx	0	11
+Präsentation Kunde.key	1	12
+Work/Strategy.odp	60	10
+Photos/Anna birthday.png	0	7
+Photos/Anna beach.jpg	1	7
+Photos/Львів.heic	1	19
+Photos/Анна на морі.jpg	2	18
+Photos/İzmir.png	10	10
+Photos/海.jpg	35	10
+Photos/L'viv opera.jpg	45	10
+Photos/Vacances d'été.jpg	50	10
+Photos/Anna album/Last year party.jpg	380	10
+Voice memo.m4a	0	11
+Interview Anna.mp3	1	20
+Пісня.flac	200	10
+Photos/Beach clip.mov	0	6
+Birthday.mp4	1	21
+Screen recording.webm	28	10
+Fonts.7z	0	5
+Backup.zip	1	5
+Work/Old site.tar.gz	90	10
+build.sh	0	4
+Work/invoice.py	1	14
+Work/index.html	12	10
+Contacts.vcf	0	3
+Design.sketch	1	11
+Work/Makefile	4	10

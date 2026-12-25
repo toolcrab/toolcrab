@@ -1351,6 +1351,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_file_is_listed_without_its_name() {
+        use toolcrab_launcher::ui::{Ran, contract::failed_items};
+        let items = failed_items(Some((Ran::File, "Taxes 2026.pdf", 1)));
+        assert_eq!(items[0].text, "Taxes 2026.pdf could not be opened");
+        let mut attention = Attention::default();
+        attention.set(items[0].source, items);
+        // An agent in a shell is `Cli`.
+        for caller in [Caller::Mcp, Caller::Cli] {
+            let listed = listing_for(&attention, caller);
+            assert_eq!(listed["items"][0]["text"], "A file could not be opened");
+            assert!(!listed.to_string().contains("Taxes"), "{listed}");
+        }
+    }
+
+    #[test]
     fn a_broken_config_names_its_copy_until_it_is_seen() {
         assert!(
             config_items(None).is_empty(),

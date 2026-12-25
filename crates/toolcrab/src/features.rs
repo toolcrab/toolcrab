@@ -22,7 +22,7 @@ use toolcrab_ui::host::Host;
 use toolcrab_ui::{Presentation, t};
 
 use crate::settings_window::SettingsPage;
-use crate::{island, main_window, pill, popover, settings};
+use crate::{island, launcher_window, main_window, pill, popover, settings};
 
 /// Features registered without a UI of their own: the island is the app's own surface
 /// (`island.rs`, its page in `settings_window`).
@@ -156,6 +156,7 @@ pub fn all_features() -> AppFeatures {
         selection,
     };
     app.add(clipboard);
+    app.add(toolcrab_launcher::LauncherFeature::default());
     app.add(
         toolcrab_audio::AudioFeature::default()
             .with_notifier(notifier.clone())
@@ -262,6 +263,7 @@ fn install_host(cx: &mut App) {
         is_running: |cx, id| cx.global::<Features>().0.is_running(id),
         show_tool: main_window::show_tool,
         show_settings: |page, cx| main_window::show_settings(SettingsPage(page), cx),
+        open_launcher,
         main_window_active: main_window::is_active,
         leaves_panels: crate::panel_commands::leaves_panels,
         close_panels,
@@ -273,8 +275,8 @@ fn install_host(cx: &mut App) {
     });
 }
 
-/// A section's width before it is measured: the popover's content width, the island's inner
-/// width (of `island`, else its usual width), the main window's tool width.
+/// A section's width before it is measured: the popover's or the launcher window's content width,
+/// the island's inner width (of `island`, else its usual width), the main window's tool width.
 pub(crate) fn expected_width(presentation: Presentation, island: Option<f32>) -> f32 {
     match presentation {
         Presentation::Popover => popover::CONTENT_WIDTH,
@@ -282,19 +284,27 @@ pub(crate) fn expected_width(presentation: Presentation, island: Option<f32>) ->
             island.unwrap_or(toolcrab_island::service::tuning::EXPANDED_WIDTH),
         ),
         Presentation::Window => main_window::TOOL_WIDTH,
+        Presentation::Centre => launcher_window::CONTENT_WIDTH,
     }
 }
 
-/// Closes the popover and the island, so a screen sample (the colour loupe) does not see them.
-/// Deferred: a window cannot be updated from its own event handler (a quick item's click), so
-/// an immediate close of the surface that was clicked would do nothing.
+/// Closes the popover, the island and the launcher window, so a screen sample (the colour loupe)
+/// does not see them. Deferred: a window cannot be updated from its own event handler (a quick
+/// item's click), so an immediate close of the surface that was clicked would do nothing.
 pub fn close_panels(cx: &mut App) {
     cx.defer(|cx| {
         if popover::is_open(cx) {
             popover::close(cx);
         }
         island::collapse(cx);
+        launcher_window::close(cx);
     });
+}
+
+/// Opens the launcher window from a click in a panel. Deferred, as in `close_panels`: the clicked
+/// panel closes too.
+pub(crate) fn open_launcher(cx: &mut App) {
+    cx.defer(launcher_window::open);
 }
 
 /// Registers every feature, makes their UI, starts the enabled ones and stops them all when the
@@ -438,6 +448,8 @@ fn resync(cx: &mut App) -> Vec<(&'static str, anyhow::Error)> {
     }
     if !changes.is_empty() {
         crate::tray::rebind_hotkeys(cx);
+        // Where the desktop assigns the keys nothing was registered again.
+        crate::tray::update_menu(cx);
     }
     errors
 }

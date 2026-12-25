@@ -2,9 +2,9 @@
 //! from gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
 //! description of a popover section, reorder by drag (`sortable`), the user's plain copy of a
 //! text (`copy`), pasting what a choice copied (`paste`), a feature's floating panel window
-//! (`panel`), the state row of a downloaded model (`model_block`), days for lists grouped by day
-//! (`calendar`), and the UI texts in the user's language (`i18n`, with the `t!` and `tn!`
-//! macros).
+//! (`panel`), who asked for what a window shows (`opener`), the state row of a downloaded model
+//! (`model_block`), days for lists grouped by day (`calendar`), and the UI texts in the user's
+//! language (`i18n`, with the `t!` and `tn!` macros).
 
 /// A key binding with the platform's primary modifier, for `KeyBinding::new`:
 /// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
@@ -39,9 +39,11 @@ pub mod hotkeys;
 pub mod i18n;
 pub mod layout;
 pub mod model_block;
+pub mod opener;
 pub mod panel;
 pub mod paste;
 pub mod permission;
+pub mod phrase;
 pub mod playback;
 pub mod popup_tip;
 pub mod rows;
@@ -241,6 +243,17 @@ pub fn text_width(text: &str, size: Pixels, cx: &App) -> f64 {
 /// The width in points of `text` shaped as one line in `font` at `size` by `window`, rounded up
 /// to a whole point; [`text_width`] is the windowless estimate in the theme's font.
 pub fn line_width(text: &str, font: gpui::Font, size: Pixels, window: &Window) -> f32 {
+    line_width_in(text, font, size, window.text_system())
+}
+
+/// [`line_width`] without a window: `WindowTextSystem::new(cx.text_system().clone())` shapes as
+/// every window does.
+pub fn line_width_in(
+    text: &str,
+    font: gpui::Font,
+    size: Pixels,
+    text_system: &gpui::WindowTextSystem,
+) -> f32 {
     let run = gpui::TextRun {
         len: text.len(),
         font,
@@ -249,11 +262,42 @@ pub fn line_width(text: &str, font: gpui::Font, size: Pixels, window: &Window) -
         underline: None,
         strikethrough: None,
     };
-    let line =
-        window
-            .text_system()
-            .shape_line(SharedString::from(text.to_string()), size, &[run], None);
+    let line = text_system.shape_line(SharedString::from(text.to_string()), size, &[run], None);
     f32::from(line.width()).ceil()
+}
+
+/// The lines `text` takes in the font `window` draws with now at `size`, wrapped at `width`
+/// points; `usize::MAX` when it cannot be shaped.
+pub fn wrapped_lines(text: &str, size: Pixels, width: f32, window: &Window) -> usize {
+    let font = window.text_style().font();
+    wrapped_lines_in(text, font, size, width, window.text_system())
+}
+
+/// [`wrapped_lines`] in `font`, for a caller without a window.
+pub fn wrapped_lines_in(
+    text: &str,
+    font: gpui::Font,
+    size: Pixels,
+    width: f32,
+    text_system: &gpui::WindowTextSystem,
+) -> usize {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::white(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = SharedString::from(text.to_string());
+    text_system
+        .shape_text(text, size, &[run], Some(px(width.max(1.0))), None)
+        .map_or(usize::MAX, |lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum()
+        })
 }
 
 /// The row at the top of a floating panel, over its text, `tokens::PANEL_TOP_ROW` tall: its
@@ -326,6 +370,8 @@ pub enum Presentation {
     Island,
     /// The main window: the popover's view, at the window's width.
     Window,
+    /// The launcher window in the centre of the screen: the launcher's section alone.
+    Centre,
 }
 
 /// What a quick item is, which decides the container it is drawn in: consecutive toggles
@@ -698,6 +744,7 @@ gpui_kit_assets::icon_assets!(
         Cpu,
         CircleStop,
         AppWindow,
+        LayoutGrid,
         PanelsTopLeft,
         Package,
         House,
@@ -713,11 +760,21 @@ gpui_kit_assets::icon_assets!(
         TextQuote,
         ClipboardType,
         Zap,
-        Pin
+        Pin,
+        Cloud,
+        FileType,
+        FileSpreadsheet,
+        Presentation,
+        FileImage,
+        FileMusic,
+        FilePlay,
+        FileArchive,
+        FileCode
     ]
 );
 
-/// gpui-component's icons plus the app's own and the extra Lucide ones. Pass it to `Application::with_assets`.
+/// gpui-component's icons plus the app's own and the extra Lucide ones. Pass it to
+/// `Application::with_assets`.
 pub struct Assets;
 
 impl AssetSource for Assets {

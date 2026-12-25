@@ -3,6 +3,8 @@
 //! folders where no file manager serves it; `xdg-open` opens URLs too. The commands are plain
 //! Rust, tested on every OS.
 
+use std::error::Error;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -46,6 +48,38 @@ pub fn folders(paths: &[PathBuf]) -> Vec<&Path> {
 /// later refusal opens the folders then (`late_reveal`).
 pub fn reveal_falls_back<E>(answer: &Option<Result<(), E>>) -> bool {
     matches!(answer, Some(Err(_)))
+}
+
+/// The kind of `error` for a log line, never its text, which may quote a path or a URI: the name
+/// of a D-Bus error, else the `io::ErrorKind` at its root, else a fixed text.
+pub fn loggable_kind(error: &(dyn Error + 'static)) -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(kind) = error.downcast_ref().and_then(os::bus_error_kind) {
+        return kind;
+    }
+    anyhow::Chain::new(error)
+        .find_map(|error| {
+            error
+                .downcast_ref::<io::Error>()
+                // How `zbus::Error` holds its I/O errors.
+                .or_else(|| error.downcast_ref::<Arc<io::Error>>().map(Arc::as_ref))
+        })
+        .map_or_else(
+            || "other error".to_string(),
+            |error| format!("{:?}", error.kind()),
+        )
+}
+
+/// Logs the kind of a refusal in `answer`, or that no answer came within `timeout`.
+pub fn log_answer<E: Error + 'static>(answer: &Option<Result<(), E>>, timeout: Duration) {
+    match answer {
+        Some(Ok(())) => {}
+        Some(Err(error)) => log::warn!(
+            "the file manager cannot show the files: {}",
+            loggable_kind(error)
+        ),
+        None => log::info!("the file manager did not answer within {timeout:?}; still waiting"),
+    }
 }
 
 /// Runs `ask` on its own thread and gives its answer when it comes within `timeout`; an answer
@@ -98,9 +132,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// What a reveal does with the file manager's answer that came after the reveal counted as
-/// shown: a success runs `shown`; a refusal runs `fall_back` (open the folders), and its failure
-/// is logged.
-pub fn late_reveal<E: std::fmt::Display>(
+/// shown: a success runs `shown`; a refusal runs `fall_back` (open the folders). The kind of a
+/// refusal and of a failed `fall_back` is logged.
+pub fn late_reveal<E: Error + 'static>(
     answer: Result<(), E>,
     shown: impl FnOnce(),
     fall_back: impl FnOnce() -> anyhow::Result<()>,
@@ -109,9 +143,15 @@ pub fn late_reveal<E: std::fmt::Display>(
         shown();
         return;
     };
-    log::warn!("the file manager failed to show the files late: {error}; opening the folders");
+    log::warn!(
+        "the file manager failed to show the files late: {}; opening the folders",
+        loggable_kind(&error)
+    );
     if let Err(error) = fall_back() {
-        log::error!("cannot open the folders of the files to show: {error:#}");
+        log::error!(
+            "cannot open the folders of the files to show: {}",
+            loggable_kind(error.as_ref())
+        );
     }
 }
 
@@ -129,8 +169,15 @@ mod os {
     /// The longest a reveal waits for the file manager's answer.
     const SHOW_TIMEOUT: Duration = Duration::from_secs(2);
 
+    /// Opens `path` in its default app; an error when `xdg-open` fails within `OPEN_WAIT`.
     pub(crate) fn open_file(path: &Path) -> Result<()> {
-        super::super::launch(super::xdg_open(path)).context("cannot run `xdg-open`")
+        let command = super::super::in_session(super::xdg_open(path));
+        crate::spawn_detached_and_check(command, crate::launch::OPEN_WAIT)
+    }
+
+    /// Opens a folder. Returns once `xdg-open` started; its failure is only logged.
+    pub(crate) fn start_open(folder: &Path) -> Result<()> {
+        super::super::launch(super::xdg_open(folder)).context("cannot run `xdg-open`")
     }
 
     pub(crate) fn open_url(url: &str) -> Result<()> {
@@ -159,18 +206,13 @@ mod os {
             move || show_items(&uris),
             move |shown| {
                 super::late_reveal(shown, shown_late, || {
-                    super::folders(&owned).into_iter().try_for_each(open_file)
+                    super::folders(&owned).into_iter().try_for_each(start_open)
                 });
             },
         );
-        if let Some(Err(error)) = &answer {
-            log::warn!("the file manager cannot show the files: {error}");
-        }
-        if answer.is_none() {
-            log::info!("the file manager did not answer within {SHOW_TIMEOUT:?}; still waiting");
-        }
+        super::log_answer(&answer, SHOW_TIMEOUT);
         if super::reveal_falls_back(&answer) {
-            super::folders(paths).into_iter().try_for_each(open_file)?;
+            super::folders(paths).into_iter().try_for_each(start_open)?;
         }
         Ok(answer.is_some())
     }
@@ -185,7 +227,21 @@ mod os {
     ) -> Result<bool> {
         match crate::reveal_target(path, Path::exists)? {
             RevealTarget::Select(path) => reveal_files_answered(&[path.to_path_buf()], shown_late),
-            RevealTarget::OpenFolder(folder) => open_file(folder).map(|()| true),
+            RevealTarget::OpenFolder(folder) => start_open(folder).map(|()| true),
+        }
+    }
+
+    /// The name of the D-Bus error in `error`, or a fixed text for a failure to reach the bus;
+    /// `None` for the rest.
+    pub(super) fn bus_error_kind(error: &zbus::Error) -> Option<String> {
+        use zbus::DBusError;
+
+        match error {
+            zbus::Error::MethodError(name, ..) => Some(name.to_string()),
+            zbus::Error::FDO(error) => Some(error.name().to_string()),
+            zbus::Error::Address(_) => Some("bad bus address".into()),
+            zbus::Error::Handshake(_) => Some("bus handshake failed".into()),
+            _ => None,
         }
     }
 
@@ -205,6 +261,7 @@ mod os {
 #[cfg(target_os = "linux")]
 pub(crate) use os::{
     open_file, open_url, reveal_files, reveal_in_file_manager, reveal_in_file_manager_answered,
+    start_open,
 };
 
 #[cfg(test)]
@@ -279,25 +336,134 @@ mod tests {
             result
         };
         let say_shown = || shown.set(shown.get() + 1);
-        late_reveal::<String>(Ok(()), say_shown, || open(Ok(())));
+        late_reveal::<io::Error>(Ok(()), say_shown, || open(Ok(())));
         assert_eq!(
             (opened.get(), shown.get()),
             (0, 1),
             "shown late: said, nothing opens"
         );
-        late_reveal(Err("the file manager crashed"), say_shown, || open(Ok(())));
+        late_reveal(
+            Err(io::Error::other("the file manager crashed")),
+            say_shown,
+            || open(Ok(())),
+        );
         assert_eq!(
             (opened.get(), shown.get()),
             (1, 1),
             "refused late: the folders open, not shown"
         );
-        late_reveal(Err("no file manager"), say_shown, || {
+        late_reveal(Err(io::Error::other("no file manager")), say_shown, || {
             open(Err(anyhow::anyhow!("no xdg-open")))
         });
         assert_eq!(
             (opened.get(), shown.get()),
             (2, 1),
             "tried once, and its failure only logged"
+        );
+    }
+
+    #[test]
+    fn an_io_error_is_found_below_the_errors_that_wrap_it() {
+        let shared = Arc::new(io::Error::new(io::ErrorKind::ConnectionRefused, "/Hush"));
+        assert_eq!(loggable_kind(&shared), "ConnectionRefused");
+        let wrapped = anyhow::Error::new(shared).context("/Hush").context("/Hush");
+        assert_eq!(loggable_kind(wrapped.as_ref()), "ConnectionRefused");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bus_error_is_logged_by_its_name_without_its_message() {
+        let name = "org.freedesktop.DBus.Error.ServiceUnknown";
+        let call = zbus::Message::method_call("/", "ShowItems")
+            .unwrap()
+            .build(&())
+            .unwrap();
+        let reply = zbus::Message::error(&call.header(), name)
+            .unwrap()
+            .build(&"no file:///Hushfolder/Hushname.pdf")
+            .unwrap();
+        let refused = zbus::Error::from(reply);
+        assert!(refused.to_string().contains("Hush"));
+        assert_eq!(loggable_kind(&refused), name);
+
+        let text = || "/Hushfolder".to_string();
+        let denied = zbus::fdo::Error::AccessDenied(text());
+        for (error, kind) in [
+            (
+                zbus::Error::FDO(Box::new(denied)),
+                "org.freedesktop.DBus.Error.AccessDenied",
+            ),
+            (zbus::Error::Address(text()), "bad bus address"),
+            (zbus::Error::Handshake(text()), "bus handshake failed"),
+            (
+                zbus::Error::from(io::Error::new(io::ErrorKind::NotFound, text())),
+                "NotFound",
+            ),
+            (zbus::Error::Failure(text()), "other error"),
+        ] {
+            assert_eq!(loggable_kind(&error), kind);
+        }
+    }
+
+    /// The log lines of the calling thread since its first call.
+    fn logged_here() -> Vec<String> {
+        use std::cell::RefCell;
+
+        thread_local!(static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+        struct Capture;
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                LINES.with_borrow_mut(|lines| lines.push(record.args().to_string()));
+            }
+            fn flush(&self) {}
+        }
+        if log::set_logger(&Capture).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+        }
+        LINES.with_borrow(Vec::clone)
+    }
+
+    #[test]
+    fn a_failed_reveal_logs_the_kind_of_its_errors_and_no_path_or_uri() {
+        use std::io::{Error, ErrorKind};
+
+        assert_eq!(logged_here(), Vec::<String>::new());
+        let uri = "no such file: file:///Hushfolder/Hushname.pdf";
+        let path = "cannot open /Hushfolder/Hushname.pdf";
+        log_answer(
+            &Some(Err(Error::new(ErrorKind::NotFound, uri))),
+            Duration::from_secs(2),
+        );
+        log_answer::<Error>(&None, Duration::from_secs(2));
+        log_answer::<Error>(&Some(Ok(())), Duration::from_secs(2));
+        late_reveal(
+            Err(Error::new(ErrorKind::TimedOut, uri)),
+            || {},
+            || Err(anyhow::Error::new(Error::new(ErrorKind::PermissionDenied, path)).context(path)),
+        );
+        late_reveal(
+            Err(Error::other(uri)),
+            || {},
+            || Err(anyhow::anyhow!("{path}")),
+        );
+        let lines = logged_here();
+        assert!(
+            !lines.iter().any(|line| line.contains("Hush")),
+            "{lines:#?}"
+        );
+        assert_eq!(
+            lines,
+            [
+                "the file manager cannot show the files: NotFound",
+                "the file manager did not answer within 2s; still waiting",
+                "the file manager failed to show the files late: TimedOut; opening the folders",
+                "cannot open the folders of the files to show: PermissionDenied",
+                "the file manager failed to show the files late: Other; opening the folders",
+                "cannot open the folders of the files to show: other error",
+            ]
         );
     }
 

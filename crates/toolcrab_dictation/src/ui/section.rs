@@ -32,6 +32,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::Capability;
 use toolcrab_ui::action_row::{GroupClick, Line, Measured, action_group, line_content};
 use toolcrab_ui::calendar;
+use toolcrab_ui::feature::Done;
 use toolcrab_ui::paste::after_focus_left;
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::scroll::ChainScroll as _;
@@ -253,32 +254,44 @@ pub(super) fn refusal_text(running: bool) -> String {
     }
 }
 
-/// Dispatches the toggle; a refusal is kept on the model, so the section shows it.
-fn toggle(model: &Entity<DictationModel>, cx: &mut App) {
-    if !host::dispatch(Command::new(TOGGLE, json!({})), cx) {
+/// Dispatches the toggle; a refusal is kept on the model, so the section shows it. True on
+/// success.
+fn toggle(model: &Entity<DictationModel>, cx: &mut App) -> bool {
+    let toggled = host::dispatch(Command::new(TOGGLE, json!({})), cx);
+    if !toggled {
         let running = model.read(cx).model.is_some();
         model.update(cx, |model, cx| {
             model.refusal = Some(refusal_text(running));
             cx.notify();
         });
     }
+    toggled
 }
 
-/// A start or stop from `from` (the section's button, the quick item). When it closes the
+/// A start or stop from `from` (the section's button, the quick item, the action), which tells
+/// `done` whether it succeeded. When it closes the
 /// panel (`host::close_before`), the toggle waits until the focus left Toolcrab, so the app the
 /// user dictates into is in front when the recording starts (it is the one pasted into) or
 /// stops (the paste needs it in front again).
-pub(super) fn toggle_from(from: Presentation, model: Entity<DictationModel>, cx: &mut App) {
+pub(super) fn toggle_from(
+    from: Presentation,
+    model: Entity<DictationModel>,
+    done: Done,
+    cx: &mut App,
+) {
     model.update(cx, |model, _| model.refusal = None);
     if !host::close_before(from, TOGGLE, cx) {
-        toggle(&model, cx);
-        return;
+        let toggled = toggle(&model, cx);
+        return done(toggled, cx);
     }
     after_focus_left(
         true,
         toolcrab_platform::this_app_is_active,
         cx,
-        move |_, cx| toggle(&model, cx),
+        move |_, cx| {
+            let toggled = toggle(&model, cx);
+            done(toggled, cx);
+        },
     );
 }
 
@@ -736,7 +749,8 @@ impl DictationSection {
 
     /// The click on the main button.
     fn press(&mut self, cx: &mut Context<Self>) {
-        toggle_from(self.presentation, self.model.clone(), cx);
+        let done = Box::new(|_, _: &mut App| {});
+        toggle_from(self.presentation, self.model.clone(), done, cx);
     }
 
     fn meter(&self, paused: bool, cx: &App) -> gpui::Div {

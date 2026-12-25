@@ -1962,6 +1962,103 @@ pub(crate) mod tests {
         wait_until("unmuted", || setup.handle.output_muted() == Some(false));
     }
 
+    #[gpui::test]
+    fn a_mute_run_as_an_action_waits_for_no_audio_server_and_tells_its_result(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use toolcrab_core::Command;
+        use toolcrab_ui::feature::HasUi;
+        use toolcrab_ui::{Presentation, host::Host};
+
+        #[derive(Default)]
+        struct Asked {
+            dispatched: usize,
+            closed: usize,
+        }
+        impl gpui::Global for Asked {}
+
+        let mut setup = setup("au-mute-action");
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.output_muted = Some(false);
+            state.input_muted = Some(false);
+            state.balance = Some(0.5);
+        }
+        started(&mut setup);
+        wait_until("the mutes and the balance", || {
+            let handle = &setup.handle;
+            handle.output_muted() == Some(false)
+                && handle.input_muted() == Some(false)
+                && handle.output_balance().is_some()
+        });
+        let ui = AudioFeature::default().ui();
+        let run_action = |id: &str, from, cx: &mut gpui::App| {
+            let told = Rc::new(RefCell::new(Vec::new()));
+            let tell = told.clone();
+            let done = Box::new(move |succeeded, _: &mut gpui::App| {
+                tell.borrow_mut().push(succeeded);
+            });
+            ui.run_action(Command::new(id, json!({})), from, done, cx);
+            told.take()
+        };
+        let muted = |id: &str, cx: &gpui::App| {
+            let actions = ui.actions(cx);
+            let action = actions.iter().find(|action| action.id == id)?;
+            Some(action.toggle.as_ref()?.on)
+        };
+        cx.update(|cx| {
+            cx.set_global(Asked::default());
+            cx.set_global(Host {
+                dispatch: |_, cx| {
+                    cx.global_mut::<Asked>().dispatched += 1;
+                    false
+                },
+                leaves_panels: |name| name == MUTE_ALL,
+                close_panels: |cx| cx.global_mut::<Asked>().closed += 1,
+                ..toolcrab_ui::testing::quiet_host()
+            });
+            assert_eq!(
+                run_action(MUTE_ALL, Presentation::Popover, cx),
+                [false],
+                "no model yet"
+            );
+            let model = ui::AudioModel::new(setup.handle.clone(), cx);
+            // The service tells on its own thread; here the model is read by hand.
+            setup.handle.on_change(|| {});
+            cx.set_global(ui::contract::AudioUi(model));
+        });
+
+        // The controller hangs in another change, so an answer would come after the 3 s only.
+        let (entered, permit) = gate_balance_sets(&setup);
+        assert_eq!(setup.handle.set_output_balance(-50), Ok(-50));
+        let wait = Duration::from_secs(10);
+        entered.recv_timeout(wait).expect("the set started");
+        cx.update(|cx| {
+            assert_eq!(run_action(MUTE_ALL, Presentation::Popover, cx), [true]);
+            assert_eq!(muted(MUTE_ALL, cx), Some(true), "shown at once");
+            assert_eq!(cx.global::<Asked>().closed, 1, "a listed command's rule");
+            assert_eq!(run_action(MIC_MUTE, Presentation::Popover, cx), [true]);
+            assert_eq!(muted(MIC_MUTE, cx), Some(true));
+            assert_eq!(cx.global::<Asked>().closed, 1, "not listed: they stay");
+            assert_eq!(cx.global::<Asked>().dispatched, 0, "no waiting command");
+        });
+        assert!(setup.source.mute_calls().is_empty(), "still to come");
+        setup.source.0.lock().unwrap().balance_gate = None;
+        permit.send(()).unwrap();
+        wait_until("muted", || setup.source.mute_calls() == [true]);
+
+        setup.registry.sync(&|_| false);
+        cx.update(|cx| {
+            for id in [MUTE_ALL, MIC_MUTE] {
+                let told = run_action(id, Presentation::Popover, cx);
+                assert_eq!(told, [false], "{id}: not running");
+            }
+            assert_eq!(cx.global::<Asked>().closed, 1, "a failure closes nothing");
+        });
+    }
+
     #[test]
     fn a_device_without_mute_control_is_reported_and_not_touched() {
         let mut setup = setup("au-mute-none");
@@ -5325,7 +5422,7 @@ pub(crate) mod tests {
     #[test]
     fn a_device_volume_change_reads_its_db_at_once() {
         use AudioSide::*;
-        let setup = with_mic("au-device-volume-db");
+        let setup = with_mic("au-device-volume-change");
         setup
             .source
             .0

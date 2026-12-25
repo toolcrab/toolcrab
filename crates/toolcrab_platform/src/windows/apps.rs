@@ -1,7 +1,7 @@
 //! Which app a window or the clipboard belongs to, its name and icon, and the running apps. A
 //! window names its process, the process its exe; a packaged app's frame names the process of
 //! a child window. The name is the exe's version-resource description, the icon the exe's own.
-//! Nothing is asked in a test build. The rules live in `app_names`.
+//! No window or process is asked about in a test build. The rules live in `app_names`.
 
 use std::collections::HashMap;
 
@@ -34,7 +34,7 @@ use crate::{AppId, AppIdKind, AppInfo, InstalledApp, Pid};
 /// The longest path `QueryFullProcessImageNameW` gives, in UTF-16 units.
 const MAX_PATH_UNITS: usize = 32_768;
 /// The largest icon side asked for; `SHDefExtractIconW` takes the size in 16 bits.
-const MAX_ICON_SIDE: u32 = 256;
+pub(super) const MAX_ICON_SIDE: u32 = 256;
 
 /// Whether apps may be asked about: never in a test build, like the clipboard they name.
 fn usable() -> bool {
@@ -137,9 +137,12 @@ pub(crate) fn owning_app(pid: Pid) -> Option<AppInfo> {
     })
 }
 
-/// The exe `app` names: its name and its icon about `pixels` wide; `None` for another kind of
-/// id or a missing file.
+/// The exe or the Start menu entry `app` names: its name and its icon about `pixels` wide;
+/// `None` for another kind of id, a missing file or a missing entry.
 pub(crate) fn installed_app(app: &AppId, pixels: u32) -> Option<InstalledApp> {
+    if app.kind == AppIdKind::Aumid {
+        return super::app_list::installed_app(app, pixels);
+    }
     if app.kind != AppIdKind::Exe || !usable() || !std::path::Path::new(&app.value).is_file() {
         return None;
     }
@@ -358,8 +361,12 @@ fn icon_png(exe: &str, pixels: u32) -> Option<Vec<u8>> {
     }
     // SAFETY: the icon is this call's; `Owned` destroys it once.
     let icon = unsafe { Owned::new(icon) };
-    let pixels = icon_pixels(*icon)?;
-    imaging::png_of_pixels(&pixels)
+    png(&icon_pixels(*icon)?)
+}
+
+/// `image` as PNG; `None`, with a line in the log, when it cannot be written.
+pub(super) fn png(image: &Bgra) -> Option<Vec<u8>> {
+    imaging::png_of_pixels(image)
         .inspect_err(|error| log::warn!("an app icon is not shown: {error:#}"))
         .ok()
 }
@@ -374,10 +381,17 @@ fn icon_pixels(icon: HICON) -> Option<Bgra> {
     if color.is_invalid() {
         return None;
     }
-    let (width, height) = bitmap_size(*color)?;
+    bitmap_pixels(*color, Some(*mask))
+}
+
+/// The pixels of `color`; when it has no alpha, `mask` says which show, and all do without one.
+pub(super) fn bitmap_pixels(color: HBITMAP, mask: Option<HBITMAP>) -> Option<Bgra> {
+    let (width, height) = bitmap_size(color)?;
     let screen = ScreenDc::new()?;
-    let mut pixels = bits(screen.0, *color, width, height)?;
-    let mask = bits(screen.0, *mask, width, height).unwrap_or_default();
+    let mut pixels = bits(screen.0, color, width, height)?;
+    let mask = mask
+        .and_then(|mask| bits(screen.0, mask, width, height))
+        .unwrap_or_default();
     app_names::fill_alpha(&mut pixels, &mask);
     Some(Bgra {
         width,

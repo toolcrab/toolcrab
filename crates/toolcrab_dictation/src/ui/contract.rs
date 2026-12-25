@@ -21,17 +21,20 @@ use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_ui::attention::{Action, Item, Target, Tone};
-use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
+use toolcrab_ui::feature::{
+    Done, FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec,
+};
 use toolcrab_ui::i18n::speech_language_name;
 use toolcrab_ui::panel::PanelPlace;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text, duck_rows};
 use toolcrab_ui::{
-    Lucide, QuickItem, Section, ShowSection, host, icon_button, key, model_block, t, tn,
+    Lucide, Presentation, QuickItem, Section, ShowSection, host, icon_button, key, model_block, t,
+    tn,
 };
 
 use super::language_picker::{self, applied_codes};
 use super::logic::{Advice, LanguageHint, advice, removable};
-use super::quick::{QUICK_ID, quick_item};
+use super::quick::{self, QUICK_ID, quick_item};
 use super::replacements;
 use super::text_actions;
 use super::voice_phrases;
@@ -40,7 +43,7 @@ use crate::commands::{MODEL_DELETE, TOGGLE};
 use crate::service::{
     AfterStop, AudioDays, Failure, ModelState, ReviewHotkey, RewriterState, Trouble, Why,
 };
-use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
+use crate::{AUTO, DictationFeature, DictationSettings, ID, MicGate, Shared};
 
 /// The texts of the service's notices and of its island activity; the service names them by
 /// these keys.
@@ -77,12 +80,14 @@ pub fn dictation_settings(cx: &App) -> DictationSettings {
 
 pub struct DictationFeatureUi {
     shared: Arc<Shared>,
+    gate: MicGate,
 }
 
 impl HasUi for DictationFeature {
     fn ui(&self) -> Rc<dyn FeatureUi> {
         Rc::new(DictationFeatureUi {
             shared: self.shared(),
+            gate: self.gate,
         })
     }
 }
@@ -252,7 +257,8 @@ impl FeatureUi for DictationFeatureUi {
     fn install(&self, cx: &mut App) {
         let model = DictationModel::new(self.shared.clone(), cx);
         super::panel::install(model.clone(), self.shared.clone(), cx);
-        cx.set_global(DictationUi(model));
+        cx.set_global(DictationUi(model.clone()));
+        super::phrase::install(model, self.shared.clone(), self.gate, cx);
         cx.set_global(SharedGlobal(self.shared.clone()));
         apply(cx);
     }
@@ -260,6 +266,7 @@ impl FeatureUi for DictationFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("dictation.section.title"),
+            icon: Lucide::MicAudioLines,
             shows_clipboard: false,
         })
     }
@@ -293,6 +300,20 @@ impl FeatureUi for DictationFeatureUi {
             needs: None,
             automatic_only: false,
         }]
+    }
+
+    fn actions(&self, cx: &App) -> Vec<toolcrab_ui::feature::Action> {
+        cx.try_global::<DictationUi>()
+            .map(|ui| quick::actions(&ui.0, cx))
+            .unwrap_or_default()
+    }
+
+    fn run_action(&self, command: Command, from: Presentation, done: Done, cx: &mut App) {
+        debug_assert_eq!(command.name, TOGGLE);
+        match cx.try_global::<DictationUi>().map(|ui| ui.0.clone()) {
+            Some(model) => super::section::toggle_from(from, model, done, cx),
+            None => done(false, cx),
+        }
     }
 
     fn build_quick(

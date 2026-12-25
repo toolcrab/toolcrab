@@ -33,6 +33,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Açık"
+    "off": "Kapalı"
   sortable:
     with_drag_hint: "%{tooltip} (yeniden sıralamak için sürükleyin)"
   tabs:
@@ -72,6 +75,9 @@ features:
     description:
       macos: "macOS, uygulamaların parça bilgilerini okumasına izin vermez. Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
       others: "Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
+  launcher:
+    name: "Başlatıcı"
+    description: "Yüklü bir uygulamayı birkaç harfle bulun ve açın; en çok kullanılanlar önce gelir."
   monitor:
     name: "Sistem monitörü"
     description: "GPU, CPU, bellek ve takas yükü ile Ollama veya LM Studio'nun yüklediği modeller."
@@ -91,6 +97,7 @@ features:
 menus:
   app:
     open: "Toolcrab'ı Aç"
+    launcher: "Başlatıcı"
     settings: "Ayarlar…"
     hide: "Toolcrab'ı Gizle"
     hide_others: "Diğerlerini Gizle"
@@ -184,6 +191,17 @@ settings:
         label: "Gizlilik modu"
       apps:
         label: "Uygulama kuralları"
+    launcher:
+      hotkey:
+        label: "Genel kısayol tuşu"
+      files:
+        label: "Dosya ara"
+        description: "Seçilen klasörlerdeki dosyaların adlarında da ara. Kapalıyken hiçbir klasör okunmaz."
+      recent:
+        label: "Devam edilecek dosyalar"
+        description: "Alan boşken başlatıcıdaki Dosyalar, son zamanlarda açtığınız, değiştirdiğiniz veya eklediğiniz en fazla 5 dosyayı önerir. Kapalıyken siz yazana kadar hiçbir dosya önerilmez."
+      folders:
+        label: "Klasörler"
     selection:
       quick_action:
         label: "Hızlı eylem"
@@ -383,6 +401,7 @@ settings:
     agents: "Ajanlar"
     clipboard: "Pano"
     selection: "Seçim"
+    launcher: "Başlatıcı"
     audio: "Ses"
     island: "Ada"
     color: "Renk"
@@ -409,6 +428,8 @@ settings:
     launch_at_login: "Oturum açınca başlat"
     notifications: "Bildirimler"
     notifications_why: "Ada kapalıyken “Süre doldu” bildirimini gösterir."
+    folders: "Dosyalar ve klasörler"
+    folders_why: "Başlatıcı şuralarda arama yapamıyor: %{names}."
     allowed: "İzin verildi"
     allow: "İzin ver"
     open_settings:
@@ -639,6 +660,10 @@ settings:
     voice_phrase_busy: "Bir dikte kaydedilirken veya yazıya dökülürken olmaz."
     voice_phrase_no_model: "Konuşma modeli henüz indirilmedi."
     voice_phrase_failed: "İfade tanınamadı: %{reason}"
+    voice_phrase_mic_asked: "Toolcrab için mikrofon erişimine izin verin, sonra ifadeyi yeniden söyleyin."
+    voice_phrase_mic_blocked:
+      macos: "Mikrofon erişimi kapalı. Sistem Ayarları → Gizlilik ve Güvenlik bölümünde izin verin."
+      others: "Mikrofon erişimi kapalı. %{settings_app} uygulamasında izin verin."
     voice_command_add: "Komut ekle"
     voice_command_name: "Komut adı"
     voice_command_text: "Eklenecek metin; satır sonları korunur"
@@ -746,6 +771,51 @@ settings:
     keep_day: "1 gün"
     keep_week: "7 gün"
     keep_forever: "Süresiz"
+  launcher:
+    hotkey_description: "Uygulama ve eylem başlatıcı penceresini herhangi bir uygulamadan açar veya kapatır."
+    folders_description: "Bu klasörlerdeki ve alt klasörlerindeki dosyalar ada göre aranır."
+    no_folders: "Klasör seçilmedi."
+    upcoming_folders: "Başlatıcıyı ilk açtığınızda eklenecekler: %{names}."
+    remove_folder: "Bu klasörü listeden kaldır"
+    stop: "Durdur"
+    refresh: "Yenile"
+    add_folder: "Klasör ekle…"
+    picker_add: "Ekle"
+    picker_failed: "Klasör seçme penceresi açılamadı. Toolcrab’den çıkıp klasörü config.toml dosyasında [launcher] altındaki “folders” listesine ekleyebilirsiniz."
+    picker_portal: "Bu pencere için xdg-desktop-portal gerekir; yüklü olmayabilir."
+    skipped: "Seçilen bir klasörün içinde aranmayanlar: %{rules}"
+    skipped_mounts: "Bir ağ diski ya da başka bir programın sağladığı bir disk, içinde bulunduğu klasörün parçası olarak aranmaz. Orada arama yapmak için onu listeye ekleyin."
+    skip:
+      hidden: "gizli dosyalar ve klasörler"
+      link: "bağlantı verilen klasörlerin içindekiler"
+      node_modules: "“node_modules” klasörleri"
+      cargo_target: "bir Cargo.toml dosyasının yanındaki “target” klasörleri"
+      home_library: "ana klasörünüzdeki Kitaplık (Library) klasörü"
+      home_snap: "ev klasörünüzdeki “snap” klasörü"
+      system_volumes: "/System/Volumes"
+      media_library: "fotoğraf, müzik ve video arşivlerinin içindekiler"
+      package: "uygulamaların ve diğer paketlerin içindekiler"
+      not_downloaded: "hâlâ bulutta olan klasörlerin içindekiler"
+    folder:
+      waiting: "Okunmayı bekliyor"
+      reading:
+        one: "Okunuyor: şimdiye kadar %{number} öğe"
+        other: "Okunuyor: şimdiye kadar %{number} öğe"
+      ready:
+        one: "Hazır: %{number} öğe"
+        other: "Hazır: %{number} öğe"
+      cut: "Bazı dosyalar eksik: tüm klasörlerde toplam %{limit} öğeden fazlası var."
+      stopped: "Durduruldu: bu klasörde hiçbir şey aranmaz. “Yenile” klasörü okur."
+      privacy_refused: "macOS bu klasöre erişimi engelliyor. Düğmeye basın, listede Toolcrab'ı bulun ve erişime izin verin."
+      privacy_refused_inside: "macOS bu klasörün içinde şunlara erişimi engelliyor: %{names}. Düğmeye basın, listede Toolcrab'ı bulun ve erişime izin verin."
+      no_rights: "Bu klasörü okuma izniniz yok."
+      not_connected: "Bulunamadı: silinmiş ya da diski bağlı değil."
+      not_answering: "Yanıt vermiyor: disk veya ağ yavaş olabilir."
+      not_a_folder: "Bu bir klasör değil."
+      not_downloaded: "Hâlâ bulutta: önce bu klasörü indirin; başlatıcıyı açtığınızda yeniden okunur."
+      same_as: "%{path} ile aynı klasör"
+      inside: "%{path} klasörünün parçası olarak aranır"
+      kept: "Son okumadaki dosyalar hâlâ aranıyor."
   processes:
     agents: "Ajanlar ve işlemler"
     agents_description: "MCP ajanlarının işlemleri durdurup durduramayacağı Ajanlar sayfasında ayarlanır. CLI her zaman durdurabilir."
@@ -1135,6 +1205,10 @@ attention:
     copy_failed:
       one: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
       other: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
+  launcher:
+    open_failed: "%{file} açılamadı"
+    file_failed: "Bir dosya açılamadı"
+    action_failed: "“%{file}” çalışmadı"
   accessibility:
     missing:
       macos: "Erişilebilirlik izni eksik"
@@ -1165,6 +1239,8 @@ attention:
 media:
   quick:
     title: "Medya denetimleri"
+  action:
+    next: "Sonraki parça"
   button:
     previous: "Önceki"
     play_pause: "Oynat / Duraklat"
@@ -1311,6 +1387,8 @@ audio:
       title: "Tüm sesi kapat"
     mic_mute:
       title: "Mikrofonu kapat"
+    muted: "Kapalı"
+    not_muted: "Açık"
     mute_all: "Tüm sesi kapat"
     unmute_all: "Tüm sesi aç"
     no_mute_control: "Bu çıkış aygıtında sessize alma denetimi yok"
@@ -1769,6 +1847,88 @@ island:
     empty: "Ada için henüz bir şey seçilmedi."
     choose: "Adanın ne göstereceğini seçin…"
     open_in_window: "Pencerede aç"
+
+launcher:
+  window:
+    title: "Başlatıcıyı aç"
+    tooltip: "Başlatıcıyı aç (%{key})"
+    tooltip_no_hotkey: "Başlatıcıyı aç. Ayarlar'da bir kısayol belirle"
+  section:
+    title: "Başlatıcı"
+    search: "Uygulama ara"
+    search_all: "Uygulama, eylem ve dosya ara"
+    search_all_without_files: "Uygulama ve eylem ara"
+    search_actions: "Eylem ara"
+    search_files: "Dosya ara"
+    mic_say: "Aranacak şeyi söyle"
+    mic_stop: "Dinlemeyi durdur"
+    mic_set_up: "Dikteyi ayarla"
+    filter_all: "Tümü"
+    filter_apps: "Uygulamalar"
+    filter_actions: "Eylemler"
+    filter_files: "Dosyalar"
+    most_used: "En çok kullanılanlar"
+    all: "Tüm uygulamalar"
+    all_actions: "Tüm eylemler"
+    files: "Dosyalar"
+    files_best: "En iyi eşleşme"
+    files_today: "Bugün"
+    files_yesterday: "Dün"
+    files_past_week: "Son 7 gün"
+    files_no_date: "Tarihsiz"
+    files_all_times: "Tüm zamanlar"
+    files_only_these: "%{heading}. Yalnızca bunları göster"
+    files_understood: "Anlaşılan:"
+    files_in_name_instead: "%{words}. Bunun yerine bu sözcükleri adda ara"
+    files_back: "Geri"
+    files_show_them: "%{name}. Bunları göster"
+    files_recent: "Devam et"
+    files_opened: "%{ago} açıldı"
+    files_changed: "%{ago} değiştirildi"
+    files_added: "%{ago} eklendi"
+    files_recent_hide: "Devam edilecek dosyaları önerme"
+    files_number:
+      one: "%{count} dosya"
+      other: "%{count} dosya"
+    files_month_year: "%{month} %{year}"
+    files_month:
+      january: "Ocak"
+      february: "Şubat"
+      march: "Mart"
+      april: "Nisan"
+      may: "Mayıs"
+      june: "Haziran"
+      july: "Temmuz"
+      august: "Ağustos"
+      september: "Eylül"
+      october: "Ekim"
+      november: "Kasım"
+      december: "Aralık"
+    no_matches: "Eşleşen uygulama yok"
+    no_matches_all: "Eşleşen bir şey yok"
+    no_matches_actions: "Eşleşen eylem yok"
+    no_matches_files: "Eşleşen dosya yok"
+    files_searched: "Arama yapılan yerler: %{names}"
+    files_searched_all: "Dosya aranan yerler: %{names}"
+    files_not_searched: "Arama yapılmayan yerler: %{names}"
+    files_searched_part: "%{name} (kısmen)"
+    no_actions: "Eylem yok: diğer modüller kapalı"
+    files_type: "Dosya bulmak için bir ad yaz"
+    files_off: "Dosya arama kapalı. Ayarlar’dan aç."
+    files_reading: "Klasörlerin okunuyor…"
+    files_refused: "macOS şunlara erişimi engelliyor: %{names}. “Sistem Ayarları’nı aç” düğmesine bas, listede Toolcrab'ı bul ve erişime izin ver."
+    files_refused_more: "%{names} ve %{number} tane daha"
+    files_refused_skip: "Bu klasörlerde arama yapma"
+    card_title: "Aranacak klasörleri seç"
+    card_text: "Toolcrab yalnızca seçtiğin klasörlerdeki adları okur; sen onaylamadan hiçbir şey okumaz."
+    card_confirm: "Bu klasörlerde ara"
+    card_more: "Diğer klasörler…"
+    show_in_folder: "Klasörde göster"
+    show_file_in_folder: "%{file} dosyasını klasörde göster"
+    in_cloud: "Hâlâ bulutta"
+    loading: "Uygulamalar aranıyor…"
+    failed: "Yüklü uygulamalar listelenemedi."
+    try_again: "Yeniden dene"
 
 monitor:
   section:

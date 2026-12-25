@@ -8,8 +8,8 @@
 //! procfs gives the machine load, sysfs or `nvidia-smi` the GPU's;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
-//! the desktop entries and their icons from the icon theme; the Wayland module is an empty
-//! placeholder for a native Wayland backend not written yet.
+//! the desktop entries (`gio launch` starts them) and their icons from the icon theme; the Wayland
+//! module is an empty placeholder for a native Wayland backend not written yet.
 //! The portal's Settings give reduce motion; the password database the user's names; sysfs and
 //! procfs the machine facts; programs on `PATH` the terminal and the system sounds. Audio
 //! (devices, mutes, balance, per-app volume and level meters) goes over the PulseAudio
@@ -18,6 +18,7 @@
 use crate::PanelWindow;
 use session::Protocol;
 
+pub mod app_list;
 #[cfg(target_os = "linux")]
 pub(crate) mod app_system;
 pub mod apps;
@@ -106,13 +107,25 @@ pub fn with_session_display(
     command
 }
 
-/// Starts `command` in the desktop's session (see [`with_session_display`]) without waiting.
+/// The `WAYLAND_DISPLAY` hidden from GPUI; `None` where the app's windows use the session's own
+/// protocol.
+#[cfg(target_os = "linux")]
+fn hidden_wayland_display() -> Option<&'static std::ffi::OsStr> {
+    HIDDEN_WAYLAND_DISPLAY
+        .get()
+        .map(std::ffi::OsString::as_os_str)
+}
+
+/// `command` for the desktop's session (see [`with_session_display`]).
+#[cfg(target_os = "linux")]
+fn in_session(command: std::process::Command) -> std::process::Command {
+    with_session_display(command, hidden_wayland_display())
+}
+
+/// Starts `command` in the desktop's session without waiting.
 #[cfg(target_os = "linux")]
 pub(crate) fn launch(command: std::process::Command) -> anyhow::Result<()> {
-    let hidden = HIDDEN_WAYLAND_DISPLAY
-        .get()
-        .map(std::ffi::OsString::as_os_str);
-    crate::spawn_and_reap(with_session_display(command, hidden))
+    crate::spawn_and_reap(in_session(command))
 }
 
 /// How the popover's window is made where the app's windows use `backend`: X11 window managers
@@ -383,6 +396,7 @@ pub(crate) use clipboard::system_pasteboard;
 #[cfg(target_os = "linux")]
 pub(crate) use files::{
     open_file, open_url, reveal_files, reveal_in_file_manager, reveal_in_file_manager_answered,
+    start_open,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use x11::{overlay_debug, set_input_zone, set_overlay_frame, watch_screens};
@@ -412,6 +426,19 @@ pub(crate) fn displays() -> Vec<crate::Display> {
         Protocol::X11 => x11::displays(),
         Protocol::Wayland | Protocol::Unknown => Vec::new(),
     }
+}
+
+/// Whether the X server knows where the pointer is, where the app's windows use `backend` and
+/// `hidden` is the `WAYLAND_DISPLAY` hidden from GPUI: only in an X11 session, not under XWayland.
+pub fn x11_knows_pointer(backend: Protocol, hidden: Option<&std::ffi::OsStr>) -> bool {
+    backend == Protocol::X11 && hidden.is_none()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pointer_position() -> Option<(f64, f64)> {
+    x11_knows_pointer(window_protocol(), hidden_wayland_display())
+        .then(x11::pointer_position)
+        .flatten()
 }
 
 #[cfg(test)]
@@ -603,6 +630,20 @@ mod tests {
             crate::Support::Available,
             "GPUI runs on XWayland there"
         );
+    }
+
+    #[test]
+    fn the_pointer_is_known_only_in_an_x11_session() {
+        let hidden = Some(std::ffi::OsStr::new("wayland-0"));
+        assert!(x11_knows_pointer(Protocol::X11, None));
+        assert!(
+            !x11_knows_pointer(Protocol::X11, hidden),
+            "XWayland in a Wayland session"
+        );
+        for backend in [Protocol::Wayland, Protocol::Unknown] {
+            assert!(!x11_knows_pointer(backend, None), "{backend:?}");
+            assert!(!x11_knows_pointer(backend, hidden), "{backend:?}");
+        }
     }
 
     #[test]

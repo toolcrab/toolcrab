@@ -598,6 +598,15 @@ impl Shared {
         }
     }
 
+    /// Queues `work` on the call thread; false while the service does not run.
+    fn run(&self, work: impl FnOnce(&DictationHandle) + Send + 'static) -> bool {
+        lock(&self.running).as_ref().is_some_and(|running| {
+            let handle = running.handle.clone();
+            running.calls.run(move || work(&handle));
+            true
+        })
+    }
+
     /// Calls `on_change` after each change of the service, also its start and its stop.
     pub fn set_on_change(&self, on_change: OnChange) {
         *lock(&self.on_change) = Some(on_change);
@@ -754,6 +763,28 @@ fn system_deps(
 /// Builds the service's parts from what the app shares (`DictationFeature::deps`).
 type MakeDeps = dyn Fn(Notifier, Ducking, Arbiter, Option<TextService>) -> Result<Deps>;
 
+/// The microphone permission a start needs, and the request of the system's prompt (never a
+/// pane).
+#[derive(Clone, Copy)]
+struct MicGate {
+    permission: fn() -> Permission,
+    request: fn() -> bool,
+}
+
+impl MicGate {
+    /// Refuses a start the permission does not allow; shows the system's prompt when it can.
+    fn check(self) -> Result<()> {
+        let access = match mic_access((self.permission)()) {
+            MicAccess::Ask if (self.request)() => MicAccess::Go,
+            access => access,
+        };
+        match mic_refusal(access) {
+            Some(refusal) => Err(anyhow!(refusal)),
+            None => Ok(()),
+        }
+    }
+}
+
 pub struct DictationFeature {
     shared: Arc<Shared>,
     notifier: Notifier,
@@ -763,10 +794,7 @@ pub struct DictationFeature {
     arbiter: Arbiter,
     /// The app's text model service, which the Text module starts, stops and configures.
     text: Option<TextService>,
-    /// The microphone permission a start needs, and the request of the system's prompt (never
-    /// a pane).
-    permission: fn() -> Permission,
-    request: fn() -> bool,
+    gate: MicGate,
     /// The microphone permission that explains a recording that did not open.
     explain: fn() -> Permission,
     /// Builds the service's parts at each start.
@@ -781,8 +809,10 @@ impl Default for DictationFeature {
             ducking: Ducking::default(),
             arbiter: Arbiter::default(),
             text: None,
-            permission: toolcrab_platform::microphone_gate,
-            request: toolcrab_platform::prompt_microphone,
+            gate: MicGate {
+                permission: toolcrab_platform::microphone_gate,
+                request: toolcrab_platform::prompt_microphone,
+            },
             explain: toolcrab_platform::microphone,
             deps: Box::new(system_deps),
         }
@@ -822,19 +852,6 @@ impl DictationFeature {
 
     pub fn shared(&self) -> Arc<Shared> {
         self.shared.clone()
-    }
-
-    /// Refuses a start the microphone permission does not allow; shows the system's prompt
-    /// when it can.
-    fn check_microphone(&self) -> Result<()> {
-        let access = match mic_access((self.permission)()) {
-            MicAccess::Ask if (self.request)() => MicAccess::Go,
-            access => access,
-        };
-        match mic_refusal(access) {
-            Some(refusal) => Err(anyhow!(refusal)),
-            None => Ok(()),
-        }
     }
 }
 
@@ -940,7 +957,7 @@ impl Feature for DictationFeature {
                 return commands::text(&handle.snapshot(), &id).map_err(|reason| anyhow!(reason));
             }
             TOGGLE | START => {
-                self.check_microphone()?;
+                self.gate.check()?;
                 let toggle = command.name == TOGGLE;
                 calls.submit(move || {
                     started(if toggle {
@@ -954,15 +971,20 @@ impl Feature for DictationFeature {
                 })
             }
             PROBE_START => {
-                self.check_microphone()?;
+                self.gate.check()?;
                 calls.submit(move || {
-                    started(handle.probe_start().map(|seq| json!({ "probe": seq })))
+                    started(handle.probe_start(None).map(|seq| json!({ "probe": seq })))
                 })
             }
-            PROBE_STOP => calls
-                .submit(move || answer(handle.probe_stop().map(|()| json!({ "stopped": true })))),
+            PROBE_STOP => calls.submit(move || {
+                answer(handle.probe_stop(None).map(|()| json!({ "stopped": true })))
+            }),
             PROBE_CANCEL => calls.submit(move || {
-                answer(handle.probe_cancel().map(|()| json!({ "cancelled": true })))
+                answer(
+                    handle
+                        .probe_cancel(None)
+                        .map(|()| json!({ "cancelled": true })),
+                )
             }),
             STOP => {
                 let quiet = command.args["quiet"].as_bool().unwrap_or(false);
@@ -1052,7 +1074,7 @@ impl Feature for DictationFeature {
                 })
             }
             REVIEW_CONTINUE => {
-                self.check_microphone()?;
+                self.gate.check()?;
                 let text = command.args["text"].as_str().map(str::to_string);
                 let at = command.args["at"]
                     .as_u64()
@@ -1365,8 +1387,10 @@ mod feature_tests {
             ducking: Ducking::default(),
             arbiter: Arbiter::default(),
             text: None,
-            permission,
-            request,
+            gate: MicGate {
+                permission,
+                request,
+            },
             explain: permission,
             deps: Box::new(move |_, _, _, _| Ok(rig.deps())),
         };
@@ -2269,8 +2293,10 @@ mod feature_tests {
             let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
             let (rig2, seen2) = (rig.clone(), seen.clone());
             let mut feature = DictationFeature {
-                permission: granted,
-                request: || false,
+                gate: MicGate {
+                    permission: granted,
+                    request: || false,
+                },
                 explain: granted,
                 deps: Box::new(move |_, _, _, text| {
                     seen2.borrow_mut().push(text);
@@ -2304,8 +2330,10 @@ mod feature_tests {
             ducking: Ducking::default(),
             arbiter: Arbiter::default(),
             text: None,
-            permission: granted,
-            request: || false,
+            gate: MicGate {
+                permission: granted,
+                request: || false,
+            },
             explain: granted,
             deps: Box::new(move |_, _, _, _| Ok(rig2.deps())),
         };

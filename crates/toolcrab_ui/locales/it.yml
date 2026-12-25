@@ -39,6 +39,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Attivato"
+    "off": "Disattivato"
   sortable:
     with_drag_hint: "%{tooltip} (trascina per riordinare)"
   tabs:
@@ -78,6 +81,9 @@ features:
     description:
       macos: macOS non permette alle app di leggere i dettagli dei brani. Toolcrab può inviare riproduci / pausa, successivo e precedente come i tasti multimediali.
       others: "Toolcrab può inviare riproduci / pausa, successivo e precedente come i tasti multimediali."
+  launcher:
+    name: "Avvio"
+    description: "Trova un’app installata con poche lettere e aprila; le più usate vengono per prime."
   monitor:
     name: Monitoraggio sistema
     description: Carico di GPU, CPU, memoria e swap, e i modelli caricati da Ollama o LM Studio.
@@ -97,6 +103,7 @@ features:
 menus:
   app:
     open: Apri Toolcrab
+    launcher: "Finestra di avvio"
     settings: Impostazioni…
     hide: Nascondi Toolcrab
     hide_others: Nascondi altre
@@ -190,6 +197,17 @@ settings:
         label: "Modalità privacy"
       apps:
         label: "Regole per app"
+    launcher:
+      hotkey:
+        label: "Abbreviazione globale"
+      files:
+        label: "Cerca file"
+        description: "Cerca anche nei nomi dei file delle cartelle scelte. Disattivato: nessuna cartella viene letta."
+      recent:
+        label: "File da cui riprendere"
+        description: "Con il campo vuoto, File nella finestra di avvio propone fino a 5 file che hai aperto, modificato o aggiunto di recente. Disattivato: nessun file viene proposto finché non scrivi."
+      folders:
+        label: "Cartelle"
     selection:
       quick_action:
         label: "Azione rapida"
@@ -389,6 +407,7 @@ settings:
     agents: Agenti
     clipboard: Appunti
     selection: "Selezione"
+    launcher: "Avvio"
     audio: Audio
     island: Isola
     color: Colore
@@ -415,6 +434,8 @@ settings:
     launch_at_login: "Avvia al login"
     notifications: "Notifiche"
     notifications_why: "Mostra «Timer terminato» quando l’isola è disattivata."
+    folders: "File e cartelle"
+    folders_why: "La finestra di avvio non può cercare in: %{names}."
     allowed: "Consentito"
     allow: "Consenti"
     open_settings:
@@ -646,6 +667,10 @@ settings:
     voice_phrase_busy: "Non mentre una dettatura registra o viene trascritta."
     voice_phrase_no_model: "Il modello vocale non è ancora scaricato."
     voice_phrase_failed: "Impossibile riconoscere la frase: %{reason}"
+    voice_phrase_mic_asked: "Consenti a Toolcrab l’accesso al microfono, poi ripeti la frase."
+    voice_phrase_mic_blocked:
+      macos: "Accesso al microfono disattivato. Consentilo in Impostazioni di Sistema → Privacy e sicurezza."
+      others: "Accesso al microfono disattivato. Consentilo in %{settings_app}."
     voice_command_add: "Aggiungi comando"
     voice_command_name: "Nome del comando"
     voice_command_text: "Testo da inserire; gli a capo restano"
@@ -753,6 +778,53 @@ settings:
     keep_day: "1 giorno"
     keep_week: "7 giorni"
     keep_forever: "Per sempre"
+  launcher:
+    hotkey_description: "Apre o chiude la finestra di avvio di app e azioni da qualsiasi app."
+    folders_description: "I file in queste cartelle e nelle loro sottocartelle si cercano per nome."
+    no_folders: "Nessuna cartella scelta."
+    upcoming_folders: "Verranno aggiunte quando aprirai la finestra di avvio per la prima volta: %{names}."
+    remove_folder: "Rimuovi questa cartella dall’elenco"
+    stop: "Interrompi"
+    refresh: "Aggiorna"
+    add_folder: "Aggiungi cartella…"
+    picker_add: "Aggiungi"
+    picker_failed: "Impossibile aprire la finestra per scegliere le cartelle. Puoi uscire da Toolcrab e aggiungere la cartella a “folders”, sotto [launcher], in config.toml."
+    picker_portal: "La finestra richiede xdg-desktop-portal, che potrebbe mancare."
+    skipped: "In una cartella scelta la ricerca esclude: %{rules}"
+    skipped_mounts: "Un disco di rete, o un disco fornito da un altro programma, non viene cercato come parte della cartella in cui si trova. Per cercarvi, aggiungilo all’elenco."
+    skip:
+      hidden: "file e cartelle nascosti"
+      link: "il contenuto delle cartelle collegate"
+      node_modules: "cartelle “node_modules”"
+      cargo_target: "cartelle “target” accanto a un Cargo.toml"
+      home_library: "la cartella Libreria (Library) della tua cartella Inizio"
+      home_snap: "la cartella “snap” della tua cartella home"
+      system_volumes: "/System/Volumes"
+      media_library: "il contenuto delle librerie di foto, musica e video"
+      package: "il contenuto delle app e di altri pacchetti"
+      not_downloaded: "il contenuto delle cartelle ancora nel cloud"
+    folder:
+      waiting: "In attesa di lettura"
+      reading:
+        one: "Lettura: %{number} elemento finora"
+        many: "Lettura: %{number} elementi finora"
+        other: "Lettura: %{number} elementi finora"
+      ready:
+        one: "Pronta: %{number} elemento"
+        many: "Pronta: %{number} elementi"
+        other: "Pronta: %{number} elementi"
+      cut: "Mancano alcuni file: tutte le cartelle insieme hanno più di %{limit} elementi."
+      stopped: "Interrotta: in questa cartella non si cerca nulla. “Aggiorna” la legge."
+      privacy_refused: "macOS blocca l’accesso a questa cartella. Premi il pulsante, trova Toolcrab nell’elenco e consenti l’accesso."
+      privacy_refused_inside: "macOS blocca al suo interno l’accesso a: %{names}. Premi il pulsante, trova Toolcrab nell’elenco e consenti l’accesso."
+      no_rights: "Non hai i permessi per leggere questa cartella."
+      not_connected: "Non trovata: è stata eliminata o il suo disco non è collegato."
+      not_answering: "Non risponde: il disco o la rete potrebbero essere lenti."
+      not_a_folder: "Questa non è una cartella."
+      not_downloaded: "Ancora nel cloud: scarica prima questa cartella; verrà letta di nuovo quando apri la finestra di avvio."
+      same_as: "La stessa cartella di %{path}"
+      inside: "Cercata come parte di %{path}"
+      kept: "I file dell’ultima lettura vengono ancora cercati."
   processes:
     agents: Agenti e processi
     agents_description: Se gli agenti MCP possono arrestare processi si imposta nella pagina Agenti. La CLI può sempre arrestarli.
@@ -1167,6 +1239,10 @@ attention:
       one: "%{count} dettatura non è stata né copiata né incollata"
       many: "%{count} dettature non sono state né copiate né incollate"
       other: "%{count} dettature non sono state né copiate né incollate"
+  launcher:
+    open_failed: "Impossibile aprire %{file}"
+    file_failed: "Impossibile aprire un file"
+    action_failed: "“%{file}” non ha funzionato"
   accessibility:
     missing:
       macos: Manca il permesso di Accessibilità
@@ -1199,6 +1275,8 @@ attention:
 media:
   quick:
     title: Controlli multimediali
+  action:
+    next: "Brano successivo"
   button:
     previous: Precedente
     play_pause: Riproduci / Pausa
@@ -1345,6 +1423,8 @@ audio:
       title: Disattiva tutto l'audio
     mic_mute:
       title: Disattiva il microfono
+    muted: "Disattivato"
+    not_muted: "Attivo"
     mute_all: Disattiva tutto l'audio
     unmute_all: Riattiva tutto l'audio
     no_mute_control: Questo dispositivo di uscita non ha il controllo muto
@@ -1816,6 +1896,89 @@ island:
     empty: Non è ancora stato scelto nulla per l'isola.
     choose: Scegli cosa mostra l'isola…
     open_in_window: Apri in finestra
+
+launcher:
+  window:
+    title: "Apri la finestra di avvio"
+    tooltip: "Apri la finestra di avvio (%{key})"
+    tooltip_no_hotkey: "Apri la finestra di avvio. Imposta una scorciatoia in Impostazioni"
+  section:
+    title: "Avvio"
+    search: "Cerca app"
+    search_all: "Cerca app, azioni e file"
+    search_all_without_files: "Cerca app e azioni"
+    search_actions: "Cerca azioni"
+    search_files: "Cerca file"
+    mic_say: "Di’ cosa cercare"
+    mic_stop: "Interrompi l’ascolto"
+    mic_set_up: "Configura la dettatura"
+    filter_all: "Tutto"
+    filter_apps: "App"
+    filter_actions: "Azioni"
+    filter_files: "File"
+    most_used: "Più usate"
+    all: "Tutte le app"
+    all_actions: "Tutte le azioni"
+    files: "File"
+    files_best: "Miglior risultato"
+    files_today: "Oggi"
+    files_yesterday: "Ieri"
+    files_past_week: "Ultimi 7 giorni"
+    files_no_date: "Senza data"
+    files_all_times: "Tutte le date"
+    files_only_these: "%{heading}. Mostra solo questi"
+    files_understood: "Riconosciuto:"
+    files_in_name_instead: "%{words}. Cerca invece queste parole nel nome"
+    files_back: "Indietro"
+    files_show_them: "%{name}. Mostrali"
+    files_recent: "Continua"
+    files_opened: "Apertura: %{ago}"
+    files_changed: "Modifica: %{ago}"
+    files_added: "Aggiunta: %{ago}"
+    files_recent_hide: "Non proporre file da cui riprendere"
+    files_number:
+      one: "%{count} file"
+      many: "%{count} file"
+      other: "%{count} file"
+    files_month_year: "%{month} %{year}"
+    files_month:
+      january: "Gennaio"
+      february: "Febbraio"
+      march: "Marzo"
+      april: "Aprile"
+      may: "Maggio"
+      june: "Giugno"
+      july: "Luglio"
+      august: "Agosto"
+      september: "Settembre"
+      october: "Ottobre"
+      november: "Novembre"
+      december: "Dicembre"
+    no_matches: "Nessuna app corrisponde"
+    no_matches_all: "Nessun risultato"
+    no_matches_actions: "Nessuna azione corrisponde"
+    no_matches_files: "Nessun file corrisponde"
+    files_searched: "Ricerca eseguita in: %{names}"
+    files_searched_all: "File cercati in: %{names}"
+    files_not_searched: "Ricerca non eseguita in: %{names}"
+    files_searched_part: "%{name} (in parte)"
+    no_actions: "Nessuna azione: gli altri moduli sono disattivati"
+    files_type: "Digita un nome per trovare un file"
+    files_off: "La ricerca dei file è disattivata. Attivala nelle impostazioni."
+    files_reading: "Lettura delle cartelle…"
+    files_refused: "macOS blocca l’accesso a: %{names}. Premi «Apri Impostazioni di Sistema», trova Toolcrab nell’elenco e consenti l’accesso."
+    files_refused_more: "%{names} e %{number} in più"
+    files_refused_skip: "Non cercare in queste cartelle"
+    card_title: "Scegli le cartelle in cui cercare"
+    card_text: "Toolcrab legge solo i nomi nelle cartelle che scegli, e nulla prima della tua conferma."
+    card_confirm: "Cerca in queste cartelle"
+    card_more: "Altre cartelle…"
+    show_in_folder: "Mostra nella cartella"
+    show_file_in_folder: "Mostra %{file} nella cartella"
+    in_cloud: "Ancora nel cloud"
+    loading: "Ricerca delle app…"
+    failed: "Impossibile ottenere l’elenco delle app installate."
+    try_again: "Riprova"
 
 monitor:
   section:

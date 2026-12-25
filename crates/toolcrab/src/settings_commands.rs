@@ -212,6 +212,20 @@ fn dispatch_as(
     call: Option<Call>,
     cx: &mut App,
 ) -> Result<Value, CommandError> {
+    match caller {
+        Caller::Cli => run_as(command, caller, call, cx),
+        Caller::Mcp => {
+            toolcrab_ui::opener::run_for_agent(cx, |cx| run_as(command, caller, call, cx))
+        }
+    }
+}
+
+fn run_as(
+    command: Command,
+    caller: Caller,
+    call: Option<Call>,
+    cx: &mut App,
+) -> Result<Value, CommandError> {
     if command.name == COMMANDS_COMMAND {
         let mut list = cx.global_mut::<Features>().0.dispatch(command)?;
         if let Value::Array(items) = &mut list {
@@ -819,7 +833,8 @@ fn narrowed(spec: &SettingSpec, capabilities: &toolcrab_platform::Capabilities) 
 
 /// The defaults that came with the `<key>_offered` records or later: a saved list without a
 /// record was offered every other default.
-const NEW_WITH_THE_RECORDS: [&str; 5] = [
+const NEW_WITH_THE_RECORDS: [&str; 6] = [
+    "launcher.window",
     "dictation",
     "dictation.dictate",
     "agent_hub",
@@ -1233,7 +1248,7 @@ pub(crate) mod tests {
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 17] = [
+        let sections: [(&str, &[&str]); 18] = [
             (
                 crate::update::SECTION,
                 field_names::<crate::update::UpdateSettings>(),
@@ -1253,6 +1268,10 @@ pub(crate) mod tests {
             (
                 toolcrab_clipboard::SELECTION,
                 field_names::<crate::pill::settings::PillSettings>(),
+            ),
+            (
+                toolcrab_launcher::ID,
+                field_names::<toolcrab_launcher::LauncherSettings>(),
             ),
             ("audio", field_names::<toolcrab_audio::AudioSettings>()),
             ("island", field_names::<toolcrab_island::IslandSettings>()),
@@ -1982,6 +2001,9 @@ pub(crate) mod tests {
             "update.check_every_hours",
             "update.automatic",
             "update.move_declined",
+            "launcher.files",
+            "launcher.folders",
+            "launcher.recent",
         ];
         assert_eq!(of(Protection::UserOnly), user_only.map(String::from).into());
     }
@@ -2038,6 +2060,74 @@ pub(crate) mod tests {
                     "{name}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_agent_reads_the_searched_folders_and_never_writes_them() {
+        let specs = registry();
+        let mut settings = Settings::default();
+        settings.set_key("launcher", "folders", vec!["/Users/a/Docs".to_string()]);
+        let all = toolcrab_platform::Capabilities::ALL;
+        let listed = toolcrab_core::as_agent("claude", || {
+            list(&specs, Some("launcher"), &settings, &|_| None, &all).unwrap()
+        });
+        for (name, value) in [
+            ("launcher.files", json!(false)),
+            ("launcher.folders", json!(["/Users/a/Docs"])),
+            ("launcher.recent", json!(true)),
+        ] {
+            let rows = listed.as_array().unwrap();
+            let row = rows.iter().find(|row| row["name"] == name).unwrap();
+            assert_eq!(row["value"], value);
+            assert_eq!(row["agent_writable"], false);
+            let spec = named(name);
+            for privacy_write in [false, true] {
+                let refused = setting::check_write(&spec, Caller::Mcp, privacy_write);
+                assert!(refused.unwrap_err().starts_with("Refused:"), "{name}");
+                let user = setting::check_write(&spec, Caller::Cli, privacy_write);
+                assert_eq!(user, Ok(()), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn folder_paths_go_through_settings_set_and_the_config_file_unchanged() {
+        let dir = toolcrab_core::testing::TempDir::new("settings-commands-folders");
+        let path = dir.join("config.toml");
+        let spec = named("launcher.folders");
+        let all = toolcrab_platform::Capabilities::ALL;
+        let (unix, windows) = ("/Users/a/Мої файли, 2026", r"C:\Users\Олена\My files, old");
+        for (given, expected) in [
+            (json!(unix), vec![unix]),
+            (json!(windows), vec![windows]),
+            (json!([unix, windows]), vec![unix, windows]),
+            (
+                json!(json!([unix, windows]).to_string()),
+                vec![unix, windows],
+            ),
+        ] {
+            let value = set_value(&spec, &given).unwrap();
+            let value = with_hidden_words(&spec, value, &json!(["/old"]), &all).unwrap();
+            let mut settings = Settings::default();
+            setting::put(&mut settings, &spec, &value).unwrap();
+            settings.save(&path).unwrap();
+            let loaded = Settings::load(&path).unwrap();
+            assert_eq!(setting::describe(&spec, &loaded)["value"], json!(expected));
+            let section: toolcrab_launcher::LauncherSettings = loaded.section("launcher").unwrap();
+            let folders = section.folders.unwrap();
+            assert!(
+                folders
+                    .iter()
+                    .map(|path| path.to_str().unwrap())
+                    .eq(expected)
+            );
+        }
+        for relative in [json!("Docs"), json!(["/a", "Docs"]), json!("~/Docs")] {
+            let refused = set_value(&spec, &relative)
+                .map_err(invalid)
+                .and_then(|value| with_hidden_words(&spec, value, &json!([]), &all));
+            assert!(refused.is_err(), "{relative}");
         }
     }
 
@@ -4196,13 +4286,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_list_saved_before_the_records_gets_the_voice_buttons_once_at_their_rank() {
+    fn a_list_saved_before_the_records_gets_the_new_buttons_once_at_their_rank() {
         let all = toolcrab_platform::Capabilities::ALL;
         let mut settings = saved_before_the_records();
         assert!(offer_new_defaults(&mut settings, &all));
         assert_eq!(
             stored(&settings, "popover", "quick").unwrap(),
             words(&[
+                "launcher.window",
                 "audio.output_mute",
                 "awake.keep",
                 "audio.mic_mute",
@@ -4218,6 +4309,7 @@ pub(crate) mod tests {
         assert_eq!(
             stored(&settings, "island", "quick").unwrap(),
             words(&[
+                "launcher.window",
                 "audio.output_mute",
                 "audio.mic_mute",
                 "awake.keep",
@@ -4244,18 +4336,39 @@ pub(crate) mod tests {
             stored(&settings, "island", "sections_offered").unwrap(),
             words(&["clipboard", "audio", "dictation", "agent_hub"])
         );
-        assert_eq!(
-            stored(&settings, "popover", "quick_offered"),
-            Some(
-                crate::quick::defaults()
-                    .into_iter()
-                    .map(String::from)
-                    .collect()
-            )
-        );
+        let mut offered = stored(&settings, "popover", "quick_offered").unwrap();
+        let mut defaults = words(&crate::quick::defaults());
+        offered.sort();
+        defaults.sort();
+        assert_eq!(offered, defaults);
         let once = settings.clone();
         assert!(!offer_new_defaults(&mut settings, &all), "the next load");
         assert_eq!(settings, once);
+    }
+
+    #[test]
+    fn a_saved_quick_strip_gets_the_launcher_button_first_and_once() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        for section in ["popover", "island"] {
+            let mut settings = Settings::default();
+            let saved = ["monitor.gpu", "awake.keep", "audio.output_mute"];
+            settings.set_key(section, "quick", words(&saved));
+            let offered = &crate::quick::defaults()[1..];
+            settings.set_key(section, "quick_offered", words(offered));
+            assert!(offer_new_defaults(&mut settings, &all));
+            assert_eq!(
+                stored(&settings, section, "quick").unwrap(),
+                words(&[&["launcher.window"], &saved[..]].concat()),
+                "{section}: the rest keeps its order"
+            );
+            settings.set_key(section, "quick", words(&saved));
+            assert!(!offer_new_defaults(&mut settings, &all));
+            assert_eq!(
+                stored(&settings, section, "quick").unwrap(),
+                words(&saved),
+                "{section}: removed after the add stays removed"
+            );
+        }
     }
 
     #[test]

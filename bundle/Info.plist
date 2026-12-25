@@ -29,5 +29,17 @@
 	<string>Toolcrab reads the audio of other apps only to change their volume. It does not record or store any audio.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Toolcrab shows the microphone level in the sound panel while listening is on, and records your dictations. Recordings stay on this Mac and are never sent anywhere.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>So that you can find your files here by name in the launcher. Toolcrab reads names, dates and sizes, never the content, and sends nothing anywhere.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>So that you can find your files here by name in the launcher. Toolcrab reads names, dates and sizes, never the content, and sends nothing anywhere.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>So that you can find your files here by name in the launcher. Toolcrab reads names, dates and sizes, never the content, and sends nothing anywhere.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Toolcrab reads the names and dates of files in the folders you choose, so that you can find them in the launcher. It never sends them anywhere.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Toolcrab reads the names and dates of files in the folders you choose, so that you can find them in the launcher. It never sends them anywhere.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>Toolcrab reads the names and dates of files in the folders you choose, so that you can find them in the launcher. It never sends them anywhere.</string>
 </dict>
 </plist>

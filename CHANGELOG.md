@@ -7,6 +7,111 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Launcher: a new tab with the installed apps, the most used first. Type a few letters (a small
+  typo is fine) and press Enter to open one. `toolcrab launcher list` and `toolcrab launcher open`
+  do the same in a terminal. Agents may list the apps but never open one.
+- Launcher: Toolcrab's own actions stand next to the apps: keep awake, start a timer, pick a
+  colour, start a dictation, open a module and more. A click or Enter runs one; a switch such as
+  Keep awake shows its state and leaves the list open. All, Apps, Actions and Files under the
+  search field choose what is listed. Only you can run an action from the list, never an agent.
+- Launcher: it finds your files by name. From the first time you open the launcher it searches the
+  names in your Desktop, Documents and Downloads folders; before that it reads no folder. One that
+  does not exist is left out. Settings → Launcher switches this off or changes the folders, and
+  names them before the first opening; a folder you add there then joins them, and the search
+  starts at once. When you empty the list, Files under the
+  search field offers the three folders again, and so does All when you type. The search reads the names, dates and sizes there, never what is in a file. All shows the
+  files that match beside the apps and actions, Files shows the files alone. Agents cannot search your files or change
+  the folders.
+- Launcher (macOS): when macOS does not let Toolcrab read one of the searched folders, or Desktop,
+  Documents or Downloads inside one, All and Files name that folder above the list, also before you
+  type, with the button “Open System Settings”. Find Toolcrab in the list there, allow the folder
+  and come back: it is read again by itself, and when you open the launcher within 10 minutes, your
+  text and the chosen filter are still there. The second button, “Don't search these folders”, takes
+  the refused folders out of the list instead, and the notice goes; Settings → Launcher adds them
+  again. Settings → Launcher and the permissions in Settings → General name a refused folder too and
+  have the button to System Settings. The question macOS asks about these
+  three folders says why Toolcrab reads them and what it reads, and the launcher stays open while
+  you answer it.
+- Launcher: a click or Enter opens a file in its usual app. A program or a script is shown in its
+  folder instead. The folder button on the row, or Cmd+Enter (Ctrl+Enter on Windows and Linux),
+  shows any file in its folder.
+- Launcher: a file that is still in the cloud is found too, with a cloud mark, and the search
+  never downloads it. A network disk inside a chosen folder is searched only when you add it to
+  the list itself.
+- Launcher: new files show up after you open the launcher again. A large folder is read again when
+  its last reading is more than 5 minutes old, or when a search finds no file: the launcher looks
+  once more before it says that nothing matches. Under that line it names the folders it searched
+  and the chosen ones it could not search. While a folder is read for the first time, All
+  and Files say so when you type. Refresh, beside the four choices while Files
+  is chosen and in Settings → Launcher, reads all folders at once.
+- Launcher: under Files and All the best matching file stands on top, and the other files stand
+  under headings by time, the newest first: Today, Yesterday, Past 7 days, then months and years. A
+  file counts by the later of the dates it was created and changed. Each heading shows how many
+  files match in that time. A click on it lists the best matches of that time alone; the arrow in
+  the heading or Escape goes back.
+- Launcher: when more than 20 files that match lie in one folder and have a date in the same minute,
+  as after unpacking an archive, they show as one row: the folder with their number. A click
+  or Enter lists them; the arrow in the heading or Escape goes back.
+- Launcher: before you type, Files offers up to five files to continue with: those you opened from
+  the launcher, changed or added in the last 30 days, the newest first. Each says why it is there
+  and how long ago that was. Toolcrab takes them from the dates in your chosen folders and from what
+  you opened in the launcher, not from the system's list of recent files. The crossed-out eye beside
+  Continue turns this off, and so does Files to continue with in Settings → Launcher.
+- Launcher: a microphone button in the search field takes one spoken phrase as the search text,
+  when Dictation is on and its speech model is downloaded. It opens nothing by itself.
+- Launcher: a button with a magnifying glass opens the launcher window in the centre of the screen.
+  It is the first one above the tabs, also when you chose your own buttons there, and it stands on
+  the Launcher page of the main window; the tray icon's menu has a Launcher entry. Each shows the
+  hotkey when one is set.
+- Launcher: a hotkey can open the same list with large rows in the centre of the screen from any
+  app (Settings → Launcher; none by default), and closes it again; `toolcrab launcher_window open`
+  and `close` do it from a terminal. With several displays it opens on the one under the pointer on
+  a Mac and in an X11 session, and on the primary one on Windows and in a Wayland session.
+- Launcher (macOS): you can drag a file, a folder or a package from its row into another app, such
+  as Finder, Mail or a chat. Escape ends the drag while it is still inside the window. A file that
+  is still in the cloud and a row that stands for many files cannot be dragged.
+- Launcher: when you type under Files or All, a strip of bars above the files shows when they
+  are from: one bar for each time that has matches, a taller one for more. A click on a bar, or
+  Enter or Space on it, lists the best matches of that time alone; the same bar again lists all
+  times, or all of the past 7 days when you typed "last week". The strip scrolls sideways, and Tab
+  goes from bar to bar.
+- Launcher: under Files the launcher window shows the selected file on the right: its name, its date
+  and size, and a large picture once the selection rests for a moment. On a Mac the picture comes
+  from Quick Look: an image, a page of a PDF, a still of a video or a document. On Linux it shows
+  only when the system already has one, and on Windows there is only the icon of the file's kind.
+  Before you type, no picture shows until you press an arrow key. A file that is still in the cloud
+  has none, as a picture would download it, and neither has a package or a row that stands for many
+  files.
+- Launcher: under All and Files you can type or say a phrase, such as `pdf from last week about the
+  invoice`, `photos from december` or `videos yesterday`. Toolcrab understands one kind of file and
+  one time in it; every other word but small ones such as "from" and "the" must be in the file's
+  name. Under All the apps and actions are still matched with the whole text. It understands
+  English, Ukrainian, Russian, German, Spanish, French, Italian, Japanese, Portuguese and Turkish at
+  once, whatever the language of the app. The time is today, yesterday, the day before yesterday,
+  the past 7 days ("last week" means these too), last month, a month by name, this week (from
+  Monday), this month, this year, last year, the weekend, last weekend, a weekday before today ("on
+  friday", "since friday"), a number of days ago ("3 days ago"), the last days, weeks or months by
+  their number ("last 30 days", "past two weeks"), or a year ("from 2023"), and the list covers all
+  of it. A weekday or a year alone, as in `invoice 2023`, stays a part of the name. Japanese needs a
+  space between the words. A word Toolcrab does not know stays a part of the name, so the list can
+  be empty. When a phrase finds no file, the whole text is searched as a name, so `film script`
+  finds `Film script.docx`; the row Understood then shows its words outlined.
+- Launcher: the row Understood, above the bars, shows the kind and the time found in the phrase,
+  under All also when no file is found: then it stands below the apps, with the line that no file
+  matches. The time is outlined instead of filled when it is not what
+  the list shows, as after you chose all times. A click on either one puts its words in quotes in
+  the search field, and they are searched in the names instead. You can type the quotes yourself:
+  `"last week" pdf`. One word alone, such as `december`, is always a name.
+
+### Fixed
+
+- The buttons at a selection and copy on select (macOS): dragging a video's seek bar or another
+  slider in a browser no longer shows the buttons when no text was selected.
+- Tray icon: a click on it closes the open panel again after a mark (keep awake, a timer, a
+  recording) appeared beside the icon. Before, the panel closed and opened again at once.
+
 ## [0.4.1] - 2026-12-19
 
 ### Changed

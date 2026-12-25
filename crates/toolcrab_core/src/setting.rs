@@ -33,6 +33,9 @@ pub enum Kind {
     List {
         members: Option<Vec<&'static str>>,
     },
+    /// Distinct absolute paths of any system, kept exactly as given. May be empty. No refusal
+    /// repeats a path.
+    Paths,
     /// 1 to `max_items` distinct whole numbers in `min..=max`.
     Numbers {
         min: i64,
@@ -55,8 +58,8 @@ pub enum Protection {
     Privacy,
     /// Decides what agents may do: agents may read it, never write it.
     AgentSwitch,
-    /// The user's own decision (how Toolcrab updates itself): agents may read it, never
-    /// write it.
+    /// The user's own decision (how Toolcrab updates itself, which folders it searches): agents
+    /// may read it, never write it.
     UserOnly,
 }
 
@@ -428,6 +431,21 @@ pub fn validate(spec: &SettingSpec, value: &Value) -> Result<(), String> {
                 seen.push(word);
             }
         }
+        Kind::Paths => {
+            let not_paths = || format!("`{name}` must be a list of paths");
+            let items = value.as_array().ok_or_else(not_paths)?;
+            let mut seen: Vec<&str> = Vec::new();
+            for item in items {
+                let path = item.as_str().ok_or_else(not_paths)?;
+                if !is_absolute_path(path) {
+                    return Err(format!("`{name}` takes only absolute paths"));
+                }
+                if seen.contains(&path) {
+                    return Err(format!("`{name}` lists a path twice"));
+                }
+                seen.push(path);
+            }
+        }
         Kind::Numbers {
             min,
             max,
@@ -460,6 +478,17 @@ pub fn validate(spec: &SettingSpec, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `path` is absolute on macOS and Linux (`/a`) or on Windows (`C:\a`, `\\server\share`),
+/// whatever system this is: a config file may come from another one.
+fn is_absolute_path(path: &str) -> bool {
+    let is_separator = |byte: &u8| matches!(byte, b'/' | b'\\');
+    match path.as_bytes() {
+        [b'/', ..] | [b'\\', b'\\', ..] => true,
+        [drive, b':', separator, ..] => drive.is_ascii_alphabetic() && is_separator(separator),
+        _ => false,
+    }
+}
+
 fn check_range(name: &str, number: i64, min: i64, max: i64) -> Result<(), String> {
     if number < min {
         return Err(format!("`{name}` must be at least {min}"));
@@ -472,7 +501,8 @@ fn check_range(name: &str, number: i64, min: i64, max: i64) -> Result<(), String
 
 /// Reads a value typed as text (the CLI, `settings.set`) as the spec's JSON type: `true` /
 /// `false` (or `on` / `off`), a whole number, a word, or a list as comma-separated words or
-/// JSON (`["a", "b"]`). The result still has to pass `validate`.
+/// JSON (`["a", "b"]`). For [`Kind::Paths`] text that is not JSON is one path, whatever
+/// characters it holds. The result still has to pass `validate`.
 pub fn parse_text(spec: &SettingSpec, text: &str) -> Result<Value, String> {
     let name = spec.name();
     match &spec.kind {
@@ -487,6 +517,10 @@ pub fn parse_text(spec: &SettingSpec, text: &str) -> Result<Value, String> {
             .map(Value::from)
             .map_err(|_| format!("`{name}` must be a whole number, got `{text}`")),
         Kind::Enum(_) | Kind::Text { .. } => Ok(Value::String(text.to_string())),
+        Kind::Paths if text.trim().is_empty() => Ok(json!([])),
+        Kind::Paths if text.trim_start().starts_with('[') => serde_json::from_str(text)
+            .map_err(|_| format!("`{name}` must be one path or a JSON list of paths")),
+        Kind::Paths => Ok(json!([text])),
         Kind::List { .. } | Kind::Numbers { .. } => {
             let text = text.trim();
             if text.starts_with('[') {
@@ -586,9 +620,8 @@ pub fn check_write(spec: &SettingSpec, caller: Caller, privacy_write: bool) -> R
              let them decide."
         ),
         Protection::UserOnly => format!(
-            "Refused: agents may not change `{name}` (“{label}”). How Toolcrab updates itself \
-             is the user's decision, made in {place}. Tell the user what you suggest and let \
-             them decide."
+            "Refused: agents may not change `{name}` (“{label}”). This is the user's own \
+             decision, made in {place}. Tell the user what you suggest and let them decide."
         ),
         Protection::Open | Protection::Privacy => {
             let switch = agent_settings()
@@ -642,6 +675,7 @@ fn kind_fields(kind: &Kind) -> Map<String, Value> {
         Kind::List {
             members: Some(members),
         } => json!({ "type": "list", "choices": members }),
+        Kind::Paths => json!({ "type": "path_list" }),
         Kind::Numbers {
             min,
             max,
@@ -696,6 +730,7 @@ mod tests {
                 json!(["cpu"]),
             ),
             spec("apps", Kind::List { members: None }, json!([])),
+            spec("folders", Kind::Paths, json!([])),
             spec(
                 "presets",
                 Kind::Numbers {
@@ -871,6 +906,51 @@ mod tests {
         assert!(check("apps", json!(["com.a", "com.a"])).is_err());
     }
 
+    /// With a space, a comma, Cyrillic letters, both kinds of brackets and a trailing space.
+    const ODD_PATHS: [&str; 5] = [
+        "/Users/a/Мої файли, 2026",
+        r"C:\Users\Олена\My files, old",
+        r"\\server\share\[x]",
+        "d:/data",
+        "/ends in a space ",
+    ];
+
+    #[test]
+    fn paths_are_kept_as_given_and_must_be_absolute() {
+        let folders = spec("folders");
+        assert_eq!(check("folders", json!(ODD_PATHS)), Ok(()));
+        for path in ODD_PATHS {
+            assert_eq!(parse_text(&folders, path), Ok(json!([path])), "one path");
+        }
+        let list = json!(ODD_PATHS);
+        assert_eq!(parse_text(&folders, &list.to_string()), Ok(list));
+        for nothing in ["", "  ", "[]"] {
+            assert_eq!(parse_text(&folders, nothing), Ok(json!([])));
+        }
+        for relative in [
+            "secret",
+            "./secret",
+            "~/secret",
+            r"\secret",
+            "C:secret",
+            "é:/secret",
+            "",
+        ] {
+            let refused = check("folders", json!(["/a", relative])).unwrap_err();
+            assert_eq!(refused, "`demo.folders` takes only absolute paths");
+        }
+        for (value, why) in [
+            (json!(["/secret", "/secret"]), "lists a path twice"),
+            (json!("/secret"), "must be a list of paths"),
+            (json!(["/secret", 1]), "must be a list of paths"),
+        ] {
+            let refused = check("folders", value).unwrap_err();
+            assert_eq!(refused, format!("`demo.folders` {why}"));
+        }
+        let broken = parse_text(&folders, r#"["/secret"#).unwrap_err();
+        assert!(!broken.contains("secret"), "{broken}");
+    }
+
     #[test]
     fn number_lists_are_checked_for_length_range_and_repeats() {
         assert_eq!(check("presets", json!([1])), Ok(()));
@@ -968,6 +1048,7 @@ mod tests {
             ("text", json!("ctrl+opt+cmd+v")),
             ("cards", json!(["gpu", "cpu"])),
             ("apps", json!([])),
+            ("folders", json!(ODD_PATHS)),
             ("presets", json!([25, 5])),
         ];
         let mut settings = Settings::default();

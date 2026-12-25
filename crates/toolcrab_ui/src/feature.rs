@@ -6,13 +6,15 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyView, App, Global, Subscription, Window};
+use gpui::{AnyView, App, Global, SharedString, Subscription, Window};
+use toolcrab_core::Command;
 use toolcrab_core::setting::SettingSpec;
 
 use crate::attention::Item;
 use crate::settings_page::PageSpec;
 use crate::{
     CloseSection, DebugLog, Lucide, Presentation, QuickItem, QuickShape, Section, ShowSection,
+    host, t,
 };
 
 /// A feature's section: its tab in the popover and the island, its tool in the main window.
@@ -20,6 +22,8 @@ use crate::{
 pub struct SectionSpec {
     /// The key of its title (`key!(…)`).
     pub title_key: &'static str,
+    /// The icon of its built `Section`.
+    pub icon: Lucide,
     /// Whether it shows clipboard content (windows that draw it may hide from screen capture).
     pub shows_clipboard: bool,
 }
@@ -76,6 +80,41 @@ pub struct WidgetSpec {
     /// A capability it needs besides its feature's (`None`: only that one).
     pub needs: Option<toolcrab_platform::Capability>,
 }
+
+/// Something the user can do with one click, listed by name (`FeatureUi::actions`). Compiled-in
+/// declarations only: never built from config text or an agent's input.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action {
+    /// Stable and unique, `<feature>.<what>`, or `section.<feature>` for opening a section.
+    pub id: SharedString,
+    /// In the user's language.
+    pub title: SharedString,
+    pub icon: Lucide,
+    /// `None` for what is no toggle.
+    pub toggle: Option<Toggle>,
+    pub run: Run,
+}
+
+/// The state of a toggle `Action` now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toggle {
+    pub on: bool,
+    /// The state in a word or two, in the user's language, as read under the title ("On",
+    /// "Muted").
+    pub word: SharedString,
+}
+
+/// What an `Action` does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Run {
+    /// Runs a command (`host::dispatch`), never a destructive one.
+    Command(Command),
+    /// Opens the section of this feature id (`host::show_tool`).
+    ShowTool(&'static str),
+}
+
+/// Told once whether an `Action` succeeded, at once or later (`FeatureUi::run_action`).
+pub type Done = Box<dyn FnOnce(bool, &mut App)>;
 
 /// Redraws or rebuilds what depends on a feature's state.
 pub type OnChange = Rc<dyn Fn(&mut App)>;
@@ -154,17 +193,23 @@ pub trait FeatureUi {
     /// the feature's win), before any window.
     fn init(&self, _cx: &mut App) {}
 
-    /// The global hotkey that opens the menu-bar panel on this feature's section, as its
-    /// settings say: `None` when the feature has none; an empty text is one without a key,
+    /// The global hotkey that opens this feature's section (`hotkey_opens`), as its settings
+    /// say: `None` when the feature has none; an empty text is one without a key,
     /// which a desktop that assigns the keys still lists for the user to set.
     fn hotkey(&self, _cx: &App) -> Option<String> {
         None
     }
 
     /// Called when that hotkey is pressed: `true` when the feature handled the press itself, so
-    /// the panel is not opened; `false` opens it on the feature's section.
+    /// nothing is opened; `false` opens the feature's section where `hotkey_opens` says.
     fn hotkey_action(&self, _cx: &mut App) -> bool {
         false
+    }
+
+    /// Where the hotkey shows the section: a tab of the menu-bar panel, or `Centre`, a window of
+    /// its own in the centre of the screen, which only the launcher has.
+    fn hotkey_opens(&self) -> Presentation {
+        Presentation::Popover
     }
 
     /// The mark the feature wants on the tray icon now (`None`: none); `observe_quick` tells
@@ -202,6 +247,20 @@ pub trait FeatureUi {
 
     fn quick_items(&self) -> Vec<QuickSpec> {
         Vec::new()
+    }
+
+    /// The actions that work now, on this system and in the feature's present state; asked only
+    /// while the feature runs.
+    fn actions(&self, _cx: &App) -> Vec<Action> {
+        Vec::new()
+    }
+
+    /// Runs `command` of one of its `actions` as the user, sent from a section shown in `from`,
+    /// and tells `done`. A feature whose command must run without the panels (`host::close_before`)
+    /// overrides it with the way its own button waits for them.
+    fn run_action(&self, command: Command, from: Presentation, done: Done, cx: &mut App) {
+        let succeeded = host::dispatch_from(from, command, cx);
+        done(succeeded, cx);
     }
 
     /// The actions it offers on a selected text, ready or not.
@@ -264,8 +323,8 @@ pub trait FeatureUi {
         None
     }
 
-    /// Calls `on_change` when its automatic quick items, their shapes or its tray mark may have
-    /// changed.
+    /// Calls `on_change` when its automatic quick items, their shapes, its tray mark or its
+    /// `actions` may have changed.
     fn observe_quick(&self, _on_change: OnChange, _cx: &mut App) -> Option<Subscription> {
         None
     }
@@ -355,6 +414,48 @@ impl UiRegistry {
         items
     }
 
+    /// The running features' actions, then one that opens each running feature's section, both
+    /// in registry order; the section of `shown_in`, the feature that lists them, is left out.
+    pub fn actions(&self, shown_in: &str, cx: &App) -> Vec<Action> {
+        let running = || self.0.iter().filter(|ui| host::is_running(cx, ui.id()));
+        let sections = running().filter(|ui| ui.id() != shown_in).filter_map(|ui| {
+            let section = ui.section()?;
+            Some(Action {
+                id: format!("section.{}", ui.id()).into(),
+                title: t!(section.title_key).into(),
+                icon: section.icon,
+                toggle: None,
+                run: Run::ShowTool(ui.id()),
+            })
+        });
+        running()
+            .flat_map(|ui| ui.actions(cx))
+            .chain(sections)
+            .collect()
+    }
+
+    /// Runs `action` as the user, from a section shown in `from`, and tells `done`.
+    pub fn run(&self, action: Action, from: Presentation, done: Done, cx: &mut App) {
+        let command = match action.run {
+            Run::Command(command) => command,
+            // Deferred: the main window cannot be updated from its own click.
+            Run::ShowTool(id) => {
+                return cx.defer(move |cx| {
+                    host::show_tool(id, cx);
+                    done(true, cx);
+                });
+            }
+        };
+        let owner = action.id.split('.').next().unwrap_or_default();
+        match self.get(owner) {
+            Some(ui) => ui.run_action(command, from, done, cx),
+            None => {
+                log::error!("no feature runs the action {}", action.id);
+                done(false, cx);
+            }
+        }
+    }
+
     /// Every selection action, by rank, equal ranks in registry order.
     pub fn selection_actions(&self) -> Vec<SelectionAction> {
         let mut actions: Vec<SelectionAction> = self
@@ -422,8 +523,10 @@ pub fn run_if_ready(action: &SelectionAction, given: Given, cx: &mut App) -> boo
 mod tests {
     use gpui::TestAppContext;
 
+    use serde_json::json;
+
     use super::*;
-    use crate::testing::register;
+    use crate::testing::{quiet_host, register};
 
     fn action(id: &'static str, ready: bool) -> SelectionAction {
         SelectionAction {
@@ -451,6 +554,138 @@ mod tests {
             assert_eq!(found, Some("a.ready"));
             assert!(ready_action("b.waiting", cx).is_none(), "not ready");
             assert!(ready_action("c.missing", cx).is_none(), "not registered");
+        });
+    }
+
+    /// A feature with one action, and a section when `section`.
+    struct Acts {
+        id: &'static str,
+        section: bool,
+    }
+
+    impl FeatureUi for Acts {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn section(&self) -> Option<SectionSpec> {
+            self.section.then_some(SectionSpec {
+                title_key: crate::key!("timer.section.title"),
+                icon: Lucide::Timer,
+                shows_clipboard: false,
+            })
+        }
+
+        fn actions(&self, _: &App) -> Vec<Action> {
+            vec![Action {
+                id: format!("{}.go", self.id).into(),
+                title: "Go".into(),
+                icon: Lucide::Play,
+                toggle: Some(Toggle {
+                    on: true,
+                    word: "On".into(),
+                }),
+                run: Run::Command(Command::new("x.go", json!({}))),
+            }]
+        }
+    }
+
+    /// What the host was asked to do.
+    #[derive(Default)]
+    struct Asked(Vec<String>);
+
+    impl Global for Asked {}
+
+    #[gpui::test]
+    fn run_gives_the_command_to_its_feature_and_shows_a_tool_after_the_click(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let action = |id: &'static str, run| Action {
+            id: id.into(),
+            title: "Go".into(),
+            icon: Lucide::Play,
+            toggle: None,
+            run,
+        };
+        let command = |name: &str| Run::Command(Command::new(name, json!({})));
+        cx.update(|cx| {
+            cx.set_global(Asked::default());
+            cx.set_global(host::Host {
+                dispatch: |command, cx| {
+                    let accepted = command.name == "timer.go";
+                    cx.global_mut::<Asked>().0.push(command.name);
+                    accepted
+                },
+                show_tool: |id, cx| cx.global_mut::<Asked>().0.push(id.into()),
+                ..quiet_host()
+            });
+            let uis = UiRegistry(vec![Rc::new(Acts {
+                id: "timer",
+                section: true,
+            })]);
+            for (action, now) in [
+                (action("timer.go", command("timer.go")), Some(true)),
+                (action("timer.no", command("timer.no")), Some(false)),
+                (action("gone.go", command("timer.go")), Some(false)),
+                (action("section.timer", Run::ShowTool("timer")), None),
+            ] {
+                let tell = told.clone();
+                let done: Done = Box::new(move |ok, _| tell.borrow_mut().push(ok));
+                uis.run(action, Presentation::Window, done, cx);
+                assert_eq!(told.borrow_mut().pop(), now);
+            }
+            assert_eq!(cx.global::<Asked>().0, ["timer.go", "timer.no"]);
+        });
+        assert_eq!(*told.borrow(), [true], "the tool");
+        cx.read(|cx| assert_eq!(cx.global::<Asked>().0[2..], ["timer"]));
+    }
+
+    #[gpui::test]
+    fn actions_are_the_running_features_then_their_sections_but_the_listing_one(
+        cx: &mut TestAppContext,
+    ) {
+        let acts = |id, section| Rc::new(Acts { id, section }) as Rc<dyn FeatureUi>;
+        let uis = UiRegistry(vec![
+            acts("lister", true),
+            acts("stopped", true),
+            acts("bare", false),
+            acts("timer", true),
+        ]);
+        let ids = |uis: &UiRegistry, shown_in: &str, cx: &App| -> Vec<String> {
+            uis.actions(shown_in, cx)
+                .iter()
+                .map(|action| action.id.to_string())
+                .collect()
+        };
+        cx.update(|cx| {
+            cx.set_global(host::Host {
+                is_running: |_, id| id != "stopped",
+                ..quiet_host()
+            });
+            assert_eq!(
+                ids(&uis, "lister", cx),
+                ["lister.go", "bare.go", "timer.go", "section.timer"]
+            );
+            assert_eq!(
+                uis.actions("lister", cx).last(),
+                Some(&Action {
+                    id: "section.timer".into(),
+                    title: "Timer".into(),
+                    icon: Lucide::Timer,
+                    toggle: None,
+                    run: Run::ShowTool("timer"),
+                })
+            );
+            assert!(ids(&uis, "timer", cx).contains(&"section.lister".to_string()));
+            assert!(ids(&UiRegistry::default(), "lister", cx).is_empty());
+
+            cx.set_global(host::Host {
+                is_running: |_, _| false,
+                ..quiet_host()
+            });
+            assert!(ids(&uis, "lister", cx).is_empty(), "nothing runs");
         });
     }
 }

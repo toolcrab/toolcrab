@@ -35,6 +35,7 @@ disconnects the agents itself.
 | Feature | What it does |
 | --- | --- |
 | Clipboard history | Text, links, images and files, newest first, with search and pinned entries. Choosing an entry can paste it into the active app. |
+| Launcher | The installed apps and Toolcrab's own actions (keep awake, a timer, the colour picker) as tiles, the most used first. A few letters find one, also with a small typo; a click or Enter opens or runs it. All / Apps / Actions / Files filter the list, a microphone button takes the search by voice (with Dictation on), and a hotkey opens it in the centre of the screen (Settings → Launcher). It also finds files by name in your Desktop, Documents and Downloads and in the folders you add, lists them by time, with a strip of bars to pick one, and offers the latest ones to continue with. The launcher window shows a picture of the selected file, and on macOS you can drag a file out into another app; see below. |
 | Audio mixer | Each app that uses audio, with its own volume (0 to 200 %), mute, left/right balance and a live level. A 10-band equalizer with presets, one per app and a master one for every app without its own. Rows or vertical strips in the island and the main window (Settings → Audio); the tray panel always shows rows. |
 | Per-app output | Play one app on a chosen output device; switch the system output device and set its balance. |
 | Mute buttons | Mute all sound (the system output mute) and the microphone. |
@@ -57,6 +58,35 @@ optionally delete it after 5 minutes ([details](docs/configuration.md#clipboard-
 Copies an app marks as concealed or transient (a password manager, for example) are never
 saved, and a likely password Toolcrab copies back is marked concealed too, so other clipboard
 managers skip it.
+
+**Files in the launcher.** From the first time you open the launcher, it searches the names of the
+files in your Desktop, Documents and Downloads folders; before that it reads no folder. macOS may
+ask you about each of the three then. One that does not exist is left out. Settings → Launcher
+switches the search off or changes the folders, and an opening never undoes that. A folder you add
+there before the first opening joins the three, and all of them are searched at once. The search
+reads the names, dates and sizes of what is in them, never the content, and downloads nothing from
+the cloud. That list is kept in memory only; Toolcrab stores just which files you opened from the
+launcher (at most 500), how often and when last, to put them higher and to offer them again. A click
+or Enter opens a file; one that could run something is shown in its folder instead. The best match
+stands on top, the others under headings by time; a click on a heading, or on a bar of the strip
+above the files, lists the files of that time alone. All and Files also understand a phrase in any
+of ten languages, such as `pdf from last week about the invoice`: one kind of file, told by its
+extension, and one time (today, yesterday, the day before yesterday, the past 7 days, last month, a
+month by name, this week, month or year, last year, the weekend, a weekday as in `on friday` and
+`since friday`, a number of days, weeks or months as in `3 days ago` and `last 2 weeks`, or a year
+as in `from 2023`; a year alone, as in `invoice 2023`, stays a part of the name); the other words
+must be in the name. The row Understood shows both, and a click on one, or double quotes around the
+words, makes them a part of the name again. When a phrase finds no file, the whole text is searched
+as a name. A word it does not know stays in the name, so the list can be empty. Before you type,
+Files offers up to five files you opened, changed or added in the last 30 days; Settings → Launcher
+turns that off. On macOS you can drag a file from its row into another app. In the launcher window a
+pane beside the list shows the selected file with its date, its size and a picture. The system makes
+that picture on this computer (Quick Look on macOS; on Linux only one it already has; none on
+Windows), and nothing is sent anywhere. Before you type, it shows only after you press an arrow key.
+The launcher never asks for the picture of a file that is still in the cloud. Hidden files and some
+folders, such as `node_modules`, are left out; Settings → Launcher lists them. There is no command
+for it: neither the CLI nor an agent can search or open your files through the launcher
+([settings](docs/configuration.md)).
 
 **Dictation.** Press the button or a hotkey, speak, stop. The text is copied, pasted into the
 app in front, pasted and sent with Enter, or first shown in a small panel to edit. The list of
@@ -223,6 +253,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |
+| macOS | Files & Folders | the launcher's file search, asked when a searched folder that macOS protects (Desktop, Documents, Downloads, another disk) is first read, for the first three at the first opening of the launcher, which stays open while you answer | the files in that folder are not found; the launcher (under All and Files), Settings → Launcher and Settings → General name the folder, also one inside another folder of the list, with a button to this pane; find Toolcrab in its list and allow it. The launcher's second button, “Don't search these folders”, takes the refused folders out of the list instead |
 | Linux | desktop portal (asked once) | pasting into other apps, hotkeys | those are off |
 | Linux | the desktop's screenshot portal | picking a colour | a refused pick changes nothing and a notice says why |
 | Linux | the desktop's startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
@@ -235,8 +266,13 @@ Accessibility prompt only when you click a button for it. A button that asks for
 permission shows the system's prompt while the system can still show one, and otherwise opens
 that permission's pane; a permission you grant there shows in Toolcrab within a second,
 without a restart. The General page's Permissions group lists every permission the features
-you turned on need, and the island warns about each one that is missing. Everything else
-needs no permission.
+you turned on need, and the island warns about each one that is missing. While macOS
+refuses a folder the launcher searches, the group also has the row "Files and folders", which
+names it and has the button to the Files & Folders pane; the island does not warn about it. The
+launcher and Settings → Launcher name each refused folder too: one of the list, or Desktop,
+Documents or Downloads inside one of them. A folder inside one of
+these three goes by the name of that one, as in System Settings.
+Everything else needs no permission.
 
 **Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the
 prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`. After an update

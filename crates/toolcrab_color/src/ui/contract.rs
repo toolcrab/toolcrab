@@ -5,16 +5,18 @@ use std::rc::Rc;
 
 use gpui::{App, Entity, Global, SharedString, Window};
 use serde_json::json;
-use toolcrab_core::Settings;
 use toolcrab_core::choice::toggled;
-use toolcrab_ui::feature::{FeatureUi, HasUi, QuickSpec, SectionContext, SectionSpec};
+use toolcrab_core::{Command, Settings};
+use toolcrab_ui::feature::{
+    Action, Done, FeatureUi, HasUi, QuickSpec, Run, SectionContext, SectionSpec,
+};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
-use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key};
+use toolcrab_ui::{Lucide, Presentation, QuickItem, Section, ShowSection, host, key, t};
 
 use super::ColorModel;
 use crate::service::format::Format;
 use crate::service::settings::{DEFAULT_FORMATS, HISTORY_LIMIT_CHOICES};
-use crate::{ColorFeature, ColorHandle, ColorSettings, ID};
+use crate::{ColorFeature, ColorHandle, ColorSettings, ID, PICK};
 
 /// The colour state as a GPUI entity, for the section and the quick strip.
 pub struct ColorUi(pub Entity<ColorModel>);
@@ -89,6 +91,7 @@ impl FeatureUi for ColorFeatureUi {
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("color.section.title"),
+            icon: Lucide::Pipette,
             shows_clipboard: false,
         })
     }
@@ -123,6 +126,21 @@ impl FeatureUi for ColorFeatureUi {
             needs: None,
             automatic_only: false,
         }]
+    }
+
+    fn actions(&self, _: &App) -> Vec<Action> {
+        vec![Action {
+            id: PICK.into(),
+            title: t!("color.quick.pick.title").into(),
+            icon: Lucide::Pipette,
+            toggle: None,
+            run: Run::Command(Command::new(PICK, json!({}))),
+        }]
+    }
+
+    fn run_action(&self, command: Command, from: Presentation, done: Done, cx: &mut App) {
+        debug_assert_eq!(command.name, PICK);
+        super::pick_from(from, host::dispatcher(from), done, cx);
     }
 
     fn build_quick(
@@ -231,7 +249,8 @@ fn history_limit_control(settings: &Settings) -> Control {
 
 #[cfg(test)]
 mod tests {
-    use toolcrab_ui::testing::{TestSettings, quiet_host};
+    use toolcrab_core::Feature;
+    use toolcrab_ui::testing::{TestSettings, check_actions, quiet_host};
 
     use super::*;
 
@@ -239,6 +258,60 @@ mod tests {
         ColorSettings {
             formats: formats.map(|list| list.iter().map(|name| name.to_string()).collect()),
             ..ColorSettings::default()
+        }
+    }
+
+    #[gpui::test]
+    fn its_one_action_picks_a_colour(cx: &mut gpui::TestAppContext) {
+        let feature = ColorFeature::default();
+        let actions = cx.update(|cx| feature.ui().actions(cx));
+        assert_eq!(actions.len(), 1);
+        assert_eq!(
+            (actions[0].id.as_ref(), &actions[0].toggle),
+            ("color.pick", &None)
+        );
+        check_actions(&actions, &feature.commands());
+    }
+
+    /// The commands sent, and how often the panels were closed.
+    #[derive(Default)]
+    struct Seen(Vec<String>, usize);
+
+    impl Global for Seen {}
+
+    #[gpui::test]
+    fn the_action_picks_once_the_panels_had_time_to_close(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        for (from, closed) in [(Presentation::Popover, 1), (Presentation::Window, 0)] {
+            let told = Rc::new(Cell::new(None));
+            cx.update(|cx| {
+                cx.set_global(Seen::default());
+                cx.set_global(host::Host {
+                    leaves_panels: |name| name == PICK,
+                    close_panels: |cx| cx.global_mut::<Seen>().1 += 1,
+                    dispatch: |command, cx| {
+                        cx.global_mut::<Seen>().0.push(command.name);
+                        false
+                    },
+                    ..quiet_host()
+                });
+                let tell = told.clone();
+                let done = Box::new(move |ok, _: &mut App| tell.set(Some(ok)));
+                let command = Command::new(PICK, json!({}));
+                let ui = ColorFeature::default().ui();
+                ui.run_action(command, from, done, cx);
+                assert_eq!(cx.global::<Seen>().1, closed);
+            });
+            let delay = crate::PANEL_CLOSE_DELAY;
+            cx.executor()
+                .advance_clock(delay - std::time::Duration::from_millis(1));
+            cx.run_until_parked();
+            assert_eq!(told.get(), None, "still closing");
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(1));
+            cx.run_until_parked();
+            assert_eq!(told.get(), Some(false), "the pick's own answer");
+            assert_eq!(cx.read(|cx| cx.global::<Seen>().0.clone()), [PICK]);
         }
     }
 

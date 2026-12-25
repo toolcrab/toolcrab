@@ -58,7 +58,7 @@ fn resolve(program: &str) -> Option<String> {
 
 /// The index, rebuilt when an `applications` folder (or one below it) was created, removed or
 /// changed since the last build; checked at most every [`INDEX_CHECK`].
-fn index() -> Arc<Index> {
+pub(super) fn index() -> Arc<Index> {
     static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
     let mut cache = CACHE
         .lock()

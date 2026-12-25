@@ -33,6 +33,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Ein"
+    "off": "Aus"
   sortable:
     with_drag_hint: "%{tooltip} (zum Sortieren ziehen)"
   tabs:
@@ -72,6 +75,9 @@ features:
     description:
       macos: "macOS lässt Apps keine Titelinfos lesen. Toolcrab kann Wiedergabe/Pause, Weiter und Zurück wie die Medientasten senden."
       others: "Toolcrab kann Wiedergabe/Pause, Weiter und Zurück wie die Medientasten senden."
+  launcher:
+    name: "Starter"
+    description: "Eine installierte App über ein paar Buchstaben finden und öffnen; die meistgenutzten stehen zuerst."
   monitor:
     name: "Systemmonitor"
     description: "Auslastung von GPU, CPU, Speicher und Swap sowie die Modelle, die Ollama oder LM Studio geladen haben."
@@ -91,6 +97,7 @@ features:
 menus:
   app:
     open: "Toolcrab öffnen"
+    launcher: "Startfenster"
     settings: "Einstellungen …"
     hide: "Toolcrab ausblenden"
     hide_others: "Andere ausblenden"
@@ -184,6 +191,17 @@ settings:
         label: "Privatmodus"
       apps:
         label: "App-Regeln"
+    launcher:
+      hotkey:
+        label: "Globaler Tastaturkurzbefehl"
+      files:
+        label: "Dateien durchsuchen"
+        description: "Auch die Namen der Dateien in den ausgewählten Ordnern durchsuchen. Aus: Es wird kein Ordner gelesen."
+      recent:
+        label: "Dateien zum Weitermachen"
+        description: "Bei leerem Feld bietet „Dateien“ im Starter bis zu 5 Dateien an, die du kürzlich geöffnet, geändert oder hinzugefügt hast. Aus: Es wird keine Datei angeboten, bis du etwas eingibst."
+      folders:
+        label: "Ordner"
     selection:
       quick_action:
         label: "Schnellaktion"
@@ -383,6 +401,7 @@ settings:
     agents: "Agenten"
     clipboard: "Zwischenablage"
     selection: "Auswahl"
+    launcher: "Starter"
     audio: "Audio"
     island: "Island"
     color: "Farbe"
@@ -409,6 +428,8 @@ settings:
     launch_at_login: "Bei der Anmeldung starten"
     notifications: "Mitteilungen"
     notifications_why: "Zeigt „Timer fertig“, wenn die Island aus ist."
+    folders: "Dateien und Ordner"
+    folders_why: "Das Startfenster kann hier nicht suchen: %{names}."
     allowed: "Erlaubt"
     allow: "Erlauben"
     open_settings:
@@ -639,6 +660,10 @@ settings:
     voice_phrase_busy: "Nicht, während ein Diktat aufnimmt oder transkribiert wird."
     voice_phrase_no_model: "Das Sprachmodell ist noch nicht heruntergeladen."
     voice_phrase_failed: "Die Phrase konnte nicht erkannt werden: %{reason}"
+    voice_phrase_mic_asked: "Erlaube Toolcrab den Mikrofonzugriff und sprich die Phrase dann erneut."
+    voice_phrase_mic_blocked:
+      macos: "Mikrofonzugriff ist aus. In Systemeinstellungen → Datenschutz & Sicherheit erlauben."
+      others: "Mikrofonzugriff ist aus. In %{settings_app} erlauben."
     voice_command_add: "Befehl hinzufügen"
     voice_command_name: "Name des Befehls"
     voice_command_text: "Einzufügender Text; Zeilenumbrüche bleiben"
@@ -746,6 +771,51 @@ settings:
     keep_day: "1 Tag"
     keep_week: "7 Tage"
     keep_forever: "Immer"
+  launcher:
+    hotkey_description: "Öffnet oder schließt das Startfenster für Apps und Aktionen aus jeder App."
+    folders_description: "Die Dateien in diesen Ordnern und ihren Unterordnern werden nach Namen durchsucht."
+    no_folders: "Kein Ordner ausgewählt."
+    upcoming_folders: "Werden hinzugefügt, wenn du das Startfenster zum ersten Mal öffnest: %{names}."
+    remove_folder: "Diesen Ordner aus der Liste entfernen"
+    stop: "Stoppen"
+    refresh: "Aktualisieren"
+    add_folder: "Ordner hinzufügen…"
+    picker_add: "Hinzufügen"
+    picker_failed: "Das Fenster zur Ordnerauswahl konnte nicht geöffnet werden. Du kannst Toolcrab beenden und den Ordner in config.toml unter [launcher] bei „folders“ eintragen."
+    picker_portal: "Das Fenster braucht xdg-desktop-portal, das vielleicht fehlt."
+    skipped: "In einem ausgewählten Ordner nicht durchsucht: %{rules}"
+    skipped_mounts: "Ein Netzlaufwerk oder ein Laufwerk, das ein anderes Programm bereitstellt, wird nicht als Teil des Ordners durchsucht, in dem es liegt. Füge es der Liste hinzu, um es zu durchsuchen."
+    skip:
+      hidden: "versteckte Dateien und Ordner"
+      link: "der Inhalt verknüpfter Ordner"
+      node_modules: "Ordner „node_modules“"
+      cargo_target: "Ordner „target“ neben einer Cargo.toml"
+      home_library: "der Ordner „Library“ in deinem Benutzerordner"
+      home_snap: "der Ordner „snap“ in deinem persönlichen Ordner"
+      system_volumes: "/System/Volumes"
+      media_library: "der Inhalt von Foto-, Musik- und Videomediatheken"
+      package: "der Inhalt von Apps und anderen Paketen"
+      not_downloaded: "der Inhalt von Ordnern, die noch in der Cloud sind"
+    folder:
+      waiting: "Wartet auf das Lesen"
+      reading:
+        one: "Wird gelesen: bisher %{number} Objekt"
+        other: "Wird gelesen: bisher %{number} Objekte"
+      ready:
+        one: "Bereit: %{number} Objekt"
+        other: "Bereit: %{number} Objekte"
+      cut: "Einige Dateien fehlen: Alle Ordner zusammen haben mehr als %{limit} Objekte."
+      stopped: "Gestoppt: In diesem Ordner wird nichts durchsucht. „Aktualisieren“ liest ihn."
+      privacy_refused: "macOS blockiert den Zugriff auf diesen Ordner. Klicke auf die Taste, suche Toolcrab in der Liste und erlaube den Zugriff."
+      privacy_refused_inside: "macOS blockiert darin den Zugriff auf: %{names}. Klicke auf die Taste, suche Toolcrab in der Liste und erlaube den Zugriff."
+      no_rights: "Du hast nicht die Rechte, diesen Ordner zu lesen."
+      not_connected: "Nicht gefunden: gelöscht oder auf einem Laufwerk, das nicht verbunden ist."
+      not_answering: "Antwortet nicht: Das Laufwerk oder das Netzwerk ist vielleicht langsam."
+      not_a_folder: "Das ist kein Ordner."
+      not_downloaded: "Noch in der Cloud: Lade diesen Ordner zuerst; er wird erneut gelesen, wenn du das Startfenster öffnest."
+      same_as: "Derselbe Ordner wie %{path}"
+      inside: "Wird als Teil von %{path} durchsucht"
+      kept: "Die Dateien vom letzten Lesen werden weiter durchsucht."
   processes:
     agents: "Agenten und Prozesse"
     agents_description: "Ob MCP-Agenten Prozesse beenden dürfen, wird auf der Seite „Agenten“ festgelegt. Die CLI darf immer beenden."
@@ -1135,6 +1205,10 @@ attention:
     copy_failed:
       one: "%{count} Diktat ließ sich weder kopieren noch einfügen"
       other: "%{count} Diktate ließen sich weder kopieren noch einfügen"
+  launcher:
+    open_failed: "%{file} konnte nicht geöffnet werden"
+    file_failed: "Eine Datei konnte nicht geöffnet werden"
+    action_failed: "„%{file}“ hat nicht funktioniert"
   accessibility:
     missing:
       macos: "Berechtigung für Bedienungshilfen fehlt"
@@ -1165,6 +1239,8 @@ attention:
 media:
   quick:
     title: "Mediensteuerung"
+  action:
+    next: "Nächster Titel"
   button:
     previous: "Zurück"
     play_pause: "Wiedergabe / Pause"
@@ -1311,6 +1387,8 @@ audio:
       title: "Alles stummschalten"
     mic_mute:
       title: "Mikrofon stummschalten"
+    muted: "Stumm"
+    not_muted: "Nicht stumm"
     mute_all: "Alles stummschalten"
     unmute_all: "Stummschaltung aufheben"
     no_mute_control: "Dieses Ausgabegerät hat keine Stummschaltung"
@@ -1769,6 +1847,88 @@ island:
     empty: "Für die Island ist noch nichts gewählt."
     choose: "Inhalt der Island wählen …"
     open_in_window: "In Fenster öffnen"
+
+launcher:
+  window:
+    title: "Startfenster öffnen"
+    tooltip: "Startfenster öffnen (%{key})"
+    tooltip_no_hotkey: "Startfenster öffnen. Tastenkürzel in den Einstellungen festlegen"
+  section:
+    title: "Starter"
+    search: "Apps durchsuchen"
+    search_all: "Apps, Aktionen und Dateien durchsuchen"
+    search_all_without_files: "Apps und Aktionen durchsuchen"
+    search_actions: "Aktionen durchsuchen"
+    search_files: "Dateien durchsuchen"
+    mic_say: "Suchbegriff sprechen"
+    mic_stop: "Zuhören beenden"
+    mic_set_up: "Diktat einrichten"
+    filter_all: "Alle"
+    filter_apps: "Apps"
+    filter_actions: "Aktionen"
+    filter_files: "Dateien"
+    most_used: "Meistgenutzt"
+    all: "Alle Apps"
+    all_actions: "Alle Aktionen"
+    files: "Dateien"
+    files_best: "Bester Treffer"
+    files_today: "Heute"
+    files_yesterday: "Gestern"
+    files_past_week: "Letzte 7 Tage"
+    files_no_date: "Ohne Datum"
+    files_all_times: "Alle Zeiten"
+    files_only_these: "%{heading}. Nur diese zeigen"
+    files_understood: "Verstanden:"
+    files_in_name_instead: "%{words}. Diese Wörter stattdessen im Namen suchen"
+    files_back: "Zurück"
+    files_show_them: "%{name}. Diese zeigen"
+    files_recent: "Weitermachen"
+    files_opened: "Geöffnet %{ago}"
+    files_changed: "Geändert %{ago}"
+    files_added: "Hinzugefügt %{ago}"
+    files_recent_hide: "Keine Dateien zum Weitermachen anbieten"
+    files_number:
+      one: "%{count} Datei"
+      other: "%{count} Dateien"
+    files_month_year: "%{month} %{year}"
+    files_month:
+      january: "Januar"
+      february: "Februar"
+      march: "März"
+      april: "April"
+      may: "Mai"
+      june: "Juni"
+      july: "Juli"
+      august: "August"
+      september: "September"
+      october: "Oktober"
+      november: "November"
+      december: "Dezember"
+    no_matches: "Keine App passt"
+    no_matches_all: "Nichts passt"
+    no_matches_actions: "Keine Aktion passt"
+    no_matches_files: "Keine Datei passt"
+    files_searched: "Durchsucht: %{names}"
+    files_searched_all: "Dateien gesucht in: %{names}"
+    files_not_searched: "Nicht durchsucht: %{names}"
+    files_searched_part: "%{name} (teilweise)"
+    no_actions: "Keine Aktionen: Andere Module sind aus"
+    files_type: "Namen eingeben, um eine Datei zu finden"
+    files_off: "Die Dateisuche ist aus. In den Einstellungen einschalten."
+    files_reading: "Ordner werden gelesen …"
+    files_refused: "macOS blockiert den Zugriff auf: %{names}. Klicke auf „Systemeinstellungen öffnen“, suche Toolcrab in der Liste und erlaube den Zugriff."
+    files_refused_more: "%{names} und %{number} mehr"
+    files_refused_skip: "Diese Ordner nicht durchsuchen"
+    card_title: "Ordner für die Suche auswählen"
+    card_text: "Toolcrab liest nur die Namen in den ausgewählten Ordnern und nichts, bevor du bestätigst."
+    card_confirm: "Diese Ordner durchsuchen"
+    card_more: "Weitere Ordner …"
+    show_in_folder: "Im Ordner zeigen"
+    show_file_in_folder: "%{file} im Ordner zeigen"
+    in_cloud: "Noch in der Cloud"
+    loading: "Apps werden gesucht …"
+    failed: "Die installierten Apps konnten nicht aufgelistet werden."
+    try_again: "Erneut versuchen"
 
 monitor:
   section:

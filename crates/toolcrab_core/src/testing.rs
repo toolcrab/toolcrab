@@ -1,18 +1,29 @@
 //! Helpers for tests in all crates (feature `test-support`; not part of the app).
 
+use std::collections::HashSet;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 
 /// A fresh empty directory under the system temp dir, removed again when dropped. Keep it in
 /// a variable for as long as the test uses the directory.
 pub struct TempDir(PathBuf);
 
+/// The directories of every [`TempDir`] of this process that is not dropped yet.
+fn live() -> MutexGuard<'static, HashSet<PathBuf>> {
+    static LIVE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl TempDir {
-    /// `<temp>/toolcrab-test-<pid>-<name>`, emptied first if a crashed run left it behind.
+    /// `<temp>/toolcrab-test-<pid>-<name>`, emptied first if a crashed run left it behind. Panics
+    /// while another one with this `name` is alive in this process: each would wipe the other.
+    #[track_caller]
     pub fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("toolcrab-test-{}-{name}", std::process::id()));
+        let is_free = live().insert(dir.clone());
+        assert!(is_free, "two tests share the test directory name {name:?}");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("cannot create a test directory");
         Self(dir)
@@ -40,6 +51,7 @@ impl AsRef<Path> for TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        live().remove(&self.0);
     }
 }
 
@@ -230,10 +242,22 @@ mod tests {
 
     #[test]
     fn leftovers_of_an_earlier_run_are_emptied() {
-        let first = TempDir::new("testing-reuse");
-        std::fs::write(first.join("old"), b"x").unwrap();
-        std::mem::forget(first);
-        let second = TempDir::new("testing-reuse");
-        assert_eq!(std::fs::read_dir(second.path()).unwrap().count(), 0);
+        let name = format!("toolcrab-test-{}-testing-reuse", std::process::id());
+        let left = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("old"), b"x").unwrap();
+        let dir = TempDir::new("testing-reuse");
+        assert_eq!(dir.path(), left);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_name_is_free_again_only_after_the_drop() {
+        let first = TempDir::new("testing-twice");
+        std::fs::write(first.join("file"), b"x").unwrap();
+        assert!(std::panic::catch_unwind(|| TempDir::new("testing-twice")).is_err());
+        assert!(first.join("file").exists(), "the first one keeps its files");
+        drop(first);
+        TempDir::new("testing-twice");
     }
 }

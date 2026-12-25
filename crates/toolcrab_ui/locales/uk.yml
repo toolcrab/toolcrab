@@ -45,6 +45,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Увімк."
+    "off": "Вимк."
   sortable:
     with_drag_hint: "%{tooltip} (перетягніть, щоб змінити порядок)"
   tabs:
@@ -84,6 +87,9 @@ features:
     description:
       macos: "macOS не дає програмам читати дані про трек. Toolcrab може надсилати «Відтворити / Пауза», «Далі» й «Назад», як медіаклавіші."
       others: "Toolcrab може надсилати «Відтворити / Пауза», «Далі» й «Назад», як медіаклавіші."
+  launcher:
+    name: "Запуск"
+    description: "Знайти встановлену програму за кількома літерами й відкрити її; спершу — ті, які ви відкриваєте найчастіше."
   monitor:
     name: "Монітор системи"
     description: "Навантаження ГП, ЦП, пам’яті й підкачки та моделі, завантажені в Ollama чи LM Studio."
@@ -103,6 +109,7 @@ features:
 menus:
   app:
     open: "Відкрити Toolcrab"
+    launcher: "Вікно запуску"
     settings: "Налаштування…"
     hide: "Сховати Toolcrab"
     hide_others: "Сховати інші"
@@ -196,6 +203,17 @@ settings:
         label: "Режим приватності"
       apps:
         label: "Правила для програм"
+    launcher:
+      hotkey:
+        label: "Глобальна гаряча клавіша"
+      files:
+        label: "Пошук файлів"
+        description: "Шукати й за іменами файлів у вибраних папках. Якщо вимкнено, папки не читаються."
+      recent:
+        label: "Файли, щоб продовжити роботу"
+        description: "Коли поле порожнє, розділ «Файли» у вікні запуску пропонує до 5 файлів, які ви нещодавно відкривали, змінювали або додали. Якщо вимкнено, файли не пропонуються, доки ви не почнете вводити текст."
+      folders:
+        label: "Папки"
     selection:
       quick_action:
         label: "Швидка дія"
@@ -395,6 +413,7 @@ settings:
     agents: "Агенти"
     clipboard: "Буфер обміну"
     selection: "Виділення"
+    launcher: "Запуск"
     audio: "Звук"
     island: "Острів"
     color: "Колір"
@@ -421,6 +440,8 @@ settings:
     launch_at_login: "Запуск під час входу"
     notifications: "Сповіщення"
     notifications_why: "Показують «Час вийшов», коли острів вимкнено."
+    folders: "Файли та папки"
+    folders_why: "Вікно запуску не може шукати в папках: %{names}."
     allowed: "Дозволено"
     allow: "Дозволити"
     open_settings:
@@ -653,6 +674,10 @@ settings:
     voice_phrase_busy: "Недоступно, поки диктування записується або розшифровується."
     voice_phrase_no_model: "Модель розпізнавання мовлення ще не завантажена."
     voice_phrase_failed: "Не вдалося розпізнати фразу: %{reason}"
+    voice_phrase_mic_asked: "Дозвольте Toolcrab доступ до мікрофона, потім промовте фразу ще раз."
+    voice_phrase_mic_blocked:
+      macos: "Немає доступу до мікрофона. Дозвольте його: Системні параметри → Приватність і безпека."
+      others: "Немає доступу до мікрофона. Дозвольте його в застосунку «%{settings_app}»."
     voice_command_add: "Додати команду"
     voice_command_name: "Назва команди"
     voice_command_text: "Текст для вставлення; розриви рядків зберігаються"
@@ -760,6 +785,55 @@ settings:
     keep_day: "1 день"
     keep_week: "7 днів"
     keep_forever: "Завжди"
+  launcher:
+    hotkey_description: "Відкриває або закриває вікно запуску програм і дій з будь-якої програми."
+    folders_description: "Файли в цих папках і у вкладених папках шукаються за іменем."
+    no_folders: "Папки не вибрано."
+    upcoming_folders: "Додадуться, коли ви вперше відкриєте вікно запуску: %{names}."
+    remove_folder: "Прибрати цю папку зі списку"
+    stop: "Зупинити"
+    refresh: "Оновити"
+    add_folder: "Додати папку…"
+    picker_add: "Додати"
+    picker_failed: "Не вдалося відкрити вікно вибору папки. Можна закрити Toolcrab і додати папку до «folders» у розділі [launcher] файлу config.toml."
+    picker_portal: "Цьому вікну потрібен xdg-desktop-portal: можливо, його не встановлено."
+    skipped: "Усередині вибраної папки пошук пропускає: %{rules}"
+    skipped_mounts: "Мережевий диск або диск, який надає інша програма, не шукається як частина папки, у якій він розташований. Щоб шукати на ньому, додайте його до списку."
+    skip:
+      hidden: "приховані файли й папки"
+      link: "вміст папок, на які ведуть посилання"
+      node_modules: "папки «node_modules»"
+      cargo_target: "папки «target» поруч із Cargo.toml"
+      home_library: "папку «Бібліотека» (Library) у вашій домашній папці"
+      home_snap: "папку «snap» у вашій домашній папці"
+      system_volumes: "/System/Volumes"
+      media_library: "вміст медіатек із фото, музикою та відео"
+      package: "вміст програм та інших пакетів"
+      not_downloaded: "вміст папок, які ще в хмарі"
+    folder:
+      waiting: "Чекає на читання"
+      reading:
+        one: "Читання: поки що %{number} об’єкт"
+        few: "Читання: поки що %{number} об’єкти"
+        many: "Читання: поки що %{number} об’єктів"
+        other: "Читання: поки що %{number} об’єкта"
+      ready:
+        one: "Готово: %{number} об’єкт"
+        few: "Готово: %{number} об’єкти"
+        many: "Готово: %{number} об’єктів"
+        other: "Готово: %{number} об’єкта"
+      cut: "Частина файлів не увійшла: у всіх папках разом понад %{limit} об’єктів."
+      stopped: "Зупинено: у цій папці нічого не шукається. «Оновити» прочитає її."
+      privacy_refused: "macOS закрила доступ до цієї папки. Натисніть кнопку, знайдіть Toolcrab у списку й дозвольте доступ."
+      privacy_refused_inside: "macOS закрила в ній доступ до папок: %{names}. Натисніть кнопку, знайдіть Toolcrab у списку й дозвольте доступ."
+      no_rights: "У вас немає прав на читання цієї папки."
+      not_connected: "Не знайдено: видалена або на диску, який не під’єднано."
+      not_answering: "Не відповідає: можливо, диск або мережа працюють повільно."
+      not_a_folder: "Це не папка."
+      not_downloaded: "Ще в хмарі: спершу завантажте цю папку; вона прочитається знову, коли ви відкриєте вікно запуску."
+      same_as: "Та сама папка, що й %{path}"
+      inside: "Шукається як частина папки %{path}"
+      kept: "Файли з минулого читання й далі шукаються."
   processes:
     agents: "Агенти й процеси"
     agents_description: "Чи можуть агенти MCP зупиняти процеси, задається на сторінці «Агенти». CLI може зупиняти завжди."
@@ -1199,6 +1273,10 @@ attention:
       few: "%{count} диктування не вдалося скопіювати чи вставити"
       many: "%{count} диктувань не вдалося скопіювати чи вставити"
       other: "%{count} диктування не вдалося скопіювати чи вставити"
+  launcher:
+    open_failed: "Не вдалося відкрити %{file}"
+    file_failed: "Не вдалося відкрити файл"
+    action_failed: "Не вдалося виконати: «%{file}»"
   accessibility:
     missing:
       macos: "Немає дозволу Доступності"
@@ -1233,6 +1311,8 @@ attention:
 media:
   quick:
     title: "Керування медіа"
+  action:
+    next: "Наступний трек"
   button:
     previous: "Назад"
     play_pause: "Відтворити / Пауза"
@@ -1379,6 +1459,8 @@ audio:
       title: "Вимкнути весь звук"
     mic_mute:
       title: "Вимкнути мікрофон"
+    muted: "Вимкнений"
+    not_muted: "Увімкнений"
     mute_all: "Вимкнути весь звук"
     unmute_all: "Увімкнути весь звук"
     no_mute_control: "Цей пристрій виводу не дає вимкнути звук"
@@ -1857,6 +1939,90 @@ island:
     empty: "Для острова ще нічого не вибрано."
     choose: "Вибрати, що показує острів…"
     open_in_window: "Відкрити у вікні"
+
+launcher:
+  window:
+    title: "Відкрити вікно запуску"
+    tooltip: "Відкрити вікно запуску (%{key})"
+    tooltip_no_hotkey: "Відкрити вікно запуску. Комбінацію клавіш можна задати в налаштуваннях"
+  section:
+    title: "Запуск"
+    search: "Пошук програм"
+    search_all: "Пошук програм, дій і файлів"
+    search_all_without_files: "Пошук програм і дій"
+    search_actions: "Пошук дій"
+    search_files: "Пошук файлів"
+    mic_say: "Сказати, що знайти"
+    mic_stop: "Зупинити прослуховування"
+    mic_set_up: "Налаштувати диктування"
+    filter_all: "Усе"
+    filter_apps: "Програми"
+    filter_actions: "Дії"
+    filter_files: "Файли"
+    most_used: "Часто використовувані"
+    all: "Усі програми"
+    all_actions: "Усі дії"
+    files: "Файли"
+    files_best: "Найкращий збіг"
+    files_today: "Сьогодні"
+    files_yesterday: "Учора"
+    files_past_week: "Останні 7 днів"
+    files_no_date: "Без дати"
+    files_all_times: "За весь час"
+    files_only_these: "%{heading}. Показати лише ці"
+    files_understood: "Розпізнано:"
+    files_in_name_instead: "%{words}. Натомість шукати ці слова в назві"
+    files_back: "Назад"
+    files_show_them: "%{name}. Показати їх"
+    files_recent: "Продовжити"
+    files_opened: "Відкривали %{ago}"
+    files_changed: "Змінювали %{ago}"
+    files_added: "Додали %{ago}"
+    files_recent_hide: "Не пропонувати файли, щоб продовжити роботу"
+    files_number:
+      one: "%{count} файл"
+      few: "%{count} файли"
+      many: "%{count} файлів"
+      other: "%{count} файлу"
+    files_month_year: "%{month} %{year}"
+    files_month:
+      january: "Січень"
+      february: "Лютий"
+      march: "Березень"
+      april: "Квітень"
+      may: "Травень"
+      june: "Червень"
+      july: "Липень"
+      august: "Серпень"
+      september: "Вересень"
+      october: "Жовтень"
+      november: "Листопад"
+      december: "Грудень"
+    no_matches: "Програму не знайдено"
+    no_matches_all: "Нічого не знайдено"
+    no_matches_actions: "Дію не знайдено"
+    no_matches_files: "Файл не знайдено"
+    files_searched: "Де шукали: %{names}"
+    files_searched_all: "Де шукали файли: %{names}"
+    files_not_searched: "Де не шукали: %{names}"
+    files_searched_part: "%{name} (частково)"
+    no_actions: "Немає дій: інші модулі вимкнено"
+    files_type: "Введіть назву, щоб знайти файл"
+    files_off: "Пошук файлів вимкнено. Увімкніть його в налаштуваннях."
+    files_reading: "Читаємо ваші папки…"
+    files_refused: "macOS закрила доступ до папок: %{names}. Натисніть «Відкрити Системні параметри», знайдіть Toolcrab у списку й дозвольте доступ."
+    files_refused_more: "%{names} і ще %{number}"
+    files_refused_skip: "Не шукати в цих папках"
+    card_title: "Виберіть папки для пошуку"
+    card_text: "Toolcrab читає лише назви у вибраних папках і нічого не читає до вашого підтвердження."
+    card_confirm: "Шукати в цих папках"
+    card_more: "Інші папки…"
+    show_in_folder: "Показати в папці"
+    show_file_in_folder: "Показати %{file} в папці"
+    in_cloud: "Ще в хмарі"
+    loading: "Шукаємо програми…"
+    failed: "Не вдалося отримати список установлених програм."
+    try_again: "Спробувати знову"
 
 monitor:
   section:

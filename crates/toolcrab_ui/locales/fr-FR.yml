@@ -39,6 +39,9 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  toggle:
+    "on": "Activé"
+    "off": "Désactivé"
   sortable:
     with_drag_hint: "%{tooltip} (glisser pour réordonner)"
   tabs:
@@ -78,6 +81,9 @@ features:
     description:
       macos: "macOS ne permet pas aux apps de lire les détails des morceaux. Toolcrab peut envoyer lecture / pause, suivant et précédent comme les touches multimédias."
       others: "Toolcrab peut envoyer lecture / pause, suivant et précédent comme les touches multimédias."
+  launcher:
+    name: "Lanceur"
+    description: "Trouve une app installée à partir de quelques lettres et l’ouvre, les plus utilisées en premier."
   monitor:
     name: "Moniteur système"
     description: "Charge du GPU, du processeur, de la mémoire et du swap, et les modèles chargés par Ollama ou LM Studio."
@@ -97,6 +103,7 @@ features:
 menus:
   app:
     open: "Ouvrir Toolcrab"
+    launcher: "Lanceur"
     settings: "Réglages…"
     hide: "Masquer Toolcrab"
     hide_others: "Masquer les autres"
@@ -190,6 +197,17 @@ settings:
         label: "Mode confidentialité"
       apps:
         label: "Règles par app"
+    launcher:
+      hotkey:
+        label: "Raccourci clavier global"
+      files:
+        label: "Rechercher des fichiers"
+        description: "Rechercher aussi dans les noms des fichiers des dossiers choisis. Désactivé : aucun dossier n’est lu."
+      recent:
+        label: "Fichiers à reprendre"
+        description: "Quand le champ est vide, Fichiers dans le lanceur propose jusqu’à 5 fichiers que vous avez ouverts, modifiés ou ajoutés récemment. Désactivé : aucun fichier n’est proposé avant que vous tapiez du texte."
+      folders:
+        label: "Dossiers"
     selection:
       quick_action:
         label: "Action rapide"
@@ -389,6 +407,7 @@ settings:
     agents: "Agents"
     clipboard: "Presse-papiers"
     selection: "Sélection"
+    launcher: "Lanceur"
     audio: "Audio"
     island: "Îlot"
     color: "Couleur"
@@ -415,6 +434,8 @@ settings:
     launch_at_login: "Lancer à l’ouverture de session"
     notifications: "Notifications"
     notifications_why: "Affiche « Minuteur terminé » quand l’îlot est désactivé."
+    folders: "Fichiers et dossiers"
+    folders_why: "Le lanceur ne peut pas chercher dans : %{names}."
     allowed: "Autorisé"
     allow: "Autoriser"
     open_settings:
@@ -646,6 +667,10 @@ settings:
     voice_phrase_busy: "Pas pendant qu’une dictée enregistre ou est transcrite."
     voice_phrase_no_model: "Le modèle vocal n’est pas encore téléchargé."
     voice_phrase_failed: "La phrase n’a pas pu être reconnue : %{reason}"
+    voice_phrase_mic_asked: "Autorisez l’accès au micro pour Toolcrab, puis redites la phrase."
+    voice_phrase_mic_blocked:
+      macos: "Accès au micro désactivé. Autorisez-le dans Réglages Système → Confidentialité et sécurité."
+      others: "Accès au micro désactivé. Autorisez-le dans %{settings_app}."
     voice_command_add: "Ajouter une commande"
     voice_command_name: "Nom de la commande"
     voice_command_text: "Texte à insérer ; les retours à la ligne sont conservés"
@@ -753,6 +778,53 @@ settings:
     keep_day: "1 jour"
     keep_week: "7 jours"
     keep_forever: "Toujours"
+  launcher:
+    hotkey_description: "Ouvre ou ferme la fenêtre du lanceur d’apps et d’actions depuis n’importe quelle app."
+    folders_description: "Les fichiers de ces dossiers et de leurs sous-dossiers sont recherchés par nom."
+    no_folders: "Aucun dossier choisi."
+    upcoming_folders: "Seront ajoutés quand vous ouvrirez le lanceur pour la première fois : %{names}."
+    remove_folder: "Retirer ce dossier de la liste"
+    stop: "Arrêter"
+    refresh: "Actualiser"
+    add_folder: "Ajouter un dossier…"
+    picker_add: "Ajouter"
+    picker_failed: "Impossible d’ouvrir la fenêtre de choix des dossiers. Vous pouvez quitter Toolcrab et ajouter le dossier à « folders », sous [launcher], dans config.toml."
+    picker_portal: "Cette fenêtre a besoin de xdg-desktop-portal, qui est peut-être absent."
+    skipped: "Dans un dossier choisi, la recherche ignore : %{rules}"
+    skipped_mounts: "Un disque réseau, ou un disque fourni par un autre programme, n’est pas recherché avec le dossier où il se trouve. Pour y chercher, ajoutez-le à la liste."
+    skip:
+      hidden: "les fichiers et dossiers masqués"
+      link: "le contenu des dossiers liés"
+      node_modules: "les dossiers « node_modules »"
+      cargo_target: "les dossiers « target » à côté d’un Cargo.toml"
+      home_library: "le dossier Bibliothèque (Library) de votre dossier de départ"
+      home_snap: "le dossier « snap » de votre dossier personnel"
+      system_volumes: "/System/Volumes"
+      media_library: "le contenu des photothèques et des bibliothèques de musique et de vidéos"
+      package: "le contenu des apps et des autres paquets"
+      not_downloaded: "le contenu des dossiers encore dans le cloud"
+    folder:
+      waiting: "En attente de lecture"
+      reading:
+        one: "Lecture : %{number} élément pour l’instant"
+        many: "Lecture : %{number} éléments pour l’instant"
+        other: "Lecture : %{number} éléments pour l’instant"
+      ready:
+        one: "Prêt : %{number} élément"
+        many: "Prêt : %{number} éléments"
+        other: "Prêt : %{number} éléments"
+      cut: "Il manque des fichiers : tous les dossiers réunis ont plus de %{limit} éléments."
+      stopped: "Arrêté : rien n’est recherché dans ce dossier. « Actualiser » le lit."
+      privacy_refused: "macOS bloque l’accès à ce dossier. Cliquez sur le bouton, trouvez Toolcrab dans la liste et autorisez l’accès."
+      privacy_refused_inside: "macOS y bloque l’accès à : %{names}. Cliquez sur le bouton, trouvez Toolcrab dans la liste et autorisez l’accès."
+      no_rights: "Vous n’avez pas les droits pour lire ce dossier."
+      not_connected: "Introuvable : il a été supprimé ou son disque n’est pas connecté."
+      not_answering: "Ne répond pas : le disque ou le réseau est peut-être lent."
+      not_a_folder: "Ce n’est pas un dossier."
+      not_downloaded: "Encore dans le cloud : téléchargez d’abord ce dossier ; il sera relu quand vous ouvrirez le lanceur."
+      same_as: "Le même dossier que %{path}"
+      inside: "Recherché comme une partie de %{path}"
+      kept: "Les fichiers de la dernière lecture sont toujours recherchés."
   processes:
     agents: "Agents et processus"
     agents_description: "La page Agents détermine si les agents MCP peuvent arrêter des processus. La CLI peut toujours arrêter."
@@ -1167,6 +1239,10 @@ attention:
       one: "%{count} dictée n’a pu être ni copiée ni collée"
       many: "%{count} dictées n’ont pu être ni copiées ni collées"
       other: "%{count} dictées n’ont pu être ni copiées ni collées"
+  launcher:
+    open_failed: "Impossible d’ouvrir %{file}"
+    file_failed: "Impossible d’ouvrir un fichier"
+    action_failed: "« %{file} » n’a pas fonctionné"
   accessibility:
     missing:
       macos: "L’autorisation d’Accessibilité manque"
@@ -1199,6 +1275,8 @@ attention:
 media:
   quick:
     title: "Commandes multimédias"
+  action:
+    next: "Piste suivante"
   button:
     previous: "Précédent"
     play_pause: "Lecture / Pause"
@@ -1345,6 +1423,8 @@ audio:
       title: "Couper tout le son"
     mic_mute:
       title: "Couper le micro"
+    muted: "Coupé"
+    not_muted: "Non coupé"
     mute_all: "Couper tout le son"
     unmute_all: "Rétablir tout le son"
     no_mute_control: "Ce périphérique de sortie n’a pas de commande de sourdine"
@@ -1813,6 +1893,89 @@ island:
     empty: "Rien n’est encore choisi pour l’îlot."
     choose: "Choisir ce qu’affiche l’îlot…"
     open_in_window: "Ouvrir dans une fenêtre"
+
+launcher:
+  window:
+    title: "Ouvrir le lanceur"
+    tooltip: "Ouvrir le lanceur (%{key})"
+    tooltip_no_hotkey: "Ouvrir le lanceur. Définissez un raccourci dans Réglages"
+  section:
+    title: "Lanceur"
+    search: "Rechercher une app"
+    search_all: "Rechercher une app, une action ou un fichier"
+    search_all_without_files: "Rechercher une app ou une action"
+    search_actions: "Rechercher une action"
+    search_files: "Rechercher un fichier"
+    mic_say: "Dire quoi chercher"
+    mic_stop: "Arrêter l’écoute"
+    mic_set_up: "Configurer la dictée"
+    filter_all: "Tout"
+    filter_apps: "Apps"
+    filter_actions: "Actions"
+    filter_files: "Fichiers"
+    most_used: "Les plus utilisées"
+    all: "Toutes les apps"
+    all_actions: "Toutes les actions"
+    files: "Fichiers"
+    files_best: "Meilleur résultat"
+    files_today: "Aujourd’hui"
+    files_yesterday: "Hier"
+    files_past_week: "7 derniers jours"
+    files_no_date: "Sans date"
+    files_all_times: "Toutes les dates"
+    files_only_these: "%{heading}. Afficher seulement ceux-ci"
+    files_understood: "Compris :"
+    files_in_name_instead: "%{words}. Rechercher plutôt ces mots dans le nom"
+    files_back: "Retour"
+    files_show_them: "%{name}. Les afficher"
+    files_recent: "Reprendre"
+    files_opened: "Ouvert %{ago}"
+    files_changed: "Modifié %{ago}"
+    files_added: "Ajouté %{ago}"
+    files_recent_hide: "Ne pas proposer de fichiers à reprendre"
+    files_number:
+      one: "%{count} fichier"
+      many: "%{count} fichiers"
+      other: "%{count} fichiers"
+    files_month_year: "%{month} %{year}"
+    files_month:
+      january: "Janvier"
+      february: "Février"
+      march: "Mars"
+      april: "Avril"
+      may: "Mai"
+      june: "Juin"
+      july: "Juillet"
+      august: "Août"
+      september: "Septembre"
+      october: "Octobre"
+      november: "Novembre"
+      december: "Décembre"
+    no_matches: "Aucune app ne correspond"
+    no_matches_all: "Rien ne correspond"
+    no_matches_actions: "Aucune action ne correspond"
+    no_matches_files: "Aucun fichier ne correspond"
+    files_searched: "Recherche effectuée dans : %{names}"
+    files_searched_all: "Fichiers recherchés dans : %{names}"
+    files_not_searched: "Non parcourus : %{names}"
+    files_searched_part: "%{name} (en partie)"
+    no_actions: "Aucune action : les autres modules sont désactivés"
+    files_type: "Saisir un nom pour trouver un fichier"
+    files_off: "La recherche de fichiers est désactivée. Activez-la dans les réglages."
+    files_reading: "Lecture de vos dossiers…"
+    files_refused: "macOS bloque l’accès à : %{names}. Cliquez sur « Ouvrir Réglages Système », trouvez Toolcrab dans la liste et autorisez l’accès."
+    files_refused_more: "%{names} et %{number} de plus"
+    files_refused_skip: "Ignorer ces dossiers"
+    card_title: "Choisir les dossiers à parcourir"
+    card_text: "Toolcrab ne lit que les noms dans les dossiers choisis, et rien avant votre confirmation."
+    card_confirm: "Chercher dans ces dossiers"
+    card_more: "Autres dossiers…"
+    show_in_folder: "Afficher dans le dossier"
+    show_file_in_folder: "Afficher %{file} dans le dossier"
+    in_cloud: "Encore dans le cloud"
+    loading: "Recherche des apps…"
+    failed: "Impossible d’obtenir la liste des apps installées."
+    try_again: "Réessayer"
 
 monitor:
   section:

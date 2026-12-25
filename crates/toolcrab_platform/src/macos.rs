@@ -1,6 +1,7 @@
 //! macOS backend: the tray icon is an `NSStatusItem` whose button reports clicks to a small
 //! Objective-C target object; a right click shows the tray menu.
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -27,6 +28,7 @@ use crate::{
 
 mod about;
 pub(crate) mod app_bundle;
+mod app_list;
 mod audio;
 mod awake;
 mod ax;
@@ -35,8 +37,10 @@ mod balance;
 mod caret;
 mod color;
 mod devices;
+mod downloads;
 mod hotkey;
 mod icon;
+mod item_runs;
 mod keyboard_layout;
 mod level;
 pub(crate) mod login_item;
@@ -45,6 +49,7 @@ mod media;
 mod modifier_taps;
 mod monitor;
 mod mute;
+mod network;
 mod notifications;
 mod overlay;
 mod owner;
@@ -59,26 +64,33 @@ mod thumbnail;
 mod volume;
 
 pub(crate) use about::{machine_facts, user_full_name, user_name};
+pub(crate) use app_list::{installed_apps, launch_app};
 pub(crate) use audio::MacAudioSource;
 pub(crate) use awake::keep_awake;
 pub(crate) use backup::exclude_from_backup;
 pub(crate) use caret::caret;
 pub(crate) use color::pick_color;
 pub(crate) use devices::headset_call_mode;
+pub(crate) use downloads::forbid_downloads_on_this_thread;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
     app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,
+    start_open,
 };
+pub(crate) use item_runs::item_runs;
+#[cfg(test)]
+pub(crate) use item_runs::set_attribute;
 pub(crate) use level::{microphone, request_microphone};
 pub(crate) use media::send_media_key;
 pub(crate) use modifier_taps::{watch_escape, watch_key_downs};
 pub(crate) use monitor::system_sample;
 pub(crate) use mute::{Side as MuteSide, current_mute};
+pub(crate) use network::{is_network_folder, mounts};
 pub(crate) use notifications::{notifications, notifications_within, request_notifications};
 pub(crate) use overlay::{
-    displays, focus_overlay, modifier_held, overlay_debug, reduce_motion, set_capture_hidden,
-    set_ignores_mouse, set_panel_frame, set_window_frame, top_of_screen, unfocus_overlay,
-    watch_activations, watch_pointer, watch_screens,
+    displays, focus_overlay, modifier_held, overlay_debug, pointer_position, reduce_motion,
+    set_capture_hidden, set_ignores_mouse, set_panel_frame, set_window_frame, top_of_screen,
+    unfocus_overlay, watch_activations, watch_pointer, watch_screens,
 };
 pub(crate) use owner::owning_app;
 pub(crate) use paste::{
@@ -94,9 +106,9 @@ pub(crate) use thumbnail::file_thumbnail;
 struct TargetIvars {
     on_event: Box<dyn Fn(TrayEvent) + Send>,
     item: Retained<NSStatusItem>,
-    items: Vec<TrayMenuItem>,
+    items: RefCell<Vec<TrayMenuItem>>,
     /// `None` when the tray has no menu items.
-    menu: Option<Retained<NSMenu>>,
+    menu: RefCell<Option<Retained<NSMenu>>>,
 }
 
 define_class!(
@@ -117,8 +129,10 @@ define_class!(
                 _ => TrayButton::Left,
             };
             let ivars = self.ivars();
+            // Not borrowed while the menu is open: `set_menu` may run meanwhile.
+            let menu = ivars.menu.borrow().clone();
             if button == TrayButton::Right
-                && let Some(menu) = &ivars.menu
+                && let Some(menu) = &menu
             {
                 // A status item with a menu shows it on click; it is set only for this click so
                 // a left click still reaches us.
@@ -143,7 +157,13 @@ define_class!(
         #[unsafe(method(menuItemChosen:))]
         fn menu_item_chosen(&self, sender: &NSMenuItem) {
             let ivars = self.ivars();
-            if let Some(id) = menu_choice(&ivars.items, sender.tag()) {
+            // A menu replaced while it was open: its positions are not those of `items`.
+            // SAFETY: the menu is only compared.
+            let from = unsafe { sender.menu() };
+            if from != *ivars.menu.borrow() {
+                return;
+            }
+            if let Some(id) = menu_choice(&ivars.items.borrow(), sender.tag()) {
                 (ivars.on_event)(TrayEvent::Menu(id.to_string()));
             }
         }
@@ -156,12 +176,27 @@ impl ClickTarget {
         // SAFETY: `init` is NSObject's designated initializer and ivars are already set.
         unsafe { msg_send![super(this), init] }
     }
+
+    fn set_menu(&self, items: &[TrayMenuItem]) {
+        let ivars = self.ivars();
+        if *ivars.items.borrow() == items {
+            return;
+        }
+        let menu = build_menu(items, self.mtm());
+        for item in menu.iter().flat_map(|menu| menu.itemArray()) {
+            // SAFETY: `MacTray` keeps this target alive for as long as the menu exists, and it
+            // implements `menuItemChosen:`.
+            unsafe { item.setTarget(Some(self)) };
+        }
+        ivars.items.replace(items.to_vec());
+        ivars.menu.replace(menu);
+    }
 }
 
 struct MacTray {
     item: Retained<NSStatusItem>,
     // The button and the menu items hold their target weakly, so the tray keeps it alive.
-    _target: Retained<ClickTarget>,
+    target: Retained<ClickTarget>,
 }
 
 impl Tray for MacTray {
@@ -175,21 +210,8 @@ impl Tray for MacTray {
         Some(to_top_left(frame, primary_height(mtm)))
     }
 
-    fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()> {
-        let ivars = self._target.ivars();
-        if !crate::same_menu_layout(&ivars.items, menu) {
-            bail!("the tray menu can only get new titles, not new items");
-        }
-        let Some(ns_menu) = &ivars.menu else {
-            return Ok(());
-        };
-        for (position, item) in menu.iter().enumerate() {
-            if let TrayMenuItem::Action { title, .. } = item
-                && let Some(menu_item) = ns_menu.itemAtIndex(position as isize)
-            {
-                menu_item.setTitle(&NSString::from_str(title));
-            }
-        }
+    fn set_menu(&self, menu: &[TrayMenuItem]) -> Result<()> {
+        self.target.set_menu(menu);
         Ok(())
     }
 
@@ -311,7 +333,8 @@ fn draw_ring(x: f64, left: f64) {
     }
 }
 
-/// The status item's glyph: the wrench, with the marks beside it; a title where a symbol is missing.
+/// The status item's glyph: the wrench, with the marks beside it; a title where a symbol is
+/// missing.
 fn show_icon(button: &NSStatusBarButton, marks: &[TrayMark]) {
     let image = if marks.is_empty() {
         wrench()
@@ -389,34 +412,26 @@ pub(crate) fn create_tray(
 
     show_icon(&button, &[]);
 
-    let menu = build_menu(&menu_items, mtm);
     let target = ClickTarget::new(
         TargetIvars {
             on_event,
             item: item.clone(),
-            items: menu_items,
-            menu: menu.clone(),
+            items: RefCell::default(),
+            menu: RefCell::default(),
         },
         mtm,
     );
+    target.set_menu(&menu_items);
     let target_object: &AnyObject = &target;
-    // SAFETY: `target` is kept alive by `MacTray` for as long as the button and the menu exist,
-    // and it implements the `clicked:` and `menuItemChosen:` selectors used here.
+    // SAFETY: `target` is kept alive by `MacTray` for as long as the button exists, and it
+    // implements the `clicked:` selector used here.
     unsafe {
         button.setTarget(Some(target_object));
         button.setAction(Some(sel!(clicked:)));
-        if let Some(menu) = &menu {
-            for menu_item in menu.itemArray().iter() {
-                menu_item.setTarget(Some(target_object));
-            }
-        }
     }
     button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
 
-    Ok(Box::new(MacTray {
-        item,
-        _target: target,
-    }))
+    Ok(Box::new(MacTray { item, target }))
 }
 
 /// `kCoreEventClass` and `kAEReopenApplication` ('aevt', 'rapp').
