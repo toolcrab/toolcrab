@@ -392,7 +392,7 @@ impl LauncherModel {
         let files = FileAnswer::default();
         let tiles = logic::tiles(&snapshot, &actions, &files, &snapshot.usage, &asked, now);
         let state = logic::state_line(&snapshot, FileState::Ready, &asked, tiles.len());
-        let rows = logic::rows(&tiles, layout.columns(width), state);
+        let rows = logic::rows(&tiles, layout.columns(width), &[], state);
         let text_system = WindowTextSystem::new(cx.text_system().clone());
         let chip_rows = logic::chip_rows(&chip_widths(&text_system, cx), tokens::GAP, width);
         let refused =
@@ -826,7 +826,10 @@ impl LauncherSection {
         self.picture.has_moved &= !self.tiles.is_empty()
             && !tiles.is_empty()
             && !logic::selection_replaced(&self.tiles, self.selected, &tiles);
-        let keys = logic::keys_to_hold(&self.tiles, self.selected, &tiles, self.columns);
+        let head = logic::files_head(&tiles, &self.answer, self.asked.filter);
+        let rows = logic::rows(&tiles, self.columns, &head, None);
+        let old_rows = self.rows.keys();
+        let keys = logic::keys_to_hold(&self.tiles, old_rows, self.selected, &tiles, &rows);
         self.guard
             .hold_replaced(keys, cx.background_executor().now());
         self.selected = logic::kept_selection(&self.tiles, self.selected, &tiles);
@@ -897,17 +900,10 @@ impl LauncherSection {
         // The line would else show until the section is drawn, which asks for the look.
         let is_looking_again = self.is_looking_again || self.wants_look();
         let state = logic::settled_line(state, files, &self.answer, asked, is_looking_again);
-        let mut rows = logic::rows(&self.tiles, self.columns, state);
+        let head = logic::files_head(&self.tiles, &self.answer, asked.filter);
+        let mut rows = logic::rows(&self.tiles, self.columns, &head, state);
         if logic::shows_card(files, asked.filter, count) {
             rows.push(self.card.row());
-        }
-        // Its control leads back, also when no file is left under it.
-        let chosen = match self.answer.mass {
-            Some(_) => Some(FileHeading::Mass),
-            None => self.answer.only.map(FileHeading::Time),
-        };
-        if let Some(heading) = chosen.filter(|_| count == 0) {
-            rows.insert(0, Row::FileHeading(heading));
         }
         self.rows.sync(rows);
     }
@@ -961,8 +957,8 @@ impl LauncherSection {
         self.selected = logic::moved(self.rows.keys(), self.selected, self.column, step);
         self.picture.has_moved = true;
         match logic::row_of(self.rows.keys(), self.selected) {
-            // The first heading shows with the first row.
-            Some(0 | 1) => self.rows.to_top(),
+            // The headings above the first tile show with it.
+            Some(row) if logic::is_first_line(self.rows.keys(), row) => self.rows.to_top(),
             Some(row) => self.rows.reveal(row),
             None => {}
         }
@@ -1461,7 +1457,7 @@ fn heading(group: Group) -> impl IntoElement {
         Group::MostUsed => t!("launcher.section.most_used"),
         Group::All => t!("launcher.section.all"),
         Group::Actions => t!("launcher.section.all_actions"),
-        Group::Files => t!("launcher.section.files"),
+        Group::Files | Group::WeakFiles => t!("launcher.section.files"),
         Group::Matches | Group::WeakMatches => String::new(),
     };
     div()

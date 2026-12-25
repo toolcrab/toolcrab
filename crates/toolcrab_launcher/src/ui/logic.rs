@@ -62,8 +62,6 @@ pub const PHRASE_LINES: usize = 2;
 pub const OPEN_GUARD: Duration = Duration::from_millis(600);
 /// How long the selection stays on a file before its picture is asked for.
 pub const PICTURE_REST: Duration = Duration::from_millis(150);
-/// The most files among the matches of `Filter::All`.
-pub const MAX_FILES_IN_ALL: usize = 5;
 /// The letters and digits a text needs before `Filter::All` asks for files.
 pub const MIN_LETTERS_IN_ALL: usize = 2;
 /// The letters and digits a text needs before `Filter::Files` asks for files.
@@ -127,22 +125,25 @@ pub enum Group {
     Actions,
     /// The apps and actions that match the typed text well; it has no heading.
     Matches,
-    /// The files that match the typed text.
+    /// The files that match the typed text, all of them when one matches it well.
     Files,
     /// The apps and actions that match it less well. They go on the rows of `Matches` unless files
     /// stand between the two.
     WeakMatches,
+    /// In place of `Files` among other matches when none of the files matches well.
+    WeakFiles,
 }
 
 impl Group {
     /// Whether the tiles of both are one list when no other group stands between them.
     fn joins(self, other: Self) -> bool {
         let matches = |group| matches!(group, Self::Matches | Self::WeakMatches);
-        self == other || matches(self) && matches(other)
+        let files = |group| matches!(group, Self::Files | Self::WeakFiles);
+        self == other || matches(self) && matches(other) || files(self) && files(other)
     }
 }
 
-/// What a file stands under while files alone are listed.
+/// What a file stands under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileHeading {
     /// The first file of the answer.
@@ -178,7 +179,8 @@ pub struct Tile {
 }
 
 impl Tile {
-    /// The tile of `row` under `heading` with `score`, that for the text it is shown for.
+    /// The tile of `row` in `Group::Files` under `heading` with `score`, that for the text it is
+    /// shown for.
     fn of_file(row: &FileRow, score: Score, heading: Option<FileHeading>) -> Self {
         // `Debug` keeps apart the names that are not valid Unicode.
         let key = file_key(&row.path).unwrap_or_else(|| format!("{FILE_KEY}{:?}", row.path));
@@ -199,6 +201,10 @@ impl Tile {
         self.group.joins(other.group) && self.key == other.key
     }
 
+    pub fn is_file(&self) -> bool {
+        matches!(self.kind, TileKind::File(_))
+    }
+
     /// What it runs; `None` for an app and a file.
     pub fn action(&self) -> Option<&Action> {
         match &self.kind {
@@ -207,8 +213,8 @@ impl Tile {
         }
     }
 
-    /// The mass of files it is drawn as; `None` where files stand among other matches or under the
-    /// heading of their mass, as each is drawn as itself there.
+    /// The mass of files it is drawn as; `None` under the heading of that mass, as each file is
+    /// drawn as itself there.
     pub fn mass(&self) -> Option<&Mass> {
         let TileKind::File(file) = &self.kind else {
             return None;
@@ -423,7 +429,7 @@ pub struct FileAnswer {
     /// The only period whose files are wanted now; `None` for all.
     pub only: Option<Period>,
     /// The only mass whose files are wanted now, whatever `only` is: that is what is listed again
-    /// after it. It counts only while files alone are listed.
+    /// after it.
     pub mass: Option<ChosenMass>,
     /// The only kind whose files are wanted now; `None` for every one.
     pub kind: Option<FileKind>,
@@ -547,19 +553,24 @@ impl FileAnswer {
             && self.results.only != self.wanted()
     }
 
+    /// The heading of the chosen mass or period, whose control leads back.
+    fn chosen(&self) -> Option<FileHeading> {
+        match self.mass {
+            Some(_) => Some(FileHeading::Mass),
+            None => self.only.map(FileHeading::Time),
+        }
+    }
+
     /// The heading all its shown files are under: that of the wanted mass or period, or that of an
     /// answer for a period which stands in for all files.
     fn one_heading(&self) -> Option<FileHeading> {
-        if self.mass.is_some() {
-            return Some(FileHeading::Mass);
-        }
         let of_results = || {
             let Some(Only::Span(span)) = &self.results.only else {
                 return None;
             };
-            Some(self.times.period(*span))
+            Some(FileHeading::Time(self.times.period(*span)))
         };
-        self.only.or_else(of_results).map(FileHeading::Time)
+        self.chosen().or_else(of_results)
     }
 
     /// How many files match `name` ([`Asked::name`]) in the period of `heading`, also those without
@@ -593,11 +604,11 @@ impl FileAnswer {
     }
 }
 
-/// The files shown for `asked`, in the order of the answer, each with its score for the name; among
-/// other matches only the first good ones. While `answer` is that of another request or name, those
-/// of its files that match this name too, but none when it was made for other spans, another kind
-/// or another stretch of time, or for another name and another choice of files. Of another choice
-/// for the same name, those that are wanted now; for a mass that is the row which stands for it.
+/// The files shown for `asked`, in the order of the answer, each with its score for the name. While
+/// `answer` is that of another request or name, those of its files that match this name too, but
+/// none when it was made for other spans, another kind or another stretch of time, or for another
+/// name and another choice of files. Of another choice for the same name, those that are wanted
+/// now; for a mass that is the row which stands for it.
 fn file_rows<'a>(answer: &'a FileAnswer, asked: &Asked) -> Vec<(&'a FileRow, Score)> {
     let name = &asked.name;
     let is_usable = answer.is_of_wanted() || answer.is_of_other_choice(name);
@@ -620,32 +631,20 @@ fn file_rows<'a>(answer: &'a FileAnswer, asked: &Asked) -> Vec<(&'a FileRow, Sco
         score_paths(name, &paths)
     };
     let matching = rows.iter().zip(scores);
-    let matching = matching
+    matching
         .filter(|(row, _)| is_wanted(row))
-        .filter_map(|(row, score)| Some((row, score?)));
-    if asked.filter == Filter::All {
-        let good = matching.filter(|(_, score)| score.is_good());
-        good.take(MAX_FILES_IN_ALL).collect()
-    } else {
-        matching.collect()
-    }
+        .filter_map(|(row, score)| Some((row, score?)))
+        .collect()
 }
 
-/// The tiles of [`file_rows`], in their order; while files alone are listed those after the best
-/// one by time, the newest first, but the files of one period or one mass alone all under it. For a
+/// The tiles of [`file_rows`], all in one group: the best one and then the others by time, the
+/// newest first, but the files of one period or one mass alone all under it, in their order. For a
 /// name without a word none is the best.
 fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
-    let is_alone = asked.filter == Filter::Files;
-    let without_mass = (!is_alone && answer.mass.is_some()).then(|| FileAnswer {
-        mass: None,
-        ..answer.clone()
-    });
-    let answer = without_mass.as_ref().unwrap_or(answer);
     let mut files = file_rows(answer, asked);
     let one_heading = answer.one_heading();
     let best = usize::from(asked.has_word());
-    if is_alone
-        && one_heading.is_none()
+    if one_heading.is_none()
         && let Some(others) = files.get_mut(best..)
     {
         // For a name without a word this moves only files of an answer for another name.
@@ -656,14 +655,22 @@ fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
         None if place < best => FileHeading::Best,
         None => FileHeading::Time(answer.times.period(row.span)),
     };
+    let is_weak = asked.filter == Filter::All && !files.iter().any(|(_, score)| score.is_good());
+    let group = match is_weak {
+        true => Group::WeakFiles,
+        false => Group::Files,
+    };
     let files = files.into_iter().enumerate();
-    let tile =
-        |(place, (row, score))| Tile::of_file(row, score, is_alone.then(|| heading(place, row)));
+    let tile = |(place, (row, score))| Tile {
+        group,
+        ..Tile::of_file(row, score, Some(heading(place, row)))
+    };
     files.map(tile).collect()
 }
 
 /// The tiles for `asked` by `usage` at `now` (`Launcher::unix_now`), group after group: the good
-/// matches in rank order, the files of `answer`, the weak matches; for a blank field the most used
+/// matches in rank order, the files of `answer`, the weak matches, but the files last when none of
+/// them matches well; for a blank field the most used
 /// and then every app, or every action in the order of `actions`, or the files of `answer` to go on
 /// with.
 pub fn tiles(
@@ -701,8 +708,10 @@ pub fn tiles(
         let (good, weak) = matches.split_at(good);
         let good = good.iter().map(|item| tile(Group::Matches, item));
         let weak = weak.iter().map(|item| tile(Group::WeakMatches, item));
-        let files = file_tiles(answer, asked);
-        return good.chain(files).chain(weak).collect();
+        let mut files = file_tiles(answer, asked);
+        let is_weak = |tile: &Tile| tile.group == Group::WeakFiles;
+        let weak_files = files.split_off(files.partition_point(|tile| !is_weak(tile)));
+        return good.chain(files).chain(weak).chain(weak_files).collect();
     }
     if asked.filter == Filter::Actions {
         return items.map(|item| tile(Group::Actions, item)).collect();
@@ -781,12 +790,18 @@ pub fn in_place(
 /// `old` with the files of `fresh`, the tiles of the same query and filter made again, instead of
 /// its own; the apps and actions stay as they are.
 pub fn with_files_of(old: &[Tile], fresh: Vec<Tile>) -> Vec<Tile> {
-    let is_file = |tile: &Tile| tile.group == Group::Files;
-    let mut tiles: Vec<Tile> = old.iter().filter(|tile| !is_file(tile)).cloned().collect();
-    let place = tiles.iter().position(|tile| tile.group > Group::Files);
-    let place = place.unwrap_or(tiles.len());
-    tiles.splice(place..place, fresh.into_iter().filter(is_file));
+    let mut tiles: Vec<Tile> = old.iter().filter(|tile| !tile.is_file()).cloned().collect();
+    let files: Vec<Tile> = fresh.into_iter().filter(Tile::is_file).collect();
+    let group = files.first().map_or(Group::Files, |tile| tile.group);
+    let place = place_of(&tiles, group);
+    tiles.splice(place..place, files);
     tiles
+}
+
+/// Where the files of `group` stand among `tiles`, which have none.
+fn place_of(tiles: &[Tile], group: Group) -> usize {
+    let place = tiles.iter().position(|tile| tile.group > group);
+    place.unwrap_or(tiles.len())
 }
 
 /// Whether the first scan ended between `old` and `new`, or the first one that worked did.
@@ -926,29 +941,58 @@ pub fn settled_line(
     line.filter(|line| !(is_waiting && matches!(line, StateLine::NoMatch(_))))
 }
 
+/// The rows above the files among `tiles`, for [`rows`]: the name of their part of the list where
+/// other matches stand there too, and the heading of the time or mass chosen in `answer` when no
+/// file is left under it, as its control leads back.
+pub fn files_head(tiles: &[Tile], answer: &FileAnswer, filter: Filter) -> Vec<Row> {
+    let has_files = tiles.iter().any(Tile::is_file);
+    let way_back = answer.chosen().filter(|_| !has_files);
+    let is_named = filter == Filter::All && (has_files || way_back.is_some());
+    let name = is_named.then_some(Row::Heading(Group::Files));
+    name.into_iter()
+        .chain(way_back.map(Row::FileHeading))
+        .collect()
+}
+
 /// `tiles` in rows of at most `columns`, a file always in one of its own, then the `state` line;
 /// each group starts a new row, under its heading or, of files, under those of the tiles.
-pub fn rows(tiles: &[Tile], columns: usize, state: Option<StateLine>) -> Vec<Row> {
+/// `files_head` ([`files_head`]) stands above the files; without one, where good ones would.
+pub fn rows(
+    tiles: &[Tile],
+    columns: usize,
+    files_head: &[Row],
+    state: Option<StateLine>,
+) -> Vec<Row> {
     let mut rows = Vec::new();
-    let mut start = 0;
-    for group in tiles.chunk_by(|a, b| a.group.joins(b.group)) {
-        let end = start + group.len();
-        if group[0].group == Group::Files {
-            for files in group.chunk_by(|a, b| a.heading == b.heading) {
-                let heading = files[0].heading.map(Row::FileHeading);
-                rows.push(heading.unwrap_or(Row::Heading(Group::Files)));
-                rows.extend((start..start + files.len()).map(Row::File));
-                start += files.len();
+    let add_others = |rows: &mut Vec<Row>, others: Range<usize>| {
+        let mut start = others.start;
+        for group in tiles[others].chunk_by(|a, b| a.group.joins(b.group)) {
+            if !group[0].group.joins(Group::Matches) {
+                rows.push(Row::Heading(group[0].group));
             }
-        } else if !group[0].group.joins(Group::Matches) {
-            rows.push(Row::Heading(group[0].group));
+            let end = start + group.len();
+            while start < end {
+                let next = (start + columns.max(1)).min(end);
+                rows.push(Row::Tiles(start..next));
+                start = next;
+            }
         }
-        while start < end {
-            let next = (start + columns.max(1)).min(end);
-            rows.push(Row::Tiles(start..next));
-            start = next;
-        }
+    };
+    let first = tiles.iter().position(Tile::is_file);
+    let mut start = first.unwrap_or_else(|| match files_head {
+        [] => tiles.len(),
+        _ => place_of(tiles, Group::Files),
+    });
+    add_others(&mut rows, 0..start);
+    rows.extend_from_slice(files_head);
+    let files = tiles[start..].iter().take_while(|tile| tile.is_file());
+    let files = &tiles[start..start + files.count()];
+    for files in files.chunk_by(|a, b| a.heading == b.heading) {
+        rows.extend(files[0].heading.map(Row::FileHeading));
+        rows.extend((start..start + files.len()).map(Row::File));
+        start += files.len();
     }
+    add_others(&mut rows, start..tiles.len());
     rows.extend(state.map(Row::State));
     rows
 }
@@ -1184,6 +1228,11 @@ pub fn row_of(rows: &[Row], tile: usize) -> Option<usize> {
         .position(|row| row.tiles().is_some_and(|range| range.contains(&tile)))
 }
 
+/// Whether no tile stands above row `row` of `rows`, but perhaps headings do.
+pub fn is_first_line(rows: &[Row], row: usize) -> bool {
+    rows.iter().take(row).all(|above| above.tiles().is_none())
+}
+
 /// The place of tile `tile` in its row; `None` for a file, which stands under no column.
 pub fn column_of(rows: &[Row], tile: usize) -> Option<usize> {
     rows.iter().find_map(|row| match row {
@@ -1240,25 +1289,25 @@ pub fn selection_replaced(old: &[Tile], selected: usize, new: &[Tile]) -> bool {
         .is_some_and(|(before, now)| !now.is(before))
 }
 
-/// The `Tile::key`s to hold ([`Guard::hold_replaced`]) when the tiles `old`, in rows of `columns`
-/// with the one at `selected` selected, become `new` without the user's doing: of the tiles the
+/// The `Tile::key`s to hold ([`Guard::hold_replaced`]) when the tiles `old` in `old_rows`,
+/// with the one at `selected` selected, become `new` in `new_rows` ([`rows`]) without the user's doing: of the tiles the
 /// user has not seen at their places, or saw there as a mass of files that is a plain file now or
 /// the other way round, as a click does another thing then, and of the one a
 /// [`selection_replaced`] lands on. Not to be asked for a list the user made by typing or by a
 /// filter.
 pub fn keys_to_hold<'a>(
     old: &[Tile],
+    old_rows: &[Row],
     selected: usize,
     new: &'a [Tile],
-    columns: usize,
+    new_rows: &[Row],
 ) -> Vec<&'a str> {
-    let (old_rows, new_rows) = (rows(old, columns, None), rows(new, columns, None));
-    let pairs = old_rows.iter().zip(&new_rows);
+    let pairs = old_rows.iter().zip(new_rows);
     let same_rows = pairs.take_while(|(old, new)| old == new).count();
     // Under the same rows, the same place in the list is the same place on the screen.
     let stays = |place: usize| {
-        let row = row_of(&old_rows, place);
-        row == row_of(&new_rows, place) && row.is_some_and(|row| row <= same_rows)
+        let row = row_of(old_rows, place);
+        row == row_of(new_rows, place) && row.is_some_and(|row| row <= same_rows)
     };
     let landed = selection_replaced(old, selected, new).then(|| kept_selection(old, selected, new));
     let is_seen = |place: usize, tile: &Tile| {
@@ -1323,6 +1372,29 @@ mod tests {
         query: &str,
     ) -> Vec<(&'a FileRow, Score)> {
         super::file_rows(answer, &Asked::plain(filter, query))
+    }
+
+    /// The files that stand under no heading of their own have that of their group.
+    fn rows(tiles: &[Tile], columns: usize, state: Option<StateLine>) -> Vec<Row> {
+        let is_bare = |tile: &Tile| tile.is_file() && tile.heading.is_none();
+        let head = tiles.iter().any(is_bare);
+        let head = head.then_some(Row::Heading(Group::Files));
+        super::rows(tiles, columns, head.as_slice(), state)
+    }
+
+    fn keys_to_hold<'a>(
+        old: &[Tile],
+        selected: usize,
+        new: &'a [Tile],
+        columns: usize,
+    ) -> Vec<&'a str> {
+        let (old_rows, new_rows) = (rows(old, columns, None), rows(new, columns, None));
+        super::keys_to_hold(old, &old_rows, selected, new, &new_rows)
+    }
+
+    /// The rows of `tiles`, those of `answer` under `filter`, three tiles wide.
+    fn rows_under(tiles: &[Tile], answer: &FileAnswer, filter: Filter) -> Vec<Row> {
+        super::rows(tiles, 3, &files_head(tiles, answer, filter), None)
     }
 
     fn state_line(
@@ -2337,7 +2409,7 @@ mod tests {
     }
 
     #[test]
-    fn among_all_matches_five_good_files_stand_between_the_good_and_the_weak() {
+    fn among_all_matches_every_good_file_stands_between_the_good_and_the_weak() {
         let items = [
             item("typo", "Repotr", &[]),
             item("scattered", "Red pepper port", &[]),
@@ -2347,13 +2419,13 @@ mod tests {
         let found = answer("report", &REPORTS);
         let all = shown(&items, &found, Filter::All, "report");
         let mut expected = vec!["Report a bug", "My xreport"];
-        expected.extend(&REPORTS[..MAX_FILES_IN_ALL]);
+        expected.extend(REPORTS);
         expected.extend(["Red pepper port", "Repotr"]);
         assert_eq!(titles(&all), expected);
         let groups: Vec<Group> = all.iter().map(|tile| tile.group).collect();
         assert!(groups.is_sorted());
         assert_eq!(groups[1..3], [Group::Matches, Group::Files]);
-        assert_eq!(groups[6..8], [Group::Files, Group::WeakMatches]);
+        assert_eq!(groups[8..10], [Group::Files, Group::WeakMatches]);
         let TileKind::File(row) = &all[2].kind else {
             panic!("no file: {:?}", all[2])
         };
@@ -2361,8 +2433,44 @@ mod tests {
 
         let with_a_weak_one = answer("report", &["repotr.txt", "a report"]);
         assert!(!with_a_weak_one.results.rows[0].score.is_good());
-        let all = shown(&[], &with_a_weak_one, Filter::All, "report");
-        assert_eq!(titles(&all), ["Report a bug", "a report"]);
+        let all = shown(&items[1..2], &with_a_weak_one, Filter::All, "report");
+        let whole = ["Report a bug", "repotr.txt", "a report", "Red pepper port"];
+        assert_eq!(titles(&all), whole, "never split");
+    }
+
+    #[test]
+    fn files_that_all_match_weakly_stand_behind_the_weak_apps_and_move_none() {
+        let items = [item("scattered", "Red pepper port", &[])];
+        let weak = answer("report", &["repotr.txt", "my repotr"]);
+        let list = |answer: &FileAnswer| shown(&items, answer, Filter::All, "report");
+        let apps = ["Report a bug", "Red pepper port"];
+        let without = list(&answer("report", &[]));
+        assert_eq!(titles(&without), apps);
+        let all = list(&weak);
+        assert_eq!(titles(&all), [apps[0], apps[1], "repotr.txt", "my repotr"]);
+        assert_eq!(with_files_of(&without, all.clone()), all);
+        let held = keys_to_hold(&without, 0, &all, 3);
+        assert_eq!(held, [&all[2].key, &all[3].key], "the files alone");
+        let expected = [
+            Row::Tiles(0..2),
+            Row::Heading(Group::Files),
+            BEST,
+            Row::File(2),
+            under(Period::NoDate),
+            Row::File(3),
+        ];
+        assert_eq!(rows_under(&all, &weak, Filter::All)[..4], expected[..4]);
+
+        // The good ones of the next answer go before the weak app, and each file is still itself.
+        let good = list(&answer("report", &["report", "repotr.txt"]));
+        let joined = with_files_of(&all, good.clone());
+        assert_eq!(joined, good);
+        assert_eq!(titles(&good), [apps[0], "report", "repotr.txt", apps[1]]);
+        assert_eq!(good[kept_selection(&all, 2, &good)].title, "repotr.txt");
+        assert_eq!(with_files_of(&good, all.clone()), all);
+
+        let files = shown(&items, &weak, Filter::Files, "report");
+        assert_eq!(titles(&files), ["repotr.txt", "my repotr"]);
     }
 
     #[test]
@@ -2534,7 +2642,7 @@ mod tests {
 
     /// The titles of the files among `tiles`.
     fn file_titles(tiles: &[Tile]) -> Vec<&str> {
-        let files = tiles.iter().filter(|tile| tile.group == Group::Files);
+        let files = tiles.iter().filter(|tile| tile.is_file());
         files.map(|tile| tile.title.as_str()).collect()
     }
 
@@ -2552,7 +2660,7 @@ mod tests {
             let files = shown(&[], &late, Filter::Files, "repo");
             assert_eq!(file_titles(&files), kept, "in the old order");
             let all = shown(&[], &late, Filter::All, "repo");
-            assert_eq!(file_titles(&all), kept[..MAX_FILES_IN_ALL]);
+            assert_eq!(file_titles(&all), kept);
             for tile in &files {
                 let TileKind::File(row) = &tile.kind else {
                     panic!("no file: {tile:?}")
@@ -2579,7 +2687,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_file_that_matches_the_new_text_weakly_shows_only_among_files() {
+    fn a_kept_file_that_matches_the_new_text_weakly_stays() {
         let mut old = answer("rep", &["report", "reply"]);
         assert!(old.results.rows.iter().all(|row| row.score.is_good()));
         old = outdated(old);
@@ -2588,7 +2696,7 @@ mod tests {
             file_titles(&tiles).join(", ")
         };
         assert_eq!(files(Filter::Files, "repotr"), "report");
-        assert_eq!(files(Filter::All, "repotr"), "");
+        assert_eq!(files(Filter::All, "repotr"), "report");
         assert_eq!(files(Filter::All, "report"), "report");
 
         // The other way round: weak for the old text, good for the new one.
@@ -3386,7 +3494,7 @@ mod tests {
     /// The only tile of `answer` under `filter`, with the texts and the icon of its row.
     fn only_row(answer: &FileAnswer, filter: Filter, locale: &str) -> (Tile, FileText, Lucide) {
         let tiles = shown(&[], answer, filter, "report");
-        let tile = tiles.into_iter().find(|tile| tile.group == Group::Files);
+        let tile = tiles.into_iter().find(Tile::is_file);
         let tile = tile.expect("a file");
         let TileKind::File(file) = &tile.kind else {
             panic!("no file: {tile:?}")
@@ -3426,11 +3534,14 @@ mod tests {
     #[test]
     fn a_drag_gets_no_mass_but_its_file_where_that_is_drawn_as_itself() {
         let answer = mass_answer("/work/clone", 240);
-        let (mass, ..) = only_row(&answer, Filter::Files, "en");
-        assert_eq!(drag_offer(&mass, false), None);
-        let (alone, ..) = only_row(&answer, Filter::All, "en");
+        let spread = outdated(spreading(&answer, &chosen(0)));
         let offer = Some((PathBuf::from("/d/report 7.png"), false));
-        assert_eq!(drag_offer(&alone, false), offer);
+        for filter in [Filter::Files, Filter::All] {
+            let (mass, ..) = only_row(&answer, filter, "en");
+            assert_eq!(drag_offer(&mass, false), None);
+            let (alone, ..) = only_row(&spread, filter, "en");
+            assert_eq!(drag_offer(&alone, false), offer);
+        }
     }
 
     #[test]
@@ -3466,7 +3577,7 @@ mod tests {
 
     #[test]
     fn the_pane_tells_of_a_mass_what_its_row_does() {
-        let answer = mass_answer("/d/clone", 214);
+        let answer = mass_answer("/work/clone", 214);
         let (tile, row_text, _) = only_row(&answer, Filter::Files, "en");
         let TileKind::File(file) = &tile.kind else {
             panic!("no file: {tile:?}")
@@ -3474,23 +3585,27 @@ mod tests {
         let text = FileText::in_pane(&tile, file, |_| 0, "en");
         assert_eq!(text, row_text);
         assert_eq!(text.name, "clone");
-        let (tile, ..) = only_row(&answer, Filter::All, "en");
+        let spread = outdated(spreading(&answer, &chosen(0)));
+        let (tile, ..) = only_row(&spread, Filter::Files, "en");
         let text = FileText::in_pane(&tile, file, |_| 0, "en");
-        assert_eq!(text.name, "report 7.png", "a plain file among all matches");
+        assert_eq!(text.name, "report 7.png", "a plain file under its mass");
         assert_eq!(text.note.as_deref(), Some("1970-01-01 · 2 B"));
     }
 
     #[test]
-    fn a_mass_of_files_is_its_folder_with_their_number_among_files_alone() {
+    fn a_mass_of_files_is_its_folder_with_their_number_wherever_files_are_listed() {
         let answer = mass_answer("/work/clone", 240);
-        let (tile, text, icon) = only_row(&answer, Filter::Files, "en");
-        assert_eq!(tile.mass().map(|mass| mass.count), Some(240));
-        assert_eq!(text.name, "clone");
-        assert_eq!(text.note.as_deref(), Some("240 files"));
-        assert_eq!(text.label(), "clone, 240 files");
-        assert_eq!(icon.path(), Lucide::Folder.path());
+        for filter in [Filter::Files, Filter::All] {
+            let (tile, text, icon) = only_row(&answer, filter, "en");
+            assert_eq!(tile.mass().map(|mass| mass.count), Some(240));
+            assert_eq!(text.name, "clone");
+            assert_eq!(text.note.as_deref(), Some("240 files"));
+            assert_eq!(text.label(), "clone, 240 files");
+            assert_eq!(icon.path(), Lucide::Folder.path());
+        }
 
-        let (tile, text, icon) = only_row(&answer, Filter::All, "en");
+        let spread = outdated(spreading(&answer, &chosen(0)));
+        let (tile, text, icon) = only_row(&spread, Filter::All, "en");
         assert_eq!(tile.mass(), None);
         assert_eq!((text.name.as_str(), &text.note), ("report 7.png", &None));
         assert_eq!(text.label(), "report 7.png");
@@ -3620,7 +3735,7 @@ mod tests {
         }
 
         let one = shown(&[], &dated(&DATED[..1]), Filter::Files, "report");
-        assert_eq!(super::rows(&one, 3, None), [BEST, Row::File(0)]);
+        assert_eq!(super::rows(&one, 3, &[], None), [BEST, Row::File(0)]);
     }
 
     /// The answer to "all pdf" with the files of [`DATED`], the newest first.
@@ -3709,14 +3824,85 @@ mod tests {
         assert_eq!(line(FileState::Reading, &found), reading);
     }
 
+    /// That `answer` gives the same files under All as under Files, in the same rows but for the
+    /// name above them, between a good and a weak app.
+    #[track_caller]
+    fn assert_same_files(answer: &FileAnswer, what: &str) {
+        let items = [item("scattered", "Red pepper port", &[])];
+        let alone = shown(&items, answer, Filter::Files, "report");
+        let all = shown(&items, answer, Filter::All, "report");
+        let count = alone.len();
+        assert_eq!(all[1..=count], alone, "{what}");
+        assert_eq!(all[0].title, "Report a bug");
+        assert_eq!(all[count + 1].title, "Red pepper port");
+        let mut expected = vec![Row::Tiles(0..1), Row::Heading(Group::Files)];
+        let rows = rows_under(&alone, answer, Filter::Files);
+        expected.extend(rows.into_iter().map(|row| match row {
+            Row::File(tile) => Row::File(tile + 1),
+            row => row,
+        }));
+        expected.push(Row::Tiles(count + 1..count + 2));
+        assert_eq!(rows_under(&all, answer, Filter::All), expected, "{what}");
+        for from in 0..=count {
+            let rows = rows_under(&all, answer, Filter::All);
+            assert_eq!(moved(&rows, from, 0, Step::Down), from + 1, "{what}");
+            assert_eq!(moved(&rows, from + 1, 0, Step::Up), from, "{what}");
+        }
+    }
+
     #[test]
-    fn among_all_matches_the_files_keep_their_order_under_one_heading() {
-        let tiles = shown(&[], &dated(&DATED), Filter::All, "report");
-        let files = DATED[..MAX_FILES_IN_ALL].iter().map(|file| file.0);
-        assert_eq!(file_titles(&tiles), files.collect::<Vec<_>>());
-        let rows = rows(&tiles, 3, None);
-        assert!(rows.contains(&Row::Heading(Group::Files)));
-        assert!(!rows.iter().any(|row| matches!(row, Row::FileHeading(_))));
+    fn among_all_matches_the_files_stand_as_they_do_alone() {
+        let all = with_masses();
+        assert_same_files(&all, "all times");
+        let week = Period::PastWeek;
+        let of_week = of_period(wanting(&all, Some(week)), week);
+        assert_same_files(&of_week, "one time");
+        assert_same_files(&outdated(wanting(&all, Some(week))), "on the way to it");
+        assert_same_files(
+            &outdated(spreading(&all, &chosen(5))),
+            "on the way to a mass",
+        );
+        assert_same_files(&spreading(&of_mass(&chosen(5)), &chosen(5)), "a mass");
+    }
+
+    #[test]
+    fn a_chosen_time_or_mass_without_a_file_has_its_way_back_where_the_files_stand() {
+        let items = [item("scattered", "Red pepper port", &[])];
+        let none = wanting(&dated(&[]), Some(Period::PastWeek));
+        let in_mass = spreading(&none, &chosen(5));
+        for (answer, back) in [(&none, under(Period::PastWeek)), (&in_mass, MASS)] {
+            let all = shown(&items, answer, Filter::All, "report");
+            let name = Row::Heading(Group::Files);
+            let expected = [
+                Row::Tiles(0..1),
+                name.clone(),
+                back.clone(),
+                Row::Tiles(1..2),
+            ];
+            assert_eq!(rows_under(&all, answer, Filter::All), expected);
+            let weak = &all[1..];
+            let expected = [name.clone(), back.clone(), Row::Tiles(0..1)];
+            assert_eq!(rows_under(weak, answer, Filter::All), expected);
+            assert_eq!(rows_under(&[], answer, Filter::All), [name, back.clone()]);
+            assert_eq!(rows_under(&[], answer, Filter::Files), [back]);
+        }
+        let all = shown(&items, &dated(&[]), Filter::All, "report");
+        let rows = rows_under(&all, &dated(&[]), Filter::All);
+        assert_eq!(rows, [Row::Tiles(0..2)], "nothing chosen");
+    }
+
+    #[test]
+    fn only_headings_stand_above_the_first_line() {
+        let answer = dated(&DATED);
+        let mut files = shown(&[], &answer, Filter::All, "report");
+        let with_app = rows_under(&files, &answer, Filter::All);
+        assert!(is_first_line(&with_app, 0));
+        assert!(!is_first_line(&with_app, row_of(&with_app, 1).unwrap()));
+        files.remove(0);
+        let rows = rows_under(&files, &answer, Filter::All);
+        let place = |tile| row_of(&rows, tile).unwrap();
+        assert_eq!(place(0), 2);
+        assert!(is_first_line(&rows, place(0)) && !is_first_line(&rows, place(1)));
     }
 
     #[test]
@@ -3807,7 +3993,9 @@ mod tests {
         }
         let among_all = shown(&[], &back, Filter::All, "report");
         assert_eq!(file_titles(&among_all), ["report 1", "report 5"]);
-        assert!(among_all.iter().all(|tile| tile.heading.is_none()));
+        let heading = Some(FileHeading::Time(Period::PastWeek));
+        let mut files = among_all.iter().filter(|tile| tile.is_file());
+        assert!(files.all(|tile| tile.heading == heading));
     }
 
     /// The mass of `minute` in "/work/clone", chosen when its row said 240 files.
@@ -3947,13 +4135,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_chosen_mass_changes_nothing_among_all_matches() {
-        let all = with_masses();
-        let list = |answer: &FileAnswer| shown(&[], answer, Filter::All, "report");
-        assert_eq!(file_titles(&list(&all)).len(), MAX_FILES_IN_ALL);
-        assert_eq!(list(&spreading(&all, &chosen(5))), list(&all));
     }
 }

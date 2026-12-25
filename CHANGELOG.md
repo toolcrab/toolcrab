@@ -21,8 +21,8 @@ pre-release.
   does not exist is left out. Settings → Launcher switches this off or changes the folders, and
   names them before the first opening; a folder you add there then joins them, and the search
   starts at once. When you empty the list, Files under the
-  search field offers the three folders again. The search reads the names, dates and sizes there, never what is in a file. All shows up to
-  five files among the other matches, Files shows more. Agents cannot search your files or change
+  search field offers the three folders again. The search reads the names, dates and sizes there, never what is in a file. All shows the
+  files that match beside the apps and actions, Files shows the files alone. Agents cannot search your files or change
   the folders.
 - Launcher (macOS): when macOS does not let Toolcrab read one of the searched folders, or Desktop,
   Documents or Downloads inside one, All and Files name that folder above the list, also before you
@@ -47,7 +47,7 @@ pre-release.
   time. A click on it lists the best matches of that time alone; the arrow in the heading or Escape
   goes back.
 - Launcher: when more than 20 files that match lie in one folder and have a date in the same minute,
-  as after unpacking an archive, Files shows them as one row: the folder with their number. A click
+  as after unpacking an archive, they show as one row: the folder with their number. A click
   or Enter lists them; the arrow in the heading or Escape goes back.
 - Launcher: before you type, Files offers up to five files to continue with: those you opened from
   the launcher, changed or added in the last 30 days, the newest first. Each says why it is there

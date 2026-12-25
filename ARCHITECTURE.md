@@ -545,9 +545,11 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   have a button for each. An empty field shows the most used (apps, and actions under All) and then
   every app, or every action under Actions. A typed text shows the matches, the best first, then the
   most used, then by title. Titles sort with their numbers by value ("5" before "10"). Under All
-  files need two typed letters or digits, and then at most five good matches stand between the good
-  and the weak matches of the rest, without headings. Under Files one is enough, or a kind or a time
-  in words, and all of the answer shows, by time; an empty field shows the files to go on with.
+  files need two typed letters or digits, and then all of the answer shows, by time and under the
+  heading Files, between the good and the weak matches of the rest; when no file matches well, all
+  of them stand behind the weak ones (`Group::WeakFiles`). Under Files one letter is enough, or a
+  kind or a time in words, and the same files show alone; an empty field shows the files to go on
+  with.
 - **Order.** Tiles keep their places until the text or the filter changes or the section opens
   again; what the user runs meanwhile, a new state or a new title moves none. Only the first list
   of apps, when it comes, is ordered anew.
@@ -622,9 +624,9 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   folder and have their time in the same minute come from a program, such as an unpacked archive,
   and would bury the rest. They are one hit, the best of them, with their number. The service folds
   them, not the UI: after the cut to 300 rows neither the number nor the files pushed out could be
-  known. A file opened before is no member and keeps its own row. Under Files the row is drawn as
-  the folder, and a click or Enter asks for its files, at most 300; under All it is drawn as its
-  best file.
+  known. A file opened before is no member and keeps its own row. The row is drawn as the
+  folder, and a click or Enter asks for its files, at most 300. The way back from them, or from one
+  time, stands where the files do, under All beside the apps and actions.
 - **Files to go on with** (`recent.rs`). Under Files with an empty field: at most five that were
   opened from the launcher, changed or added in the last 30 days, the newest first, each with the
   latest of these as its reason. They come from the index and the launcher's own usage only, never

@@ -401,10 +401,11 @@ fn typing_shows_the_files_between_the_good_and_the_weak_matches(cx: &mut TestApp
     let expected = [
         Row::Tiles(0..1),
         Row::Heading(Group::Files),
+        Row::FileHeading(FileHeading::Best),
         Row::File(1),
-        Row::File(2),
     ];
     assert_eq!(rows[..4], expected);
+    assert_eq!(rows[5..], [Row::File(2), Row::Tiles(3..4)]);
     rig.rig.click_chip(Filter::Files);
     assert_eq!(rig.titles(), REPORTS, "at once: these files match too");
     rig.rig.click_chip(Filter::Apps);
@@ -1295,7 +1296,8 @@ fn the_row_beside_the_button_opens_the_file_and_the_gap_under_it_nothing(cx: &mu
     let row = rig.drawn(REPORTS[0], "").expect("drawn");
     let button = rig.drawn(REPORTS[0], "-reveal").expect("drawn");
     let next = rig.drawn(REPORTS[1], "").expect("drawn");
-    assert_eq!(next.top() - row.bottom(), px(logic::TILE_GAP));
+    let between = logic::TILE_GAP + logic::HEADING_HEIGHT;
+    assert_eq!(next.top() - row.bottom(), px(between));
     rig.click_at(point(
         row.center().x,
         row.bottom() + px(logic::TILE_GAP / 2.0),
@@ -2440,8 +2442,8 @@ fn escape_a_text_a_chip_and_an_opening_lead_back_to_all_times(cx: &mut TestAppCo
     assert_eq!(rig.only(), None);
     rig.wait("the answer", |rig| rig.is_answered(None));
     assert!(rig.titles().contains(&NEW.to_string()));
-    let is_of_time = |row: &Row| matches!(row, Row::FileHeading(_));
-    assert!(!rig.file_rows().iter().any(is_of_time), "none under All");
+    let all_times = Row::FileHeading(FileHeading::Best);
+    assert!(rig.file_rows().contains(&all_times), "under All too");
     rig.rig.click_chip(Filter::Files);
     rig.wait_all_times();
 
@@ -2510,6 +2512,107 @@ fn a_time_whose_last_file_went_keeps_its_way_back(cx: &mut TestAppContext) {
     assert_eq!(rig.file_rows(), [heading, line]);
     rig.click_drawn(BACK);
     assert_eq!(rig.only(), None);
+}
+
+/// Checks that the section is as high as it says, down to the weak app, which is its last row.
+#[track_caller]
+fn assert_all_drawn(rig: &mut FileRig, at: &str) {
+    rig.redraw();
+    let height = rig.view(|view| view.height());
+    let last = rig.rig.window.debug_bounds("launcher-WeakMatches-weak");
+    assert_eq!(last.expect("drawn").bottom(), px(height), "{at}");
+}
+
+#[gpui::test]
+fn under_all_a_time_narrows_the_files_and_leads_back_beside_the_apps(cx: &mut TestAppContext) {
+    for (shown, width) in [(Presentation::Window, 308.0), (Presentation::Centre, 616.0)] {
+        let name = format!("launcher-files-narrow-all-{width}");
+        let mut rig = FileRig::open_as(&name, &FEW_APPS, true, false, shown, cx);
+        rig.rig.window.simulate_resize(size(px(width), px(900.0)));
+        rig.list_two_times();
+        rig.rig.click_chip(Filter::All);
+        let all = ["Reports", NEW, REPORTS[0], REPORTS[1], "Red pepper port"];
+        let wait_all = |rig: &mut FileRig| {
+            rig.wait("all times", |rig| {
+                rig.is_answered(None) && rig.titles() == all
+            });
+        };
+        wait_all(&mut rig);
+        assert_all_drawn(&mut rig, "all times");
+        rig.rig.keys("down");
+        assert_eq!(rig.selected(), NEW);
+        rig.rig.keys("up");
+        assert_eq!(rig.selected(), "Reports");
+
+        for by_key in [false, true] {
+            rig.narrow();
+            assert_eq!(rig.titles(), ["Reports", REPORTS[0], REPORTS[1], all[4]]);
+            assert_all_drawn(&mut rig, "one time");
+            match by_key {
+                true => rig.rig.keys("escape"),
+                false => rig.click_drawn(BACK),
+            }
+            assert_eq!(rig.only(), None);
+            assert_eq!(rig.view(|view| view.query.clone()), "report");
+            wait_all(&mut rig);
+        }
+
+        rig.narrow();
+        for file in REPORTS {
+            rig.search.forget(&rig.dir.join("docs").join(file));
+        }
+        rig.wait("no file", |rig| rig.titles() == ["Reports", all[4]]);
+        let expected = [
+            Row::Tiles(0..1),
+            Row::Heading(Group::Files),
+            Row::FileHeading(FileHeading::Time(OF_2096)),
+            Row::Tiles(1..2),
+        ];
+        assert_eq!(rig.file_rows(), expected);
+        assert_all_drawn(&mut rig, "no file left");
+        rig.click_drawn(BACK);
+        assert_eq!(rig.only(), None);
+    }
+}
+
+#[gpui::test]
+fn up_to_the_first_file_shows_its_headings_when_no_app_is_listed(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-up", &FEW_APPS[2..], true, false, cx);
+    for number in 10..40 {
+        rig.make_newer(&format!("Report {number}.txt"), number);
+    }
+    rig.refresh_folders();
+    rig.settle_disk();
+    rig.rig.window.simulate_input("report");
+    rig.wait("the files", |rig| rig.titles().len() == 32);
+    rig.settle();
+    let first = rig.titles()[0].clone();
+    let place = rig.drawn(&first, "").expect("drawn");
+    rig.rig.keys(&["down"; 31].join(" "));
+    assert_ne!(rig.drawn(&first, ""), Some(place), "scrolled");
+    rig.rig.keys(&["up"; 31].join(" "));
+    assert_eq!(rig.selected(), first);
+    assert_eq!(rig.drawn(&first, ""), Some(place));
+}
+
+#[gpui::test]
+fn files_that_match_weakly_under_all_ask_for_no_fresh_look(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-weak", &FEW_APPS, true, false, cx);
+    rig.rig.window.simulate_input("repotr");
+    rig.wait("the files", |rig| {
+        rig.is_answered(None)
+            && REPORTS
+                .iter()
+                .all(|file| rig.titles().contains(&file.to_string()))
+    });
+    let weak = |tile: &Tile| tile.is_file() && tile.group == Group::WeakFiles;
+    assert_eq!(
+        rig.view(|view| view.tiles.iter().filter(|t| weak(t)).count()),
+        2
+    );
+    rig.settle();
+    let looked = rig.view(|view| (view.wants_look(), view.looked_at.is_some()));
+    assert_eq!(looked, (false, false));
 }
 
 #[gpui::test]
@@ -2691,9 +2794,7 @@ impl FileRig {
 }
 
 #[gpui::test]
-fn a_mass_of_files_has_its_number_and_no_cloud_and_is_a_plain_file_under_all(
-    cx: &mut TestAppContext,
-) {
+fn a_mass_of_files_has_its_number_and_no_cloud_also_under_all(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-mass", &FEW_APPS, true, false, cx);
     let best = rig.list_mass("clone");
     rig.mark_in_cloud(&best);
@@ -2710,11 +2811,24 @@ fn a_mass_of_files_has_its_number_and_no_cloud_and_is_a_plain_file_under_all(
         let has_both = titles.contains(&"Reports".into()) && titles.contains(&best);
         rig.is_answered(None) && has_both
     });
-    assert_eq!(rig.mass(), None);
+    assert_eq!(rig.mass(), Some(best.clone()));
     rig.mark_in_cloud(&best);
-    assert!(rig.drawn(&best, "-folder").is_some());
-    assert_eq!(rig.drawn(&best, "-note"), None);
-    assert!(rig.drawn(&best, "-cloud").is_some());
+    assert!(rig.drawn(&best, "-note").is_some());
+    assert_eq!(rig.drawn(&best, "-cloud"), None);
+
+    let newest = rig.newest();
+    rig.click_file(&best);
+    assert_eq!(rig.chosen(), Some(("clone".into(), MASS)));
+    assert_eq!(rig.newest(), newest + 1, "asked once");
+    rig.wait_spread();
+    let titles = rig.titles();
+    assert_eq!((titles.len(), titles[0].as_str()), (MASS + 2, "Reports"));
+    assert_eq!(titles[MASS + 1], "Red pepper port");
+    rig.click_drawn(MASS_BACK);
+    assert_eq!(rig.chosen(), None);
+    rig.wait("the mass again", |rig| {
+        rig.is_answered(None) && rig.mass().is_some()
+    });
 }
 
 #[gpui::test]

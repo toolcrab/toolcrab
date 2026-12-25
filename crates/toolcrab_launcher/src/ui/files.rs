@@ -20,8 +20,8 @@ use toolcrab_platform::utc_offset;
 use toolcrab_ui::{Lucide, Presentation, host, i18n, key, labelled_icon_button, t, tokens};
 
 use super::logic::{
-    self, Asked, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Filter, Group, Layout,
-    Row, Tile, TileKind,
+    self, Asked, ChosenMass, FileAnswer, FileHeading, FileState, FileText, Filter, Layout, Row,
+    Tile, TileKind,
 };
 use super::strip::{self, Bar};
 use super::times::{self, Name, Named, Period, Times};
@@ -257,7 +257,7 @@ impl LauncherSection {
         let TileKind::File(file) = &tile.kind else {
             return div().into_any_element();
         };
-        let id = format!("launcher-{:?}-{}", tile.group, tile.key);
+        let id = format!("launcher-Files-{}", tile.key);
         let locale = super::shown_locale(cx);
         let now = self.model.read(cx).launcher.unix_now();
         let shown = FileText::of(&tile, file, self.answer.reason_of(&tile, now), &locale);
@@ -1076,7 +1076,7 @@ impl LauncherSection {
             && !self.has_first_reading
             && self.asked.asks_files()
             && self.answer.is_for(&self.asked.name)
-            && !self.tiles.iter().any(|tile| tile.group == Group::Files)
+            && !self.tiles.iter().any(Tile::is_file)
     }
 
     /// Has the folders looked at again when [`Self::wants_look`]; true when the line changed.
