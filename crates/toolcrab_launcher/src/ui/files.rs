@@ -1143,15 +1143,18 @@ impl LauncherSection {
             && self.model.read(cx).file_results().generation > newest
     }
 
-    /// Whether the answer for the text lists no file and the folders were not looked at again for
-    /// that yet. Not while a reading the user waits for runs, which may bring files itself.
+    /// Whether the answer for the text lists no file, or for a phrase only those with all of it in
+    /// the name, and the folders were not looked at again for that yet. Not while a reading the
+    /// user waits for runs, which may bring files itself.
     pub(super) fn wants_look(&self) -> bool {
+        let answer = &self.answer;
+        let is_fallback = self.asked.is_whole && answer.only.is_none() && answer.mass.is_none();
         self.looked_at.is_none()
             && self.file_state == FileState::Ready
             && !self.has_first_reading
             && self.asked.asks_files()
-            && self.answer.is_for(&self.asked.name)
-            && !self.tiles.iter().any(Tile::is_file)
+            && answer.is_for(&self.asked.name)
+            && (is_fallback || !self.tiles.iter().any(Tile::is_file))
     }
 
     /// Has the folders looked at again when [`Self::wants_look`]; true when the line changed.

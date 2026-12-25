@@ -34,6 +34,11 @@ pub enum FolderState {
 }
 
 impl FolderState {
+    /// The system does not let the folder be listed.
+    pub(super) fn is_refusal(&self) -> bool {
+        matches!(self, Self::PrivacyRefused | Self::NoRights)
+    }
+
     /// The state of a chosen folder that could not be looked at or listed.
     pub fn of_error(error: &io::Error) -> Self {
         Self::of_error_on(Os::HERE, error)

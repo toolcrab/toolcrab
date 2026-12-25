@@ -150,6 +150,8 @@ mod tests {
             entries: 0,
             cut: false,
             added: 0,
+            is_in_index: false,
+            is_still_refused: false,
             refused: Vec::new(),
         }
     }

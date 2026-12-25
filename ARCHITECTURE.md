@@ -630,7 +630,9 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   also when no file is found, so that the user sees why. Without a file this head stands last, after
   every app and action, with the line that no file matches under it, so no app looks like its
   content. Only while the files of another time or mass are awaited does it keep the place they had
-  (`bare_head_place`), so a click on a bar does not move the strip. One chip for the kind, with the
+  (`bare_head_place`), so a click on a bar does not move the strip. That holds only while the held
+  answer has rows: when no file was listed before the click, the head stands last, and the good files
+  of the answer move it up past the weak apps. One chip for the kind, with the
   user's words, and one for the time, with the name of its heading, or with its dates when it is no
   period of the headings (`Name::Days`). A filled chip is in force; that of the time is outlined
   when the user left the time it chose for another or for all of them, and always filled when the
@@ -760,9 +762,11 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   again the folders whose last reading is older than 5 minutes, took less than 300 ms or failed,
   but none whose reading the user stopped. A folder that was read well shows nothing of it. When a
   reading brings another index, the open section asks for its files again, so a new file shows
-  without another key. When a text finds no file, the section asks once per opening for a second
-  look (`Files::look_again`): it also reads the well-read folders whose last reading is older than 10
-  seconds, and until it ends the line that nothing matches is held back. A section that stays open
+  without another key. When a text finds no file, or a phrase only files by its whole text as a name
+  (with no time or mass chosen by the user), the section asks once per opening for a second look
+  (`Files::look_again`): it also reads the well-read folders whose last reading is older than 10
+  seconds, and until it ends the line that nothing matches is held back. The files found by the name
+  stay listed meanwhile, and a new index asks for the phrase first. A section that stays open
   may ask again 5 minutes later, at the next text. A folder whose reading the user stops is not read
   by a second look that was asked before the stop.
   Under that line a smaller text names the folders that were searched, with a mark on one whose
@@ -777,7 +781,10 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   after the chips spins and does nothing meanwhile. While a folder is in its first reading and the
   text asks for files, a line says that the folders are being read: under All until a file is
   listed, under Files also below the files that are. It is the last row of the list, so nothing
-  above it moves when it comes or goes, and it does not wait for the answer to the text.
+  above it moves when it comes or goes, and it does not wait for the answer to the text. A folder
+  that was read keeps out of this while it is read again, also an empty one
+  (`FolderStatus::is_in_index`), and so does a refused one that the system still refuses
+  (`FolderStatus::is_still_refused`, `LauncherModel::has_first_reading`).
 - **The question of macOS** (`files/asking.rs`). macOS asks at the first listing of a guarded
   folder and holds that call until the user answered. So a walk lists such a folder once by itself
   (`Files::list_first`) before the crate does, and only that call counts as a question that may
@@ -806,6 +813,8 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   without the launcher's model and also feeds the island's warnings and `toolcrab doctor`, and
   whether a folder is allowed is not known without reading it, so there is no "Allowed" either. At a
   look the service asks those folders again and reads the chosen folder when one is allowed now.
+  It asks a chosen folder that was refused itself too, before its reading shows (`Disk::is_closed`):
+  one that is allowed now is in its first reading, and one still refused shows nothing of it.
   Other unreadable places below a chosen folder, those that only Full Disk Access opens, are
   counted, not named.
 - **The kept search** (`ui/kept.rs`). A panel closes when System Settings comes to the front, and its

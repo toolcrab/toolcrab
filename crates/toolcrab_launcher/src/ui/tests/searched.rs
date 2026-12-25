@@ -1,6 +1,6 @@
 //! The text that says where files were searched when none was found.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::files::FileRig;
 use super::*;
@@ -144,6 +144,53 @@ fn it_stays_while_a_refresh_reads_the_folders_again(cx: &mut TestAppContext) {
         states(rig) == [FolderState::Ready, FolderState::Reading]
     });
     rig.wait_searched("Searched in: docs, more");
+}
+
+/// `docs` and the empty folder `more`, both read, with a text that no file matches under Files.
+fn open_with_empty_folder(name: &str, cx: &mut TestAppContext) -> (FileRig, [PathBuf; 2]) {
+    let mut rig = FileRig::open(name, &APPS, true, false, cx);
+    let folders = ["docs", "more"].map(|name| rig.dir.join(name));
+    rig.choose_too(&["more"]);
+    rig.rig.click_chip(Filter::Files);
+    rig.rig.window.simulate_input("qqq");
+    rig.wait_searched("Searched in: docs, more");
+    (rig, folders)
+}
+
+#[gpui::test]
+fn it_stays_while_a_refresh_reads_an_empty_folder_again(cx: &mut TestAppContext) {
+    let (mut rig, _) = open_with_empty_folder("launcher-searched-empty", cx);
+    rig.disk
+        .set(|world| world.stuck_walks = vec!["docs", "more"]);
+    rig.refresh_folders();
+    for standing in ["docs", "more"] {
+        rig.wait("the walk stands still", |rig| {
+            rig.disk.get(|world| world.standing == [standing])
+        });
+        rig.settle();
+        assert_eq!(rig.searched().as_deref(), Some("Searched in: docs, more"));
+        assert_eq!(rig.rig.line(), Some(StateLine::NoMatch(Filter::Files)));
+        rig.disk.set(|world| world.stuck_walks = vec!["more"]);
+    }
+}
+
+#[gpui::test]
+fn an_empty_folder_that_went_and_came_back_is_read_for_the_first_time(cx: &mut TestAppContext) {
+    let (mut rig, [docs, more]) = open_with_empty_folder("launcher-searched-anew", cx);
+    let reading = Some(StateLine::ReadingFolders);
+    rig.disk.set(|world| world.stuck_walks = vec!["more"]);
+    rig.set(true, &[&docs]);
+    rig.wait_searched("Searched in: docs");
+    rig.set(true, &[&docs, &more]);
+    rig.assert_only(reading, "added again");
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait_searched("Searched in: docs, more");
+
+    // The model sees no state from between.
+    rig.disk.set(|world| world.stuck_walks = vec!["more"]);
+    rig.files.set_folders(true, vec![docs.clone()]);
+    rig.files.set_folders(true, vec![docs, more]);
+    rig.assert_only(reading, "added again at once");
 }
 
 #[gpui::test]

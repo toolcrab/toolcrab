@@ -7118,6 +7118,95 @@ fn neither_a_file_for_the_phrase_nor_for_the_name_shows_the_phrase(cx: &mut Test
 }
 
 #[gpui::test]
+fn files_found_by_the_name_do_not_cancel_the_second_look(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_slow("launcher-whole-look", cx);
+    let (old, new) = ("Invoice December 2025.pdf", "invoice-4711.pdf");
+    rig.make_newer(old, NOW - 2);
+    rig.read_new_files();
+    rig.set_days(1257);
+    rig.pass_some_time();
+    let walks = rig.walks();
+    // Saved after the last reading.
+    rig.make_newer(new, 1);
+    rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+    rig.type_anew("invoice december", None);
+    assert_eq!((rig.titles(), rig.is_whole()), (vec![old.into()], true));
+    rig.wait_standing();
+    rig.settle();
+    assert_eq!(rig.titles(), [old]);
+    assert_eq!(rig.rig.line(), None, "a file is listed");
+
+    rig.disk.set(|world| world.stuck_walks.clear());
+    rig.wait_titles(&[new]);
+    assert!(rig.is_answered(Some(DECEMBER)) && !rig.is_whole());
+    assert_eq!(rig.filled(), [true]);
+    rig.settle_disk();
+    rig.settle();
+    assert_eq!(rig.walks(), walks + 1);
+}
+
+#[gpui::test]
+fn files_found_by_the_name_have_the_folders_looked_at_once(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open_slow("launcher-whole-look-once", cx);
+    rig.make_newer(FILM_SCRIPT, 0);
+    rig.read_new_files();
+    rig.pass_some_time();
+    let walks = rig.walks();
+    rig.type_anew("film script", None);
+    rig.wait("the look", |rig| rig.walks() == walks + 1);
+    rig.settle_disk();
+    rig.settle();
+    let (newest, looked) = (rig.newest(), rig.view(|view| view.looked_at));
+    assert!(looked.is_some());
+    rig.rig.advance(Duration::from_secs(1));
+    rig.pass_some_time();
+    rig.read_new_files();
+    rig.wait("another answer", |rig| {
+        rig.newest() > newest && rig.is_answered(None)
+    });
+    rig.settle_disk();
+    rig.settle();
+    assert_eq!(
+        (rig.titles(), rig.is_whole()),
+        (vec![FILM_SCRIPT.into()], true)
+    );
+    assert_eq!(rig.view(|view| view.looked_at), looked);
+    assert_eq!(rig.walks(), walks + 2, "the look and the refresh");
+}
+
+#[gpui::test]
+fn no_second_look_for_a_time_or_a_mass_chosen_among_files_found_by_the_name(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open_named_like_phrases("launcher-whole-look-chosen", cx);
+    rig.type_anew("december budget", None);
+    // As if no look was made yet.
+    let wants = |rig: &mut FileRig, only, mass| {
+        let view = rig.rig.view.clone();
+        view.update(&mut rig.rig.window, |view, _| {
+            (view.looked_at, view.answer.only, view.answer.mass) = (None, only, mass);
+            view.answer.results = Arc::new(FileResults {
+                only: view.answer.wanted(),
+                ..(*view.answer.results).clone()
+            });
+            assert!(view.answer.is_for(&view.asked.name) && view.asked.is_whole);
+            view.wants_look()
+        })
+    };
+    assert!(wants(&mut rig, None, None));
+    assert!(!wants(&mut rig, Some(Period::Today), None));
+    let mass = logic::ChosenMass {
+        key: MassKey {
+            folder: rig.dir.join("docs"),
+            minute: 0,
+        },
+        name: "docs".into(),
+        count: 21,
+    };
+    assert!(!wants(&mut rig, None, Some(mass)));
+}
+
+#[gpui::test]
 fn nothing_is_said_of_a_phrase_before_the_name_was_searched_too(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_named_like_phrases("launcher-whole-early", cx);
     let next = rig.newest() + 1;

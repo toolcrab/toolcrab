@@ -90,11 +90,13 @@ fn state_text(status: &FolderStatus, guarded: &[PathBuf]) -> String {
 }
 
 /// Whether the folder has been read, so that a reading of it is not its first; `before` is the
-/// answer for its last state. While `Reading`, `entries` does not tell.
+/// answer for its last state. While `Reading`, `entries` does not tell. An empty folder stays read
+/// while it is read again, but one whose files are gone from the index is read anew.
 pub(super) fn was_read(before: bool, status: &FolderStatus) -> bool {
     match status.state {
         FolderState::Ready => true,
-        FolderState::Reading => before,
+        FolderState::Reading => before && status.is_in_index,
+        FolderState::Waiting if before && status.is_in_index => true,
         _ => status.entries > 0,
     }
 }
@@ -457,6 +459,8 @@ pub(super) mod tests {
             entries,
             cut,
             added: 0,
+            is_in_index: false,
+            is_still_refused: false,
             refused: Vec::new(),
         }
     }
@@ -515,12 +519,24 @@ pub(super) mod tests {
     #[test]
     fn a_folder_counts_as_read_once_it_was_ready_or_has_files() {
         use FolderState::*;
-        let read = |before, state, entries| was_read(before, &status(state, entries, false));
+        let read_in = |before, state, entries, is_in_index| {
+            let status = status(state, entries, false);
+            was_read(
+                before,
+                &FolderStatus {
+                    is_in_index,
+                    ..status
+                },
+            )
+        };
+        let read = |before, state, entries| read_in(before, state, entries, true);
         assert!(read(false, Ready, 0), "an empty folder");
         assert!(!read(false, Reading, 9), "the count of the first reading");
         assert!(read(true, Reading, 0));
         assert!(!read(false, Waiting, 0) && read(false, Waiting, 9));
-        assert!(!read(true, Waiting, 0), "its files are gone");
+        assert!(read(true, Waiting, 0), "an empty folder again");
+        assert!(!read_in(true, Waiting, 0, false), "its files are gone");
+        assert!(!read_in(true, Reading, 9, false), "chosen anew");
         assert!(!read(true, Stopped, 0) && read(false, NotConnected, 9));
     }
 

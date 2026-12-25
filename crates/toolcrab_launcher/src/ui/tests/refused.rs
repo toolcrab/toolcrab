@@ -800,3 +800,162 @@ fn the_field_gets_the_keyboard_when_the_notice_goes_with_it(cx: &mut TestAppCont
     rig.rig.window.simulate_input("r");
     assert_eq!(rig.view(|view| view.query.clone()), "r");
 }
+
+impl FileRig {
+    /// Chooses the empty folders `names` too, after `docs` when `with_docs`; the system lets the
+    /// app look at them and refuses their listing, as macOS does.
+    fn refuse_listing(&mut self, names: &[&str], with_docs: bool) {
+        let refused: Vec<_> = names.iter().map(|name| self.dir.join(name)).collect();
+        for folder in &refused {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let docs = with_docs.then(|| self.dir.join("docs"));
+        self.disk.set(|world| world.refused = refused.clone());
+        let folders: Vec<_> = docs.iter().chain(&refused).map(PathBuf::as_path).collect();
+        self.set(true, &folders);
+        self.wait_refusals(names.len());
+    }
+
+    /// Waits for `count` folders that are refused themselves; Linux has no privacy rules.
+    fn wait_refusals(&mut self, count: usize) {
+        self.wait("the refusals", |rig| {
+            let is_refused =
+                |state| matches!(state, FolderState::PrivacyRefused | FolderState::NoRights);
+            let folders = rig.files.folders().into_iter();
+            folders
+                .filter(|status| is_refused(status.state.clone()))
+                .count()
+                == count
+        });
+        self.settle_disk();
+        self.settle();
+    }
+
+    /// Reads the folder `name`, refused and the last one, again by each way there is and checks
+    /// that no line tells of it.
+    fn assert_read_again_in_silence(&mut self, name: &'static str, at: &str) {
+        let opening: fn(&mut Self) = |rig| rig.rig.reopen();
+        let ways = [
+            ("an opening", opening),
+            ("a refresh", Self::refresh_folders),
+            ("a return", Self::leave_and_return),
+        ];
+        // Only a refusal by privacy rules has a return read the folder.
+        let is_private = self.refused() > 0;
+        for (way, read) in ways.into_iter().take(if is_private { 3 } else { 2 }) {
+            let at = format!("{at}: {way}");
+            self.type_anew("mail", None);
+            self.settle_disk();
+            self.settle();
+            assert_eq!(
+                (self.titles(), self.rig.line()),
+                (vec!["Mail".into()], None)
+            );
+            let height = self.view(|view| view.height());
+            self.disk.set(|world| world.stuck_walks = vec![name]);
+            read(self);
+            self.type_anew("mail", None);
+            self.wait("the walk stands still", |rig| {
+                rig.disk.get(|world| world.standing == [name])
+            });
+            self.settle();
+            let status = self.files.folders().pop().expect("chosen");
+            assert_eq!(status.state, FolderState::Reading, "{at}");
+            assert_eq!(self.rig.line(), None, "{at}");
+            assert_eq!(self.view(|view| view.height()), height, "{at}");
+            let model = self.rig.model.clone();
+            let folder = status.chosen;
+            let is_first = (self.rig.window).read(|cx| model.read(cx).is_first_reading(&folder));
+            assert!(is_first, "{at}: for the guard of the question");
+            self.disk.set(|world| world.stuck_walks.clear());
+            self.settle_disk();
+            self.settle();
+        }
+    }
+}
+
+#[gpui::test]
+fn a_refused_folder_that_is_read_again_has_no_line(cx: &mut TestAppContext) {
+    for with_docs in [true, false] {
+        let name = format!("launcher-refused-again-{with_docs}");
+        let mut rig = FileRig::open(&name, &[("a", "Mail")], true, false, cx);
+        rig.refuse_listing(&["Desktop"], with_docs);
+        rig.assert_read_again_in_silence("Desktop", &format!("docs {with_docs}"));
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_folder_without_rights_that_is_read_again_has_no_line(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = FileRig::open("launcher-no-rights", &[("a", "Mail")], true, false, cx);
+    let [docs, closed] = ["docs", "closed"].map(|name| rig.dir.join(name));
+    std::fs::create_dir_all(&closed).unwrap();
+    let set_mode = |mode| {
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o000);
+    // Root may list it all the same.
+    if std::fs::read_dir(&closed).is_err() {
+        rig.set(true, &[&docs, &closed]);
+        rig.wait_refusals(1);
+        rig.assert_read_again_in_silence("closed", "no rights");
+    }
+    set_mode(0o700);
+}
+
+/// Only there does a return to the window read a refused folder again.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn folders_that_the_user_allowed_are_told_to_be_read_until_that_ends(cx: &mut TestAppContext) {
+    const OWN: [&str; 3] = ["Desktop", "Documents", "Downloads"];
+    for with_docs in [true, false] {
+        let name = format!("launcher-refused-allowed-{with_docs}");
+        let mut rig = FileRig::open(&name, &[("a", "Mail")], true, false, cx);
+        rig.refuse_listing(&OWN, with_docs);
+        rig.rig.click_chip(Filter::Files);
+        rig.rig.window.simulate_input("letter");
+        let no_match = Some(StateLine::NoMatch(Filter::Files));
+        rig.wait("nothing is found", |rig| rig.rig.line() == no_match);
+        rig.settle_disk();
+        rig.settle();
+        assert_eq!(rig.rig.line(), no_match);
+
+        std::fs::write(rig.dir.join("Downloads").join("Letter.txt"), "").unwrap();
+        rig.disk.set(|world| {
+            world.refused.clear();
+            world.stuck_walks = OWN.to_vec();
+        });
+        rig.leave_and_return();
+        for (place, folder) in OWN.into_iter().enumerate() {
+            rig.wait("the walk stands still", |rig| {
+                rig.disk.get(|world| world.standing == [folder])
+            });
+            rig.settle();
+            assert!(rig.titles().is_empty());
+            assert_eq!(rig.rig.line(), Some(StateLine::ReadingFolders), "{folder}");
+            if place + 1 < OWN.len() {
+                let rest = OWN[place + 1..].to_vec();
+                rig.disk.set(|world| world.stuck_walks = rest);
+            }
+        }
+        let lines = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let view = rig.rig.view.clone();
+        let _seen = rig.rig.window.update(|_, cx| {
+            let lines = lines.clone();
+            cx.observe(&view, move |view, cx| {
+                let rows = view.read(cx).rows.keys();
+                lines.borrow_mut().extend(rows.iter().cloned());
+            })
+        });
+        rig.disk.set(|world| world.stuck_walks.clear());
+        rig.wait("the file", |rig| rig.titles() == ["Letter.txt"]);
+        let is_none_found = |row: &Row| matches!(row, Row::State(StateLine::NoMatch(_)));
+        assert!(
+            !lines.borrow().iter().any(is_none_found),
+            "docs {with_docs}"
+        );
+        rig.settle();
+        assert_eq!((rig.refused(), rig.rig.line()), (0, None));
+    }
+}

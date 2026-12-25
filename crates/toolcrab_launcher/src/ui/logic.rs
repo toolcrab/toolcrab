@@ -419,8 +419,10 @@ pub fn file_state(
         return FileState::NoFolders;
     }
     let is_read = folders.iter().any(|status| was_read(&status.chosen));
-    let is_coming =
-        |status: &FolderStatus| matches!(status.state, FolderState::Waiting | FolderState::Reading);
+    let is_coming = |status: &FolderStatus| {
+        matches!(status.state, FolderState::Waiting | FolderState::Reading)
+            && !status.is_still_refused
+    };
     // One that cannot be read must not look as if it were being read for ever.
     if !is_read && (folders.is_empty() || folders.iter().any(is_coming)) {
         FileState::Reading
@@ -2328,6 +2330,8 @@ mod tests {
                 entries: 0,
                 cut: false,
                 added: 0,
+                is_in_index: false,
+                is_still_refused: false,
                 refused: Vec::new(),
             };
             states.iter().map(status).collect()
@@ -2359,6 +2363,8 @@ mod tests {
             entries: 0,
             cut: false,
             added: 0,
+            is_in_index: false,
+            is_still_refused: false,
             refused: refused.iter().map(PathBuf::from).collect(),
         };
         for state in [Ready, Waiting, Reading, NotConnected] {
@@ -2384,6 +2390,8 @@ mod tests {
             entries: 0,
             cut: false,
             added: 0,
+            is_in_index: false,
+            is_still_refused: false,
             refused: refused.iter().map(PathBuf::from).collect(),
         };
         let above = [status("/h", Ready, &["/h/Desktop"])];
@@ -3486,6 +3494,8 @@ mod tests {
                 entries: 0,
                 cut: false,
                 added: 0,
+                is_in_index: false,
+                is_still_refused: false,
                 refused: Vec::new(),
             });
             let known: Vec<FolderStatus> = known.collect();

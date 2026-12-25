@@ -351,10 +351,11 @@ impl LauncherModel {
         Some(status)
     }
 
-    /// Whether the first reading of any folder waits or runs.
+    /// Whether the first reading of any folder waits or runs that may bring files: not of one that
+    /// the system still refuses.
     fn has_first_reading(&self) -> bool {
         let mut folders = self.folders.iter();
-        folders.any(|status| self.is_first_reading(&status.chosen))
+        folders.any(|status| !status.is_still_refused && self.is_first_reading(&status.chosen))
     }
 
     fn set_picker_failed(&mut self, failed: bool, cx: &mut Context<Self>) {
@@ -389,9 +390,12 @@ impl LauncherModel {
     fn refresh_refused_folders(&self) {
         use crate::service::files::roots::FolderState::PrivacyRefused;
         let mut folders = self.folders.iter();
-        let is_refused =
-            folders.any(|status| status.state == PrivacyRefused || !status.refused.is_empty());
-        if is_refused || self.has_first_reading() {
+        let is_due = folders.any(|status| {
+            status.state == PrivacyRefused
+                || !status.refused.is_empty()
+                || self.is_first_reading(&status.chosen)
+        });
+        if is_due {
             self.refresh_old_folders();
         }
     }

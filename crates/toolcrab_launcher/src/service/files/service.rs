@@ -46,6 +46,11 @@ pub trait Disk: Send + Sync {
     /// ever. Only for a folder that a walk was refused: macOS has the user's answer for it and
     /// shows no dialog.
     fn is_refused(&self, folder: &Path) -> bool;
+    /// [`Disk::is_refused`], or by the rights of the folder; under the same conditions.
+    fn is_closed(&self, folder: &Path) -> bool {
+        let is_without_rights = |error| FolderState::of_error(&error) == FolderState::NoRights;
+        self.is_refused(folder) || std::fs::read_dir(folder).is_err_and(is_without_rights)
+    }
     /// Lists the guarded `folder` for the first time, or one inside it. On macOS this is the call
     /// that shows the dialog, and it returns once the user answered.
     fn list_guarded(&self, folder: &Path) {
@@ -111,6 +116,11 @@ pub struct FolderStatus {
     pub cut: bool,
     /// Another number each time the folder is chosen anew, without the files of an earlier time.
     pub added: u64,
+    /// The index holds what a reading of it found, which may be nothing.
+    pub is_in_index: bool,
+    /// `Waiting` or `Reading` again after the system refused its listing, and no look has found
+    /// since that it can be listed.
+    pub is_still_refused: bool,
     /// The guarded folders below this one that the privacy rules of the system did not let the
     /// last ended reading list, spelled as the files of the index are. A reading that fails keeps
     /// them, as it keeps the files. Empty for a folder that is itself `PrivacyRefused`, `SameAs`
@@ -133,6 +143,8 @@ struct Folder {
     /// The user stopped a reading of it after the last [`Files::look_again`], which reads it no
     /// more.
     is_held_back: bool,
+    /// The last look or reading was refused, and no look has found since that it can be listed.
+    is_refused: bool,
     /// What is walked for it, and whose part of the index it owns. It stays while the folder
     /// cannot be used, and while it is `SameAs` or `Inside` one that has no part yet.
     root: Option<Root>,
@@ -162,6 +174,7 @@ impl Folder {
             state: FolderState::Waiting,
             is_stopped: false,
             is_held_back: false,
+            is_refused: false,
             root: None,
             real: PathBuf::new(),
             walked: None,
@@ -549,6 +562,9 @@ impl Files {
                 },
                 cut: part.is_some_and(|part| part.is_cut()),
                 added: folder.added,
+                is_in_index: part.is_some(),
+                is_still_refused: folder.is_refused
+                    && matches!(folder.state, FolderState::Waiting | FolderState::Reading),
                 refused: walked.map_or_else(Vec::new, |walked| walked.refused.clone()),
             }
         };
@@ -1064,14 +1080,20 @@ impl Files {
     fn look(&self, chosen: PathBuf) {
         walk::forbid_downloads();
         let look = self.disk.look(&chosen);
-        let refused = match look {
-            Look::Folder { .. } => (lock(&self.inner).folder(&chosen))
-                .and_then(|folder| Some(folder.walked.as_ref()?.refused.clone())),
-            Look::Unusable(_) => None,
-        };
-        let has_grant = (refused.iter().flatten()).any(|folder| !self.disk.is_refused(folder));
+        let (mut was_refused, mut below) = (false, Vec::new());
+        if matches!(look, Look::Folder { .. })
+            && let Some(folder) = lock(&self.inner).folder(&chosen)
+        {
+            was_refused = folder.is_refused;
+            below = (folder.walked.as_ref()).map_or_else(Vec::new, |walked| walked.refused.clone());
+        }
+        let is_allowed = was_refused && !self.disk.is_closed(&chosen);
+        let has_grant = below.iter().any(|folder| !self.disk.is_refused(folder));
         {
             let mut inner = lock(&self.inner);
+            if is_allowed && let Some(folder) = inner.folder(&chosen) {
+                folder.is_refused = false;
+            }
             if has_grant
                 && let Some(walked) = inner
                     .folder(&chosen)
@@ -1119,6 +1141,7 @@ impl Files {
                     folder.root = None;
                     folder.walked = None;
                 }
+                folder.is_refused = state.is_refusal();
                 folder.state = state;
                 continue;
             };
@@ -1299,6 +1322,7 @@ impl Files {
                     ..
                 } => {
                     folder.state = FolderState::Ready;
+                    folder.is_refused = false;
                     folder.device = device;
                     folder.walked = Some(Walked {
                         at: now,
@@ -1312,6 +1336,7 @@ impl Files {
                 Outcome::Failed(state) => {
                     // `state` is one of a walk, and those hold no path.
                     log::warn!("a chosen folder could not be read: {state:?}");
+                    folder.is_refused = state.is_refusal();
                     folder.state = state;
                 }
                 // Whoever cancels takes `current` away.
