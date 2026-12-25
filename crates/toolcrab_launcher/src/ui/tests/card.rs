@@ -1,4 +1,4 @@
-//! The first-run card: what it offers, what a click stores and how it fits.
+//! The card that offers folders: what it offers, what a click stores and how it fits.
 
 use std::path::PathBuf;
 
@@ -9,6 +9,7 @@ use toolcrab_ui::{i18n, line_width};
 
 use super::files::FileRig;
 use super::*;
+use crate::service::files::roots::FolderState;
 
 const NAMES: [&str; 3] = ["Desktop", "Documents", "Downloads"];
 const CARD: &str = "launcher-card";
@@ -106,7 +107,7 @@ fn choice(dir: &Path, names: &[&str]) -> Vec<(String, Value)> {
     ]
 }
 
-fn has_card(rig: &mut Rig) -> bool {
+pub(super) fn has_card(rig: &mut Rig) -> bool {
     rig.window.read(|cx| {
         let keys = rig.view.read(cx).rows.keys();
         keys.iter().any(|row| matches!(row, Row::Card { .. }))
@@ -279,6 +280,41 @@ fn the_card_fits_in_every_language_width_and_layout(cx: &mut TestAppContext) {
             }
         }
     }
+}
+
+#[gpui::test]
+fn with_an_empty_list_one_click_chooses_the_folders_and_the_refused_ones_are_named(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = FileRig::open("launcher-card-empty", &[("a", "Mail")], false, false, cx);
+    let dir = rig.dir.join("home");
+    for name in NAMES {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    let refused = NAMES.map(|name| (name, FolderState::PrivacyRefused));
+    rig.disk.set(|world| world.unusable = refused.to_vec());
+    offer(&mut rig.rig, Some(&dir));
+    rig.set(true, &[]);
+    rig.rig.reopen();
+    resize(&mut rig.rig, 308.0);
+    assert_eq!(rig.file_state(), FileState::NoFolders);
+    assert!(!has_card(&mut rig.rig), "not under All");
+
+    rig.rig.click_chip(Filter::Files);
+    for part in [CARD, CONFIRM].into_iter().chain(BOXES) {
+        assert!(drawn(&mut rig.rig, part).is_some(), "{part}");
+    }
+    assert_eq!(rig.rig.line(), None);
+    assert!(stored(&mut rig.rig).is_empty());
+
+    click(&mut rig.rig, CONFIRM);
+    assert_eq!(stored(&mut rig.rig), choice(&dir, &NAMES));
+    rig.apply();
+    rig.wait("the refusal", |rig| rig.refused() == NAMES.len());
+    assert!(!has_card(&mut rig.rig));
+    let text = rig.notice().expect("shown");
+    assert!(text.contains(": Desktop, Documents, Downloads. "), "{text}");
+    assert!(drawn(&mut rig.rig, "launcher-refused").is_some());
 }
 
 #[gpui::test]

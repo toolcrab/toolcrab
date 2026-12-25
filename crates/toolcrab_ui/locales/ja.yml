@@ -1861,7 +1861,6 @@ launcher:
     no_actions: "操作はありません（ほかのモジュールはオフです）"
     files_type: "名前を入力してファイルを探します"
     files_off: "ファイル検索はオフです。設定でオンにしてください。"
-    files_no_folders: "フォルダが選ばれていません。設定で追加してください。"
     files_reading: "フォルダを読み込んでいます…"
     files_refused: "macOSがToolcrabに次のフォルダの読み込みを許可していません：%{names}。「システム設定」→「プライバシーとセキュリティ」→「ファイルとフォルダ」でアクセスを許可してください。"
     files_refused_more: "%{names}、他%{number}件"

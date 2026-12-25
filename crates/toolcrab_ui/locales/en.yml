@@ -1935,7 +1935,6 @@ launcher:
     no_actions: "No actions: other modules are off"
     files_type: "Type a name to find a file"
     files_off: "File search is off. Turn it on in Settings."
-    files_no_folders: "No folders chosen. Add one in Settings."
     files_reading: "Reading your folders…"
     files_refused: "macOS does not let Toolcrab read: %{names}. Allow access in System Settings → Privacy & Security → Files & Folders."
     files_refused_more: "%{names} and %{number} more"

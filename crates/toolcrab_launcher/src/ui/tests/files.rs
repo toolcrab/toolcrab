@@ -6,6 +6,7 @@ use std::thread;
 use toolcrab_core::testing::TempDir;
 use toolcrab_ui::calendar::{civil_from_days, date_text, days_from_civil, local_day};
 
+use super::card::has_card;
 use super::scenarios::local;
 use super::*;
 use crate::service::file_key;
@@ -526,9 +527,22 @@ fn the_lines_and_the_placeholder_follow_the_settings(cx: &mut TestAppContext) {
     rig.rig.window.simulate_input("report");
     assert_eq!(rig.rig.line(), Some(StateLine::FilesOff));
     rig.set(true, &[]);
-    assert_eq!(rig.rig.line(), Some(StateLine::NoFolders));
+    assert_eq!(rig.rig.line(), None);
+    assert!(has_card(&mut rig.rig));
     rig.set(true, &[&docs]);
     rig.wait_titles(&REPORTS);
+    assert_eq!(rig.rig.line(), None);
+    assert!(!has_card(&mut rig.rig));
+    rig.set(true, &[]);
+    assert_eq!(
+        rig.titles(),
+        REPORTS,
+        "the shown files stay until the next letter"
+    );
+    rig.rig.window.simulate_input("s");
+    rig.wait("the card instead of the files", |rig| {
+        has_card(&mut rig.rig)
+    });
     assert_eq!(rig.rig.line(), None);
 }
 
@@ -3201,10 +3215,12 @@ impl FileRig {
     }
 
     #[track_caller]
-    fn assert_withdrawn(&mut self, line: StateLine) {
+    /// `line`: the state line that is left; `None` for the card.
+    fn assert_withdrawn(&mut self, line: Option<StateLine>) {
         assert!(self.titles().is_empty());
         assert_eq!(self.file_rows().len(), 1, "no heading");
-        assert_eq!(self.rig.line(), Some(line));
+        assert_eq!(self.rig.line(), line);
+        assert_eq!(has_card(&mut self.rig), line.is_none());
         assert!(self.view(|view| view.answer.recent.files.is_empty()));
     }
 
@@ -3279,7 +3295,7 @@ fn no_file_to_go_on_with_is_asked_for_under_another_chip_or_with_the_setting_off
     rig.offer(false);
     rig.rig.click_chip(Filter::Files);
     rig.settle();
-    rig.assert_withdrawn(StateLine::TypeForFiles);
+    rig.assert_withdrawn(Some(StateLine::TypeForFiles));
     assert_eq!(rig.asked_recent(), asked);
 }
 
@@ -3289,7 +3305,7 @@ fn the_setting_changed_elsewhere_withdraws_the_files_and_brings_them_back(cx: &m
     rig.list_offered();
     let asked = rig.asked_recent();
     rig.offer(false);
-    rig.assert_withdrawn(StateLine::TypeForFiles);
+    rig.assert_withdrawn(Some(StateLine::TypeForFiles));
     assert_eq!(rig.asked_recent(), asked);
     rig.offer(true);
     rig.wait_offered();
@@ -3304,8 +3320,8 @@ fn without_the_search_or_a_folder_no_file_to_go_on_with_is_kept_or_asked_for(
     let mut rig = FileRig::open("launcher-files-offer-off", &FEW_APPS, true, false, cx);
     let docs = rig.dir.join("docs");
     for (on, folders, line) in [
-        (false, &[docs.as_path()][..], StateLine::FilesOff),
-        (true, &[], StateLine::NoFolders),
+        (false, &[docs.as_path()][..], Some(StateLine::FilesOff)),
+        (true, &[], None),
     ] {
         rig.list_offered();
         let asked = rig.asked_recent();
@@ -3507,7 +3523,7 @@ fn the_control_of_continue_turns_the_setting_off_and_the_files_go_at_once(cx: &m
             }
         }
         assert!(!rig.is_offer_on(), "{key:?}");
-        rig.assert_withdrawn(StateLine::TypeForFiles);
+        rig.assert_withdrawn(Some(StateLine::TypeForFiles));
         assert!(rig.rig.field_focused(), "{key:?}");
     }
     assert!(rig.called(FileCall::Look).is_empty(), "no file opened");

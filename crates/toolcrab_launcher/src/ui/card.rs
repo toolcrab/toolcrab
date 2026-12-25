@@ -1,6 +1,7 @@
-//! The first-run card of the file search: it offers the user's own folders with check marks, and
-//! one button chooses them. Until that click nothing is stored and no folder is listed. On Linux the
-//! system is asked at each start whether a folder exists that `user-dirs.dirs` does not name.
+//! The card of the file search while no folder is chosen: it offers the user's own folders with
+//! check marks, and one button chooses them. Until that click nothing is stored and no folder is
+//! listed. On Linux the system is asked at each start whether a folder exists that `user-dirs.dirs`
+//! does not name.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use toolcrab_platform::UserFolders;
 use toolcrab_ui::{host, i18n, key, tokens};
 
 use super::folders::with_added;
-use super::logic::{self, FileState, Row};
+use super::logic::{self, Row};
 use super::{LauncherModel, LauncherSection, shown_locale};
 use crate::ID;
 
@@ -74,7 +75,7 @@ pub(super) fn name(folder: &Path) -> String {
 }
 
 impl LauncherModel {
-    /// Offers `folders` on the first-run card, but for one that the setting cannot hold.
+    /// Offers `folders` on the card, but for one that the setting cannot hold.
     pub(super) fn offer_folders(&mut self, folders: &UserFolders) {
         let all = folders.all().into_iter().map(Path::to_path_buf).collect();
         self.offered = with_added(&[], all).unwrap_or_default();
@@ -84,7 +85,7 @@ impl LauncherModel {
 impl LauncherSection {
     /// Counts the card's folders and the lines of its text at the section's width.
     pub(super) fn measure_card(&mut self, window: &mut Window, cx: &App) {
-        if self.file_state != FileState::NotSetUp {
+        if !self.file_state.wants_folders() {
             return;
         }
         let width = self.width.get() - 2.0 * (PADDING + BORDER);
@@ -206,7 +207,7 @@ impl LauncherSection {
 /// The list to store for a click on the button of `section`'s card; `None` when folders were
 /// chosen since it was drawn, or none is checked.
 fn folders_to_store(section: &LauncherSection, cx: &App) -> Option<Vec<PathBuf>> {
-    if section.model.read(cx).file_state(cx) != FileState::NotSetUp {
+    if !section.model.read(cx).file_state(cx).wants_folders() {
         return None;
     }
     with_added(&[], section.checked_folders(cx))

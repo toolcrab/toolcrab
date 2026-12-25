@@ -166,7 +166,7 @@ pub struct LauncherModel {
     readings: u64,
     /// `Files::index` as last looked at, also after a reading that no state shows.
     index: Weak<FileIndex>,
-    /// What the first-run card offers to search; none until `offer_folders`.
+    /// What the card of `card.rs` offers to search; none until `offer_folders`.
     offered: Vec<std::path::PathBuf>,
     /// Whether the last try to open the system's folder window failed.
     picker_failed: bool,
@@ -1282,7 +1282,6 @@ impl LauncherSection {
             StateLine::NoMatch(Filter::Files) => t!("launcher.section.no_matches_files"),
             StateLine::NoActions => t!("launcher.section.no_actions"),
             StateLine::FilesOff => t!("launcher.section.files_off"),
-            StateLine::NoFolders => t!("launcher.section.files_no_folders"),
             StateLine::ReadingFolders => t!("launcher.section.files_reading"),
             StateLine::TypeForFiles => t!("launcher.section.files_type"),
         };
@@ -1337,7 +1336,7 @@ fn filter_name(filter: Filter, locale: &str) -> String {
     i18n::text_in(locale, key, &[])
 }
 
-/// The language of the chips, the headings of files and the first-run card.
+/// The language of the chips, the headings of files and the card that offers folders.
 #[cfg(not(test))]
 fn shown_locale(_: &App) -> String {
     i18n::locale()
@@ -1367,12 +1366,7 @@ fn chip_widths(text_system: &WindowTextSystem, cx: &App) -> [f32; Filter::ALL.le
 /// The search field's text while it is empty.
 fn placeholder(filter: Filter, files: FileState) -> String {
     match filter {
-        Filter::All
-            if matches!(
-                files,
-                FileState::NotSetUp | FileState::Off | FileState::NoFolders
-            ) =>
-        {
+        Filter::All if files.wants_folders() || files == FileState::Off => {
             t!("launcher.section.search_all_without_files")
         }
         Filter::All => t!("launcher.section.search_all"),
@@ -1626,7 +1620,7 @@ mod tests {
     mod refused;
     mod scenarios;
 
-    /// The language of the filter chips and the first-run card in one test.
+    /// The language of the filter chips and the card that offers folders in one test.
     pub(super) struct ShownLocale(pub &'static str);
 
     impl Global for ShownLocale {}

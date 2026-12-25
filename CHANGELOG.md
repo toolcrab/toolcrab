@@ -17,10 +17,11 @@ pre-release.
   Keep awake shows its state and leaves the list open. All, Apps, Actions and Files under the
   search field choose what is listed. Only you can run an action from the list, never an agent.
 - Launcher: it finds your files by name, in the folders you choose. This is off until you turn it
-  on: Files under the search field offers your Desktop, Documents and Downloads folders, and
-  Settings → Launcher has the switch and the list of folders. The search reads the names, dates and
-  sizes there, never what is in a file. All shows up to five files among the other matches, Files
-  shows more. Agents cannot search your files or change the folders.
+  on: Files under the search field offers your Desktop, Documents and Downloads folders, also when
+  the search is on and the list of folders is empty. Settings → Launcher has the switch and the
+  list. The search reads the names, dates and sizes there, never what is in a file. All shows up to
+  five files among the other matches, Files shows more. Agents cannot search your files or change
+  the folders.
 - Launcher (macOS): when macOS does not let Toolcrab read one of the folders you chose, or Desktop,
   Documents or Downloads inside one, Files names that folder above the list, with a button that
   opens System Settings. Allow the access there and come back: the folder is read again by itself.

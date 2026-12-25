@@ -1955,7 +1955,6 @@ launcher:
     no_actions: "Sin acciones: los demás módulos están desactivados"
     files_type: "Escribe un nombre para buscar un archivo"
     files_off: "La búsqueda de archivos está desactivada. Actívala en Configuración."
-    files_no_folders: "No hay carpetas elegidas. Agrega una en Configuración."
     files_reading: "Leyendo tus carpetas…"
     files_refused: "macOS no permite que Toolcrab lea: %{names}. Permite el acceso en Configuración del Sistema → Privacidad y seguridad → Archivos y carpetas."
     files_refused_more: "%{names} y %{number} más"

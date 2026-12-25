@@ -357,8 +357,6 @@ pub enum StateLine {
     NoActions,
     /// Only files are listed, and the search for them is off.
     FilesOff,
-    /// Only files are listed, and no folder is chosen to look in.
-    NoFolders,
     /// Only files are listed, and the first look into the folders has not ended.
     ReadingFolders,
     /// Only files are listed, and the text does not ask for any yet.
@@ -376,6 +374,13 @@ pub enum FileState {
     /// The chosen folders are read for the first time; what is found so far can be shown.
     Reading,
     Ready,
+}
+
+impl FileState {
+    /// Whether folders must be chosen before any file can be found, which the card offers.
+    pub fn wants_folders(self) -> bool {
+        matches!(self, Self::NotSetUp | Self::NoFolders)
+    }
 }
 
 /// How far the search is by `settings`, with the last known states of its `folders` and whether
@@ -812,9 +817,8 @@ pub fn state_line(
         return match files {
             _ if tiles > 0 => None,
             // The card of `shows_card` stands there.
-            FileState::NotSetUp => None,
+            FileState::NotSetUp | FileState::NoFolders => None,
             FileState::Off => Some(StateLine::FilesOff),
-            FileState::NoFolders => Some(StateLine::NoFolders),
             _ if !asked.asks_files() => Some(StateLine::TypeForFiles),
             FileState::Reading => Some(StateLine::ReadingFolders),
             FileState::Ready => Some(StateLine::NoMatch(filter)),
@@ -836,7 +840,7 @@ pub fn state_line(
 
 /// Whether the card that offers folders to search shows for the same arguments as [`state_line`].
 pub fn shows_card(files: FileState, filter: Filter, tiles: usize) -> bool {
-    files == FileState::NotSetUp && filter == Filter::Files && tiles == 0
+    files.wants_folders() && filter == Filter::Files && tiles == 0
 }
 
 /// Whether the button that reads the folders again stands after the filter chips.
@@ -2744,7 +2748,6 @@ mod tests {
             }
             for (files, query, other) in [
                 (Off, "repo", StateLine::FilesOff),
-                (NoFolders, "repo", StateLine::NoFolders),
                 (Reading, "repo", StateLine::ReadingFolders),
                 (Ready, "", StateLine::TypeForFiles),
             ] {
@@ -3015,7 +3018,6 @@ mod tests {
         for snapshot in [&scanned(&[]), &Snapshot::default()] {
             for (files, blank, typed) in [
                 (Off, StateLine::FilesOff, StateLine::FilesOff),
-                (NoFolders, StateLine::NoFolders, StateLine::NoFolders),
                 (Reading, StateLine::TypeForFiles, StateLine::ReadingFolders),
                 (Ready, StateLine::TypeForFiles, no_match),
             ] {
@@ -3030,11 +3032,28 @@ mod tests {
     }
 
     #[test]
+    fn the_card_stands_in_the_place_of_the_line_until_folders_are_chosen() {
+        use FileState::*;
+        let listed = scanned(&[]);
+        for files in [NotSetUp, Off, NoFolders, Reading, Ready] {
+            for filter in Filter::ALL {
+                let offers = matches!(files, NotSetUp | NoFolders) && filter == Filter::Files;
+                assert_eq!(shows_card(files, filter, 0), offers, "{files:?} {filter:?}");
+                assert!(!shows_card(files, filter, 1), "{files:?} {filter:?}");
+                for query in ["", "repo"] {
+                    let line = state_line(&listed, files, filter, query, 0);
+                    assert_eq!(line.is_none(), offers, "{files:?} {filter:?} {query:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn no_state_of_the_file_search_changes_the_line_of_another_filter() {
         use FileState::*;
         let listed = scanned(&[item("zed", "Zed", &[])]);
         for filter in [Filter::All, Filter::Apps, Filter::Actions] {
-            for files in [Off, NoFolders, Reading, Ready] {
+            for files in [NotSetUp, Off, NoFolders, Reading, Ready] {
                 let line = |query, tiles| state_line(&listed, files, filter, query, tiles);
                 assert_eq!(line("zed", 1), None, "{filter:?} {files:?}");
                 assert_eq!(line("", 1), None, "{filter:?} {files:?}");

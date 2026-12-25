@@ -47,12 +47,12 @@ impl FileRig {
     }
 
     /// How many folders the model knows as refused.
-    fn refused(&mut self) -> usize {
+    pub(super) fn refused(&mut self) -> usize {
         let model = self.rig.model.clone();
         self.rig.window.read(|cx| model.read(cx).refused.len())
     }
 
-    fn notice(&mut self) -> Option<String> {
+    pub(super) fn notice(&mut self) -> Option<String> {
         let view = self.rig.view.clone();
         self.rig.window.read(|cx| view.read(cx).refused_text(cx))
     }

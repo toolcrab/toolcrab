@@ -59,9 +59,9 @@ Copies an app marks as concealed or transient (a password manager, for example) 
 saved, and a likely password Toolcrab copies back is marked concealed too, so other clipboard
 managers skip it.
 
-**Files in the launcher.** The file search is off by default. Files in the launcher first offers
-your Desktop, Documents and Downloads folders; Settings → Launcher has the switch and the list of
-folders. The search reads the names, dates and sizes of what is in them, never the content, and
+**Files in the launcher.** The file search is off by default. Until you choose folders, Files in the
+launcher offers your Desktop, Documents and Downloads folders; Settings → Launcher has the switch
+and the list. The search reads the names, dates and sizes of what is in them, never the content, and
 downloads nothing from the cloud. That list is kept in memory only; Toolcrab stores just which files
 you opened from the launcher (at most 500), how often and when last, to put them higher and to offer
 them again. A click or Enter opens a file; one that could run something is shown in its folder
