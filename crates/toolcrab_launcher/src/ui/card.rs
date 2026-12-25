@@ -159,6 +159,8 @@ impl LauncherSection {
         let card = v_flex()
             .debug_selector(|| "launcher-card".into())
             .track_focus(&self.card_focus)
+            // gpui runs it before the listener that would give the card the keyboard.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .w_full()
             .h(px(height(offered.len(), lines)))
             .flex_none()

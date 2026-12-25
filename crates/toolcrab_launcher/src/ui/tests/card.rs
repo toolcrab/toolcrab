@@ -438,6 +438,34 @@ fn escape_in_the_card_under_all_gives_the_field_the_keyboard(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_press_on_the_text_of_the_card_leaves_the_keyboard_in_the_field(cx: &mut TestAppContext) {
+    for filter in [Filter::Files, Filter::All] {
+        let mut rig = ready("launcher-card-press", Presentation::Window, cx);
+        rig.click_chip(filter);
+        let mut typed = String::new();
+        if filter == Filter::All {
+            typed.push_str("report");
+            rig.window.simulate_input(&typed);
+        }
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            assert!(has_card(&mut rig) && rig.field_focused(), "{filter:?}");
+            let at = drawn(&mut rig, TEXT).unwrap().center();
+            let none = Modifiers::default();
+            rig.window.simulate_mouse_down(at, button, none);
+            rig.window.simulate_mouse_up(at, button, none);
+            assert!(rig.field_focused(), "{filter:?}, {button:?}");
+            rig.window.simulate_input("z");
+            typed.push('z');
+            assert_eq!(rig.state().0, typed, "{filter:?}, {button:?}");
+            if filter == Filter::Files {
+                rig.keys("backspace");
+                typed.pop();
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn the_card_keeps_the_keyboard_when_it_is_scrolled_out_of_view(cx: &mut TestAppContext) {
     let apps: Vec<(&'static str, &'static str)> = ('a'..='z')
         .map(|id| (&*id.to_string().leak(), "Report"))
