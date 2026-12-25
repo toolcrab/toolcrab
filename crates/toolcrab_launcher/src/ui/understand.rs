@@ -493,9 +493,10 @@ fn can_follow_elision(rest: &str) -> bool {
     !begins_with_consonant || !rest.contains(char::is_lowercase)
 }
 
-/// The form in which one word of a text and of a phrase are compared.
+/// The form in which one word of a text and of a phrase are compared. Each mark that a keyboard
+/// gives for an apostrophe is `'`: the Ukrainian layouts of macOS type `ʼ`.
 fn key(word: &str) -> String {
-    fold(word).replace('’', "'")
+    fold(word).replace(['’', 'ʼ', '‘', 'ʻ', '`', '´'], "'")
 }
 
 /// The words of `text`, and `text` without its quote marks; one between two letters leaves a
@@ -2325,6 +2326,21 @@ mod tests {
                 ],
             ),
             (
+                SINCE_FRIDAY,
+                [
+                    "since friday",
+                    "з пʼятниці",
+                    "с пятницы",
+                    "seit Freitag",
+                    "desde el viernes",
+                    "depuis vendredi",
+                    "da venerdì",
+                    "金曜日から",
+                    "desde sexta-feira",
+                    "cuma gününden itibaren",
+                ],
+            ),
+            (
                 "2026-12-19",
                 [
                     "from 5 days ago",
@@ -2571,6 +2587,30 @@ mod tests {
                 "3 days ago",
             ),
             ("report v2 (from 2021).", "report v2", "2021", "from 2021"),
+            (
+                "fotos de los dos últimos días",
+                "",
+                "2026-12-22 – 2026-12-24",
+                "los dos últimos días",
+            ),
+            (
+                "fotos de los 2 últimos días",
+                "",
+                "2026-12-22 – 2026-12-24",
+                "los 2 últimos días",
+            ),
+            (
+                "pdf en los dos últimos meses",
+                "",
+                "2026-10-24 – 2026-12-24",
+                "los dos últimos meses",
+            ),
+            (
+                "pdf de las dos últimas semanas",
+                "",
+                "2026-12-10 – 2026-12-24",
+                "las dos últimas semanas",
+            ),
             ("скан за 2022 год", "скан", "2022", "за 2022 год"),
             ("from 2019 to 2021", "2021", "2019", "from 2019"),
             (
@@ -2584,8 +2624,18 @@ mod tests {
             assert_eq!(found, Some((shown.into(), words)), "{text}");
             assert_eq!(read(text, &times()).name, name, "{text}");
         }
+        // The word after the year belongs to the next ones.
+        let year = |words| Some((Period::Year(2021), words));
+        let photos = Some((FileKind::Image, "photos"));
+        let text = "photos from 2021 on the beach";
+        check(text, "beach", photos, year("from 2021"));
+        let text = "Briefe von 2021 an Anna";
+        check(text, "Briefe Anna", None, year("von 2021"));
         for (text, name) in [
             ("pdf бюджет на 2022 год", "бюджет 2022 год"),
+            ("pdf по 2021 год", "2021 год"),
+            ("pdf по 2021 рік", "2021 рік"),
+            ("pdf с 2019 по 2021 год", "2019 2021 год"),
             ("pdf from 12 to 15", "12 15"),
             ("pdf from 2050", "2050"),
             ("pdf 2021", "2021"),
@@ -2756,6 +2806,238 @@ mod tests {
             "depois de 2021",
             "à partir de 2021",
             "2021 yılından beri",
+            // Before, after, until or since a year: English.
+            "taxes until 2021",
+            "taxes up to 2021",
+            "taxes by 2021",
+            "taxes after 2021",
+            "taxes prior to 2021",
+            "taxes before the year 2021",
+            "taxes after the year 2021",
+            "taxes until the year 2021",
+            "taxes since the year 2021",
+            "taxes by the year 2021",
+            "taxes from 2021 onward",
+            "taxes from 2021 onwards",
+            "taxes from the year 2021 onward",
+            "taxes from the year 2021 onwards",
+            "taxes starting from 2021",
+            "taxes starting in 2021",
+            "taxes from 2021 and earlier",
+            "taxes from 2021 and later",
+            "taxes from 2021 or earlier",
+            "taxes from 2021 or later",
+            // Before, after, until or since a year: Ukrainian.
+            "договори до 2021",
+            "договори після 2021",
+            "договори раніше 2021",
+            "договори раніше 2021 року",
+            "договори пізніше 2021",
+            "договори пізніше 2021 року",
+            "договори раніше за 2021",
+            "договори раніше за 2021 рік",
+            "договори пізніше за 2021",
+            "договори пізніше за 2021 рік",
+            "договори раніше ніж у 2021 році",
+            "договори пізніше ніж у 2021 році",
+            "договори перед 2021 роком",
+            "договори по 2021",
+            "договори по 2021 рік",
+            "договори починаючи з 2021",
+            "договори починаючи з 2021 року",
+            "договори починаючи із 2021 року",
+            "договори починаючи від 2021 року",
+            // Before, after, until or since a year: Russian.
+            "договоры до 2021",
+            "договоры раньше 2021",
+            "договоры раньше 2021 года",
+            "договоры ранее 2021 года",
+            "договоры позже 2021 года",
+            "договоры позднее 2021 года",
+            "договоры раньше чем в 2021 году",
+            "договоры позже чем в 2021 году",
+            "договоры перед 2021 годом",
+            "договоры по 2021",
+            "договоры по 2021 год",
+            "договоры с 2021",
+            "договоры начиная с 2021",
+            "договоры начиная с 2021 года",
+            "договоры к 2021",
+            "договоры к 2021 году",
+            // Before, after, until or since a year: German.
+            "Verträge vor dem Jahr 2021",
+            "Verträge nach 2021",
+            "Verträge nach dem Jahr 2021",
+            "Verträge bis 2021",
+            "Verträge bis zum Jahr 2021",
+            "Verträge bis ins Jahr 2021",
+            "Verträge bis einschließlich 2021",
+            "Verträge seit dem Jahr 2021",
+            "Verträge ab 2021",
+            "Verträge ab dem Jahr 2021",
+            "Verträge von 2021 ab",
+            "Verträge vom Jahr 2021 ab",
+            "Verträge früher als 2021",
+            "Verträge später als 2021",
+            "Verträge spätestens 2021",
+            "Verträge spätestens in 2021",
+            "Verträge spätestens im Jahr 2021",
+            // Before, after, until or since a year: Spanish.
+            "facturas antes del 2021",
+            "facturas antes del año 2021",
+            "facturas después del 2021",
+            "facturas después del año 2021",
+            "facturas luego de 2021",
+            "facturas luego del 2021",
+            "facturas luego del año 2021",
+            "facturas tras 2021",
+            "facturas tras el año 2021",
+            "facturas anteriores a 2021",
+            "facturas posteriores al 2021",
+            "facturas hasta 2021",
+            "facturas hasta el 2021",
+            "facturas hasta el año 2021",
+            "facturas desde 2021",
+            "facturas desde el 2021",
+            "facturas desde el año 2021",
+            "facturas a partir de 2021",
+            "facturas a partir del 2021",
+            "facturas a partir del año 2021",
+            "facturas de 2021 en adelante",
+            "facturas del 2021 en adelante",
+            "facturas del año 2021 en adelante",
+            "facturas para 2021",
+            "facturas para el año 2021",
+            "facturas a más tardar en 2021",
+            // Before, after, until or since a year: French.
+            "factures avant 2021",
+            "factures avant l'année 2021",
+            "factures avant l'an 2021",
+            "factures après 2021",
+            "factures après l'année 2021",
+            "factures après l'an 2021",
+            "factures jusqu'en 2021",
+            "factures jusqu'à 2021",
+            "factures jusqu'à l'année 2021",
+            "factures jusqu'à l'an 2021",
+            "factures depuis 2021",
+            "factures depuis l'année 2021",
+            "factures depuis l'an 2021",
+            "factures dès 2021",
+            "factures dès l'année 2021",
+            "factures à partir de l'année 2021",
+            "factures à partir de l'an 2021",
+            "factures à compter de 2021",
+            "factures à compter de l'année 2021",
+            "factures à compter de l'an 2021",
+            "factures au-delà de 2021",
+            "factures d'ici 2021",
+            "factures d'ici à 2021",
+            "factures d'ici l'année 2021",
+            "factures au plus tard en 2021",
+            // Before, after, until or since a year: Italian.
+            "fatture prima del 2021",
+            "fatture prima dell'anno 2021",
+            "fatture dopo 2021",
+            "fatture dopo il 2021",
+            "fatture dopo del 2021",
+            "fatture dopo l'anno 2021",
+            "fatture precedenti al 2021",
+            "fatture fino al 2021",
+            "fatture fino all'anno 2021",
+            "fatture dal 2021",
+            "fatture dal 2021 in poi",
+            "fatture dall'anno 2021",
+            "fatture dall'anno 2021 in poi",
+            "fatture a partire dal 2021",
+            "fatture a partire dall'anno 2021",
+            "fatture entro il 2021",
+            "fatture entro l'anno 2021",
+            "fatture al più tardi nel 2021",
+            // Before, after, until or since a year: Japanese.
+            "2021年以前 請求書",
+            "2021年以降 請求書",
+            "2021年以降の 請求書",
+            "2021年以後 請求書",
+            "2021年より前 請求書",
+            "2021年より後 請求書",
+            "2021年まで 請求書",
+            "2021年までの 請求書",
+            "2021年までに 請求書",
+            "2021年から 請求書",
+            "2021年からの 請求書",
+            "2021年 以前 請求書",
+            "2021年 以前の 請求書",
+            "2021年 以降 請求書",
+            "2021年 以降の 請求書",
+            "2021年 以後 請求書",
+            "2021年 以後の 請求書",
+            "2021年 より前 請求書",
+            "2021年 より前の 請求書",
+            "2021年 より後 請求書",
+            "2021年 より後の 請求書",
+            "2021年 まで 請求書",
+            "2021年 までの 請求書",
+            "2021年 までに 請求書",
+            "2021年 から 請求書",
+            "2021年 からの 請求書",
+            // Before, after, until or since a year: Portuguese.
+            "faturas antes do ano 2021",
+            "faturas antes do ano de 2021",
+            "faturas depois do ano 2021",
+            "faturas depois do ano de 2021",
+            "faturas após 2021",
+            "faturas após o ano 2021",
+            "faturas após o ano de 2021",
+            "faturas anteriores a 2021",
+            "faturas anteriores ao ano de 2021",
+            "faturas posteriores ao ano de 2021",
+            "faturas até 2021",
+            "faturas até o ano 2021",
+            "faturas até o ano de 2021",
+            "faturas até ao ano de 2021",
+            "faturas desde 2021",
+            "faturas desde o ano 2021",
+            "faturas desde o ano de 2021",
+            "faturas a partir de 2021",
+            "faturas a partir do ano 2021",
+            "faturas a partir do ano de 2021",
+            "faturas de 2021 em diante",
+            "faturas do ano 2021 em diante",
+            "faturas do ano de 2021 em diante",
+            "faturas de 2021 para cá",
+            "faturas para o ano de 2021",
+            "faturas o mais tardar em 2021",
+            // Before, after, until or since a year: Turkish.
+            "2021'den önce faturalar",
+            "2021'den önceki faturalar",
+            "2021'den öncesi faturalar",
+            "2021'den sonra faturalar",
+            "2021'den sonraki faturalar",
+            "2021'den sonrası faturalar",
+            "2021'den itibaren faturalar",
+            "2010'dan önce faturalar",
+            "2003'ten sonra faturalar",
+            "2021 yılından önce faturalar",
+            "2021 yılından önceki faturalar",
+            "2021 yılından sonra faturalar",
+            "2021 yılından sonraki faturalar",
+            "2021 yılından itibaren faturalar",
+            "2021 senesinden önce faturalar",
+            "2021 yılı öncesi faturalar",
+            "2021 yılı sonrası faturalar",
+            "2021 senesi öncesi faturalar",
+            "2021 yılı ve öncesi faturalar",
+            "2021 yılı ve sonrası faturalar",
+            "2021 yılı itibarıyla faturalar",
+            "2021 yılı itibariyle faturalar",
+            "2021 öncesi faturalar",
+            "2021 sonrası faturalar",
+            "2021'e kadar faturalar",
+            "2021 yılına kadar faturalar",
+            "2021'den bu yana faturalar",
+            "договори пізніше ніж в 2021",
+            "договоры позже чем в 2021",
             // "Of the" in Portuguese, "two" in Spanish.
             "viagem dos últimos dias",
             "relatórios dos últimos meses",
@@ -3104,6 +3386,30 @@ mod tests {
         }
         let decomposed = "Сегодняшнии\u{306}";
         check(decomposed, "", None, Some((Period::Today, decomposed)));
+
+        let times = times();
+        for text in [
+            "фото в п'ятницю",
+            "фото з п'ятниці Zed",
+            "фото за останні п'ять днів",
+            "фото за останні дев'ять днів",
+            "фото останніх п'яти днів",
+        ] {
+            let plain = read(text, &times);
+            assert!(plain.time.is_some(), "{text}");
+            for mark in ['’', 'ʼ', '‘', 'ʻ', '`', '´'] {
+                let typed = text.replace('\'', &mark.to_string());
+                let read = read(&typed, &times);
+                assert_eq!(read.name, plain.name, "{typed}");
+                let values = |read: &Understood| {
+                    let kind = read.kind.as_ref().map(|found| found.value);
+                    (kind, read.time.as_ref().map(|found| found.value))
+                };
+                assert_eq!(values(&read), values(&plain), "{typed}");
+            }
+        }
+        // The name keeps the mark, and a word with it is not cut.
+        check("фото Соловʼїна", "Соловʼїна", image("фото"), None);
     }
 
     #[test]

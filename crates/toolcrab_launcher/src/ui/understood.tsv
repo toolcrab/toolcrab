@@ -211,6 +211,16 @@ en	year	from {n}
 en	year	in {n}
 en	year	from the year {n}
 en	year	in the year {n}
+en	name	from {n} onward
+en	name	from {n} onwards
+en	name	from the year {n} onward
+en	name	from the year {n} onwards
+en	name	starting from {n}
+en	name	starting in {n}
+en	name	from {n} and earlier
+en	name	from {n} and later
+en	name	from {n} or earlier
+en	name	from {n} or later
 en	skip	a
 en	skip	an
 en	skip	the
@@ -760,6 +770,26 @@ uk	year	в {n} році
 uk	name	на {n} рік
 uk	name	до {n} року
 uk	name	після {n} року
+uk	name	по {n} рік
+uk	name	раніше {n} року
+uk	name	раніше за {n}
+uk	name	раніше за {n} рік
+uk	name	раніше ніж у {n}
+uk	name	раніше ніж в {n}
+uk	name	раніше ніж у {n} році
+uk	name	раніше ніж в {n} році
+uk	name	пізніше {n} року
+uk	name	пізніше за {n}
+uk	name	пізніше за {n} рік
+uk	name	пізніше ніж у {n}
+uk	name	пізніше ніж в {n}
+uk	name	пізніше ніж у {n} році
+uk	name	пізніше ніж в {n} році
+uk	name	починаючи з {n}
+uk	name	починаючи із {n}
+uk	name	починаючи з {n} року
+uk	name	починаючи із {n} року
+uk	name	починаючи від {n} року
 uk	skip	з
 uk	skip	із
 uk	skip	зі
@@ -1406,6 +1436,15 @@ ru	name	с {n} года
 ru	name	до {n} года
 ru	name	после {n} года
 ru	name	к {n} году
+ru	name	по {n} год
+ru	name	раньше {n} года
+ru	name	ранее {n} года
+ru	name	позже {n} года
+ru	name	позднее {n} года
+ru	name	раньше чем в {n}
+ru	name	раньше чем в {n} году
+ru	name	позже чем в {n}
+ru	name	позже чем в {n} году
 ru	skip	из
 ru	skip	с
 ru	skip	со
@@ -2095,6 +2134,10 @@ de	year	aus dem jahre {n}
 de	year	im jahr {n}
 de	year	im jahre {n}
 de	year	vom jahr {n}
+de	name	von {n} ab
+de	name	vom jahr {n} ab
+de	name	spätestens in {n}
+de	name	spätestens im jahr {n}
 de	skip	der
 de	skip	die
 de	skip	das
@@ -2557,10 +2600,13 @@ es	days_ago	hace {n} días
 es	days_ago	{n} días atrás
 es	last_days	últimos {n} días
 es	last_days	{n} últimos días
+es	last_days	los {n} últimos días
 es	last_weeks	últimas {n} semanas
 es	last_weeks	{n} últimas semanas
+es	last_weeks	las {n} últimas semanas
 es	last_months	últimos {n} meses
 es	last_months	{n} últimos meses
+es	last_months	los {n} últimos meses
 es	year	de {n}
 es	year	en {n}
 es	year	del {n}
@@ -2572,6 +2618,16 @@ es	name	a partir de {n}
 es	name	antes del año {n}
 es	name	después del año {n}
 es	name	a partir del año {n}
+es	name	antes del {n}
+es	name	después del {n}
+es	name	luego de {n}
+es	name	luego del {n}
+es	name	luego del año {n}
+es	name	a partir del {n}
+es	name	de {n} en adelante
+es	name	del {n} en adelante
+es	name	del año {n} en adelante
+es	name	a más tardar en {n}
 es	skip	el
 es	skip	la
 es	skip	lo
@@ -3049,6 +3105,12 @@ fr	year	de l'an {n}
 fr	year	dans l'année {n}
 fr	name	à partir de {n}
 fr	name	à partir de l'année {n}
+fr	name	à partir de l'an {n}
+fr	name	à compter de {n}
+fr	name	à compter de l'année {n}
+fr	name	à compter de l'an {n}
+fr	name	au-delà de {n}
+fr	name	au plus tard en {n}
 fr	skip	le
 fr	skip	la
 fr	skip	les
@@ -3532,6 +3594,8 @@ it	year	dell'anno {n}
 it	year	nell'anno {n}
 it	name	prima del {n}
 it	name	prima dell'anno {n}
+it	name	dopo del {n}
+it	name	al più tardi nel {n}
 it	skip	il
 it	skip	lo
 it	skip	la
@@ -4215,6 +4279,21 @@ ja	last_months	ここ{n}カ月間の
 ja	year	{n}年
 ja	year	{n}年の
 ja	year	{n}年に
+ja	name	{n}年 以前
+ja	name	{n}年 以前の
+ja	name	{n}年 以降
+ja	name	{n}年 以降の
+ja	name	{n}年 以後
+ja	name	{n}年 以後の
+ja	name	{n}年 より前
+ja	name	{n}年 より前の
+ja	name	{n}年 より後
+ja	name	{n}年 より後の
+ja	name	{n}年 まで
+ja	name	{n}年 までの
+ja	name	{n}年 までに
+ja	name	{n}年 から
+ja	name	{n}年 からの
 ja	skip	の
 ja	skip	を
 ja	skip	に
@@ -4687,6 +4766,22 @@ pt	name	antes do ano de {n}
 pt	name	depois do ano de {n}
 pt	name	dos últimos dias
 pt	name	dos últimos meses
+pt	name	a partir do ano {n}
+pt	name	a partir do ano de {n}
+pt	name	após o ano de {n}
+pt	name	até o ano de {n}
+pt	name	até ao ano de {n}
+pt	name	desde o ano de {n}
+pt	name	para o ano de {n}
+pt	name	anterior ao ano de {n}
+pt	name	anteriores ao ano de {n}
+pt	name	posterior ao ano de {n}
+pt	name	posteriores ao ano de {n}
+pt	name	de {n} em diante
+pt	name	do ano {n} em diante
+pt	name	do ano de {n} em diante
+pt	name	de {n} para cá
+pt	name	o mais tardar em {n}
 pt	skip	o
 pt	skip	a
 pt	skip	os
@@ -5491,60 +5586,88 @@ tr	on_weekday_7	geçtiğimiz pazar günkü
 tr	on_weekday_7	geçtiğimiz pazar gününden
 tr	since_weekday_1	pazartesiden beri
 tr	since_weekday_1	pazartesiden bu yana
+tr	since_weekday_1	pazartesiden itibaren
 tr	since_weekday_1	pazartesi gününden beri
 tr	since_weekday_1	pazartesi gününden bu yana
+tr	since_weekday_1	pazartesi gününden itibaren
 tr	since_weekday_1	geçen pazartesiden beri
 tr	since_weekday_1	geçen pazartesiden bu yana
+tr	since_weekday_1	geçen pazartesiden itibaren
 tr	since_weekday_1	geçen pazartesi gününden beri
 tr	since_weekday_1	geçen pazartesi gününden bu yana
+tr	since_weekday_1	geçen pazartesi gününden itibaren
 tr	since_weekday_2	salıdan beri
 tr	since_weekday_2	salıdan bu yana
+tr	since_weekday_2	salıdan itibaren
 tr	since_weekday_2	salı gününden beri
 tr	since_weekday_2	salı gününden bu yana
+tr	since_weekday_2	salı gününden itibaren
 tr	since_weekday_2	geçen salıdan beri
 tr	since_weekday_2	geçen salıdan bu yana
+tr	since_weekday_2	geçen salıdan itibaren
 tr	since_weekday_2	geçen salı gününden beri
 tr	since_weekday_2	geçen salı gününden bu yana
+tr	since_weekday_2	geçen salı gününden itibaren
 tr	since_weekday_3	çarşambadan beri
 tr	since_weekday_3	çarşambadan bu yana
+tr	since_weekday_3	çarşambadan itibaren
 tr	since_weekday_3	çarşamba gününden beri
 tr	since_weekday_3	çarşamba gününden bu yana
+tr	since_weekday_3	çarşamba gününden itibaren
 tr	since_weekday_3	geçen çarşambadan beri
 tr	since_weekday_3	geçen çarşambadan bu yana
+tr	since_weekday_3	geçen çarşambadan itibaren
 tr	since_weekday_3	geçen çarşamba gününden beri
 tr	since_weekday_3	geçen çarşamba gününden bu yana
+tr	since_weekday_3	geçen çarşamba gününden itibaren
 tr	since_weekday_4	perşembeden beri
 tr	since_weekday_4	perşembeden bu yana
+tr	since_weekday_4	perşembeden itibaren
 tr	since_weekday_4	perşembe gününden beri
 tr	since_weekday_4	perşembe gününden bu yana
+tr	since_weekday_4	perşembe gününden itibaren
 tr	since_weekday_4	geçen perşembeden beri
 tr	since_weekday_4	geçen perşembeden bu yana
+tr	since_weekday_4	geçen perşembeden itibaren
 tr	since_weekday_4	geçen perşembe gününden beri
 tr	since_weekday_4	geçen perşembe gününden bu yana
+tr	since_weekday_4	geçen perşembe gününden itibaren
 tr	since_weekday_5	cumadan beri
 tr	since_weekday_5	cumadan bu yana
+tr	since_weekday_5	cumadan itibaren
 tr	since_weekday_5	cuma gününden beri
 tr	since_weekday_5	cuma gününden bu yana
+tr	since_weekday_5	cuma gününden itibaren
 tr	since_weekday_5	geçen cumadan beri
 tr	since_weekday_5	geçen cumadan bu yana
+tr	since_weekday_5	geçen cumadan itibaren
 tr	since_weekday_5	geçen cuma gününden beri
 tr	since_weekday_5	geçen cuma gününden bu yana
+tr	since_weekday_5	geçen cuma gününden itibaren
 tr	since_weekday_6	cumartesiden beri
 tr	since_weekday_6	cumartesiden bu yana
+tr	since_weekday_6	cumartesiden itibaren
 tr	since_weekday_6	cumartesi gününden beri
 tr	since_weekday_6	cumartesi gününden bu yana
+tr	since_weekday_6	cumartesi gününden itibaren
 tr	since_weekday_6	geçen cumartesiden beri
 tr	since_weekday_6	geçen cumartesiden bu yana
+tr	since_weekday_6	geçen cumartesiden itibaren
 tr	since_weekday_6	geçen cumartesi gününden beri
 tr	since_weekday_6	geçen cumartesi gününden bu yana
+tr	since_weekday_6	geçen cumartesi gününden itibaren
 tr	since_weekday_7	pazardan beri
 tr	since_weekday_7	pazardan bu yana
+tr	since_weekday_7	pazardan itibaren
 tr	since_weekday_7	pazar gününden beri
 tr	since_weekday_7	pazar gününden bu yana
+tr	since_weekday_7	pazar gününden itibaren
 tr	since_weekday_7	geçen pazardan beri
 tr	since_weekday_7	geçen pazardan bu yana
+tr	since_weekday_7	geçen pazardan itibaren
 tr	since_weekday_7	geçen pazar gününden beri
 tr	since_weekday_7	geçen pazar gününden bu yana
+tr	since_weekday_7	geçen pazar gününden itibaren
 tr	days_ago	{n} gün önce
 tr	days_ago	{n} gün önceki
 tr	last_days	son {n} gün
@@ -5596,6 +5719,68 @@ tr	name	{n}'ten beri
 tr	name	{n}'ten bu yana
 tr	name	{n}'tan beri
 tr	name	{n}'tan bu yana
+tr	name	{n} yılından önce
+tr	name	{n} yılından önceki
+tr	name	{n} yılından öncesi
+tr	name	{n} yılından sonra
+tr	name	{n} yılından sonraki
+tr	name	{n} yılından sonrası
+tr	name	{n} yılından itibaren
+tr	name	{n} senesinden önce
+tr	name	{n} senesinden önceki
+tr	name	{n} senesinden öncesi
+tr	name	{n} senesinden sonra
+tr	name	{n} senesinden sonraki
+tr	name	{n} senesinden sonrası
+tr	name	{n} senesinden itibaren
+tr	name	{n}'den önce
+tr	name	{n}'den önceki
+tr	name	{n}'den öncesi
+tr	name	{n}'den sonra
+tr	name	{n}'den sonraki
+tr	name	{n}'den sonrası
+tr	name	{n}'den itibaren
+tr	name	{n}'dan önce
+tr	name	{n}'dan önceki
+tr	name	{n}'dan öncesi
+tr	name	{n}'dan sonra
+tr	name	{n}'dan sonraki
+tr	name	{n}'dan sonrası
+tr	name	{n}'dan itibaren
+tr	name	{n}'ten önce
+tr	name	{n}'ten önceki
+tr	name	{n}'ten öncesi
+tr	name	{n}'ten sonra
+tr	name	{n}'ten sonraki
+tr	name	{n}'ten sonrası
+tr	name	{n}'ten itibaren
+tr	name	{n}'tan önce
+tr	name	{n}'tan önceki
+tr	name	{n}'tan öncesi
+tr	name	{n}'tan sonra
+tr	name	{n}'tan sonraki
+tr	name	{n}'tan sonrası
+tr	name	{n}'tan itibaren
+tr	name	{n} yılı öncesi
+tr	name	{n} yılı öncesinde
+tr	name	{n} yılı öncesindeki
+tr	name	{n} yılı sonrası
+tr	name	{n} yılı sonrasında
+tr	name	{n} yılı sonrasındaki
+tr	name	{n} yılı ve öncesi
+tr	name	{n} yılı ve sonrası
+tr	name	{n} yılı itibarıyla
+tr	name	{n} yılı itibariyle
+tr	name	{n} senesi öncesi
+tr	name	{n} senesi öncesinde
+tr	name	{n} senesi öncesindeki
+tr	name	{n} senesi sonrası
+tr	name	{n} senesi sonrasında
+tr	name	{n} senesi sonrasındaki
+tr	name	{n} senesi ve öncesi
+tr	name	{n} senesi ve sonrası
+tr	name	{n} senesi itibarıyla
+tr	name	{n} senesi itibariyle
 tr	skip	ve
 tr	skip	ile
 tr	skip	için
