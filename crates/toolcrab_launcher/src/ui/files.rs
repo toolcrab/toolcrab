@@ -1013,7 +1013,8 @@ impl LauncherSection {
     /// ended, or the first one of a folder, those of a text are asked for in any case: files may be
     /// new, and the answer that came with the first of several folders lacks those of the others.
     /// All are asked for again with each new index, also after a reading that nothing shows or
-    /// without a folder that was removed. Files are asked for too on a new day when they stand
+    /// without a folder that was removed, and when the request of another section overtook this
+    /// one's. Files are asked for too on a new day when they stand
     /// under times or the text names a stretch of time, when the search was turned off while those
     /// of one time or one mass were listed, which both lead back to all times or to that stretch,
     /// and when files to go on with may be offered again.
@@ -1051,9 +1052,10 @@ impl LauncherSection {
             true => is_new_index,
             false => ended || answers && self.asked.asks_files() && is_new_index,
         };
+        let is_overtaken = answers && self.asked.asks_files() && self.is_overtaken(cx);
         let is_offered = offer_changed && self.wants_recent();
         let is_without = changed && !self.tiles.iter().any(is_file);
-        if is_new || is_outdated || is_off || is_offered || is_without {
+        if is_new || is_overtaken || is_outdated || is_off || is_offered || is_without {
             self.ask_files(cx);
         }
         if had_mass && self.answer.mass.is_none() {
@@ -1066,6 +1068,14 @@ impl LauncherSection {
             self.lay_out();
         }
         line_changed || is_withdrawn
+    }
+
+    /// Whether the newest request for the files of a text gets no answer any more: a later one, of
+    /// another section, was answered. That section holds its answer, so the two do not take turns.
+    fn is_overtaken(&self, cx: &App) -> bool {
+        let newest = self.answer.newest;
+        self.answer.results.generation != newest
+            && self.model.read(cx).file_results().generation > newest
     }
 
     /// Whether the answer for the text lists no file and the folders were not looked at again for

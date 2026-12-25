@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::{self, JoinHandle};
@@ -123,6 +124,9 @@ struct Folder {
     state: FolderState,
     /// The user stopped its first reading and did not ask for another, whatever `state` shows.
     is_stopped: bool,
+    /// The user stopped a reading of it after the last [`Files::look_again`], which reads it no
+    /// more.
+    is_held_back: bool,
     /// What is walked for it, and whose part of the index it owns. It stays while the folder
     /// cannot be used, and while it is `SameAs` or `Inside` one that has no part yet.
     root: Option<Root>,
@@ -151,6 +155,7 @@ impl Folder {
             added,
             state: FolderState::Waiting,
             is_stopped: false,
+            is_held_back: false,
             root: None,
             real: PathBuf::new(),
             walked: None,
@@ -395,7 +400,14 @@ impl Drop for Worker {
                 folder.state = FolderState::NotAnswering;
             }
         }
+        let was_looking_again = inner.is_looking_again;
         self.0.wake(&mut inner);
+        let has_looked = was_looking_again && !inner.is_looking_again;
+        drop(inner);
+        if has_looked {
+            // The callback may panic again, and a panic that leaves `drop` now ends the app.
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| self.0.notify()));
+        }
     }
 }
 
@@ -663,6 +675,9 @@ impl Files {
         if inner.folders.is_empty() {
             return false;
         }
+        for folder in &mut inner.folders {
+            folder.is_held_back = false;
+        }
         inner.asked.get_or_insert(Ask::Again);
         inner.is_looking_again = true;
         self.wake(&mut inner);
@@ -694,7 +709,8 @@ impl Files {
 
     /// Stops the reading of this chosen folder, if it is `Waiting` or `Reading`. What was found so
     /// far is dropped. With files from an earlier time it is `Ready` again, else `Stopped`, and
-    /// then only [`Files::refresh_now`] reads it.
+    /// then only [`Files::refresh_now`] reads it. A [`Files::look_again`] from before does not read
+    /// it either.
     pub fn stop_reading(&self, chosen: &Path) {
         {
             let mut inner = lock(&self.inner);
@@ -706,6 +722,7 @@ impl Files {
                 return;
             }
             folder.is_stopped = folder.part(&index).is_none();
+            folder.is_held_back = true;
             folder.state = folder.state_alone(&index);
             inner.queue.retain(|queued| queued.chosen != chosen);
             if (inner.current.as_ref()).is_some_and(|current| current.chosen == chosen) {
@@ -1124,7 +1141,9 @@ impl Files {
             let is_queued = folder.state == FolderState::Ready
                 && queued.iter().any(|queued| queued.chosen == root.chosen);
             let is_due = is_queued || folder.is_due(&inner.index, room, now, fresh, quick);
-            if is_silent || !is_due {
+            let is_held_back =
+                ask == Ask::Again && folder.is_held_back && folder.state == FolderState::Ready;
+            if is_silent || is_held_back || !is_due {
                 continue;
             }
             if folder.state != FolderState::Ready {

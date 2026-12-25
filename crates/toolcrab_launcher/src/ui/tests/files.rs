@@ -13,7 +13,7 @@ use crate::service::file_key;
 use crate::service::files::find::{Between, MAX_HITS, MassKey, Only};
 use crate::service::files::recent::Reason;
 use crate::service::files::roots::FolderState;
-use crate::service::files::search::{RecentFile, RecentFiles};
+use crate::service::files::search::{RecentFile, RecentFiles, tests as search_tests};
 use crate::service::files::service::tests::{self as files_tests, FakeDisk};
 use crate::service::launcher::tests::{FileCall, PATIENCE, START, World, wait_for};
 use crate::ui::files::Part;
@@ -28,6 +28,7 @@ pub(super) struct FileRig {
 
 impl Drop for FileRig {
     fn drop(&mut self) {
+        search_tests::release(&self.search);
         self.search.stop();
         self.files.stop();
         self.disk.set(|world| {
@@ -1011,6 +1012,62 @@ fn a_file_that_a_quiet_reading_finds_is_listed_without_another_key(cx: &mut Test
     assert_eq!(rig.newest(), newest + 1, "asked once");
     assert!(rig.holds("contract.pdf"), "it came by itself");
     assert_eq!(rig.rig.line(), None);
+}
+
+#[gpui::test]
+fn two_drawn_sections_with_other_texts_both_get_their_files(cx: &mut TestAppContext) {
+    // The opening of the second window reads no slow folder, so it brings no index of its own.
+    let mut rig = FileRig::open_slow("launcher-files-overtaken", cx);
+    rig.make_newest("contract.pdf");
+    rig.refresh_folders();
+    rig.settle_disk();
+    rig.settle();
+    rig.list_under_files();
+    let (surface, window) = rig.open_window_too();
+    let other = window.read(|cx| surface.read(cx).section.clone());
+    rig.rig.window.update(|_, cx| {
+        other.update(cx, |view, cx| view.search_for("contract".into(), cx));
+    });
+    let read = |rig: &mut FileRig, view: &Entity<LauncherSection>| {
+        rig.rig.window.read(|cx| {
+            let view = view.read(cx);
+            let files = view.tiles.iter().filter(|tile| tile.group == Group::Files);
+            let files: Vec<String> = files.map(|tile| tile.title.clone()).collect();
+            (
+                view.answer.newest,
+                view.answer.is_for(&view.asked.name),
+                files,
+            )
+        })
+    };
+    let first = rig.rig.view.clone();
+    let all = |rig: &mut FileRig| [read(rig, &first), read(rig, &other)];
+    rig.wait("both answers", |rig| all(rig).iter().all(|view| view.1));
+    let newest = all(&mut rig).map(|view| view.0).into_iter().max().unwrap();
+
+    // Both ask at the new index, the later one before the earlier one is answered.
+    search_tests::hold_answer(&rig.search, newest + 1);
+    rig.make_newest("contract new.pdf");
+    rig.make_newest("Report new.txt");
+    rig.refresh_folders();
+    rig.wait("both have asked", |rig| {
+        all(rig).iter().all(|view| view.0 > newest)
+    });
+    search_tests::release(&rig.search);
+    rig.wait("both are answered", |rig| {
+        all(rig).iter().all(|view| view.1)
+    });
+    rig.settle();
+    let [
+        (first_asked, _, mut reports),
+        (other_asked, _, mut contracts),
+    ] = all(&mut rig);
+    reports.sort();
+    contracts.sort();
+    assert_eq!(reports, ["Report new.txt", REPORTS[0], REPORTS[1]]);
+    assert_eq!(contracts, ["contract new.pdf", "contract.pdf"]);
+    // One request of each for the index, and one more of the overtaken one.
+    assert_eq!(first_asked.max(other_asked), newest + 3);
 }
 
 #[gpui::test]
@@ -3960,15 +4017,8 @@ impl FileRig {
         self.rig.window.run_until_parked();
     }
 
-    /// Closes the window and shows a new section of the same model in another one, as the launcher
-    /// window does. No window is open between. Gives the old section: released later, that would
-    /// find the new window.
-    #[must_use]
-    fn open_another_window(&mut self) -> Entity<LauncherSection> {
-        self.rig.window.update(|window, _| window.remove_window());
-        self.rig.window.run_until_parked();
-        assert!(self.rig.window.read(|cx| cx.windows().is_empty()));
-
+    /// Another section on the same model, in a window of its own beside the first one.
+    fn open_window_too(&mut self) -> (Entity<Surface>, VisualTestContext) {
         let model = self.rig.model.clone();
         let mut shown_in = None;
         let handle = (self.rig.window).open_window(size(px(308.0), px(400.0)), |window, cx| {
@@ -3986,10 +4036,24 @@ impl FileRig {
             shown_in = Some(surface.clone());
             Root::new(surface, window, cx)
         });
-        self.rig.surface = shown_in.unwrap();
+        let window = VisualTestContext::from_window(handle.into(), &self.rig.window);
+        (shown_in.unwrap(), window)
+    }
+
+    /// Closes the window and shows a new section of the same model in another one, as the launcher
+    /// window does. No window is open between. Gives the old section: released later, that would
+    /// find the new window.
+    #[must_use]
+    fn open_another_window(&mut self) -> Entity<LauncherSection> {
+        self.rig.window.update(|window, _| window.remove_window());
+        self.rig.window.run_until_parked();
+        assert!(self.rig.window.read(|cx| cx.windows().is_empty()));
+
+        let (surface, window) = self.open_window_too();
+        self.rig.surface = surface;
         let view = (self.rig.window).read(|cx| self.rig.surface.read(cx).section.clone());
         let old = std::mem::replace(&mut self.rig.view, view);
-        self.rig.window = VisualTestContext::from_window(handle.into(), &self.rig.window);
+        self.rig.window = window;
         let view = self.rig.view.clone();
         self.rig.window.update(|window, cx| {
             window.activate_window();

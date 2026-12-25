@@ -663,6 +663,57 @@ fn the_end_of_a_second_look_is_told_also_when_nothing_was_due() {
 }
 
 #[test]
+fn a_second_look_asked_before_a_stop_does_not_read_the_stopped_folder() {
+    let rig = Rig::new("files-again-stopped", LONG, &["a/x"]);
+    rig.read(&["a"]);
+    rig.disk.set(|world| {
+        world.clock = JUST_READ.as_secs() + 1;
+        world.stuck_walks = vec!["a"];
+    });
+    rig.files.refresh_now();
+    rig.wait_standing("a");
+    assert!(rig.files.look_again());
+    rig.files.stop_reading(&rig.dir.join("a"));
+    rig.take_walks();
+    rig.disk.release();
+    rig.settle();
+    assert!(rig.take_walks().is_empty());
+    assert!(!rig.files.seen().is_looking_again);
+    assert_eq!(rig.states(), [Ready]);
+
+    // One asked after the stop does.
+    assert!(rig.files.look_again());
+    rig.settle();
+    assert_eq!(rig.take_walks(), ["a"]);
+}
+
+#[test]
+fn the_end_of_a_second_look_is_told_once_also_after_a_panic() {
+    for panics_always in [false, true] {
+        let rig = Rig::new("files-again-panic", LONG, &["a/x"]);
+        rig.read(&["a"]);
+        let (signals, ends) = (AtomicUsize::new(0), Arc::new(AtomicUsize::new(0)));
+        let (files, counted) = (Arc::downgrade(&rig.files), ends.clone());
+        rig.files.on_change(move || {
+            if thread::current().name() != Some("toolcrab-files") {
+                return;
+            }
+            let is_over = |files: Arc<Files>| !files.seen().is_looking_again;
+            if files.upgrade().is_some_and(is_over) {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+            // The first signal is that of the plan, while the look still runs.
+            let is_first = signals.fetch_add(1, Ordering::SeqCst) == 0;
+            assert!(!is_first && !panics_always, "on purpose");
+        });
+        assert!(rig.files.look_again());
+        wait_for("the end is told", || ends.load(Ordering::SeqCst) > 0);
+        rig.settle();
+        assert_eq!(ends.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
 fn a_refresh_of_a_ready_folder_does_not_show() {
     let rig = Rig::new("files-quiet", LONG, &["a/x"]);
     rig.read(&["a"]);

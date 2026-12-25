@@ -71,6 +71,15 @@ impl Probe {
     }
 }
 
+/// Lets no answer to the request `generation` be published until [`release`].
+pub(crate) fn hold_answer(search: &FileSearch, generation: u64) {
+    search.probe.hold(Stage::Found, generation);
+}
+
+pub(crate) fn release(search: &FileSearch) {
+    search.probe.release();
+}
+
 /// The date of the files of a [`Rig`].
 const DATE: u64 = 2_000_000_000;
 

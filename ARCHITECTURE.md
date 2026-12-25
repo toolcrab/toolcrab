@@ -647,8 +647,9 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   nothing matches. A file that is gone (`forget`) stays out until its folder has been read again. A
   section that is drawn asks again with each new index, for a text as for the files to go on with. It
   also asks again when a reading the user waits for ended, when a folder's first reading did while
-  others are still read, and when the state of the search changed while no file shows. A section that
-  is not drawn never asks: its request would replace that of the one the user sees.
+  others are still read, and when the state of the search changed while no file shows. It asks once
+  more when the request of another drawn section overtook its own, which then gets no answer. A
+  section that is not drawn never asks: its request would replace that of the one the user sees.
 - **Strip of times** (`ui/strip.rs`). Under Files with a text that asks for files, in every surface:
   one bar for each time with matches, from the counts of the answer, so also for a time without a
   row. The chosen time keeps its bar without a match. The height goes by the logarithm of the count.
@@ -718,7 +719,8 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   without another key. When a text finds no file, the section asks once per opening for a second
   look (`Files::look_again`): it also reads the well-read folders whose last reading is older than 10
   seconds, and until it ends the line that nothing matches is held back. A section that stays open
-  may ask again 5 minutes later, at the next text.
+  may ask again 5 minutes later, at the next text. A folder whose reading the user stops is not read
+  by a second look that was asked before the stop.
   Refresh, after the chips under Files and on the Settings page, reads all (`refresh_now`); the one
   after the chips spins and does nothing meanwhile. While a folder is in its first reading and
   nothing matches, Files says that the folders are being read.

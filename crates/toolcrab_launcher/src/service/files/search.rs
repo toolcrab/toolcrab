@@ -617,4 +617,4 @@ impl Drop for Worker {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
