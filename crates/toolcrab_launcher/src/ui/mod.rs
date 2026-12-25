@@ -552,6 +552,8 @@ pub struct LauncherSection {
     /// Whether the first file is to be selected when the answer for the time or mass that the user
     /// chose is there, as the user selected no other tile since.
     awaits_first_file: bool,
+    /// [`Rows::wheel_moves`] when the user chose it: a turn of the wheel after that stands.
+    wheel_moves: usize,
     /// The column of the last selected tile that had one: the arrows go on in it past the files.
     column: usize,
     rows: Rows<Row>,
@@ -705,6 +707,7 @@ impl LauncherSection {
             understood_focus: [cx.focus_handle(), cx.focus_handle()],
             bar_focus: Vec::new(),
             awaits_first_file: false,
+            wheel_moves: 0,
             strip_scroll: ScrollHandle::new(),
             focused_bar: None,
             focused_bar_index: None,
@@ -853,7 +856,11 @@ impl LauncherSection {
         self.lay_out();
         if self.awaits_first_file && self.answer.wanted().is_some() {
             self.awaits_first_file = !self.answer.is_for(&self.asked.name);
-            self.select_first_file();
+            let is_free = self.rows.wheel_moves() == self.wheel_moves;
+            if self.select_first_file() && is_free && self.show_first_file() {
+                // The apps above the files keep their rows but not their places on the screen.
+                self.guard.hold_every(cx.background_executor().now());
+            }
         }
     }
 
@@ -865,35 +872,50 @@ impl LauncherSection {
     }
 
     /// [`Self::sort`] for files the user narrowed to those of a time or a mass: among other matches
-    /// it selects the first of them, also when they come only with the answer, and shows it with
-    /// what stands above the files.
+    /// it selects the first of them and shows it. When they come only with the answer that is done
+    /// then, and the list keeps its place until it is there.
     fn sort_narrowed(&mut self, cx: &App) {
         if self.filter != Filter::All {
             return self.sort(cx);
         }
         self.order(cx);
         self.awaits_first_file = !self.answer.is_for(&self.asked.name);
-        if !self.select_first_file() {
-            self.rows.to_top();
+        self.wheel_moves = self.rows.wheel_moves();
+        if self.select_first_file() {
+            self.show_first_file();
         }
     }
 
-    /// Selects the first file and brings it into view, with the rows from the name of the files on
-    /// when they fit; false without a file.
+    /// Selects the first file; false without one.
     fn select_first_file(&mut self) -> bool {
         let Some(first) = self.tiles.iter().position(Tile::is_file) else {
             return false;
         };
         self.selected = first;
-        let rows = self.rows.keys();
-        let name = rows
-            .iter()
-            .position(|row| *row == Row::Heading(Group::Files));
-        if let (Some(name), Some(row)) = (name, logic::row_of(rows, first)) {
-            let height = logic::rows_height(&rows[name..=row], self.layout);
-            self.rows.show(name..=row, px(height));
-        }
         true
+    }
+
+    /// Brings the selected file into view: moves nothing while the rows from the strip of times to
+    /// it are there, else puts the name of the files at the top. True when it scrolled.
+    fn show_first_file(&self) -> bool {
+        let rows = self.rows.keys();
+        let place = |row| rows.iter().position(|other| *other == row);
+        let Some(name) = place(Row::Heading(Group::Files)) else {
+            return false;
+        };
+        let Some(file) = logic::row_of(rows, self.selected) else {
+            return false;
+        };
+        let start = place(Row::Strip).unwrap_or(name);
+        let last = rows.len() - 1;
+        let gap = |row: usize| match row == last {
+            true => 0.0,
+            false => logic::row_gap(&rows[row]),
+        };
+        let heights = rows.iter().enumerate();
+        let heights = heights.map(|(at, row)| logic::row_height(row, self.layout) + gap(at));
+        let heights: Vec<_> = heights.map(px).collect();
+        self.rows.show(start..=file, name, &heights, px(gap(file)))
     }
 
     /// [`Self::sort`] without the scrolling.
@@ -1549,6 +1571,7 @@ impl Render for LauncherSection {
             self.end_picture(Some(window), cx);
             self.picture.has_moved = false;
             self.end_old_drags(window, cx);
+            self.strip_to_start();
             self._hidden = Some(cx.observe_release(&shown, |this, _, cx| {
                 this.end_phrase(cx);
                 this.leave_picture(cx);

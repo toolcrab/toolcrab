@@ -1035,26 +1035,32 @@ pub fn rows(
     rows
 }
 
-/// The height of `rows` of `layout` in the list, without the gap under a last row of tiles, a file
-/// or what was understood.
-pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
-    let height: f32 = rows
-        .iter()
-        .map(|row| match row {
-            Row::Heading(_) | Row::FileHeading(_) => HEADING_HEIGHT,
-            Row::Understood => CHIP_HEIGHT + tokens::GAP,
-            Row::Strip => STRIP_HEIGHT,
-            Row::Tiles(_) => layout.tile_height() + TILE_GAP,
-            Row::File(_) => FILE_HEIGHT + TILE_GAP,
-            Row::State(_) => tokens::EMPTY_STATE_HEIGHT,
-            Row::Card { folders, lines } => card::height(*folders, *lines),
-        })
-        .sum();
-    match rows.last() {
-        Some(Row::Tiles(_) | Row::File(_)) => height - TILE_GAP,
-        Some(Row::Understood) => height - tokens::GAP,
-        _ => height,
+/// The height of `row` of `layout` in the list, without [`row_gap`].
+pub fn row_height(row: &Row, layout: Layout) -> f32 {
+    match row {
+        Row::Heading(_) | Row::FileHeading(_) => HEADING_HEIGHT,
+        Row::Understood => CHIP_HEIGHT,
+        Row::Strip => STRIP_HEIGHT,
+        Row::Tiles(_) => layout.tile_height(),
+        Row::File(_) => FILE_HEIGHT,
+        Row::State(_) => tokens::EMPTY_STATE_HEIGHT,
+        Row::Card { folders, lines } => card::height(*folders, *lines),
     }
+}
+
+/// The gap under `row`, which the last row of the list does not have.
+pub fn row_gap(row: &Row) -> f32 {
+    match row {
+        Row::Tiles(_) | Row::File(_) => TILE_GAP,
+        Row::Understood => tokens::GAP,
+        _ => 0.0,
+    }
+}
+
+/// The height of `rows` of `layout` in the list, without the gap under the last one.
+pub fn rows_height(rows: &[Row], layout: Layout) -> f32 {
+    let height = |row| row_height(row, layout) + row_gap(row);
+    rows.iter().map(height).sum::<f32>() - rows.last().map_or(0.0, row_gap)
 }
 
 /// The rows that chips of these `widths` take in `available` points, `gap` apart, when a chip

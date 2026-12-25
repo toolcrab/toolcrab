@@ -2963,6 +2963,205 @@ fn under_all_files_that_come_with_the_answer_are_selected_unless_the_user_moved(
     }
 }
 
+/// One app that matches "report" well, and 40 that match it weakly: they stand below the files.
+fn apps_below() -> Vec<(&'static str, &'static str)> {
+    let title = |number| -> &'static str { format!("Red pepper port {number}").leak() };
+    let weak = (10..50).map(|number| (title(number), title(number)));
+    [("good", "Reports")].into_iter().chain(weak).collect()
+}
+
+impl FileRig {
+    /// Lists all that matches "report" under All, in a window of this size: as many newer files as
+    /// an answer has, so none of `OF_2096` is held.
+    fn list_without_2096(&mut self, width: f32, height: f32) {
+        let window = size(px(width), px(height));
+        self.rig.window.simulate_resize(window);
+        for number in 0..MAX_HITS as u64 {
+            self.make_newer(&format!("Report {number}.txt"), number);
+        }
+        self.refresh_folders();
+        self.settle_disk();
+        self.set_days(1257);
+        self.rig.window.simulate_input("report");
+        self.wait("all", |rig| {
+            let files = rig.view(|view| view.tiles.iter().filter(|tile| tile.is_file()).count());
+            rig.is_answered(None) && files == MAX_HITS
+        });
+        self.settle();
+        self.rig.advance(OPEN_GUARD);
+    }
+
+    /// Turns the wheel over the row of the strip; `y` below 0 moves the list up.
+    fn wheel_over_strip(&mut self, x: f32, y: f32) {
+        let position = self.bounds(STRIP).expect("drawn").center();
+        self.rig.window.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+            ..Default::default()
+        });
+        self.redraw();
+    }
+
+    /// Asks for the files of `OF_2096` and holds the answer back.
+    fn narrow_held_back(&mut self) {
+        self.hold_back(Some(OF_2096), |view, window, cx| {
+            view.show_only(Some(OF_2096), window, cx)
+        });
+        self.redraw();
+        assert!(!self.view(|view| view.tiles.iter().any(Tile::is_file)));
+    }
+
+    fn strip_top(&mut self) -> Option<Pixels> {
+        self.redraw();
+        self.bounds(STRIP).map(|strip| strip.top())
+    }
+}
+
+#[gpui::test]
+fn under_all_a_bar_whose_first_file_is_in_view_moves_no_row(cx: &mut TestAppContext) {
+    for scrolled in [0.0, 20.0, 60.0] {
+        let name = format!("launcher-files-still-{scrolled}");
+        let shown = Presentation::Centre;
+        let mut rig = FileRig::open_as(&name, &apps_below(), true, false, shown, cx);
+        rig.rig.window.simulate_resize(size(px(616.0), px(450.0)));
+        rig.list_two_times();
+        rig.rig.click_chip(Filter::All);
+        rig.wait("all", |rig| {
+            rig.is_answered(None) && rig.titles().len() == 44
+        });
+        rig.settle();
+        rig.rig.advance(OPEN_GUARD);
+        let at_top = rig.strip_top().expect("drawn");
+        rig.wheel_over_strip(0.0, -scrolled);
+        let before = rig.strip_top();
+        assert_eq!(before, Some(at_top - px(scrolled)));
+        rig.click_drawn(bar_id(OF_2096, ""));
+        assert_eq!(rig.strip_top(), before, "{scrolled}: the click");
+        rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
+        assert_eq!(rig.strip_top(), before, "{scrolled}: the answer");
+        assert_eq!(rig.selected(), REPORTS[0]);
+        assert!(rig.drawn(REPORTS[0], "").is_some());
+    }
+}
+
+#[gpui::test]
+fn under_all_a_time_without_a_held_file_moves_the_list_at_most_once(cx: &mut TestAppContext) {
+    for (height, moves) in [(450.0, false), (250.0, true)] {
+        let name = format!("launcher-files-once-{height}");
+        let shown = Presentation::Centre;
+        let mut rig = FileRig::open_as(&name, &apps_below(), true, false, shown, cx);
+        rig.list_without_2096(616.0, height);
+        rig.wheel_over_strip(0.0, -20.0);
+        let before = rig.strip_top();
+        rig.narrow_held_back();
+        assert_eq!(rig.strip_top(), before, "{height}: the click");
+        rig.let_through();
+        let after = rig.strip_top();
+        assert_eq!(after != before, moves, "{height}: the answer");
+        assert_shown_selected_below_strip(&mut rig, REPORTS[0]);
+        rig.settle();
+        assert_eq!(rig.strip_top(), after, "{height}: once");
+    }
+}
+
+/// Checks that `file` is selected and in view, and the strip above it.
+#[track_caller]
+fn assert_shown_selected_below_strip(rig: &mut FileRig, file: &str) {
+    assert_eq!(rig.selected(), file);
+    let strip = rig.bounds(STRIP).expect("drawn");
+    let file = rig.drawn(file, "").expect("drawn");
+    let bottom = rig
+        .rig
+        .window
+        .update(|window, _| window.viewport_size().height);
+    assert!(file.top() >= strip.bottom() && file.bottom() <= bottom);
+}
+
+#[gpui::test]
+fn under_all_a_surface_that_grows_with_the_answer_shows_the_name_and_the_strip(
+    cx: &mut TestAppContext,
+) {
+    const MOST: f32 = 400.0;
+    let mut rig = FileRig::open("launcher-files-grows", &FEW_APPS[2..], true, false, cx);
+    for number in 1..20 {
+        rig.make_at(
+            &format!("Report b{number}.txt"),
+            3_999_999_000 - 60 * number,
+        );
+    }
+    rig.list_without_2096(308.0, MOST);
+    let fit = |rig: &mut FileRig| {
+        let height = rig.view(|view| view.height()).min(MOST);
+        rig.rig.window.simulate_resize(size(px(308.0), px(height)));
+        rig.redraw();
+        height
+    };
+    rig.narrow_held_back();
+    assert!(fit(&mut rig) < MOST);
+    rig.let_through();
+    assert_eq!(fit(&mut rig), MOST);
+    assert_shown_selected(&mut rig, REPORTS[0]);
+}
+
+#[gpui::test]
+fn under_all_a_turn_of_the_wheel_before_the_answer_is_kept(cx: &mut TestAppContext) {
+    let shown = Presentation::Centre;
+    let mut rig = FileRig::open_as("launcher-files-turn", &apps_below(), true, false, shown, cx);
+    rig.list_without_2096(616.0, 250.0);
+    let before = rig.strip_top().expect("drawn");
+    rig.narrow_held_back();
+    rig.wheel_over_strip(0.0, -10.0);
+    assert_eq!(rig.strip_top(), Some(before - px(10.0)));
+    rig.let_through();
+    assert_eq!(rig.strip_top(), Some(before - px(10.0)));
+    assert_eq!(rig.selected(), REPORTS[0]);
+}
+
+#[gpui::test]
+fn a_new_opening_has_the_strip_at_its_start(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-strip-opening", &FEW_APPS, true, false, cx);
+    rig.rig.window.simulate_resize(size(px(616.0), px(500.0)));
+    rig.make_in_years(2070..2096);
+    rig.list_many_times(28);
+    rig.rig.click_chip(Filter::All);
+    rig.wait("all", |rig| {
+        rig.is_answered(None) && rig.titles().len() == 31
+    });
+    rig.settle();
+    let bar = bar_id(rig.bars()[0].period, "");
+    let start = rig.bounds(bar);
+    rig.wheel_over_strip(-90.0, 0.0);
+    assert_ne!(rig.bounds(bar), start);
+    rig.rig.reopen();
+    rig.wait("all", |rig| rig.is_answered(None));
+    rig.redraw();
+    assert_eq!(rig.bounds(bar), start);
+}
+
+#[gpui::test]
+fn under_all_an_answer_that_moves_the_list_holds_the_apps(cx: &mut TestAppContext) {
+    let shown = Presentation::Centre;
+    let mut rig = FileRig::open_as("launcher-files-moved", &many_apps(), true, false, shown, cx);
+    rig.list_without_2096(616.0, 450.0);
+    rig.rig.keys(&["down"; 40].join(" "));
+    rig.narrow_held_back();
+    rig.rig.advance(OPEN_GUARD);
+    let app_at = |rig: &mut FileRig, at: Point<Pixels>| {
+        rig.titles().into_iter().find(|title| {
+            let id = format!("launcher-Matches-{title}").leak();
+            rig.bounds(id).is_some_and(|app| app.contains(&at))
+        })
+    };
+    let aimed = gpui::point(px(300.0), px(150.0));
+    let before = app_at(&mut rig, aimed).expect("an app");
+    rig.let_through();
+    rig.redraw();
+    let after = app_at(&mut rig, aimed).expect("an app");
+    assert_ne!(after, before, "the list moved");
+    rig.click_at(aimed);
+    assert!(rig.rig.launched().is_empty());
+}
+
 #[gpui::test]
 fn under_all_the_wheel_over_the_strip_moves_the_list_or_the_bars(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-strip-wheel", &FEW_APPS, true, false, cx);

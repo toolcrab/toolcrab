@@ -669,13 +669,17 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   height goes by the logarithm of the count. A bar does what the heading of its time does
   (`show_only`); the chosen one leads back to all times, or to the whole range that a phrase names.
   The strip scrolls by itself only to a bar that got the keyboard or was chosen, and to its start
-  with a new text or filter. It stays when the keyboard leaves a bar: a press takes the keyboard to
-  the field, and a bar that moved before the release would lose the click. As a row it leaves a
-  vertical turn of the wheel to the list. The list keeps one row built for the keyboard, that of a
-  heading, of the strip or of what was understood (`follow_row_focus`).
+  with a new text or filter or a new opening. It stays when the keyboard leaves a bar: a press takes
+  the keyboard to the field, and a bar that moved before the release would lose the click. As a row
+  it leaves a vertical turn of the wheel to the list. The list keeps one row built for the keyboard,
+  that of a heading, of the strip or of what was understood (`follow_row_focus`).
 - **The selection after narrowing.** Under All a bar, a heading of a time or a mass selects the first
-  of its files and shows it with the rows above the files (`sort_narrowed`), also when the files
-  come only with the answer, unless the user moved the selection before. A way back goes to the top.
+  of its files (`sort_narrowed`), also when the files come only with the answer, unless the user
+  moved the selection before. The list does not move while the rows from the strip to that file are
+  in view (`Rows::show`, by the heights of the rows, as gpui has measured none right after a
+  change); else the name Files goes to the top. Without a file the list keeps its place until the
+  answer. That then scrolls once, unless the user turned the wheel since, and holds every tile, as
+  other apps come under the pointer. A way back goes to the top.
 - **Room of the strip and the pane** (`has_strip`, `has_pane`). The filter, the text (for the
   strip), the surface (for the pane) and whether the search is on decide it, never what an answer
   holds or which file is selected. The row of what was understood has its room by the filter, the

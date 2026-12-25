@@ -5,7 +5,7 @@
 //! them with gpui's [`list`]. Inside another scroll area the wheel moves the list while it can
 //! move and the area around it after that, as [`crate::scroll::ChainScroll`] does for a div.
 
-use crate::scroll::hand_off_wheel;
+use crate::scroll::{WheelArea, hand_off_wheel};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FocusHandle, FollowMode, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, List, ListAlignment, ListOffset,
@@ -16,6 +16,50 @@ use std::{cell::Cell, mem, ops::RangeInclusive, rc::Rc};
 
 /// Built beyond each end of the view, so rows do not pop in while scrolling.
 const OVERDRAW: Pixels = px(200.);
+
+/// What a row may lack to be in view: sums of heights are not exact.
+const SLACK: Pixels = px(0.5);
+
+/// Whether `rows` without the `space` after the last one are in a view `view` tall, of a list with
+/// rows of these `heights` scrolled to `top`. A place past the end counts as the end, where gpui
+/// puts it when it draws the list.
+fn is_in_view(
+    rows: RangeInclusive<usize>,
+    heights: &[Pixels],
+    space: Pixels,
+    top: ListOffset,
+    view: Pixels,
+) -> bool {
+    let above = |row: usize| {
+        let rows = heights.iter().take(row);
+        rows.fold(px(0.), |sum, height| sum + *height)
+    };
+    let end = (above(heights.len()) - view).max(px(0.));
+    let top = (above(top.item_ix) + top.offset_in_item).min(end);
+    let bottom = above(*rows.end() + 1) - space;
+    above(*rows.start()) + SLACK >= top && bottom <= top + view + SLACK
+}
+
+/// A list as the wheel sees it: counts the turns that move it.
+struct CountedWheel {
+    list: ListState,
+    moves: Rc<Cell<usize>>,
+}
+
+impl WheelArea for CountedWheel {
+    fn scroll_y(&self) -> Pixels {
+        self.list.scroll_y()
+    }
+
+    fn max_scroll_y(&self) -> Pixels {
+        self.list.max_scroll_y()
+    }
+
+    fn set_scroll_y(&self, y: Pixels) {
+        self.moves.set(self.moves.get() + 1);
+        self.list.set_scroll_y(y);
+    }
+}
 
 /// The state of a virtual list, kept on the view across frames.
 ///
@@ -30,6 +74,7 @@ pub struct Rows<K> {
     hinted_width: Rc<Cell<Option<Pixels>>>,
     /// The row kept built while it holds the focus ([`Rows::keep_focused`]).
     focused: Option<(usize, FocusHandle)>,
+    wheel_moves: Rc<Cell<usize>>,
 }
 
 impl<K: PartialEq> Rows<K> {
@@ -42,6 +87,7 @@ impl<K: PartialEq> Rows<K> {
             keys: Vec::new(),
             hinted_width: Rc::default(),
             focused: None,
+            wheel_moves: Rc::default(),
         }
     }
 
@@ -181,27 +227,33 @@ impl<K: PartialEq> Rows<K> {
         self.state.scroll_to_reveal_item(ix);
     }
 
-    /// Shows `rows`, which are `height` tall in all: moves nothing while they are in view, else puts
-    /// the first at the top, or the last when they do not fit. Unlike [`Rows::reveal`] exact also
-    /// for rows not built yet. Redraw the view after it.
-    pub fn show(&self, rows: RangeInclusive<usize>, height: Pixels) {
-        let view = self.state.viewport_bounds();
-        let item_ix = match height <= view.size.height {
-            true => *rows.start(),
-            false => *rows.end(),
-        };
-        let is_in_view = self
-            .state
-            .bounds_for_item(*rows.start())
-            .is_some_and(|first| {
-                first.top() >= view.top() && first.top() + height <= view.bottom()
-            });
-        if !is_in_view {
-            self.state.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: px(0.),
-            });
+    /// Shows `rows`: moves nothing while they are in view where the list stands now, else puts row
+    /// `first` at the top, also when they do not fit under it; true when it scrolled. Unlike
+    /// [`Rows::reveal`] exact also for rows not built yet: `heights` has the height of each row of
+    /// the list, the space after it included, and `space` is the one after the last of `rows`.
+    /// Redraw the view after it.
+    pub fn show(
+        &self,
+        rows: RangeInclusive<usize>,
+        first: usize,
+        heights: &[Pixels],
+        space: Pixels,
+    ) -> bool {
+        let top = self.state.logical_scroll_top();
+        let view = self.state.viewport_bounds().size.height;
+        if is_in_view(rows, heights, space, top, view) {
+            return false;
         }
+        self.state.scroll_to(ListOffset {
+            item_ix: first,
+            offset_in_item: px(0.),
+        });
+        true
+    }
+
+    /// How many turns of the wheel have moved the list so far.
+    pub fn wheel_moves(&self) -> usize {
+        self.wheel_moves.get()
     }
 
     /// Scrolls to the first row. Redraw the view after it.
@@ -226,6 +278,7 @@ impl<K: PartialEq> Rows<K> {
             state: self.state.clone(),
             row_height: self.row_height,
             hinted_width: self.hinted_width.clone(),
+            wheel_moves: self.wheel_moves.clone(),
             list: Some(list(self.state.clone(), render_row)),
             style: StyleRefinement::default(),
             scrollbar: false,
@@ -238,6 +291,7 @@ pub struct RowList {
     state: ListState,
     row_height: Pixels,
     hinted_width: Rc<Cell<Option<Pixels>>>,
+    wheel_moves: Rc<Cell<usize>>,
     list: Option<List>,
     style: StyleRefinement,
     scrollbar: bool,
@@ -330,7 +384,11 @@ impl Element for RowList {
         cx: &mut App,
     ) {
         child.paint(window, cx);
-        hand_off_wheel(self.state.clone(), hitbox.id, window);
+        let area = CountedWheel {
+            list: self.state.clone(),
+            moves: self.wheel_moves.clone(),
+        };
+        hand_off_wheel(area, hitbox.id, window);
     }
 }
 
@@ -764,6 +822,55 @@ mod tests {
         let (view, cx) = nested(cx, MANY, false, false);
         wheel_at(cx, 90.0, -1.0, true);
         assert_eq!(positions(cx, &view).0, 0.0);
+    }
+
+    #[test]
+    fn rows_are_in_view_by_their_heights_and_the_place_of_the_list() {
+        // Rows 3 to 5 of ten: from 45 to 85, with 5 more of space below.
+        let is_in_view = |top, view| is_in_view(3..=5, &[px(ROW); 10], px(5.0), top, px(view));
+        for (top, view, expected) in [
+            (at(0, 0.0), 85.0, true),
+            (at(0, 0.0), 84.0, false),
+            (at(1, 10.0), 60.0, true),
+            (at(3, 0.0), 40.0, true),
+            (at(3, 1.0), 60.0, false),
+            (at(3, 0.0), 39.0, false),
+            (at(0, 0.0), 0.0, false),
+            // Past the end, so at the end: all ten rows are 150 tall.
+            (at(9, 0.0), 120.0, true),
+            (at(9, 0.0), 500.0, true),
+            (at(9, 0.0), 100.0, false),
+        ] {
+            assert_eq!(is_in_view(top, view), expected, "{top:?} in {view}");
+        }
+    }
+
+    #[gpui::test]
+    fn show_moves_only_rows_out_of_view_and_puts_the_first_at_the_top(cx: &mut TestAppContext) {
+        // The view is 50 tall.
+        let (view, cx) = nested(cx, 100, false, true);
+        for (from, rows, expected) in [
+            (at(10, 0.0), 11..=12, None),
+            (at(10, 0.0), 12..=14, Some(at(12, 0.0))),
+            (at(10, 0.0), 8..=9, Some(at(8, 0.0))),
+            (at(10, 0.0), 11..=30, Some(at(11, 0.0))),
+        ] {
+            let (has_moved, top) = cx.update(|_, cx| {
+                view.update(cx, |view, _| {
+                    view.rows.state.scroll_to(from);
+                    // A change makes gpui forget what it measured.
+                    let mut keys = view.rows.keys().to_vec();
+                    keys.push(1000 + keys.len() as u64);
+                    view.rows.sync(keys);
+                    let heights = vec![px(ROW); view.rows.len()];
+                    let first = *rows.start();
+                    let has_moved = view.rows.show(rows.clone(), first, &heights, px(0.0));
+                    (has_moved, top(&view.rows))
+                })
+            });
+            assert_eq!(has_moved, expected.is_some(), "{rows:?}");
+            assert_eq!(top, expected.unwrap_or(from), "{rows:?}");
+        }
     }
 
     #[gpui::test]
