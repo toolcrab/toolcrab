@@ -1667,7 +1667,7 @@ impl Shared {
     /// Sets the gain, balance and equalizer of `app`'s tap, if it has one, from its current setting
     /// lowered by the ducking now; true when it has one. Without a volume or balance of the
     /// app's own an unrouted tap only lowers the app or plays an equalizer, so it is relative
-    /// (`TapMeter::relative`): the app keeps its own volume in the system mixer. Every gain
+    /// (`TapGain::relative`): the app keeps its own volume in the system mixer. Every gain
     /// write goes through here with the settings lock held (lock order: settings, then meters,
     /// then previous; the ramp last), so the last write always matches the last setting and a
     /// tap created meanwhile never keeps an older gain.
@@ -1678,8 +1678,7 @@ impl Shared {
             let gain = self.gain_now(app, &setting);
             let routed = lock(&self.routed_taps).contains(app);
             let relative = setting.keeps_own_volume() && !routed;
-            meter.set_level(gain, relative);
-            meter.set_balance(setting.balance_factor());
+            meter.set_level(gain, relative, setting.balance_factor());
             meter.set_equalizer(setting.equalizer_curve());
         }
         meter.is_some()
@@ -2604,7 +2603,7 @@ impl Controller {
             }
             log::info!("tap: {app}: input starved, rebuilding the tap");
             self.starved_rebuilt.insert(app.clone(), now);
-            let duck_only = meter.relative() && meter.equalizer().1.is_flat();
+            let duck_only = meter.level().relative && meter.equalizer().1.is_flat();
             self.rebuild(app, target, duck_only);
         }
     }

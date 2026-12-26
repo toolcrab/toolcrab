@@ -4,7 +4,7 @@
 //!
 //! A volume tap sets each stream's volume to the tap's gain and balance: the gain is a linear
 //! factor on the samples, as on macOS, so it becomes the cubic PulseAudio volume
-//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB); a relative tap (`TapMeter::relative`) scales the
+//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB); a relative tap (`TapGain::relative`) scales the
 //! volume the stream had before by `cbrt(gain)` instead, and a volume changed from outside
 //! meanwhile becomes the one before (`Worker::rebase`). A tap keeps its streams on its output
 //! device, moving them there (and back there when the server moves them, as on a new default). When
@@ -323,8 +323,8 @@ struct Worker {
 impl Worker {
     /// The gain, the balance and whether the tap is relative.
     fn settings(&self) -> (f32, f32, bool) {
-        let (gain, relative) = self.meter.level();
-        (gain, self.meter.balance(), relative)
+        let level = self.meter.level();
+        (level.gain, level.balance, level.relative)
     }
 
     fn since_change(&self) -> Option<Duration> {
@@ -706,7 +706,8 @@ fn start(
 ) -> Result<Box<dyn VolumeTap>, TapError> {
     hub.recover();
     let meter = Arc::new(TapMeter::new(gain));
-    meter.set_level(gain, relative);
+    meter.set_level(gain, relative, 0.0);
+    let level = meter.level();
     meter.set_sample_rate(super::meter::RATE as f32);
     let mut worker = Worker {
         hub: hub.clone(),
@@ -720,7 +721,7 @@ fn start(
         meter: meter.clone(),
         streams: BTreeMap::new(),
         output_index: None,
-        applied: (meter.gain().to_bits(), meter.balance().to_bits(), relative),
+        applied: (level.gain.to_bits(), level.balance.to_bits(), relative),
         changed_at: None,
         recheck: false,
     };
@@ -765,7 +766,7 @@ fn start(
 }
 
 /// Starts a volume tap on `pids` towards the sink `output`, at `gain`; `relative` as
-/// `TapMeter::relative` from the start.
+/// `TapGain::relative` from the start.
 pub fn start_volume(
     hub: &Arc<Hub>,
     pids: &[crate::Pid],

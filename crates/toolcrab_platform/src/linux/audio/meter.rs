@@ -77,7 +77,7 @@ pub fn samples(bytes: &[u8], carry: &mut Option<u8>, out: &mut Vec<f32>) {
 pub fn measure(meter: &TapMeter, chunk: &[f32], hears: Hears, keeps: bool, now: Instant) {
     let peak = crate::audio::peak_of(chunk);
     let peak_in = match hears {
-        Hears::AfterGain => crate::input_peak(peak, meter.gain()),
+        Hears::AfterGain => crate::input_peak(peak, meter.level().gain),
         Hears::AsIs => peak,
     };
     if keeps {
@@ -231,7 +231,7 @@ mod tests {
         measure(&meter, &[0.1, -0.25, 0.2], Hears::AfterGain, false, now);
         let levels = meter.take_levels();
         assert_eq!((levels.input_peak, levels.output_peak), (0.5, 0.25));
-        meter.set_level(0.0, false);
+        meter.set_level(0.0, false, 0.0);
         measure(&meter, &[-1.0], Hears::AfterGain, false, now);
         assert_eq!(meter.take_levels().input_peak, 1.0, "no division by zero");
         measure(&meter, &[-1.0], Hears::AsIs, false, now);

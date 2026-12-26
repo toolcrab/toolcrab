@@ -1262,24 +1262,24 @@ mod tests {
     #[test]
     fn a_curve_that_goes_flat_ends_the_boost_up_to_100_and_keeps_it_above() {
         let meter = TapMeter::new(1.0);
-        let boosts = || boosted(meter.gain(), &meter.equalizer().1, true);
+        let boosts = || boosted(meter.level().gain, &meter.equalizer().1, true);
         assert!(!boosts());
         meter.set_equalizer(rock());
         assert!(boosts());
-        assert_eq!(held_volume(meter.gain(), boosts(), true), Some(QUIET));
+        assert_eq!(held_volume(meter.level().gain, boosts(), true), Some(QUIET));
         meter.set_equalizer(EqGains::flat().into());
         assert!(!boosts());
         assert_eq!(
-            held_volume(meter.gain(), boosts(), true),
+            held_volume(meter.level().gain, boosts(), true),
             Some(1.0),
             "its own sound again, as loud as the copy was"
         );
-        meter.set_level(1.01, false);
+        meter.set_level(1.01, false, 0.0);
         meter.set_equalizer(rock());
         assert!(boosts());
         meter.set_equalizer(EqCurve::flat());
         assert!(boosts(), "above 100 % the copy stays");
-        meter.set_level(1.0, false);
+        meter.set_level(1.0, false, 0.0);
         assert!(!boosts());
     }
 

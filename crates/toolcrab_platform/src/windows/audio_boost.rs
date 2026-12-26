@@ -635,14 +635,14 @@ fn play(
     // SAFETY: a live render client.
     let queued = unsafe { render.client.GetCurrentPadding() }?;
     let hushed = render.level.hush.hushes(&CHANGED, captured);
-    let (wanted, relative) = meter.level();
+    let level = meter.level();
     let session = replay.session(captured);
     let fits = model::fits_session(session, peak, hushed);
     // On the app's own sound, as `filter` hands it over.
     let gain = if fits {
         // The block is heard after the frames already queued.
         let mixed = clock() + u64::from(queued) * 10_000_000 / u64::from(RATE);
-        let gain = model::heard_gain(wanted, relative, render.level.own());
+        let gain = model::heard_gain(level.gain, level.relative, render.level.own());
         replay.factor(gain, captured, mixed, peak) * session
     } else {
         0.0
@@ -659,7 +659,7 @@ fn play(
         let target = unsafe { render.render.GetBuffer(frames) }? as *mut f32;
         // SAFETY: the buffer holds `frames` frames of the float stereo format asked for.
         let target = unsafe { std::slice::from_raw_parts_mut(target, frames as usize * CHANNELS) };
-        let gains = ChannelGains::new(gain, meter.balance(), CHANNELS);
+        let gains = ChannelGains::new(gain, level.balance, CHANNELS);
         let mix = render
             .glide
             .mix(sound, CHANNELS, gains, fits, frames as usize, RATE as f32);
@@ -676,7 +676,7 @@ fn play(
         }
     }
     let peak_in = if session > 0.0 { peak / session } else { 0.0 };
-    let peak_in = model::heard_gain(peak_in, relative, render.level.own());
+    let peak_in = model::heard_gain(peak_in, level.relative, render.level.own());
     meter.record(peak_in, peak_out, now);
     meter.keep_samples(sound, CHANNELS, gain, now);
     Ok(())

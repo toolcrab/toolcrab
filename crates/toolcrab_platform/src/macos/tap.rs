@@ -857,8 +857,9 @@ unsafe fn copy_with_gain(
         .map(|buffer| buffer.mDataByteSize as usize / size_of::<f32>() / channels_of(buffer))
         .max()
         .unwrap_or(0);
-    let gain = if closing { 0.0 } else { meter.gain() };
-    let gains = ChannelGains::new(gain, meter.balance(), device_channels);
+    let level = meter.level();
+    let gain = if closing { 0.0 } else { level.gain };
+    let gains = ChannelGains::new(gain, level.balance, device_channels);
     let now = Instant::now();
     glide.mark(&glide.first_io, now);
     let span = if state == FRESH || closing {
@@ -895,7 +896,7 @@ unsafe fn copy_with_gain(
         Some(equalizer) => equalizer.filter(source, in_channels, meter),
         None => (source, false),
     };
-    meter.keep_samples(source, in_channels, meter.gain(), now);
+    meter.keep_samples(source, in_channels, level.gain, now);
     let mix = Mixdown::gliding(
         source,
         in_channels,
@@ -1181,7 +1182,7 @@ mod tests {
         };
         assert_eq!(cycle(1.3), [1.3; 8], "the app's own overs pass at unity");
         assert_eq!(cycle(0.5), [0.5; 8]);
-        meter.set_level(2.0, false);
+        meter.set_level(2.0, false, 0.0);
         assert!(cycle(0.8).iter().all(|s| s.abs() <= 1.0));
         let counters = meter.counters();
         assert_eq!((counters.hot, counters.limited, counters.gaps), (1, 1, 0));
@@ -1276,7 +1277,7 @@ mod tests {
         let first = cycle();
         assert_eq!(first, [APP / 4.0, APP / 2.0, APP * 0.75, APP], "a fade in");
         assert_eq!(cycle(), [APP; 4], "then steady");
-        meter.set_level(0.5, false);
+        meter.set_level(0.5, false, 0.0);
         let lowered = cycle();
         assert!(
             lowered.windows(2).all(|pair| pair[0] > pair[1]),
@@ -1399,7 +1400,7 @@ mod tests {
             "in"
         );
         assert_eq!(glide.state.load(Ordering::Relaxed), OPEN);
-        meter.set_level(0.5, false);
+        meter.set_level(0.5, false, 0.0);
         let lowered = cycle();
         assert!(lowered[..4].iter().all(|&level| level > 0.5), "{lowered:?}");
         assert_eq!(lowered[7], 0.5, "a gain change spans the buffer");

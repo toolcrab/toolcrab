@@ -69,7 +69,7 @@ use super::session_model::{
 };
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
-    TapError, TapMeter, VolumeTap, peak_of,
+    TapError, TapGain, TapMeter, VolumeTap, peak_of,
 };
 use crate::equalizer::EqCurve;
 use crate::{Capability, Support, Unsupported};
@@ -972,7 +972,7 @@ struct Hold {
 impl Hold {
     /// Whether it is a volume tap whose gain or equalizer asks for a boost that `can_boost`.
     fn wants_boost(&self, can_boost: bool) -> bool {
-        let (gain, relative) = self.meter.level();
+        let TapGain { gain, relative, .. } = self.meter.level();
         let gain = sessions::heard_gain(gain, relative, self.own);
         self.volume && sessions::boosted(gain, &self.meter.equalizer().1, can_boost)
     }
@@ -1676,8 +1676,11 @@ impl State {
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
-        let (gain, relative) = hold.meter.level();
-        let balance = hold.meter.balance();
+        let TapGain {
+            gain,
+            relative,
+            balance,
+        } = hold.meter.level();
         let retry_wait = hold.boost_retry_at.is_some_and(|at| now < at);
         let dead = hold
             .boost
@@ -2081,7 +2084,7 @@ impl State {
                     continue;
                 };
                 let volume = if hold.volume {
-                    sessions::session_volume(hold.meter.gain(), false)
+                    sessions::session_volume(hold.meter.level().gain, false)
                 } else {
                     1.0
                 };
@@ -2129,7 +2132,7 @@ impl State {
         self.next_id += 1;
         let id = self.next_id;
         let meter = Arc::new(TapMeter::new(gain));
-        meter.set_level(gain, relative);
+        meter.set_level(gain, relative, 0.0);
         meter.set_equalizer(equalizer);
         let hush = Hush::new(
             &pids,

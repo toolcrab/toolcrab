@@ -1115,11 +1115,10 @@ mod tests {
             .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         let meter = tap.meter();
-        meter.set_level(2.0, false);
+        meter.set_level(2.0, false, 0.0);
         wait_for_setter(&fake, "set-sink-input-volume 80 82570 82570");
         wait_for_setter(&fake, "set-sink-input-volume 81 82570");
-        meter.set_level(1.0, false);
-        meter.set_balance(1.0);
+        meter.set_level(1.0, false, 1.0);
         wait_for_setter(&fake, "set-sink-input-volume 80 0 65536");
         wait_for_setter(&fake, "set-sink-input-volume 81 65536");
         let before = fake.setters().len();
@@ -1147,11 +1146,11 @@ mod tests {
             "half of each stream's own volume, never 100 % first"
         );
         let meter = tap.meter();
-        assert!(meter.relative());
-        meter.set_level(0.125, false);
+        assert!(meter.level().relative);
+        meter.set_level(0.125, false, 0.0);
         wait_for_setter(&fake, "set-sink-input-volume 80 32768 32768");
         wait_for_setter(&fake, "set-sink-input-volume 81 32768");
-        meter.set_level(1.0, true);
+        meter.set_level(1.0, true, 0.0);
         wait_for_setter(&fake, "set-sink-input-volume 81 50000");
         wait_for_setter(&fake, "set-sink-input-volume 80 65536 60000");
         drop(tap);
@@ -1272,7 +1271,7 @@ mod tests {
         });
         for step in 1..=12 {
             for tap in &taps {
-                tap.meter().set_level(1.0 - step as f32 * 0.07, true);
+                tap.meter().set_level(1.0 - step as f32 * 0.07, true, 0.0);
             }
             thread::sleep(Duration::from_millis(25));
         }

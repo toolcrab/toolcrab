@@ -1126,7 +1126,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .taps
                 .iter()
-                .map(|(pids, meter, _)| (pids.clone(), round(meter.gain())))
+                .map(|(pids, meter, _)| (pids.clone(), round(meter.level().gain)))
                 .collect()
         }
 
@@ -1134,7 +1134,7 @@ pub(crate) mod tests {
         fn relative_on(&self, pids: &[u32]) -> Option<bool> {
             let state = self.0.lock().unwrap();
             let tap = state.taps.iter().find(|(on, _, _)| on == pids);
-            tap.map(|(_, meter, _)| meter.relative())
+            tap.map(|(_, meter, _)| meter.level().relative)
         }
 
         /// Live taps as (pids, device they play to).
@@ -1244,7 +1244,10 @@ pub(crate) mod tests {
             state
                 .taps
                 .iter()
-                .map(|(pids, meter, _)| (pids.clone(), round(meter.gain()), round(meter.balance())))
+                .map(|(pids, meter, _)| {
+                    let level = meter.level();
+                    (pids.clone(), round(level.gain), round(level.balance))
+                })
                 .collect()
         }
 
@@ -1332,7 +1335,7 @@ pub(crate) mod tests {
             output: &str,
         ) -> Result<Box<dyn VolumeTap>, TapError> {
             let tap = self.start_tap(pids, gain, equalizer, output)?;
-            tap.meter().set_level(gain, true);
+            tap.meter().set_level(gain, true, 0.0);
             self.0.lock().unwrap().started_relative.push(raw(pids));
             Ok(tap)
         }

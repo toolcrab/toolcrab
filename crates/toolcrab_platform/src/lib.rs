@@ -64,7 +64,7 @@ pub use app_list::AppListing;
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
     BoostProblem, ChannelGains, DeviceFacts, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX,
-    OnAudioUpdate, OutputDevice, SampleFormat, TAP_FADE, TapCounters, TapError, TapLevels,
+    OnAudioUpdate, OutputDevice, SampleFormat, TAP_FADE, TapCounters, TapError, TapGain, TapLevels,
     TapMeter, Transport, VolumeTap, audible_within, balance_of_sides, bluetooth_address,
     checked_balance, clamp_volume, fade_frames, input_peak, is_listed_output, merge_burst,
     one_bluetooth_headset, peak_of_bytes, rebased_before, relative_level, sides_with_balance,
