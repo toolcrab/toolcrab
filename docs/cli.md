@@ -51,11 +51,12 @@ toolcrab launcher open com.apple.Safari            # open an app by its id (on m
 # Audio, timer, keep awake, dictation, read aloud, text, processes, Homebrew
 toolcrab audio set Music 50                        # play Music at half its volume
 toolcrab audio device-balance -20                  # move the output device's balance a little left
-toolcrab audio equalizer Music bass_boost          # more bass for Music (macOS; `flat` turns it off)
-toolcrab audio equalizer Music --bands 4,3,2,0,0,0,0,1,2,3  # Music's own curve, dB from 31 Hz up (macOS)
-toolcrab audio equalizer Music --points 100:3:1.0,2500:-4:2.0  # up to 10 points, each hz:db[:q[:kind]]; kind is peak, low_shelf or high_shelf (macOS)
-toolcrab audio equalizer Music default             # Music follows the master equalizer again (macOS)
-toolcrab audio master-equalizer rock               # every app without its own equalizer plays Rock (macOS)
+toolcrab audio equalizer Music bass_boost          # more bass for Music (`flat` turns it off)
+toolcrab audio equalizer Music --bands 4,3,2,0,0,0,0,1,2,3  # Music's own curve, dB from 31 Hz up
+toolcrab audio equalizer Music --points 100:3:1.0,2500:-4:2.0  # up to 10 points, each hz:db[:q[:kind]]; kind is peak, low_shelf or high_shelf
+toolcrab audio equalizer Music default             # Music follows the master equalizer again
+toolcrab settings set audio.master_equalizer_on true  # let the master equalizer play (off by default)
+toolcrab audio master-equalizer rock               # every app without its own equalizer plays Rock
 toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
 toolcrab timer pin 1                               # keep timer 1 in the list once it is done
 toolcrab awake on                                  # keep the computer awake
@@ -111,6 +112,28 @@ toolcrab update install                            # download it (or skip, later
 toolcrab update restart                            # quit and start the downloaded version
                                                    # (macOS: swaps the app bundle in place)
 ```
+
+### Equalizer commands
+
+`audio equalizer` and `audio master-equalizer` work on macOS 14.4 and later and on Windows from
+build 20348. Elsewhere, as on Linux, they answer that the command is not available.
+
+- `--points` takes up to 10 points: 20 to 20000 Hz, -12 to 12 dB in steps of 0.5, and `q`, the
+  width, from 0.3 to 6 (higher is narrower; a shelf goes up to 0.71). `--bands` and `--points`
+  cannot go together.
+- `audio master-equalizer` is refused while the setting `audio.master_equalizer_on` is off.
+- `audio list --json` gives for each app:
+  - `equalizer`: the app's own choice, or `default` while it follows the master.
+  - `equalizer_bands` and `equalizer_points`: what it plays. For an app that follows the master
+    they are the master's, or flat while the master does not reach the app.
+  - `equalizer_points_left_out`: points that are too high for the sample rate of the app's output,
+    so they are not played.
+  - `master_left_out`: `true` when the app follows the master, but the master leaves its sound as
+    it is, because the app does not play on the default output device.
+  - `reason`: why the app cannot be controlled, or why a part of its setting is not heard.
+- `audio status --json` shows the master as saved (`master_equalizer`, `master_equalizer_bands`,
+  `master_equalizer_points`), and whether it plays (`master_equalizer_on`). All four are `null`
+  where there is no equalizer.
 
 ### Settings from the CLI
 

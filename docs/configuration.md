@@ -206,6 +206,16 @@ allow_call_apps = false        # Zoom, Teams, FaceTime and other call apps can b
                                # break echo cancellation); off: never touched
 boost_above_100 = false        # Windows: allow per-app volume above 100 % (delays the app's
                                # sound by 20–40 ms; needs build 20348 or later)
+master_equalizer_on = false    # one equalizer for every app without its own (macOS 14.4,
+                               # Windows from build 20348). While it is not flat, Toolcrab
+                               # captures the sound of these apps and plays it again: the
+                               # sound can crackle under heavy load, and it can come a little
+                               # late (20–40 ms on Windows, where the volume mixer also shows
+                               # these apps at about 0 %). A line in the master's equalizer
+                               # row says so while it plays.
+                               # Off: the master's curve is kept but not played. When this
+                               # line is missing and a master that is not flat is saved from
+                               # an older version, Toolcrab turns it on at the start
 layout = "strips"              # the mixer in the island and the main window: "strips"
                                # (vertical faders side by side) or "rows" (one line per
                                # app); the tray panel always shows rows
@@ -213,13 +223,18 @@ strip_scroll_to_panel = true   # strips: selecting a strip scrolls to its panel 
                                # balance and the equalizer
                                # The equalizers are not in this file: they are kept in
                                # audio/volumes.json and set with audio.equalizer and
-                               # audio.master_equalizer (macOS only)
+                               # audio.master_equalizer (macOS 14.4, Windows from build
+                               # 20348; not on Linux)
                                # Per app: equalizer (a preset id, "custom" or "points";
                                # absent: follows the master), equalizer_custom (10 whole dB
                                # values) and equalizer_points (at most 10 of { hz, db, q,
                                # kind }). At the top the same for the master:
                                # master_equalizer, master_equalizer_custom and
                                # master_equalizer_points
+                               # The points of the equalizer's Points mode: hz 20 to 20000
+                               # (whole Hz), db -12 to 12 in steps of 0.5, q 0.3 to 6 (higher
+                               # is narrower; a shelf at most 0.71), kind "peak", "low_shelf"
+                               # or "high_shelf"
 
 [processes]
 agent_stop = false             # let MCP agents stop processes (processes.stop)

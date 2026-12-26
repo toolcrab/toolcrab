@@ -104,6 +104,28 @@ pre-release.
   the list shows, as after you chose all times. A click on either one puts its words in quotes in
   the search field, and they are searched in the names instead. You can type the quotes yourself:
   `"last week" pdf`. One word alone, such as `december`, is always a name.
+- Per-app audio (Windows): the equalizer for one app and the master equalizer now work on Windows
+  too, from build 20348 (Windows 11). While an equalizer is not flat, the app's sound comes 20–40 ms
+  late, and the Windows volume mixer shows the app at about 0 %. It does not play below 10 % volume,
+  for an app that plays on two devices at once, or for one whose sound comes from a helper process.
+- Per-app audio (macOS, Windows): a new equalizer mode, Points. Choose Points instead of Sliders in
+  an equalizer's row to get a graph with up to 10 points. Double-click an empty place, or press Add
+  point, to add one, and drag it to change its frequency (20 Hz to 20 kHz) and its gain (-12 to
+  +12 dB, in steps of 0.5 dB). A point is a peak, a low shelf or a high shelf, and you can set its
+  width. From the keyboard, Tab reaches a point, the arrows move it, Delete removes it, Enter goes
+  to its controls and Escape goes back to the point. Agents and the command line can use `points`
+  (`toolcrab audio equalizer Music --points 100:3,2500:-4:2`).
+- Per-app audio (macOS, Windows): when an equalizer or a volume above 100 % cannot play for an app,
+  the app's open equalizer row or panel says why, and a warning mark shows on its closed row or
+  strip. Before, the reason was only in a tooltip.
+
+### Changed
+
+- Per-app audio: the master equalizer is now a setting, Settings → Audio → Master equalizer, off by
+  default. The setting explains what it costs: while the master is not flat, Toolcrab captures the
+  sound of every app without its own equalizer and plays it again, so a short delay or a crackle is
+  possible. A line in the master's equalizer row says so while it plays. If you already use a master
+  equalizer that is not flat, it stays on after the update.
 
 ### Fixed
 
@@ -111,6 +133,18 @@ pre-release.
   slider in a browser no longer shows the buttons when no text was selected.
 - Tray icon: a click on it closes the open panel again after a mark (keep awake, a timer, a
   recording) appeared beside the icon. Before, the panel closed and opened again at once.
+- Per-app audio (Windows): an app boosted above 100 % that plays nothing no longer keeps the
+  computer from going to sleep. Toolcrab stops its copy of the sound after 10 seconds.
+- Per-app audio (Windows): a volume you set in the Windows mixer is no longer overwritten with an
+  older one when you change it while a boosted app plays nothing, or after Toolcrab ended
+  unexpectedly.
+- Per-app audio (Windows): two running copies of one program each get their own volume back.
+- Per-app audio (Windows): the sound of a boosted app no longer drops out when another app starts
+  to play or its volume changes.
+- Per-app audio: inside an open equalizer the mixer's keys (the arrows, M, R, Backspace) no longer
+  change the app's volume, mute it or select another app.
+- Per-app audio: a screen reader now says which app or device the mixer's sliders and buttons belong
+  to, and its press on an app's row or strip no longer moves the volume.
 
 ## [0.4.1] - 2026-12-19
 

@@ -1024,6 +1024,19 @@ columns stay straight. An absent optional control leaves no element and no gap. 
 the same on every OS and surface. Reference: `render_row` in
 `crates/toolcrab_clipboard/src/ui/mod.rs`.
 
+**The mixer's groups and keys** (`crates/toolcrab_audio/src/ui`). Rules to keep:
+
+- **Groups.** An app row, a strip, a master row, an open balance row and the strips' panel are
+  `Role::Group`, named by the app or device they belong to (`owner_group`), so their buttons keep
+  short names. A group that takes clicks (an app row, a strip) uses `pressable_owner_group`, which
+  answers an accessibility press itself: gpui would click the element's centre, where the volume
+  slider is.
+- **Keys.** A mixer key is bound with `mixer_key`, which also turns it off inside an equalizer
+  (`EQUALIZER_CONTEXT`): there a missed key must not change the volume or select another app.
+- **A held point** of the equalizer's graph counts from the plot at its press (`Held.plot` in
+  `graph_view.rs`), so a graph that moves under the mouse does not take the point along. A held
+  width slider is released instead when the graph's place or width changes.
+
 ## 7. Platform layer
 
 `toolcrab_platform` has a portable public API with no OS types and three backends
@@ -1080,7 +1093,7 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Media keys / per-app play | HID system event, needs Accessibility (`media.rs`); no per-app | MPRIS (`media.rs`) | media sessions, else `SendInput` (`media.rs`, `media_names.rs`) |
 | Devices, volume, mute | Core Audio HAL (`devices.rs`, `volume.rs`, `mute.rs`, `balance.rs`) | `pulse-native` (`audio.rs`, `audio/`) | COM worker thread (`audio.rs`) |
 | Per-app volume / meter taps | process taps, macOS 14.4+ (`tap.rs`) | `pulse-native`; changes given back at the end (`audio/restore.rs`) | session volume ≤ 100 %, boost above via process loopback (`audio_boost.rs`) |
-| Per-app equalizer (`app_equalizer`) | the volume tap plays through the portable `../equalizer.rs` (`tap.rs`) | absent | the copy of the boost plays through `../equalizer.rs` at any volume (`audio_boost.rs`, `ReplayFilter` in `session_model.rs`), build 20348+; limits in "Windows audio" below |
+| Per-app equalizer (`app_equalizer`) | the volume tap plays through the portable `../equalizer.rs` (`tap.rs`) | absent | the copy of the boost plays through `../equalizer.rs` from 10 % volume up (`audio_boost.rs`, `ReplayFilter` in `session_model.rs`), build 20348+; limits in "Windows audio" below |
 | App list and launch (`app_list`) | a scan of the application folders, `NSWorkspace` opens (`app_list.rs`, rules in `../app_list.rs`) | the desktop entries this desktop shows, `gio launch` (its exit status is awaited for up to 5 s), else the entry's `Exec` (`app_list.rs`, `apps.rs`) | the shell's `shell:AppsFolder` without its web links, documents, folders and uninstallers, ids are AUMIDs; `IApplicationActivationManager`, else the shell's open (`app_list.rs`, rules in `app_list_model.rs`) |
 | Colour pick | `NSColorSampler` (`color.rs`) | portal `PickColor` (`color.rs`) | own loupe with hooks (`color.rs`, rules in `loupe.rs`) |
 | Keep awake | `caffeinate -di -w <pid>` child (`awake.rs`) | portal Inhibit, else ScreenSaver (`awake.rs`) | power request (`awake.rs`) |
@@ -1138,11 +1151,40 @@ macOS.
   `<state>/audio/changed-sessions.json` and given back when the tap ends or the app next plays.
   The boost above 100 % plays a copy 20–40 ms late, so it sits behind the setting
   `audio.boost_above_100` (`delayed_boost`). An equalizer that is not flat plays through the
-  same copy at any volume above 0, without that setting. Limits of the copy: 20–40 ms late; the
-  Windows mixer shows about 0 % for the app; 48 kHz stereo; not for an app on two devices; not
-  when a child process of the app plays on its own; not on Windows 10. Where it cannot run, the
-  app plays at its volume (at most 100 %) without the equalizer. Pure rules:
+  same copy, without that setting, from a gain of 0.01 up (`REPLAY_FLOOR`, -40 dB, 10 % on the
+  slider): the app's own sound, lowered to 0.001 (`QUIET`), then stays at least 20 dB below the
+  copy. Under the floor the app plays directly, without the equalizer. Limits of the copy: 20–40 ms
+  late; the Windows mixer shows about 0 % for the app; 48 kHz stereo; not for an app on two
+  devices; not when a child process of the app plays on its own; not on Windows 10. Where it
+  cannot run, the app plays at its volume (at most 100 %) without the equalizer. Pure rules:
   `windows/audio_model.rs`, `windows/session_model.rs`.
+- **An app at 100 % keeps its own mixer volume.** At 100 %, not muted, centred and not sent to
+  another device (`Setting::keeps_own_volume`, `Shared::sync_gain`), a tap only lowers the app for
+  a dictation or plays an equalizer, so it is relative (`TapGain::relative`): its gain scales the
+  volume the app has in the system mixer (`relative_level`) instead of replacing it. On Windows the
+  copy then plays at that volume, and the floor above counts it too (`heard_gain`). At any other
+  setting the tap's gain replaces the mixer's volume. A macOS tap always scales the app's own sound.
+- **A Windows copy runs only while its app plays**, and `IDLE_HOLD` (10 s) longer, as Windows does
+  not go to sleep while an audio stream runs. An idle session waits at the volume it has without a
+  copy (`held_volume`). So the first moment after a longer silence is heard directly, without the
+  equalizer: until the capture runs and for 50 ms after the copy's first block (`LEAD`), at most
+  250 ms after the start of the copy (`MOST_LEAD`; longer while the copy is hushed). Only then is
+  the app lowered (`session_model::lowers`).
+- **The Windows ledger** (`changed-sessions.json`, `Ledger`) lists what each changed session had
+  before Toolcrab and, in the optional field `wrote`, the volumes Toolcrab left it at.
+  - `note` writes `wrote` once the taps' volumes have not changed for one second (`NOTE_SETTLE`);
+    `unnote` removes it before the next change. Without it the listed volume is given back whatever
+    is found. So after a crash within that second a volume the user set since is overwritten, but no
+    app stays lowered.
+  - For a listed session no tap holds (at the next start, or when the app plays again) `give_back`
+    puts back only what is still as Toolcrab left it (`same_volume`, half a percent). The master volume and the channels are judged separately, so a master the user
+    moved stays while the channels are given back.
+  - When a tap ends, each session gets its own volume back. `State::end` first reads it once more
+    (`rebase`): a change from outside becomes its own volume where `kept_write` keeps the tap's
+    write, that is under a relative tap or while the app is idle at its own volume. A change over a
+    volume the tap set in place of the app's own is not kept.
+  - `reapply` handles first the taps whose copy must stop (`apply_order`): the copy of a parent app
+    would otherwise also play a child app that is about to get its own.
 - **Windows console.** `toolcrab.exe` is a GUI-subsystem program (no console flash). A CLI run
   joins its parent's console (`windows/console.rs`); terminals use `toolcrab-cli.exe`; MCP
   clients start `toolcrab.exe mcp` over pipes.
@@ -1698,8 +1740,11 @@ activity. Agents never record and never run text actions (section 5, step 3).
   also plays through its 10-band equalizer (`crates/toolcrab_platform/src/equalizer.rs`, `biquad` filters): the IO
   block owns the filter state and its scratch buffer (a lock it only tries), and the wanted band
   gains come through `TapMeter`'s atomics with a generation; every change glides over
-  `TAP_FADE`. A volume tap notes input buffers that end in exact zeros after sound
-  (`TapMeter::note_input`); after a second of them the audio controller rebuilds the tap (at
+  `TAP_FADE`. The preamp lowers the sound by the curve's highest gain, so a boost never passes full
+  scale. It is worked out for a shelf that only cuts too: at 192 kHz and above, rounded
+  single-precision coefficients lift a low cut shelf slightly over 0 dB. A band at or above 45 % of
+  the sample rate (`MAX_CENTRE_SHARE`) is left out. A volume tap notes input buffers that end in
+  exact zeros after sound (`TapMeter::note_input`); after a second of them the audio controller rebuilds the tap (at
   most once a minute per app). The curve a tap plays is the app's own equalizer, or the master
   equalizer while the app follows it (`Setting::resolved` in `Shared::as_played`, the one place
   that also makes it flat without `app_equalizer`); a non-flat master therefore taps every
