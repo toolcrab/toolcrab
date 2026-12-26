@@ -16,7 +16,8 @@ pub enum AppCurve {
     OwnFlat,
     /// Its own curve, not flat.
     OwnShaped,
-    /// Untouched sound whatever is chosen: the app cannot be controlled, or its tap failed.
+    /// Untouched sound whatever is chosen: the app cannot be controlled, its tap failed, or it
+    /// follows a master that leaves it out (`AudioApp::master_left_out`).
     Untouched,
 }
 
@@ -25,7 +26,11 @@ impl AppCurve {
         if !app.controllable || app.tap_error.is_some() {
             Self::Untouched
         } else if app.equalizer_own.is_none() {
-            Self::Follows
+            if app.master_left_out {
+                Self::Untouched
+            } else {
+                Self::Follows
+            }
         } else if EqShown::of_app(app).on() {
             Self::OwnShaped
         } else {
@@ -229,6 +234,7 @@ mod tests {
             tap_error: None,
             boost_problem: None,
             has_owner: true,
+            master_left_out: false,
             output: None,
             playback: None,
         }
@@ -265,6 +271,17 @@ mod tests {
             status: 1,
         });
         assert_eq!(AppCurve::of(&failed), AppCurve::Untouched);
+        let mut left_out = follower.clone();
+        left_out.master_left_out = true;
+        assert_eq!(AppCurve::of(&left_out), AppCurve::Untouched);
+        assert_eq!(following(std::slice::from_ref(&left_out)), 0);
+        let mut own_since = own.clone();
+        own_since.master_left_out = true;
+        assert_eq!(
+            AppCurve::of(&own_since),
+            AppCurve::OwnShaped,
+            "only a follower is left out by the master"
+        );
         let mut silent = follower.clone();
         silent.playing = false;
         let mut daemon = follower.clone();
@@ -277,6 +294,8 @@ mod tests {
                 zeros,
                 denied,
                 failed,
+                left_out,
+                own_since,
                 silent,
                 daemon,
                 no_points,

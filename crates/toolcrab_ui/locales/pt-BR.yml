@@ -1369,7 +1369,7 @@ audio:
     reset_tooltip: "Colocar todas as bandas em 0 dB"
   processing:
     master_flat: "O equalizador geral está plano. O som não muda."
-    master_plays: "Todo o som passa por este equalizador. Pode haver um pequeno atraso ou estalos."
+    master_plays: "Os apps sem equalizador próprio usam este. Pode haver um pequeno atraso ou estalos."
     own_curve: "O som deste app passa pelo próprio equalizador."
     follows_master: "Este app usa o equalizador geral."
     open_master: "Abrir geral"

@@ -1369,7 +1369,7 @@ audio:
     reset_tooltip: "Porta tutte le bande a 0 dB"
   processing:
     master_flat: "L'equalizzatore generale è neutro. Il suono non cambia."
-    master_plays: "Tutto il suono passa da questo equalizzatore. Possibili un breve ritardo o crepitii."
+    master_plays: "Le app senza un proprio equalizzatore usano questo. Possibili un breve ritardo o crepitii."
     own_curve: "Il suono di questa app passa dal suo equalizzatore."
     follows_master: "Questa app usa l'equalizzatore generale."
     open_master: "Apri generale"

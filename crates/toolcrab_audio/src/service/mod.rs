@@ -143,6 +143,10 @@ pub struct AudioApp {
     /// volume is at most 100 % or muted).
     pub boost_problem: Option<BoostProblem>,
     pub has_owner: bool,
+    /// The app follows the master equalizer, which plays, but its sound is left untouched: only
+    /// the master would need its tap, and the app plays to a device of its own or there is no
+    /// output device. The equalizer fields still show the master's curve.
+    pub master_left_out: bool,
     /// The device chosen for this app (`None`: the system default).
     pub output: Option<AppOutput>,
     /// The app's own media player (`None`: none found, or not offered here).
@@ -463,6 +467,8 @@ pub struct Shared {
     /// Meters of the running device levels, and the last shown level of each.
     device_meters: Mutex<BTreeMap<AudioSide, Arc<TapMeter>>>,
     device_levels: Mutex<BTreeMap<AudioSide, (f32, Instant)>>,
+    /// `AudioApp::master_left_out` by app, as the controller last planned the taps.
+    master_left_out: Mutex<BTreeSet<String>>,
     /// Why a wanted device level is not running (cleared when it starts or is no longer wanted).
     device_errors: Mutex<BTreeMap<AudioSide, TapError>>,
     /// The default devices' volumes (0..=1) from the last snapshot or the last change.
@@ -572,6 +578,7 @@ impl Shared {
         // A volume tap's meter wins; an app never has both for long.
         meters.extend(taps.clone());
         let errors = lock(&self.errors).clone();
+        let master_left_out = lock(&self.master_left_out).clone();
         let routes = lock(&self.routes).clone();
         let devices = lock(&self.devices).clone();
         let players = lock(&self.players).clone();
@@ -626,6 +633,7 @@ impl Shared {
                         .or_else(|| boost_problem.map(|problem| problem.to_string())),
                     tap_error: errors.get(&key).cloned(),
                     boost_problem,
+                    master_left_out: master_left_out.contains(&key),
                     name: row.name,
                     app_id: row.app_id,
                     pid: row.pid,
@@ -1922,6 +1930,7 @@ impl Drop for AudioService {
         lock(&self.shared.inputs).clear();
         *lock(&self.shared.default_input) = None;
         lock(&self.shared.errors).clear();
+        lock(&self.shared.master_left_out).clear();
         lock(&self.shared.previous).clear();
         lock(&self.shared.duck_joined).clear();
         // Its taps are gone, so nothing is lowered; a later start gets the held level again.
@@ -2413,7 +2422,12 @@ impl Controller {
             .collect();
         let mut settings = self.shared.effective_settings(&apps);
         // A tap for the master's curve alone would move an app that plays elsewhere itself.
-        settings.retain(|app, _| !(master_only.contains(app) && duck.elsewhere.contains(app)));
+        let left_out: BTreeSet<String> = master_only
+            .into_iter()
+            .filter(|app| output.is_none() || duck.elsewhere.contains(app))
+            .collect();
+        settings.retain(|app, _| !left_out.contains(app));
+        *lock(&self.shared.master_left_out) = left_out;
         let playing: BTreeSet<String> = lock(&self.shared.rows)
             .iter()
             .filter(|row| row.playing)

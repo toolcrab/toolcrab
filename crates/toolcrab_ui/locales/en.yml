@@ -1354,7 +1354,7 @@ audio:
     reset_tooltip: "Set every band to 0 dB"
   processing:
     master_flat: "The master equalizer is flat. Sound plays untouched."
-    master_plays: "All sound passes through this equalizer. A short delay or crackle is possible."
+    master_plays: "Apps without their own equalizer play through this one. A short delay or crackle is possible."
     own_curve: "This app's sound passes through its own equalizer."
     follows_master: "This app plays the master equalizer."
     open_master: "Open master"

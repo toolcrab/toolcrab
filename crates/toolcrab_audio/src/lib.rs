@@ -144,14 +144,40 @@ impl AudioSettings {
     }
 
     /// Writes "off" into `raw` when it lacks `master_equalizer_on`: after a config file that
-    /// failed to load the user's word is unknown, and `turns_master_on` must not guess it.
+    /// failed to load the user's word is unknown, and `turns_master_on` must not guess it. Logged
+    /// when that silences a saved master.
     pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
+        Self::fill_unchosen_over(raw, || {
+            toolcrab_platform::capabilities()
+                .offers(Some(toolcrab_platform::Capability::AppEqualizer))
+                .then(volume_store)?
+                .ok()?
+                .peek_master()
+        });
+    }
+
+    /// `fill_unchosen` with the saved master equalizer read by `master` (`None`: none to play).
+    fn fill_unchosen_over(
+        raw: &mut toolcrab_core::Settings,
+        master: impl FnOnce() -> Option<service::EqSetting>,
+    ) {
+        if raw.has_key("audio", MASTER_ON_KEY) {
+            return;
+        }
+        if master().is_some_and(|master| !master.curve().is_flat()) {
+            log::warn!("{MASTER_SILENCED}");
+        }
         raw.set_key_if_missing("audio", MASTER_ON_KEY, false);
     }
 }
 
 /// `[audio] master_equalizer_on`.
 const MASTER_ON_KEY: &str = "master_equalizer_on";
+
+/// The log line of `AudioSettings::fill_unchosen` over a saved master that is not flat.
+const MASTER_SILENCED: &str = "the master equalizer was turned off: the config file did not load. \
+    Its curve is kept; to turn it on: Settings, Audio, \"Master equalizer\" \
+    ([audio] master_equalizer_on)";
 
 /// Whether the master equalizer starts turned on: `settings` never had `master_equalizer_on` and
 /// `store` holds a master that is not flat, so it played before the setting existed. The caller
@@ -6233,11 +6259,133 @@ pub(crate) mod tests {
                 .master_equalizer_on
         };
         let mut settings = toolcrab_core::Settings::default();
-        AudioSettings::fill_unchosen(&mut settings);
+        AudioSettings::fill_unchosen_over(&mut settings, || None);
         assert!(settings.has_key("audio", MASTER_ON_KEY) && !read(&settings));
         settings.set_key("audio", MASTER_ON_KEY, true);
-        AudioSettings::fill_unchosen(&mut settings);
+        AudioSettings::fill_unchosen_over(&mut settings, || None);
         assert!(read(&settings));
+    }
+
+    #[test]
+    fn letting_go_of_an_unread_config_logs_only_a_saved_master_it_silences() {
+        use toolcrab_core::testing::{capture_logs, logged_here};
+        capture_logs();
+        let flat = r#"{"version":1,"apps":{},"master_equalizer_custom":[3,0,0,0,0,0,0,0,0,0]}"#;
+        let newer = ROCK_MASTER.replace(r#""version":1"#, r#""version":2"#);
+        let mut lines = 0;
+        for (what, file, word, silenced) in [
+            ("a master that plays", Some(ROCK_MASTER), None, true),
+            ("the user's off", Some(ROCK_MASTER), Some(false), false),
+            ("the user's on", Some(ROCK_MASTER), Some(true), false),
+            ("a curve kept under flat", Some(flat), None, false),
+            ("no file", None, None, false),
+            ("a broken file", Some("{"), None, false),
+            (
+                "a file of a newer version",
+                Some(newer.as_str()),
+                None,
+                false,
+            ),
+        ] {
+            let dir = TempDir::new("au-master-silenced");
+            let path = dir.path().join("volumes.json");
+            if let Some(text) = file {
+                std::fs::write(&path, text).unwrap();
+            }
+            let store = VolumeStore::new(dir.path().to_path_buf());
+            let mut settings = toolcrab_core::Settings::default();
+            if let Some(word) = word {
+                settings.set_key("audio", MASTER_ON_KEY, word);
+            }
+            AudioSettings::fill_unchosen_over(&mut settings, || store.peek_master());
+            let on = settings.section::<AudioSettings>("audio").unwrap();
+            assert_eq!(on.master_equalizer_on, word == Some(true), "{what}");
+            lines += usize::from(silenced);
+            let logged = logged_here();
+            let ours = logged.iter().filter(|line| *line == MASTER_SILENCED);
+            assert_eq!(ours.count(), lines, "{what}");
+            assert_eq!(
+                std::fs::read_to_string(&path).ok().as_deref(),
+                file,
+                "{what}: the file is only looked at"
+            );
+        }
+        assert!(MASTER_SILENCED.contains(r#""Master equalizer" ([audio] master_equalizer_on)"#));
+        let spec = crate::settings()
+            .into_iter()
+            .find(|spec| spec.key == MASTER_ON_KEY)
+            .unwrap();
+        assert_eq!(spec.label, "Master equalizer", "the name the line gives");
+    }
+
+    /// Emits `scene` with the processes `own` playing to those devices themselves and `output`
+    /// the default one, and waits until the controller has planned the taps.
+    pub(crate) fn plays_to(setup: &Setup, own: &[(u32, &str)], output: Option<&str>) {
+        setup.source.0.lock().unwrap().own_outputs = own
+            .iter()
+            .map(|(pid, uid)| (*pid, uid.to_string()))
+            .collect();
+        setup.source.emit(scene(), output);
+        drained(setup);
+    }
+
+    #[test]
+    fn an_app_says_the_master_leaves_it_out_exactly_while_no_tap_is_made_for_it() {
+        let mut setup = saved_setup("au-master-left-out", ROCK_MASTER, native_boost());
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let check = |left_out: bool, tapped: bool, what: &str| {
+            drained(&setup);
+            let app = music(&setup);
+            assert_eq!(app.master_left_out, left_out, "{what}");
+            assert_eq!(gain_on(&setup, &[200]).is_some(), tapped, "{what}: its tap");
+            for other in handle.apps().iter().filter(|app| app.name != "Music") {
+                assert!(!other.master_left_out, "{what}: {}", other.name);
+            }
+        };
+        let hdmi = [(200, "hdmi"), (520, "hdmi"), (101, "hdmi")];
+        plays_to(&setup, &hdmi, Some("speakers"));
+        check(false, false, "the master is off");
+        handle.set_master_equalizer_on(true);
+        check(true, false, "the master is on");
+        handle.set_volume("com.apple.Music", 99).unwrap();
+        check(false, true, "its own volume taps it");
+        handle.set_volume("com.apple.Music", 100).unwrap();
+        check(true, false, "100 % again");
+        handle
+            .set_equalizer("com.apple.Music", EqPreset::Flat.into())
+            .unwrap();
+        check(false, false, "its own flat curve needs no master");
+        handle.follow_master_equalizer("com.apple.Music").unwrap();
+        check(true, false, "it follows again");
+        handle.set_master_equalizer(EqPreset::Flat.into()).unwrap();
+        check(false, false, "a flat master");
+        handle.set_master_equalizer(EqPreset::Rock.into()).unwrap();
+        check(true, false, "a master that plays again");
+        plays_to(&setup, &hdmi, Some("hdmi"));
+        check(false, true, "its device is the default one now");
+        plays_to(&setup, &hdmi, Some("speakers"));
+        check(true, false, "the default moved away");
+        plays_to(&setup, &[], Some("speakers"));
+        check(false, true, "it plays to the default");
+        handle.set_master_equalizer_on(false);
+        plays_to(&setup, &hdmi, Some("speakers"));
+        check(false, false, "off again");
+    }
+
+    #[test]
+    fn without_an_output_device_the_master_leaves_its_followers_out() {
+        let mut setup = saved_setup("au-master-no-output", ROCK_MASTER, native_boost());
+        setup.handle.set_master_equalizer_on(true);
+        started(&mut setup);
+        drained(&setup);
+        assert!(!music(&setup).master_left_out);
+        plays_to(&setup, &[], None);
+        assert!(gain_on(&setup, &[200]).is_none());
+        assert!(music(&setup).master_left_out);
+        plays_to(&setup, &[], Some("speakers"));
+        assert!(gain_on(&setup, &[200]).is_some());
+        assert!(!music(&setup).master_left_out);
     }
 
     #[test]

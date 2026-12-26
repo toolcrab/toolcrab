@@ -1333,7 +1333,7 @@ audio:
     reset_tooltip: "Tüm bantları 0 dB yap"
   processing:
     master_flat: "Ana ekolayzer düz. Ses değiştirilmeden çalınır."
-    master_plays: "Tüm ses bu ekolayzerden geçer. Kısa bir gecikme veya çıtırtı olabilir."
+    master_plays: "Kendi ekolayzeri olmayan uygulamalar bunu kullanır. Kısa bir gecikme veya çıtırtı olabilir."
     own_curve: "Bu uygulamanın sesi kendi ekolayzerinden geçer."
     follows_master: "Bu uygulama ana ekolayzeri kullanıyor."
     open_master: "Anayı aç"

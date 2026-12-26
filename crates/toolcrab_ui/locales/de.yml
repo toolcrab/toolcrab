@@ -1333,7 +1333,7 @@ audio:
     reset_tooltip: "Alle Bänder auf 0 dB setzen"
   processing:
     master_flat: "Der Master-Equalizer ist linear. Der Ton bleibt unverändert."
-    master_plays: "Der ganze Ton läuft durch diesen Equalizer. Kurze Verzögerung oder Knistern möglich."
+    master_plays: "Apps ohne eigenen Equalizer spielen über diesen. Kurze Verzögerung oder Knistern möglich."
     own_curve: "Der Ton dieser App läuft durch ihren eigenen Equalizer."
     follows_master: "Diese App spielt über den Master-Equalizer."
     open_master: "Master öffnen"

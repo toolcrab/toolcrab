@@ -3122,4 +3122,39 @@ mod tests {
             }
         }
     }
+
+    #[gpui::test]
+    fn an_app_the_master_leaves_on_its_own_device_has_no_mark_line_or_place_in_the_count(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::plays_to;
+        const BROWSER: &str = "com.example.Browser";
+        let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let (setup, model) = running_model("au-ui-left-out", rock, true, true, cx);
+        let on_hdmi: &[(u32, &str)] = &[(101, "hdmi"), (102, "hdmi")];
+        for (own, shaped) in [(&[][..], true), (on_hdmi, false), (&[][..], true)] {
+            plays_to(&setup, own, Some("speakers"));
+            model.update(cx, |model, cx| {
+                model.extra_open = Some(ExtraRow::App(BROWSER.into(), AppExtra::Equalizer));
+                model.set_strip_selected(Some(BROWSER.into()), cx);
+                model.refresh(cx);
+                assert_eq!(model.processing().apps, usize::from(shaped));
+            });
+            for presentation in [Presentation::Popover, Presentation::Window] {
+                drawn_height(&model, presentation, 548.0, shaped, cx);
+                let shown = model.clone();
+                let (_, cx) = cx.add_window_view(|window, cx| {
+                    MixerSection::new(shown, 548.0, presentation, window, cx)
+                });
+                cx.simulate_resize(gpui::size(px(548.0), px(900.0)));
+                for _ in 0..2 {
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                let mark = cx.debug_bounds("processed-com.example.Browser");
+                assert_eq!(mark.is_some(), shaped, "{presentation:?}");
+                assert!(cx.debug_bounds("processed-com.apple.Music").is_some());
+                cx.update(|window, _| window.remove_window());
+            }
+        }
+    }
 }

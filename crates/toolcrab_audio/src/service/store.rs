@@ -89,6 +89,13 @@ impl VolumeStore {
         Ok(saved.unwrap_or_default())
     }
 
+    /// The stored master equalizer, only looked at: a missing or broken file is `None` and
+    /// stays where it is.
+    pub fn peek_master(&self) -> Option<EqSetting> {
+        let file: VolumesFile = serde_json::from_slice(&std::fs::read(self.path()).ok()?).ok()?;
+        (file.version == FILE.version).then(|| saved_of(file).master_equalizer)
+    }
+
     /// Replaces the file with `settings`, leaving out default ones.
     pub fn save(&self, settings: &BTreeMap<String, Setting>) -> Result<()> {
         self.save_all(settings, &BTreeMap::new(), EqSetting::default())

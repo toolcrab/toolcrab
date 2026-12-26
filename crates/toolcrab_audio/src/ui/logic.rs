@@ -1762,6 +1762,7 @@ mod tests {
             tap_error: None,
             boost_problem: None,
             has_owner: true,
+            master_left_out: false,
             output: None,
             playback: None,
         }
