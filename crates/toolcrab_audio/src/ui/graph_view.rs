@@ -45,7 +45,7 @@ const DRAG_THRESHOLD: f32 = 2.0;
 /// Longer than the longest wait before a held key's first repeat that a system's settings offer:
 /// 2 s on macOS and in GNOME, 5 s in KDE. Only a press after a release the graph never heard has
 /// to wait this long.
-const REPEAT_GAP: Duration = Duration::from_secs(6);
+pub(super) const REPEAT_GAP: Duration = Duration::from_secs(6);
 /// The width slider's values are a `graph::width_share` in percent.
 const PERCENT: f32 = 100.0;
 

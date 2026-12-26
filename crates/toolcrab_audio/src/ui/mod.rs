@@ -15,10 +15,10 @@ pub mod processing;
 mod strips;
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui::prelude::*;
@@ -72,6 +72,9 @@ const PROCESSED_MARK: f32 = 12.0;
 const _: () = assert!(PROCESSED_MARK <= logic::FADER_THUMB_ROOM);
 /// Wide enough for "Centre" and "L 100".
 const BALANCE_LABEL_WIDTH: f32 = 40.0;
+/// How long the mixer's sound keys rest after it took the focus from a control that left: time
+/// to see that the control is gone and to stop pressing keys for it.
+const FOCUS_GUARD: Duration = Duration::from_secs(1);
 
 actions!(
     audio,
@@ -659,6 +662,49 @@ struct RowSlider {
     _events: Subscription,
 }
 
+/// Tells the mixer's own key presses from those meant for a control that left with the focus.
+#[derive(Default)]
+struct KeyGuard {
+    /// The keys whose release was not heard, each with its last key-down, a repeat included.
+    down: HashMap<String, Instant>,
+    /// The keys pressed for the control that left; each stays blocked until its next press.
+    late: HashSet<String>,
+    /// Until then every press counts as late.
+    until: Option<Instant>,
+    /// The key that went down last is late.
+    blocks: bool,
+}
+
+impl KeyGuard {
+    /// `key` goes down or repeats; gpui does not tell which on every system.
+    fn key_down(&mut self, key: &str, now: Instant) {
+        let last = self.down.insert(key.to_string(), now);
+        let repeats = last.is_some_and(|last| now.duration_since(last) < graph_view::REPEAT_GAP);
+        if self.until.is_some_and(|until| now < until) {
+            self.late.insert(key.to_string());
+        } else if !repeats {
+            self.late.remove(key);
+        }
+        self.blocks = self.late.contains(key);
+    }
+
+    fn key_up(&mut self, key: &str) {
+        self.down.remove(key);
+    }
+
+    /// The mixer took the focus from a control that left.
+    fn start(&mut self, now: Instant) {
+        self.until = Some(now + FOCUS_GUARD);
+        self.late.extend(self.down.keys().cloned());
+    }
+
+    /// The user turned to the mixer: every key is meant for it.
+    fn end(&mut self) {
+        self.until = None;
+        self.late.clear();
+    }
+}
+
 /// The section view: the header, the device rows or strips, an optional permission notice, then
 /// the app rows or strips.
 pub struct MixerSection {
@@ -692,6 +738,8 @@ pub struct MixerSection {
     selected: Option<String>,
     focus: FocusHandle,
     _focus_lost: Subscription,
+    key_guard: KeyGuard,
+    _keystrokes: Subscription,
     scroll: ScrollHandle,
     /// Scrolls the apps' strips sideways.
     strips_scroll: ScrollHandle,
@@ -766,6 +814,16 @@ impl MixerSection {
             })
             .collect();
         let master = master::MasterSliders::new(window, cx);
+        // An interceptor, as a key listener hears no key that runs an action.
+        let section = cx.weak_entity();
+        let keystrokes = cx.intercept_keystrokes(move |event, window, cx| {
+            let _ = section.update(cx, |this, cx| {
+                if this.focus.contains_focused(window, cx) {
+                    let now = cx.background_executor().now();
+                    this.key_guard.key_down(&event.keystroke.key, now);
+                }
+            });
+        });
         Self {
             presentation,
             eq_sliders,
@@ -788,6 +846,8 @@ impl MixerSection {
             selected: None,
             focus: cx.focus_handle(),
             _focus_lost: cx.on_focus_lost(window, Self::keep_focus),
+            key_guard: KeyGuard::default(),
+            _keystrokes: keystrokes,
             scroll: ScrollHandle::new(),
             strips_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
@@ -1365,13 +1425,15 @@ impl MixerSection {
     }
 
     /// The focused control left the window. The mixer takes the focus when the control was inside
-    /// it, or its keys would do nothing until the next Tab or click.
+    /// it, or its keys would do nothing until the next Tab or click. Keys still meant for the
+    /// control change no sound and no order (`KeyGuard`).
     fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let inside = window
             .focus_lost_restore_target(cx)
             .is_some_and(|left| self.focus.contains(&left, window));
         if inside {
             window.focus(&self.focus, cx);
+            self.key_guard.start(cx.background_executor().now());
         }
     }
 
@@ -1471,6 +1533,9 @@ impl MixerSection {
     }
 
     fn step_selected(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.key_guard.blocks {
+            return;
+        }
         if self.speakers_targeted(cx) {
             self.step_speakers(delta, cx);
         } else if let Some(app) = self.selected_app(cx) {
@@ -1504,6 +1569,9 @@ impl MixerSection {
     }
 
     fn toggle_mute_selected(&mut self, _: &ToggleMute, _: &mut Window, cx: &mut Context<Self>) {
+        if self.key_guard.blocks {
+            return;
+        }
         if self.speakers_targeted(cx) {
             master::toggle_device_mute(&self.model, AudioSide::Output, cx);
         } else if let Some(app) = self.selected_app(cx) {
@@ -1521,6 +1589,9 @@ impl MixerSection {
 
     /// Moves the selected row or strip `delta` places along the order.
     fn move_row(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.key_guard.blocks {
+            return;
+        }
         if self.strips(cx) {
             self.change_strip(logic::StripChange::Move(delta), cx);
         } else {
@@ -1556,6 +1627,9 @@ impl MixerSection {
     }
 
     fn reset_selected(&mut self, _: &ResetVolume, _: &mut Window, cx: &mut Context<Self>) {
+        if self.key_guard.blocks {
+            return;
+        }
         if let Some(app) = self.selected_app(cx) {
             self.reset(&app, cx);
         }
@@ -1798,6 +1872,10 @@ impl Render for MixerSection {
             .on_action(cx.listener(Self::move_row_up))
             .on_action(cx.listener(Self::move_row_down))
             .capture_key_down(cx.listener(Self::cancel_strip_drag))
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
+                this.key_guard.key_up(&event.keystroke.key);
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.key_guard.end()))
             .relative()
             .size_full()
             .gap(px(tokens::GAP))
@@ -3863,6 +3941,7 @@ mod tests {
                     _ => ("m", "m"),
                 };
                 section.update(cx, |section, _| section.selected = Some(MUSIC.into()));
+                cx.background_executor.advance_clock(FOCUS_GUARD);
                 let before = state(cx);
                 cx.simulate_keystrokes(change);
                 assert_ne!(state(cx), before, "{at}: the mixer's keys work");

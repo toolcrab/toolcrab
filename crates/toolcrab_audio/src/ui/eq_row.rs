@@ -261,6 +261,8 @@ impl MixerSection {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use gpui::{
         KeyUpEvent, Keystroke, Modifiers, MouseButton, TestAppContext, VisualTestContext, div,
         point,
@@ -274,8 +276,10 @@ mod tests {
     use crate::MixerLayout;
     use crate::service::points::tests::points;
     use crate::tests::{
-        Setup, music, native_boost, saved_file, saved_setup, scene, setup, started, wait_until,
+        Setup, drained, music, native_boost, saved_file, saved_setup, scene, setup, started,
+        wait_until,
     };
+    use crate::ui::FOCUS_GUARD;
     use crate::ui::graph::{self, GRAPH_BODY_HEIGHT, Plot};
     use crate::ui::logic::{APP_EQ_CELLS, AppExtra, ExtraRow, MASTER_EQ_CELLS};
     use crate::ui::processing::LINE_HEIGHT;
@@ -2722,6 +2726,7 @@ mod tests {
                     shown.select(Some(MUSIC));
                 }
                 let louder = if place == "strip" { "up" } else { "right" };
+                shown.wait(FOCUS_GUARD);
                 shown.press(louder);
                 assert!(music(&shown.setup).volume > 40, "{at}: {louder}");
                 shown.press("r");
@@ -2730,6 +2735,178 @@ mod tests {
                 assert!(music(&shown.setup).muted, "{at}: m");
             }
         }
+    }
+
+    const MS: Duration = Duration::from_millis(1);
+
+    impl Shown<'_> {
+        /// `key` goes down, or repeats: on macOS and X11 a repeat does not say that it is one.
+        fn key_down(&mut self, key: &'static str) {
+            self.cx.simulate_keystrokes(key);
+            self.draw();
+        }
+
+        fn wait(&mut self, time: Duration) {
+            self.cx.background_executor.advance_clock(time);
+        }
+
+        /// The browser's graph with the focus on its point; Music, at 40 %, is the selected row.
+        fn beside_music<'a>(name: &str, cx: &'a mut TestAppContext) -> Shown<'a> {
+            let (mut shown, _) = Shown::at_place(name, "app", points(&[(1000.0, 3.0)]), cx);
+            shown.arrange();
+            shown.set_strip_points(BROWSER, points(&[(1000.0, 3.0), (4000.0, 2.0)]));
+            shown.open(Some(row_of(BROWSER)));
+            shown.pick(0);
+            assert!(!shown.mixer_focused());
+            shown
+        }
+
+        /// The browser quits; the mixer has the focus and Music is still selected.
+        fn browser_quits(&mut self) {
+            let left = scene()
+                .into_iter()
+                .filter(|process| ![101, 102].contains(&process.pid.0));
+            self.setup.source.emit(left.collect(), Some("speakers"));
+            let handle = self.setup.handle.clone();
+            wait_until("gone", || {
+                let apps = handle.apps();
+                apps.iter().all(|app| app.key().as_deref() != Some(BROWSER))
+            });
+            self.sync();
+            assert_eq!(self.graph(), None);
+            assert!(self.mixer_focused());
+            assert_eq!(self.arranged().0.as_deref(), Some(MUSIC));
+        }
+    }
+
+    #[gpui::test]
+    fn a_key_for_a_graph_that_left_changes_no_sound_and_no_order(cx: &mut TestAppContext) {
+        const KEYS: [&str; 9] = [
+            "backspace",
+            "r",
+            "m",
+            "left",
+            "right",
+            "shift-left",
+            "shift-right",
+            "alt-shift-up",
+            "alt-shift-down",
+        ];
+        let mut shown = Shown::beside_music("au-eq-late-press", cx);
+        wait_until("saved", || shown.saved()["volume"] == 40);
+        shown.browser_quits();
+        let (heard, arranged) = (sound(&shown.setup), shown.arranged());
+        for key in KEYS {
+            shown.press(key);
+            assert_eq!(sound(&shown.setup), heard, "{key}");
+            assert_eq!(shown.arranged(), arranged, "{key}");
+        }
+        drained(&shown.setup);
+        assert_eq!(shown.saved()["volume"], 40);
+        shown.press("up");
+        assert_ne!(shown.arranged().0, arranged.0, "the selection moves");
+    }
+
+    #[gpui::test]
+    fn a_key_held_for_a_graph_that_left_stays_blocked_until_its_release(cx: &mut TestAppContext) {
+        let mut shown = Shown::beside_music("au-eq-late-held", cx);
+        shown.key_down("right");
+        shown.browser_quits();
+        // The first repeat may come long after the guard.
+        for wait in [5000, 30, 30, 1000, 30] {
+            shown.wait(wait * MS);
+            shown.key_down("right");
+            assert_eq!(music(&shown.setup).volume, 40, "after {wait} ms");
+        }
+        shown.press("left");
+        assert_eq!(music(&shown.setup).volume, 35, "another key is a new one");
+        shown.press("right");
+        assert_eq!(music(&shown.setup).volume, 35, "its last repeat");
+        shown.press("right");
+        assert_eq!(music(&shown.setup).volume, 40, "after its release");
+    }
+
+    #[gpui::test]
+    fn the_mixers_keys_work_again_when_the_guard_has_passed(cx: &mut TestAppContext) {
+        let mut shown = Shown::beside_music("au-eq-guard-time", cx);
+        shown.browser_quits();
+        shown.wait(FOCUS_GUARD - MS);
+        shown.key_down("left");
+        assert_eq!(music(&shown.setup).volume, 40, "just before");
+        shown.wait(MS);
+        shown.key_down("left");
+        assert_eq!(music(&shown.setup).volume, 40, "its repeat just after");
+        shown.press("right");
+        assert_eq!(music(&shown.setup).volume, 45, "a fresh key just after");
+        shown.press("left");
+        shown.press("left");
+        assert_eq!(music(&shown.setup).volume, 40, "released and pressed");
+    }
+
+    #[gpui::test]
+    fn a_late_key_whose_release_was_missed_works_after_the_repeat_gap(cx: &mut TestAppContext) {
+        let gap = crate::ui::graph_view::REPEAT_GAP;
+        let mut shown = Shown::beside_music("au-eq-late-missed", cx);
+        shown.key_down("right");
+        shown.browser_quits();
+        shown.wait(gap - MS);
+        shown.key_down("right");
+        assert_eq!(music(&shown.setup).volume, 40, "just below the gap");
+        shown.wait(gap);
+        shown.key_down("right");
+        assert_eq!(music(&shown.setup).volume, 45, "at the gap");
+    }
+
+    #[gpui::test]
+    fn a_key_held_while_sliders_is_clicked_leaves_the_strips_volume(cx: &mut TestAppContext) {
+        let set = points(&[(1000.0, 3.0)]);
+        let (mut shown, of) = Shown::at_place("au-eq-late-strip", "strip", set, cx);
+        shown.pick(0);
+        shown.key_down("up");
+        assert_ne!(shown.choice(of).1, set, "the point's key");
+        shown.leave(Leaves::Sliders, of);
+        assert!(shown.mixer_focused());
+        assert_eq!(shown.selected().as_deref(), Some(MUSIC));
+        for wait in [30, 30, 2000, 30] {
+            shown.wait(wait * MS);
+            shown.key_down("up");
+            assert_eq!(music(&shown.setup).volume, 40, "after {wait} ms");
+        }
+        shown.press("up");
+        shown.press("up");
+        assert_eq!(music(&shown.setup).volume, 45, "after its release");
+    }
+
+    #[gpui::test]
+    fn a_click_in_the_mixer_ends_the_guard(cx: &mut TestAppContext) {
+        let mut shown = Shown::beside_music("au-eq-guard-click", cx);
+        shown.key_down("right");
+        shown.browser_quits();
+        shown.key_down("right");
+        assert_eq!(music(&shown.setup).volume, 40);
+        // The empty place under the rows.
+        shown.down((WIDE / 2.0, 990.0));
+        shown.up((WIDE / 2.0, 990.0));
+        assert!(shown.mixer_focused());
+        shown.key_down("right");
+        assert_eq!(music(&shown.setup).volume, 45, "the held key");
+        shown.press("backspace");
+        assert_eq!(music(&shown.setup).volume, 100, "a new key");
+    }
+
+    #[gpui::test]
+    fn the_focus_the_user_gave_the_mixer_has_no_guard(cx: &mut TestAppContext) {
+        let mut shown = Shown::beside_music("au-eq-no-guard", cx);
+        shown.section.update_in(shown.cx, |section, window, cx| {
+            window.focus(&section.focus, cx)
+        });
+        shown.draw();
+        for volume in [45, 50, 55] {
+            shown.key_down("right");
+            assert_eq!(music(&shown.setup).volume, volume, "held");
+        }
+        shown.press("backspace");
+        assert_eq!(music(&shown.setup).volume, 100, "at once");
     }
 
     #[gpui::test]

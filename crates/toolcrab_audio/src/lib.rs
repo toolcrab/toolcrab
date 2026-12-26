@@ -1575,7 +1575,7 @@ pub(crate) mod tests {
     }
 
     /// Waits until the controller thread has handled everything queued before this call.
-    fn drained(setup: &Setup) {
+    pub(crate) fn drained(setup: &Setup) {
         setup.handle.shared.handled();
     }
 
