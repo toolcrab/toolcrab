@@ -81,7 +81,8 @@ impl std::fmt::Display for Reason {
 
 impl std::error::Error for Reason {}
 
-/// Whether `target` may be stopped by `me`.
+/// Whether `target` may be stopped by `me`. Does not judge unknown (`None`) `ancestors`: the
+/// caller refuses then.
 pub fn may_stop(target: &Target, me: &Me) -> Result<(), Reason> {
     if target.pid <= 1 {
         return Err(Reason::System(target.pid));
@@ -275,6 +276,10 @@ mod tests {
             "a group"
         );
         assert_eq!(
+            may_stop(&target(i32::MIN, 501, "x"), &me()),
+            Err(Reason::System(i32::MIN))
+        );
+        assert_eq!(
             may_stop(&target(500, 501, "toolcrab"), &me()),
             Err(Reason::Ourselves)
         );
@@ -296,6 +301,9 @@ mod tests {
             Ok(()),
             "next to our pid"
         );
+        for pid in [299, 301, 399, 401, 499, i32::MAX] {
+            assert_eq!(may_stop(&target(pid, 501, "x"), &me()), Ok(()), "{pid}");
+        }
     }
 
     #[test]
@@ -318,14 +326,13 @@ mod tests {
 
     #[test]
     fn another_users_process_is_refused() {
-        assert_eq!(
-            may_stop(&target(77, 0, "node"), &me()),
-            Err(Reason::NotYours)
-        );
-        assert_eq!(
-            may_stop(&target(77, 502, "node"), &me()),
-            Err(Reason::NotYours)
-        );
+        for uid in [0, 500, 502, u32::MAX] {
+            assert_eq!(
+                may_stop(&target(77, uid, "node"), &me()),
+                Err(Reason::NotYours),
+                "{uid}"
+            );
+        }
         assert_eq!(may_stop(&target(77, 501, "node"), &me()), Ok(()));
     }
 
@@ -659,26 +666,6 @@ mod tests {
         flow.confirm(start, &fake);
         flow.confirm(start, &fake);
         assert_eq!(fake.signals.borrow().len(), 1);
-    }
-
-    #[test]
-    fn only_the_exact_pids_and_the_exact_user_decide() {
-        for pid in [2, 299, 301, 399, 401, 499, 501, i32::MAX] {
-            assert_eq!(may_stop(&target(pid, 501, "node"), &me()), Ok(()), "{pid}");
-        }
-        for pid in [i32::MIN, -500, -400, -1, 0, 1] {
-            assert_eq!(
-                may_stop(&target(pid, 501, "node"), &me()),
-                Err(Reason::System(pid))
-            );
-        }
-        for uid in [0, 500, 502, u32::MAX] {
-            assert_eq!(
-                may_stop(&target(77, uid, "node"), &me()),
-                Err(Reason::NotYours),
-                "{uid}"
-            );
-        }
     }
 
     #[test]

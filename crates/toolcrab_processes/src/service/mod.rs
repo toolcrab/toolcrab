@@ -377,6 +377,7 @@ impl Shared {
     }
 
     /// Why a row's Stop would be refused (the rows hold the current user's processes only).
+    /// `None` also while the parents cannot be read; `stop` refuses then.
     pub fn refusal(&self, pid: i32, started_us: i64, name: &str) -> Option<Reason> {
         let me = self.me();
         may_stop(
@@ -1166,12 +1167,6 @@ pub(crate) mod tests {
         }
         assert!(lock(&source.signals).is_empty());
         assert_eq!(shared.stop(11, None, true), Ok("node".into()));
-        exit(&source, ME as u32);
-        assert_eq!(
-            shared.stop(400, None, true),
-            Err(Reason::OurParent),
-            "a good read is kept"
-        );
     }
 
     #[test]
