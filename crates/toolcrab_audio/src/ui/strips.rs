@@ -431,7 +431,7 @@ impl MixerSection {
                 )
                 .into_any_element(),
             },
-            PanelLine::Equalizer(_) => self
+            PanelLine::Equalizer(..) => self
                 .render_equalizer(&EqTarget::of_strip(key), width, cx)?
                 .into_any_element(),
         };

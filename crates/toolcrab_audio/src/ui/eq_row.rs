@@ -1,10 +1,10 @@
-//! The switch `Sliders | Points` and the graph of the open equalizer row (`eq_mode` decides what
-//! they do).
+//! The switch `Sliders | Points` and the graph of the equalizer on screen: the open row's, or in
+//! strips the panel's (`eq_mode` decides what they do).
 
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, Role, SharedString, Subscription, Window, px};
+use gpui::{Context, Entity, Role, SharedString, Subscription, Window, px};
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_component::{Selectable, Sizable, h_flex};
 use toolcrab_ui::t;
@@ -72,21 +72,13 @@ impl AudioModel {
 }
 
 impl MixerSection {
-    /// The mode of `target`'s row where it has the switch: everywhere but in strips.
-    pub(super) fn switch_mode(&self, target: &EqTarget, cx: &App) -> Option<EqMode> {
-        if self.strips(cx) {
-            return None;
-        }
-        self.model.read(cx).eq_mode(target)
-    }
-
     /// Gives the graph on screen the curve of its target, makes it for a target that has none
     /// yet, and drops it when no row shows one.
     pub(super) fn sync_eq_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
         let target = self
             .eq_target(cx)
-            .filter(|target| self.switch_mode(target, cx) == Some(EqMode::Points));
-        let model = self.model.read(cx);
+            .filter(|target| model.eq_mode(target) == Some(EqMode::Points));
         let shown = target.and_then(|target| Some((model.equalizer_shown(&target)?, target)));
         let Some((shown, target)) = shown else {
             self.eq_graph = None;
@@ -158,12 +150,9 @@ impl MixerSection {
 
     /// `chip` in `target`'s row was pressed; the row keeps its mode where both can show it.
     pub(super) fn pick_eq_chip(&mut self, target: &EqTarget, chip: EqChip, cx: &mut Context<Self>) {
-        let Some(mode) = self.switch_mode(target, cx) else {
-            self.change_equalizer(target, EqChange::Pick(chip), cx);
-            return;
-        };
         let model = self.model.read(cx);
-        let Some(shown) = model.equalizer_shown(target) else {
+        let (Some(shown), Some(mode)) = (model.equalizer_shown(target), model.eq_mode(target))
+        else {
             return;
         };
         let step = eq_mode::chip_step(chip, mode, &shown, model.kept_points(target));
@@ -262,7 +251,7 @@ mod tests {
     use serde_json::{Value, json};
     use toolcrab_platform::TapError;
     use toolcrab_platform::equalizer::{BANDS, BandKind, EqCurve, EqGains, EqPreset};
-    use toolcrab_ui::Presentation;
+    use toolcrab_ui::{Presentation, tokens};
 
     use super::*;
     use crate::MixerLayout;
@@ -734,39 +723,6 @@ mod tests {
         });
         shown.sync();
         assert_eq!(id(&mut shown), None, "the app is gone");
-    }
-
-    #[gpui::test]
-    fn the_strips_have_no_switch(cx: &mut TestAppContext) {
-        let mut shown = Shown::new("au-eq-strips", WIDE, cx);
-        let handle = shown.setup.handle.clone();
-        handle.set_master_equalizer_on(true);
-        handle
-            .set_master_equalizer_points(points(&[(300.0, 4.0)]))
-            .unwrap();
-        shown.sync();
-        for (row, strip) in [
-            (row_of(MUSIC), MUSIC),
-            (ExtraRow::MasterEqualizer, logic::SPEAKERS_STRIP),
-        ] {
-            shown.model.update(shown.cx, |model, cx| {
-                model.layout = MixerLayout::Rows;
-                model.set_device_controls_open(true, cx);
-                model.extra_open = Some(row);
-                cx.notify();
-            });
-            shown.draw();
-            assert!(shown.drawn(TO_POINTS) && shown.graph().is_some(), "{strip}");
-            shown.model.update(shown.cx, |model, cx| {
-                model.layout = MixerLayout::Strips;
-                model.strip_selected = Some(strip.into());
-                cx.notify();
-            });
-            shown.draw();
-            assert!(shown.drawn("equalizer-row"), "the panel of {strip}");
-            assert!(!shown.drawn(TO_POINTS) && !shown.drawn(TO_SLIDERS));
-            assert_eq!(shown.graph(), None, "{strip}");
-        }
     }
 
     #[gpui::test]
@@ -1619,5 +1575,480 @@ mod tests {
         shown.press("enter");
         assert_eq!(shown.graph(), Some(moved.curve()), "Points");
         assert_eq!(handle.master_equalizer().points, moved);
+    }
+
+    /// A mixer in the smallest main window.
+    const SMALLEST: f32 =
+        tokens::WINDOW_MIN_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
+    const BROWSER: &str = "com.example.Browser";
+
+    impl Shown<'_> {
+        /// `Shown::new` with the master turned on and `strip` selected in strips.
+        fn strip<'a>(name: &str, width: f32, strip: &str, cx: &'a mut TestAppContext) -> Shown<'a> {
+            let mut shown = Shown::new(name, width, cx);
+            shown.setup.handle.set_master_equalizer_on(true);
+            shown.lay_out(MixerLayout::Strips);
+            shown.select(Some(strip));
+            shown.sync();
+            shown
+        }
+
+        fn lay_out(&mut self, layout: MixerLayout) {
+            self.model.update(self.cx, |model, cx| {
+                model.layout = layout;
+                cx.notify();
+            });
+            self.draw();
+        }
+
+        /// Selects `strip` from outside the mixer.
+        fn select(&mut self, strip: Option<&str>) {
+            self.model.update(self.cx, |model, cx| {
+                model.set_strip_selected(strip.map(str::to_string), cx)
+            });
+            self.draw();
+        }
+
+        /// Presses the name of `strip`.
+        fn toggle(&mut self, strip: &str) {
+            self.section.update(self.cx, |section, cx| {
+                section.change_strip(logic::StripChange::Toggle(strip.into()), cx)
+            });
+            self.draw();
+        }
+
+        fn selected(&mut self) -> Option<String> {
+            let section = self.section.clone();
+            section.read_with(self.cx, |section, cx| {
+                section.model.read(cx).shown_strip(&section.order)
+            })
+        }
+
+        /// What `strip` is set to and the points stored for it.
+        fn choice(&self, strip: &str) -> (Option<EqChoice>, EqPoints) {
+            let handle = &self.setup.handle;
+            if strip == logic::SPEAKERS_STRIP {
+                let master = handle.master_equalizer();
+                return (Some(master.choice), master.points);
+            }
+            let apps = handle.apps();
+            let app = apps.iter().find(|app| row_key(app) == strip).expect(strip);
+            let id = app.key().expect("its id");
+            (app.equalizer_own, handle.kept_equalizer_points(&id))
+        }
+
+        fn set_strip_points(&mut self, strip: &str, set: EqPoints) {
+            if strip == logic::SPEAKERS_STRIP {
+                self.set_master_points(set);
+            } else {
+                let handle = &self.setup.handle;
+                handle.set_equalizer_points(strip, set).unwrap();
+                self.sync();
+            }
+        }
+
+        fn saved_strip(&self, strip: &str) -> Option<EqPoints> {
+            if strip == logic::SPEAKERS_STRIP {
+                return self.saved_master();
+            }
+            let file = saved_file(&self.setup.dir)?;
+            serde_json::from_value(file["apps"][strip]["equalizer_points"].clone()).ok()
+        }
+    }
+
+    #[gpui::test]
+    fn the_strips_have_the_switch_of_the_rows(cx: &mut TestAppContext) {
+        let mut shown = Shown::strip("au-eq-strips", WIDE, MUSIC, cx);
+        let handle = shown.setup.handle.clone();
+        let (own, master) = (points(&[(1000.0, 3.0)]), points(&[(300.0, 4.0)]));
+        shown.set_points(own);
+        shown.set_master_points(master);
+        for on in [true, false, true] {
+            handle.set_master_equalizer_on(on);
+            for (strip, set, offered) in [(MUSIC, own, true), (logic::SPEAKERS_STRIP, master, on)] {
+                shown.select(Some(strip));
+                shown.sync();
+                let at = format!("{strip}, master on: {on}");
+                assert_eq!(shown.drawn("equalizer-row"), offered, "{at}");
+                assert_eq!(shown.drawn(TO_POINTS), offered, "{at}");
+                assert_eq!(shown.drawn(TO_SLIDERS), offered, "{at}");
+                assert_eq!(shown.graph(), offered.then_some(set.curve()), "{at}");
+            }
+        }
+        shown.select(None);
+        assert!(!shown.drawn(TO_POINTS), "no strip, no panel");
+        assert_eq!(shown.graph(), None);
+    }
+
+    #[gpui::test]
+    fn without_an_app_equalizer_no_strip_has_the_switch(cx: &mut TestAppContext) {
+        use toolcrab_platform::{Capability, Support};
+        let file = r#"{"version":1,"apps":{},"master_equalizer":"points","master_equalizer_points":[{"hz":100,"db":3,"q":1,"kind":"peak"}]}"#;
+        for (name, support) in [
+            ("au-eq-s-absent", Support::Absent),
+            ("au-eq-s-offered", Support::Available),
+        ] {
+            let offered = support == Support::Available;
+            let capabilities = native_boost().with(Capability::AppEqualizer, support);
+            let mut shown = Shown::of(saved_setup(name, file, capabilities), WIDE, cx);
+            shown.setup.handle.set_master_equalizer_on(true);
+            shown.lay_out(MixerLayout::Strips);
+            for strip in [MUSIC, logic::SPEAKERS_STRIP] {
+                shown.select(Some(strip));
+                shown.sync();
+                assert_eq!(shown.selected().as_deref(), Some(strip));
+                assert_eq!(shown.drawn(TO_POINTS), offered, "{strip}");
+                assert_eq!(shown.graph().is_some(), offered, "{strip}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_strips_switch_goes_to_the_points_and_back(cx: &mut TestAppContext) {
+        let mut shown = Shown::strip("au-eq-s-switch", SMALLEST, MUSIC, cx);
+        let handle = shown.setup.handle.clone();
+        let mut curve = [0; BANDS];
+        (curve[0], curve[9]) = (5, -3);
+        handle.set_equalizer_bands(MUSIC, &curve).unwrap();
+        handle.set_master_equalizer_bands(&curve).unwrap();
+        for strip in [MUSIC, logic::SPEAKERS_STRIP] {
+            shown.select(Some(strip));
+            shown.sync();
+            assert_eq!(shown.graph(), None, "{strip}: an own curve shows sliders");
+            assert_eq!(shown.sliders().map(|db| db as i64), curve, "{strip}");
+
+            shown.click(TO_POINTS);
+            let (choice, set) = shown.choice(strip);
+            assert_eq!(choice, Some(EqChoice::Points), "{strip}");
+            let gains: Vec<_> = set.curve().bands.iter().flatten().map(|b| b.db).collect();
+            assert_eq!(gains, [5.0, -3.0], "{strip}");
+            assert_eq!(shown.graph(), Some(set.curve()), "{strip}");
+
+            shown.click(TO_SLIDERS);
+            assert_eq!(shown.graph(), None, "{strip}");
+            assert_eq!(shown.choice(strip), (Some(EqChoice::Custom), set));
+            assert_eq!(shown.sliders().map(|db| db as i64), curve, "{strip}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_in_a_strips_graph_plays_is_saved_and_reset_removes_the_points(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shown = Shown::strip("au-eq-s-drag", WIDE, MUSIC, cx);
+        let source = shown.setup.source.clone();
+        let before = points(&[(1000.0, 3.0), (100.0, -6.0)]);
+        let strips = [MUSIC, logic::SPEAKERS_STRIP];
+        for strip in strips {
+            shown.set_strip_points(strip, before);
+        }
+        wait_until("taps", || source.tap_equalizers().len() == 3);
+        for strip in strips {
+            shown.select(Some(strip));
+            wait_until("saved", || shown.saved_strip(strip) == Some(before));
+            let (x, y) = shown.handle(1);
+            shown.down((x, y));
+            let mut last = before;
+            for step in [1.0, 2.0] {
+                shown.drag((x + 20.0 * step, y - 10.0 * step));
+                let (_, set) = shown.choice(strip);
+                assert_ne!(set, last, "{strip}");
+                assert_eq!(shown.graph(), Some(set.curve()), "{strip}");
+                let mut heard = source.tap_equalizers().into_iter();
+                assert!(heard.any(|tap| tap.2 == set.curve()), "{strip}: at once");
+                last = set;
+            }
+            assert_eq!(shown.saved_strip(strip), Some(before), "not saved yet");
+            shown.up((x + 40.0, y - 20.0));
+            wait_until("saved", || shown.saved_strip(strip) == Some(last));
+
+            shown.click(RESET);
+            let (choice, set) = shown.choice(strip);
+            assert_eq!(choice, Some(EqChoice::Points), "{strip}");
+            assert!(set.is_empty(), "{strip}");
+            assert_eq!(shown.graph(), Some(EqCurve::default()), "the graph stays");
+        }
+    }
+
+    #[gpui::test]
+    fn the_strips_panel_is_as_high_as_the_mixer_counts_and_holds_the_controls(
+        cx: &mut TestAppContext,
+    ) {
+        let ten: Vec<_> = (1..=BANDS).map(|at| (150.0 * at as f32, 3.0)).collect();
+        let sets = [points(&[]), points(&[(500.0, 3.0)]), points(&ten)];
+        let lines: [&[&'static str]; 3] = [
+            &[ADD, REMOVE],
+            &["eq-kind-peak", "eq-kind-low-shelf", "eq-kind-high-shelf"],
+            &["eq-width"],
+        ];
+        for (name, width) in [
+            ("au-eq-s-high-n", SMALLEST),
+            ("au-eq-s-high-w", logic::PANEL_MAX_WIDTH),
+            ("au-eq-s-high-c", 1200.0),
+        ] {
+            let mut shown = Shown::strip(name, width, MUSIC, cx);
+            let panel = logic::panel_content_width(width);
+            for (strip, cells) in [
+                (MUSIC, APP_EQ_CELLS),
+                (logic::SPEAKERS_STRIP, MASTER_EQ_CELLS),
+            ] {
+                shown.select(Some(strip));
+                for (count, set) in [0, 1, BANDS].into_iter().zip(sets) {
+                    shown.set_strip_points(strip, set);
+                    for (id, mode) in [(TO_POINTS, EqMode::Points), (TO_SLIDERS, EqMode::Sliders)] {
+                        shown.click(id);
+                        let at = format!("{strip}, {mode:?} at {width}, {count} points");
+                        assert_eq!(shown.graph().is_some(), mode == EqMode::Points, "{at}");
+                        let own = logic::switched_equalizer_row_height(mode, cells, panel);
+                        assert_eq!(shown.row_height(), own + shown.line_space(), "{at}");
+                        // The equalizer is the panel's last line and the mixer starts at 0.
+                        let row = shown.cx.debug_bounds("equalizer-row").expect("the row");
+                        assert_eq!(f32::from(row.bottom()), shown.counted(), "{at}");
+                        assert_eq!(f32::from(row.size.width), panel, "{at}");
+                        let switch = shown.cx.debug_bounds(TO_POINTS).expect("the switch");
+                        assert_eq!(f32::from(row.right() - switch.right()), logic::ROW_PADDING);
+                        if mode == EqMode::Sliders {
+                            continue;
+                        }
+                        let mut above =
+                            f32::from(row.bottom()) - shown.line_space() - GRAPH_BODY_HEIGHT
+                                + graph::GRAPH_HEIGHT;
+                        for line in lines {
+                            let mut left = f32::from(row.left()) + logic::ROW_PADDING;
+                            let mut bottom = above;
+                            for id in line {
+                                let control = shown.cx.debug_bounds(id).expect(id);
+                                assert!(f32::from(control.top()) >= above, "{id}: {at}");
+                                assert!(f32::from(control.left()) >= left - 0.5, "{id}: {at}");
+                                left = f32::from(control.right());
+                                bottom = bottom.max(f32::from(control.bottom()));
+                            }
+                            let end = f32::from(row.right()) - logic::ROW_PADDING;
+                            assert!(left <= end + 0.5, "{line:?}: {at}");
+                            above = bottom;
+                        }
+                        let end = f32::from(row.bottom()) - shown.line_space();
+                        assert!(above <= end, "{at}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_graph_follows_the_selected_strip(cx: &mut TestAppContext) {
+        let mut shown = Shown::strip("au-eq-s-follow", WIDE, MUSIC, cx);
+        let sets = [
+            (MUSIC, points(&[(1000.0, 3.0)])),
+            (BROWSER, points(&[(200.0, -4.0), (4000.0, 2.0)])),
+            (logic::SPEAKERS_STRIP, points(&[(300.0, 4.0)])),
+        ];
+        for (strip, set) in sets {
+            shown.set_strip_points(strip, set);
+        }
+        let old_apps = shown.setup.handle.apps();
+        let mut views = Vec::new();
+        for (strip, set) in sets {
+            if shown.selected().as_deref() != Some(strip) {
+                shown.toggle(strip);
+            }
+            let (target, view) = shown.graph_of().expect(strip);
+            assert_eq!(target, EqTarget::of_strip(strip));
+            assert!(!views.contains(&view), "{strip}: a graph of its own");
+            views.push(view);
+            assert_eq!(shown.graph(), Some(set.curve()), "{strip}");
+        }
+
+        // A drag in one strip, then at once another strip and back, while an older state comes.
+        shown.toggle(MUSIC);
+        let (x, y) = shown.handle(0);
+        shown.down((x, y));
+        shown.drag((x, y - 20.0));
+        shown.up((x, y - 20.0));
+        let (_, moved) = shown.choice(MUSIC);
+        assert_ne!(moved, sets[0].1);
+        shown.toggle(BROWSER);
+        shown.model.update(shown.cx, |model, cx| {
+            model.apps = old_apps;
+            cx.notify();
+        });
+        shown.draw();
+        assert_eq!(shown.graph(), Some(sets[1].1.curve()), "not Music's");
+        shown.toggle(MUSIC);
+        shown.sync();
+        assert_eq!(shown.graph(), Some(moved.curve()));
+        assert_eq!(shown.choice(MUSIC).1, moved, "nothing brings them back");
+        for (strip, set) in &sets[1..] {
+            assert_eq!(shown.choice(strip).1, *set, "{strip}");
+        }
+    }
+
+    #[gpui::test]
+    fn another_strip_selected_during_a_drag_ends_it(cx: &mut TestAppContext) {
+        let mut shown = Shown::strip("au-eq-s-held", WIDE, MUSIC, cx);
+        let before = points(&[(1000.0, 3.0)]);
+        // At the same place, so the pointer holds this handle too if the drag went on.
+        for strip in [MUSIC, BROWSER, logic::SPEAKERS_STRIP] {
+            shown.set_strip_points(strip, before);
+        }
+        for (from, to) in [(MUSIC, BROWSER), (BROWSER, logic::SPEAKERS_STRIP)] {
+            shown.select(Some(from));
+            let (x, y) = shown.handle(0);
+            shown.down((x, y));
+            shown.drag((x, y - 20.0));
+            let (_, moved) = shown.choice(from);
+            assert_ne!(moved, before, "{from}");
+            shown.toggle(to);
+            assert_eq!(shown.selected().as_deref(), Some(from), "refused by hand");
+
+            shown.select(Some(to));
+            assert_eq!(shown.graph(), Some(before.curve()), "{to}");
+            shown.drag((x + 30.0, y - 40.0));
+            shown.up((x + 30.0, y - 40.0));
+            assert_eq!(shown.choice(to).1, before, "{to} hears nothing of it");
+            assert_eq!(shown.graph(), Some(before.curve()), "{to}");
+            assert_eq!(shown.choice(from).1, moved, "{from} keeps what was heard");
+            wait_until("saved", || shown.saved_strip(from) == Some(moved));
+
+            shown.toggle(from);
+            assert_eq!(shown.selected().as_deref(), Some(from), "free again");
+            assert_eq!(shown.graph(), Some(moved.curve()));
+            shown.drag((x, y));
+            assert_eq!(shown.choice(from).1, moved, "nothing is held");
+        }
+
+        // The panel goes under the hand.
+        let (_, before) = shown.choice(BROWSER);
+        shown.select(Some(BROWSER));
+        let (x, y) = shown.handle(0);
+        shown.down((x, y));
+        shown.drag((x, y + 20.0));
+        let (_, moved) = shown.choice(BROWSER);
+        assert_ne!(moved, before);
+        shown.select(None);
+        assert_eq!(shown.graph(), None);
+        shown.drag((x, y + 40.0));
+        shown.up((x, y + 40.0));
+        shown.toggle(BROWSER);
+        assert_eq!(shown.graph(), Some(moved.curve()), "no press is stuck");
+    }
+
+    #[gpui::test]
+    fn the_layout_changes_no_mode_and_no_points(cx: &mut TestAppContext) {
+        let mut shown = Shown::strip("au-eq-s-layout", WIDE, MUSIC, cx);
+        let source = shown.setup.source.clone();
+        let sets = [
+            (MUSIC, row_of(MUSIC), points(&[(1000.0, 3.0)])),
+            (
+                logic::SPEAKERS_STRIP,
+                ExtraRow::MasterEqualizer,
+                points(&[(300.0, 4.0)]),
+            ),
+        ];
+        shown.model.update(shown.cx, |model, cx| {
+            model.set_device_controls_open(true, cx);
+        });
+        for (strip, _, set) in &sets {
+            shown.set_strip_points(strip, *set);
+            wait_until("saved", || shown.saved_strip(strip) == Some(*set));
+        }
+        wait_until("taps", || source.tap_equalizers().len() == 3);
+        let state = |shown: &Shown| {
+            (
+                saved_file(&shown.setup.dir),
+                source.tap_equalizers(),
+                [MUSIC, logic::SPEAKERS_STRIP].map(|strip| shown.choice(strip)),
+            )
+        };
+        let before = state(&shown);
+        for (strip, row, set) in sets {
+            shown.select(Some(strip));
+            shown.open(Some(row));
+            for layout in [MixerLayout::Rows, MixerLayout::Strips, MixerLayout::Rows] {
+                shown.lay_out(layout);
+                shown.sync();
+                assert_eq!(shown.graph(), Some(set.curve()), "{strip}, {layout:?}");
+                assert!(shown.drawn(TO_SLIDERS));
+            }
+            // The popover shows rows whatever the setting.
+            shown.lay_out(MixerLayout::Strips);
+            for at in [Presentation::Popover, Presentation::Island] {
+                shown.section.update(shown.cx, |section, cx| {
+                    section.presentation = at;
+                    cx.notify();
+                });
+                shown.draw();
+                let strips = shown
+                    .section
+                    .read_with(shown.cx, |section, cx| section.strips(cx));
+                assert_eq!(strips, at == Presentation::Island);
+                assert_eq!(shown.graph(), Some(set.curve()), "{strip}, {at:?}");
+            }
+        }
+        // Longer than the wait before a change is saved.
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert_eq!(state(&shown), before);
+    }
+
+    #[gpui::test]
+    fn the_keyboard_reaches_a_strips_switch_and_its_arrows_stay_with_the_point(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shown = Shown::strip("au-eq-s-keys", WIDE, BROWSER, cx);
+        let before = points(&[(1000.0, 3.0)]);
+        shown.set_strip_points(BROWSER, before);
+        let state = |shown: &mut Shown| {
+            let apps = shown.setup.handle.apps();
+            let volumes: Vec<_> = apps.iter().map(|app| app.volume).collect();
+            (volumes, shown.selected())
+        };
+        let mut stops = 0;
+        let mut around = state(&mut shown);
+        while shown.choice(BROWSER).1 == before {
+            stops += 1;
+            assert!(stops < 100, "the point has no Tab stop");
+            around = state(&mut shown);
+            shown.cx.update(|window, cx| window.focus_next(cx));
+            shown.press("up");
+        }
+        let up = points(&[(1000.0, 3.5)]);
+        assert_eq!(shown.choice(BROWSER).1, up);
+        shown.press("right");
+        let (_, moved) = shown.choice(BROWSER);
+        assert_ne!(moved, up);
+        assert_eq!(state(&mut shown), around, "no strip and no volume moved");
+        assert_eq!(shown.graph(), Some(moved.curve()));
+
+        // Back over "Reset" and the chips to the switch.
+        for _ in 0..APP_EQ_CELLS + 2 {
+            shown.cx.update(|window, cx| window.focus_prev(cx));
+        }
+        shown.press("space");
+        assert_eq!(shown.graph(), None, "Sliders");
+        shown.cx.update(|window, cx| window.focus_next(cx));
+        shown.press("enter");
+        assert_eq!(shown.graph(), Some(moved.curve()), "Points");
+        assert_eq!(state(&mut shown), around);
+    }
+
+    #[gpui::test]
+    fn a_tap_that_fails_in_a_strip_puts_the_apps_points_back(cx: &mut TestAppContext) {
+        let mut shown = Shown::strip("au-eq-s-fail", WIDE, MUSIC, cx);
+        // A point at 0 dB needs no tap yet.
+        let before = points(&[(500.0, 0.0)]);
+        shown.set_points(before);
+        shown.setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        let (x, y) = shown.handle(0);
+        shown.down((x, y));
+        shown.drag((x, y - 30.0));
+        assert!(shown.graph() != Some(before.curve()));
+        shown.up((x, y - 30.0));
+        wait_until("failure", || music(&shown.setup).tap_error.is_some());
+        shown.sync();
+        assert_eq!(shown.graph(), Some(before.curve()));
+        assert!(shown.drawn(TO_SLIDERS), "the panel stays");
     }
 }

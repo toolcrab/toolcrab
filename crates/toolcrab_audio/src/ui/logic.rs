@@ -1436,27 +1436,30 @@ pub fn strip_buttons(kind: StripKind) -> &'static [StripButton] {
 }
 
 /// What decides the panel under the strips: whose strip is selected and which of its optional
-/// controls are offered there.
+/// controls are offered there; an equalizer by the mode it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelSubject {
     /// The speakers: the device balance (the device has one) and the master equalizer.
-    Speakers { balance: bool, equalizer: bool },
+    Speakers {
+        balance: bool,
+        equalizer: Option<EqMode>,
+    },
     /// An app: play / pause, its output device, its balance and its equalizer.
     App {
         playback: bool,
         output: bool,
         balance: bool,
-        equalizer: bool,
+        equalizer: Option<EqMode>,
     },
 }
 
 /// The panel subject of `app` where per-app play / pause (`playback`) and per-app output
-/// (`routable`) are offered and its equalizer shows (`equalizer`); the same checks as its row.
+/// (`routable`) are offered and its equalizer shows in the mode `equalizer`; the same checks as its row.
 pub fn app_panel_subject(
     app: &AudioApp,
     playback: bool,
     routable: bool,
-    equalizer: bool,
+    equalizer: Option<EqMode>,
 ) -> PanelSubject {
     PanelSubject::App {
         playback: playback && app.playback.is_some(),
@@ -1484,8 +1487,8 @@ pub enum PanelLine {
     /// The system output picker.
     OutputPicker,
     Balance,
-    /// An equalizer block with this many cells (`APP_EQ_CELLS` or `MASTER_EQ_CELLS`).
-    Equalizer(usize),
+    /// An equalizer block in this mode with this many cells (`APP_EQ_CELLS` or `MASTER_EQ_CELLS`).
+    Equalizer(EqMode, usize),
 }
 
 /// The panel's lines for `subject` (`None`: no strip shows selected, no panel): the title, the
@@ -1494,11 +1497,11 @@ pub fn strip_panel(subject: Option<PanelSubject>) -> Vec<PanelLine> {
     let Some(subject) = subject else {
         return Vec::new();
     };
-    let (always, balance, cells) = match subject {
+    let (always, balance, shown) = match subject {
         PanelSubject::Speakers { balance, equalizer } => (
             PanelLine::OutputPicker,
             balance,
-            equalizer.then_some(MASTER_EQ_CELLS),
+            equalizer.map(|mode| (mode, MASTER_EQ_CELLS)),
         ),
         PanelSubject::App {
             playback,
@@ -1508,14 +1511,14 @@ pub fn strip_panel(subject: Option<PanelSubject>) -> Vec<PanelLine> {
         } => (
             PanelLine::AppButtons { playback, output },
             balance,
-            equalizer.then_some(APP_EQ_CELLS),
+            equalizer.map(|mode| (mode, APP_EQ_CELLS)),
         ),
     };
     [
         Some(PanelLine::Title),
         Some(always),
         balance.then_some(PanelLine::Balance),
-        cells.map(PanelLine::Equalizer),
+        shown.map(|(mode, cells)| PanelLine::Equalizer(mode, cells)),
     ]
     .into_iter()
     .flatten()
@@ -1539,7 +1542,7 @@ pub fn panel_line_height(line: PanelLine, width: f32) -> f32 {
             tokens::ICON_BUTTON
         }
         PanelLine::Balance => BALANCE_ROW_HEIGHT,
-        PanelLine::Equalizer(cells) => equalizer_row_height(cells, width),
+        PanelLine::Equalizer(mode, cells) => switched_equalizer_row_height(mode, cells, width),
     }
 }
 
@@ -1687,6 +1690,8 @@ mod tests {
     use super::*;
     use toolcrab_platform::equalizer::BAND_HZ;
     use toolcrab_platform::sizes::{LINUX_PANEL_WIDTH, MACOS_PANEL_WIDTH, PANEL_WIDTHS};
+
+    const SLIDERS: Option<EqMode> = Some(EqMode::Sliders);
 
     /// The popover's content width when the popover is `panel` wide.
     fn popover(panel: f32) -> f32 {
@@ -3136,7 +3141,6 @@ mod tests {
 
     #[test]
     fn an_equalizer_row_adds_its_lines_and_a_gap_only_while_shown() {
-        const SLIDERS: Option<EqMode> = Some(EqMode::Sliders);
         let sliders = EQ_SLIDERS_HEIGHT;
         assert_eq!(EQ_SLIDERS_HEIGHT, 152.0);
         let line = tokens::ICON_BUTTON + ROW_PART_GAP;
@@ -4316,44 +4320,44 @@ mod tests {
     fn an_app_panel_offers_what_its_row_offers() {
         let music = app("Music", Some("com.apple.Music"));
         assert_eq!(
-            app_panel_subject(&playing(music.clone()), true, true, true),
+            app_panel_subject(&playing(music.clone()), true, true, SLIDERS),
             PanelSubject::App {
                 playback: true,
                 output: true,
                 balance: true,
-                equalizer: true
+                equalizer: SLIDERS
             },
             "everything offered"
         );
         assert_eq!(
-            app_panel_subject(&music, true, true, false),
+            app_panel_subject(&music, true, true, None),
             PanelSubject::App {
                 playback: false,
                 output: true,
                 balance: true,
-                equalizer: false
+                equalizer: None
             },
             "no player: no play button; no equalizer here"
         );
         assert_eq!(
-            app_panel_subject(&playing(music.clone()), false, false, false),
+            app_panel_subject(&playing(music.clone()), false, false, None),
             PanelSubject::App {
                 playback: false,
                 output: false,
                 balance: true,
-                equalizer: false
+                equalizer: None
             },
             "an OS without per-app play and output"
         );
         let mut locked = playing(music.clone());
         locked.controllable = false;
         assert_eq!(
-            app_panel_subject(&locked, true, true, false),
+            app_panel_subject(&locked, true, true, None),
             PanelSubject::App {
                 playback: true,
                 output: false,
                 balance: false,
-                equalizer: false
+                equalizer: None
             },
             "not controllable: no balance and no output, play stays as on its row"
         );
@@ -4375,7 +4379,7 @@ mod tests {
             }))
         };
         assert_eq!(
-            app(true, true, true, true),
+            app(true, true, true, SLIDERS),
             [
                 Title,
                 AppButtons {
@@ -4383,11 +4387,11 @@ mod tests {
                     output: true
                 },
                 Balance,
-                Equalizer(APP_EQ_CELLS)
+                Equalizer(EqMode::Sliders, APP_EQ_CELLS)
             ]
         );
         assert_eq!(
-            app(false, false, false, false),
+            app(false, false, false, None),
             [
                 Title,
                 AppButtons {
@@ -4398,29 +4402,38 @@ mod tests {
             "the reset always stays"
         );
         assert_eq!(
-            app(false, true, false, true),
+            app(false, true, false, Some(EqMode::Points)),
             [
                 Title,
                 AppButtons {
                     playback: false,
                     output: true
                 },
-                Equalizer(APP_EQ_CELLS)
+                Equalizer(EqMode::Points, APP_EQ_CELLS)
             ],
             "no balance: the equalizer moves up"
         );
         let speakers =
             |balance, equalizer| strip_panel(Some(PanelSubject::Speakers { balance, equalizer }));
         assert_eq!(
-            speakers(true, true),
-            [Title, OutputPicker, Balance, Equalizer(MASTER_EQ_CELLS)]
+            speakers(true, SLIDERS),
+            [
+                Title,
+                OutputPicker,
+                Balance,
+                Equalizer(EqMode::Sliders, MASTER_EQ_CELLS)
+            ]
         );
         assert_eq!(
-            speakers(false, true),
-            [Title, OutputPicker, Equalizer(MASTER_EQ_CELLS)]
+            speakers(false, Some(EqMode::Points)),
+            [
+                Title,
+                OutputPicker,
+                Equalizer(EqMode::Points, MASTER_EQ_CELLS)
+            ]
         );
-        assert_eq!(speakers(true, false), [Title, OutputPicker, Balance]);
-        assert_eq!(speakers(false, false), [Title, OutputPicker]);
+        assert_eq!(speakers(true, None), [Title, OutputPicker, Balance]);
+        assert_eq!(speakers(false, None), [Title, OutputPicker]);
     }
 
     #[test]
@@ -4431,7 +4444,10 @@ mod tests {
         let wide = 1200.0;
         // The top line and the gaps around the lines: one gap above the panel, one per line.
         let frame = |lines: f32| tokens::GAP + tokens::DIVIDER + lines * PANEL_GAP;
-        let eq = |eq_lines: f32| eq_lines * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT;
+        // The switch's line, the chip lines and the sliders.
+        let eq = |chip_lines: f32| {
+            (1.0 + chip_lines) * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT
+        };
         let fixed = |playback, output| AppButtons { playback, output };
         for width in [island, window, wide] {
             assert_eq!(strip_panel_space(&[], width), 0.0, "{width}: no panel");
@@ -4451,17 +4467,29 @@ mod tests {
                 "{width}: the speakers without an equalizer"
             );
             for cells in [APP_EQ_CELLS, MASTER_EQ_CELLS] {
-                assert_eq!(
-                    panel_line_height(Equalizer(cells), width),
-                    equalizer_row_height(cells, width),
-                    "{width}, {cells}: the block as drawn"
-                );
+                for mode in EqMode::ALL {
+                    assert_eq!(
+                        panel_line_height(Equalizer(mode, cells), width),
+                        switched_equalizer_row_height(mode, cells, width),
+                        "{width}, {cells}, {mode:?}: the block as drawn"
+                    );
+                }
             }
         }
         // The chip lines follow the width up to the content's cap: the island 3 and 3, the main
         // window 3 and 2, a wide window 2 and 2 (app and master).
-        let full_app = [Title, fixed(true, true), Balance, Equalizer(APP_EQ_CELLS)];
-        let full_speakers = [Title, OutputPicker, Balance, Equalizer(MASTER_EQ_CELLS)];
+        let full_app = [
+            Title,
+            fixed(true, true),
+            Balance,
+            Equalizer(EqMode::Sliders, APP_EQ_CELLS),
+        ];
+        let full_speakers = [
+            Title,
+            OutputPicker,
+            Balance,
+            Equalizer(EqMode::Sliders, MASTER_EQ_CELLS),
+        ];
         for (width, app_lines, master_lines) in
             [(island, 3.0, 3.0), (window, 3.0, 2.0), (wide, 2.0, 2.0)]
         {
@@ -4503,15 +4531,21 @@ mod tests {
                 output: true,
             },
             Balance,
-            Equalizer(APP_EQ_CELLS),
+            Equalizer(EqMode::Sliders, APP_EQ_CELLS),
         ];
-        let speakers = [Title, OutputPicker, Balance, Equalizer(MASTER_EQ_CELLS)];
+        let speakers = [
+            Title,
+            OutputPicker,
+            Balance,
+            Equalizer(EqMode::Sliders, MASTER_EQ_CELLS),
+        ];
         let base = tokens::GAP
             + tokens::DIVIDER
             + 4.0 * PANEL_GAP
             + 2.0 * tokens::ICON_BUTTON
             + BALANCE_ROW_HEIGHT;
-        let eq = |lines: f32| lines * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT;
+        let eq =
+            |lines: f32| (1.0 + lines) * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT;
         // (width, the app's chip lines, the speakers' chip lines)
         for (width, app_lines, speakers_lines) in [
             (436.0, 3.0, 3.0),
@@ -4533,7 +4567,7 @@ mod tests {
             let drawn = panel_content_width(width);
             assert_eq!(
                 strip_panel_space(&app, width),
-                base + equalizer_row_height(APP_EQ_CELLS, drawn),
+                base + switched_equalizer_row_height(EqMode::Sliders, APP_EQ_CELLS, drawn),
                 "{width}: the block as drawn"
             );
         }
@@ -4565,7 +4599,7 @@ mod tests {
                 output: true,
             },
             Balance,
-            Equalizer(APP_EQ_CELLS),
+            Equalizer(EqMode::Sliders, APP_EQ_CELLS),
         ];
         let small = [
             Title,

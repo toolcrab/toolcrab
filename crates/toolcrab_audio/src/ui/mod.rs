@@ -381,7 +381,7 @@ impl AudioModel {
         if key == logic::SPEAKERS_STRIP {
             return Some(PanelSubject::Speakers {
                 balance: self.output_balance.is_some(),
-                equalizer: self.equalizer_shown(&EqTarget::Master).is_some(),
+                equalizer: self.eq_mode(&EqTarget::Master),
             });
         }
         let app = self
@@ -393,7 +393,7 @@ impl AudioModel {
             app,
             offers(toolcrab_platform::Capability::PerAppPlayback),
             offers(toolcrab_platform::Capability::AppOutput),
-            self.equalizer_shown(&EqTarget::App(key)).is_some(),
+            self.eq_mode(&EqTarget::App(key)),
         ))
     }
 
@@ -1213,7 +1213,7 @@ impl MixerSection {
         self.model.update(cx, |model, cx| model.refresh(cx));
     }
 
-    /// The equalizer block of `target` (its switch where it has one, its chips, "Reset" and the
+    /// The equalizer block of `target` (its switch, its chips, "Reset" and the
     /// band sliders or the graph, see `equalizer_row`, then its state line) for a mixer `width`
     /// points wide; `None` where it has none.
     pub(super) fn render_equalizer(
@@ -1222,9 +1222,8 @@ impl MixerSection {
         width: f32,
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
-        let shown = self.model.read(cx).equalizer_shown(target)?;
-        let switch = self.switch_mode(target, cx);
-        let mode = switch.unwrap_or_default();
+        let model = self.model.read(cx);
+        let (shown, mode) = (model.equalizer_shown(target)?, model.eq_mode(target)?);
         let graph = self.eq_graph.as_ref().filter(|_| mode == EqMode::Points);
         let body = graph.map_or_else(
             || band_sliders(&self.eq_sliders, cx).into_any_element(),
@@ -1240,7 +1239,7 @@ impl MixerSection {
             equalizer_row(
                 id,
                 (&shown, mode),
-                switch.map(|mode| self.render_eq_switch(target, mode, cx).into_any_element()),
+                self.render_eq_switch(target, mode, cx),
                 body,
                 width,
                 move |chip, cx| {
@@ -1896,13 +1895,13 @@ pub(super) enum EqChange {
     Points(EqPoints),
 }
 
-/// An equalizer row: the `switch` line, if any; the chips of `shown` in its mode (a click calls
+/// An equalizer row: the `switch` line; the chips of `shown` in its mode (a click calls
 /// `on_pick`) and "Reset" (calls `on_reset`) on as many lines as a mixer `width` points wide
 /// needs (`logic::equalizer_lines`); under them `body`, the band sliders or the graph.
 fn equalizer_row(
     id: String,
     (shown, mode): (&EqShown, EqMode),
-    switch: Option<gpui::AnyElement>,
+    switch: impl IntoElement,
     body: gpui::AnyElement,
     width: f32,
     on_pick: impl Fn(EqChip, &mut App) + 'static,
@@ -1966,7 +1965,7 @@ fn equalizer_row(
         .flex_none()
         .gap_1()
         .px_1()
-        .children(switch)
+        .child(switch)
         .children(lines)
         .child(body)
 }
