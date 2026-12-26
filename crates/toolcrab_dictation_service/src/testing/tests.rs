@@ -432,6 +432,37 @@ fn files_found_on_the_disk_at_any_refresh_queue_the_waiting_dictations() {
 }
 
 #[test]
+fn a_failed_dictation_retried_without_the_model_keeps_its_place_before_newer_ones() {
+    let rig = rig("retry-no-model");
+    let store = rig.store();
+    let old = "20261120T000000-0001";
+    let mut d = saved(&store, old, State::Transcribing, Some(&one(4)));
+    d.fail("boom".into()).unwrap();
+    store.save(&d).unwrap();
+    let handle = rig.start();
+    let new = rig.dictate(&handle, &one(8));
+    let refresh = || assert_eq!(handle.model_delete(TURBO), Ok(false));
+    refresh();
+    handle.retry(old, false).unwrap();
+    for id in [old, &new] {
+        let d = find(&handle, id);
+        assert_eq!(
+            (d.state, d.waiting),
+            (State::Pending, Some(Waiting::NoModel)),
+            "{id}"
+        );
+    }
+    assert_eq!(rig.decoded(), Vec::<u32>::new());
+
+    rig.install();
+    refresh();
+    wait_state(&handle, old, State::Done);
+    wait_state(&handle, &new, State::Done);
+    assert_eq!(rig.decoded(), [4, 8], "the oldest first, each once");
+    handle.shutdown();
+}
+
+#[test]
 fn a_download_asked_for_files_already_on_the_disk_queues_the_dictations_and_fetches_nothing() {
     let rig = rig("download-found");
     let handle = rig.start();

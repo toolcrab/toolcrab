@@ -271,6 +271,21 @@ fn without_the_model_it_is_not_offered() {
 }
 
 #[test]
+fn beside_a_dictation_that_waits_for_the_model_it_says_no_model_and_not_busy() {
+    let rig = rig("probe-no-model-waiting");
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(4));
+    assert_eq!(handle.model_delete("turbo"), Ok(false), "a refresh");
+    assert_eq!(find(&handle, &id).waiting, Some(Waiting::NoModel));
+    assert_eq!(handle.probe_start(None), Err(Error::NoModel));
+    assert_eq!(
+        state(&handle),
+        Some(ProbeState::Failed(ProbeFailure::NoModel))
+    );
+    handle.shutdown();
+}
+
+#[test]
 fn a_voice_command_comes_back_as_text_and_no_replacement_applies() {
     let rig = rig("probe-raw");
     rig.install();
