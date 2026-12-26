@@ -2327,3 +2327,169 @@ fn a_leftover_from_an_interrupted_mac_update_is_removed_at_the_start() {
     let _core = rig.core();
     assert_eq!(entries(&folder), ["Other.txt", APP_NAME]);
 }
+
+/// The download of v1.1.0 for a Mac whose tools answer as `tools`, cancelled while `program`
+/// runs.
+fn mac_cancelled_during(program: &'static str, tools: FakeTools) -> (Rig, Core) {
+    let rig = Rig::mac_app(tools);
+    rig.serve("v1.1.0", b"zip bytes", None);
+    let cancel = rig.cancel.clone();
+    *lock(&rig.world.tools.during) = Some((
+        program,
+        Box::new(move || cancel.store(true, Ordering::SeqCst)),
+    ));
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    assert!(rig.cancel.load(Ordering::SeqCst), "{program} did run");
+    (rig, core)
+}
+
+#[track_caller]
+fn assert_mac_cancelled(rig: &Rig, why: &str) {
+    assert_eq!(rig.state(), available("1.1.0"), "{why}");
+    assert_eq!(rig.status().error, None, "{why}");
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("old"));
+    assert_eq!(entries(&rig.dir.0.join("Applications")), [APP_NAME]);
+    assert!(entries(&rig.world.updates).is_empty(), "{why}");
+}
+
+#[test]
+fn a_cancel_while_the_mac_app_is_unpacked_or_checked_offers_it_again() {
+    let unpack = [bundle::DITTO, bundle::XATTR];
+    let check = [
+        bundle::PLUTIL,
+        bundle::PLUTIL,
+        bundle::CODESIGN,
+        bundle::SPCTL,
+    ];
+    for (program, checks) in [
+        (bundle::DITTO, &[][..]),
+        (bundle::XATTR, &[]),
+        (bundle::PLUTIL, &check),
+        (bundle::SPCTL, &check),
+    ] {
+        let (rig, mut core) = mac_cancelled_during(program, FakeTools::release("1.1.0"));
+        assert_mac_cancelled(&rig, program);
+        assert_eq!(rig.world.tools.programs(), [&unpack, checks].concat());
+
+        core.request(Request::Cancel);
+        core.request(Request::Install);
+        assert_eq!(rig.state(), ready("1.1.0"), "{program}");
+        assert_eq!(rig.net.gets().len(), 2, "{program}: downloaded again");
+    }
+}
+
+#[test]
+fn a_cancel_before_the_mac_app_is_unpacked_runs_no_tool() {
+    let rig = Rig::mac_app(FakeTools::release("1.1.0"));
+    let core = rig.core();
+    let zip = rig.dir.0.join("T.zip");
+    let http = Stoppable::new(core.http.clone(), rig.cancel.clone());
+    let stage = || {
+        core.stage(
+            &zip,
+            &rig.mac_app_path(),
+            "Toolcrab-1.1.0-macos-arm64.zip",
+            &v("1.1.0"),
+            &http,
+        )
+    };
+    let folder = rig.dir.0.join("Applications");
+    let staged = folder.join(mac_stage());
+    assert_eq!(stage(), Ok(Some(staged.join(APP_NAME))));
+    fs::remove_dir_all(&staged).unwrap();
+    let ran = rig.world.tools.programs().len();
+
+    rig.cancel.store(true, Ordering::SeqCst);
+    assert_eq!(stage(), Ok(None));
+    assert_eq!(rig.world.tools.programs().len(), ran);
+    assert_eq!(entries(&folder), [APP_NAME]);
+}
+
+#[test]
+fn a_mac_app_that_is_refused_after_a_cancel_is_no_failure() {
+    for (program, tools) in [
+        (
+            bundle::DITTO,
+            FakeTools {
+                ditto_ok: false,
+                ..FakeTools::release("1.1.0")
+            },
+        ),
+        (
+            bundle::CODESIGN,
+            FakeTools {
+                codesign_ok: false,
+                ..FakeTools::release("1.1.0")
+            },
+        ),
+    ] {
+        let (rig, _core) = mac_cancelled_during(program, tools);
+        assert_mac_cancelled(&rig, program);
+    }
+}
+
+#[test]
+fn a_cancel_after_the_mac_app_is_checked_is_too_late() {
+    let (rig, mut core) = mac_downloaded(FakeTools::release("1.1.0"));
+    rig.cancel.store(true, Ordering::SeqCst);
+    core.request(Request::Cancel);
+    assert_eq!(rig.state(), ready("1.1.0"));
+    let staged = rig.dir.0.join("Applications").join(mac_stage());
+    assert_eq!(app_mark(&staged.join(APP_NAME)).as_deref(), Some("new"));
+    core.request(Request::Restart);
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("new"));
+}
+
+#[test]
+fn the_last_request_made_while_the_mac_app_is_unpacked_wins() {
+    use Request::{Cancel, Install};
+    const SOON: std::time::Duration = std::time::Duration::from_secs(5);
+    for (requests, installs) in [
+        (&[Cancel][..], false),
+        (&[Cancel, Install], true),
+        (&[Cancel, Install, Cancel], false),
+    ] {
+        let rig = Rig::mac_app(FakeTools::release("1.1.0"));
+        rig.serve("v1.1.0", b"zip bytes", None);
+        let (reached_tx, reached) = mpsc::channel();
+        let (free, free_rx) = mpsc::channel::<()>();
+        *lock(&rig.world.tools.during) = Some((
+            bundle::DITTO,
+            Box::new(move || {
+                let _ = reached_tx.send(());
+                let _ = free_rx.recv();
+            }),
+        ));
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        let (sender, messages) = mpsc::channel();
+        let worker = Worker {
+            sender,
+            cancel: rig.cancel.clone(),
+            shared: rig.shared.clone(),
+        };
+        worker.request(Install);
+        // Ends by itself once no message is left.
+        let thread = thread::spawn(move || run(core, &messages));
+        reached.recv_timeout(SOON).expect("ditto runs");
+        for &request in requests {
+            worker.request(request);
+        }
+        drop(free);
+        let expected = if installs {
+            ready("1.1.0")
+        } else {
+            available("1.1.0")
+        };
+        thread.join().unwrap();
+        assert_eq!(rig.state(), expected, "{requests:?}");
+        assert_eq!(lock(&rig.history).contains(&ready("1.1.0")), installs);
+        assert_eq!(
+            rig.net.gets().len(),
+            1,
+            "{requests:?}: an install takes the cancel back, nothing is downloaded twice"
+        );
+    }
+}

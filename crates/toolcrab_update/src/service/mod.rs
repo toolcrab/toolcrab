@@ -719,10 +719,11 @@ impl Core {
             return Event::DownloadFailed;
         }
         if let Plan::ReplaceBundle { target, file, .. } = &plan {
-            let staged = self.stage(&path, target, &file.name, version);
+            let staged = self.stage(&path, target, &file.name, version, &http);
             let _ = fs::remove_file(&path);
             match staged {
-                Ok(app) => path = app,
+                Ok(Some(app)) => path = app,
+                Ok(None) => return Event::Cancel,
                 Err(failure) => {
                     self.error = Some(failure);
                     return Event::DownloadFailed;
@@ -738,22 +739,35 @@ impl Core {
     }
 
     /// Unpacks the checked zip beside the app bundle `target` into a fresh folder and checks
-    /// the new bundle (`bundle::check`); the path of the new bundle. On a failure the folder
-    /// is removed.
+    /// the new bundle (`bundle::check`); the path of the new bundle, `None` when `http` was
+    /// stopped before the check ended. Without a new bundle the folder is removed.
     fn stage(
         &self,
         zip: &Path,
         target: &Path,
         zip_name: &str,
         version: &Version,
-    ) -> Result<PathBuf, Failure> {
+        http: &Stoppable,
+    ) -> Result<Option<PathBuf>, Failure> {
+        if http.stopped() {
+            return Ok(None);
+        }
         let dir = staging_dir(target, zip_name).ok_or(Failure::Disk)?;
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir(&dir).map_err(|_| Failure::Disk)?;
         let tools = self.system.tools();
-        let checked = bundle::unpack(tools, zip, &dir)
-            .and_then(|app| bundle::check(tools, &app, version).map(|()| app));
-        checked.map_err(|refusal| {
+        let checked = bundle::unpack(tools, zip, &dir).and_then(|app| {
+            // A stop stays, so the app left unchecked here is dropped below.
+            if !http.stopped() {
+                bundle::check(tools, &app, version)?;
+            }
+            Ok(app)
+        });
+        if http.stopped() {
+            let _ = fs::remove_dir_all(&dir);
+            return Ok(None);
+        }
+        checked.map(Some).map_err(|refusal| {
             log::warn!("update: the new app of {version} is refused: {refusal:?}");
             let _ = fs::remove_dir_all(&dir);
             match refusal {

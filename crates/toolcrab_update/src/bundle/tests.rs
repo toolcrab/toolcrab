@@ -16,7 +16,11 @@ pub(crate) struct FakeTools {
     pub spctl_ok: bool,
     /// Every call: the program and its arguments.
     pub calls: Mutex<Vec<(String, Vec<String>)>>,
+    /// Called once, while the program it names runs.
+    pub during: Mutex<Option<During>>,
 }
+
+pub(crate) type During = (&'static str, Box<dyn FnOnce() + Send>);
 
 impl FakeTools {
     pub(crate) fn release(version: &str) -> Self {
@@ -28,6 +32,7 @@ impl FakeTools {
             codesign_ok: true,
             spctl_ok: true,
             calls: Mutex::new(Vec::new()),
+            during: Mutex::new(None),
         }
     }
 
@@ -61,6 +66,14 @@ impl Tools for FakeTools {
             .lock()
             .unwrap()
             .push((program.to_string(), args.clone()));
+        let during = self
+            .during
+            .lock()
+            .unwrap()
+            .take_if(|(wanted, _)| *wanted == program);
+        if let Some((_, act)) = during {
+            act();
+        }
         let answer = |success: bool, stdout: Option<&str>| {
             Some(Output {
                 success,
