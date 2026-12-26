@@ -1321,8 +1321,15 @@ impl MixerSection {
         let open = match line {
             Line::FollowsMaster => Some(
                 button("eq-open-master", t!("audio.processing.open_master")).on_click(
-                    move |_, _, cx| {
-                        section.update(cx, |this, cx| this.open_master(cx));
+                    move |_, window, cx| {
+                        section.update(cx, |this, cx| {
+                            // The pressed button and its neighbours go, and with a lost focus
+                            // the mixer's keys would do nothing.
+                            if this.focus.contains_focused(window, cx) {
+                                window.focus(&this.focus, cx);
+                            }
+                            this.open_master(cx);
+                        });
                     },
                 ),
             ),
@@ -3758,6 +3765,7 @@ mod tests {
         use toolcrab_platform::equalizer::EqPreset;
         let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
         let (setup, model) = running_model("au-ui-press-master", rock, true, false, cx);
+        cx.update(super::init);
         let handle = setup.handle.clone();
         for presentation in [Presentation::Popover, Presentation::Window] {
             for key in [None, Some("enter"), Some("space")] {
@@ -3823,6 +3831,63 @@ mod tests {
                 }
                 let target = section.read_with(cx, |section, cx| section.eq_target(cx));
                 assert_eq!(target, Some(EqTarget::Master), "{presentation:?}, {key:?}");
+                let at = format!("{presentation:?}, {key:?}");
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let state = |cx: &mut gpui::VisualTestContext| {
+                    let strip = model.read_with(cx, |model, _| model.strip_selected.clone());
+                    (crate::tests::music(&setup).muted, strip)
+                };
+                let (change, back) = match presentation {
+                    Presentation::Window => ("right", "left"),
+                    _ => ("m", "m"),
+                };
+                section.update(cx, |section, _| section.selected = Some(MUSIC.into()));
+                let before = state(cx);
+                cx.simulate_keystrokes(change);
+                assert_ne!(state(cx), before, "{at}: the mixer's keys work");
+                cx.simulate_keystrokes(back);
+                assert_eq!(state(cx), before, "{at}");
+                cx.update(|window, _| window.remove_window());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_on_open_master_takes_the_focus_only_from_inside_the_mixer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let (_setup, model) = running_model("au-ui-click-master", rock, true, false, cx);
+        for presentation in [Presentation::Popover, Presentation::Window] {
+            for inside in [true, false] {
+                model.update(cx, |model, cx| {
+                    model.extra_open = Some(ExtraRow::App(MUSIC.into(), AppExtra::Equalizer));
+                    model.set_strip_selected(Some(MUSIC.into()), cx);
+                });
+                let shown = model.clone();
+                let (section, cx) = cx.add_window_view(|window, cx| {
+                    MixerSection::new(shown, 548.0, presentation, window, cx)
+                });
+                cx.simulate_resize(gpui::size(px(548.0), px(900.0)));
+                let focus = section.read_with(cx, |section, _| section.focus.clone());
+                cx.update(|window, cx| {
+                    focus.focus(window, cx);
+                    window.draw(cx).clear(cx);
+                    // The button's neighbours leave with it.
+                    window.focus_prev(cx);
+                    window.draw(cx).clear(cx);
+                    assert!(!focus.is_focused(window) && focus.contains_focused(window, cx));
+                    if !inside {
+                        window.blur(cx);
+                    }
+                });
+                let button = cx.debug_bounds("eq-open-master").expect("the button");
+                cx.simulate_click(button.center(), gpui::Modifiers::none());
+                let at = format!("{presentation:?}, inside: {inside}");
+                let target = section.read_with(cx, |section, cx| section.eq_target(cx));
+                assert_eq!(target, Some(EqTarget::Master), "{at}");
+                let focused = cx.update(|window, _| focus.is_focused(window));
+                assert_eq!(focused, inside, "{at}");
                 cx.update(|window, _| window.remove_window());
             }
         }
