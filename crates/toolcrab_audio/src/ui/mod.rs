@@ -691,6 +691,7 @@ pub struct MixerSection {
     eq_graph: Option<eq_row::EqGraph>,
     selected: Option<String>,
     focus: FocusHandle,
+    _focus_lost: Subscription,
     scroll: ScrollHandle,
     /// Scrolls the apps' strips sideways.
     strips_scroll: ScrollHandle,
@@ -786,6 +787,7 @@ impl MixerSection {
             dragging: None,
             selected: None,
             focus: cx.focus_handle(),
+            _focus_lost: cx.on_focus_lost(window, Self::keep_focus),
             scroll: ScrollHandle::new(),
             strips_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
@@ -1313,15 +1315,8 @@ impl MixerSection {
         let open = match line {
             Line::FollowsMaster => Some(
                 button("eq-open-master", t!("audio.processing.open_master")).on_click(
-                    move |_, window, cx| {
-                        section.update(cx, |this, cx| {
-                            // The pressed button and its neighbours go, and with a lost focus
-                            // the mixer's keys would do nothing.
-                            if this.focus.contains_focused(window, cx) {
-                                window.focus(&this.focus, cx);
-                            }
-                            this.open_master(cx);
-                        });
+                    move |_, _, cx| {
+                        section.update(cx, |this, cx| this.open_master(cx));
                     },
                 ),
             ),
@@ -1367,6 +1362,17 @@ impl MixerSection {
             .children(info)
             .child(processing_note(line))
             .children(open)
+    }
+
+    /// The focused control left the window. The mixer takes the focus when the control was inside
+    /// it, or its keys would do nothing until the next Tab or click.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = window
+            .focus_lost_restore_target(cx)
+            .is_some_and(|left| self.focus.contains(&left, window));
+        if inside {
+            window.focus(&self.focus, cx);
+        }
     }
 
     /// Shows the master equalizer: the speakers' strip selected, or its row open under the
@@ -3886,15 +3892,16 @@ mod tests {
                 cx.simulate_resize(gpui::size(px(548.0), px(900.0)));
                 let focus = section.read_with(cx, |section, _| section.focus.clone());
                 cx.update(|window, cx| {
-                    focus.focus(window, cx);
                     window.draw(cx).clear(cx);
-                    // The button's neighbours leave with it.
-                    window.focus_prev(cx);
-                    window.draw(cx).clear(cx);
-                    assert!(!focus.is_focused(window) && focus.contains_focused(window, cx));
-                    if !inside {
-                        window.blur(cx);
+                    if inside {
+                        focus.focus(window, cx);
+                        window.draw(cx).clear(cx);
+                        // The button's neighbours leave with it.
+                        window.focus_prev(cx);
+                        window.draw(cx).clear(cx);
+                        assert!(!focus.is_focused(window));
                     }
+                    assert_eq!(focus.contains_focused(window, cx), inside);
                 });
                 let button = cx.debug_bounds("eq-open-master").expect("the button");
                 cx.simulate_click(button.center(), gpui::Modifiers::none());

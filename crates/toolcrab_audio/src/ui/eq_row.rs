@@ -293,11 +293,20 @@ mod tests {
         /// The empty places above and to the left of the mixer.
         above: f32,
         left: f32,
+        /// A control beside the mixer.
+        beside: gpui::FocusHandle,
+        /// How often the page heard Escape, as the popover round a mixer does.
+        escapes: usize,
     }
 
+    gpui::actions!(eq_row_tests, [Escape]);
+
     impl Render for Page {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
+                .key_context("Page")
+                .on_action(cx.listener(|page, _: &Escape, _, _| page.escapes += 1))
+                .child(div().absolute().size_0().track_focus(&self.beside))
                 .w(px(self.left + self.width))
                 .h(px(self.above + self.height))
                 .pt(px(self.above))
@@ -328,6 +337,7 @@ mod tests {
             cx.update(|cx| {
                 gpui_component::init(cx);
                 crate::ui::init(cx);
+                cx.bind_keys([gpui::KeyBinding::new("escape", Escape, Some("Page"))]);
                 cx.set_global(toolcrab_ui::testing::quiet_host());
             });
             let model = cx.update(|cx| AudioModel::new(setup.handle.clone(), cx));
@@ -352,6 +362,8 @@ mod tests {
                     height: 1000.0,
                     above: 0.0,
                     left: 0.0,
+                    beside: cx.focus_handle(),
+                    escapes: 0,
                 }
             });
             let section = page.read_with(cx, |page, _| page.section.clone());
@@ -2642,6 +2654,120 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// How a graph leaves the window.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Leaves {
+        Sliders,
+        Closed,
+        AppGone,
+    }
+
+    impl Shown<'_> {
+        fn leave(&mut self, how: Leaves, of: &str) {
+            match how {
+                Leaves::Sliders => self.click(TO_SLIDERS),
+                Leaves::Closed if self.section.read_with(self.cx, |this, cx| this.strips(cx)) => {
+                    self.toggle(of)
+                }
+                Leaves::Closed => self.open(None),
+                Leaves::AppGone => {
+                    let without_music = scene().into_iter().filter(|process| process.pid.0 != 200);
+                    let source = self.setup.source.clone();
+                    source.emit(without_music.collect(), Some("speakers"));
+                    let handle = self.setup.handle.clone();
+                    wait_until("gone", || {
+                        handle.apps().iter().all(|app| app.name != "Music")
+                    });
+                    self.sync();
+                }
+            }
+            assert_eq!(self.graph(), None, "{how:?}");
+        }
+
+        fn mixer_focused(&mut self) -> bool {
+            self.section.update_in(self.cx, |section, window, _| {
+                section.focus.is_focused(window)
+            })
+        }
+
+        fn escapes(&mut self) -> usize {
+            self.page.read_with(self.cx, |page, _| page.escapes)
+        }
+    }
+
+    #[gpui::test]
+    fn the_mixer_has_the_keys_when_a_graph_leaves_with_the_focus(cx: &mut TestAppContext) {
+        for place in PLACES {
+            for how in [Leaves::Sliders, Leaves::Closed, Leaves::AppGone] {
+                if place == "master" && how == Leaves::AppGone {
+                    continue;
+                }
+                let at = format!("{place}, {how:?}");
+                let set = points(&[(1000.0, 3.0)]);
+                let name = format!("au-eq-leaves-{how:?}");
+                let (mut shown, of) = Shown::at_place(&name, place, set, cx);
+                shown.pick(0);
+                assert!(!shown.mixer_focused(), "{at}: the point has the focus");
+                shown.leave(how, of);
+                assert!(shown.mixer_focused(), "{at}");
+                shown.press("escape");
+                assert_eq!(shown.escapes(), 1, "{at}: Escape goes on to the popover");
+                if how == Leaves::AppGone {
+                    continue;
+                }
+                // Closed, a strip is no longer selected; its keys act on the selected one.
+                if place == "strip" {
+                    shown.select(Some(MUSIC));
+                }
+                let louder = if place == "strip" { "up" } else { "right" };
+                shown.press(louder);
+                assert!(music(&shown.setup).volume > 40, "{at}: {louder}");
+                shown.press("r");
+                assert_eq!(music(&shown.setup).volume, 100, "{at}: r");
+                shown.press("m");
+                assert!(music(&shown.setup).muted, "{at}: m");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_graph_that_leaves_takes_no_focus_from_beside_the_mixer(cx: &mut TestAppContext) {
+        for place in PLACES {
+            for how in [Leaves::Sliders, Leaves::Closed] {
+                let at = format!("{place}, {how:?}");
+                let set = points(&[(1000.0, 3.0)]);
+                let name = format!("au-eq-beside-{how:?}");
+                let (mut shown, of) = Shown::at_place(&name, place, set, cx);
+                let beside = shown
+                    .page
+                    .read_with(shown.cx, |page, _| page.beside.clone());
+                shown.cx.update(|window, cx| beside.focus(window, cx));
+                shown.draw();
+                shown.leave(how, of);
+                assert!(
+                    shown.cx.update(|window, _| beside.is_focused(window)),
+                    "{at}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_control_that_leaves_beside_the_mixer_gives_it_no_focus(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-beside-goes", WIDE, cx);
+        let beside = shown
+            .page
+            .read_with(shown.cx, |page, _| page.beside.clone());
+        shown.cx.update(|window, cx| beside.focus(window, cx));
+        shown.draw();
+        shown.page.update(shown.cx, |page, cx| {
+            page.beside = cx.focus_handle();
+            cx.notify();
+        });
+        shown.draw();
+        assert!(!shown.mixer_focused());
     }
 
     impl Shown<'_> {
