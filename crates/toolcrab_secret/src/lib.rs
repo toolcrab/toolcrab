@@ -161,7 +161,9 @@ pub fn classify(text: &str) -> Verdict {
 /// One word of `MIN_CHARS..=MAX_CHARS` that zxcvbn finds hard to guess and mostly unexplained.
 /// Longer than `PIECE_CHARS`, it is cut at joiners and then into runs of `PIECE_CHARS`; parts
 /// under `MIN_PART_CHARS` are ignored, and of the rest at least `MIN_RANDOM_PERCENT` and
-/// `MIN_RANDOM_CHARS` characters must belong to no word, date, sequence or keyboard run.
+/// `MIN_RANDOM_CHARS` characters must belong to no word, date, sequence or keyboard run. In a text
+/// that is `unlike_a_name` the joiners and the short parts are random too, except small letters
+/// and digits (`v2`, `rs`), and more than `MIN_RANDOM_PERCENT` of the whole text is enough.
 fn is_random_word(text: &str) -> bool {
     let length = text.chars().count();
     if !(MIN_CHARS..=MAX_CHARS).contains(&length) || is_excluded(text) {
@@ -179,9 +181,13 @@ fn is_random_word(text: &str) -> bool {
         return estimate.guesses() >= MIN_GUESSES && random * 100 >= MIN_RANDOM_PERCENT * length;
     }
     let (mut judged, mut random) = (0, 0);
+    let mut random_between = text.chars().filter(|&c| is_joiner(c)).count();
     for part in text.split(is_joiner) {
         let part: Vec<char> = part.chars().collect();
         if part.len() < MIN_PART_CHARS {
+            if !part.iter().all(|c| c.is_lowercase() || c.is_numeric()) {
+                random_between += part.len();
+            }
             continue;
         }
         judged += part.len();
@@ -195,7 +201,18 @@ fn is_random_word(text: &str) -> bool {
             });
         }
     }
-    random >= MIN_RANDOM_CHARS && random * 100 >= MIN_RANDOM_PERCENT * judged
+    (random >= MIN_RANDOM_CHARS && random * 100 >= MIN_RANDOM_PERCENT * judged)
+        || (unlike_a_name(text) && (random + random_between) * 100 > MIN_RANDOM_PERCENT * length)
+}
+
+/// Whether `text` has what names, versions, slugs and dates joined by `is_joiner` rarely have: a
+/// symbol other than the `+` of `1.3.0+build`, or a capital right after a small letter.
+fn unlike_a_name(text: &str) -> bool {
+    text.split('+').any(has_symbol)
+        || text
+            .chars()
+            .zip(text.chars().skip(1))
+            .any(|(c, next)| c.is_lowercase() && next.is_uppercase())
 }
 
 /// How many characters of the judged text lie in parts whose pattern is `random`.
@@ -213,17 +230,21 @@ fn is_joiner(c: char) -> bool {
     matches!(c, '-' | '_' | '.' | '/')
 }
 
+/// Whether `word` has a symbol that is no joiner and no part of a retina mark.
+fn has_symbol(word: &str) -> bool {
+    before_retina_mark(word)
+        .unwrap_or(word)
+        .chars()
+        .any(|c| !c.is_alphanumeric() && !is_joiner(c))
+}
+
 /// `MIX_CHARS` characters that mix letters, digits and symbols. Joiners do not count as symbols,
 /// so identifiers, versions, file names and paths pass, with a retina mark too.
 fn is_random_mix(word: &str) -> bool {
     let length = word.chars().count();
     let has_letter = word.chars().any(char::is_alphabetic);
     let has_digit = word.chars().any(|c| c.is_ascii_digit());
-    let has_symbol = before_retina_mark(word)
-        .unwrap_or(word)
-        .chars()
-        .any(|c| !c.is_alphanumeric() && !is_joiner(c));
-    MIX_CHARS.contains(&length) && has_letter && has_digit && has_symbol
+    MIX_CHARS.contains(&length) && has_letter && has_digit && has_symbol(word)
 }
 
 /// `img/logo` of `img/logo@2x.png` or `img/logo@1.5x.png`, also with a dot after it.
@@ -285,18 +306,24 @@ fn has_credential_assignment(line: &str) -> bool {
 
 /// Whether the space after `key=` leaves the value empty. It always does in an `argument` (a flag
 /// or a link). Elsewhere config files drop that space, so `password= hunter2` has a value, but
-/// `password= host=db` goes on with the next pair.
+/// `password= host=db` goes on with the next pair, unless that is a random word with a symbol
+/// after its `=` and no address, date or path there.
 fn is_empty_before_space(separator: &str, rest: &str, is_argument: bool) -> bool {
     let next = rest.trim_start();
-    let word = next.split(char::is_whitespace).next().unwrap_or_default();
-    // Base64 ends in `=` too.
-    let is_pair =
-        starts_with_pair(word, false) && !word.trim_end_matches([',', ';']).ends_with('=');
+    let is_pair = || {
+        let word = next.split(char::is_whitespace).next().unwrap_or_default();
+        let pair = word.trim_end_matches([',', ';']);
+        let value = pair.split_once('=').map_or("", |(_, value)| value);
+        let value = value.trim_matches(QUOTES);
+        let is_password = has_symbol(value) && !is_excluded(value) && is_random_word(pair);
+        // Base64 ends in `=` too.
+        starts_with_pair(word, false) && !pair.ends_with('=') && !is_password
+    };
     separator.ends_with('=')
         && !separator.contains(char::is_whitespace)
         && rest.starts_with(char::is_whitespace)
         && !next.starts_with(QUOTES)
-        && (is_argument || is_pair)
+        && (is_argument || is_pair())
 }
 
 /// Whether `rest` starts with a value although it is more than one word. `separator` is all that

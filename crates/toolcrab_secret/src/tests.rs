@@ -1371,6 +1371,86 @@ fn a_cut_text_needs_10_random_characters() {
 }
 
 #[test]
+fn a_random_password_of_12_to_17_characters_may_have_joiners() {
+    assert_entropy(&[
+        // 0, 1, 2 and 3 joiners in 12, 13, 16 and 17 characters.
+        "q9WmZr4T7#Kp",
+        "q9WmZ-r4T7#K",
+        "q9W-mZr4_T7#",
+        "q9W-mZ_r4.T#",
+        "q9WmZr4T7#KpL",
+        "q9WmZ-r4T7#Kp",
+        "q9W-mZr4_T7#K",
+        "q9W-mZ_r4.T7#",
+        "q9WmZr4T7#KpLv8N",
+        "q9WmZ-r4T7#KpLv8",
+        "q9W-mZr4_T7#KpLv",
+        "q9W-mZ_r4.T7#KpL",
+        "q9WmZr4T7#KpLv8Nd",
+        "q9WmZ-r4T7#KpLv8N",
+        "q9W-mZr4_T7#KpLv8",
+        "q9W-mZ_r4.T7#KpLv",
+        // Generated.
+        "e;.-.xNEK3Fxr",
+        "En!*_4Ln8l-nA",
+        // No symbol but the joiners.
+        "_yW/CFKZj-k_H",
+        "Flz_Rp8-xOp_o",
+        "PV_F-mxB_0Cl-RvJ",
+    ]);
+}
+
+#[test]
+fn a_name_with_joiners_and_a_capital_or_a_plus_inside_is_no() {
+    assert_no(&[
+        "OpenSSL_1_1_1w",
+        "GitHub-CLI_2.40.1",
+        "PostgreSQL-16.1",
+        "iPhone_15-Pro_v2",
+        "userId_2-db_v3",
+        "feat/JIRA-12_v2-fix",
+        "2024-01-15_v2-final",
+        "UIKit/UIView.h",
+        "iconBg-24@2x.png",
+        "ash-0.38.0+1.3.281",
+        "libstdc++.so.6",
+        "UTC+11.30.png",
+        // Small letters and digits between the joiners are no random characters.
+        "RelNotes/1.7.6.1.adoc",
+    ]);
+}
+
+#[test]
+fn a_text_unlike_a_name_needs_more_than_three_quarters_random_characters() {
+    // Beside `theme`: 15 of 20 characters, then 16 of 21.
+    assert_no(&["q9W-mZrB_T7_Lk-theme"]);
+    assert_entropy(&["q9W-mZrB_T7x_Lk-theme"]);
+}
+
+#[test]
+fn few_random_passwords_with_two_joiners_are_missed() {
+    // xorshift64 with a fixed seed.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |limit: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) % limit
+    };
+    let passwords: Vec<String> = std::iter::repeat_with(|| {
+        (0..13)
+            .map(|_| char::from(b'!' + below(94) as u8))
+            .collect::<String>()
+    })
+    .filter(|password| password.matches(is_joiner).count() == 2)
+    .take(300)
+    .collect();
+    let missed = passwords.iter().filter(|password| !likely(password));
+    // About 6% are missed: they hold a word, a date or a sequence.
+    assert!(missed.count() <= 30);
+}
+
+#[test]
 fn a_cut_text_needs_three_quarters_random_characters() {
     // 12 random characters beside words of 4 and of 5.
     assert_entropy(&["q9WmZr4T7xKp-shop"]);
@@ -1383,7 +1463,7 @@ fn parts_of_one_or_two_characters_do_not_count() {
     assert_entropy(&["v2-11-a-q9WmZr4T7xKp-x-7z"]);
     assert_no(&["k3-X9-p2-M7-w4-Q8", "k3_X9.p2/M7-w4_Q8.r5/T6"]);
     // Three characters count: these are five random parts.
-    assert_entropy(&["k3X-9pM-7wQ-8rT-6vZ"]);
+    assert_entropy(&["k3X-9pM-7wQ-8rT-6vZ", "K3X-9PM-7WQ-8RT-6VZ"]);
 }
 
 #[test]
@@ -1978,6 +2058,30 @@ fn a_password_that_looks_like_a_pair_after_an_empty_value_is_missed() {
         "password= x=1",
     ] {
         assert_steady(text, Verdict::No);
+    }
+    for text in [
+        // Random, but nothing after the `=` that a setting could not hold.
+        "password= pool_size=20",
+        "password= charset=utf8mb4",
+        "password= env=prod01, x=1",
+        "password= X9BSA=z1l5",
+        "password= host=\"db1.prod7\"",
+        // A symbol in an address.
+        "password= addr=10.0.0.5:80",
+        "password= user=bob@shop.com;",
+        // A symbol, but too short to be judged: 7 characters.
+        "password= X9B=z}1",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+    for text in [
+        // The same with 8 characters, and longer ones.
+        "password= X9B=z}1^",
+        "password= X9BSA=z}1^l5",
+        "password= X9BSA=z}1^l5, host=db",
+        "password= ZRu=|6DaI4_n)|PI",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
     }
     for text in [
         // Only a space right after the `=` of the key leaves the value empty.
