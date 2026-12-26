@@ -1,7 +1,7 @@
-//! Remembered app volumes, balances and equalizers (a preset or a custom curve):
+//! Remembered app volumes, balances and equalizers (a preset, a custom curve or points):
 //! `<dir>/volumes.json`, keyed by the text form of each app's `AppId` (the bundle id on macOS),
 //! and the master equalizer at the top. Apps at 100 %, not muted, at the centre, following the
-//! master equalizer and without a custom curve are not stored.
+//! master equalizer and without a custom curve or points are not stored.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,6 +12,7 @@ use toolcrab_core::VersionedFile;
 
 use toolcrab_platform::equalizer::BANDS;
 
+use super::points::EqPoints;
 use super::volume::{
     EqChoice, EqSetting, Route, Setting, choice_id, is_flat, is_zero_curve, lenient_choice,
     lenient_curve,
@@ -31,8 +32,8 @@ struct VolumesFile {
     /// The output device chosen per app (absent in older files).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     outputs: BTreeMap<String, Route>,
-    /// The master equalizer's preset id or `"custom"`; absent (older files, flat) and an
-    /// unknown id are the flat preset.
+    /// The master equalizer's preset id, `"custom"` or `"points"`; absent (older files,
+    /// flat) and an unknown id are the flat preset.
     #[serde(
         default,
         skip_serializing_if = "is_flat",
@@ -47,6 +48,9 @@ struct VolumesFile {
         deserialize_with = "lenient_curve"
     )]
     master_equalizer_custom: [i8; BANDS],
+    /// The master's points, kept while anything else plays; absent: none.
+    #[serde(default, skip_serializing_if = "EqPoints::is_empty")]
+    master_equalizer_points: EqPoints,
 }
 
 /// What `volumes.json` holds.
@@ -85,6 +89,13 @@ impl VolumeStore {
         Ok(saved.unwrap_or_default())
     }
 
+    /// The stored master equalizer, only looked at: a missing or broken file is `None` and
+    /// stays where it is.
+    pub fn peek_master(&self) -> Option<EqSetting> {
+        let file: VolumesFile = serde_json::from_slice(&std::fs::read(self.path()).ok()?).ok()?;
+        (file.version == FILE.version).then(|| saved_of(file).master_equalizer)
+    }
+
     /// Replaces the file with `settings`, leaving out default ones.
     pub fn save(&self, settings: &BTreeMap<String, Setting>) -> Result<()> {
         self.save_all(settings, &BTreeMap::new(), EqSetting::default())
@@ -109,6 +120,7 @@ impl VolumeStore {
             outputs: outputs.clone(),
             master_equalizer: master.choice,
             master_equalizer_custom: master.custom,
+            master_equalizer_points: master.points,
         };
         FILE.save(&self.path(), &file)
     }
@@ -131,6 +143,7 @@ fn saved_of(file: VolumesFile) -> Saved {
         master_equalizer: EqSetting {
             choice: file.master_equalizer,
             custom: file.master_equalizer_custom,
+            points: file.master_equalizer_points,
         },
     }
 }
@@ -138,12 +151,13 @@ fn saved_of(file: VolumesFile) -> Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::points::EqPoint;
     use crate::tests::TempDir;
     use std::fs;
     use toolcrab_core::testing::assert_mode;
     #[cfg(unix)]
     use toolcrab_core::testing::set_mode;
-    use toolcrab_platform::equalizer::EqPreset;
+    use toolcrab_platform::equalizer::{EqBand, EqPreset};
 
     fn settings(pairs: &[(&str, u16, bool)]) -> BTreeMap<String, Setting> {
         pairs
@@ -513,6 +527,178 @@ mod tests {
         );
         assert_eq!(loaded["old"].equalizer, None, "follows");
         assert_eq!(loaded["old"].equalizer_custom, [0; 10]);
+    }
+
+    #[test]
+    fn points_round_trip_for_apps_and_the_master_and_none_writes_no_key() {
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-points");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let ten: Vec<(f32, f32)> = (1..=10).map(|n| (n as f32 * 100.0, 1.5)).collect();
+        for values in [&[][..], &[(2500.0, -4.5)], &ten] {
+            let points = points(values);
+            let app = Setting::default()
+                .with_equalizer_curve([1; BANDS])
+                .with_equalizer_points(points);
+            let kept = app.with_equalizer(EqPreset::Rock);
+            let master = EqSetting::default().with_points(points);
+            let apps = [("a".to_string(), app), ("kept".to_string(), kept)].into();
+            store.save_all(&apps, &BTreeMap::new(), master).unwrap();
+            let saved = store.load_all().unwrap();
+            assert_eq!((saved.apps, saved.master_equalizer), (apps, master));
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+            assert_eq!(json["apps"]["a"]["equalizer"], "points");
+            assert_eq!(json["master_equalizer"], "points");
+            for list in [
+                &json["apps"]["a"]["equalizer_points"],
+                &json["apps"]["kept"]["equalizer_points"],
+                &json["master_equalizer_points"],
+            ] {
+                let written = list.as_array().map(Vec::len);
+                assert_eq!(written, Some(values.len()).filter(|&len| len > 0));
+            }
+        }
+    }
+
+    #[test]
+    fn stored_points_are_read_leniently() {
+        use crate::service::EqChoice;
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-points-bad");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let good = r#"{"hz":100,"db":3,"q":1,"kind":"peak"}"#;
+        let eleven = [good; 11].join(",");
+        let hundred = (100.0, 3.0);
+        let mut second = points(&[hundred, hundred]);
+        second.0[0] = None;
+        let cases = [
+            ("[]".to_string(), points(&[])),
+            (format!("[{eleven}]"), points(&[hundred; 10])),
+            (
+                format!(r#"[{{"hz":90,"db":1,"q":1,"kind":"notch"}},{good}]"#),
+                second,
+            ),
+            (format!("[null,{good}]"), second),
+            (format!(r#"[{{"hz":"90","db":1}},{good}]"#), second),
+            (format!("[7,{good}]"), second),
+            (
+                r#"[{"hz":19,"db":12.5},{"hz":20001,"db":-13,"q":1,"new":true}]"#.to_string(),
+                points(&[(20.0, 12.0), (20_000.0, -12.0)]),
+            ),
+            ("null".to_string(), points(&[])),
+            (r#""100:3""#.to_string(), points(&[])),
+            (r#"{"0":1}"#.to_string(), points(&[])),
+        ];
+        for (list, read) in cases {
+            fs::write(
+                store.path(),
+                format!(
+                    r#"{{"version":1,"apps":{{"a":{{"volume":50,"muted":false,"equalizer":"points","equalizer_points":{list}}}}},"master_equalizer":"points","master_equalizer_points":{list}}}"#
+                ),
+            )
+            .unwrap();
+            let saved = store.load_all().unwrap();
+            assert_eq!(saved.apps["a"].equalizer_points, read, "{list}");
+            assert_eq!(saved.apps["a"].equalizer, Some(EqChoice::Points));
+            assert_eq!(
+                saved.master_equalizer,
+                EqSetting::default().with_points(read),
+                "{list}"
+            );
+        }
+        fs::write(
+            store.path(),
+            r#"{"version":1,"apps":{"a":{"volume":50,"muted":false,"equalizer":"rock"}},"master_equalizer":"pop"}"#,
+        )
+        .unwrap();
+        let old = store.load_all().unwrap();
+        assert!(old.apps["a"].equalizer_points.is_empty(), "an older file");
+        assert!(old.master_equalizer.points.is_empty());
+    }
+
+    #[test]
+    fn a_stored_number_however_large_is_brought_into_range_and_the_file_stays() {
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-huge");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let digits = "9".repeat(400);
+        // Around the largest f32 (3.4028e38) and the largest f64 (1.7977e308).
+        for huge in [
+            "1e30", "3.4e38", "3.5e38", "1.7e308", "1.8e308", "1e999", &digits,
+        ] {
+            let list = format!(
+                r#"[{{"hz":{huge},"db":3}},{{"hz":-{huge},"db":-{huge}}},{{"hz":100,"db":{huge},"q":{huge}}},{{"hz":100,"db":3,"new":[[{huge}]]}}]"#
+            );
+            let mut read = points(&[(20_000.0, 3.0), (20.0, -12.0), (100.0, 12.0), (100.0, 3.0)]);
+            let widest = EqBand {
+                q: 6.0,
+                ..read.0[2].unwrap().band()
+            };
+            read.0[2] = EqPoint::new(widest);
+            let curve = format!("[{huge},-{huge},1,0,0,0,0,0,0,0]");
+            let custom = [12, -12, 1, 0, 0, 0, 0, 0, 0, 0];
+            fs::write(
+                store.path(),
+                format!(
+                    r#"{{"version":1,"apps":{{
+                        "a":{{"volume":50,"muted":false,"balance":-{huge},"equalizer":"points","equalizer_custom":{curve},"equalizer_points":{list}}},
+                        "b":{{"volume":30,"muted":false,"equalizer":{huge}}}
+                    }},"master_equalizer":"points","master_equalizer_custom":{curve},"master_equalizer_points":{list}}}"#
+                ),
+            )
+            .unwrap();
+            let saved = store.load_all().unwrap();
+            let a = saved.apps["a"];
+            assert_eq!(a.equalizer_points, read, "{huge}");
+            assert_eq!((a.equalizer_custom, a.balance), (custom, -100), "{huge}");
+            assert_eq!(saved.apps["b"], Setting::new(30, false), "{huge}");
+            let master = EqSetting {
+                choice: EqChoice::Points,
+                custom,
+                points: read,
+            };
+            assert_eq!(saved.master_equalizer, master, "{huge}");
+            assert!(store.path().exists(), "not moved aside: {huge}");
+        }
+    }
+
+    #[test]
+    fn a_bad_point_beside_a_huge_number_empties_only_its_own_slot() {
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-huge-bad");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        fs::write(
+            store.path(),
+            r#"{"version":1,"apps":{},"master_equalizer_points":[{"hz":"90","db":1},{"hz":1e999,"db":3},1e999]}"#,
+        )
+        .unwrap();
+        let mut read = points(&[(100.0, 0.0), (20_000.0, 3.0)]);
+        read.0[0] = None;
+        assert_eq!(store.load_all().unwrap().master_equalizer.points, read);
+    }
+
+    #[test]
+    fn a_point_in_the_last_slot_alone_round_trips_and_one_slot_later_is_cut() {
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-last-slot");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let mut last = EqPoints::default();
+        last.0[BANDS - 1] = points(&[(100.0, 3.0)]).0[0];
+        let master = EqSetting::default().with_points(last);
+        let app = Setting::default().with_equalizer_points(last);
+        let apps = [("a".to_string(), app)].into();
+        store.save_all(&apps, &BTreeMap::new(), master).unwrap();
+        let saved = store.load_all().unwrap();
+        assert_eq!((saved.apps, saved.master_equalizer), (apps, master));
+        let text = fs::read_to_string(store.path()).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let list = json["master_equalizer_points"].as_array_mut().unwrap();
+        assert_eq!(list.len(), BANDS);
+        assert!(list[..BANDS - 1].iter().all(serde_json::Value::is_null));
+        list.insert(0, serde_json::Value::Null);
+        fs::write(store.path(), json.to_string()).unwrap();
+        assert!(store.load_all().unwrap().master_equalizer.points.is_empty());
     }
 
     #[test]

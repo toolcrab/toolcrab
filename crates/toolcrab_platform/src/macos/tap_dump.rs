@@ -229,11 +229,12 @@ impl TapDump {
             "hot: {}\nlimited: {}\ngaps: {}\nshort: {}\nstarved: {}",
             counters.hot, counters.limited, counters.gaps, counters.short, counters.starved
         );
+        let level = self.meter.level();
         let _ = writeln!(
             info,
             "gain: {}\nbalance: {}\nequalizer flat: {}",
-            self.meter.gain(),
-            self.meter.balance(),
+            level.gain,
+            level.balance,
             self.meter.equalizer().1.is_flat()
         );
         std::fs::write(self.dir.join(format!("{base}-info.txt")), info)?;

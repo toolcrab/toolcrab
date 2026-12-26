@@ -250,13 +250,13 @@ impl MixerSection {
     }
 
     /// The speakers row's button that opens the master equalizer's row; `None` where no app
-    /// equalizer is offered.
+    /// equalizer is offered and while the master is turned off.
     fn master_equalizer_button(&self, cx: &Context<Self>) -> Option<Button> {
         let model = self.model.read(cx);
         let open = model.extra_open == Some(ExtraRow::MasterEqualizer);
         let master = model.master_equalizer;
         let highlighted =
-            logic::master_equalizer_button(model.handle.equalizer_offered(), master, open)?;
+            logic::master_equalizer_button(model.handle.master_equalizer_offered(), master, open)?;
         let toggle = self.model.clone();
         Some(
             icon_button(
@@ -288,6 +288,7 @@ impl MixerSection {
             AudioSide::Input => "master-mic",
         };
         let (mute, label) = self.master_mute(side, id, cx);
+        let owner = label.clone();
         let lead = h_flex()
             .w(px(lead_width(layout)))
             .flex_none()
@@ -303,6 +304,11 @@ impl MixerSection {
                     .child(label.clone()),
             )
             .children(
+                (side == AudioSide::Output)
+                    .then(|| self.processed_mark(id, processing::Subject::Master, cx))
+                    .flatten(),
+            )
+            .children(
                 rows.meter_slot
                     .then(|| self.meter_slot(side, rows, cx).into_any_element()),
             );
@@ -310,7 +316,10 @@ impl MixerSection {
         let slider = tracking_press(div().id(SharedString::from(format!("{id}-slider"))), cx)
             .flex_1()
             .min_w_0()
-            .child(Slider::new(self.master.state(side)).disabled(volume.is_none()))
+            .child(
+                named_slider(self.master.state(side), logic::device_volume_name(side))
+                    .disabled(volume.is_none()),
+            )
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(label.clone())).build(window, cx)
             });
@@ -336,10 +345,9 @@ impl MixerSection {
             AudioSide::Output => self.master_equalizer_button(cx),
             AudioSide::Input => None,
         };
-        let equalizer_offered = self.model.read(cx).handle.equalizer_offered();
+        let equalizer_offered = self.model.read(cx).handle.master_equalizer_offered();
         let blank = || div().size(px(tokens::ICON_BUTTON)).flex_none();
-        h_flex()
-            .id(SharedString::from(format!("{id}-row")))
+        owner_group(h_flex().id(SharedString::from(format!("{id}-row"))), owner)
             .h(px(MASTER_ROW_HEIGHT))
             .flex_none()
             .px_1()

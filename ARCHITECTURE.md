@@ -130,7 +130,7 @@ Rules the diagram encodes:
 | --- | --- |
 | `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, launcher window, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`) |
-| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the pure `equalizer` (10 bands, the presets, a peaking biquad cascade), played by a macOS tap and used by `toolcrab_audio`; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
+| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the pure `equalizer` (up to 10 peak or shelf bands, the slider presets, a biquad cascade), played by a macOS tap and a Windows boost, and used by `toolcrab_audio`; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
 | `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `phrase`, `capture`), who asked for what a window shows (`opener`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
@@ -1024,6 +1024,19 @@ columns stay straight. An absent optional control leaves no element and no gap. 
 the same on every OS and surface. Reference: `render_row` in
 `crates/toolcrab_clipboard/src/ui/mod.rs`.
 
+**The mixer's groups and keys** (`crates/toolcrab_audio/src/ui`). Rules to keep:
+
+- **Groups.** An app row, a strip, a master row, an open balance row and the strips' panel are
+  `Role::Group`, named by the app or device they belong to (`owner_group`), so their buttons keep
+  short names. A group that takes clicks (an app row, a strip) uses `pressable_owner_group`, which
+  answers an accessibility press itself: gpui would click the element's centre, where the volume
+  slider is.
+- **Keys.** A mixer key is bound with `mixer_key`, which also turns it off inside an equalizer
+  (`EQUALIZER_CONTEXT`): there a missed key must not change the volume or select another app.
+- **A held point** of the equalizer's graph counts from the plot at its press (`Held.plot` in
+  `graph_view.rs`), so a graph that moves under the mouse does not take the point along. A held
+  width slider is released instead when the graph's place or width changes.
+
 ## 7. Platform layer
 
 `toolcrab_platform` has a portable public API with no OS types and three backends
@@ -1080,7 +1093,7 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Media keys / per-app play | HID system event, needs Accessibility (`media.rs`); no per-app | MPRIS (`media.rs`) | media sessions, else `SendInput` (`media.rs`, `media_names.rs`) |
 | Devices, volume, mute | Core Audio HAL (`devices.rs`, `volume.rs`, `mute.rs`, `balance.rs`) | `pulse-native` (`audio.rs`, `audio/`) | COM worker thread (`audio.rs`) |
 | Per-app volume / meter taps | process taps, macOS 14.4+ (`tap.rs`) | `pulse-native`; changes given back at the end (`audio/restore.rs`) | session volume ≤ 100 %, boost above via process loopback (`audio_boost.rs`) |
-| Per-app equalizer (`app_equalizer`) | the volume tap plays through the portable `../equalizer.rs` (`tap.rs`) | absent | absent |
+| Per-app equalizer (`app_equalizer`) | the volume tap plays through the portable `../equalizer.rs` (`tap.rs`) | absent | the copy of the boost plays through `../equalizer.rs` from 10 % volume up (`audio_boost.rs`, `ReplayFilter` in `session_model.rs`), build 20348+; limits in "Windows audio" below |
 | App list and launch (`app_list`) | a scan of the application folders, `NSWorkspace` opens (`app_list.rs`, rules in `../app_list.rs`) | the desktop entries this desktop shows, `gio launch` (its exit status is awaited for up to 5 s), else the entry's `Exec` (`app_list.rs`, `apps.rs`) | the shell's `shell:AppsFolder` without its web links, documents, folders and uninstallers, ids are AUMIDs; `IApplicationActivationManager`, else the shell's open (`app_list.rs`, rules in `app_list_model.rs`) |
 | Colour pick | `NSColorSampler` (`color.rs`) | portal `PickColor` (`color.rs`) | own loupe with hooks (`color.rs`, rules in `loupe.rs`) |
 | Keep awake | `caffeinate -di -w <pid>` child (`awake.rs`) | portal Inhibit, else ScreenSaver (`awake.rs`) | power request (`awake.rs`) |
@@ -1098,7 +1111,8 @@ Modules are under `crates/toolcrab_platform/src/`.
 macOS offers every function except per-app playback, the output level and `delayed_boost`
 (and `model_gpu` on an Intel Mac).
 Linux has no capture hiding, caret position, `delayed_boost`, `app_equalizer` or `drag_out`.
-Windows has no Homebrew, no terminal opening, no `app_equalizer` and no `drag_out`. Reading selections in other apps (`selection_copy`: the quick actions and
+Windows has no Homebrew, no terminal opening and no `drag_out`, and `app_equalizer` only from
+build 20348 (with `app_boost`). Reading selections in other apps (`selection_copy`: the quick actions and
 the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
 Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also
 needs `global_pointer`. Linux answers it absent until the selection features work well on
@@ -1136,8 +1150,41 @@ macOS.
   the user's own Sound settings. Every session volume Toolcrab changes is listed in
   `<state>/audio/changed-sessions.json` and given back when the tap ends or the app next plays.
   The boost above 100 % plays a copy 20–40 ms late, so it sits behind the setting
-  `audio.boost_above_100` (`delayed_boost`). Pure rules: `windows/audio_model.rs`,
-  `windows/session_model.rs`.
+  `audio.boost_above_100` (`delayed_boost`). An equalizer that is not flat plays through the
+  same copy, without that setting, from a gain of 0.01 up (`REPLAY_FLOOR`, -40 dB, 10 % on the
+  slider): the app's own sound, lowered to 0.001 (`QUIET`), then stays at least 20 dB below the
+  copy. Under the floor the app plays directly, without the equalizer. Limits of the copy: 20–40 ms
+  late; the Windows mixer shows about 0 % for the app; 48 kHz stereo; not for an app on two
+  devices; not when a child process of the app plays on its own; not on Windows 10. Where it
+  cannot run, the app plays at its volume (at most 100 %) without the equalizer. Pure rules:
+  `windows/audio_model.rs`, `windows/session_model.rs`.
+- **An app at 100 % keeps its own mixer volume.** At 100 %, not muted, centred and not sent to
+  another device (`Setting::keeps_own_volume`, `Shared::sync_gain`), a tap only lowers the app for
+  a dictation or plays an equalizer, so it is relative (`TapGain::relative`): its gain scales the
+  volume the app has in the system mixer (`relative_level`) instead of replacing it. On Windows the
+  copy then plays at that volume, and the floor above counts it too (`heard_gain`). At any other
+  setting the tap's gain replaces the mixer's volume. A macOS tap always scales the app's own sound.
+- **A Windows copy runs only while its app plays**, and `IDLE_HOLD` (10 s) longer, as Windows does
+  not go to sleep while an audio stream runs. An idle session waits at the volume it has without a
+  copy (`held_volume`). So the first moment after a longer silence is heard directly, without the
+  equalizer: until the capture runs and for 50 ms after the copy's first block (`LEAD`), at most
+  250 ms after the start of the copy (`MOST_LEAD`; longer while the copy is hushed). Only then is
+  the app lowered (`session_model::lowers`).
+- **The Windows ledger** (`changed-sessions.json`, `Ledger`) lists what each changed session had
+  before Toolcrab and, in the optional field `wrote`, the volumes Toolcrab left it at.
+  - `note` writes `wrote` once the taps' volumes have not changed for one second (`NOTE_SETTLE`);
+    `unnote` removes it before the next change. Without it the listed volume is given back whatever
+    is found. So after a crash within that second a volume the user set since is overwritten, but no
+    app stays lowered.
+  - For a listed session no tap holds (at the next start, or when the app plays again) `give_back`
+    puts back only what is still as Toolcrab left it (`same_volume`, half a percent). The master volume and the channels are judged separately, so a master the user
+    moved stays while the channels are given back.
+  - When a tap ends, each session gets its own volume back. `State::end` first reads it once more
+    (`rebase`): a change from outside becomes its own volume where `kept_write` keeps the tap's
+    write, that is under a relative tap or while the app is idle at its own volume. A change over a
+    volume the tap set in place of the app's own is not kept.
+  - `reapply` handles first the taps whose copy must stop (`apply_order`): the copy of a parent app
+    would otherwise also play a child app that is about to get its own.
 - **Windows console.** `toolcrab.exe` is a GUI-subsystem program (no console flash). A CLI run
   joins its parent's console (`windows/console.rs`); terminals use `toolcrab-cli.exe`; MCP
   clients start `toolcrab.exe mcp` over pipes.
@@ -1689,15 +1736,22 @@ activity. Agents never record and never run text actions (section 5, step 3).
   lease runs out; a visibility change redraws at once.
 - **Real-time audio.** A tap's IO block runs on the audio server's real-time thread. It reads
   gain and balance and writes levels through atomics only, and never allocates or waits for a
-  lock. A macOS volume tap also plays through its 10-band equalizer (`crates/toolcrab_platform/src/equalizer.rs`, `biquad` filters): the IO
+  lock. A macOS volume tap (and a Windows boost's thread, which owns its filter without a lock)
+  also plays through its 10-band equalizer (`crates/toolcrab_platform/src/equalizer.rs`, `biquad` filters): the IO
   block owns the filter state and its scratch buffer (a lock it only tries), and the wanted band
   gains come through `TapMeter`'s atomics with a generation; every change glides over
-  `TAP_FADE`. A volume tap notes input buffers that end in exact zeros after sound
-  (`TapMeter::note_input`); after a second of them the audio controller rebuilds the tap (at
+  `TAP_FADE`. The preamp lowers the sound by the curve's highest gain, so a boost never passes full
+  scale. It is worked out for a shelf that only cuts too: at 192 kHz and above, rounded
+  single-precision coefficients lift a low cut shelf slightly over 0 dB. A band at or above 45 % of
+  the sample rate (`MAX_CENTRE_SHARE`) is left out. A volume tap notes input buffers that end in
+  exact zeros after sound (`TapMeter::note_input`); after a second of them the audio controller rebuilds the tap (at
   most once a minute per app). The curve a tap plays is the app's own equalizer, or the master
   equalizer while the app follows it (`Setting::resolved` in `Shared::as_played`, the one place
-  that also makes it flat without `app_equalizer`); a non-flat master therefore taps every
-  controlled process without its own choice, and a master change reaches running taps through
+  that also makes it flat without `app_equalizer`). The master plays only while
+  `audio.master_equalizer_on` is on (off by default; `Shared::master_played`, else flat). A
+  non-flat one then taps every controlled app that follows it, except those it leaves out
+  (`AudioApp::master_left_out`: only the master would need the tap, and the app plays to a device
+  of its own or there is no output device). A master change reaches running taps through
   `sync_gain` and makes or removes taps through the next plan. The channel mapping (`Mixdown`)
   and the equalizer are pure and tested without hardware. The mixer's spectrum FFT runs on
   the UI thread; the dictation meter's runs on the recorder's writer thread.
@@ -1720,7 +1774,7 @@ History and logs are data or state, never config.
 | --- | --- |
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `clipboard/history.json`, `images/`, `rich/` | History, images as PNG, RTF / HTML formatting |
-| `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: the app's own preset id or `custom`, absent while it follows the master; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0) by `AppId` (defaults left out); at the top `master_equalizer` (absent when flat) and `master_equalizer_custom` (absent when all 0) |
+| `audio/volumes.json` | Remembered app volumes, balances and equalizers (`equalizer`: the app's own preset id, `custom` or `points`, absent while it follows the master; `equalizer_custom`: the own curve, 10 whole dB values, absent when all 0; `equalizer_points`: up to 10 own points `{hz, db, q, kind}`, `null` for an unused slot before a used one, absent when none) by `AppId` (defaults left out); at the top `master_equalizer` (absent when flat), `master_equalizer_custom` (absent when all 0) and `master_equalizer_points` (absent when none) |
 | `launcher/usage.json` (state) | How often and when last each app was opened from Toolcrab and each action was run from the launcher, by `AppId` or `action:<id>`; an app or action that is gone keeps its entry. Also each file opened from it, by `file:` and its path (at most 500), until the file is found to be deleted or its folder is removed from `[launcher] folders`; after a removal while the app was closed or the module off until the app closed, until the next search in which every listed folder can be read |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |

@@ -10,8 +10,10 @@ mod apps;
 mod balance;
 mod debounce;
 mod duck;
+mod master;
 mod meters;
 mod players;
+pub mod points;
 pub mod spectrum;
 mod store;
 mod system;
@@ -26,6 +28,7 @@ pub use balance::{
 };
 pub use debounce::Debounce;
 pub use duck::{Duck, FALL, RISE, Ramp, duckable, ducked_gain};
+use master::Master;
 pub use meters::{
     ANSWER_POLL, DeviceLevel, FailedStart, LevelAction, LevelWants, METER_LEASE, MeterAction,
     awaiting_answer, display_level, keep_wanted, lease_active, level_reason, next_retry,
@@ -33,14 +36,15 @@ pub use meters::{
     waiting_targets, wanted_meters,
 };
 pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_after};
+pub use points::{EqPoint, EqPoints};
 pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
 pub use volume::{
-    Action, Change, Denial, EqChoice, EqSetting, LINGER_HOLD, Level, MAX_VOLUME, NEVER_CONTROLLED,
-    Route, Setting, TapTarget, Wanted, active_routes, band_db, bundle_denial, can_heal, denial,
-    device_percent, gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device,
-    wanted_taps,
+    Action, Change, Denial, EqChoice, EqSetting, LINGER_HOLD, Level, Lost, MAX_VOLUME,
+    NEVER_CONTROLLED, ReplayProblem, Route, Setting, TapTarget, Wanted, active_routes, band_db,
+    bundle_denial, can_heal, denial, device_percent, gain_of_percent, max_volume, mute_at_zero,
+    plan, resolve, resolve_device, wanted_taps,
 };
 use volume::{linger, linger_end, plays_elsewhere, route_connected, track_quiet};
 
@@ -54,9 +58,8 @@ use anyhow::{Context, Result};
 use toolcrab_core::notice::Notifier;
 use toolcrab_platform::equalizer::BANDS;
 use toolcrab_platform::{
-    AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, Capabilities,
-    Capability, OutputDevice, Pid, TapCounters, TapError, TapLevels, TapMeter, Transport,
-    VolumeTap,
+    AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, Capabilities, Capability,
+    OutputDevice, Pid, TapCounters, TapError, TapGain, TapLevels, TapMeter, Transport, VolumeTap,
 };
 
 /// Samples older than this are not shown: the app stopped or its tap went away.
@@ -73,6 +76,10 @@ pub const AUDIBLE_HOLD: Duration = Duration::from_millis(1500);
 
 /// How long a command waits for a new tap to start before it answers.
 const TAP_START_WAIT: Duration = Duration::from_secs(3);
+
+/// How long a command that starts no tap waits for the new plan before it answers. Short:
+/// commands run on the UI thread.
+const SETTLE_WAIT: Duration = Duration::from_millis(250);
 
 /// How often an open mixer has the players read again, so a pause in the app's own window
 /// shows on its button.
@@ -100,7 +107,9 @@ const STARVED_REBUILD_EVERY: Duration = Duration::from_secs(60);
 pub enum Apply {
     /// Return at once; the volumes file is written a moment later. For the UI.
     Async,
-    /// Save now and wait (up to 3 s) for a new tap, so its failure is the answer. For the CLI.
+    /// Save now and, where the method says so, wait a limited time for the controller. For the
+    /// CLI. An answer shows the plan after the change at most, not a failure found while it
+    /// plays (a boost on Windows starts later); `apps()` shows it then.
     Wait,
 }
 
@@ -125,19 +134,28 @@ pub struct AudioApp {
     /// plays (no app equalizer here, or a denied app).
     pub equalizer_own: Option<EqChoice>,
     /// The curve that plays now in whole dB per band (`BAND_HZ` order): the preset's gains
-    /// rounded, or the custom curve; the master's while the app follows.
+    /// rounded, or the custom curve; the master's while the app follows. All 0 while points play.
     pub equalizer_bands: [i8; BANDS],
+    /// The points that play now (`EqChoice::Points`), the master's while the app follows; none
+    /// while a preset or the custom curve plays.
+    pub equalizer_points: EqPoints,
     pub controllable: bool,
     /// Why the app is never controlled (`None`: it is controllable).
     pub denial: Option<Denial>,
-    /// Why the app cannot be controlled, or why its tap failed.
+    /// Why the app cannot be controlled, why its tap failed, or why a part of its setting is
+    /// not heard.
     pub reason: Option<String>,
     /// The last tap failure of this app, if any.
     pub tap_error: Option<TapError>,
-    /// Why its volume above 100 % is not in effect, so it plays at 100 % (`None`: it is, or the
-    /// volume is at most 100 % or muted).
-    pub boost_problem: Option<BoostProblem>,
+    /// Why its equalizer or its volume above 100 % is not heard (`None`: it is, or the app needs
+    /// neither, see `Setting::needs_replay`).
+    pub boost_problem: Option<ReplayProblem>,
     pub has_owner: bool,
+    /// The app follows the master equalizer, which plays, but its sound is left untouched: only
+    /// the master would need its tap, and the app plays to a device of its own or there is no
+    /// output device. The equalizer fields still hold the master's curve, from which a change
+    /// of the app's own starts.
+    pub master_left_out: bool,
     /// The device chosen for this app (`None`: the system default).
     pub output: Option<AppOutput>,
     /// The app's own media player (`None`: none found, or not offered here).
@@ -149,6 +167,38 @@ impl AudioApp {
     pub fn key(&self) -> Option<String> {
         self.app_id.as_ref().map(AppId::to_string)
     }
+
+    /// Why no equalizer shapes its sound now, whatever is chosen; `None`: the chosen one does.
+    /// A lost boost alone blocks nothing.
+    pub fn equalizer_block(&self) -> Option<EqualizerBlock> {
+        let lost = self
+            .boost_problem
+            .is_some_and(|problem| problem.lost == Lost::Equalizer);
+        if !self.controllable {
+            Some(EqualizerBlock::Denied)
+        } else if self.tap_error.is_some() || lost {
+            Some(EqualizerBlock::Failed)
+        } else {
+            (self.equalizer_own.is_none() && self.master_left_out)
+                .then_some(EqualizerBlock::LeftOut)
+        }
+    }
+
+    /// The app follows the master equalizer, but the master does not reach its sound.
+    pub fn follows_in_vain(&self) -> bool {
+        self.equalizer_own.is_none() && self.equalizer_block().is_some()
+    }
+}
+
+/// Why no equalizer shapes an app's sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqualizerBlock {
+    /// The app cannot be controlled (`AudioApp::denial`).
+    Denied,
+    /// Its tap failed or its equalizer is lost (`AudioApp::reason`).
+    Failed,
+    /// It follows a master that leaves it out (`AudioApp::master_left_out`).
+    LeftOut,
 }
 
 /// An app's chosen output device as the mixer shows it.
@@ -204,10 +254,11 @@ pub fn default_change_line(
 }
 
 /// `setting` at 100 %, unmuted and centred, with its equalizer kept.
-fn volume_reset(setting: Setting) -> Setting {
+pub(crate) fn volume_reset(setting: Setting) -> Setting {
     Setting {
         equalizer: setting.equalizer,
         equalizer_custom: setting.equalizer_custom,
+        equalizer_points: setting.equalizer_points,
         ..Setting::default()
     }
 }
@@ -360,7 +411,7 @@ enum Message {
     /// first failure among them.
     Reconcile {
         retry: Vec<String>,
-        reply: Option<mpsc::Sender<Result<(), String>>>,
+        reply: Option<mpsc::Sender<Result<(), NotPlanned>>>,
     },
     /// Make `uid` the default output device; `reply` gets the outcome.
     SetOutput {
@@ -390,7 +441,35 @@ enum Message {
     SaveSoon,
     /// Lower other apps to this fraction of their own volume (`None`: bring them back).
     Duck(Option<f32>),
+    /// Answers once everything queued before it is handled; changes nothing.
+    Handled(mpsc::Sender<()>),
     Stop,
+}
+
+/// Why an app's volume tap did not start, as shown on its row.
+#[derive(Clone)]
+struct StartError {
+    error: TapError,
+    /// A refusal put an earlier setting back since the user last changed the app: the error is
+    /// the only sign of that, so only the user's next change or a tap that runs clears it.
+    undid_change: bool,
+}
+
+/// Why a re-plan did not give an app its tap.
+enum NotPlanned {
+    /// The tap could not start.
+    Tap(TapError),
+    /// No tap was tried, or its answer did not come.
+    Other(String),
+}
+
+impl From<NotPlanned> for String {
+    fn from(why: NotPlanned) -> Self {
+        match why {
+            NotPlanned::Tap(error) => error.to_string(),
+            NotPlanned::Other(why) => why,
+        }
+    }
 }
 
 /// A volume an unmute brings back, and the `before_zero` entry it used up (put back when the
@@ -457,6 +536,8 @@ pub struct Shared {
     /// Meters of the running device levels, and the last shown level of each.
     device_meters: Mutex<BTreeMap<AudioSide, Arc<TapMeter>>>,
     device_levels: Mutex<BTreeMap<AudioSide, (f32, Instant)>>,
+    /// `AudioApp::master_left_out` by app, as the controller last planned the taps.
+    master_left_out: Mutex<BTreeSet<String>>,
     /// Why a wanted device level is not running (cleared when it starts or is no longer wanted).
     device_errors: Mutex<BTreeMap<AudioSide, TapError>>,
     /// The default devices' volumes (0..=1) from the last snapshot or the last change.
@@ -481,16 +562,21 @@ pub struct Shared {
     counters_logged: Mutex<BTreeMap<String, (TapCounters, Option<Instant>)>>,
     /// Made on the first `spectra` call.
     analyzer: Mutex<Option<spectrum::Analyzer>>,
-    errors: Mutex<BTreeMap<String, TapError>>,
+    errors: Mutex<BTreeMap<String, StartError>>,
     /// Until when a refused volume tap is tried again each `ANSWER_POLL` (`retry_refused_for`).
     retry_refused_until: Mutex<Option<Instant>>,
-    /// The setting before a change whose tap is still starting; restored if it fails.
+    /// By app, the setting that last played, kept only while a changed one waits for its tap:
+    /// restored if that tap fails, dropped once the tap runs or the setting needs none.
+    /// Written with the settings lock held while the service runs. The master has no entry
+    /// (`set_master_equalizer` puts its own back).
     previous: Mutex<BTreeMap<String, Setting>>,
     store: Mutex<Option<VolumeStore>>,
     /// The output device chosen per app (bundle id), as saved.
     routes: Mutex<BTreeMap<String, Route>>,
-    /// The equalizer every app without its own plays, as saved.
-    master_equalizer: Mutex<EqSetting>,
+    /// The equalizer every app without its own plays while `master_on`, as saved.
+    master_equalizer: Mutex<Master>,
+    /// The user lets the master equalizer play (`master_played`).
+    master_on: Mutex<bool>,
     /// The output devices and the default one, from the last snapshot.
     devices: Mutex<Vec<OutputDevice>>,
     default_output: Mutex<Option<String>>,
@@ -564,13 +650,14 @@ impl Shared {
         // A volume tap's meter wins; an app never has both for long.
         meters.extend(taps.clone());
         let errors = lock(&self.errors).clone();
+        let master_left_out = lock(&self.master_left_out).clone();
         let routes = lock(&self.routes).clone();
         let devices = lock(&self.devices).clone();
         let players = lock(&self.players).clone();
         let playback = assign(&rows, &players);
         let now = Instant::now();
         let routed = self.offers(Capability::AppOutput);
-        let master = self.master_equalizer();
+        let master = self.master_played();
         rows.into_iter()
             .zip(playback)
             .map(|(row, player)| {
@@ -588,10 +675,10 @@ impl Shared {
                     }
                 };
                 let denied = denial.map(|denial| denial.to_string());
-                let boost_problem = taps
-                    .get(&key)
-                    .and_then(|meter| meter.boost_problem())
-                    .filter(|_| setting.volume > 100 && !setting.muted);
+                let boost_problem = setting.needs_replay().and_then(|lost| {
+                    let why = taps.get(&key)?.boost_problem()?;
+                    Some(ReplayProblem { lost, why })
+                });
                 let output = shown_output(
                     routes.get(&key).filter(|_| denial.is_none() && routed),
                     taps.get(&key).and_then(|meter| meter.kept_device()),
@@ -610,13 +697,15 @@ impl Shared {
                     equalizer: setting.equalizer.unwrap_or_default(),
                     equalizer_own: own.equalizer,
                     equalizer_bands: setting.equalizer_bands(),
+                    equalizer_points: setting.playing_points(),
                     controllable: denied.is_none(),
                     denial,
                     reason: denied
-                        .or_else(|| errors.get(&key).map(|error| error.to_string()))
+                        .or_else(|| errors.get(&key).map(|shown| shown.error.to_string()))
                         .or_else(|| boost_problem.map(|problem| problem.to_string())),
-                    tap_error: errors.get(&key).cloned(),
+                    tap_error: errors.get(&key).map(|shown| shown.error.clone()),
                     boost_problem,
+                    master_left_out: master_left_out.contains(&key),
                     name: row.name,
                     app_id: row.app_id,
                     pid: row.pid,
@@ -758,7 +847,7 @@ impl Shared {
             apply == Apply::Wait && route.is_some(),
         );
         // A device that went meanwhile is left out of the plan, which then succeeds without it.
-        let applied = applied.and_then(|()| match &route {
+        let applied = applied.map_err(String::from).and_then(|()| match &route {
             Some(route) if apply == Apply::Wait => route_connected(route, &self.outputs()),
             _ => Ok(()),
         });
@@ -1007,11 +1096,7 @@ impl Shared {
     pub fn set_boost_allowed(&self, on: bool) {
         let changed = std::mem::replace(&mut *lock(&self.boost_allowed), on) != on;
         if changed {
-            let settings = lock(&self.settings);
-            for app in settings.keys() {
-                self.sync_gain(&settings, app);
-            }
-            drop(settings);
+            self.sync_taps(&lock(&self.settings));
             self.ask_reconcile();
             self.notify();
         }
@@ -1066,78 +1151,160 @@ impl Shared {
         }
     }
 
-    /// `setting` as it plays here (`as_here`), the master equalizer as its own while it
-    /// follows (`Setting::resolved`).
+    /// `setting` as it plays here (`as_here`), the master equalizer that plays as its own while
+    /// it follows (`Setting::resolved`).
     fn as_played(&self, setting: Setting) -> Setting {
-        self.as_here(setting)
-            .resolved(*lock(&self.master_equalizer))
+        self.as_here(setting).resolved(self.master_played())
     }
 
-    /// The master equalizer, which every app without its own plays.
+    /// The points stored as the own ones of the app with this id text, playing or not.
+    pub fn kept_points(&self, app_id: &str) -> EqPoints {
+        let settings = lock(&self.settings);
+        settings
+            .get(app_id)
+            .copied()
+            .unwrap_or_default()
+            .equalizer_points
+    }
+
+    /// The master equalizer as saved, whether or not it plays (`master_played`).
     pub fn master_equalizer(&self) -> EqSetting {
-        *lock(&self.master_equalizer)
+        lock(&self.master_equalizer).setting()
+    }
+
+    /// What every app without its own equalizer plays: the master while it is on, else flat.
+    pub fn master_played(&self) -> EqSetting {
+        if self.master_on() {
+            self.master_equalizer()
+        } else {
+            EqSetting::default()
+        }
+    }
+
+    pub fn master_on(&self) -> bool {
+        *lock(&self.master_on)
+    }
+
+    /// Lets the master equalizer play, or not; every app that follows it changes at once, and
+    /// the saved master stays.
+    pub fn set_master_on(&self, on: bool) {
+        let changed = std::mem::replace(&mut *lock(&self.master_on), on) != on;
+        if !changed {
+            return;
+        }
+        let followers = {
+            let settings = lock(&self.settings);
+            self.sync_taps(&settings);
+            let followers = self.followers(&settings);
+            self.forget_errors(&followers);
+            followers
+        };
+        // An error only says that the service does not run: it starts with `master_on` as set.
+        let _ = self.reconcile(followers, false);
+        self.notify();
+    }
+
+    /// The controllable apps that follow the master equalizer.
+    fn followers(&self, settings: &BTreeMap<String, Setting>) -> Vec<String> {
+        self.rows()
+            .iter()
+            .filter(|row| self.denial(row).is_none())
+            .filter_map(AppRow::key)
+            .filter(|key| settings.get(key).is_none_or(|own| own.equalizer.is_none()))
+            .collect()
+    }
+
+    fn forget_errors(&self, apps: &[String]) {
+        let mut errors = lock(&self.errors);
+        for app in apps {
+            errors.remove(app);
+        }
+    }
+
+    /// Drops the errors of `apps` whose start a later change overtook, not one that undid a
+    /// change.
+    fn forget_overtaken_errors(&self, apps: &[String]) {
+        lock(&self.errors).retain(|app, shown| shown.undid_change || !apps.contains(app));
+    }
+
+    /// Shows why the tap of `app` did not start; `undid_change`: its earlier setting is back.
+    fn show_error(&self, app: String, error: TapError, undid_change: bool) {
+        let mut errors = lock(&self.errors);
+        let undid_change = undid_change || errors.get(&app).is_some_and(|old| old.undid_change);
+        errors.insert(
+            app,
+            StartError {
+                error,
+                undid_change,
+            },
+        );
     }
 
     /// Changes the master equalizer by `change`; every app that follows it hears the new curve
     /// at once, and taps are made or removed where it needs or no longer needs one; earlier
     /// failures of those apps are forgotten. Saved as `apply` says. As in `update`, with
-    /// `Apply::Wait` a new tap that fails is the error and the previous master is back.
+    /// `Apply::Wait` a new tap that fails is the error and the previous master is back, unless
+    /// a newer change was made meanwhile (`Master`); where no new tap is needed it does not wait
+    /// for the plan.
     pub fn set_master_equalizer(
         &self,
         change: impl FnOnce(EqSetting) -> EqSetting,
         apply: Apply,
     ) -> Result<EqSetting, String> {
-        let rows = self.rows();
         let tapped: BTreeSet<String> = lock(&self.meters).keys().cloned().collect();
-        let (master, previous, followers, needs_new_tap) = {
+        let (master, waiting, followers, needs_new_tap) = {
             let settings = lock(&self.settings);
-            let (master, previous) = {
+            let (master, waiting) = {
                 let mut master = lock(&self.master_equalizer);
-                let previous = *master;
-                *master = change(previous);
-                (*master, previous)
+                let changed = change(master.setting());
+                let waiting = match apply {
+                    Apply::Wait => Some(master.set_waiting(changed)),
+                    Apply::Async => {
+                        master.set(changed);
+                        None
+                    }
+                };
+                (changed, waiting)
             };
             self.sync_taps(&settings);
-            let followers: Vec<String> = rows
-                .iter()
-                .filter(|row| self.denial(row).is_none())
-                .filter_map(AppRow::key)
-                .filter(|key| settings.get(key).is_none_or(|own| own.equalizer.is_none()))
-                .collect();
+            let followers = self.followers(&settings);
             let needs_new_tap = followers.iter().any(|key| {
                 let setting = settings.get(key).copied().unwrap_or_default();
                 !tapped.contains(key) && !self.as_played(setting).plays_default()
             });
-            (master, previous, followers, needs_new_tap)
+            self.forget_errors(&followers);
+            (master, waiting, followers, needs_new_tap)
         };
-        {
-            let mut errors = lock(&self.errors);
-            for key in &followers {
-                errors.remove(key);
-            }
-        }
         self.persist(apply);
         let wait = needs_new_tap && apply == Apply::Wait;
-        let outcome = self.reconcile(followers.clone(), wait);
-        let failed = || {
-            let errors = lock(&self.errors);
-            followers.iter().any(|key| errors.contains_key(key))
-        };
-        if wait && outcome.is_err() && failed() {
-            {
+        let outcome = self.reconcile(followers, wait);
+        if let Some(waiting) = waiting {
+            let refused = matches!(outcome, Err(NotPlanned::Tap(_)));
+            let went_back = {
                 let settings = lock(&self.settings);
-                *lock(&self.master_equalizer) = previous;
-                self.sync_taps(&settings);
+                let went_back = lock(&self.master_equalizer).settle(waiting, refused);
+                if went_back {
+                    self.sync_taps(&settings);
+                }
+                went_back
+            };
+            if went_back {
+                self.persist(apply);
+                self.ask_reconcile();
             }
-            self.persist(apply);
-            self.ask_reconcile();
         }
         self.notify();
-        outcome.map(|()| master)
+        outcome?;
+        Ok(master)
     }
 
-    /// `sync_gain` for every app with a tap.
+    /// After a change that can reach many apps: `sync_gain` for every app with a tap, and no
+    /// `previous` for one whose setting needs no tap (any more).
     fn sync_taps(&self, settings: &BTreeMap<String, Setting>) {
+        lock(&self.previous).retain(|app, _| {
+            let setting = settings.get(app).copied().unwrap_or_default();
+            !self.as_played(setting).plays_default()
+        });
         let tapped: Vec<String> = lock(&self.meters).keys().cloned().collect();
         for app in tapped {
             self.sync_gain(settings, &app);
@@ -1434,11 +1601,17 @@ impl Shared {
         meter.map(|meter| meter.take_levels())
     }
 
+    /// The sample rate the app's equalizer runs at, once its volume tap knows it.
+    pub fn equalizer_rate(&self, bundle_id: &str) -> Option<f32> {
+        lock(&self.meters).get(bundle_id)?.sample_rate()
+    }
+
     /// Changes the volume setting of `app` (bundle id or name). A new gain reaches an existing
     /// tap at once. With `Apply::Wait`, a tap that must be started is waited for (up to 3 s),
-    /// so its failure (such as a missing permission) is the error; with `Apply::Async` the
-    /// call returns at once and a failure shows up in `apps()` later. Either way a failed tap
-    /// puts the app's previous setting back.
+    /// so its failure (such as a missing permission) is the error; without one the answer waits
+    /// 250 ms at most for the new plan, else it shows the change with the state of the last
+    /// plan. With `Apply::Async` the call returns at once and a failure shows up in `apps()`
+    /// later. Either way a failed tap puts the app's previous setting back.
     pub fn update(
         &self,
         app: &str,
@@ -1462,16 +1635,25 @@ impl Shared {
             }
             let has_tap = self.sync_gain(&settings, &key);
             let needs_new_tap = !has_tap && !self.as_played(setting).plays_default();
+            let mut previous = lock(&self.previous);
             if needs_new_tap {
-                lock(&self.previous).entry(key.clone()).or_insert(before);
+                previous.entry(key.clone()).or_insert(before);
+            } else {
+                previous.remove(&key);
             }
+            // Under the settings lock, so it never clears a refusal that undoes this change.
+            lock(&self.errors).remove(&key);
             needs_new_tap
         };
-        lock(&self.errors).remove(&key);
         self.persist(apply);
-        let outcome = self.reconcile(vec![key.clone()], needs_new_tap && apply == Apply::Wait);
+        let starts_tap = needs_new_tap && apply == Apply::Wait;
+        let outcome = self.reconcile(vec![key.clone()], starts_tap);
         self.notify();
         outcome?;
+        if apply == Apply::Wait && !starts_tap {
+            // The change holds already; a controller too busy to answer in time fails nothing.
+            self.settled(SETTLE_WAIT);
+        }
         let current = self
             .apps()
             .into_iter()
@@ -1490,13 +1672,14 @@ impl Shared {
 
     /// Sets `app` back to 100 %, unmuted, centred and following the master equalizer, or every
     /// app when `app` is `None`, which also sets the master back to flat. An app that is not
-    /// running can be named by its bundle id. Returns the bundle ids that were reset.
+    /// running can be named by its bundle id. Returns the bundle ids that were reset; `apply` only
+    /// says when it is saved: the taps follow later, and a failure shows up in `apps()`.
     pub fn reset(&self, app: Option<&str>, apply: Apply) -> Result<Vec<String>, String> {
-        let reset: Vec<String> = {
+        let (reset, followers) = {
             let mut settings = lock(&self.settings);
-            match app {
+            let reset: Vec<String> = match app {
                 None => {
-                    *lock(&self.master_equalizer) = EqSetting::default();
+                    lock(&self.master_equalizer).set(EqSetting::default());
                     std::mem::take(&mut *settings).into_keys().collect()
                 }
                 Some(app) => {
@@ -1510,11 +1693,20 @@ impl Shared {
                             stored.ok_or(error)?
                         }
                     };
+                    // Also without a stored setting: a change back to the default may wait too.
+                    lock(&self.previous).remove(&key);
                     settings.remove(&key).map(|_| key).into_iter().collect()
                 }
-            }
+            };
+            self.sync_taps(&settings);
+            // The master went flat too, so each app that follows it changed.
+            let followers = match app {
+                None => self.followers(&settings),
+                Some(_) => Vec::new(),
+            };
+            (reset, followers)
         };
-        Ok(self.apply_reset(reset, apply))
+        Ok(self.apply_reset(reset, followers, apply))
     }
 
     /// Sets every app back to 100 %, unmuted and centred, as `reset(None, ..)` does, but each
@@ -1537,47 +1729,56 @@ impl Shared {
                     settings.insert(key.clone(), kept);
                 }
             }
+            // What a refused tap puts back is reset too, also for an app that waits at 100 %.
+            for setting in lock(&self.previous).values_mut() {
+                *setting = volume_reset(*setting);
+            }
+            self.sync_taps(&settings);
             changed
         };
-        self.apply_reset(reset, apply)
+        self.apply_reset(reset, Vec::new(), apply)
     }
 
-    /// Saves and applies the settings of the apps `reset` changed (and the master equalizer);
-    /// returns `reset`.
-    fn apply_reset(&self, reset: Vec<String>, apply: Apply) -> Vec<String> {
+    /// Saves the settings of the apps `reset` changed (and the master equalizer), forgets the
+    /// earlier failures of those apps and of the `followers` the master changed, and has their
+    /// taps tried again where still needed; returns `reset`.
+    fn apply_reset(&self, reset: Vec<String>, followers: Vec<String>, apply: Apply) -> Vec<String> {
+        let changed = [reset.as_slice(), &followers].concat();
+        self.forget_errors(&changed);
         self.persist(apply);
-        self.sync_taps(&lock(&self.settings));
-        for key in &reset {
-            lock(&self.errors).remove(key);
-        }
-        let _ = self.reconcile(Vec::new(), false);
+        let _ = self.reconcile(changed, false);
         self.notify();
         reset
     }
 
     /// Sets the gain, balance and equalizer of `app`'s tap, if it has one, from its current setting
-    /// lowered by the ducking now; true when it has one. At the default setting an unrouted
-    /// tap is there only to lower the app, so it is relative (`TapMeter::relative`): the app
-    /// keeps its own volume in the system mixer, lowered. Every gain write goes through here
-    /// with the settings lock held (lock order: settings, then meters, then previous; the ramp
-    /// last), so the last write always matches the last setting and a tap created meanwhile
-    /// never keeps an older gain.
+    /// lowered by the ducking now; true when it has one. Without a volume or balance of the
+    /// app's own an unrouted tap only lowers the app or plays an equalizer, so it is relative
+    /// (`TapGain::relative`): the app keeps its own volume in the system mixer. Every gain
+    /// write goes through here with the settings lock held (lock order: settings, then meters,
+    /// then previous; the ramp last), so the last write always matches the last setting and a
+    /// tap created meanwhile never keeps an older gain.
     fn sync_gain(&self, settings: &BTreeMap<String, Setting>, app: &str) -> bool {
         let meter = lock(&self.meters).get(app).cloned();
         if let Some(meter) = &meter {
             let setting = self.as_played(settings.get(app).copied().unwrap_or_default());
-            let factor = if duckable(app, self.call_apps_allowed()) {
-                self.duck_factor(app, Instant::now())
-            } else {
-                1.0
-            };
+            let gain = self.gain_now(app, &setting);
             let routed = lock(&self.routed_taps).contains(app);
-            meter.set_relative(setting.plays_default() && !routed);
-            meter.set_gain(ducked_gain(&setting, factor));
-            meter.set_balance(setting.balance_factor());
-            meter.set_equalizer(setting.equalizer_gains());
+            let relative = setting.keeps_own_volume() && !routed;
+            meter.set_level(gain, relative, setting.balance_factor());
+            meter.set_equalizer(setting.equalizer_curve());
         }
         meter.is_some()
+    }
+
+    /// The gain of `app`'s tap at the played `setting`, lowered by the ducking now.
+    fn gain_now(&self, app: &str, setting: &Setting) -> f32 {
+        let factor = if duckable(app, self.call_apps_allowed()) {
+            self.duck_factor(app, Instant::now())
+        } else {
+            1.0
+        };
+        ducked_gain(setting, factor)
     }
 
     /// The factor `app`'s volume is multiplied with at `now` (1: not lowered).
@@ -1653,7 +1854,7 @@ impl Shared {
             && let Err(error) = store.save_all(
                 &lock(&self.settings),
                 &lock(&self.routes),
-                *lock(&self.master_equalizer),
+                lock(&self.master_equalizer).setting(),
             )
         {
             log::error!("cannot save the app volumes: {error:#}");
@@ -1662,25 +1863,53 @@ impl Shared {
         true
     }
 
-    /// Asks the controller to re-plan; with `wait`, returns the first failure among `retry`.
-    fn reconcile(&self, retry: Vec<String>, wait: bool) -> Result<(), String> {
+    /// Returns once the controller has handled all it was asked before, without a re-plan of its
+    /// own (`planned` would hide a missing one).
+    #[cfg(test)]
+    pub(crate) fn handled(&self) {
+        assert!(
+            self.settled(Duration::from_secs(10)),
+            "the controller answers"
+        );
+    }
+
+    /// Waits until the controller has handled all it was asked before, `limit` at most; false
+    /// when it has not, or does not run.
+    fn settled(&self, limit: Duration) -> bool {
         let Some(control) = lock(&self.control).clone() else {
-            return Err("per-app audio is not running".into());
+            return false;
+        };
+        let (reply, answer) = mpsc::channel();
+        control.send(Message::Handled(reply)).is_ok() && answer.recv_timeout(limit).is_ok()
+    }
+
+    /// Re-plans the taps and returns once the controller has done it and all it was asked before.
+    #[cfg(test)]
+    pub(crate) fn planned(&self) -> Result<(), String> {
+        Ok(self.reconcile(Vec::new(), true)?)
+    }
+
+    /// Asks the controller to re-plan; with `wait`, returns the first failure among `retry`.
+    fn reconcile(&self, retry: Vec<String>, wait: bool) -> Result<(), NotPlanned> {
+        let Some(control) = lock(&self.control).clone() else {
+            return Err(NotPlanned::Other("per-app audio is not running".into()));
         };
         let (reply, answer) = mpsc::channel();
         let reply = wait.then_some(reply);
         if control.send(Message::Reconcile { retry, reply }).is_err() {
-            return Err("per-app audio stopped".into());
+            return Err(NotPlanned::Other("per-app audio stopped".into()));
         }
         if !wait {
             return Ok(());
         }
         match answer.recv_timeout(TAP_START_WAIT) {
             Ok(outcome) => outcome,
-            Err(RecvTimeoutError::Timeout) => {
-                Err("the audio tap did not start within 3 seconds; check `audio list` later".into())
+            Err(RecvTimeoutError::Timeout) => Err(NotPlanned::Other(
+                "the audio tap did not start within 3 seconds; check `audio list` later".into(),
+            )),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(NotPlanned::Other("per-app audio stopped".into()))
             }
-            Err(RecvTimeoutError::Disconnected) => Err("per-app audio stopped".into()),
         }
     }
 }
@@ -1729,7 +1958,7 @@ impl AudioService {
         });
         *lock(&shared.settings) = saved.apps;
         *lock(&shared.routes) = saved.outputs;
-        *lock(&shared.master_equalizer) = saved.master_equalizer;
+        lock(&shared.master_equalizer).set(saved.master_equalizer);
         *lock(&shared.store) = Some(store);
 
         let players = match players {
@@ -1760,6 +1989,7 @@ impl AudioService {
             taps: BTreeMap::new(),
             failed: BTreeMap::new(),
             refused: BTreeMap::new(),
+            start_errors: BTreeMap::new(),
             meter_taps: BTreeMap::new(),
             meter_failed: BTreeMap::new(),
             output: None,
@@ -1867,6 +2097,7 @@ impl Drop for AudioService {
         lock(&self.shared.inputs).clear();
         *lock(&self.shared.default_input) = None;
         lock(&self.shared.errors).clear();
+        lock(&self.shared.master_left_out).clear();
         lock(&self.shared.previous).clear();
         lock(&self.shared.duck_joined).clear();
         // Its taps are gone, so nothing is lowered; a later start gets the held level again.
@@ -1894,6 +2125,9 @@ struct Controller {
     /// Volume taps the audio server refused (permission); retried only on the user's next
     /// change of that app, or when its target changes.
     refused: BTreeMap<String, TapTarget>,
+    /// Why taps failed to start since the last `Message::Reconcile` came, for its reply.
+    /// `Shared::errors` alone will not do: a newer command may have cleared its entry already.
+    start_errors: BTreeMap<String, TapError>,
     /// Passive meter taps, by bundle id.
     meter_taps: BTreeMap<String, ActiveTap>,
     meter_failed: BTreeMap<String, FailedStart>,
@@ -2103,12 +2337,15 @@ impl Controller {
                     log::error!("cannot read audio processes: {error:#}")
                 }
                 Message::Reconcile { retry, reply } => {
+                    self.start_errors.clear();
                     for app in &retry {
                         self.failed.remove(app);
                         self.refused.remove(app);
                         self.route_failed.remove(app);
                         self.route_attempts.remove(app);
                     }
+                    // A start that ended after the caller forgot them may have shown one again.
+                    self.shared.forget_overtaken_errors(&retry);
                     self.reconcile();
                     if let Some(reply) = reply {
                         let _ = reply.send(retry.iter().try_for_each(|app| self.outcome(app)));
@@ -2251,6 +2488,9 @@ impl Controller {
                     }
                     self.shared.notify();
                 }
+                Message::Handled(reply) => {
+                    let _ = reply.send(());
+                }
                 Message::Stop => break,
             }
         }
@@ -2293,15 +2533,19 @@ impl Controller {
     }
 
     /// How starting a tap for `app` went.
-    fn outcome(&self, app: &str) -> Result<(), String> {
+    fn outcome(&self, app: &str) -> Result<(), NotPlanned> {
         if self.taps.contains_key(app) {
             return Ok(());
         }
-        if let Some(error) = lock(&self.shared.errors).get(app) {
-            return Err(error.to_string());
+        let shown = || {
+            let errors = lock(&self.shared.errors);
+            errors.get(app).map(|shown| shown.error.clone())
+        };
+        if let Some(error) = self.start_errors.get(app).cloned().or_else(shown) {
+            return Err(NotPlanned::Tap(error));
         }
         if self.output.is_none() {
-            return Err("there is no audio output device".into());
+            return Err(NotPlanned::Other("there is no audio output device".into()));
         }
         Ok(())
     }
@@ -2358,7 +2602,20 @@ impl Controller {
             .collect();
         let mut settings = self.shared.effective_settings(&apps);
         // A tap for the master's curve alone would move an app that plays elsewhere itself.
-        settings.retain(|app, _| !(master_only.contains(app) && duck.elsewhere.contains(app)));
+        let left_out: BTreeSet<String> = master_only
+            .into_iter()
+            .filter(|app| output.is_none() || duck.elsewhere.contains(app))
+            .collect();
+        settings.retain(|app, _| !left_out.contains(app));
+        {
+            // Left out, an app plays its setting untouched, so nothing waits for a tap.
+            let settings = lock(&self.shared.settings);
+            lock(&self.shared.previous).retain(|app, _| {
+                let own = settings.get(app).copied().unwrap_or_default();
+                !(duck.elsewhere.contains(app) && left_out.contains(app) && own.plays_default())
+            });
+        }
+        *lock(&self.shared.master_left_out) = left_out;
         let playing: BTreeSet<String> = lock(&self.shared.rows)
             .iter()
             .filter(|row| row.playing)
@@ -2398,16 +2655,16 @@ impl Controller {
                 Action::Rebuild {
                     app,
                     target,
-                    gain,
                     duck_only,
-                } => self.rebuild(app, target, gain, duck_only),
+                    ..
+                } => self.rebuild(app, target, duck_only),
                 Action::Create {
                     app,
                     target,
-                    gain,
                     duck_only,
+                    ..
                 } => {
-                    self.create(app, target, gain, duck_only);
+                    self.create(app, target, duck_only);
                 }
             }
         }
@@ -2440,15 +2697,16 @@ impl Controller {
 
     /// Starts `app`'s tap again for `target`; the old one goes once the new one runs, or at
     /// once when it fails.
-    fn rebuild(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) {
-        if !self.create(app.clone(), target, gain, duck_only) {
+    fn rebuild(&mut self, app: String, target: TapTarget, duck_only: bool) {
+        if !self.create(app.clone(), target, duck_only) {
             self.taps.remove(&app);
             lock(&self.shared.meters).remove(&app);
         }
     }
 
     /// Rebuilds each volume tap whose input starved (`TapMeter::take_starved_run`), at most
-    /// once per `STARVED_REBUILD_EVERY` per app, at its current gain.
+    /// once per `STARVED_REBUILD_EVERY` per app, at its current gain. Tells the listeners once
+    /// when an app shows something else afterwards.
     fn heal_starved(&mut self, now: Instant) {
         self.starved_rebuilt
             .retain(|_, at| now.saturating_duration_since(*at) < STARVED_REBUILD_EVERY);
@@ -2462,15 +2720,30 @@ impl Controller {
                     .take_starved_run()
                     .then(|| (app.clone(), tap.target.clone(), meter.clone()))
             })
+            .filter(|(app, ..)| !self.starved_rebuilt.contains_key(app))
             .collect();
+        if starved.is_empty() {
+            return;
+        }
+        let before = self.shown_apps();
         for (app, target, meter) in starved {
-            if self.starved_rebuilt.contains_key(&app) {
-                continue;
-            }
             log::info!("tap: {app}: input starved, rebuilding the tap");
             self.starved_rebuilt.insert(app.clone(), now);
-            self.rebuild(app, target, meter.gain(), meter.relative());
+            let duck_only = meter.level().relative && meter.equalizer().1.is_flat();
+            self.rebuild(app, target, duck_only);
         }
+        if self.shown_apps() != before {
+            self.shared.notify();
+        }
+    }
+
+    /// The apps as shown, without whether sound was measured: a new tap starts with none.
+    fn shown_apps(&self) -> Vec<AudioApp> {
+        let mut apps = self.shared.apps();
+        for app in &mut apps {
+            app.audible = app.audible.map(|_| false);
+        }
+        apps
     }
 
     /// When the first lingering tap is due to go (see `linger_end`).
@@ -2641,17 +2914,18 @@ impl Controller {
         }
         for app in std::mem::take(&mut self.refused).into_keys() {
             let mut errors = lock(&self.shared.errors);
-            if matches!(errors.get(&app), Some(TapError::Refused { .. })) {
+            let shown = errors.get(&app).map(|shown| &shown.error);
+            if matches!(shown, Some(TapError::Refused { .. })) {
                 errors.remove(&app);
             }
         }
         self.reconcile();
     }
 
-    /// Starts the tap of `app`; true when it runs. A `duck_only` tap is relative from the start
-    /// (see `Shared::sync_gain`); one that fails is retried with a backoff but shows no error:
-    /// the user changed nothing.
-    fn create(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) -> bool {
+    /// Starts the tap of `app`; true when it runs. One that keeps the app's own volume is
+    /// relative from the start (see `Shared::sync_gain`). A `duck_only` tap that fails is retried
+    /// with a backoff but shows no error: the user changed nothing.
+    fn create(&mut self, app: String, target: TapTarget, duck_only: bool) -> bool {
         let routed = target.routed;
         // A duck tap made after the ramp began starts at the app's own volume and fades down
         // (`Ramp::factor_joined`); one made again (a new device, new pids) keeps its fade.
@@ -2659,23 +2933,27 @@ impl Controller {
             && !self.taps.contains_key(&app)
             && !self.shared.duck_waiting()
             && !lock(&self.shared.duck_joined).contains_key(&app);
+        let setting = {
+            let settings = lock(&self.shared.settings);
+            let setting = settings.get(&app).copied().unwrap_or_default();
+            self.shared.as_played(setting)
+        };
+        // Not the planned gain: the setting may have changed since, and the gain must belong to
+        // the same setting as the balance and the relative flag.
         let gain = if joins {
             Setting::default().gain()
         } else {
-            gain
+            self.shared.gain_now(&app, &setting)
         };
-        let equalizer = {
-            let settings = lock(&self.shared.settings);
-            let setting = settings.get(&app).copied().unwrap_or_default();
-            self.shared.as_played(setting).equalizer_gains()
+        let equalizer = setting.equalizer_curve();
+        let level = TapGain {
+            gain,
+            relative: duck_only || (setting.keeps_own_volume() && !routed),
+            balance: setting.balance_factor(),
         };
-        let started = if duck_only {
-            self.source
-                .start_relative_tap(&target.pids, gain, equalizer, &target.output)
-        } else {
-            self.source
-                .start_tap(&target.pids, gain, equalizer, &target.output)
-        };
+        let started = self
+            .source
+            .start_tap(&target.pids, level, equalizer, &target.output);
         match started {
             Ok(tap) => {
                 if duck_only && let Some(began) = self.duck_began {
@@ -2729,7 +3007,8 @@ impl Controller {
                         record_failure(self.failed.get(&app), target.clone(), Instant::now());
                     self.failed.insert(app.clone(), failed);
                 }
-                lock(&self.shared.errors).insert(app, error);
+                self.start_errors.insert(app.clone(), error.clone());
+                self.shared.show_error(app, error, false);
                 false
             }
             Err(error) => {
@@ -2747,17 +3026,31 @@ impl Controller {
                     self.refused.insert(app.clone(), target.clone());
                 }
                 // The change did not happen, so the app keeps (and shows) its earlier setting.
-                let previous = lock(&self.shared.previous).remove(&app);
-                if let Some(previous) = previous {
+                let undid_change = {
                     let mut settings = lock(&self.shared.settings);
-                    if previous.is_default() {
-                        settings.remove(&app);
-                    } else {
-                        settings.insert(app.clone(), previous);
+                    let previous = lock(&self.shared.previous).remove(&app);
+                    let undid_change = previous.is_some();
+                    match previous {
+                        Some(previous) if previous.is_default() => {
+                            settings.remove(&app);
+                        }
+                        Some(previous) => {
+                            settings.insert(app.clone(), previous);
+                        }
+                        None => {}
                     }
-                }
+                    if undid_change {
+                        // Under the settings lock, so a change made after this clears it.
+                        self.shared.show_error(app.clone(), error.clone(), true);
+                    }
+                    undid_change
+                };
                 self.shared.save();
-                lock(&self.shared.errors).insert(app, error);
+                if !undid_change {
+                    // After the slow save: the next message may drop it at once.
+                    self.shared.show_error(app.clone(), error.clone(), false);
+                }
+                self.start_errors.insert(app, error);
                 false
             }
         }

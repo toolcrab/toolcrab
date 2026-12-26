@@ -1730,10 +1730,10 @@ audio.set: changed | audio.set app=<app> volume=0
 audio.set odd: audio.set app=<app> volume=<volume> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 audio.balance: changed | audio.balance app=<app> balance=-100
 audio.balance odd: audio.balance app=<app> balance=<balance> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
-audio.equalizer: changed | audio.equalizer app=<app> preset=flat bands=["<a>","<b>"]
-audio.equalizer odd: audio.equalizer app=<app> preset=<preset> bands=<bands> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
-audio.master_equalizer: changed | audio.master_equalizer preset=flat bands=["<a>","<b>"]
-audio.master_equalizer odd: audio.master_equalizer preset=<preset> bands=<bands> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.equalizer: changed | audio.equalizer app=<app> preset=flat bands=["<a>","<b>"] points=["<a>","<b>"]
+audio.equalizer odd: audio.equalizer app=<app> preset=<preset> bands=<bands> points=<points> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.master_equalizer: changed | audio.master_equalizer preset=flat bands=["<a>","<b>"] points=["<a>","<b>"]
+audio.master_equalizer odd: audio.master_equalizer preset=<preset> bands=<bands> points=<points> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 audio.mute: changed | audio.mute app=<app> muted=true
 audio.mute odd: audio.mute app=<app> muted=<muted> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 audio.mute_all: changed | audio.mute_all muted=true

@@ -241,6 +241,8 @@ settings:
         label: "Permitir el control de volumen de las apps de llamadas"
       boost_above_100:
         label: "Permitir volumen por encima del 100 %"
+      master_equalizer_on:
+        label: "Ecualizador maestro"
       volumes:
         label: "Volúmenes guardados"
     color:
@@ -534,6 +536,9 @@ settings:
     strip_scroll_to_panel_description: "Al seleccionar un canal, la vista baja hasta su panel con el balance y el ecualizador. Desactivado: la vista se queda donde está."
     allow_call_apps_description: "Zoom, Teams, FaceTime y otras apps de llamadas se pueden controlar como cualquier app y bajan mientras dictas. Esto puede afectar la cancelación de eco en las llamadas. Desactivado: nunca se tocan."
     boost_above_100_description: "Una app puede sonar hasta el doble de fuerte. Su sonido llega entonces unos 20–40 ms tarde: en los videos la imagen y el sonido se desfasan, y se nota en juegos y llamadas. Mientras supera el 100 %, el mezclador de volumen de Windows la muestra casi al 0 %, y si Toolcrab se cierra inesperadamente, la app queda casi en silencio hasta que Toolcrab vuelva a iniciarse. Las apps al 100 % o menos no se ven afectadas. Desactivado: como máximo 100 %."
+    master_equalizer_on_description:
+      macos: "Un ecualizador para todas las apps que no tienen uno propio. Mientras no esté plano, Toolcrab captura el sonido de esas apps y lo reproduce de nuevo. Puede haber un breve retraso. El sonido puede crepitar con mucha carga. Las apps de llamadas y las que eligen su propio dispositivo de salida normalmente quedan como están. Desactivado: la curva se guarda, pero no suena."
+      others: "Un ecualizador para todas las apps que no tienen uno propio. Mientras no esté plano, Toolcrab captura el sonido de esas apps y lo reproduce de nuevo. El sonido llega entonces 20–40 ms tarde. Puede crepitar con mucha carga. El mezclador de volumen de Windows muestra esas apps cerca del 0 %. Las apps de llamadas normalmente quedan como están. Desactivado: la curva se guarda, pero no suena."
     volumes_description: "Los volúmenes cambiados se recuerdan por app."
     volumes_description_off: "Los volúmenes cambiados se recuerdan por app. Para restablecerlos, activa Audio por app en Módulos."
     reset_volumes:
@@ -1324,8 +1329,13 @@ audio:
     unmute: "Activar sonido (M)"
     reset: "Restablecer al 100% (R)"
     slider: "Volumen (← → de 5 en 5, %{shift_key} de 1 en 1; ↑ ↓ seleccionar)"
+    # Read by a screen reader.
+    volume_of: "Volumen de %{app}"
+    balance_of: "Balance de %{app}"
     balance: "Balance: %{balance}"
     equalizer: "Ecualizador: %{preset}"
+    # Read by a screen reader.
+    equalizer_of: "Ecualizador de %{app}"
   strip:
     select: "Seleccionar este canal"
     deselect: "Quitar la selección"
@@ -1349,10 +1359,43 @@ audio:
     treble_boost: "Más agudos"
     vocal: "Voz"
     custom: "Personalizado"
+    mode: "Controles o puntos"
+    sliders: "Controles"
+    points: "Puntos"
+    # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
+    point: "Punto %{number}, %{kind}, %{hz}, %{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
+    add_point: "Agregar punto"
+    remove_point: "Quitar punto"
+    points_full: "Tienes %{count} puntos. Es el máximo. Quita uno para agregar otro."
+    kind:
+      peak: "Campana"
+      low_shelf: "Estante de graves"
+      high_shelf: "Estante de agudos"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Punto %{number}: %{kind}"
+    select_point: "Primero agrega o selecciona un punto."
+    width: "Ancho"
+    # Read by a screen reader.
+    width_of: "Ancho del punto %{number}"
     default: "Por defecto"
     default_tooltip: "Seguir el ecualizador para todas las apps"
     reset: "Restablecer"
     reset_tooltip: "Poner todas las bandas en 0 dB"
+    reset_points_tooltip: "Quitar todos los puntos"
+  processing:
+    master_flat: "El ecualizador maestro está plano. No cambia nada."
+    master_plays: "Las apps sin ecualizador propio usan este. Puede haber un breve retraso o crujidos."
+    own_curve: "El sonido de esta app pasa por su propio ecualizador."
+    follows_master: "Esta app usa el ecualizador maestro."
+    left_out: "El ecualizador maestro no cambia esta app: no suena en el dispositivo predeterminado."
+    open_master: "Abrir maestro"
+    master_off: "El ecualizador maestro está apagado. Puedes activarlo en Configuración."
+    open_settings: "Abrir Configuración"
+    apps_now: "Apps que suenan por él ahora: %{apps}"
+    mark: "Un ecualizador cambia este sonido"
   device:
     system_default: "Predeterminado del sistema"
     not_connected: "%{name} (no conectado)"
@@ -1372,9 +1415,15 @@ audio:
   master:
     speakers: "Altavoces"
     microphone: "Micrófono"
+    # Read by a screen reader.
+    volume: "Volumen maestro"
+    microphone_volume: "Volumen del micrófono"
+    balance: "Balance maestro"
     listen: "Escuchar el nivel del micrófono"
     stop_listening: "Dejar de escuchar"
     equalizer: "Ecualizador para todas las apps: %{preset}"
+    # Read by a screen reader.
+    equalizer_name: "Ecualizador maestro"
   input:
     none: "Sin entrada"
     tooltip: "Entrada: %{name}; clic para cambiar"
@@ -1391,6 +1440,11 @@ audio:
       devices: "Suena al %{percent}: suena en varios dispositivos a la vez, y para amplificar hace falta uno solo."
       toolcrab: "Suena al %{percent}: Toolcrab se abrió desde esta app, así que al amplificarla se captaría el sonido del propio Toolcrab."
       capture: "Por ahora suena al %{percent}: el sistema detuvo la copia amplificada de su sonido. Toolcrab lo vuelve a intentar cada pocos segundos."
+    equalizer:
+      helper: "El ecualizador no puede funcionar con esta app: su sonido viene de un proceso auxiliar que no se puede captar con seguridad."
+      devices: "El ecualizador no puede funcionar con esta app: suena en varios dispositivos a la vez, y el ecualizador necesita uno solo."
+      toolcrab: "El ecualizador no puede funcionar con esta app: Toolcrab se abrió desde ella, así que también se captaría el sonido del propio Toolcrab."
+      capture: "Por ahora el ecualizador no puede funcionar con esta app: el sistema detuvo la copia de su sonido. Toolcrab lo vuelve a intentar cada pocos segundos."
     failed: "El sistema de sonido no pudo completar un paso (%{step}, error %{status})."
     no_microphone_access: "Toolcrab no tiene permiso para usar el micrófono."
     refused:

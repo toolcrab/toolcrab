@@ -2598,7 +2598,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
-        assert_eq!(everything.len(), specs.len() - 18, "{everything:?}");
+        assert_eq!(everything.len(), specs.len() - 19, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
         assert!(
             !everything

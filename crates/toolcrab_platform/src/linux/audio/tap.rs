@@ -4,7 +4,7 @@
 //!
 //! A volume tap sets each stream's volume to the tap's gain and balance: the gain is a linear
 //! factor on the samples, as on macOS, so it becomes the cubic PulseAudio volume
-//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB); a relative tap (`TapMeter::relative`) scales the
+//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB); a relative tap (`TapGain::relative`) scales the
 //! volume the stream had before by `cbrt(gain)` instead, and a volume changed from outside
 //! meanwhile becomes the one before (`Worker::rebase`). A tap keeps its streams on its output
 //! device, moving them there (and back there when the server moves them, as on a new default). When
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use super::meter::{Hears, Recorder};
 use super::restore::{self, Ledger, StateFile, Touched, current, memory_keys};
 use super::server::{Call, Recorded, Server, Stream, VOLUME_MAX, VOLUME_NORM};
-use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap};
+use crate::audio::{ChannelGains, TapError, TapGain, TapMeter, VolumeTap};
 
 /// How often a volume tap looks for a new gain or balance.
 const GAIN_POLL: Duration = Duration::from_millis(100);
@@ -323,11 +323,8 @@ struct Worker {
 impl Worker {
     /// The gain, the balance and whether the tap is relative.
     fn settings(&self) -> (f32, f32, bool) {
-        (
-            self.meter.gain(),
-            self.meter.balance(),
-            self.meter.relative(),
-        )
+        let level = self.meter.level();
+        (level.gain, level.balance, level.relative)
     }
 
     fn since_change(&self) -> Option<Duration> {
@@ -703,13 +700,12 @@ impl Drop for ServerTap {
 fn start(
     hub: &Arc<Hub>,
     pids: &[crate::Pid],
-    gain: f32,
-    relative: bool,
+    level: TapGain,
     kind: Kind,
 ) -> Result<Box<dyn VolumeTap>, TapError> {
     hub.recover();
-    let meter = Arc::new(TapMeter::new(gain));
-    meter.set_relative(relative);
+    let meter = Arc::new(TapMeter::at(level));
+    let level = meter.level();
     meter.set_sample_rate(super::meter::RATE as f32);
     let mut worker = Worker {
         hub: hub.clone(),
@@ -723,7 +719,11 @@ fn start(
         meter: meter.clone(),
         streams: BTreeMap::new(),
         output_index: None,
-        applied: (meter.gain().to_bits(), meter.balance().to_bits(), relative),
+        applied: (
+            level.gain.to_bits(),
+            level.balance.to_bits(),
+            level.relative,
+        ),
         changed_at: None,
         recheck: false,
     };
@@ -767,21 +767,19 @@ fn start(
     }
 }
 
-/// Starts a volume tap on `pids` towards the sink `output`, at `gain`; `relative` as
-/// `TapMeter::relative` from the start.
+/// Starts a volume tap on `pids` towards the sink `output`, at `level` from the
+/// start.
 pub fn start_volume(
     hub: &Arc<Hub>,
     pids: &[crate::Pid],
-    gain: f32,
-    relative: bool,
+    level: TapGain,
     output: &str,
 ) -> Result<Box<dyn VolumeTap>, TapError> {
     let output = super::source::checked_name(output).map_err(|_| TapError::NoOutputDevice)?;
     start(
         hub,
         pids,
-        gain,
-        relative,
+        level,
         Kind::Volume {
             output: output.to_owned(),
         },
@@ -790,7 +788,7 @@ pub fn start_volume(
 
 /// Starts a meter tap on `pids`.
 pub fn start_meter(hub: &Arc<Hub>, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
-    start(hub, pids, 1.0, false, Kind::Meter)
+    start(hub, pids, TapGain::centred(1.0), Kind::Meter)
 }
 
 #[cfg(test)]

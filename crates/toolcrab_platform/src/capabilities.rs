@@ -77,8 +77,8 @@ pub struct Capabilities {
     /// Choosing the default output device (`AudioSource::set_default_output`); offered only
     /// with `per_app_volume`.
     pub output_choice: Support,
-    /// An equalizer preset on one app's sound, played by its volume tap
-    /// (`TapMeter::set_equalizer`); offered only with `per_app_volume`.
+    /// An equalizer on one app's sound, played by its volume tap (`TapMeter::set_equalizer`);
+    /// offered only with `per_app_volume` (on Windows from build 20348, as `app_boost`).
     pub app_equalizer: Support,
     /// Where the text caret of the focused app is (`caret`), for placing a window by it.
     pub caret_position: Support,
@@ -402,8 +402,6 @@ fn probe() -> Capabilities {
         app_output: crate::windows::audio::app_output_support(),
         output_level: crate::windows::audio::support(),
         input_level: crate::windows::audio::support(),
-        app_boost: crate::windows::audio::boost_support(),
-        delayed_boost: crate::windows::audio::boost_support(),
         tray: Support::Available,
         global_hotkeys: Support::Available,
         synthetic_paste: Support::Available,
@@ -426,11 +424,23 @@ fn probe() -> Capabilities {
         system_sound: crate::windows::sound_support(),
         selection_copy: crate::windows::selection::support(),
         drag_out: Support::Absent,
-        ..Capabilities::NONE
+        ..windows_boost(crate::windows::audio::boost_support())
     };
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Capabilities::NONE
+}
+
+/// The functions a Windows app gets only through its boost, each offered as far as `boost`
+/// itself, and nothing else.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_boost(boost: Support) -> Capabilities {
+    Capabilities {
+        app_boost: boost,
+        delayed_boost: boost,
+        app_equalizer: boost,
+        ..Capabilities::NONE
+    }
 }
 
 impl Capabilities {
@@ -869,7 +879,22 @@ mod tests {
     }
 
     #[test]
-    fn an_app_equalizer_is_offered_only_on_macos_and_only_with_per_app_volume() {
+    fn on_windows_the_app_equalizer_comes_with_the_boost_and_nothing_else_does() {
+        for boost in [Support::Available, Support::Absent] {
+            let found = windows_boost(boost);
+            assert_eq!(found.app_equalizer, boost);
+            assert_eq!(found.app_boost, boost);
+            assert_eq!(found.delayed_boost, boost);
+            let rest = found
+                .with(Capability::AppEqualizer, Support::Absent)
+                .with(Capability::AppBoost, Support::Absent)
+                .with(Capability::DelayedBoost, Support::Absent);
+            assert_eq!(rest, Capabilities::NONE);
+        }
+    }
+
+    #[test]
+    fn an_app_equalizer_needs_per_app_volume_and_is_absent_in_a_windows_test_build() {
         assert_eq!(
             capabilities().offers(Some(Capability::AppEqualizer)),
             cfg!(target_os = "macos")
