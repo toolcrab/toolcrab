@@ -288,6 +288,7 @@ impl MixerSection {
             AudioSide::Input => "master-mic",
         };
         let (mute, label) = self.master_mute(side, id, cx);
+        let owner = label.clone();
         let lead = h_flex()
             .w(px(lead_width(layout)))
             .flex_none()
@@ -346,8 +347,7 @@ impl MixerSection {
         };
         let equalizer_offered = self.model.read(cx).handle.master_equalizer_offered();
         let blank = || div().size(px(tokens::ICON_BUTTON)).flex_none();
-        h_flex()
-            .id(SharedString::from(format!("{id}-row")))
+        owner_group(h_flex().id(SharedString::from(format!("{id}-row"))), owner)
             .h(px(MASTER_ROW_HEIGHT))
             .flex_none()
             .px_1()

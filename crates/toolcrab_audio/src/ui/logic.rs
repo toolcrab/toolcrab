@@ -69,9 +69,10 @@ pub fn row_key(app: &AudioApp) -> String {
     app.key().unwrap_or_else(|| format!("pid:{}", app.pid))
 }
 
-/// The name of `app` for a screen reader: the shown one, or without one the app id or the
-/// process (`service::apps::group` names an app the same way).
-fn spoken_name(app: &AudioApp) -> String {
+/// The name of `app` for a screen reader, which its row, strip and panel are groups of: the
+/// shown one, or without one the app id or the process (`service::apps::group` names an app the
+/// same way).
+pub fn spoken_name(app: &AudioApp) -> String {
     if app.name.trim().is_empty() {
         app.key().unwrap_or_else(|| format!("Process {}", app.pid))
     } else {

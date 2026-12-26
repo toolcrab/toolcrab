@@ -1631,14 +1631,15 @@ impl Render for MixerSection {
         let device_balance = (!strips && self.model.read(cx).balance_shown()).then(|| {
             let balance = self.model.read(cx).output_balance.unwrap_or(0);
             let entity = cx.entity();
-            balance_row(
+            let row = balance_row(
                 "mixer-balance",
                 logic::device_balance_name(),
                 &self.balance_slider,
                 balance,
                 move |cx| entity.update(cx, |this, cx| this.set_balance(0, cx)),
                 cx,
-            )
+            );
+            owner_group(row, t!("audio.master.speakers"))
         });
         let app_extra = self
             .model
@@ -1710,15 +1711,19 @@ impl Render for MixerSection {
                     let extra = open.and_then(|extra| match extra {
                         AppExtra::Balance => Some(
                             tracking_press(
-                                balance_row(
-                                    "app-balance",
-                                    logic::app_balance_name(app),
-                                    &self.app_balance_slider,
-                                    app.balance,
-                                    move |cx| {
-                                        entity.update(cx, |this, cx| this.set_app_balance(0, cx))
-                                    },
-                                    cx,
+                                owner_group(
+                                    balance_row(
+                                        "app-balance",
+                                        logic::app_balance_name(app),
+                                        &self.app_balance_slider,
+                                        app.balance,
+                                        move |cx| {
+                                            entity
+                                                .update(cx, |this, cx| this.set_app_balance(0, cx))
+                                        },
+                                        cx,
+                                    ),
+                                    logic::spoken_name(app),
                                 ),
                                 cx,
                             )
@@ -2087,6 +2092,33 @@ fn render_problem(text: String, width: f32, cx: &App) -> gpui::Stateful<gpui::Di
                 .min_w_0()
                 .child(text),
         )
+}
+
+/// `element` as the group of `owner`'s controls: a screen reader says the name when it enters
+/// them, so the buttons keep their short names. One with a click handler needs
+/// [`pressable_owner_group`].
+fn owner_group(element: gpui::Stateful<gpui::Div>, owner: String) -> gpui::Stateful<gpui::Div> {
+    #[cfg(test)]
+    tests::OWNERS.with_borrow_mut(|owners| owners.push(owner.clone()));
+    element.role(Role::Group).aria_label(owner)
+}
+
+/// [`owner_group`] for an element that takes clicks. `on_press` answers a screen reader's press:
+/// gpui would click the element's centre, which is a volume slider.
+fn pressable_owner_group(
+    element: gpui::Stateful<gpui::Div>,
+    owner: String,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let on_press = Rc::new(on_press);
+    #[cfg(test)]
+    tests::PRESSES.with_borrow_mut(|presses| {
+        presses.insert(owner.clone(), on_press.clone());
+    });
+    owner_group(element, owner)
+        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+            on_press(window, cx)
+        })
 }
 
 /// A volume or balance slider; `name` tells a screen reader what it is and whose.
@@ -2830,7 +2862,19 @@ impl MixerSection {
                 .child(icon)
                 .child(name),
         );
-        let row = tracking_press(div().id(SharedString::from(format!("row-{key}"))), cx)
+        let (press_key, press_entity) = (key.clone(), cx.entity());
+        let group = pressable_owner_group(
+            div().id(SharedString::from(format!("row-{key}"))),
+            logic::spoken_name(app),
+            move |window, cx| {
+                press_entity.update(cx, |this, cx| {
+                    this.selected = Some(press_key.clone());
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                });
+            },
+        );
+        let row = tracking_press(group, cx)
             .flex()
             .h(px(row_height(layout)))
             .flex_none()
@@ -3235,7 +3279,17 @@ mod tests {
         pub(super) static SLIDER_NAMES: std::cell::RefCell<Vec<String>> = const {
             std::cell::RefCell::new(Vec::new())
         };
+        /// The owners `owner_group` was called with.
+        pub(super) static OWNERS: std::cell::RefCell<Vec<String>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
+        /// What a screen reader's press on each `pressable_owner_group` does, by its owner.
+        pub(super) static PRESSES: std::cell::RefCell<BTreeMap<String, Press>> = const {
+            std::cell::RefCell::new(BTreeMap::new())
+        };
     }
+
+    type Press = Rc<dyn Fn(&mut Window, &mut App)>;
 
     #[gpui::test]
     fn every_volume_slider_drawn_has_its_owners_name(cx: &mut gpui::TestAppContext) {
@@ -3307,6 +3361,103 @@ mod tests {
         let mut node = gpui::accesskit::Node::new(element.a11y_role().expect("a role"));
         element.write_a11y_info(&mut node);
         node
+    }
+
+    #[gpui::test]
+    fn every_row_strip_and_panel_is_a_group_named_after_its_owner(cx: &mut gpui::TestAppContext) {
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (setup, model) = running_model("au-ui-owners", file, true, true, cx);
+        crate::tests::plug_in_mic(&setup);
+        let of_music = ExtraRow::App(MUSIC.into(), AppExtra::Balance);
+        let cases = [
+            (None, None, None),
+            (Some(of_music), Some(MUSIC), Some("com.apple.Music")),
+            (
+                Some(ExtraRow::DeviceBalance),
+                Some(logic::SPEAKERS_STRIP),
+                Some("Speakers"),
+            ),
+        ];
+        for (layout, width) in [
+            (MixerLayout::Rows, 332.0),
+            (MixerLayout::Rows, 800.0),
+            (MixerLayout::Strips, 800.0),
+        ] {
+            for (extra, strip, twice) in &cases {
+                let mut owners = model.update(cx, |model, cx| {
+                    model.layout = layout;
+                    model.extra_open = extra.clone();
+                    model.set_strip_selected(strip.map(str::to_string), cx);
+                    model.refresh(cx);
+                    model.output_balance = Some(0);
+                    let mut apps = model.apps.iter_mut();
+                    // Shown without a name, so it is named by its id.
+                    apps.find(|app| app.name == "Music").unwrap().name = " ".into();
+                    let apps = model.apps.iter().filter(|app| is_listed(app));
+                    apps.map(logic::spoken_name).collect::<Vec<_>>()
+                });
+                assert!(owners.len() > 1 && owners.contains(&MUSIC.to_string()));
+                owners.extend(["Speakers".into(), "Microphone".into()]);
+                // The open balance row or the strips' panel is one more group of its owner.
+                owners.extend(twice.map(str::to_string));
+                owners.sort();
+                let model = model.clone();
+                let (_, cx) = cx.add_window_view(|window, cx| {
+                    MixerSection::new(model, width, Presentation::Window, window, cx)
+                });
+                cx.simulate_resize(gpui::size(px(width), px(1200.0)));
+                OWNERS.take();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let mut named = OWNERS.take();
+                named.sort();
+                cx.update(|window, _| window.remove_window());
+                assert_eq!(named, owners, "{layout:?} {width} {extra:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_group_has_its_owners_name_and_its_own_answer_to_a_press(cx: &mut gpui::TestAppContext) {
+        use gpui::accesskit::Action;
+        let plain = node_of(&owner_group(div().id("row"), "Tom & \"Jerry\"".into()));
+        assert_eq!(plain.role(), Role::Group);
+        assert_eq!(plain.label(), Some("Tom & \"Jerry\""));
+        assert!(!plain.supports_action(Action::Click), "nothing to press");
+        let pressable = pressable_owner_group(div().id("row"), "Music".into(), |_, _| {});
+        let pressable = node_of(&pressable);
+        assert_eq!(pressable.role(), Role::Group);
+        assert_eq!(pressable.label(), Some("Music"));
+        assert!(pressable.supports_action(Action::Click));
+
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (_setup, model) = running_model("au-ui-press", file, true, true, cx);
+        for (layout, selects) in [(MixerLayout::Rows, true), (MixerLayout::Strips, false)] {
+            let volumes = |model: &AudioModel| {
+                let apps = model.apps.iter();
+                apps.map(|app| (row_key(app), app.volume))
+                    .collect::<Vec<_>>()
+            };
+            let before = model.update(cx, |model, _| {
+                model.layout = layout;
+                volumes(model)
+            });
+            PRESSES.take();
+            let shown = model.clone();
+            let (section, cx) = cx.add_window_view(|window, cx| {
+                MixerSection::new(shown, 800.0, Presentation::Window, window, cx)
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let press = PRESSES.take().remove("Music").expect("Music's group");
+            cx.update(|window, cx| {
+                window.blur(cx);
+                press(window, cx);
+                let section = section.read(cx);
+                assert!(section.focus.is_focused(window), "{layout:?}: the keys");
+                assert_eq!(section.selected.as_deref(), selects.then_some(MUSIC));
+                assert_eq!(volumes(model.read(cx)), before, "{layout:?}");
+                window.remove_window();
+            });
+        }
     }
 
     #[gpui::test]

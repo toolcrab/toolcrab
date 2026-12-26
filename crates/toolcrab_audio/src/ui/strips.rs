@@ -327,9 +327,9 @@ impl MixerSection {
             .into_iter()
             .filter_map(|line| self.panel_line(line, &key, app, width, cx))
             .collect();
+        let owner = app.map_or_else(|| t!("audio.master.speakers"), logic::spoken_name);
         Some(
-            div()
-                .id("strip-panel")
+            owner_group(div().id("strip-panel"), owner)
                 .flex_none()
                 .w_full()
                 .pt(px(PANEL_GAP))
@@ -507,7 +507,7 @@ impl MixerSection {
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&focus, cx)
             });
-        self.strip_frame(&key, is_selected, cx)
+        self.strip_frame(&key, logic::spoken_name(app), is_selected, cx)
             .relative()
             .when(!controllable, |this| this.opacity(0.5))
             .when(dragged, |this| this.opacity(DRAGGED_OPACITY))
@@ -579,7 +579,7 @@ impl MixerSection {
                 ),
             })
             .collect::<Vec<_>>();
-        self.strip_frame(key, is_selected, cx)
+        self.strip_frame(key, label.clone(), is_selected, cx)
             .child(self.strip_name(
                 key,
                 None,
@@ -601,17 +601,24 @@ impl MixerSection {
     }
 
     /// A strip's frame: thicker and green while `selected`. A click in it gives the mixer the
-    /// keys; the pointer held on it keeps the strips in place.
+    /// keys; the pointer held on it keeps the strips in place. `owner` tells a screen reader
+    /// whose the controls inside are.
     fn strip_frame(
         &self,
         key: &str,
+        owner: String,
         selected: bool,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = cx.theme();
         let frame = if selected { STRIP_FRAME } else { 1.0 };
         let entity = cx.entity();
-        tracking_press(div().id(SharedString::from(format!("strip-{key}"))), cx)
+        let pressed = cx.entity();
+        let frame_element = div().id(SharedString::from(format!("strip-{key}")));
+        let group = pressable_owner_group(frame_element, owner, move |window, cx| {
+            pressed.update(cx, |this, cx| window.focus(&this.focus, cx));
+        });
+        tracking_press(group, cx)
             .w(px(STRIP_WIDTH))
             .h(px(STRIP_HEIGHT))
             .flex_none()
