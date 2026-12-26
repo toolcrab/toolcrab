@@ -1980,6 +1980,7 @@ mod tests {
             versions: Vec::new(),
             continued: None,
             stopped_by: None,
+            quiet: None,
             learned: Vec::new(),
             pasted_at: None,
         };

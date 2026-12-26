@@ -46,7 +46,7 @@ pub use actions::{Action, ActionError, SavedActions};
 pub use call_mode::AskedAside;
 pub use deliver::{Delivery, Moment, NotPasted};
 use deliver::{Pending, Phase};
-pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Version, Waiting};
+pub use dictation::{Audio, Chunk, Dictation, Gap, Quiet, Refusal, State, Version, Waiting};
 pub use filter::Filter;
 pub use holder::{Held, TextHolder};
 pub use model_files::ModelRefusal;
@@ -1081,8 +1081,6 @@ impl DictationHandle {
             put_back_at: None,
             review: None,
             review_on_screen: true,
-            closed_early: Vec::new(),
-            drop_if_empty: Vec::new(),
             saved_note: None,
             rewriter,
             saved_actions: SavedActions::default(),
@@ -1807,10 +1805,6 @@ struct Controller {
     review: Option<Review>,
     /// The review's window is on screen; `ReviewState::Sending` exists only then.
     review_on_screen: bool,
-    /// Dictations whose review was closed before their text was done: never delivered.
-    closed_early: Vec<String>,
-    /// New dictations stopped quietly: deleted once done when no words were heard.
-    drop_if_empty: Vec<String>,
     /// `Snapshot::saved_note`.
     saved_note: Option<SavedNote>,
     rewriter: Arc<dyn Rewriter>,
@@ -2230,7 +2224,10 @@ impl Controller {
                         .index(&id)
                         .is_some_and(|i| self.list[i].state == State::Done);
                     if !done {
-                        self.closed_early.push(id.clone());
+                        result = self.step(&id, |d| {
+                            d.quiet = Some(Quiet::ReviewClosed);
+                            Ok(())
+                        });
                     }
                     if self.rewriting.as_ref().is_some_and(|r| r.is_on(&id)) {
                         self.cancel_auto_actions();
@@ -2671,6 +2668,7 @@ impl Controller {
             d.stop(duration_ms, waiting)?;
             // A continuation is delivered as its own stop says, not as the first one did.
             d.stopped_by = (with != StopWith::default()).then_some(with);
+            d.quiet = quiet.then_some(Quiet::Stopped);
             // The job running for it appends its chunks, which only Transcribing takes.
             if live && waiting.is_none() {
                 d.take(model)?;
@@ -2683,10 +2681,6 @@ impl Controller {
         if quiet {
             if self.review.as_ref().is_some_and(|r| r.id == id) {
                 self.end_review();
-            }
-            self.closed_early.push(id.clone());
-            if !continued {
-                self.drop_if_empty.push(id.clone());
             }
             self.note_stopped(&id, continued || waiting.is_some());
         } else if !continued
@@ -3960,7 +3954,7 @@ impl Controller {
                             Ok(()) if continued && self.outlet.panel_offered() => {
                                 self.continued_done(&id);
                             }
-                            Ok(()) => self.deliver(&id, !continued),
+                            Ok(()) => self.deliver(&id, continued),
                             Err(error) => log::error!("dictation {id}: {error}"),
                         }
                     } else {
@@ -4111,31 +4105,24 @@ impl Controller {
     }
 
     /// Hands the text of a dictation that just became Done to the outlet, or says why not;
-    /// after its automatic actions when `actions` (a continuation had them already).
-    fn deliver(&mut self, id: &str, actions: bool) {
-        if let Some(i) = self.closed_early.iter().position(|c| c == id) {
-            self.closed_early.swap_remove(i);
-            if let Some(i) = self.drop_if_empty.iter().position(|c| c == id) {
-                self.drop_if_empty.swap_remove(i);
-                let empty = self
-                    .index(id)
-                    .is_some_and(|i| self.list[i].text.trim().is_empty());
-                let removed = empty
-                    && self
-                        .remove(id)
-                        .inspect_err(|error| {
-                            log::warn!("dictation {id}: the empty one stays: {error}");
-                        })
-                        .is_ok();
-                self.note_decoded(id, removed);
-            } else {
-                self.note_decoded(id, false);
-            }
-            return;
-        }
+    /// after its automatic actions unless `continued` (it had them already). A quiet one
+    /// (`Dictation::quiet`) goes nowhere.
+    fn deliver(&mut self, id: &str, continued: bool) {
         let Some(d) = self.index(id).map(|i| &self.list[i]) else {
             return;
         };
+        if let Some(quiet) = d.quiet {
+            let empty = quiet == Quiet::Stopped && !continued && d.text.trim().is_empty();
+            let removed = empty
+                && self
+                    .remove(id)
+                    .inspect_err(|error| {
+                        log::warn!("dictation {id}: the empty one stays: {error}");
+                    })
+                    .is_ok();
+            self.note_decoded(id, removed);
+            return;
+        }
         if d.recovered {
             return;
         }
@@ -4155,7 +4142,7 @@ impl Controller {
             (false, false) => Then::Paste,
             (false, true) => Then::Send,
         };
-        if !(actions && self.auto_actions(id, then, with.action.as_deref())) && !in_review {
+        if (continued || !self.auto_actions(id, then, with.action.as_deref())) && !in_review {
             self.hand_over(id, send);
         }
     }

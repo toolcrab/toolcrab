@@ -223,6 +223,9 @@ pub struct Dictation {
     /// replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StopWith>,
+    /// Set when its text is never handed on once decoded; the last stop's, as `stopped_by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<Quiet>,
     /// The pairs its text actions' results taught the user's replacements
     /// (`replacements::learned_names`), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -231,6 +234,17 @@ pub struct Dictation {
     /// record from before this was kept, or never pasted so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pasted_at: Option<u64>,
+}
+
+/// Why the text of a dictation is not handed on (`Dictation::quiet`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quiet {
+    /// Stopped quietly (`DictationHandle::stop_quietly`): a new one without words is deleted
+    /// once decoded.
+    Stopped,
+    /// Its review was closed before its text was done: kept, also without words.
+    ReviewClosed,
 }
 
 /// More words recorded into a Done dictation (`Dictation::resume`): appended to its audio and
@@ -365,6 +379,7 @@ pub fn start(
         versions: Vec::new(),
         continued: None,
         stopped_by: None,
+        quiet: None,
         learned: Vec::new(),
         pasted_at: None,
     })

@@ -303,3 +303,220 @@ fn the_set_time_applies_from_the_next_quiet_stop_and_zero_shows_none() {
     assert_eq!(note(&handle), None);
     handle.shutdown();
 }
+
+/// `with(after)` and the model that `Rig::install` does not install.
+fn with_turbo(after: AfterStop) -> DictationSettings {
+    DictationSettings {
+        model: TURBO.into(),
+        ..with(after)
+    }
+}
+
+/// Puts the files of `with_turbo` on the disk and has the service look.
+fn model_arrives(rig: &Rig, handle: &DictationHandle) {
+    let settings = with_turbo(AfterStop::PasteAndSend);
+    install(&rig.models(), settings.model());
+    handle.apply_settings(settings).unwrap();
+    assert_eq!(handle.snapshot().model, ModelState::Ready);
+}
+
+fn assert_waits(handle: &DictationHandle, id: &str) {
+    let d = find(handle, id);
+    assert_eq!(
+        (d.state, d.waiting),
+        (State::Pending, Some(Waiting::NoModel))
+    );
+}
+
+/// Stops the app and starts it again with `with_turbo`.
+fn restart(rig: &Rig, handle: &DictationHandle) -> DictationHandle {
+    handle.shutdown();
+    rig.start_with(with_turbo(AfterStop::PasteAndSend))
+}
+
+/// Pieces 1 and 2 stopped by `stop` during a live job, waiting for the model chosen since; the
+/// id.
+fn waits_after_a_live_job(
+    rig: &Rig,
+    handle: &DictationHandle,
+    stop: impl Fn(&DictationHandle) -> Result<String, Error>,
+) -> String {
+    let id = rig.hold_live_job(handle);
+    assert_eq!(stop(handle), Ok(id.clone()));
+    handle
+        .apply_settings(with_turbo(AfterStop::PasteAndSend))
+        .unwrap();
+    rig.release_decode();
+    rig.live_job_ends(handle);
+    assert_waits(handle, &id);
+    id
+}
+
+#[test]
+fn a_quiet_stop_in_a_live_job_stays_quiet_when_the_model_comes_later() {
+    for restarted in [false, true] {
+        let what = format!("restarted: {restarted}");
+        let (rig, mut handle) = ready(&format!("quiet-live-{restarted}"), AfterStop::PasteAndSend);
+        let id = waits_after_a_live_job(&rig, &handle, DictationHandle::stop_quietly);
+        if restarted {
+            handle = restart(&rig, &handle);
+            assert_waits(&handle, &id);
+        }
+        model_arrives(&rig, &handle);
+        let d = wait_state(&handle, &id, State::Done);
+        assert_eq!((d.text.as_str(), d.recovered), ("w1. w2.", false), "{what}");
+        nothing_happened(&rig, &handle, &what);
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_plain_stop_in_a_live_job_is_handed_on_when_the_model_comes_later() {
+    for restarted in [false, true] {
+        let (rig, mut handle) = ready(&format!("plain-live-{restarted}"), AfterStop::PasteAndSend);
+        let id = waits_after_a_live_job(&rig, &handle, DictationHandle::stop);
+        if restarted {
+            handle = restart(&rig, &handle);
+        }
+        model_arrives(&rig, &handle);
+        wait_state(&handle, &id, State::Done);
+        wait_for("the action", || find(&handle, &id).text == "Clean.");
+        wait_for("the paste and its Enter", || {
+            rig.clock.advance(1_000);
+            rig.outlet.calls().contains(&Out::Enter)
+        });
+        assert_eq!(
+            rig.outlet.calls()[..3],
+            [Out::CopyKeeping("Clean.".into()), Out::Paste, Out::Enter],
+            "restarted: {restarted}"
+        );
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_quiet_stop_without_the_model_stays_quiet_after_a_restart() {
+    let (rig, handle) = ready("quiet-no-model", AfterStop::PasteAndSend);
+    handle
+        .apply_settings(with_turbo(AfterStop::PasteAndSend))
+        .unwrap();
+    let words = stopped_quietly(&rig, &handle, &one(1));
+    rig.clock.advance(1_000);
+    let silent = stopped_quietly(&rig, &handle, &audio(&[(2_000, None)]));
+    let audio_of_silent = rig.store().audio_path(&silent).unwrap();
+    let handle = restart(&rig, &handle);
+    assert_waits(&handle, &words);
+    assert_waits(&handle, &silent);
+    assert!(audio_of_silent.exists(), "not decoded yet");
+
+    model_arrives(&rig, &handle);
+    assert_eq!(wait_state(&handle, &words, State::Done).text, "w1.");
+    wait_for("the removal", || {
+        handle.snapshot().dictations.iter().all(|d| d.id != silent)
+    });
+    assert!(!audio_of_silent.exists(), "the audio is deleted");
+    nothing_happened(&rig, &handle, "after the restart");
+    handle.shutdown();
+}
+
+#[test]
+fn a_review_closed_before_its_text_stays_closed_after_a_restart() {
+    let (rig, handle) = ready("closed-no-model", AfterStop::Review);
+    handle
+        .apply_settings(with_turbo(AfterStop::Review))
+        .unwrap();
+    let close = |samples: &[f32]| {
+        let id = rig.dictate(&handle, samples);
+        handle.review_close(&id, None).unwrap();
+        rig.clock.advance(1_000);
+        id
+    };
+    let words = close(&one(1));
+    let silent = close(&audio(&[(2_000, None)]));
+    let handle = restart(&rig, &handle);
+    model_arrives(&rig, &handle);
+    assert_eq!(wait_state(&handle, &words, State::Done).text, "w1.");
+    let kept = wait_state(&handle, &silent, State::Done);
+    assert_eq!(kept.text, "", "only a quiet stop deletes one without words");
+    nothing_happened(&rig, &handle, "closed");
+    handle.shutdown();
+}
+
+#[test]
+fn a_quiet_dictation_interrupted_while_it_was_decoded_is_deleted_without_words() {
+    let (rig, handle) = ready("quiet-interrupted", AfterStop::Paste);
+    handle.shutdown();
+    let store = rig.store();
+    let silence = audio(&[(2_000, None)]);
+    let silent = "20261120T000000-0001";
+    let plain = "20261120T000000-0002";
+    let words = "20261120T000000-0003";
+    for (id, quiet, samples) in [
+        (silent, Some(Quiet::Stopped), &silence),
+        (plain, None, &silence),
+        (words, Some(Quiet::Stopped), &one(1)),
+    ] {
+        let mut d = saved(&store, id, State::Transcribing, Some(samples));
+        d.quiet = quiet;
+        store.save(&d).unwrap();
+    }
+    let handle = rig.start_with(with(AfterStop::Paste));
+    let d = wait_state(&handle, words, State::Done);
+    assert_eq!((d.text.as_str(), d.recovered), ("w1.", true));
+    let ids: Vec<String> = handle
+        .snapshot()
+        .dictations
+        .iter()
+        .map(|d| d.id.clone())
+        .collect();
+    assert!(!ids.contains(&silent.to_string()), "deleted: {ids:?}");
+    assert!(!store.audio_path(silent).unwrap().exists());
+    assert_eq!(find(&handle, plain).state, State::Done, "not quiet: kept");
+    nothing_happened(&rig, &handle, "interrupted");
+    handle.shutdown();
+}
+
+#[test]
+fn a_waiting_dictation_from_a_file_without_the_quiet_field_is_handed_on() {
+    let rig = rig("quiet-old-file");
+    rig.install();
+    let store = rig.store();
+    let id = "20261120T000000-0001";
+    saved(&store, id, State::Pending, Some(&one(1)));
+    let file = store.session_dir(id).unwrap().join("dictation.json");
+    assert!(!fs::read_to_string(file).unwrap().contains("quiet"));
+    let handle = rig.start();
+    let d = wait_state(&handle, id, State::Done);
+    assert_eq!((d.quiet, d.recovered), (None, false));
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_continuation_is_never_deleted_and_its_plain_stop_ends_the_quiet() {
+    // Without a panel a continuation is delivered as a new dictation is.
+    let (rig, handle) = ready("quiet-continue-no-panel", AfterStop::Paste);
+    *lock(&rig.outlet.no_panel) = true;
+    let silence = audio(&[(2_000, None)]);
+    let id = rig.dictate(&handle, &silence);
+    wait_state(&handle, &id, State::Done);
+    let notices = rig.glances.notices().len();
+    handle.review_continue(&id, None, None).unwrap();
+    rig.record(&id, &silence, 2 * silence.len());
+    handle.stop_quietly().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!((d.text.as_str(), d.quiet), ("", Some(Quiet::Stopped)));
+    assert!(rig.store().audio_path(&id).unwrap().exists());
+    assert_eq!(rig.outlet.calls(), []);
+    assert_eq!(rig.glances.notices().len(), notices, "nothing said");
+
+    handle.review_continue(&id, None, None).unwrap();
+    rig.record(&id, &one(2), 2 * silence.len() + ONE);
+    handle.stop().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!((d.text.as_str(), d.quiet), ("w2.", None));
+    wait_for("the copy", || {
+        rig.outlet.calls().first() == Some(&Out::CopyKeeping("w2.".into()))
+    });
+    handle.shutdown();
+}

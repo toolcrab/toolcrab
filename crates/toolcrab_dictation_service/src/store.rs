@@ -422,7 +422,7 @@ pub fn parse_id(id: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dictation::{self, Gap, Waiting};
+    use crate::dictation::{self, Gap, Quiet, Waiting};
     use crate::testing::chunk;
     use toolcrab_core::testing::{TempDir, assert_mode};
     use toolcrab_platform::AppId;
@@ -589,11 +589,32 @@ mod tests {
         assert!(loaded.waiting.is_some() && loaded.error.is_some() && loaded.recovered);
         assert!(loaded.edited_at.is_some() && loaded.continued.is_some());
         assert!(loaded.stopped_by.is_some() && !loaded.learned.is_empty());
+        assert_eq!(loaded.quiet, None, "a file from before it was kept");
         assert_eq!(store.scan().unwrap().len(), 1);
         assert_none_broken(path.parent().unwrap());
         store.save(&loaded).unwrap();
         assert_eq!(store.load(ID).unwrap(), Some(loaded));
         assert_written_back(&path, FIXTURE);
+    }
+
+    #[test]
+    fn why_a_dictation_is_quiet_is_in_its_file_and_only_then() {
+        let dir = TempDir::new("dictation-quiet");
+        let store = Store::new(dir.path().to_path_buf());
+        for (quiet, saved) in [
+            (None, None),
+            (Some(Quiet::Stopped), Some("stopped")),
+            (Some(Quiet::ReviewClosed), Some("review_closed")),
+        ] {
+            let mut d = fixture();
+            d.quiet = quiet;
+            store.save(&d).unwrap();
+            assert_eq!(store.load(ID).unwrap(), Some(d));
+            let text = fs::read_to_string(store.session_dir(ID).unwrap().join(JSON)).unwrap();
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(json.get("quiet").and_then(|q| q.as_str()), saved);
+            assert_eq!(json.get("quiet").is_some(), saved.is_some());
+        }
     }
 
     /// A version bump of this store needs a migration path first.

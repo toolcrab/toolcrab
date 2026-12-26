@@ -829,8 +829,8 @@ impl Rig {
         *lock(&self.engines.hold) = None;
     }
 
-    /// Records pieces 1 and 2 and stops while a live job is held at piece 1; the id.
-    fn stop_in_live_job(&self, handle: &DictationHandle) -> String {
+    /// Records pieces 1 and 2, still recording, with a live job held at piece 1; the id.
+    fn hold_live_job(&self, handle: &DictationHandle) -> String {
         *lock(&self.engines.hold) = Some(1);
         let id = handle.start_recording().unwrap();
         let mut samples = five()[..8 * S].to_vec();
@@ -840,6 +840,12 @@ impl Rig {
             self.clock.advance(LIVE_CHECK_MS);
             self.engines.held.load(Ordering::SeqCst) == 1
         });
+        id
+    }
+
+    /// `hold_live_job`, then stops; the id.
+    fn stop_in_live_job(&self, handle: &DictationHandle) -> String {
+        let id = self.hold_live_job(handle);
         handle.stop().unwrap();
         id
     }
