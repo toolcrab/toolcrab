@@ -938,7 +938,7 @@ pub fn row_equalizer_button(app: &AudioApp, open: bool) -> Option<bool> {
 }
 
 /// The speakers row's equalizer button for the master: `None` hides it (`offered` false: no app
-/// equalizer here), `Some(true)` highlighted (the master is not flat, or its row is open).
+/// equalizer here, or the master is turned off), `Some(true)` highlighted (the master is not flat, or its row is open).
 pub fn master_equalizer_button(offered: bool, master: EqSetting, open: bool) -> Option<bool> {
     offered.then(|| EqShown::of_master(master).on() || open)
 }
@@ -998,7 +998,7 @@ pub fn equalizer_lines(cells: usize, width: f32) -> (usize, usize) {
 }
 
 /// An equalizer row's own height with `cells` cells in a mixer `width` points wide: its cell
-/// lines and the band sliders.
+/// lines and the band sliders. Its state line comes on top (`processing::line_space`).
 pub fn equalizer_row_height(cells: usize, width: f32) -> f32 {
     let (lines, _) = equalizer_lines(cells, width);
     lines as f32 * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT

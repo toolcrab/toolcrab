@@ -241,6 +241,8 @@ settings:
         label: "Consenti il controllo del volume delle app per chiamate"
       boost_above_100:
         label: "Consenti volume oltre il 100 %"
+      master_equalizer_on:
+        label: "Equalizzatore generale"
       volumes:
         label: "Volumi salvati"
     color:
@@ -534,6 +536,9 @@ settings:
     strip_scroll_to_panel_description: "Selezionare un canale scorre fino al suo pannello con il bilanciamento e l'equalizzatore. Disattivato: la vista resta dov'è."
     allow_call_apps_description: "Zoom, Teams, FaceTime e le altre app per chiamate si possono regolare come qualsiasi app e si abbassano mentre detti. Può compromettere la cancellazione dell'eco durante le chiamate. Disattivato: non vengono mai toccate."
     boost_above_100_description: "Un'app può diventare fino al doppio più forte. Il suo suono arriva allora con circa 20–40 ms di ritardo: nei video audio e immagine si sfasano, e lo si avverte nei giochi e nelle chiamate. Finché supera il 100 %, il mixer del volume di Windows la mostra quasi a 0 %, e se Toolcrab si chiude inaspettatamente, l'app resta quasi muta finché Toolcrab non si riavvia. Le app al 100 % o meno non ne risentono. Disattivato: al massimo 100 %."
+    master_equalizer_on_description:
+      macos: "Un equalizzatore per tutte le app che non ne hanno uno proprio. Finché non è neutro, Toolcrab cattura ogni app in riproduzione e la riproduce di nuovo: è possibile un breve ritardo e il suono può gracchiare sotto carico elevato. Disattivato: la curva resta salvata ma non viene applicata."
+      others: "Un equalizzatore per tutte le app che non ne hanno uno proprio. Finché non è neutro, Toolcrab cattura ogni app in riproduzione e la riproduce di nuovo: il suono arriva con 20–40 ms di ritardo, può gracchiare sotto carico elevato e il mixer del volume di Windows mostra queste app a circa 0 %. Disattivato: la curva resta salvata ma non viene applicata."
     volumes_description: I volumi che hai modificato vengono ricordati per ogni app.
     volumes_description_off: I volumi che hai modificato vengono ricordati per ogni app. Attiva Audio per app in Moduli per ripristinarli.
     reset_volumes:
@@ -1360,6 +1365,14 @@ audio:
     default_tooltip: "Segui l'equalizzatore per tutte le app"
     reset: "Ripristina"
     reset_tooltip: "Porta tutte le bande a 0 dB"
+  processing:
+    master_flat: "L'equalizzatore generale è neutro. Il suono non cambia."
+    master_plays: "Tutto il suono passa da questo equalizzatore. Possibili un breve ritardo o crepitii."
+    own_curve: "Il suono di questa app passa dal suo equalizzatore."
+    follows_master: "Questa app usa l'equalizzatore generale."
+    open_master: "Apri generale"
+    apps_now: "App che ora suonano attraverso di esso: %{apps}"
+    mark: "Un equalizzatore modifica questo suono"
   device:
     system_default: Predefinito di sistema
     not_connected: "%{name} (non collegato)"

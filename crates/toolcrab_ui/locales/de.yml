@@ -235,6 +235,8 @@ settings:
         label: "Lautstärkeregelung für Anruf-Apps erlauben"
       boost_above_100:
         label: "Lautstärke über 100 % erlauben"
+      master_equalizer_on:
+        label: "Master-Equalizer"
       volumes:
         label: "Gespeicherte Lautstärken"
     color:
@@ -528,6 +530,9 @@ settings:
     strip_scroll_to_panel_description: "Das Auswählen eines Kanalzugs scrollt nach unten zu seinem Bereich mit Balance und Equalizer. Aus: Die Ansicht bleibt, wo sie ist."
     allow_call_apps_description: "Zoom, Teams, FaceTime und andere Anruf-Apps lassen sich wie jede App regeln und werden beim Diktieren leiser. Das kann die Echounterdrückung in Anrufen stören. Aus: Sie werden nie angetastet."
     boost_above_100_description: "Eine App kann bis zu doppelt so laut werden. Ihr Ton kommt dann etwa 20–40 ms später: In Videos laufen Bild und Ton auseinander, in Spielen und Anrufen spürt man es. Solange sie über 100 % liegt, zeigt der Windows-Lautstärkemixer sie bei fast 0 %, und wenn Toolcrab unerwartet beendet wird, bleibt die App leise, bis Toolcrab wieder startet. Apps bei 100 % oder weniger sind nicht betroffen. Aus: höchstens 100 %."
+    master_equalizer_on_description:
+      macos: "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab den Ton jeder spielenden App auf und gibt ihn neu wieder: Eine kurze Verzögerung ist möglich, und unter hoher Last kann der Ton knistern. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
+      others: "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab den Ton jeder spielenden App auf und gibt ihn neu wieder: Der Ton kommt 20–40 ms später, kann unter hoher Last knistern, und der Windows-Lautstärkemixer zeigt diese Apps bei etwa 0 %. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
     volumes_description: "Geänderte Lautstärken werden pro App gemerkt."
     volumes_description_off: "Geänderte Lautstärken werden pro App gemerkt. Zum Zurücksetzen „Audio pro App“ in „Module“ einschalten."
     reset_volumes:
@@ -1324,6 +1329,14 @@ audio:
     default_tooltip: "Dem Equalizer für alle Apps folgen"
     reset: "Zurücksetzen"
     reset_tooltip: "Alle Bänder auf 0 dB setzen"
+  processing:
+    master_flat: "Der Master-Equalizer ist linear. Der Ton bleibt unverändert."
+    master_plays: "Der ganze Ton läuft durch diesen Equalizer. Kurze Verzögerung oder Knistern möglich."
+    own_curve: "Der Ton dieser App läuft durch ihren eigenen Equalizer."
+    follows_master: "Diese App spielt über den Master-Equalizer."
+    open_master: "Master öffnen"
+    apps_now: "Apps, die gerade darüber spielen: %{apps}"
+    mark: "Ein Equalizer verändert diesen Ton"
   device:
     system_default: "Systemstandard"
     not_connected: "%{name} (nicht verbunden)"

@@ -19,7 +19,7 @@ pub use commands::{
     APP_OUTPUT, BALANCE, DEVICE_BALANCE, EQUALIZER, LIST, MASTER_EQUALIZER, MIC_MUTE, MUTE,
     MUTE_ALL, OUTPUTS, RESET, SET, SET_OUTPUT, STATUS, transport_name,
 };
-use commands::{check_band, curve_of, require_equalizer, volume_change};
+use commands::{check_band, curve_of, require_equalizer, require_master, volume_change};
 use service::{
     Apply, AudioApp, AudioService, Change, EqChoice, EqPoints, EqSetting, Level, OwnerLookup,
     Setting, Shared, VolumeStore,
@@ -107,6 +107,9 @@ pub struct AudioSettings {
     /// An app's volume may go above 100 % where that delays its sound (Windows); see
     /// `service::max_volume`.
     pub boost_above_100: bool,
+    /// The master equalizer plays; off, it is kept in `audio/volumes.json` and apps without
+    /// their own equalizer play flat.
+    pub master_equalizer_on: bool,
 }
 
 impl Default for AudioSettings {
@@ -121,6 +124,7 @@ impl Default for AudioSettings {
             strip_scroll_to_panel: true,
             allow_call_apps: false,
             boost_above_100: false,
+            master_equalizer_on: false,
         }
     }
 }
@@ -138,6 +142,37 @@ impl AudioSettings {
     pub fn strip_selected(&self) -> Option<String> {
         (!self.strip_selected.is_empty()).then(|| self.strip_selected.clone())
     }
+
+    /// Writes "off" into `raw` when it lacks `master_equalizer_on`: after a config file that
+    /// failed to load the user's word is unknown, and `turns_master_on` must not guess it.
+    pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
+        raw.set_key_if_missing("audio", MASTER_ON_KEY, false);
+    }
+}
+
+/// `[audio] master_equalizer_on`.
+const MASTER_ON_KEY: &str = "master_equalizer_on";
+
+/// Whether the master equalizer starts turned on: `settings` never had `master_equalizer_on` and
+/// `store` holds a master that is not flat, so it played before the setting existed. The caller
+/// saves the answer when true; any saved word then stands.
+fn turns_master_on(settings: &toolcrab_core::Settings, store: &VolumeStore) -> bool {
+    if settings.has_key("audio", MASTER_ON_KEY) {
+        return false;
+    }
+    match store.load_all() {
+        Ok(saved) => !saved.master_equalizer.curve().is_flat(),
+        Err(error) => {
+            log::warn!("app volumes start empty: {error:#}");
+            false
+        }
+    }
+}
+
+/// Where the app keeps its volumes.
+fn volume_store() -> Result<VolumeStore> {
+    let state = toolcrab_platform::app_dirs()?.state;
+    Ok(VolumeStore::new(state.join("audio")))
 }
 
 /// The `[audio]` settings for the settings registry, plus the saved volumes, which live in
@@ -237,6 +272,19 @@ pub fn settings() -> Vec<SettingSpec> {
              mixer shows it at almost 0 %, and if Toolcrab stops unexpectedly the app stays \
              quiet until Toolcrab starts again. Apps at 100 % or below are not affected. Off: \
              at most 100 %.",
+        )
+        .page("Audio"),
+        SettingSpec::new(
+            "audio",
+            MASTER_ON_KEY,
+            "Master equalizer",
+            Kind::Bool,
+            json!(false),
+            "One equalizer for every app without its own (audio.master_equalizer). While it is \
+             not flat, Toolcrab captures every playing app and plays it again: a short delay is \
+             possible and the sound can crackle under heavy load; on Windows the delay is 20–40 \
+             ms and the Windows volume mixer shows these apps at about 0 %. Off: the curve is \
+             kept but not played.",
         )
         .page("Audio"),
         SettingSpec::new(
@@ -414,9 +462,7 @@ impl AudioHandle {
         shared
             .update(
                 bundle_id,
-                |setting| {
-                    *setting = setting.with_equalizer_band(band, db, shared.master_equalizer())
-                },
+                |setting| *setting = setting.with_equalizer_band(band, db, shared.master_played()),
                 Apply::Async,
             )
             .map(|_| ())
@@ -456,14 +502,15 @@ impl AudioHandle {
         require_equalizer(&self.shared).is_ok()
     }
 
-    /// The master equalizer: its choice, its kept custom curve and points, and what every
-    /// following app plays (`EqSetting::bands`, `EqSetting::playing_points`).
+    /// The master equalizer as saved: its choice, its kept custom curve and points, and what
+    /// every following app plays while it is on (`EqSetting::bands`, `EqSetting::playing_points`).
     pub fn master_equalizer(&self) -> EqSetting {
         self.shared.master_equalizer()
     }
 
     /// Sets the master equalizer (a preset, or `Custom` for its own curve) without waiting; the
-    /// same path `audio.master_equalizer` uses. Refused where there is no app equalizer.
+    /// same path `audio.master_equalizer` uses. Refused where there is no app equalizer and
+    /// while the master is off (`set_master_equalizer_on`).
     pub fn set_master_equalizer(&self, choice: EqChoice) -> Result<(), String> {
         self.change_master(|master| master.with_choice(choice))
     }
@@ -489,10 +536,26 @@ impl AudioHandle {
     }
 
     fn change_master(&self, change: impl FnOnce(EqSetting) -> EqSetting) -> Result<(), String> {
-        require_equalizer(&self.shared)?;
+        require_master(&self.shared)?;
         self.shared
             .set_master_equalizer(change, Apply::Async)
             .map(|_| ())
+    }
+
+    /// The user lets the master equalizer play (off by default).
+    pub fn master_equalizer_on(&self) -> bool {
+        self.shared.master_on()
+    }
+
+    /// Lets the master equalizer play, or not; off, the apps that follow it play flat at once
+    /// and the saved master is kept.
+    pub fn set_master_equalizer_on(&self, on: bool) {
+        self.shared.set_master_on(on);
+    }
+
+    /// Whether the master equalizer can be used now: offered here and turned on.
+    pub fn master_equalizer_offered(&self) -> bool {
+        require_master(&self.shared).is_ok()
     }
 
     /// Resets one app (or all with `None`) without waiting; the same path `audio.reset` uses.
@@ -794,7 +857,7 @@ impl Feature for AudioFeature {
         }
         let source = toolcrab_platform::system_audio_source()?;
         let owner: OwnerLookup = Arc::new(toolcrab_platform::owning_app);
-        let store = VolumeStore::new(toolcrab_platform::app_dirs()?.state.join("audio"));
+        let store = volume_store()?;
         let players = toolcrab_platform::capabilities()
             .offers(Some(toolcrab_platform::Capability::PerAppPlayback))
             .then(|| Arc::new(service::SystemPlayers) as Arc<dyn service::Players>);
@@ -1407,10 +1470,10 @@ pub(crate) mod tests {
     use crate::service::points::tests::points;
     use crate::service::test_support::{owners, process};
 
-    struct Setup {
+    pub(crate) struct Setup {
         registry: Registry,
         source: FakeSource,
-        handle: AudioHandle,
+        pub(crate) handle: AudioHandle,
         dir: TempDir,
     }
 
@@ -1491,7 +1554,7 @@ pub(crate) mod tests {
         ]
     }
 
-    fn started(setup: &mut Setup) {
+    pub(crate) fn started(setup: &mut Setup) {
         start(setup);
         setup.source.emit(scene(), Some("speakers"));
         wait_until("rows", || setup.handle.apps().len() == 4);
@@ -1906,6 +1969,7 @@ pub(crate) mod tests {
             json!({
                 "master_equalizer": "flat", "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "master_equalizer_points": [],
+                "master_equalizer_on": false,
                 "output_muted": false, "input_muted": false, "output_balance": null
             })
         );
@@ -1972,6 +2036,7 @@ pub(crate) mod tests {
             json!({
                 "master_equalizer": "flat", "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "master_equalizer_points": [],
+                "master_equalizer_on": false,
                 "output_muted": true, "input_muted": null, "output_balance": null
             })
         );
@@ -2094,6 +2159,7 @@ pub(crate) mod tests {
             json!({
                 "master_equalizer": "flat", "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "master_equalizer_points": [],
+                "master_equalizer_on": false,
                 "output_muted": null, "input_muted": null, "output_balance": null
             })
         );
@@ -4219,7 +4285,11 @@ pub(crate) mod tests {
     }
 
     /// A setup whose volumes file is `file`, on a system with `capabilities`.
-    fn saved_setup(name: &str, file: &str, capabilities: toolcrab_platform::Capabilities) -> Setup {
+    pub(crate) fn saved_setup(
+        name: &str,
+        file: &str,
+        capabilities: toolcrab_platform::Capabilities,
+    ) -> Setup {
         let dir = TempDir::new(name);
         std::fs::write(dir.path().join("volumes.json"), file).unwrap();
         let source = FakeSource::default();
@@ -5029,6 +5099,7 @@ pub(crate) mod tests {
     #[test]
     fn the_equalizer_commands_refuse_points_out_of_range_too_many_or_with_another_preset() {
         let mut setup = setup("au-eq-points-refused");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         let ten = ["100:1"; 10].join(",");
         let list = |count: usize| Value::from(vec![json!({ "hz": 100, "db": 1 }); count]);
@@ -5106,6 +5177,7 @@ pub(crate) mod tests {
     #[test]
     fn following_apps_play_the_masters_points_and_keep_their_own() {
         let mut setup = setup("au-master-eq-points");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         run(
             &mut setup.registry,
@@ -5243,6 +5315,7 @@ pub(crate) mod tests {
     #[test]
     fn dragged_master_points_reach_the_running_taps_at_once_and_only_the_last_is_saved() {
         let mut setup = setup("au-handle-master-points");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         let handle = setup.handle.clone();
         let first = falling_points(1);
@@ -5283,6 +5356,7 @@ pub(crate) mod tests {
     #[test]
     fn points_set_right_before_the_feature_stops_are_saved() {
         let mut setup = setup("au-handle-points-stop");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         let (own, master) = (falling_points(2), falling_points(3));
         setup
@@ -5298,6 +5372,7 @@ pub(crate) mod tests {
     #[test]
     fn an_apps_points_and_the_masters_do_not_touch_each_other_or_the_custom_curves() {
         let mut setup = setup("au-handle-points-apart");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         let handle = setup.handle.clone();
         let (own_curve, master_curve) = ([1; BANDS], [2; BANDS]);
@@ -5404,6 +5479,7 @@ pub(crate) mod tests {
             r#"{"version":1,"apps":{"com.apple.Music":{"volume":50,"muted":false,"equalizer":"points"}},"master_equalizer":"points"}"#,
             native_boost(),
         );
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         wait_until("the volume's tap", || setup.source.taps().len() == 1);
         assert_eq!(music(&setup).equalizer_own, Some(EqChoice::Points));
@@ -5497,6 +5573,7 @@ pub(crate) mod tests {
     #[test]
     fn a_master_equalizer_taps_every_following_app_and_a_change_reaches_the_same_taps() {
         let mut setup = setup("au-master-eq");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         assert!(
             setup.source.taps().is_empty(),
@@ -5627,6 +5704,7 @@ pub(crate) mod tests {
     #[test]
     fn a_band_moved_while_following_or_on_the_master_starts_from_the_curve_that_plays() {
         let mut setup = setup("au-master-eq-band");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         let handle = setup.handle.clone();
         let curve = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -5729,6 +5807,7 @@ pub(crate) mod tests {
     #[test]
     fn reset_all_volumes_keeps_the_master_and_audio_reset_drops_it_only_for_all() {
         let mut setup = setup("au-master-eq-reset");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         let handle = setup.handle.clone();
         handle.set_master_equalizer(EqPreset::Rock.into()).unwrap();
@@ -5784,6 +5863,7 @@ pub(crate) mod tests {
                 toolcrab_platform::Support::Absent,
             ),
         );
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         assert!(
             setup.source.taps().is_empty(),
@@ -5828,6 +5908,8 @@ pub(crate) mod tests {
         assert_eq!(status["master_equalizer"], Value::Null);
         assert_eq!(status["master_equalizer_bands"], Value::Null);
         assert_eq!(status["master_equalizer_points"], Value::Null);
+        assert_eq!(status["master_equalizer_on"], Value::Null);
+        assert!(!setup.handle.master_equalizer_offered());
         setup.handle.set_balance("com.apple.Music", 50).unwrap();
         wait_until("balance tap", || setup.source.taps().len() == 1);
         assert!(
@@ -5849,9 +5931,345 @@ pub(crate) mod tests {
         );
     }
 
+    const ROCK_MASTER: &str = r#"{"version":1,"apps":{"com.example.Browser":{"volume":100,"muted":false,"equalizer":"jazz"}},"master_equalizer":"rock"}"#;
+
+    #[test]
+    fn a_master_that_is_off_plays_nowhere_stays_saved_and_turning_it_on_or_off_applies_at_once() {
+        let mut setup = saved_setup("au-master-off", ROCK_MASTER, native_boost());
+        assert!(!setup.handle.master_equalizer_on(), "off by default");
+        started(&mut setup);
+        let jazz = || taps_playing(&setup, EqPreset::Jazz.gains());
+        wait_until("only the app's own curve plays", || {
+            jazz() == [(vec![101, 102], true)]
+        });
+        drained(&setup);
+        assert_eq!(jazz().len(), 1, "no tap for the master");
+        let app = music(&setup);
+        assert_eq!(
+            (app.equalizer, app.equalizer_own, app.equalizer_bands),
+            (EqChoice::default(), None, [0; BANDS]),
+            "a following app is shown as it plays: flat"
+        );
+        assert_eq!(
+            setup.handle.master_equalizer().choice,
+            EqPreset::Rock.into()
+        );
+
+        setup.handle.set_master_equalizer_on(true);
+        wait_until("the followers play the master", || {
+            let rock = taps_playing(&setup, EqPreset::Rock.gains());
+            rock.len() == 3
+                && rock
+                    .iter()
+                    .all(|(pids, rock)| *rock != (*pids == [101, 102]))
+        });
+        assert_eq!(music(&setup).equalizer, EqPreset::Rock.into());
+        assert_eq!(browser(&setup).equalizer, EqPreset::Jazz.into());
+
+        setup.handle.set_master_equalizer_on(false);
+        wait_until("only the app's own curve is left", || {
+            jazz() == [(vec![101, 102], true)]
+        });
+        setup.handle.set_volume("com.apple.Music", 50).unwrap();
+        wait_until("saved", || {
+            saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"]["volume"] == 50
+        });
+        assert_eq!(
+            saved_file(&setup.dir).unwrap()["master_equalizer"],
+            "rock",
+            "a save while off keeps the master"
+        );
+        let tap = setup.source.tap_equalizers();
+        let music_tap = tap.iter().find(|(pids, ..)| *pids == [200]).unwrap();
+        assert!(music_tap.2.is_flat(), "its volume tap plays flat");
+    }
+
+    #[test]
+    fn the_masters_curve_and_points_play_only_while_on_and_an_apps_own_points_always() {
+        let kept_points = r#""master_equalizer_points":[{"hz":100,"db":3,"q":1,"kind":"peak"}]"#;
+        for (name, choice) in [
+            ("points", EqChoice::Points),
+            ("custom", EqChoice::Custom),
+            ("rock", EqPreset::Rock.into()),
+        ] {
+            let mut setup = saved_setup(
+                &format!("au-master-off-{name}"),
+                &format!(
+                    r#"{{"version":1,"apps":{{"com.example.Browser":{{"volume":100,"muted":false,"equalizer":"points","equalizer_points":[{{"hz":2500,"db":-4,"q":1,"kind":"peak"}}]}}}},"master_equalizer":"{name}","master_equalizer_custom":[0,5,0,0,0,0,0,0,0,0],{kept_points}}}"#
+                ),
+                native_boost(),
+            );
+            started(&mut setup);
+            let handle = setup.handle.clone();
+            let master = handle.master_equalizer();
+            assert_eq!((master.choice, master.custom[1]), (choice, 5));
+            assert_eq!(master.points, points(&[(100.0, 3.0)]), "{name}");
+            let own = points(&[(2500.0, -4.0)]);
+            let heard = |followers: Option<EqSetting>, own: EqPoints| {
+                let taps = setup.source.tap_equalizers();
+                taps.len() == followers.map_or(1, |_| 3)
+                    && taps.iter().all(|(pids, _, heard)| {
+                        if *pids == [101, 102] {
+                            *heard == own.curve()
+                        } else {
+                            followers.is_some_and(|master| *heard == master.curve())
+                        }
+                    })
+            };
+            let shown = |app: AudioApp| (app.equalizer, app.equalizer_bands, app.equalizer_points);
+            let flat = (EqChoice::default(), [0; BANDS], EqPoints::default());
+
+            wait_until("off: only the app's own points", || heard(None, own));
+            drained(&setup);
+            assert!(heard(None, own), "{name}: no tap for the master");
+            assert_eq!(shown(music(&setup)), flat, "{name}: a follower is flat");
+            assert_eq!(browser(&setup).equalizer_points, own);
+
+            handle.set_master_equalizer_on(true);
+            wait_until("on: the followers play the master", || {
+                heard(Some(master), own)
+            });
+            assert_eq!(
+                shown(music(&setup)),
+                (choice, master.bands(), master.playing_points()),
+                "{name}"
+            );
+
+            handle.set_master_equalizer_on(false);
+            wait_until("off again", || heard(None, own));
+            assert_eq!(shown(music(&setup)), flat, "{name}");
+            let moved = falling_points(2);
+            handle
+                .set_equalizer_points("com.example.Browser", moved)
+                .unwrap();
+            wait_until("an app's own points still change", || heard(None, moved));
+            wait_until("saved", || {
+                let app = &saved_file(&setup.dir).unwrap()["apps"]["com.example.Browser"];
+                app["equalizer_points"] == json!(moved)
+            });
+            assert_eq!(handle.master_equalizer(), master, "{name}: kept");
+            assert_eq!(saved_master_points(&setup), Some(master.points), "{name}");
+            let command = run(
+                &mut setup.registry,
+                EQUALIZER,
+                json!({ "app": "Browser", "points": "80:2" }),
+            )
+            .unwrap();
+            assert_eq!(command["equalizer"], "points", "{name}");
+        }
+    }
+
+    #[test]
+    fn a_band_moved_on_a_follower_while_the_master_is_off_starts_from_flat() {
+        let mut setup = saved_setup("au-master-off-band", ROCK_MASTER, native_boost());
+        started(&mut setup);
+        setup
+            .handle
+            .set_equalizer_band("com.apple.Music", 2, 4)
+            .unwrap();
+        let mut moved = [0; BANDS];
+        moved[2] = 4;
+        assert_eq!(music(&setup).equalizer_bands, moved);
+    }
+
+    #[test]
+    fn the_master_command_is_refused_while_off_names_the_setting_and_status_says_if_it_plays() {
+        let mut setup = saved_setup("au-master-off-command", ROCK_MASTER, native_boost());
+        started(&mut setup);
+        let set = |setup: &mut Setup, args: Value| run(&mut setup.registry, MASTER_EQUALIZER, args);
+        for args in [
+            json!({ "preset": "pop" }),
+            json!({ "preset": "flat" }),
+            json!({ "bands": "1,0,0,0,0,0,0,0,0,0" }),
+            json!({ "preset": "points" }),
+            json!({ "points": "100:3" }),
+            json!({ "points": "" }),
+        ] {
+            let error = set(&mut setup, args.clone()).unwrap_err();
+            assert!(
+                error.message.contains("audio.master_equalizer_on"),
+                "{args}: {error}"
+            );
+        }
+        for refused in [
+            setup.handle.set_master_equalizer(EqPreset::Pop.into()),
+            setup.handle.set_master_equalizer_band(0, 3),
+            setup.handle.set_master_equalizer_bands(&[0; 10]),
+            setup.handle.set_master_equalizer_points(falling_points(1)),
+            setup
+                .handle
+                .set_master_equalizer_points(EqPoints::default()),
+        ] {
+            assert!(refused.unwrap_err().contains("audio.master_equalizer_on"));
+        }
+        let status = run(&mut setup.registry, STATUS, json!({})).unwrap();
+        assert_eq!(
+            (&status["master_equalizer"], &status["master_equalizer_on"]),
+            (&json!("rock"), &json!(false)),
+            "nothing changed"
+        );
+        assert_eq!(
+            status["master_equalizer_bands"],
+            json!(rounded(EqPreset::Rock))
+        );
+        assert!(setup.handle.master_equalizer().points.is_empty());
+
+        setup.handle.set_master_equalizer_on(true);
+        let pop = set(&mut setup, json!({ "preset": "pop" })).unwrap();
+        assert_eq!(pop["master_equalizer"], "pop");
+        let status = run(&mut setup.registry, STATUS, json!({})).unwrap();
+        assert_eq!(
+            (&status["master_equalizer"], &status["master_equalizer_on"]),
+            (&json!("pop"), &json!(true))
+        );
+        set(&mut setup, json!({ "preset": "flat" })).unwrap();
+        assert!(
+            setup.handle.master_equalizer_on(),
+            "a flat master leaves the setting on"
+        );
+    }
+
+    #[test]
+    fn turning_the_master_on_tries_the_followers_refused_before_again() {
+        let mut setup = saved_setup("au-master-on-again", ROCK_MASTER, native_boost());
+        setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        setup.handle.set_master_equalizer_on(true);
+        started(&mut setup);
+        wait_until("refused", || music(&setup).tap_error.is_some());
+        setup.handle.set_master_equalizer_on(false);
+        assert!(music(&setup).tap_error.is_none(), "its reason is gone");
+        setup.source.fail_taps(None);
+        setup.handle.set_master_equalizer_on(true);
+        wait_until("Music plays the master", || {
+            taps_playing(&setup, EqPreset::Rock.gains()).contains(&(vec![200], true))
+        });
+    }
+
+    #[test]
+    fn only_a_saved_master_that_is_not_flat_turns_the_setting_on_and_only_without_a_word() {
+        let zeros = "0,0,0,0,0,0,0,0,0,0";
+        let custom = |curve: &str| {
+            format!(
+                r#"{{"version":1,"apps":{{}},"master_equalizer":"custom","master_equalizer_custom":[{curve}]}}"#
+            )
+        };
+        let points = |choice: &str, db: &str| {
+            format!(
+                r#"{{"version":1,"apps":{{}},"master_equalizer":"{choice}","master_equalizer_points":[{{"hz":100,"db":{db},"q":1,"kind":"peak"}}]}}"#
+            )
+        };
+        for (what, file, on) in [
+            ("no file", None, false),
+            (
+                "a flat master",
+                Some(r#"{"version":1,"apps":{}}"#.to_string()),
+                false,
+            ),
+            (
+                "a kept curve under flat",
+                Some(format!(
+                    r#"{{"version":1,"apps":{{}},"master_equalizer_custom":[3,{}]}}"#,
+                    &zeros[2..]
+                )),
+                false,
+            ),
+            ("a custom curve of zeros", Some(custom(zeros)), false),
+            (
+                "one band off zero",
+                Some(custom("0,0,0,0,0,0,0,0,0,-1")),
+                true,
+            ),
+            ("a preset", Some(ROCK_MASTER.to_string()), true),
+            ("points", Some(points("points", "0.25")), true),
+            ("a point of 0 dB", Some(points("points", "0")), false),
+            ("points kept under flat", Some(points("flat", "3")), false),
+            (
+                "the points' choice without points",
+                Some(r#"{"version":1,"apps":{},"master_equalizer":"points"}"#.to_string()),
+                false,
+            ),
+            (
+                "a curve kept under the points' choice",
+                Some(format!(
+                    r#"{{"version":1,"apps":{{}},"master_equalizer":"points","master_equalizer_custom":[3,{}]}}"#,
+                    &zeros[2..]
+                )),
+                false,
+            ),
+            ("a broken file", Some("{".to_string()), false),
+        ] {
+            let dir = TempDir::new("au-master-turns-on");
+            if let Some(text) = &file {
+                std::fs::write(dir.path().join("volumes.json"), text).unwrap();
+            }
+            let store = VolumeStore::new(dir.path().to_path_buf());
+            let mut settings = toolcrab_core::Settings::default();
+            assert_eq!(turns_master_on(&settings, &store), on, "{what}");
+            settings.set_key("audio", "listen_mic", true);
+            assert_eq!(turns_master_on(&settings, &store), on, "{what}: other keys");
+            for word in [true, false] {
+                settings.set_key("audio", MASTER_ON_KEY, word);
+                assert!(!turns_master_on(&settings, &store), "{what}, {word} stands");
+            }
+        }
+    }
+
+    #[test]
+    fn letting_go_of_an_unread_config_saves_off_unless_the_user_chose_since() {
+        let read = |settings: &toolcrab_core::Settings| {
+            settings
+                .section::<AudioSettings>("audio")
+                .unwrap()
+                .master_equalizer_on
+        };
+        let mut settings = toolcrab_core::Settings::default();
+        AudioSettings::fill_unchosen(&mut settings);
+        assert!(settings.has_key("audio", MASTER_ON_KEY) && !read(&settings));
+        settings.set_key("audio", MASTER_ON_KEY, true);
+        AudioSettings::fill_unchosen(&mut settings);
+        assert!(read(&settings));
+    }
+
+    #[test]
+    fn master_equalizer_on_is_off_by_default_and_survives_a_save_and_load() {
+        let dir = TempDir::new("au-master-setting");
+        let path = dir.path().join("config.toml");
+        let read = |settings: &toolcrab_core::Settings| {
+            settings
+                .section::<AudioSettings>("audio")
+                .map(|section| section.master_equalizer_on)
+        };
+        let mut settings = toolcrab_core::Settings::default();
+        assert!(!read(&settings).unwrap(), "off without a section");
+        settings.set_key("audio", "listen_mic", true);
+        assert!(!read(&settings).unwrap(), "off when the key is missing");
+        for on in [true, false] {
+            settings.set_key("audio", "master_equalizer_on", on);
+            settings.save(&path).unwrap();
+            let loaded = toolcrab_core::Settings::load(&path).unwrap();
+            assert_eq!(read(&loaded).unwrap(), on);
+            assert!(loaded.section::<AudioSettings>("audio").unwrap().listen_mic);
+        }
+        settings.set_key("audio", "master_equalizer_on", "yes");
+        assert!(
+            read(&settings).is_err(),
+            "not a bool: the caller uses the default"
+        );
+        let spec = crate::settings()
+            .into_iter()
+            .find(|spec| spec.key == "master_equalizer_on")
+            .unwrap();
+        assert_eq!((spec.section, spec.default), ("audio", json!(false)));
+        assert!(matches!(spec.kind, Kind::Bool));
+    }
+
     #[test]
     fn a_master_curve_alone_leaves_an_app_that_plays_to_its_own_device_there() {
         let mut setup = setup("au-master-eq-elsewhere");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         let own = [(101, "speakers"), (102, "speakers"), (200, "hdmi")];
         setup.source.0.lock().unwrap().own_outputs =
@@ -5897,6 +6315,7 @@ pub(crate) mod tests {
     #[test]
     fn a_refused_master_change_is_the_error_and_a_later_one_taps() {
         let mut setup = setup("au-master-eq-refused");
+        setup.handle.set_master_equalizer_on(true);
         started(&mut setup);
         setup.source.fail_taps(Some(TapError::Refused {
             step: "create the tap",

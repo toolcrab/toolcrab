@@ -495,8 +495,10 @@ pub struct Shared {
     store: Mutex<Option<VolumeStore>>,
     /// The output device chosen per app (bundle id), as saved.
     routes: Mutex<BTreeMap<String, Route>>,
-    /// The equalizer every app without its own plays, as saved.
+    /// The equalizer every app without its own plays while `master_on`, as saved.
     master_equalizer: Mutex<EqSetting>,
+    /// The user lets the master equalizer play (`master_played`).
+    master_on: Mutex<bool>,
     /// The output devices and the default one, from the last snapshot.
     devices: Mutex<Vec<OutputDevice>>,
     default_output: Mutex<Option<String>>,
@@ -576,7 +578,7 @@ impl Shared {
         let playback = assign(&rows, &players);
         let now = Instant::now();
         let routed = self.offers(Capability::AppOutput);
-        let master = self.master_equalizer();
+        let master = self.master_played();
         rows.into_iter()
             .zip(playback)
             .map(|(row, player)| {
@@ -1073,16 +1075,63 @@ impl Shared {
         }
     }
 
-    /// `setting` as it plays here (`as_here`), the master equalizer as its own while it
-    /// follows (`Setting::resolved`).
+    /// `setting` as it plays here (`as_here`), the master equalizer that plays as its own while
+    /// it follows (`Setting::resolved`).
     fn as_played(&self, setting: Setting) -> Setting {
-        self.as_here(setting)
-            .resolved(*lock(&self.master_equalizer))
+        self.as_here(setting).resolved(self.master_played())
     }
 
-    /// The master equalizer, which every app without its own plays.
+    /// The master equalizer as saved, whether or not it plays (`master_played`).
     pub fn master_equalizer(&self) -> EqSetting {
         *lock(&self.master_equalizer)
+    }
+
+    /// What every app without its own equalizer plays: the master while it is on, else flat.
+    pub fn master_played(&self) -> EqSetting {
+        if self.master_on() {
+            self.master_equalizer()
+        } else {
+            EqSetting::default()
+        }
+    }
+
+    pub fn master_on(&self) -> bool {
+        *lock(&self.master_on)
+    }
+
+    /// Lets the master equalizer play, or not; every app that follows it changes at once, and
+    /// the saved master stays.
+    pub fn set_master_on(&self, on: bool) {
+        let changed = std::mem::replace(&mut *lock(&self.master_on), on) != on;
+        if !changed {
+            return;
+        }
+        let followers = {
+            let settings = lock(&self.settings);
+            self.sync_taps(&settings);
+            self.followers(&settings)
+        };
+        self.forget_errors(&followers);
+        // An error only says that the service does not run: it starts with `master_on` as set.
+        let _ = self.reconcile(followers, false);
+        self.notify();
+    }
+
+    /// The controllable apps that follow the master equalizer.
+    fn followers(&self, settings: &BTreeMap<String, Setting>) -> Vec<String> {
+        self.rows()
+            .iter()
+            .filter(|row| self.denial(row).is_none())
+            .filter_map(AppRow::key)
+            .filter(|key| settings.get(key).is_none_or(|own| own.equalizer.is_none()))
+            .collect()
+    }
+
+    fn forget_errors(&self, apps: &[String]) {
+        let mut errors = lock(&self.errors);
+        for app in apps {
+            errors.remove(app);
+        }
     }
 
     /// Changes the master equalizer by `change`; every app that follows it hears the new curve
@@ -1094,7 +1143,6 @@ impl Shared {
         change: impl FnOnce(EqSetting) -> EqSetting,
         apply: Apply,
     ) -> Result<EqSetting, String> {
-        let rows = self.rows();
         let tapped: BTreeSet<String> = lock(&self.meters).keys().cloned().collect();
         let (master, previous, followers, needs_new_tap) = {
             let settings = lock(&self.settings);
@@ -1105,24 +1153,14 @@ impl Shared {
                 (*master, previous)
             };
             self.sync_taps(&settings);
-            let followers: Vec<String> = rows
-                .iter()
-                .filter(|row| self.denial(row).is_none())
-                .filter_map(AppRow::key)
-                .filter(|key| settings.get(key).is_none_or(|own| own.equalizer.is_none()))
-                .collect();
+            let followers = self.followers(&settings);
             let needs_new_tap = followers.iter().any(|key| {
                 let setting = settings.get(key).copied().unwrap_or_default();
                 !tapped.contains(key) && !self.as_played(setting).plays_default()
             });
             (master, previous, followers, needs_new_tap)
         };
-        {
-            let mut errors = lock(&self.errors);
-            for key in &followers {
-                errors.remove(key);
-            }
-        }
+        self.forget_errors(&followers);
         self.persist(apply);
         let wait = needs_new_tap && apply == Apply::Wait;
         let outcome = self.reconcile(followers.clone(), wait);

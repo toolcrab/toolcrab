@@ -1,0 +1,361 @@
+//! What the mixer says about sound that passes through an equalizer: the state line at the end
+//! of an equalizer row, the mark on a row or strip, and how many apps the master shapes. No
+//! gpui.
+
+use toolcrab_ui::t;
+
+use super::logic::{EqShown, ROW_PART_GAP, is_listed};
+use crate::service::AudioApp;
+
+/// What an app plays, as far as equalizers go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppCurve {
+    /// The master's curve.
+    Follows,
+    /// Its own flat curve.
+    OwnFlat,
+    /// Its own curve, not flat.
+    OwnShaped,
+    /// Untouched sound whatever is chosen: the app cannot be controlled, or its tap failed.
+    Untouched,
+}
+
+impl AppCurve {
+    pub fn of(app: &AudioApp) -> Self {
+        if !app.controllable || app.tap_error.is_some() {
+            Self::Untouched
+        } else if app.equalizer_own.is_none() {
+            Self::Follows
+        } else if EqShown::of_app(app).on() {
+            Self::OwnShaped
+        } else {
+            Self::OwnFlat
+        }
+    }
+}
+
+/// Whose sound is asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject {
+    Master,
+    App(AppCurve),
+}
+
+/// The state line of an equalizer row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    /// The master is on and flat.
+    MasterFlat,
+    /// The master is on and shapes the sound; `apps` playing apps follow it.
+    MasterPlays { apps: usize },
+    /// The app plays its own curve.
+    OwnCurve,
+    /// The app plays the master's curve; the line has a button to the master.
+    FollowsMaster,
+}
+
+/// What decides the lines and the marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Processing {
+    /// This system offers an app equalizer (`Capability::AppEqualizer`).
+    pub offered: bool,
+    /// `[audio] master_equalizer_on`.
+    pub master_on: bool,
+    /// The saved master curve is flat.
+    pub master_flat: bool,
+    /// The playing apps that follow the master (`following`).
+    pub apps: usize,
+}
+
+impl Processing {
+    /// The sound of `subject` passes through an equalizer now.
+    pub fn marks(self, subject: Subject) -> bool {
+        let master_plays = self.master_on && !self.master_flat;
+        self.offered
+            && match subject {
+                Subject::Master | Subject::App(AppCurve::Follows) => master_plays,
+                Subject::App(curve) => curve == AppCurve::OwnShaped,
+            }
+    }
+
+    /// The line `subject`'s equalizer row shows.
+    pub fn line(self, subject: Subject) -> Option<Line> {
+        let marks = self.marks(subject);
+        match subject {
+            Subject::Master if marks => Some(Line::MasterPlays { apps: self.apps }),
+            Subject::Master => (self.offered && self.master_on).then_some(Line::MasterFlat),
+            Subject::App(AppCurve::Follows) => marks.then_some(Line::FollowsMaster),
+            Subject::App(_) => marks.then_some(Line::OwnCurve),
+        }
+    }
+}
+
+impl Line {
+    /// The line's text.
+    pub fn text(self) -> String {
+        match self {
+            Self::MasterFlat => t!("audio.processing.master_flat"),
+            Self::MasterPlays { .. } => t!("audio.processing.master_plays"),
+            Self::OwnCurve => t!("audio.processing.own_curve"),
+            Self::FollowsMaster => t!("audio.processing.follows_master"),
+        }
+    }
+
+    /// The tooltip of the info mark beside the line: what the master costs on this system, as
+    /// under its setting, and how many apps play through it now. `None`: no info mark.
+    pub fn info(self) -> Option<String> {
+        let costs = || t!("settings.audio.master_equalizer_on_description");
+        match self {
+            Self::MasterFlat | Self::MasterPlays { apps: 0 } => Some(costs()),
+            Self::MasterPlays { apps } => Some(format!(
+                "{}\n{}",
+                costs(),
+                t!("audio.processing.apps_now", apps = apps)
+            )),
+            Self::OwnCurve | Self::FollowsMaster => None,
+        }
+    }
+}
+
+/// How many of the mixer's `apps` play and follow the master.
+pub fn following(apps: &[AudioApp]) -> usize {
+    apps.iter()
+        .filter(|app| is_listed(app) && app.playing)
+        .filter(|app| AppCurve::of(app) == AppCurve::Follows)
+        .count()
+}
+
+/// One text line of the state line, and its whole height: always two, so a longer translation
+/// or a narrow popover moves nothing.
+pub const LINE_TEXT_HEIGHT: f32 = 16.0;
+pub const LINE_HEIGHT: f32 = 2.0 * LINE_TEXT_HEIGHT;
+
+/// The height the state line adds to its equalizer row, with the gap above it.
+pub fn line_space(line: Option<Line>) -> f32 {
+    line.map_or(0.0, |_| LINE_HEIGHT + ROW_PART_GAP)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::points::tests::points;
+    use crate::service::{Denial, EqChoice, EqPoints, EqSetting};
+    use toolcrab_platform::equalizer::{BANDS, EqPreset};
+    use toolcrab_platform::{AppId, Pid, TapError};
+
+    const CURVES: [AppCurve; 4] = [
+        AppCurve::Follows,
+        AppCurve::OwnFlat,
+        AppCurve::OwnShaped,
+        AppCurve::Untouched,
+    ];
+
+    #[test]
+    fn every_combination_gives_its_line_and_its_mark() {
+        let one_band = {
+            let mut curve = [0; BANDS];
+            curve[BANDS - 1] = -1;
+            curve
+        };
+        let flat = EqSetting::default();
+        let masters = [
+            (flat, true),
+            (flat.with_curve([0; BANDS]), true),
+            (flat.with_curve(one_band).with_choice(EqPreset::Flat), true),
+            (flat.with_choice(EqPreset::Rock), false),
+            (flat.with_curve(one_band), false),
+            (flat.with_curve(one_band).with_points(points(&[])), true),
+            (flat.with_points(points(&[(100.0, 0.0)])), true),
+            (flat.with_points(points(&[(100.0, 0.25)])), false),
+            (
+                flat.with_points(points(&[(100.0, 3.0)]))
+                    .with_choice(EqPreset::Flat),
+                true,
+            ),
+        ];
+        for offered in [true, false] {
+            for master_on in [true, false] {
+                for (master, is_flat) in masters {
+                    for apps in [0, 1, 7] {
+                        let processing = Processing {
+                            offered,
+                            master_on,
+                            master_flat: master.curve().is_flat(),
+                            apps,
+                        };
+                        let at = format!("{processing:?}");
+                        assert_eq!(processing.master_flat, is_flat, "{at}");
+                        let plays = offered && master_on && !is_flat;
+                        let master_line = match (offered && master_on, is_flat) {
+                            (false, _) => None,
+                            (true, true) => Some(Line::MasterFlat),
+                            (true, false) => Some(Line::MasterPlays { apps }),
+                        };
+                        assert_eq!(processing.line(Subject::Master), master_line, "{at}");
+                        assert_eq!(processing.marks(Subject::Master), plays, "{at}");
+                        for curve in CURVES {
+                            let line = match curve {
+                                AppCurve::Follows if plays => Some(Line::FollowsMaster),
+                                AppCurve::OwnShaped if offered => Some(Line::OwnCurve),
+                                _ => None,
+                            };
+                            let subject = Subject::App(curve);
+                            assert_eq!(processing.line(subject), line, "{at}, {curve:?}");
+                            assert_eq!(processing.marks(subject), line.is_some(), "{at}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn app(name: &str, own: Option<EqChoice>, bands: [i8; BANDS]) -> AudioApp {
+        AudioApp {
+            name: name.into(),
+            app_id: Some(AppId::parse(&format!("com.example.{name}"))),
+            pid: Pid(100),
+            playing: true,
+            audible: None,
+            volume: 100,
+            muted: false,
+            balance: 0,
+            equalizer: own.unwrap_or_default(),
+            equalizer_own: own,
+            equalizer_bands: bands,
+            equalizer_points: EqPoints::default(),
+            controllable: true,
+            denial: None,
+            reason: None,
+            tap_error: None,
+            boost_problem: None,
+            has_owner: true,
+            output: None,
+            playback: None,
+        }
+    }
+
+    #[test]
+    fn the_count_is_the_playing_followers_only() {
+        let rock = EqSetting::default().with_choice(EqPreset::Rock).bands();
+        let follower = app("Follower", None, rock);
+        assert_eq!(AppCurve::of(&follower), AppCurve::Follows);
+        assert_eq!(following(&[]), 0);
+        assert_eq!(following(std::slice::from_ref(&follower)), 1);
+
+        let own = app("Own", Some(EqPreset::Rock.into()), rock);
+        assert_eq!(AppCurve::of(&own), AppCurve::OwnShaped);
+        let own_flat = app("OwnFlat", Some(EqPreset::Flat.into()), [0; BANDS]);
+        assert_eq!(AppCurve::of(&own_flat), AppCurve::OwnFlat);
+        let zeros = app("Zeros", Some(EqChoice::Custom), [0; BANDS]);
+        assert_eq!(AppCurve::of(&zeros), AppCurve::OwnFlat);
+        let no_points = app("NoPoints", Some(EqChoice::Points), [0; BANDS]);
+        assert_eq!(AppCurve::of(&no_points), AppCurve::OwnFlat);
+        let mut own_points = no_points.clone();
+        own_points.equalizer_points = points(&[(100.0, 3.0)]);
+        assert_eq!(AppCurve::of(&own_points), AppCurve::OwnShaped);
+        let mut follows_points = follower.clone();
+        follows_points.equalizer_points = own_points.equalizer_points;
+        assert_eq!(AppCurve::of(&follows_points), AppCurve::Follows);
+        let mut denied = follower.clone();
+        (denied.controllable, denied.denial) = (false, Some(Denial::CallApp));
+        assert_eq!(AppCurve::of(&denied), AppCurve::Untouched);
+        let mut failed = own.clone();
+        failed.tap_error = Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        });
+        assert_eq!(AppCurve::of(&failed), AppCurve::Untouched);
+        let mut silent = follower.clone();
+        silent.playing = false;
+        let mut daemon = follower.clone();
+        daemon.has_owner = false;
+        assert_eq!(
+            following(&[
+                follower.clone(),
+                own,
+                own_flat,
+                zeros,
+                denied,
+                failed,
+                silent,
+                daemon,
+                no_points,
+                own_points,
+                follows_points,
+                follower
+            ]),
+            3
+        );
+    }
+
+    #[test]
+    fn the_info_mark_names_the_costs_beside_the_masters_lines_and_counts_only_players() {
+        let costs = t!("settings.audio.master_equalizer_on_description");
+        assert_eq!(Line::MasterFlat.info(), Some(costs.clone()));
+        assert_eq!(Line::MasterPlays { apps: 0 }.info(), Some(costs.clone()));
+        for apps in [1, 12] {
+            let info = Line::MasterPlays { apps }.info().unwrap();
+            assert_eq!(
+                info,
+                format!("{costs}\nApps playing through it now: {apps}")
+            );
+        }
+        assert_eq!(Line::OwnCurve.info(), None);
+        assert_eq!(Line::FollowsMaster.info(), None);
+    }
+
+    #[test]
+    fn the_line_adds_its_height_and_gap_only_while_shown() {
+        assert_eq!(line_space(None), 0.0);
+        for line in [
+            Line::MasterFlat,
+            Line::MasterPlays { apps: 3 },
+            Line::OwnCurve,
+            Line::FollowsMaster,
+        ] {
+            assert_eq!(line_space(Some(line)), 32.0 + 4.0, "{line:?}");
+        }
+    }
+
+    /// The estimated width of `text` in small text: a wide character is one em, a narrow letter
+    /// 0.3, another lower-case one 0.56, the rest 0.68.
+    fn width(text: &str) -> f32 {
+        let em = |c: char| match c {
+            '\u{3000}'.. => 1.0,
+            _ if " .,'’ijlftr".contains(c) => 0.3,
+            _ if c.is_lowercase() => 0.56,
+            _ => 0.68,
+        };
+        text.chars().map(em).sum::<f32>() * toolcrab_ui::tokens::TEXT_SMALL
+    }
+
+    #[test]
+    fn every_translation_fits_two_lines_in_the_narrowest_popover() {
+        use toolcrab_ui::i18n::{LANGUAGES, text_in};
+        let narrowest = toolcrab_platform::sizes::MACOS_PANEL_WIDTH
+            - 2.0 * toolcrab_ui::tokens::PANEL_PADDING
+            - 2.0 * super::super::logic::ROW_PADDING;
+        for language in LANGUAGES {
+            let read = |key: &str| text_in(language.code, &format!("audio.processing.{key}"), &[]);
+            let icon = 16.0 + ROW_PART_GAP;
+            let button = width(&read("open_master")) * 12.0 / 11.0 + 18.0 + ROW_PART_GAP;
+            for (key, beside) in [
+                ("master_flat", icon),
+                ("master_plays", icon),
+                ("own_curve", 0.0),
+                ("follows_master", button),
+            ] {
+                let text = read(key);
+                let longest_word = text.split(' ').map(width).fold(0.0, f32::max);
+                let room = narrowest - beside;
+                // A line may end short by the word that did not fit.
+                assert!(
+                    width(&text) <= 2.0 * room - longest_word.min(room * 0.3),
+                    "{}: {key}: {} in {room}: {text}",
+                    language.code,
+                    width(&text)
+                );
+            }
+        }
+    }
+}

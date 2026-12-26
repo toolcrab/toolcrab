@@ -235,6 +235,8 @@ settings:
         label: "Arama uygulamalarında ses denetimine izin ver"
       boost_above_100:
         label: "%100'ün üzerinde ses düzeyine izin ver"
+      master_equalizer_on:
+        label: "Ana ekolayzer"
       volumes:
         label: "Kaydedilen ses düzeyleri"
     color:
@@ -528,6 +530,9 @@ settings:
     strip_scroll_to_panel_description: "Bir kanalı seçmek, dengenin ve ekolayzerin olduğu paneline kaydırır. Kapalı: görünüm olduğu yerde kalır."
     allow_call_apps_description: "Zoom, Teams, FaceTime ve diğer arama uygulamaları her uygulama gibi denetlenebilir ve dikte ederken sesleri kısılır. Bu, aramalarda yankı engellemeyi bozabilir. Kapalı: bunlara hiç dokunulmaz."
     boost_above_100_description: "Bir uygulama iki katına kadar yüksek sesli yapılabilir. Bu durumda sesi yaklaşık 20–40 ms gecikir: videolarda ses görüntüden kayar, oyunlarda ve aramalarda fark edilir. %100'ün üzerindeyken Windows ses düzeyi karıştırıcısı onu neredeyse %0'da gösterir ve Toolcrab beklenmedik şekilde kapanırsa uygulama, Toolcrab yeniden başlayana kadar neredeyse sessiz kalır. %100 veya altındaki uygulamalar etkilenmez. Kapalı: en fazla %100."
+    master_equalizer_on_description:
+      macos: "Kendi ekolayzeri olmayan tüm uygulamalar için tek ekolayzer. Düz olmadığı sürece Toolcrab ses çalan her uygulamanın sesini yakalar ve yeniden çalar: kısa bir gecikme olabilir ve yoğun yük altında ses çıtırdayabilir. Kapalı: eğri saklanır ama uygulanmaz."
+      others: "Kendi ekolayzeri olmayan tüm uygulamalar için tek ekolayzer. Düz olmadığı sürece Toolcrab ses çalan her uygulamanın sesini yakalar ve yeniden çalar: ses 20–40 ms gecikir, yoğun yük altında çıtırdayabilir ve Windows ses düzeyi karıştırıcısı bu uygulamaları yaklaşık %0'da gösterir. Kapalı: eğri saklanır ama uygulanmaz."
     volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır."
     volumes_description_off: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
     reset_volumes:
@@ -1324,6 +1329,14 @@ audio:
     default_tooltip: "Tüm uygulamalar için ekolayzeri izle"
     reset: "Sıfırla"
     reset_tooltip: "Tüm bantları 0 dB yap"
+  processing:
+    master_flat: "Ana ekolayzer düz. Ses değiştirilmeden çalınır."
+    master_plays: "Tüm ses bu ekolayzerden geçer. Kısa bir gecikme veya çıtırtı olabilir."
+    own_curve: "Bu uygulamanın sesi kendi ekolayzerinden geçer."
+    follows_master: "Bu uygulama ana ekolayzeri kullanıyor."
+    open_master: "Anayı aç"
+    apps_now: "Şu anda bunun üzerinden çalan uygulamalar: %{apps}"
+    mark: "Bu sesi bir ekolayzer değiştiriyor"
   device:
     system_default: "Sistem varsayılanı"
     not_connected: "%{name} (bağlı değil)"

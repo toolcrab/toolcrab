@@ -241,6 +241,8 @@ settings:
         label: "Permitir el control de volumen de las apps de llamadas"
       boost_above_100:
         label: "Permitir volumen por encima del 100 %"
+      master_equalizer_on:
+        label: "Ecualizador maestro"
       volumes:
         label: "Volúmenes guardados"
     color:
@@ -534,6 +536,9 @@ settings:
     strip_scroll_to_panel_description: "Al seleccionar un canal, la vista baja hasta su panel con el balance y el ecualizador. Desactivado: la vista se queda donde está."
     allow_call_apps_description: "Zoom, Teams, FaceTime y otras apps de llamadas se pueden controlar como cualquier app y bajan mientras dictas. Esto puede afectar la cancelación de eco en las llamadas. Desactivado: nunca se tocan."
     boost_above_100_description: "Una app puede sonar hasta el doble de fuerte. Su sonido llega entonces unos 20–40 ms tarde: en los videos la imagen y el sonido se desfasan, y se nota en juegos y llamadas. Mientras supera el 100 %, el mezclador de volumen de Windows la muestra casi al 0 %, y si Toolcrab se cierra inesperadamente, la app queda casi en silencio hasta que Toolcrab vuelva a iniciarse. Las apps al 100 % o menos no se ven afectadas. Desactivado: como máximo 100 %."
+    master_equalizer_on_description:
+      macos: "Un ecualizador para todas las apps que no tienen uno propio. Mientras no esté plano, Toolcrab captura cada app que suena y la reproduce de nuevo: puede haber un breve retraso y el sonido puede crepitar con mucha carga. Desactivado: la curva se guarda, pero no suena."
+      others: "Un ecualizador para todas las apps que no tienen uno propio. Mientras no esté plano, Toolcrab captura cada app que suena y la reproduce de nuevo: el sonido llega 20–40 ms tarde, puede crepitar con mucha carga y el mezclador de volumen de Windows muestra esas apps cerca del 0 %. Desactivado: la curva se guarda, pero no suena."
     volumes_description: "Los volúmenes cambiados se recuerdan por app."
     volumes_description_off: "Los volúmenes cambiados se recuerdan por app. Para restablecerlos, activa Audio por app en Módulos."
     reset_volumes:
@@ -1360,6 +1365,14 @@ audio:
     default_tooltip: "Seguir el ecualizador para todas las apps"
     reset: "Restablecer"
     reset_tooltip: "Poner todas las bandas en 0 dB"
+  processing:
+    master_flat: "El ecualizador maestro está plano. El sonido no cambia."
+    master_plays: "Todo el sonido pasa por este ecualizador. Puede haber un breve retraso o crujidos."
+    own_curve: "El sonido de esta app pasa por su propio ecualizador."
+    follows_master: "Esta app usa el ecualizador maestro."
+    open_master: "Abrir maestro"
+    apps_now: "Apps que suenan por él ahora: %{apps}"
+    mark: "Un ecualizador cambia este sonido"
   device:
     system_default: "Predeterminado del sistema"
     not_connected: "%{name} (no conectado)"

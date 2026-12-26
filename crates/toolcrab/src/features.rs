@@ -45,6 +45,7 @@ pub fn fill_unchosen(settings: &mut toolcrab_core::Settings) {
     toolcrab_dictation::DictationSettings::fill_unchosen(settings);
     toolcrab_color::ColorSettings::fill_unchosen(settings);
     toolcrab_timer::TimerSettings::fill_unchosen(settings);
+    toolcrab_audio::AudioSettings::fill_unchosen(settings);
     toolcrab_clipboard::ClipboardSettings::fill_unchosen(settings);
     toolcrab_ui::capture::fill_unchosen(settings);
     crate::login_item::fill_unchosen(settings);

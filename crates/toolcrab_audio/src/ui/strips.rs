@@ -307,7 +307,8 @@ impl MixerSection {
     }
 
     /// The panel under the strips for the selected strip (`None` without one shown): a top line,
-    /// then the lines of `logic::strip_panel`, each as high as `logic::panel_line_height`.
+    /// then the lines of `logic::strip_panel`, each as high as `logic::panel_line_height`
+    /// (an equalizer with a state line is `processing::line_space` higher).
     pub(super) fn render_strip_panel(
         &self,
         apps: &[AudioApp],
@@ -506,7 +507,14 @@ impl MixerSection {
             .when(!controllable, |this| this.opacity(0.5))
             .when(dragged, |this| this.opacity(DRAGGED_OPACITY))
             .child(name)
-            .child(self.fader_column(fader, cx))
+            .child(
+                self.fader_column(fader, cx)
+                    .children(corner_mark(self.processed_mark(
+                        &key,
+                        processing::Subject::App(processing::AppCurve::of(app)),
+                        cx,
+                    ))),
+            )
             .child(value)
             .child(button_line(buttons))
             .children(order.drop_zones(&id, cx))
@@ -578,7 +586,13 @@ impl MixerSection {
                 side == AudioSide::Output,
                 cx,
             ))
-            .child(self.fader_column(fader, cx))
+            .child(
+                self.fader_column(fader, cx).children(corner_mark(
+                    (side == AudioSide::Output)
+                        .then(|| self.processed_mark(key, processing::Subject::Master, cx))
+                        .flatten(),
+                )),
+            )
             .child(value)
             .child(button_line(buttons))
             .into_any_element()
@@ -692,7 +706,8 @@ impl MixerSection {
             });
         let tooltip = fader.tooltip;
         let slider = div()
-            .id(fader.id)
+            .debug_selector(|| fader.id.replacen("fader", "mixer-control", 1))
+            .id(fader.id.clone())
             .w(px(FADER_WIDTH))
             .h_full()
             .flex_none()
@@ -733,6 +748,7 @@ impl MixerSection {
                     })
             }));
         h_flex()
+            .relative()
             .h(px(FADER_HEIGHT))
             .flex_none()
             .w_full()
@@ -780,6 +796,11 @@ impl MixerSection {
             });
         })
     }
+}
+
+/// `mark` in the fader column's top right corner, over nothing and moving nothing.
+fn corner_mark(mark: Option<gpui::Stateful<gpui::Div>>) -> Option<gpui::Stateful<gpui::Div>> {
+    mark.map(|mark| mark.absolute().top_0().right_0())
 }
 
 /// The strip's icon buttons, centred.

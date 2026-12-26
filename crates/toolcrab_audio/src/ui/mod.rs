@@ -9,6 +9,7 @@ pub mod graph;
 pub mod graph_view;
 pub mod logic;
 mod master;
+pub mod processing;
 mod strips;
 
 use std::cell::Cell;
@@ -38,6 +39,7 @@ use toolcrab_ui::{
 
 use crate::service::{AudioApp, EqSetting, Level, MAX_BALANCE};
 use crate::{AudioHandle, MixerLayout, SortMode};
+use gpui::Role;
 use logic::{
     ANIMATION_FRAME, AppExtra, BALANCE_ROW_HEIGHT, BUTTON_LINE_HEIGHT, DB_WIDTH, EqChip, EqShown,
     EqTarget, ExtraRow, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN, METER_BAR_GAP, METER_BAR_WIDTH,
@@ -59,6 +61,10 @@ const IN_ROWS: &str = "MixerSection && !strips";
 const IN_STRIPS: &str = "MixerSection && strips";
 /// Icons are fetched at twice their size for Retina screens.
 const ICON_PIXELS: u32 = (tokens::APP_ICON * 2.0) as u32;
+/// The size of the mark on a row or strip whose sound an equalizer shapes; in a strip it fits
+/// the thumb's room above the fader's track.
+const PROCESSED_MARK: f32 = 12.0;
+const _: () = assert!(PROCESSED_MARK <= logic::FADER_THUMB_ROOM);
 /// Wide enough for "Centre" and "L 100".
 const BALANCE_LABEL_WIDTH: f32 = 40.0;
 
@@ -351,12 +357,15 @@ impl AudioModel {
             .filter(|app| is_listed(app))
             .map(row_key)
             .collect();
+        let line = self
+            .shown_strip(&order)
+            .and_then(|key| self.processing_line(&EqTarget::of_strip(&key)));
         logic::strips_height(
             permission_refused(&self.apps),
             self.mic_notice(self.master_rows(true)),
             &logic::strip_panel(self.panel_subject(&order)),
             width,
-        )
+        ) + processing::line_space(line)
     }
 
     /// What the panel under the strips shows for the selected strip among `order` (the app
@@ -388,6 +397,12 @@ impl AudioModel {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
         let layout = row_layout(width);
         let master = self.master_rows(false);
+        let equalizer = if self.master_equalizer_shown(master) {
+            Some(EqTarget::Master)
+        } else {
+            self.app_equalizer_shown()
+                .map(|app| EqTarget::App(row_key(app)))
+        };
         mixer_height(rows, permission_refused(&self.apps), layout)
             + logic::master_rows_space(master)
             + logic::mic_notice_space(self.mic_notice(master))
@@ -395,6 +410,32 @@ impl AudioModel {
             + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
             + logic::app_equalizer_row_space(self.app_equalizer_shown().is_some(), layout, width)
             + logic::master_equalizer_row_space(self.master_equalizer_shown(master), width)
+            + processing::line_space(equalizer.and_then(|target| self.processing_line(&target)))
+    }
+
+    /// What says which sound passes through an equalizer now.
+    fn processing(&self) -> processing::Processing {
+        processing::Processing {
+            offered: self.handle.equalizer_offered(),
+            master_on: self.handle.master_equalizer_on(),
+            master_flat: self.master_equalizer.curve().is_flat(),
+            apps: processing::following(&self.apps),
+        }
+    }
+
+    /// The state line of `target`'s equalizer row; `None` where the row has none.
+    fn processing_line(&self, target: &EqTarget) -> Option<processing::Line> {
+        let subject = match target {
+            EqTarget::Master => processing::Subject::Master,
+            EqTarget::App(key) => {
+                let app = self
+                    .apps
+                    .iter()
+                    .find(|app| is_listed(app) && row_key(app) == *key)?;
+                processing::Subject::App(processing::AppCurve::of(app))
+            }
+        };
+        self.processing().line(subject)
     }
 
     /// The app whose extra row is on screen, and which one: opened, listed and controllable,
@@ -429,22 +470,25 @@ impl AudioModel {
         self.extra_open == Some(ExtraRow::DeviceBalance) && self.output_balance.is_some()
     }
 
-    /// The master equalizer's row is on screen among the master `rows`: opened, offered here,
-    /// and under a speakers row that shows.
+    /// The master equalizer's row is on screen among the master `rows`: opened, offered here and
+    /// turned on, and under a speakers row that shows.
     fn master_equalizer_shown(&self, rows: MasterRows) -> bool {
         self.extra_open == Some(ExtraRow::MasterEqualizer)
             && rows.speakers
-            && self.handle.equalizer_offered()
+            && self.handle.master_equalizer_offered()
     }
 
-    /// `target`'s equalizer as a row shows it; `None` where none is offered, or for an app
-    /// that is not listed or cannot be controlled.
+    /// `target`'s equalizer as a row shows it; `None` where none is offered, for the master
+    /// while it is turned off, or for an app that is not listed or cannot be controlled.
     pub(super) fn equalizer_shown(&self, target: &EqTarget) -> Option<EqShown> {
         if !self.handle.equalizer_offered() {
             return None;
         }
         match target {
-            EqTarget::Master => Some(EqShown::of_master(self.master_equalizer)),
+            EqTarget::Master => self
+                .handle
+                .master_equalizer_on()
+                .then(|| EqShown::of_master(self.master_equalizer)),
             EqTarget::App(key) => self
                 .apps
                 .iter()
@@ -1142,7 +1186,7 @@ impl MixerSection {
     }
 
     /// The equalizer block of `target` (its chips, "Reset" and the band sliders, see
-    /// `equalizer_row`) for a mixer `width` points wide; `None` where it has none.
+    /// `equalizer_row`, then its state line) for a mixer `width` points wide; `None` where it has none.
     pub(super) fn render_equalizer(
         &self,
         target: &EqTarget,
@@ -1173,9 +1217,110 @@ impl MixerSection {
                     })
                 },
                 cx,
+            )
+            // Last, so the chips and the sliders stay in place when it comes and goes.
+            .children(
+                self.model
+                    .read(cx)
+                    .processing_line(target)
+                    .map(|line| self.render_processing_line(line, cx)),
             ),
             cx,
         ))
+    }
+
+    /// An equalizer row's state line, `processing::LINE_HEIGHT` high, with an info mark or the
+    /// button to the master where `line` has one.
+    fn render_processing_line(&self, line: processing::Line, cx: &Context<Self>) -> gpui::Div {
+        use processing::Line;
+        let theme = cx.theme();
+        let section = cx.entity();
+        let open = (line == Line::FollowsMaster).then(|| {
+            Button::new("eq-open-master")
+                .label(t!("audio.processing.open_master"))
+                .outline()
+                .xsmall()
+                .flex_none()
+                .on_click(move |_, _, cx| {
+                    section.update(cx, |this, cx| this.open_master(cx));
+                })
+        });
+        let info = line.info().map(|tip| {
+            let tip = SharedString::from(tip);
+            div()
+                .id("eq-processing-info")
+                .role(Role::Image)
+                .aria_label(tip.clone())
+                .flex_none()
+                .child(
+                    gpui_component::Icon::from(Lucide::Info)
+                        .small()
+                        .text_color(theme.info),
+                )
+                .tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(tip.clone())).build(window, cx)
+                })
+        });
+        h_flex()
+            .debug_selector(|| "eq-processing-line".into())
+            .h(px(processing::LINE_HEIGHT))
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .text_size(px(tokens::TEXT_SMALL))
+            .line_height(px(processing::LINE_TEXT_HEIGHT))
+            .text_color(if line == Line::MasterFlat {
+                theme.muted_foreground
+            } else {
+                theme.foreground
+            })
+            .children(info)
+            .child(div().flex_1().min_w_0().line_clamp(2).child(line.text()))
+            .children(open)
+    }
+
+    /// Shows the master equalizer: the speakers' strip selected, or its row open under the
+    /// speakers row (with the device controls).
+    fn open_master(&mut self, cx: &mut Context<Self>) {
+        if self.strips(cx) {
+            self.change_strip(logic::StripChange::Toggle(logic::SPEAKERS_STRIP.into()), cx);
+            return;
+        }
+        self.model.update(cx, |model, cx| {
+            if !model.handle.device_controls_open() {
+                model.set_device_controls_open(true, cx);
+            }
+            model.extra_open = Some(ExtraRow::MasterEqualizer);
+            cx.notify();
+        });
+    }
+
+    /// The mark of a row or strip whose sound passes through an equalizer now (`subject`); `id`
+    /// is the row's or strip's.
+    fn processed_mark(
+        &self,
+        id: &str,
+        subject: processing::Subject,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        self.model.read(cx).processing().marks(subject).then(|| {
+            let id = format!("processed-{id}");
+            let name = SharedString::from(t!("audio.processing.mark"));
+            div()
+                .debug_selector(|| id.clone())
+                .id(SharedString::from(id))
+                .role(Role::Image)
+                .aria_label(name.clone())
+                .flex_none()
+                .child(
+                    gpui_component::Icon::from(Lucide::SlidersVertical)
+                        .size(px(PROCESSED_MARK))
+                        .text_color(cx.theme().info),
+                )
+                .tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(name.clone())).build(window, cx)
+                })
+        })
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -2341,6 +2486,12 @@ impl MixerSection {
                 RowLayout::Wide => tokens::TEXT_BODY,
             }))
             .child(div().min_w_0().truncate().child(app.name.clone()))
+            // Inside the name's fixed width: the slider and the buttons keep their places.
+            .children(self.processed_mark(
+                &key,
+                processing::Subject::App(processing::AppCurve::of(app)),
+                cx,
+            ))
             .when_some(
                 bar_heights(level, bar_time(self.epoch.elapsed()))
                     .filter(|_| layout == RowLayout::Wide),
@@ -2365,6 +2516,7 @@ impl MixerSection {
             .h(px(12.0))
             .bg(theme.muted_foreground.opacity(0.6));
         let slider = div()
+            .debug_selector(|| format!("mixer-control-{key}"))
             .id(SharedString::from(format!("slider-{key}")))
             .relative()
             .flex_1()
@@ -2657,5 +2809,284 @@ mod tests {
         let elsewhere = [KeyContext::parse("ClipboardSection").unwrap()];
         let (found, _) = keymap.bindings_for_input(&[Keystroke::parse("m").unwrap()], &elsewhere);
         assert!(found.is_empty(), "M types in the clipboard search");
+    }
+
+    const MUSIC: &str = "com.apple.Music";
+
+    /// The model of a running service whose volumes file is `file`, with the master equalizer
+    /// switched to `master_on` and the device controls to `controls`. It hears no change by
+    /// itself (`refresh` it): the service's threads must not wake gpui's test scheduler, so the
+    /// callback goes before they start.
+    fn running_model(
+        name: &str,
+        file: &str,
+        master_on: bool,
+        controls: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (crate::tests::Setup, Entity<AudioModel>) {
+        use crate::tests::{native_boost, saved_setup, started};
+        let mut setup = saved_setup(name, file, native_boost());
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            AudioModel::new(setup.handle.clone(), cx)
+        });
+        setup.handle.on_change(|| {});
+        setup.handle.set_master_equalizer_on(master_on);
+        setup.handle.set_device_controls_open(controls);
+        started(&mut setup);
+        model.update(cx, |model, cx| model.refresh(cx));
+        (setup, model)
+    }
+
+    /// Draws the mixer `width` wide in `presentation` and as high as it asks for, and checks that
+    /// its content fills that height exactly. Gives the height.
+    fn drawn_height(
+        model: &Entity<AudioModel>,
+        presentation: Presentation,
+        width: f32,
+        line: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> f32 {
+        let model = model.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            MixerSection::new(model, width, presentation, window, cx)
+        });
+        let wanted = view.update(cx, |view, cx| {
+            view.model.read(cx).wanted_height(width, presentation)
+        });
+        for (short, scrolls) in [(0.0, false), (3.0, true)] {
+            cx.simulate_resize(gpui::size(px(width), px(wanted - short)));
+            for _ in 0..3 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.run_until_parked();
+            }
+            let over = view.read_with(cx, |view, cx| {
+                let scroll = if view.strips(cx) {
+                    &view.page_scroll
+                } else {
+                    &view.scroll
+                };
+                f32::from(scroll.max_offset().y)
+            });
+            assert_eq!(over > 0.5, scrolls, "{width}, {short} short: {over} over");
+        }
+        let drawn = cx.debug_bounds("eq-processing-line");
+        assert_eq!(drawn.is_some(), line);
+        if let Some(bounds) = drawn {
+            assert_eq!(f32::from(bounds.size.height), processing::LINE_HEIGHT);
+        }
+        // Every open window is drawn again at each change of the model.
+        cx.update(|window, _| window.remove_window());
+        wanted
+    }
+
+    #[gpui::test]
+    fn the_mixer_is_as_high_as_it_asks_with_and_without_the_state_line(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use toolcrab_platform::equalizer::EqPreset;
+        let (setup, model) = running_model(
+            "au-ui-state-line",
+            r#"{"version":1,"apps":{}}"#,
+            true,
+            true,
+            cx,
+        );
+        let handle = setup.handle.clone();
+        let app_row = || ExtraRow::App(MUSIC.into(), AppExtra::Equalizer);
+        let set = |open: ExtraRow, strip: &str, cx: &mut gpui::TestAppContext| {
+            let strip = strip.to_string();
+            model.update(cx, |model, cx| {
+                model.extra_open = Some(open);
+                model.set_strip_selected(Some(strip), cx);
+                model.refresh(cx);
+            });
+        };
+        let space = processing::LINE_HEIGHT + logic::ROW_PART_GAP;
+        for (presentation, width) in [
+            (Presentation::Popover, 308.0),
+            (Presentation::Popover, 548.0),
+            (Presentation::Window, 548.0),
+        ] {
+            handle.set_master_equalizer(EqPreset::Flat.into()).unwrap();
+            handle.follow_master_equalizer(MUSIC).unwrap();
+            set(app_row(), MUSIC, cx);
+            let plain = drawn_height(&model, presentation, width, false, cx);
+
+            handle.set_equalizer(MUSIC, EqPreset::Rock.into()).unwrap();
+            set(app_row(), MUSIC, cx);
+            let own = drawn_height(&model, presentation, width, true, cx);
+            assert_eq!(own, plain + space, "{width}: its own curve");
+
+            handle.follow_master_equalizer(MUSIC).unwrap();
+            handle.set_master_equalizer(EqPreset::Rock.into()).unwrap();
+            set(app_row(), MUSIC, cx);
+            let follows = drawn_height(&model, presentation, width, true, cx);
+            assert_eq!(follows, plain + space, "{width}: it follows");
+
+            set(ExtraRow::MasterEqualizer, logic::SPEAKERS_STRIP, cx);
+            let shaped = drawn_height(&model, presentation, width, true, cx);
+            handle.set_master_equalizer(EqPreset::Flat.into()).unwrap();
+            set(ExtraRow::MasterEqualizer, logic::SPEAKERS_STRIP, cx);
+            let flat = drawn_height(&model, presentation, width, true, cx);
+            assert_eq!(flat, shaped, "{width}: the master always has a line");
+
+            handle.set_master_equalizer_on(false);
+            set(ExtraRow::MasterEqualizer, logic::SPEAKERS_STRIP, cx);
+            let off = drawn_height(&model, presentation, width, false, cx);
+            assert!(off < flat - space, "{width}: no master row while off");
+            handle.set_master_equalizer_on(true);
+        }
+    }
+
+    #[gpui::test]
+    fn open_master_opens_the_device_controls_or_selects_the_speakers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let (setup, model) = running_model("au-ui-open-master", rock, true, false, cx);
+        let handle = setup.handle.clone();
+        for presentation in [Presentation::Popover, Presentation::Window] {
+            model.update(cx, |model, cx| {
+                model.extra_open = Some(ExtraRow::App(MUSIC.into(), AppExtra::Equalizer));
+                model.set_strip_selected(Some(MUSIC.into()), cx);
+            });
+            let model = model.clone();
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                MixerSection::new(model, 548.0, presentation, window, cx)
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            view.update(cx, |view, cx| {
+                assert_eq!(view.eq_target(cx), Some(EqTarget::App(MUSIC.into())));
+                view.open_master(cx);
+                assert_eq!(view.eq_target(cx), Some(EqTarget::Master));
+            });
+        }
+        assert!(handle.device_controls_open(), "the rows need them");
+    }
+
+    /// Presses Tab once and gives the control that has the focus then.
+    fn tabbed(cx: &mut gpui::VisualTestContext) -> gpui::FocusHandle {
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focused(cx).expect("Tab moves the focus")
+        })
+    }
+
+    #[gpui::test]
+    fn open_master_is_pressed_by_mouse_and_by_tab_with_enter_or_space(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use toolcrab_platform::equalizer::EqPreset;
+        let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let (setup, model) = running_model("au-ui-press-master", rock, true, false, cx);
+        let handle = setup.handle.clone();
+        for presentation in [Presentation::Popover, Presentation::Window] {
+            for key in [None, Some("enter"), Some("space")] {
+                handle.set_device_controls_open(false);
+                handle.set_equalizer(MUSIC, EqPreset::Rock.into()).unwrap();
+                model.update(cx, |model, cx| {
+                    model.extra_open = Some(ExtraRow::App(MUSIC.into(), AppExtra::Equalizer));
+                    model.set_strip_selected(Some(MUSIC.into()), cx);
+                    model.refresh(cx);
+                });
+                let mut section = None;
+                let (_, cx) = cx.add_window_view(|window, cx| {
+                    let view = cx.new(|cx| {
+                        MixerSection::new(model.clone(), 548.0, presentation, window, cx)
+                    });
+                    section = Some(view.clone());
+                    // The app's windows take Tab in their root.
+                    gpui_component::Root::new(view, window, cx)
+                });
+                let section = section.unwrap();
+                cx.simulate_resize(gpui::size(px(548.0), px(900.0)));
+                let focus = section.read_with(cx, |section, _| section.focus.clone());
+                cx.update(|window, cx| focus.focus(window, cx));
+
+                // With its own curve the app has no button: every stop here is another control.
+                let mut others = Vec::new();
+                loop {
+                    let stop = tabbed(cx);
+                    if others.contains(&stop) {
+                        break;
+                    }
+                    others.push(stop);
+                }
+                assert!(others.len() > 5, "{} stops", others.len());
+
+                handle.follow_master_equalizer(MUSIC).unwrap();
+                model.update(cx, |model, cx| model.refresh(cx));
+                cx.update(|window, cx| {
+                    focus.focus(window, cx);
+                    window.draw(cx).clear(cx);
+                });
+                let app = Some(EqTarget::App(MUSIC.into()));
+                if let Some(key) = key {
+                    let found = (0..=others.len()).any(|_| !others.contains(&tabbed(cx)));
+                    assert!(found, "{presentation:?}: no Tab stop");
+                    let target = section.read_with(cx, |section, cx| section.eq_target(cx));
+                    assert_eq!(target, app, "the focus alone opens nothing");
+                    let keystroke = Keystroke::parse(key).unwrap();
+                    cx.simulate_event(gpui::KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    });
+                    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                } else {
+                    let line = cx.debug_bounds("eq-processing-line").unwrap();
+                    // The text beside the button is not a button.
+                    cx.simulate_click(line.center(), gpui::Modifiers::none());
+                    let target = section.read_with(cx, |section, cx| section.eq_target(cx));
+                    assert_eq!(target, app);
+                    let button = gpui::point(line.right() - px(10.0), line.center().y);
+                    cx.simulate_click(button, gpui::Modifiers::none());
+                }
+                let target = section.read_with(cx, |section, cx| section.eq_target(cx));
+                assert_eq!(target, Some(EqTarget::Master), "{presentation:?}, {key:?}");
+                cx.update(|window, _| window.remove_window());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_mark_shows_on_what_an_equalizer_shapes_and_moves_no_control(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let points = r#"{"version":1,"apps":{},"master_equalizer":"points","master_equalizer_points":[{"hz":100,"db":3,"q":1,"kind":"peak"}]}"#;
+        for (name, file) in [("au-ui-mark", rock), ("au-ui-mark-points", points)] {
+            let (setup, model) = running_model(name, file, false, true, cx);
+            let handle = setup.handle.clone();
+            for (presentation, width, speakers) in [
+                (Presentation::Popover, 308.0, "processed-master-speakers"),
+                (Presentation::Popover, 548.0, "processed-master-speakers"),
+                (Presentation::Window, 548.0, "processed-@speakers"),
+            ] {
+                let mut places = Vec::new();
+                for on in [false, true] {
+                    handle.set_master_equalizer_on(on);
+                    model.update(cx, |model, cx| model.refresh(cx));
+                    let shown = model.clone();
+                    let (_, cx) = cx.add_window_view(|window, cx| {
+                        MixerSection::new(shown, width, presentation, window, cx)
+                    });
+                    cx.simulate_resize(gpui::size(px(width), px(600.0)));
+                    for _ in 0..2 {
+                        cx.update(|window, cx| window.draw(cx).clear(cx));
+                    }
+                    assert_eq!(cx.debug_bounds("processed-com.apple.Music").is_some(), on);
+                    assert_eq!(cx.debug_bounds(speakers).is_some(), on, "{speakers}");
+                    assert!(
+                        cx.debug_bounds("processed-us.zoom.xos").is_none(),
+                        "a call app is never shaped"
+                    );
+                    places.push(cx.debug_bounds("mixer-control-com.apple.Music").unwrap());
+                }
+                assert_eq!(places[0], places[1], "{width}");
+            }
+        }
     }
 }

@@ -21,6 +21,7 @@ use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, Presentation, QuickItem, Section, ShowSection, host, key, t};
 
 use super::{AudioModel, MIC_MUTE_ID, OUTPUT_ID, OUTPUT_MUTE_ID, logic};
+use crate::service::VolumeStore;
 use crate::{AudioFeature, AudioHandle, AudioSettings, MIC_MUTE, MUTE_ALL, MixerLayout, SortMode};
 
 const ID: &str = "audio";
@@ -124,6 +125,26 @@ fn apply_boost_above_100(cx: &mut App) {
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
+/// Gives the service the saved `[audio] master_equalizer_on`.
+fn apply_master_equalizer_on(cx: &mut App) {
+    let on = audio_settings(cx).master_equalizer_on;
+    model(cx).read(cx).handle().set_master_equalizer_on(on);
+    model(cx).update(cx, |_, cx| cx.notify());
+}
+
+/// Turns the master equalizer on once for a user whose saved master played before
+/// `[audio] master_equalizer_on` existed (`crate::turns_master_on`), and saves that. Nothing
+/// while the config file is unread: the user's word may be in it.
+fn keep_playing_master(store: Option<&VolumeStore>, cx: &mut App) {
+    if host::loaded_at_start(cx)
+        && store.is_some_and(|store| crate::turns_master_on(host::settings(cx), store))
+    {
+        host::update(cx, |settings| {
+            settings.set_key(ID, crate::MASTER_ON_KEY, true)
+        });
+    }
+}
+
 /// Gives the mixer the saved `[audio] order`.
 fn apply_mixer_order(cx: &mut App) {
     let order = audio_settings(cx).order;
@@ -218,6 +239,9 @@ impl FeatureUi for AudioFeatureUi {
     }
 
     fn install(&self, cx: &mut App) {
+        if self.handle.equalizer_offered() {
+            keep_playing_master(crate::volume_store().ok().as_ref(), cx);
+        }
         let model = AudioModel::new(self.handle.clone(), cx);
         let audio_config = audio_settings(cx);
         let (layout, strip_selected) = (audio_config.layout(), audio_config.strip_selected());
@@ -242,6 +266,9 @@ impl FeatureUi for AudioFeatureUi {
             model
                 .handle()
                 .set_boost_allowed(audio_config.boost_above_100);
+            model
+                .handle()
+                .set_master_equalizer_on(audio_config.master_equalizer_on);
         });
         cx.set_global(AudioUi(model));
         if self.hears {
@@ -458,6 +485,7 @@ fn live(key: &str) -> Option<fn(&mut App)> {
         "strip_scroll_to_panel" => Some(apply_strip_scroll_to_panel),
         "allow_call_apps" => Some(apply_allow_call_apps),
         "boost_above_100" => Some(apply_boost_above_100),
+        "master_equalizer_on" => Some(apply_master_equalizer_on),
         _ => None,
     }
 }
@@ -482,7 +510,7 @@ fn volumes_description(settings: &Settings) -> &'static str {
 }
 
 /// The mixer order, its layout (with the strips' scroll switch only while it is strips), the
-/// listening, call-app and boost switches, and a reset of every remembered volume.
+/// listening, call-app, boost and master equalizer switches, and a reset of every remembered volume.
 fn audio_group(settings: &Settings) -> Group {
     let reset_field = Control::custom("reset-volumes", |options, _, cx| {
         let running = host::is_running(cx, ID);
@@ -551,6 +579,13 @@ fn audio_group(settings: &Settings) -> Group {
     let boost_field = Control::switch("audio.boost_above_100", |cx| {
         cx.global::<AudioUi>().0.read(cx).handle().boost_allowed()
     });
+    let master_field = Control::switch("audio.master_equalizer_on", |cx| {
+        cx.global::<AudioUi>()
+            .0
+            .read(cx)
+            .handle()
+            .master_equalizer_on()
+    });
     Group::new()
         .row(
             Row::new(Text::SettingLabel("audio.sort"), sort_field)
@@ -581,6 +616,16 @@ fn audio_group(settings: &Settings) -> Group {
                     "settings.audio.boost_above_100_description"
                 )))
                 .needs(Some(toolcrab_platform::Capability::DelayedBoost)),
+        )
+        .row(
+            Row::new(
+                Text::SettingLabel("audio.master_equalizer_on"),
+                master_field,
+            )
+            .description(Text::Key(key!(
+                "settings.audio.master_equalizer_on_description"
+            )))
+            .needs(Some(toolcrab_platform::Capability::AppEqualizer)),
         )
         .row(
             Row::new(Text::SettingLabel("audio.volumes"), reset_field)
@@ -702,8 +747,10 @@ mod tests {
     }
 
     #[test]
-    fn only_sort_order_layout_selection_scroll_listening_controls_call_apps_and_boost_apply_live() {
+    fn only_sort_order_layout_selection_scroll_listening_controls_call_apps_boost_and_master_apply_live()
+     {
         assert!(live("boost_above_100").is_some());
+        assert!(live("master_equalizer_on").is_some());
         assert!(live("layout").is_some());
         assert!(live("strip_selected").is_some());
         assert!(live("strip_scroll_to_panel").is_some());
@@ -720,11 +767,60 @@ mod tests {
             "order.x",
             "allow_call_apps ",
             "device_controls",
+            "master_equalizer",
             "Layout",
             "strip",
         ] {
             assert!(live(key).is_none(), "{key:?}");
         }
+    }
+
+    thread_local! {
+        static SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[gpui::test]
+    fn a_master_that_played_before_the_setting_is_kept_on_once(cx: &mut gpui::TestAppContext) {
+        use toolcrab_ui::testing::{TestSettings, quiet_host};
+        let dir = crate::tests::TempDir::new("au-master-kept-on");
+        std::fs::write(
+            dir.path().join("volumes.json"),
+            r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#,
+        )
+        .unwrap();
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let saving = || host::Host {
+            update: |cx, change| {
+                SAVES.set(SAVES.get() + 1);
+                change(&mut cx.global_mut::<TestSettings>().0);
+            },
+            ..quiet_host()
+        };
+        cx.update(|cx| {
+            cx.set_global(TestSettings(Settings::default()));
+            cx.set_global(host::Host {
+                loaded_at_start: |_| false,
+                ..saving()
+            });
+            keep_playing_master(Some(&store), cx);
+            assert_eq!(SAVES.get(), 0, "the unread file may hold the user's word");
+
+            cx.set_global(saving());
+            keep_playing_master(None, cx);
+            assert_eq!(SAVES.get(), 0, "no place for the volumes");
+            keep_playing_master(Some(&store), cx);
+            assert!(audio_settings(cx).master_equalizer_on);
+            assert_eq!(SAVES.get(), 1);
+            keep_playing_master(Some(&store), cx);
+            assert_eq!(SAVES.get(), 1, "the second start writes nothing");
+
+            host::update(cx, |settings| {
+                settings.set_key(ID, "master_equalizer_on", false)
+            });
+            keep_playing_master(Some(&store), cx);
+            assert!(!audio_settings(cx).master_equalizer_on, "the user's off");
+            assert_eq!(SAVES.get(), 2, "only the user's own save");
+        });
     }
 
     #[test]
@@ -756,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_lists_sort_order_layout_scroll_listening_call_apps_boost_then_volumes() {
+    fn the_page_lists_sort_order_layout_scroll_listening_call_apps_boost_master_then_volumes() {
         let page = ui().settings_page().unwrap();
         assert_eq!(
             (page.id, page.rank, page.icon),
@@ -775,6 +871,7 @@ mod tests {
                 Text::SettingLabel("audio.listen_mic"),
                 Text::SettingLabel("audio.allow_call_apps"),
                 Text::SettingLabel("audio.boost_above_100"),
+                Text::SettingLabel("audio.master_equalizer_on"),
                 Text::SettingLabel("audio.volumes"),
             ]
         );
@@ -783,6 +880,11 @@ mod tests {
             boost.needs,
             Some(toolcrab_platform::Capability::DelayedBoost),
             "only where the boost needs the switch"
+        );
+        assert_eq!(
+            groups[0].rows[7].needs,
+            Some(toolcrab_platform::Capability::AppEqualizer),
+            "hidden where there is no app equalizer"
         );
         assert!(
             groups[0]

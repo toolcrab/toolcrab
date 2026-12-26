@@ -117,7 +117,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             description: "Set the master equalizer, which every app without its own plays. \
                           An app's own choice (audio.equalizer) replaces it. `flat` turns it off; \
                           `custom` plays the master's own curve, set with `bands`, and `points` its own \
-                          points, set with `points`. audio.status shows it."
+                          points, set with `points`. Refused while the setting audio.master_equalizer_on is \
+                          off. audio.status shows it."
                 .into(),
             params: json!({
                 "type": "object",
@@ -208,8 +209,9 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                           the microphone is muted (null when the device has no mute control), \
                           `output_balance` = the output device's balance, -100 to 100, as last read (null \
                           when it has none), `master_equalizer`, `master_equalizer_bands` and \
-                          `master_equalizer_points` = the master equalizer, the curve and the points it plays \
-                          (null where the per-app equalizer is not available)."
+                          `master_equalizer_points` = the master equalizer as saved, with that choice's curve and points, \
+                          `master_equalizer_on` = the master plays; while false, apps without their own \
+                          equalizer play flat (all four null where the per-app equalizer is not available)."
                 .into(),
             params: json!({ "type": "object", "properties": {} }),
             effect: Effect::ReadOnly,
@@ -327,6 +329,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
             Ok(app_json(&changed, None))
         }
         MASTER_EQUALIZER => {
+            require_master(shared).map_err(fail)?;
             let change = equalizer_change(shared, &command.args, false).map_err(fail)?;
             let master = shared
                 .set_master_equalizer(|master| change.of_master(master), Apply::Wait)
@@ -357,6 +360,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                 .ok()
                 .map(|()| shared.master_equalizer());
             let mut status = master_json(master);
+            status["master_equalizer_on"] = json!(master.map(|_| shared.master_on()));
             status["output_muted"] = json!(shared.output_muted());
             status["input_muted"] = json!(shared.input_muted());
             status["output_balance"] = json!(shared.output_balance());
@@ -482,6 +486,20 @@ pub(crate) fn require_equalizer(shared: &Shared) -> Result<(), String> {
         Ok(())
     } else {
         Err(toolcrab_platform::Unsupported("an equalizer for one app").to_string())
+    }
+}
+
+/// Refused where this system offers no app equalizer or the user has the master turned off.
+pub(crate) fn require_master(shared: &Shared) -> Result<(), String> {
+    require_equalizer(shared)?;
+    if shared.master_on() {
+        Ok(())
+    } else {
+        Err(
+            "the master equalizer is off; turn on audio.master_equalizer_on (Master equalizer) \
+             to use it"
+                .into(),
+        )
     }
 }
 

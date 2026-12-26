@@ -250,13 +250,13 @@ impl MixerSection {
     }
 
     /// The speakers row's button that opens the master equalizer's row; `None` where no app
-    /// equalizer is offered.
+    /// equalizer is offered and while the master is turned off.
     fn master_equalizer_button(&self, cx: &Context<Self>) -> Option<Button> {
         let model = self.model.read(cx);
         let open = model.extra_open == Some(ExtraRow::MasterEqualizer);
         let master = model.master_equalizer;
         let highlighted =
-            logic::master_equalizer_button(model.handle.equalizer_offered(), master, open)?;
+            logic::master_equalizer_button(model.handle.master_equalizer_offered(), master, open)?;
         let toggle = self.model.clone();
         Some(
             icon_button(
@@ -303,6 +303,11 @@ impl MixerSection {
                     .child(label.clone()),
             )
             .children(
+                (side == AudioSide::Output)
+                    .then(|| self.processed_mark(id, processing::Subject::Master, cx))
+                    .flatten(),
+            )
+            .children(
                 rows.meter_slot
                     .then(|| self.meter_slot(side, rows, cx).into_any_element()),
             );
@@ -336,7 +341,7 @@ impl MixerSection {
             AudioSide::Output => self.master_equalizer_button(cx),
             AudioSide::Input => None,
         };
-        let equalizer_offered = self.model.read(cx).handle.equalizer_offered();
+        let equalizer_offered = self.model.read(cx).handle.master_equalizer_offered();
         let blank = || div().size(px(tokens::ICON_BUTTON)).flex_none();
         h_flex()
             .id(SharedString::from(format!("{id}-row")))
