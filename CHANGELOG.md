@@ -118,6 +118,11 @@ pre-release.
   the connection hangs. When you download another model while one still downloads, the first stops
   and the new one shows as downloading at once, with Cancel. Before, it looked as if nothing had
   started until the first had stopped.
+- Dictation: recordings that wait for the speech model are now transcribed as soon as it is there,
+  also when you cancelled its download and started it again. Before, they could go on waiting.
+- Dictation: after you chose a speech model that is not downloaded while recordings were being
+  transcribed, “Say the phrase” now says that the model is missing instead of that a dictation is
+  being transcribed, and the recordings that wait are transcribed oldest first once it is there.
 - Dictation: in the form of a voice command of your own, Space and Enter now choose “Insert a text”
   or “Stop the recording”. Before, only a click did.
 
