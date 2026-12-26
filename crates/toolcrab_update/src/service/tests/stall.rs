@@ -8,6 +8,8 @@ use super::*;
 /// The request that hangs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hang {
+    /// The release list: a check, which no cancel ends.
+    List,
     /// The answer to `SHA256SUMS`.
     Sums,
     /// The answer to the file.
@@ -37,7 +39,7 @@ const SOON: Duration = Duration::from_secs(5);
 const LEN: usize = 100_000;
 const HANGS: [Hang; 4] = [Hang::Sums, Hang::Connect, Hang::Body(0), Hang::Body(30_000)];
 
-/// A service on its own thread whose download hangs.
+/// A service on its own thread whose download (for `Hang::List`: check) hangs.
 struct Hung {
     rig: Rig,
     worker: Option<Worker>,
@@ -47,18 +49,13 @@ struct Hung {
 }
 
 impl Hung {
-    /// Returns once the download hangs `at`; `part` bytes of the file are there from before.
+    /// Returns once the request hangs `at`; `part` bytes of the file are there from before.
     fn new(at: Hang, part: usize) -> Self {
         let rig = Rig::new(windows());
         let file = data(LEN, 5);
         rig.serve("v1.1.0", &file, None);
         let (reached_tx, reached) = mpsc::channel();
         let (free, free_rx) = mpsc::channel();
-        *lock(&rig.net.stall) = Some(Stall {
-            at,
-            reached: reached_tx,
-            free: free_rx,
-        });
         let mut core = rig.core_with(Box::new(RealishSystem(FakeSystem(rig.world.clone()))));
         if part > 0 {
             fs::create_dir_all(&rig.world.updates).unwrap();
@@ -66,6 +63,11 @@ impl Hung {
         }
         core.request(Request::CheckNow);
         assert_eq!(rig.state(), available("1.1.0"));
+        *lock(&rig.net.stall) = Some(Stall {
+            at,
+            reached: reached_tx,
+            free: free_rx,
+        });
         let (sender, messages) = mpsc::channel();
         let worker = Worker {
             sender,
@@ -73,9 +75,15 @@ impl Hung {
             shared: rig.shared.clone(),
         };
         let thread = thread::spawn(move || run(core, &messages));
-        worker.request(Request::Install);
-        reached.recv_timeout(SOON).expect("the download hangs");
-        assert!(matches!(rig.state(), State::Downloading { .. }), "{at:?}");
+        worker.request(match at {
+            Hang::List => Request::CheckNow,
+            _ => Request::Install,
+        });
+        reached.recv_timeout(SOON).expect("the request hangs");
+        match at {
+            Hang::List => assert_eq!(rig.state(), State::Checking { asked: true }),
+            _ => assert!(matches!(rig.state(), State::Downloading { .. }), "{at:?}"),
+        }
         Self {
             rig,
             worker: Some(worker),
@@ -110,6 +118,19 @@ impl Hung {
             assert!(Instant::now() < deadline, "the part is still there");
             thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Returns once every request asked so far is handled and v1.1.0 is only offered.
+    #[track_caller]
+    fn until_offered_again(&self) {
+        let checks = self.rig.net.list_requests();
+        self.ask(Request::CheckNow);
+        let deadline = Instant::now() + SOON;
+        while self.rig.net.list_requests() == checks {
+            assert!(Instant::now() < deadline, "{:?}", self.rig.state());
+            thread::sleep(Duration::from_millis(2));
+        }
+        self.until(&available("1.1.0"));
     }
 
     fn go_on(&self) {
@@ -269,4 +290,73 @@ fn the_thread_ends_soon_after_the_worker_is_gone_while_the_network_hangs() {
         }
         assert!(!hung.ever(&failed()), "{at:?}");
     }
+}
+
+#[test]
+fn the_last_of_the_requests_queued_during_a_check_wins() {
+    use Request::{Cancel, Install};
+    for (requests, installs) in [
+        (&[Cancel, Install, Cancel][..], false),
+        (&[Install, Cancel], false),
+        (&[Cancel, Cancel, Install, Cancel], false),
+        (&[Cancel, Install, Cancel, Install, Cancel], false),
+        (&[Install], true),
+        (&[Cancel, Install], true),
+        (&[Install, Cancel, Install], true),
+        (&[Cancel, Install, Cancel, Install], true),
+    ] {
+        let hung = Hung::new(Hang::List, 0);
+        for &request in requests {
+            hung.ask(request);
+        }
+        hung.go_on();
+        if !installs {
+            hung.until_offered_again();
+            assert!(!hung.ever(&ready("1.1.0")), "{requests:?}");
+            assert!(
+                !hung.rig.cancel.load(Ordering::SeqCst),
+                "{requests:?}: an automatic download would be cancelled"
+            );
+            hung.ask(Install);
+        }
+        hung.until(&ready("1.1.0"));
+        assert!(!hung.ever(&failed()), "{requests:?}");
+    }
+}
+
+#[test]
+fn the_last_of_the_requests_made_during_a_download_wins() {
+    use Request::{Cancel, Install};
+    for at in HANGS {
+        let hung = Hung::new(at, 0);
+        for request in [Cancel, Install, Cancel] {
+            hung.ask(request);
+        }
+        hung.until_offered_again();
+        assert!(!hung.ever(&ready("1.1.0")), "{at:?}");
+
+        let hung = Hung::new(at, 0);
+        for request in [Cancel, Install] {
+            hung.ask(request);
+        }
+        hung.go_on();
+        hung.until(&ready("1.1.0"));
+        assert!(!hung.ever(&failed()), "{at:?}");
+    }
+}
+
+#[test]
+fn a_cancel_and_an_install_still_queued_start_nothing_once_the_worker_is_gone() {
+    let mut hung = Hung::new(Hang::List, 0);
+    hung.ask(Request::Cancel);
+    hung.ask(Request::Install);
+    hung.worker = None;
+    hung.go_on();
+    let deadline = Instant::now() + SOON;
+    while !hung.thread.is_finished() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!hung.ever(&ready("1.1.0")));
+    assert!(!hung.ever(&failed()));
 }

@@ -221,6 +221,9 @@ pub struct Config {
 struct Shared {
     status: Mutex<Status>,
     on_change: OnChange,
+    /// Cancels asked for that the worker has not handled yet. Its lock is held while the cancel
+    /// flag changes with a request, so the flag always fits the last one sent.
+    cancels: Mutex<usize>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -436,7 +439,11 @@ impl Core {
             Request::Install => {}
             Request::Cancel => {
                 self.feed(Event::Cancel);
-                self.cancel.store(false, Ordering::SeqCst);
+                let mut cancels = lock(&self.shared.cancels);
+                *cancels = cancels.saturating_sub(1);
+                if *cancels == 0 {
+                    self.cancel.store(false, Ordering::SeqCst);
+                }
             }
             Request::Later => self.feed(Event::Later),
             Request::Skip => self.feed(Event::Skip),
@@ -1020,6 +1027,7 @@ impl Worker {
                 notice: None,
             }),
             on_change,
+            cancels: Mutex::new(0),
         });
         let (worker_shared, worker_cancel) = (shared.clone(), cancel.clone());
         thread::Builder::new()
@@ -1039,10 +1047,15 @@ impl Worker {
         lock(&self.shared.status).clone()
     }
 
-    /// Hands `request` to the worker; `Cancel` also stops a running download at once.
+    /// Hands `request` to the worker; `Cancel` also stops a running download at once. Of several
+    /// `Install` and `Cancel` not handled yet the last one wins.
     pub fn request(&self, request: Request) {
+        let mut cancels = lock(&self.shared.cancels);
         match request {
-            Request::Cancel => self.cancel.store(true, Ordering::SeqCst),
+            Request::Cancel => {
+                *cancels += 1;
+                self.cancel.store(true, Ordering::SeqCst);
+            }
             Request::Install => self.cancel.store(false, Ordering::SeqCst),
             _ => {}
         }
@@ -1056,6 +1069,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // Never handled, so no queued cancel resets the flag.
+        *lock(&self.shared.cancels) += 1;
         self.cancel.store(true, Ordering::SeqCst);
     }
 }

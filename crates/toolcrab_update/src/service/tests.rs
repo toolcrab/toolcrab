@@ -178,6 +178,9 @@ impl Http for FakeHttp {
     fn get_text(&self, url: &str, etag: Option<&str>) -> Result<TextResponse, String> {
         lock(&self.0.texts).push((url.to_string(), etag.map(String::from)));
         let answer = if url == LIST_URL {
+            if let Some(stall) = self.0.stall(|at| at == Hang::List) {
+                stall.hang()?;
+            }
             let mut list = lock(&self.0.list);
             if list.len() > 1 {
                 list.pop_front()
@@ -435,6 +438,7 @@ impl Rig {
                     lock(&seen).push(lock(&shared.status).state.clone());
                 }
             }),
+            cancels: Mutex::new(0),
         });
         let _ = published.set(Arc::downgrade(&shared));
         Self {
