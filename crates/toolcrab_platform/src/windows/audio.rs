@@ -2199,20 +2199,24 @@ impl State {
             }
             let mut peak_in = 0.0f32;
             let mut peak_out = 0.0f32;
-            for session in self
+            for (instance, session) in self
                 .sessions
-                .values()
-                .filter(|session| hold.pids.contains(&session.pid))
+                .iter()
+                .filter(|(_, session)| hold.pids.contains(&session.pid))
             {
                 let Some(peak) = session.peak() else {
                     continue;
                 };
-                let volume = if hold.volume {
-                    sessions::session_volume(hold.meter.level().gain, false)
+                let (own, heard) = if hold.volume {
+                    let TapGain { gain, relative, .. } = hold.meter.level();
+                    let own = self
+                        .claims
+                        .get(instance)
+                        .map_or(hold.own, |claim| claim.original.volume);
+                    sessions::direct_peaks(peak, gain, relative, own, METER_AFTER_VOLUME)
                 } else {
-                    1.0
+                    sessions::meter_peaks(peak, 1.0, METER_AFTER_VOLUME)
                 };
-                let (own, heard) = sessions::meter_peaks(peak, volume, METER_AFTER_VOLUME);
                 peak_in = peak_in.max(own);
                 peak_out = peak_out.max(heard);
             }

@@ -782,6 +782,20 @@ pub fn meter_peaks(peak: f32, volume: f32, after_volume: bool) -> (f32, f32) {
     }
 }
 
+/// `meter_peaks` of a session without a copy under a volume tap of `gain`, `relative` or not, that
+/// had the volume `own` before: both levels count it, as those of a copy do (`heard_gain`).
+pub fn direct_peaks(
+    peak: f32,
+    gain: f32,
+    relative: bool,
+    own: f32,
+    after_volume: bool,
+) -> (f32, f32) {
+    let volume = session_volume(heard_gain(gain, relative, own), false);
+    let (sound, heard) = meter_peaks(peak, volume, after_volume);
+    (heard_gain(sound, relative, own), heard)
+}
+
 /// How many parents up a pid's ancestry is followed (a reused pid can make a loop).
 const MAX_DEPTH: usize = 64;
 
@@ -2746,6 +2760,27 @@ mod tests {
         assert_eq!(meter_peaks(0.3, 1.0, true), (0.3, 0.3));
         assert_eq!(meter_peaks(0.0, 0.0, true), (0.0, 0.0), "a silent session");
         assert_eq!(meter_peaks(0.3, 0.0, false), (0.3, 0.0));
+    }
+
+    #[test]
+    fn the_meter_of_an_app_without_a_copy_counts_its_own_volume_only_in_a_relative_tap() {
+        let near = |(own, heard): (f32, f32), (a, b): (f32, f32)| {
+            assert!(close(own, a) && close(heard, b), "{own} / {heard}");
+        };
+        // 30 % in the mixer at 100 % in Toolcrab, then ducked to a half.
+        near(direct_peaks(0.8, 1.0, true, 0.3, false), (0.24, 0.24));
+        near(direct_peaks(0.8, 0.5, true, 0.3, false), (0.24, 0.12));
+        // The meter may read after the session's volume: the same levels.
+        near(direct_peaks(0.24, 1.0, true, 0.3, true), (0.24, 0.24));
+        near(direct_peaks(0.12, 0.5, true, 0.3, true), (0.24, 0.12));
+        for (own, heard) in [(0.0, 0.0), (1.0, 0.8)] {
+            near(direct_peaks(0.8, 1.0, true, own, false), (heard, heard));
+        }
+        // A tap that sets the volume itself replaces the mixer's.
+        for own in [0.0, 0.3, 1.0] {
+            near(direct_peaks(0.8, 0.5, false, own, false), (0.8, 0.4));
+            near(direct_peaks(0.8, 1.5, false, own, false), (0.8, 0.8));
+        }
     }
 
     fn tree(pairs: &[(u32, u32)]) -> impl Fn(u32) -> Option<u32> {
