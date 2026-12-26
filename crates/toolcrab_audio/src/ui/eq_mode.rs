@@ -63,6 +63,8 @@ pub struct EqView {
     pub asked: EqMode,
     /// The chip selected when the row last went from the sliders to the points.
     pub sliders: Option<EqChip>,
+    /// The user's preset (its id) that the last edit of the own curve started from.
+    pub origin: Option<u32>,
 }
 
 /// `choice` plays points, its own or those of a user's preset, so only the graph can show it.
@@ -112,6 +114,7 @@ pub fn view_after_pick(chip: EqChip, shown: &EqShown, view: EqView) -> EqView {
         } else {
             view.sliders
         },
+        origin: view.origin,
     }
 }
 
@@ -477,7 +480,11 @@ mod tests {
         use EqMode::{Points, Sliders};
         let (rock, vocal) = (EqChip::Choice(ROCK), EqPreset::Vocal);
         let (night, desk) = (night(), desk());
-        let view = |asked, sliders| EqView { asked, sliders };
+        let view = |asked, sliders| EqView {
+            asked,
+            sliders,
+            origin: Some(7),
+        };
         let with_points = own(EqSetting::default().with_points(two_points()));
         for (chip, shown, before, wanted) in [
             // From the sliders to a preset of points, and on to another chip.

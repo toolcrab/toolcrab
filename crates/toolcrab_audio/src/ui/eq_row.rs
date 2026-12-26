@@ -162,7 +162,12 @@ impl MixerSection {
             EqMode::Points => Some(shown.picked()),
             EqMode::Sliders => view.sliders,
         };
-        self.remember_eq_view(target, EqView { asked: to, sliders }, cx);
+        let view = EqView {
+            asked: to,
+            sliders,
+            ..view
+        };
+        self.remember_eq_view(target, view, cx);
         self.take_eq_step(target, step, cx);
     }
 
@@ -2617,7 +2622,7 @@ mod tests {
             // The chip before "Custom", which stays when the sliders take the place of the graph.
             shown.put_back(of, before);
             shown.pick(0);
-            for _ in 0..3 {
+            for _ in 0..4 {
                 shown.cx.update(|window, cx| window.focus_prev(cx));
             }
             shown.section.update(shown.cx, |section, cx| {
@@ -2994,7 +2999,7 @@ mod tests {
             let arranged = shown.arranged();
 
             // Tab stops from the point: the chip, the point, "Add point", a kind button.
-            for (stop, steps) in [("chip", -3), ("point", 0), ("add", 1), ("kind", 3)] {
+            for (stop, steps) in [("chip", -4), ("point", 0), ("add", 1), ("kind", 3)] {
                 for key in keys() {
                     let at = format!("{place}, {key} on {stop}");
                     shown.put_back(of, before);
@@ -3093,7 +3098,7 @@ mod tests {
 
     mod saved_presets {
         use super::*;
-        use crate::service::{MAX_PRESETS, Preset, PresetSource, SavedCurve};
+        use crate::service::{MAX_NAME_CHARS, MAX_PRESETS, Preset, PresetSource, SavedCurve};
 
         const NIGHT: SavedCurve = SavedCurve::Bands([-3, 4, 0, 0, 0, 12, -12, 0, 1, 2]);
         const LONG: &str = "Evening headphones quiet";
@@ -3349,6 +3354,574 @@ mod tests {
                             let chip = shown.cx.debug_bounds(chip).expect("a cell");
                             assert!(chip.bottom() < row.bottom(), "{at}");
                         }
+                    }
+                }
+            }
+        }
+
+        mod save {
+            use super::*;
+            use crate::ui::eq_presets::tests::at_save_button;
+
+            const CELL: &str = "eq-save-preset";
+            const FORM: &str = "eq-save-form";
+            const NOTE: &str = "eq-save-note";
+            const CONFIRM: &str = "eq-save-confirm";
+            const CANCEL: &str = "eq-save-cancel";
+
+            impl Shown<'_> {
+                fn typed(&mut self) -> String {
+                    self.section
+                        .read_with(self.cx, |section, cx| section.eq_presets.typed(cx))
+                }
+
+                fn type_name(&mut self, name: &str) {
+                    self.cx.simulate_input(name);
+                    self.draw();
+                }
+
+                fn at_save_button(&mut self) -> bool {
+                    let section = self.section.clone();
+                    self.cx
+                        .update(|window, cx| at_save_button(section.read(cx), window))
+                }
+
+                fn note(&mut self) -> Option<String> {
+                    let note = self
+                        .section
+                        .read_with(self.cx, |section, _| section.eq_presets.note_text());
+                    assert_eq!(self.drawn(NOTE), note.is_some());
+                    note
+                }
+
+                fn names(&mut self) -> Vec<String> {
+                    let presets = self.setup.handle.presets();
+                    let names = presets.list().iter().map(|preset| preset.name.clone());
+                    names.collect()
+                }
+
+                /// `CURVE` as the own curve at `place`, with no preset saved.
+                fn with_curve<'a>(
+                    name: &str,
+                    place: &str,
+                    cx: &'a mut TestAppContext,
+                ) -> (Shown<'a>, &'static str) {
+                    let (mut shown, of) = Shown::at_place(name, place, points(&[]), cx);
+                    shown.set_curve(of, &CURVE);
+                    (shown, of)
+                }
+            }
+
+            fn curve() -> SavedCurve {
+                SavedCurve::Bands(CURVE.map(|db| db as i8))
+            }
+
+            #[gpui::test]
+            fn enter_saves_a_new_name_and_the_target_plays_it(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::with_curve("au-eq-save-new", place, cx);
+                    assert!(!shown.drawn(FORM), "{place}");
+                    shown.click(CELL);
+                    assert!(shown.drawn(FORM), "{place}");
+                    assert_eq!(shown.typed(), "", "{place}: no preset to start from");
+                    shown.type_name("Night");
+                    assert_eq!(shown.typed(), "Night", "{place}: the field has the focus");
+                    assert_eq!(shown.names(), [""; 0], "{place}: not before Enter");
+                    shown.press("enter");
+                    let presets = shown.setup.handle.presets();
+                    let night = presets.by_name("Night").expect("saved").clone();
+                    assert_eq!(night.curve, curve(), "{place}");
+                    assert_eq!(shown.choice(of).0, choice(&night), "{place}");
+                    assert_eq!(shown.lit(of), ["saved-1"], "{place}");
+                    assert!(!shown.drawn(FORM), "{place}: closed");
+                    assert!(shown.at_save_button(), "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn the_buttons_save_or_give_up_and_go_back_to_the_cell(cx: &mut TestAppContext) {
+                let (mut shown, of) = Shown::with_curve("au-eq-save-btn", "app", cx);
+                shown.click(CELL);
+                shown.type_name("Night");
+                shown.click(CANCEL);
+                assert_eq!(shown.names(), [""; 0]);
+                assert!(!shown.drawn(FORM) && shown.at_save_button());
+                assert_eq!(shown.lit(of), ["custom"]);
+
+                shown.press("space");
+                assert!(shown.drawn(FORM), "Space presses the cell");
+                assert_eq!(shown.typed(), "", "what was given up is gone");
+                shown.type_name("Day");
+                shown.click(CONFIRM);
+                assert_eq!(shown.names(), ["Day"]);
+                assert!(!shown.drawn(FORM) && shown.at_save_button());
+                shown.press("enter");
+                assert!(shown.drawn(FORM), "Enter presses the cell too");
+                assert_eq!(shown.typed(), "Day", "the preset that plays");
+            }
+
+            #[gpui::test]
+            fn no_key_of_the_mixer_works_in_the_name_field(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::with_curve("au-eq-save-keys", place, cx);
+                    let state = |shown: &mut Shown| {
+                        let app = music(&shown.setup);
+                        (app.volume, app.muted, shown.choice(of), shown.arranged())
+                    };
+                    let before = state(&mut shown);
+                    shown.click(CELL);
+                    shown.type_name("mr");
+                    assert_eq!(shown.typed(), "mr", "{place}");
+                    for key in [
+                        "left",
+                        "right",
+                        "up",
+                        "down",
+                        "shift-left",
+                        "shift-right",
+                        "shift-up",
+                        "shift-down",
+                        "alt-shift-up",
+                        "alt-shift-down",
+                        "end",
+                        "backspace",
+                        "space",
+                    ] {
+                        shown.press(key);
+                        assert_eq!(state(&mut shown), before, "{place}: {key}");
+                        assert!(shown.drawn(FORM), "{place}: {key}");
+                    }
+                    assert_ne!(shown.typed(), "mr", "{place}: the field had the keys");
+                    for button in ["cancel", "save"] {
+                        shown.tab();
+                        for key in ["m", "r", "backspace", "left", "up"] {
+                            shown.press(key);
+                            assert_eq!(state(&mut shown), before, "{place}: {key} on {button}");
+                        }
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn escape_closes_only_the_popover(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, _) = Shown::with_curve("au-eq-save-esc", place, cx);
+                    for tabs in 0..3 {
+                        shown.click(CELL);
+                        shown.type_name("Night");
+                        for _ in 0..tabs {
+                            shown.tab();
+                        }
+                        shown.press("escape");
+                        assert!(!shown.drawn(FORM), "{place}, {tabs}");
+                        assert!(shown.at_save_button(), "{place}, {tabs}");
+                        assert_eq!(shown.escapes(), 0, "{place}, {tabs}");
+                    }
+                    assert_eq!(shown.names(), [""; 0], "{place}");
+                    shown.press("escape");
+                    assert_eq!(shown.escapes(), 1, "{place}: the next one goes on");
+                }
+            }
+
+            #[gpui::test]
+            fn a_flat_curve_cannot_be_saved(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) =
+                        Shown::at_place("au-eq-save-flat", place, points(&[]), cx);
+                    let mut one = [0; BANDS];
+                    for (db, opens) in [(0, false), (1, true), (0, false), (-1, true)] {
+                        one[9] = db;
+                        shown.set_curve(of, &one);
+                        shown.click(CELL);
+                        assert_eq!(shown.drawn(FORM), opens, "{place}: {db}");
+                        if opens {
+                            shown.press("escape");
+                        }
+                    }
+                    shown.set_strip_points(of, points(&[(500.0, 0.0)]));
+                    shown.click(CELL);
+                    assert!(!shown.drawn(FORM), "{place}: a point at 0 dB");
+                    shown.set_strip_points(of, points(&[(500.0, 0.5)]));
+                    shown.click(CELL);
+                    assert!(shown.drawn(FORM), "{place}: a point off 0 dB");
+                }
+            }
+
+            #[gpui::test]
+            fn tab_goes_from_the_name_to_cancel_and_save_and_round(cx: &mut TestAppContext) {
+                let (mut shown, _) = Shown::with_curve("au-eq-save-tab", "app", cx);
+                shown.click(CELL);
+                shown.tab();
+                shown.press("space");
+                assert!(!shown.drawn(FORM), "Cancel is the second stop");
+                shown.click(CELL);
+                shown.type_name("Night");
+                shown.tab();
+                shown.tab();
+                shown.press("space");
+                assert_eq!(shown.names(), ["Night"], "Save is the third");
+            }
+
+            #[gpui::test]
+            fn the_field_starts_with_the_preset_the_curve_comes_from(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of, night, _) = Shown::with_two("au-eq-save-from", place, cx);
+                    let starts_with = |shown: &mut Shown, name: &str, why: &str| {
+                        shown.click(CELL);
+                        assert_eq!(shown.typed(), name, "{place}: {why}");
+                        shown.press("escape");
+                    };
+                    shown.set_curve(of, &CURVE);
+                    starts_with(&mut shown, "", "an own curve");
+                    shown.click("eq-chip-rock");
+                    starts_with(&mut shown, "", "a built-in preset");
+                    shown.click("eq-chip-saved-1");
+                    starts_with(&mut shown, "Night", "it plays");
+                    let target = EqTarget::of_strip(of);
+                    for band in [2, 3] {
+                        shown.section.update(shown.cx, |section, cx| {
+                            section.change_equalizer(&target, EqChange::Band(band, 6), cx)
+                        });
+                        shown.draw();
+                        starts_with(&mut shown, "Night", "an edit of it");
+                    }
+                    shown.click("eq-chip-rock");
+                    starts_with(&mut shown, "", "a built-in preset again");
+                    shown.click("eq-chip-custom");
+                    starts_with(&mut shown, "Night", "back to the edit");
+
+                    // Selected, so typing takes its place.
+                    shown.click(CELL);
+                    shown.type_name("Day");
+                    assert_eq!(shown.typed(), "Day", "{place}");
+                    shown.press("escape");
+                    shown
+                        .setup
+                        .handle
+                        .rename_preset(night.id, "Dusk", &[])
+                        .unwrap();
+                    shown.sync();
+                    starts_with(&mut shown, "Dusk", "renamed");
+                    shown.setup.handle.delete_preset(night.id).unwrap();
+                    shown.sync();
+                    starts_with(&mut shown, "", "deleted");
+                }
+            }
+
+            #[gpui::test]
+            fn the_sliders_stay_after_a_save_though_the_graph_was_asked_for(
+                cx: &mut TestAppContext,
+            ) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::with_curve("au-eq-save-view", place, cx);
+                    let target = EqTarget::of_strip(of);
+                    shown.model.update(shown.cx, |model, _| {
+                        model.eq_views.entry(target).or_default().asked = EqMode::Points;
+                    });
+                    shown.draw();
+                    assert_eq!(shown.graph(), None, "{place}");
+                    shown.click(CELL);
+                    shown.type_name("Night");
+                    shown.press("enter");
+                    assert_eq!(shown.lit(of), ["saved-1"], "{place}");
+                    assert_eq!(shown.graph(), None, "{place}");
+                    shown.click("eq-chip-custom");
+                    assert_eq!(shown.choice(of).0, Some(EqChoice::Custom), "{place}");
+                }
+            }
+
+            const QUESTION: &str = "“Night” already exists. Replace it? It changes in every app \
+                that uses it.";
+
+            #[gpui::test]
+            fn an_existing_name_is_replaced_only_by_a_second_press(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of, night, desk) =
+                        Shown::with_two("au-eq-save-again", place, cx);
+                    shown.set_curve(of, &CURVE);
+                    let before = shown.setup.handle.presets();
+                    shown.click(CELL);
+                    shown.type_name(" night ");
+                    shown.press("enter");
+                    assert_eq!(shown.note().as_deref(), Some(QUESTION), "{place}");
+                    assert_eq!(shown.setup.handle.presets(), before, "{place}");
+                    assert_eq!(shown.lit(of), ["custom"], "{place}");
+
+                    // The focus is on "Replace"; from the field Enter only asks again.
+                    shown.cx.update(|window, cx| {
+                        window.focus_prev(cx);
+                        window.focus_prev(cx);
+                    });
+                    shown.press("enter");
+                    assert_eq!(shown.note().as_deref(), Some(QUESTION), "{place}");
+                    assert_eq!(shown.setup.handle.presets(), before, "{place}");
+
+                    shown.press("enter");
+                    assert!(!shown.drawn(FORM) && shown.at_save_button(), "{place}");
+                    let presets = shown.setup.handle.presets();
+                    let now = presets.get(night.id).expect("Night").clone();
+                    assert_eq!(
+                        (now.name.as_str(), now.curve),
+                        ("Night", curve()),
+                        "{place}"
+                    );
+                    assert_eq!(presets.get(desk.id), Some(&desk), "{place}");
+                    assert_eq!(presets.list().len(), 2, "{place}");
+                    assert_eq!(shown.choice(of).0, choice(&now), "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn an_edited_preset_is_saved_again_without_typing(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of, night, _) = Shown::with_two("au-eq-save-edit", place, cx);
+                    shown.set_curve(of, &CURVE);
+                    shown.click("eq-chip-saved-1");
+                    let target = EqTarget::of_strip(of);
+                    shown.section.update(shown.cx, |section, cx| {
+                        section.change_equalizer(&target, EqChange::Band(2, 6), cx)
+                    });
+                    shown.draw();
+                    shown.click(CELL);
+                    shown.press("enter");
+                    assert_eq!(shown.typed(), "Night", "{place}: Enter takes no text");
+                    assert_eq!(shown.note().as_deref(), Some(QUESTION), "{place}");
+                    shown.press("enter");
+                    let presets = shown.setup.handle.presets();
+                    let now = presets.get(night.id).expect("Night").curve;
+                    assert_eq!(now.bands()[2], 6, "{place}");
+                    assert_eq!(shown.lit(of), ["saved-1"], "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn typing_after_the_question_saves_again(cx: &mut TestAppContext) {
+                let (mut shown, of, night, _) = Shown::with_two("au-eq-save-other", "app", cx);
+                shown.set_curve(of, &CURVE);
+                shown.click(CELL);
+                shown.type_name("Night");
+                shown.click(CONFIRM);
+                assert_eq!(shown.note().as_deref(), Some(QUESTION));
+                shown.click("eq-save-name");
+                shown.press("end");
+                shown.type_name("2");
+                assert_eq!(shown.note(), None);
+                shown.click(CONFIRM);
+                assert_eq!(shown.names(), ["Night", "Desk", "Night2"]);
+                assert_eq!(shown.setup.handle.presets().get(night.id), Some(&night));
+                assert_eq!(shown.lit(of), ["saved-3"]);
+            }
+
+            #[gpui::test]
+            fn a_question_about_a_preset_that_changed_meanwhile_replaces_no_other(
+                cx: &mut TestAppContext,
+            ) {
+                let (mut shown, of, night, _) = Shown::with_two("au-eq-save-race", "app", cx);
+                shown.set_curve(of, &CURVE);
+                shown.click(CELL);
+                shown.type_name("Night");
+                shown.press("enter");
+                let handle = shown.setup.handle.clone();
+                let dusk = handle.rename_preset(night.id, "Dusk", &[]).unwrap();
+                shown.press("enter");
+                assert_eq!(
+                    shown.names(),
+                    ["Dusk", "Desk", "Night"],
+                    "saved as a new one"
+                );
+                assert_eq!(handle.presets().get(night.id), Some(&dusk));
+            }
+
+            #[gpui::test]
+            fn one_press_does_not_both_ask_and_replace(cx: &mut TestAppContext) {
+                let (mut shown, of, ..) = Shown::with_two("au-eq-save-held", "app", cx);
+                shown.set_curve(of, &CURVE);
+                let before = shown.setup.handle.presets();
+                shown.click(CELL);
+                shown.type_name("Night");
+                shown.key_down("enter");
+                shown.wait(Duration::from_millis(500));
+                shown.key_down("enter");
+                shown.wait(30 * MS);
+                shown.press("enter");
+                assert_eq!(shown.note().as_deref(), Some(QUESTION), "Enter held");
+                assert_eq!(shown.setup.handle.presets(), before, "Enter held");
+
+                shown.press("escape");
+                shown.click(CELL);
+                shown.type_name("Night");
+                shown.click(CONFIRM);
+                let at = shown.cx.debug_bounds(CONFIRM).expect(CONFIRM).center();
+                for click_count in [2, 1] {
+                    assert_eq!(shown.setup.handle.presets(), before, "{click_count}");
+                    shown.cx.simulate_event(gpui::MouseDownEvent {
+                        position: at,
+                        button: MouseButton::Left,
+                        click_count,
+                        ..Default::default()
+                    });
+                    shown.cx.simulate_event(gpui::MouseUpEvent {
+                        position: at,
+                        button: MouseButton::Left,
+                        click_count,
+                        ..Default::default()
+                    });
+                    shown.draw();
+                }
+                assert_ne!(shown.setup.handle.presets(), before, "a click of its own");
+            }
+
+            #[gpui::test]
+            fn enter_held_after_a_save_does_not_open_the_popover_again(cx: &mut TestAppContext) {
+                let (mut shown, _) = Shown::with_curve("au-eq-save-hold", "app", cx);
+                shown.click(CELL);
+                shown.type_name("Night");
+                for _ in 0..3 {
+                    shown.key_down("enter");
+                    shown.wait(30 * MS);
+                }
+                assert_eq!(shown.names(), ["Night"]);
+                assert!(!shown.drawn(FORM) && shown.at_save_button());
+                shown.cx.simulate_event(KeyUpEvent {
+                    keystroke: Keystroke::parse("enter").unwrap(),
+                });
+                shown.press("enter");
+                assert!(shown.drawn(FORM), "a press of its own");
+            }
+
+            #[gpui::test]
+            fn a_refused_name_says_why_until_the_next_typing(cx: &mut TestAppContext) {
+                let (mut shown, of) = Shown::with_curve("au-eq-save-err", "app", cx);
+                let long = "a".repeat(MAX_NAME_CHARS + 1);
+                for (name, why) in [
+                    ("", "Type a name."),
+                    ("   ", "Type a name."),
+                    (long.as_str(), "Use at most 24 characters."),
+                    ("rock", "This name belongs to a built-in preset."),
+                    ("Bass boost", "This name belongs to a built-in preset."),
+                    ("saved", "This name belongs to a built-in preset."),
+                    ("a\u{7}b", "The name has a hidden character. Type it again."),
+                ] {
+                    shown.click(CELL);
+                    shown.section.update_in(shown.cx, |section, window, cx| {
+                        section.eq_presets.set_typed(name, window, cx)
+                    });
+                    shown.draw();
+                    shown.click(CONFIRM);
+                    assert_eq!(shown.note().as_deref(), Some(why), "{name:?}");
+                    assert_eq!(shown.names(), [""; 0], "{name:?}");
+                    assert_eq!(shown.lit(of), ["custom"], "{name:?}");
+                    // The focus is back in the field.
+                    shown.type_name("x");
+                    assert_eq!(shown.note(), None, "{name:?}");
+                    assert_eq!(shown.typed(), format!("{name}x"));
+                    shown.press("enter");
+                    shown.press("backspace");
+                    assert_eq!(shown.note(), None, "{name:?}");
+                    shown.press("escape");
+                    for preset in shown.setup.handle.presets().list() {
+                        shown.setup.handle.delete_preset(preset.id).unwrap();
+                    }
+                    shown.sync();
+                }
+                shown.click(CELL);
+                shown.type_name(&long[1..]);
+                shown.press("enter");
+                assert_eq!(shown.names(), [&long[1..]], "24 characters");
+            }
+
+            #[gpui::test]
+            fn the_thirteenth_preset_is_refused_but_one_can_be_replaced(cx: &mut TestAppContext) {
+                let (mut shown, of) = Shown::with_curve("au-eq-save-full", "app", cx);
+                for at in 1..MAX_PRESETS {
+                    shown.preset(&format!("P{at}"), NIGHT);
+                }
+                shown.click(CELL);
+                shown.type_name("Twelfth");
+                shown.press("enter");
+                assert_eq!(shown.names().len(), MAX_PRESETS);
+                shown.set_curve(of, &CURVE);
+                shown.click(CELL);
+                shown.type_name("More");
+                shown.press("enter");
+                let full = "You have 12 presets. That is the limit. Delete one to save another.";
+                assert_eq!(shown.note().as_deref(), Some(full));
+                assert_eq!(shown.names().len(), MAX_PRESETS);
+                shown.cx.simulate_keystrokes("shift-home");
+                shown.type_name("P1");
+                shown.press("enter");
+                assert_ne!(shown.note().as_deref(), Some(full));
+                shown.press("enter");
+                assert_eq!(shown.lit(of), ["saved-1"]);
+            }
+
+            #[gpui::test]
+            fn a_curve_made_flat_meanwhile_is_told_and_not_saved(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::with_curve("au-eq-save-gone", place, cx);
+                    shown.click(CELL);
+                    shown.type_name("Night");
+                    shown.set_curve(of, &[0; BANDS]);
+                    assert!(shown.drawn(FORM), "{place}: the typed name stays");
+                    shown.press("enter");
+                    let why = shown.note();
+                    assert_eq!(why.as_deref(), Some("Change the curve first"), "{place}");
+                    assert_eq!(shown.names(), [""; 0], "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn the_popover_closes_when_its_equalizer_goes_away(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::with_curve("au-eq-save-left", place, cx);
+                    shown.click(CELL);
+                    shown.type_name("Night");
+                    if of == MUSIC {
+                        shown.leave(Leaves::AppGone, of);
+                    } else {
+                        shown.setup.handle.set_master_equalizer_on(false);
+                        shown.sync();
+                    }
+                    assert!(!shown.drawn(FORM), "{place}");
+                    assert!(shown.mixer_focused(), "{place}: the keys are not lost");
+                    assert_eq!(shown.note(), None, "{place}");
+                    assert!(
+                        shown
+                            .section
+                            .read_with(shown.cx, |section, _| !section.eq_presets.open()),
+                        "{place}: it does not open again when the equalizer is back"
+                    );
+                    shown.press("enter");
+                    assert_eq!(shown.names(), [""; 0], "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn the_popover_closes_when_another_row_is_opened(cx: &mut TestAppContext) {
+                let (mut shown, _) = Shown::with_curve("au-eq-save-row", "app", cx);
+                shown.click(CELL);
+                shown.type_name("Night");
+                shown.open(Some(ExtraRow::MasterEqualizer));
+                assert!(!shown.drawn(FORM));
+                shown.open(Some(row_of(MUSIC)));
+                assert!(!shown.drawn(FORM), "and stays closed");
+            }
+
+            #[gpui::test]
+            fn the_cell_is_as_wide_as_the_chips_open_or_not(cx: &mut TestAppContext) {
+                for (name, width) in [("au-eq-save-w", WIDE), ("au-eq-save-n", NARROW)] {
+                    let mut shown = Shown::new(name, width, cx);
+                    for (curve, open) in [([0; BANDS], false), (CURVE, false), (CURVE, true)] {
+                        shown.set_curve(MUSIC, &curve);
+                        if open {
+                            shown.click(CELL);
+                        }
+                        assert_eq!(shown.drawn(FORM), open);
+                        let cell = shown.cx.debug_bounds(CELL).expect("the cell");
+                        let reset = shown.cx.debug_bounds(RESET).expect("a neighbour");
+                        let wider = f32::from(cell.size.width - reset.size.width);
+                        assert!(wider.abs() <= 0.5, "{width}, {open}: {wider}");
+                        assert_eq!(cell.size.height, reset.size.height, "{width}, {open}");
                     }
                 }
             }

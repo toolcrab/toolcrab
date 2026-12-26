@@ -1158,7 +1158,7 @@ fn rect(left: f32, top: f32, width: f32, height: f32) -> Bounds<Pixels> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -3582,7 +3582,7 @@ mod tests {
     }
 
     /// The estimated width of `text` in `size`: a few percent more than in the system font.
-    fn width(text: &str, size: f32) -> f32 {
+    pub(in crate::ui) fn width(text: &str, size: f32) -> f32 {
         let em = |c: char| match c {
             '\u{3000}'.. => 1.0,
             _ if " .,'ijlftrI1".contains(c) => 0.33,

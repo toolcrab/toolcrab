@@ -1371,6 +1371,23 @@ audio:
     reset: "Zurücksetzen"
     reset_tooltip: "Alle Bänder auf 0 dB setzen"
     reset_points_tooltip: "Alle Punkte entfernen"
+    # The user's own presets.
+    presets:
+      save: "Preset sichern"
+      save_tooltip: "Diese Kurve als eigenes Preset sichern"
+      save_flat_tooltip: "Ändere zuerst die Kurve"
+      name: "Name des Presets"
+      save_button: "Sichern"
+      cancel: "Abbrechen"
+      replace: "Ersetzen"
+      replace_question: "„%{name}“ gibt es schon. Ersetzen? Es ändert sich in jeder App, die es nutzt."
+      empty: "Gib einen Namen ein."
+      too_long: "Höchstens %{count} Zeichen."
+      control: "Der Name enthält ein unsichtbares Zeichen. Gib ihn neu ein."
+      taken: "Du hast schon ein Preset mit diesem Namen."
+      reserved: "Dieser Name gehört zu einem eingebauten Preset."
+      full: "Du hast %{count} Presets. Mehr geht nicht. Lösche eines, um ein neues zu sichern."
+      gone: "Dieses Preset gibt es nicht mehr."
   processing:
     master_flat: "Der Master-Equalizer ist linear. Er ändert nichts."
     master_plays: "Apps ohne eigenen Equalizer spielen über diesen. Kurze Verzögerung oder Knistern möglich."

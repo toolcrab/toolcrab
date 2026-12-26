@@ -6,6 +6,7 @@
 
 pub mod contract;
 pub mod eq_mode;
+mod eq_presets;
 mod eq_row;
 pub mod graph;
 pub mod graph_view;
@@ -678,6 +679,8 @@ struct KeyGuard {
     until: Option<Instant>,
     /// The key that went down last is late.
     blocks: bool,
+    /// The held key that has done its work; its repeats must not press what has the focus now.
+    spent: Option<String>,
 }
 
 impl KeyGuard {
@@ -691,6 +694,18 @@ impl KeyGuard {
             self.late.remove(key);
         }
         self.blocks = self.late.contains(key);
+        if !repeats {
+            self.spent = None;
+        }
+    }
+
+    /// `key`, if it is held, has done its work.
+    fn spend(&mut self, key: &str) {
+        self.spent = self.down.contains_key(key).then(|| key.to_string());
+    }
+
+    fn is_spent(&self, key: &str) -> bool {
+        self.spent.as_deref() == Some(key)
     }
 
     fn key_up(&mut self, key: &str) {
@@ -740,6 +755,7 @@ pub struct MixerSection {
     _eq_events: Vec<Subscription>,
     /// The graph of the open equalizer row, while that shows points.
     eq_graph: Option<eq_row::EqGraph>,
+    eq_presets: eq_presets::EqPresets,
     selected: Option<String>,
     focus: FocusHandle,
     _focus_lost: Subscription,
@@ -825,7 +841,12 @@ impl MixerSection {
             let _ = section.update(cx, |this, cx| {
                 if this.focus.contains_focused(window, cx) {
                     let now = cx.background_executor().now();
-                    this.key_guard.key_down(&event.keystroke.key, now);
+                    let key = &event.keystroke.key;
+                    this.key_guard.key_down(key, now);
+                    if this.key_guard.is_spent(key) && this.eq_presets.focus_moved_by_enter(window)
+                    {
+                        cx.stop_propagation();
+                    }
                 }
             });
         });
@@ -835,6 +856,7 @@ impl MixerSection {
             eq_dragging: None,
             _eq_events: eq_events,
             eq_graph: None,
+            eq_presets: eq_presets::EqPresets::new(window, cx),
             master,
             device_levels: BTreeMap::new(),
             balance_slider,
@@ -1279,6 +1301,10 @@ impl MixerSection {
         if !matches!(change, EqChange::Points(_)) {
             self.forget_sent_points();
         }
+        if !matches!(change, EqChange::Pick(_)) {
+            self.model
+                .update(cx, |model, _| model.note_eq_origin(target));
+        }
         let handle = self.model.read(cx).handle.clone();
         let result = match target {
             EqTarget::Master => match change {
@@ -1340,7 +1366,10 @@ impl MixerSection {
             equalizer_row(
                 (id, model.equalizer_name(target)?),
                 (&shown, mode, &model.presets),
-                self.render_eq_switch(target, mode, cx),
+                (
+                    self.render_eq_switch(target, mode, cx),
+                    self.render_preset_cells(target, &shown, cx),
+                ),
                 body,
                 width,
                 move |chip, cx| {
@@ -1729,6 +1758,7 @@ impl Render for MixerSection {
         self.sync_balance_sliders(window, cx);
         self.sync_eq_sliders(window, cx);
         self.sync_eq_graph(window, cx);
+        self.sync_eq_presets(cx);
         self.sync_master_sliders(window, cx);
         let strips = self.strips(cx);
         if strips {
@@ -2096,8 +2126,8 @@ fn eq_chip(chip: EqChip, on: bool, presets: &Presets) -> Button {
         .border_1()
         .selected(on)
         .toggled(on)
-        .when_some(chip.tooltip(presets), |this, tooltip| {
-            this.tooltip(toolcrab_ui::tooltip::text(tooltip))
+        .when_some(chip.description(), |this, description| {
+            this.tooltip(toolcrab_ui::tooltip::text(description))
         });
     if on {
         button.primary()
@@ -2107,13 +2137,13 @@ fn eq_chip(chip: EqChip, on: bool, presets: &Presets) -> Button {
 }
 
 /// An equalizer row: the `switch` line; the chips of `shown` in its mode with the user's
-/// `presets` (a click calls `on_pick`) and "Reset" (calls `on_reset`) on as many lines as a mixer
+/// `presets` (a click calls `on_pick`), the `preset_cells` and "Reset" (calls `on_reset`) on as many lines as a mixer
 /// `width` points wide needs (`logic::equalizer_lines`); under them `body`, the band sliders or
 /// the graph. `name` tells a screen reader whose equalizer the controls inside belong to.
 fn equalizer_row(
     (id, name): (String, String),
     (shown, mode, presets): (&EqShown, EqMode, &Presets),
-    switch: impl IntoElement,
+    (switch, preset_cells): (impl IntoElement, Vec<gpui::AnyElement>),
     body: gpui::AnyElement,
     width: f32,
     on_pick: impl Fn(EqChip, &mut App) + 'static,
@@ -2124,8 +2154,16 @@ fn equalizer_row(
     let chips = shown.chips(mode, presets).into_iter().map(|(chip, on)| {
         let on_pick = on_pick.clone();
         // The cell owns the width: a button's flex basis grows by its border.
-        let cell = chip_cell().debug_selector(move || format!("eq-chip-{}", chip.id()));
+        let cell = chip_cell()
+            .debug_selector(move || format!("eq-chip-{}", chip.id()))
+            .id(SharedString::from(format!("eq-cell-{}", chip.id())))
+            .when_some(chip.name_tooltip(presets), |cell, name| {
+                cell.tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(&name)).build(window, cx)
+                })
+            });
         cell.child(eq_chip(chip, on, presets).on_click(move |_, _, cx| on_pick(chip, cx)))
+            .into_any_element()
     });
     let reset = chip_cell().child(
         Button::new("eq-reset")
@@ -2142,7 +2180,10 @@ fn equalizer_row(
             }))
             .on_click(move |_, window, cx| on_reset(window, cx)),
     );
-    let mut cells = chips.chain([reset]).peekable();
+    let mut cells = chips
+        .chain(preset_cells)
+        .chain([reset.into_any_element()])
+        .peekable();
     let lines = std::iter::from_fn(move || {
         cells.peek()?;
         let line: Vec<_> = cells.by_ref().take(per_line).collect();
@@ -3675,7 +3716,7 @@ mod tests {
                 PRESSED_CHIPS.take();
                 drawn_at(&model, presentation, 548.0, &[], cx);
                 let reported = PRESSED_CHIPS.take();
-                let cells = logic::app_eq_cells(0) - 1;
+                let cells = logic::app_eq_cells(0) - 2;
                 assert!(reported.len() >= cells, "{presentation:?} {own:?}");
                 for row in reported.chunks(cells) {
                     let pressed = row.iter().filter(|(_, on)| *on);
@@ -3712,7 +3753,7 @@ mod tests {
                 PRESSED_CHIPS.take();
                 drawn_at(&model, presentation, 548.0, &[], cx);
                 let reported = PRESSED_CHIPS.take();
-                let chips = logic::app_eq_cells(2) - 1;
+                let chips = logic::app_eq_cells(2) - 2;
                 assert!(reported.len() >= chips, "{presentation:?} {wanted}");
                 for row in reported.chunks(chips) {
                     let pressed = row.iter().filter(|(_, on)| *on);
@@ -3735,7 +3776,7 @@ mod tests {
                 Presentation::Popover,
                 MixerLayout::Rows,
                 308.0,
-                [0.0, 4.0],
+                [1.0, 4.0],
                 [0.0, 4.0],
             ),
             (
@@ -3743,21 +3784,21 @@ mod tests {
                 MixerLayout::Rows,
                 548.0,
                 [0.0, 2.0],
-                [1.0, 3.0],
+                [0.0, 2.0],
             ),
             (
                 Presentation::Window,
                 MixerLayout::Rows,
                 548.0,
                 [0.0, 2.0],
-                [1.0, 3.0],
+                [0.0, 2.0],
             ),
             (
                 Presentation::Window,
                 MixerLayout::Strips,
                 548.0,
                 [0.0, 2.0],
-                [1.0, 3.0],
+                [0.0, 2.0],
             ),
             (
                 Presentation::Window,
@@ -3787,7 +3828,7 @@ mod tests {
                             model.extra_open = Some(open.clone());
                             let view = EqView {
                                 asked,
-                                sliders: None,
+                                ..Default::default()
                             };
                             model.eq_views.insert(EqTarget::of_strip(strip), view);
                             model.set_strip_selected(Some(strip.into()), cx);

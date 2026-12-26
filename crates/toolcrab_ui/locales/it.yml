@@ -1407,6 +1407,23 @@ audio:
     reset: "Ripristina"
     reset_tooltip: "Porta tutte le bande a 0 dB"
     reset_points_tooltip: "Rimuovi tutti i punti"
+    # The user's own presets.
+    presets:
+      save: "Salva preset"
+      save_tooltip: "Salva questa curva come preset personale"
+      save_flat_tooltip: "Prima cambia la curva"
+      name: "Nome del preset"
+      save_button: "Salva"
+      cancel: "Annulla"
+      replace: "Sostituisci"
+      replace_question: "“%{name}” esiste già. Sostituirlo? Cambia in tutte le app che lo usano."
+      empty: "Scrivi un nome."
+      too_long: "Usa al massimo %{count} caratteri."
+      control: "Il nome contiene un carattere invisibile. Scrivilo di nuovo."
+      taken: "Hai già un preset con questo nome."
+      reserved: "Questo nome è di un preset integrato."
+      full: "Hai %{count} preset. È il massimo. Eliminane uno per salvarne un altro."
+      gone: "Questo preset non esiste più."
   processing:
     master_flat: "L'equalizzatore generale è neutro. Non cambia nulla."
     master_plays: "Le app senza un proprio equalizzatore usano questo. Possibili un breve ritardo o crepitii."

@@ -1392,6 +1392,23 @@ audio:
     reset: "Reset"
     reset_tooltip: "Set every band to 0 dB"
     reset_points_tooltip: "Remove every point"
+    # The user's own presets.
+    presets:
+      save: "Save preset"
+      save_tooltip: "Save this curve as your own preset"
+      save_flat_tooltip: "Change the curve first"
+      name: "Preset name"
+      save_button: "Save"
+      cancel: "Cancel"
+      replace: "Replace"
+      replace_question: "“%{name}” already exists. Replace it? It changes in every app that uses it."
+      empty: "Type a name."
+      too_long: "Use at most %{count} characters."
+      control: "The name has a hidden character. Type it again."
+      taken: "You already have a preset with this name."
+      reserved: "This name belongs to a built-in preset."
+      full: "You have %{count} presets. That is the limit. Delete one to save another."
+      gone: "This preset does not exist any more."
   processing:
     master_flat: "The master equalizer is flat. It changes nothing."
     master_plays: "Apps without their own equalizer play through this one. A short delay or crackle is possible."

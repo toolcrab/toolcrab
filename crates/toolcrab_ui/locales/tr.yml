@@ -1371,6 +1371,23 @@ audio:
     reset: "Sıfırla"
     reset_tooltip: "Tüm bantları 0 dB yap"
     reset_points_tooltip: "Tüm noktaları kaldır"
+    # The user's own presets.
+    presets:
+      save: "Kaydet"
+      save_tooltip: "Bu eğriyi kendi ön ayarınız olarak kaydedin"
+      save_flat_tooltip: "Önce eğriyi değiştirin"
+      name: "Ön ayar adı"
+      save_button: "Kaydet"
+      cancel: "İptal"
+      replace: "Değiştir"
+      replace_question: "“%{name}” zaten var. Değiştirilsin mi? Onu kullanan her uygulamada değişir."
+      empty: "Bir ad yazın."
+      too_long: "En çok %{count} karakter kullanın."
+      control: "Adda görünmeyen bir karakter var. Yeniden yazın."
+      taken: "Bu adda bir ön ayarınız zaten var."
+      reserved: "Bu ad yerleşik bir ön ayara ait."
+      full: "%{count} ön ayarınız var. Sınır bu. Yenisini kaydetmek için birini silin."
+      gone: "Bu ön ayar artık yok."
   processing:
     master_flat: "Ana ekolayzer düz. Hiçbir şeyi değiştirmez."
     master_plays: "Kendi ekolayzeri olmayan uygulamalar bunu kullanır. Kısa bir gecikme veya çıtırtı olabilir."
