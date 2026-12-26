@@ -311,6 +311,45 @@ fn another_text_model_takes_over_the_download() {
 }
 
 #[test]
+fn a_text_model_shows_as_downloading_while_the_stalled_one_before_it_stops() {
+    let rig = Rig::started("switch-stalled", &[]);
+    let waiting = ModelState::Downloading {
+        done: 0,
+        total: text_model(E2B).file.bytes,
+    };
+    for cancelled in [true, false] {
+        let (free, stall) = mpsc::channel();
+        rig.queue(Step::Stall(stall));
+        rig.service.download(B12).unwrap();
+        rig.until("the stall", || rig.state(B12) == half(B12));
+        rig.service.download(E2B).unwrap();
+        assert_eq!(rig.state(B12), ModelState::Missing, "stopped");
+        assert_eq!(rig.state(E2B), waiting);
+        for kind in [B12, E2B] {
+            assert_eq!(rig.service.delete(kind), Err(Refused::Downloading));
+        }
+        assert_eq!(rig.service.delete(E4B), Ok(false), "no part in it");
+        if cancelled {
+            rig.service.cancel();
+            assert_eq!(rig.state(E2B), ModelState::Missing);
+            assert_eq!(rig.service.delete(E2B), Ok(false), "waits no more");
+        }
+        rig.queue(Step::Install);
+        free.send(()).unwrap();
+        if cancelled {
+            rig.until("the end of the stall", || !rig.downloading());
+            assert_eq!(rig.left(), 1, "nothing followed");
+            lock(&rig.fetch.0).pop();
+        } else {
+            rig.until("the second", || rig.state(E2B) == ModelState::Ready);
+            assert_eq!(rig.left(), 0);
+        }
+        assert_eq!(rig.file(E2B).exists(), !cancelled);
+        assert!(!rig.file(B12).exists());
+    }
+}
+
+#[test]
 fn a_failed_text_download_marks_only_its_model_and_a_retry_clears_it() {
     let rig = Rig::started("fail", &[]);
     rig.queue(Step::Fail(DownloadError::Http(404)));

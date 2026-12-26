@@ -366,9 +366,9 @@ impl TextService {
     }
 
     /// Deletes the file of `kind`, the chosen one too, after taking it out of memory (waits for
-    /// an answer that runs); `false` when it was not there. Refused while it downloads, and as
-    /// `Stopped` when the service was stopped (and maybe started again) during the wait. A
-    /// `Refused::Failed` stays in `TextModels::delete_error`.
+    /// an answer that runs); `false` when it was not there. Refused while it downloads or waits
+    /// to, and as `Stopped` when the service was stopped (and maybe started again) during the
+    /// wait. A `Refused::Failed` stays in `TextModels::delete_error`.
     pub fn delete(&self, kind: ModelKind) -> Result<bool, Refused> {
         let (holder, dir, cleared) = {
             let mut state = lock(&self.0.state);
@@ -398,7 +398,7 @@ impl TextService {
                 result = Err(Refused::Stopped);
                 return;
             };
-            result = if downloads.running() == Some(model.id) {
+            result = if downloads.holds(model.id) {
                 Err(Refused::Downloading)
             } else {
                 set::remove(&started.dir, &[model.fetch_file()])

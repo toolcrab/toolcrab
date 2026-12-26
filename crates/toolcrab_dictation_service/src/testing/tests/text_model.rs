@@ -141,7 +141,9 @@ fn another_text_model_takes_over_the_download() {
     wait_for("the first", || state(&handle, B12) == downloading(B12, 0));
     handle.text_model_download(E2B).unwrap();
     assert_eq!(state(&handle, B12), ModelState::Missing, "stopped");
-    wait_for("the second", || state(&handle, E2B) == downloading(E2B, 0));
+    assert_eq!(state(&handle, E2B), downloading(E2B, 0), "at once");
+    wait_for("the second", || lock(&rig.fetch.fetched).len() == 2);
+    assert_eq!(state(&handle, E2B), downloading(E2B, 0));
     rig.fetch.hold.store(false, Ordering::SeqCst);
     wait_for("its end", || state(&handle, E2B) == ModelState::Ready);
     assert_eq!(state(&handle, B12), ModelState::Missing);

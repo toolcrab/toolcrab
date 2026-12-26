@@ -96,7 +96,8 @@ pub fn remove(dir: &Path, files: &[File]) -> io::Result<bool> {
 pub enum ModelState {
     #[default]
     Missing,
-    /// Bytes of the whole set together.
+    /// Bytes of the whole set together; none done while it waits for another model's download
+    /// to stop.
     Downloading {
         done: u64,
         total: u64,
@@ -167,8 +168,9 @@ pub enum Report {
 struct Download {
     id: &'static str,
     cancel: Arc<AtomicBool>,
-    /// The model to download once the thread reports, after a cancel it may already have taken.
-    again: Option<&'static str>,
+    /// The model to download once the thread reports, after a cancel it may already have taken,
+    /// and the bytes of its set.
+    again: Option<(&'static str, u64)>,
     done: u64,
     total: u64,
 }
@@ -187,9 +189,16 @@ impl Downloads {
         self.current.as_ref().map(|d| d.id)
     }
 
+    /// Whether model `id` is the `running` one or the one that follows it.
+    pub fn holds(&self, id: &str) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|d| d.id == id || d.again.is_some_and(|(next, _)| next == id))
+    }
+
     /// Downloads `files` of model `id` into `dir` (`download_set`), sending each `Report` to
-    /// `report`. While another model downloads, that one stops and `id` follows; while `id`
-    /// itself stops, it goes on.
+    /// `report`. While another model downloads, that one stops and `id` follows, `Downloading`
+    /// from now on; while `id` itself stops, it goes on.
     pub fn start(
         &mut self,
         id: &'static str,
@@ -198,18 +207,18 @@ impl Downloads {
         fetch: Arc<dyn Fetch>,
         report: impl Fn(Report) + Send + 'static,
     ) {
+        let total: u64 = files.iter().map(|file| file.bytes).sum();
         if let Some(download) = &mut self.current {
             // The running thread may or may not have taken the cancel: if it did, `again`
             // starts the next download when it reports.
             if download.id != id {
                 download.cancel.store(true, Ordering::Relaxed);
-                download.again = Some(id);
+                download.again = Some((id, total));
             } else if download.cancel.swap(false, Ordering::Relaxed) {
-                download.again = Some(id);
+                download.again = Some((id, total));
             }
             return;
         }
-        let total: u64 = files.iter().map(|file| file.bytes).sum();
         let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = cancel.clone();
         let spawned = std::thread::Builder::new()
@@ -244,7 +253,8 @@ impl Downloads {
         };
     }
 
-    /// Stops the download; the part kept on disk lets the next one resume.
+    /// Stops the download and drops the one that was to follow; the part kept on disk lets the
+    /// next one resume. However the thread ends after this, it is no failure.
     pub fn cancel(&mut self) {
         if let Some(download) = &mut self.current {
             download.cancel.store(true, Ordering::Relaxed);
@@ -270,17 +280,18 @@ impl Downloads {
     /// The `Report::Finished` of the download's thread; the model to download next, if any.
     pub fn finished(&mut self, result: Result<(), DownloadError>) -> Option<&'static str> {
         let ended = self.current.take()?;
+        // A read or a connect that hangs hears no cancel and ends with its own error later.
+        let stopped = ended.cancel.load(Ordering::Relaxed) || ended.again.is_some();
+        self.failure = None;
         match &result {
             Ok(()) => log::info!("model {}: downloaded, {} bytes", ended.id, ended.total),
-            Err(DownloadError::Cancelled) => log::info!("model {}: download stopped", ended.id),
-            Err(error) => log::warn!("model {}: download failed: {error}", ended.id),
+            Err(error) if stopped => log::info!("model {}: download stopped: {error}", ended.id),
+            Err(error) => {
+                log::warn!("model {}: download failed: {error}", ended.id);
+                self.failure = DownloadFailure::of(error).map(|why| (ended.id, why));
+            }
         }
-        self.failure = result
-            .err()
-            .as_ref()
-            .and_then(DownloadFailure::of)
-            .map(|why| (ended.id, why));
-        ended.again
+        ended.again.map(|(id, _)| id)
     }
 
     /// The state of model `id`, `ready` when its files are there.
@@ -290,6 +301,13 @@ impl Downloads {
             Some(d) if d.id == id && !d.cancel.load(Ordering::Relaxed) => ModelState::Downloading {
                 done: d.done,
                 total: d.total,
+            },
+            Some(Download {
+                again: Some((next, total)),
+                ..
+            }) if *next == id => ModelState::Downloading {
+                done: 0,
+                total: *total,
             },
             _ => match &self.failure {
                 Some((failed, why)) if *failed == id => ModelState::Failed(why.clone()),
@@ -795,6 +813,15 @@ mod tests {
                 }
             }
         }
+
+        /// Hands `result` to `downloads` as the thread's end, once the thread has ended.
+        fn end_as(&mut self, result: Result<(), DownloadError>) -> Option<&'static str> {
+            while !matches!(
+                self.rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+                Report::Finished(_)
+            ) {}
+            self.downloads.finished(result)
+        }
     }
 
     const TOTAL: u64 = (A_LEN + B_LEN) as u64;
@@ -870,12 +897,59 @@ mod tests {
     fn another_model_stops_the_running_one_and_follows_it() {
         let mut rig = Rig::new();
         rig.start("m");
+        rig.files.truncate(1);
+        assert!(rig.downloads.holds("m") && !rig.downloads.holds("n"));
         rig.start("n");
         assert_eq!(rig.downloads.running(), Some("m"), "one at a time");
+        assert!(rig.downloads.holds("m") && rig.downloads.holds("n"));
+        assert!(!rig.downloads.holds("other"));
         assert_eq!(rig.downloads.state("m", false), ModelState::Missing);
+        let waiting = ModelState::Downloading {
+            done: 0,
+            total: A_LEN as u64,
+        };
+        assert_eq!(rig.downloads.state("n", false), waiting);
+        assert_eq!(rig.downloads.state("n", true), ModelState::Ready);
+        assert_eq!(rig.downloads.state("other", false), ModelState::Missing);
+        rig.downloads.progress(5, TOTAL);
+        assert_eq!(
+            rig.downloads.state("n", false),
+            waiting,
+            "the progress of \"m\" is not its own"
+        );
         assert_eq!(rig.until_finished(), Some("n"));
+        assert!(!rig.downloads.holds("m"));
         rig.start("n");
         assert_eq!(rig.downloads.running(), Some("n"));
+        assert_eq!(rig.downloads.state("n", false), waiting, "started");
+        rig.gate.release.store(true, Ordering::SeqCst);
+        assert_eq!(rig.until_finished(), None);
+        assert_eq!(rig.downloads.state("m", false), ModelState::Missing);
+    }
+
+    #[test]
+    fn only_the_last_model_asked_for_waits() {
+        let mut rig = Rig::new();
+        let coming = ModelState::Downloading {
+            done: 0,
+            total: TOTAL,
+        };
+        let shown = |rig: &Rig| ["m", "n", "o"].map(|id| rig.downloads.state(id, false));
+        rig.start("m");
+        rig.start("n");
+        rig.start("o");
+        assert_eq!(
+            shown(&rig),
+            [ModelState::Missing, ModelState::Missing, coming.clone()]
+        );
+        rig.start("m");
+        assert_eq!(
+            shown(&rig),
+            [coming, ModelState::Missing, ModelState::Missing],
+            "back to the running one"
+        );
+        rig.gate.release.store(true, Ordering::SeqCst);
+        assert_eq!(rig.until_finished(), Some("m"));
     }
 
     #[test]
@@ -884,7 +958,238 @@ mod tests {
         rig.start("m");
         rig.start("n");
         rig.downloads.cancel();
+        assert_eq!(rig.downloads.state("n", false), ModelState::Missing);
+        assert!(!rig.downloads.holds("n"));
         assert_eq!(rig.until_finished(), None);
+        assert_eq!(rig.downloads.state("n", false), ModelState::Missing);
+        assert_eq!(rig.downloads.running(), None);
+        assert_eq!(
+            *rig.gate.fetched.lock().unwrap(),
+            [A_URL],
+            "only \"m\" was asked for"
+        );
+    }
+
+    /// Where a `Stalling` server hangs.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Hang {
+        Connect,
+        Read,
+    }
+
+    /// Hangs once, deaf to a cancel: tells `reached`, waits for `free`, then breaks or goes on.
+    struct Stalling {
+        hang: Hang,
+        breaks: bool,
+        data: Vec<u8>,
+        reached: mpsc::Sender<()>,
+        free: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    struct StallingBody {
+        data: io::Cursor<Vec<u8>>,
+        breaks: bool,
+        reached: mpsc::Sender<()>,
+        free: Option<mpsc::Receiver<()>>,
+    }
+
+    /// The bytes a `Hang::Read` serves before it hangs.
+    const BEFORE: usize = 100;
+
+    impl Read for StallingBody {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.free.is_some() && self.data.position() == 0 {
+                return self.data.read(&mut buf[..BEFORE]);
+            }
+            if let Some(free) = self.free.take() {
+                self.reached.send(()).unwrap();
+                free.recv().unwrap();
+                if self.breaks {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+            }
+            self.data.read(buf)
+        }
+    }
+
+    impl Http for Stalling {
+        fn get(&self, _: &str, _: Option<u64>) -> Result<Response, String> {
+            let mut free = self.free.lock().unwrap().take();
+            if self.hang == Hang::Connect {
+                self.reached.send(()).unwrap();
+                free.take().unwrap().recv().unwrap();
+                if self.breaks {
+                    return Err("no route".into());
+                }
+            }
+            Ok(Response {
+                status: 200,
+                range_start: None,
+                total: Some(self.data.len() as u64),
+                body: Box::new(StallingBody {
+                    data: io::Cursor::new(self.data.clone()),
+                    breaks: self.breaks,
+                    reached: self.reached.clone(),
+                    free,
+                }),
+            })
+        }
+
+        fn get_text(&self, _: &str, _: Option<&str>) -> Result<TextResponse, String> {
+            unreachable!("a download asks for no text")
+        }
+    }
+
+    /// Downloads the first file through a server that hangs, calls `meanwhile` during the hang,
+    /// and hands over the thread's end: what it was, what `finished` returned, and the downloads.
+    fn hung(
+        dir: &TempDir,
+        hang: Hang,
+        breaks: bool,
+        meanwhile: impl FnOnce(&mut Downloads),
+    ) -> (String, Option<&'static str>, Downloads) {
+        let set = Set::new();
+        let (reached, at_hang) = mpsc::channel();
+        let (go, free) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let server = Stalling {
+            hang,
+            breaks,
+            data: set.a.clone(),
+            reached,
+            free: Mutex::new(Some(free)),
+        };
+        let mut downloads = Downloads::default();
+        downloads.start(
+            "m",
+            vec![set.a()],
+            dir.0.clone(),
+            Arc::new(HttpFetch(server)),
+            move |report| tx.send(report).unwrap(),
+        );
+        at_hang.recv_timeout(Duration::from_secs(10)).unwrap();
+        meanwhile(&mut downloads);
+        go.send(()).unwrap();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Report::Progress { done, total } => downloads.progress(done, total),
+                Report::Finished(result) => {
+                    let end = format!("{result:?}");
+                    let next = downloads.finished(result);
+                    return (end, next, downloads);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hang_that_breaks_after_a_cancel_is_no_failure_and_without_one_it_is() {
+        for hang in [Hang::Connect, Hang::Read] {
+            let dir = TempDir::new("set-hang-breaks");
+            let (end, next, downloads) = hung(&dir, hang, true, Downloads::cancel);
+            assert!(end.contains("Network"), "{hang:?}: the late error, {end}");
+            assert_eq!(next, None);
+            assert_eq!(downloads.running(), None);
+            assert_eq!(
+                downloads.state("m", false),
+                ModelState::Missing,
+                "{hang:?}: cancelled"
+            );
+
+            let dir = TempDir::new("set-hang-fails");
+            let (_, _, downloads) = hung(&dir, hang, true, |_| {});
+            assert!(
+                matches!(
+                    downloads.state("m", false),
+                    ModelState::Failed(DownloadFailure {
+                        cause: FailureCause::Network,
+                        ..
+                    })
+                ),
+                "{hang:?}: not cancelled"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hang_that_breaks_after_a_switch_fails_neither_model() {
+        let dir = TempDir::new("set-hang-switch");
+        let (end, next, downloads) = hung(&dir, Hang::Read, true, |downloads| {
+            downloads.start(
+                "n",
+                vec![Set::new().b()],
+                PathBuf::new(),
+                Arc::new(Arc::<Gate>::default()),
+                |_| {},
+            );
+        });
+        assert!(end.contains("Network"), "{end}");
+        assert_eq!(next, Some("n"));
+        for id in ["m", "n"] {
+            assert_eq!(downloads.state(id, false), ModelState::Missing, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_hang_that_goes_on_installs_nothing() {
+        for hang in [Hang::Connect, Hang::Read] {
+            let dir = TempDir::new("set-hang-goes-on");
+            let files = [Set::new().a()];
+            let (end, _, downloads) = hung(&dir, hang, false, Downloads::cancel);
+            assert!(end.contains("Cancelled"), "{hang:?}: {end}");
+            assert!(!present(&dir.0, &files));
+            assert_eq!(downloads.state("m", false), ModelState::Missing);
+
+            let (end, _, downloads) = hung(&dir, hang, false, |_| {});
+            assert!(end.starts_with("Ok"), "{hang:?}: {end}");
+            let there = present(&dir.0, &files);
+            assert_eq!(downloads.state("m", there), ModelState::Ready);
+        }
+    }
+
+    /// The thread has ended, but its owner hears the cancel before the report.
+    #[test]
+    fn a_cancel_before_the_end_is_heard_wins_over_any_error_but_not_over_the_files() {
+        let errors = [
+            DownloadError::Network("timed out".into()),
+            DownloadError::Http(503),
+            DownloadError::Disk(ErrorKind::StorageFull.into()),
+            DownloadError::Corrupt,
+        ];
+        for error in errors {
+            let name = format!("{error:?}");
+            let mut rig = Rig::new();
+            rig.start("m");
+            rig.downloads.cancel();
+            assert_eq!(rig.end_as(Err(error)), None);
+            assert_eq!(
+                rig.downloads.state("m", false),
+                ModelState::Missing,
+                "{name}"
+            );
+        }
+        let mut rig = Rig::new();
+        rig.start("m");
+        rig.downloads.cancel();
+        assert_eq!(rig.end_as(Ok(())), None);
+        assert_eq!(rig.downloads.state("m", true), ModelState::Ready);
+        assert_eq!(rig.downloads.state("m", false), ModelState::Missing);
+    }
+
+    #[test]
+    fn a_download_after_a_cancelled_one_can_fail() {
+        let mut rig = Rig::new();
+        rig.start("m");
+        rig.downloads.cancel();
+        assert_eq!(rig.until_finished(), None);
+        *rig.gate.fail.lock().unwrap() = Some(DownloadError::Http(404));
+        rig.gate.release.store(true, Ordering::SeqCst);
+        rig.start("m");
+        assert_eq!(rig.until_finished(), None);
+        assert!(matches!(
+            rig.downloads.state("m", false),
+            ModelState::Failed(_)
+        ));
     }
 
     #[test]
@@ -906,6 +1211,18 @@ mod tests {
             Some("m"),
             "once more, in case the thread took the cancel"
         );
+    }
+
+    #[test]
+    fn a_late_error_of_a_download_that_goes_on_is_no_failure() {
+        let mut rig = Rig::new();
+        rig.start("m");
+        rig.downloads.cancel();
+        rig.start("m");
+        rig.gate.release.store(true, Ordering::SeqCst);
+        let late = Err(DownloadError::Network("timed out".into()));
+        assert_eq!(rig.end_as(late), Some("m"));
+        assert_eq!(rig.downloads.state("m", false), ModelState::Missing);
     }
 
     #[test]
