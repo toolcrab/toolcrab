@@ -2051,4 +2051,86 @@ mod tests {
         assert_eq!(shown.graph(), Some(before.curve()));
         assert!(shown.drawn(TO_SLIDERS), "the panel stays");
     }
+
+    /// Where a graph stands: an app's row, the master's row, an app's strip.
+    const PLACES: [&str; 3] = ["app", "master", "strip"];
+
+    impl Shown<'_> {
+        /// The graph of `set` at `place`, with Music at 40 % as the row or strip the mixer's keys
+        /// act on; and the strip key of the equalizer (`choice`).
+        fn at_place<'a>(
+            name: &str,
+            place: &str,
+            set: EqPoints,
+            cx: &'a mut TestAppContext,
+        ) -> (Shown<'a>, &'static str) {
+            let name = format!("{name}-{place}");
+            let (mut shown, of) = match place {
+                "app" => (Shown::new(&name, WIDE, cx), MUSIC),
+                "master" => (Shown::master(&name, WIDE, cx), logic::SPEAKERS_STRIP),
+                _ => (Shown::strip(&name, WIDE, MUSIC, cx), MUSIC),
+            };
+            shown.setup.handle.set_volume(MUSIC, 40).unwrap();
+            shown.set_strip_points(of, set);
+            shown.section.update(shown.cx, |section, cx| {
+                section.selected = Some(MUSIC.into());
+                cx.notify();
+            });
+            shown.draw();
+            assert_eq!(shown.graph(), Some(set.curve()), "{place}");
+            (shown, of)
+        }
+
+        fn tab(&mut self) {
+            self.cx.update(|window, cx| window.focus_next(cx));
+            self.draw();
+        }
+    }
+
+    #[gpui::test]
+    fn backspace_in_an_equalizer_never_resets_the_volume(cx: &mut TestAppContext) {
+        for place in PLACES {
+            let before = points(&[(1000.0, 3.0)]);
+            let (mut shown, of) = Shown::at_place("au-eq-backspace", place, before, cx);
+            shown.pick(0);
+            // The stops in Tab order; a key of their own shows that the focus is there.
+            for (stop, key) in [
+                (ADD, ""),
+                (REMOVE, ""),
+                ("peak", ""),
+                (LOW_SHELF, "space"),
+                ("high shelf", ""),
+                ("width", "right"),
+            ] {
+                shown.tab();
+                let at = format!("{place}, {stop}");
+                let set = shown.choice(of).1;
+                shown.press("backspace");
+                assert_eq!(music(&shown.setup).volume, 40, "{at}");
+                assert_eq!(shown.choice(of).1, set, "{at}");
+                if key.is_empty() {
+                    continue;
+                }
+                shown.press(key);
+                let changed = shown.choice(of).1;
+                assert_ne!(changed, set, "{at} has the focus");
+                assert_eq!(music(&shown.setup).volume, 40, "{at}");
+            }
+
+            // The chips and "Reset" above the graph.
+            shown.pick(0);
+            for _ in 0..2 {
+                shown.cx.update(|window, cx| window.focus_prev(cx));
+                shown.press("backspace");
+                assert_eq!(music(&shown.setup).volume, 40, "{place}, above");
+            }
+
+            shown.section.update_in(shown.cx, |section, window, cx| {
+                window.focus(&section.focus, cx)
+            });
+            shown.draw();
+            shown.press("backspace");
+            assert_eq!(music(&shown.setup).volume, 100, "{place}: the mixer's key");
+        }
+    }
 }

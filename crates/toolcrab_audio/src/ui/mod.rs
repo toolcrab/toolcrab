@@ -58,6 +58,8 @@ use toolcrab_platform::equalizer::{BAND_HZ, BANDS, MAX_BAND_DB};
 const CONTEXT: &str = "MixerSection";
 /// The section's key context while it shows strips.
 const STRIPS_CONTEXT: &str = "MixerSection strips";
+/// The key context around an equalizer row, inside the mixer's.
+const EQUALIZER_CONTEXT: &str = "MixerEqualizer";
 /// The predicate of the arrow keys that act on rows.
 const IN_ROWS: &str = "MixerSection && !strips";
 /// The predicate of the arrow keys that act on strips.
@@ -122,6 +124,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("m", ToggleMute, context),
         KeyBinding::new("r", ResetVolume, context),
         KeyBinding::new("backspace", ResetVolume, context),
+        // There it removes points; a missed or repeated press must not reach the volume.
+        KeyBinding::new("backspace", gpui::NoAction, Some(EQUALIZER_CONTEXT)),
         KeyBinding::new("alt-shift-up", MoveRowUp, context),
         KeyBinding::new("alt-shift-down", MoveRowDown, context),
         KeyBinding::new("alt-shift-left", MoveRowUp, strips),
@@ -2017,6 +2021,7 @@ fn equalizer_row(
     v_flex()
         .debug_selector(|| "equalizer-row".into())
         .id(SharedString::from(id))
+        .key_context(EQUALIZER_CONTEXT)
         .flex_none()
         .gap_1()
         .px_1()

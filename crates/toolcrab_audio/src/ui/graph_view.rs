@@ -629,16 +629,10 @@ impl GraphView {
     /// The controls under the graph, `CONTROL_LINES` lines; on each, those that are always there
     /// come first.
     fn controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let empty = self.curve.bands.iter().all(Option::is_none);
         let line = || h_flex().h(px(BALANCE_ROW_HEIGHT)).flex_none().gap_1();
         v_flex()
             .flex_none()
             .gap_1()
-            // Backspace held until the last point is gone must not go on to reset the volume.
-            .when(empty, |this| {
-                this.key_context(POINT_CONTEXT)
-                    .on_action(|_: &RemovePoint, _, _| {})
-            })
             .child(
                 line()
                     .child(self.add_button(cx))
@@ -946,7 +940,7 @@ mod tests {
 
     use super::*;
     use crate::ui::graph::HIT_RADIUS;
-    use crate::ui::{ResetVolume, VolumeDown, VolumeDownFine};
+    use crate::ui::{EQUALIZER_CONTEXT, ResetVolume, VolumeDown, VolumeDownFine};
 
     const LEFT: f32 = 40.0;
     const TOP: f32 = 30.0;
@@ -956,7 +950,7 @@ mod tests {
     const LOW: usize = 4;
 
     /// The graph `WIDTH` wide with its corner at (`LEFT`, `TOP`), in a column too low for it, over
-    /// a mark; inside a mixer, whose keys it counts.
+    /// a mark; in an equalizer row of a mixer, whose keys it counts.
     struct Page {
         graph: Entity<GraphView>,
         focus: FocusHandle,
@@ -977,6 +971,7 @@ mod tests {
                 .pt(px(TOP))
                 .child(
                     div()
+                        .key_context(EQUALIZER_CONTEXT)
                         .flex()
                         .flex_col()
                         .w(px(WIDTH))
@@ -1968,7 +1963,7 @@ mod tests {
             .graph
             .read_with(shown.cx, |graph, _| graph.add_focus.clone());
         let page = shown.page.read_with(shown.cx, |page, _| page.focus.clone());
-        for (resets, focus) in [(1, add), (2, page)] {
+        for (resets, focus) in [(0, add), (1, page)] {
             shown.cx.update(|window, cx| window.focus(&focus, cx));
             shown.cx.simulate_keystrokes("delete backspace");
             assert_eq!(shown.mixer_resets(), resets);
