@@ -613,10 +613,9 @@ impl MixerSection {
         let theme = cx.theme();
         let frame = if selected { STRIP_FRAME } else { 1.0 };
         let entity = cx.entity();
-        let pressed = cx.entity();
         let frame_element = div().id(SharedString::from(format!("strip-{key}")));
         let group = pressable_owner_group(frame_element, owner, move |window, cx| {
-            pressed.update(cx, |this, cx| window.focus(&this.focus, cx));
+            entity.update(cx, |this, cx| window.focus(&this.focus, cx));
         });
         tracking_press(group, cx)
             .w(px(STRIP_WIDTH))
@@ -633,9 +632,6 @@ impl MixerSection {
                 theme.border
             })
             .rounded(px(tokens::RADIUS_CONTROL))
-            .on_click(move |_, window, cx| {
-                entity.update(cx, |this, cx| window.focus(&this.focus, cx));
-            })
     }
 
     /// The name line: the icon and the name cut with an ellipsis, `tip` (the whole name) in its

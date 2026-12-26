@@ -2103,8 +2103,8 @@ fn owner_group(element: gpui::Stateful<gpui::Div>, owner: String) -> gpui::State
     element.role(Role::Group).aria_label(owner)
 }
 
-/// [`owner_group`] for an element that takes clicks. `on_press` answers a screen reader's press:
-/// gpui would click the element's centre, which is a volume slider.
+/// [`owner_group`] for an element that takes clicks. `on_press` answers a click and a screen
+/// reader's press, for which gpui would click the element's centre, a volume slider.
 fn pressable_owner_group(
     element: gpui::Stateful<gpui::Div>,
     owner: String,
@@ -2115,7 +2115,9 @@ fn pressable_owner_group(
     tests::PRESSES.with_borrow_mut(|presses| {
         presses.insert(owner.clone(), on_press.clone());
     });
+    let on_click = on_press.clone();
     owner_group(element, owner)
+        .on_click(move |_, window, cx| on_click(window, cx))
         .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
             on_press(window, cx)
         })
@@ -2847,8 +2849,6 @@ impl MixerSection {
                 )
             });
 
-        let select_key = key.clone();
-        let select_entity = cx.entity();
         let handle = order.handle(
             &SharedString::from(key.clone()),
             app.name.clone(),
@@ -2882,13 +2882,6 @@ impl MixerSection {
             .rounded(px(tokens::RADIUS_CONTROL))
             .when(selected, |this| this.bg(theme.accent))
             .when(!controllable, |this| this.opacity(0.5))
-            .on_click(move |_, window, cx| {
-                select_entity.update(cx, |this, cx| {
-                    this.selected = Some(select_key.clone());
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                });
-            })
             .relative();
         let buttons = h_flex()
             .flex_none()
