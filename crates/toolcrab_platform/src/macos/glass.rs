@@ -6,7 +6,7 @@ use objc2::runtime::AnyClass;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSAutoresizingMaskOptions, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
+    NSAutoresizingMaskOptions, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
     NSWindowOrderingMode,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
@@ -61,10 +61,6 @@ fn lay(view: &NSView, panes: &[GlassPane], look: &GlassLook) -> Result<()> {
         } else {
             NSGlassEffectViewStyle::Regular
         });
-        let tint = look.tint.map(|[red, green, blue, alpha]| {
-            NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, alpha)
-        });
-        glass.setTintColor(tint.as_deref());
         // SAFETY: AppKit's constant strings, there since macOS 10.14.
         let name = unsafe {
             if look.dark {

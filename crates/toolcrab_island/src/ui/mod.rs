@@ -1926,8 +1926,6 @@ impl Render for IslandView {
         if glass::mask::on(glass::Place::Island) {
             glass::mask::show(blur_mask(&frame, width), window, cx);
         }
-        // The island is black in every theme.
-        let rim = look.rim(frame.shape_alpha, true);
         let feeds_pointer = !self.global_pointer;
         let feed = cx.entity().downgrade();
         let painter = canvas(
@@ -2029,18 +2027,8 @@ impl Render for IslandView {
                             cover(&[&shape], gpui::FillRule::NonZero, shape_alpha, black);
                         }
                     }
-                    if let Some((_, _, edge, border)) = &card {
-                        draw(edge, *border, Some(CARD_EDGE), window);
-                    }
-                    if let Some(rim) = rim
-                        && shape_alpha > 0.0
-                    {
-                        let mut path = gpui::PathBuilder::stroke(px(1.0));
-                        trace(&shape, origin, &mut path);
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, rim);
-                        }
-                    }
+                    // No card border: it starts at the card's corner, so beside the band above,
+                    // which shows what is behind it, the line breaks off.
                     return;
                 }
                 if let Some((ears, alpha)) = &frame.ears {
@@ -2613,6 +2601,70 @@ mod tests {
             outlines[0].steps[2],
             glass::mask::quadratic(from, wanted[2], control)
         );
+    }
+
+    #[test]
+    fn the_blur_is_as_large_as_the_open_shape_and_its_card_all_through_the_motion() {
+        const WINDOW: f32 = 684.0;
+        let screen = |notch| Screen {
+            frame: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1728.0,
+                height: 1117.0,
+            },
+            menu_bar_height: 33.0,
+            notch,
+            centre_x: None,
+            over_foreign_content: notch.is_none(),
+            strip_thickness: 4.0,
+        };
+        for screen in [screen(Some((185.0, 32.0))), screen(None)] {
+            for (target, progress) in [(1.0, 0.1), (1.0, 0.7), (1.0, 1.0), (1.0, 1.05), (0.0, 0.8)]
+            {
+                let frame = paint(
+                    &screen,
+                    WINDOW,
+                    FrameState {
+                        progress,
+                        target,
+                        peek: 0.0,
+                        content_width: 572.0,
+                        content_height: 300.0,
+                        reduce_motion: false,
+                        has_content: true,
+                        ears: Sides::default(),
+                        ears_out: 0.0,
+                        ears_alpha: 0.0,
+                    },
+                );
+                let BlurMask::Outlines(outlines) = blur_mask(&frame, WINDOW) else {
+                    panic!("no blur at {progress}");
+                };
+                assert_eq!(outlines.len(), 1);
+                let ends = outlines[0].steps.iter().map(|step| match *step {
+                    BlurStep::Move(to) | BlurStep::Line(to) | BlurStep::Curve { to, .. } => to,
+                });
+                let (mut left, mut right, mut bottom) = (f64::MAX, f64::MIN, f64::MIN);
+                for (x, y) in ends {
+                    (left, right, bottom) = (left.min(x), right.max(x), bottom.max(y));
+                }
+                let close = |a: f64, b: f32| (a - f64::from(b)).abs() < 0.01;
+                let body = frame.shape.body(WINDOW);
+                let ear = frame.shape.ear;
+                assert!(close(left, body.x - ear), "{progress}: {left}");
+                assert!(
+                    close(right, body.x + body.width + ear),
+                    "{progress}: {right}"
+                );
+                assert!(close(bottom, body.y + body.height), "{progress}: {bottom}");
+                assert_eq!(frame.content.is_some(), progress > CONTENT_FADE_IN_FROM);
+                if let Some((card, _)) = frame.content {
+                    assert_eq!((card.x, card.width), (body.x, body.width));
+                    assert!(close(bottom, card.y + card.height));
+                }
+            }
+        }
     }
 
     /// A tab that notes at each drawing whether an agent asked for it and whether the island opened

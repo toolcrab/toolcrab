@@ -364,7 +364,6 @@ mod tests {
         let look = GlassLook {
             clear: false,
             dark: true,
-            tint: Some([0.1, 0.2, 0.3, 0.8]),
         };
         let mut seen = Vec::new();
         for menu in [true, false] {

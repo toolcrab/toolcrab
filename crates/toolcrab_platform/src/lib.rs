@@ -2464,8 +2464,6 @@ pub struct GlassLook {
     pub clear: bool,
     /// The glass for a dark theme, whatever the system's own appearance is.
     pub dark: bool,
-    /// sRGB and alpha, 0–1. macOS leaves the hue out while the window is not active.
-    pub tint: Option<[f64; 4]>,
 }
 
 /// Whether this system has a glass material for `set_glass` (macOS 26 and later).

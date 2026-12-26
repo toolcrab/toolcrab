@@ -1,8 +1,9 @@
 //! SPIKE: how translucent Toolcrab's windows are, picked at start by `TOOLCRAB_GLASS`
 //! (`solid`, `glass`, `blur`, `alpha`, `mica`) and `TOOLCRAB_GLASS_OPACITY` (40–100, in percent
 //! of our background colour over what is behind the window). `TOOLCRAB_GLASS_EDGE=1` adds light
-//! on a pane's edges. For `glass`: `TOOLCRAB_GLASS_STYLE` (`regular`, `clear`) and
-//! `TOOLCRAB_GLASS_TINT` (`system`, `own`), who lays our colour on it.
+//! on a pane's edges. For `glass`: `TOOLCRAB_GLASS_STYLE` (`regular`, `clear`). We always paint
+//! our colour over the system's material ourselves: macOS drops a glass tint while the window is
+//! not active.
 
 use std::sync::OnceLock;
 
@@ -18,7 +19,6 @@ const OPACITY_ENV: &str = "TOOLCRAB_GLASS_OPACITY";
 const MUTED_ENV: &str = "TOOLCRAB_GLASS_MUTED";
 const EDGE_ENV: &str = "TOOLCRAB_GLASS_EDGE";
 const STYLE_ENV: &str = "TOOLCRAB_GLASS_STYLE";
-const TINT_ENV: &str = "TOOLCRAB_GLASS_TINT";
 const MIN_OPACITY: u8 = 40;
 const MAX_OPACITY: u8 = 100;
 const DEFAULT_OPACITY: u8 = 80;
@@ -82,8 +82,6 @@ pub struct Look {
     pub alpha: f32,
     /// Something behind the window may show through, so nothing opaque may lie under the surface.
     pub glass: bool,
-    /// We paint the surface's colour; otherwise the system's glass is tinted with it.
-    pub coat: bool,
     /// The share of white over the surface at its top edge, fading to none at the bottom.
     pub sheen: f32,
 }
@@ -91,10 +89,10 @@ pub struct Look {
 impl Look {
     /// `colour` as this look's surface paints it, without the sheen.
     pub fn tint(&self, colour: Hsla) -> Hsla {
-        match (self.glass, self.coat) {
-            (false, _) => colour,
-            (true, true) => colour.opacity(self.alpha),
-            (true, false) => colour.opacity(0.0),
+        if self.glass {
+            colour.opacity(self.alpha)
+        } else {
+            colour
         }
     }
 
@@ -105,27 +103,11 @@ impl Look {
         if self.sheen <= 0.0 {
             return tint.into();
         }
-        let top = lit(tint, self.sheen * colour.a);
-        // From the same hue, or the fade would pass through a grey.
-        let bottom = if tint.a > 0.0 { tint } else { top.opacity(0.0) };
         gpui::linear_gradient(
             180.0,
-            gpui::linear_color_stop(top, 0.0),
-            gpui::linear_color_stop(bottom, 1.0),
+            gpui::linear_color_stop(lit(tint, self.sheen * colour.a), 0.0),
+            gpui::linear_color_stop(tint, 1.0),
         )
-    }
-
-    /// The line of light round an outline that is no rectangle: light at its top, dark at its
-    /// bottom. `None` without `TOOLCRAB_GLASS_EDGE`.
-    pub fn rim(&self, alpha: f32, dark: bool) -> Option<Background> {
-        let (light, shade) = edge_colours(dark);
-        (self.sheen > 0.0).then(|| {
-            gpui::linear_gradient(
-                180.0,
-                gpui::linear_color_stop(light.opacity(alpha), 0.0),
-                gpui::linear_color_stop(shade.opacity(alpha), 1.0),
-            )
-        })
     }
 
     /// The opacity for a coat of a colour under one coat of it at opacity `over`, so that both
@@ -158,7 +140,6 @@ pub fn decide(mode: Mode, opacity: u8, place: Place, windows: bool) -> Look {
             window,
             alpha: f32::from(opacity.clamp(MIN_OPACITY, MAX_OPACITY)) / 100.0,
             glass: true,
-            coat: mode != Mode::Glass || place == Place::Island,
             sheen: 0.0,
         },
         None => Look {
@@ -168,7 +149,6 @@ pub fn decide(mode: Mode, opacity: u8, place: Place, windows: bool) -> Look {
             },
             alpha: 1.0,
             glass: false,
-            coat: true,
             sheen: 0.0,
         },
     }
@@ -190,8 +170,6 @@ struct Choice {
     opacity: u8,
     /// The system's clear glass instead of its regular one.
     clear: bool,
-    /// Our colour is painted over the glass instead of tinting it.
-    own_tint: bool,
     edge: bool,
 }
 
@@ -210,16 +188,14 @@ fn choice() -> Choice {
             mode,
             opacity: parse_opacity(read(OPACITY_ENV).as_deref()),
             clear: is(STYLE_ENV, "clear"),
-            own_tint: is(TINT_ENV, "own"),
             edge: switched_on(read(EDGE_ENV).as_deref()),
         }
     })
 }
 
 /// `look` with the choices that only a translucent one has.
-fn finished(look: Look, own_tint: bool, edge: bool) -> Look {
+fn finished(look: Look, edge: bool) -> Look {
     Look {
-        coat: look.coat || own_tint,
         sheen: if look.glass && edge { SHEEN } else { 0.0 },
         ..look
     }
@@ -234,7 +210,7 @@ pub fn look(place: Place) -> Look {
         place,
         cfg!(target_os = "windows"),
     );
-    finished(look, choice.own_tint, choice.edge)
+    finished(look, choice.edge)
 }
 
 /// `colour` with a coat of white at `share` over it.
@@ -266,17 +242,9 @@ pub fn layers(place: Place, radius: Option<Pixels>, border: Pixels, cx: &App) ->
         // Square under the title bar; the window itself cuts its lower corners.
         _ => px(0.0),
     });
-    let colour = match place {
-        Place::Main | Place::Filled => theme.background,
-        Place::Shaped | Place::Island => theme.popover,
-    };
     let glass = GlassLook {
         clear: choice().clear,
         dark: theme.is_dark(),
-        tint: (!look.coat).then(|| {
-            let colour = Rgba::from(colour);
-            [colour.r, colour.g, colour.b, look.alpha].map(f64::from)
-        }),
     };
     let follower = mask::follower(place, radius, border, glass);
     follower
@@ -677,15 +645,27 @@ mod tests {
         for mode in [Mode::Solid, Mode::Blur, Mode::Alpha, Mode::Mica] {
             assert_eq!(mode.supported(false), mode);
         }
-        let page = gpui::hsla(0.6, 0.5, 0.4, 1.0);
         for place in PLACES {
             let look = decide(Mode::Glass, 70, place, false);
             let island = place == Place::Island;
             let window = if island { Blurred } else { Transparent };
-            assert_eq!((look.window, look.glass, look.coat), (window, true, island));
-            assert_eq!(look.tint(page).a, if island { 0.7 } else { 0.0 });
-            let own = finished(look, true, false);
-            assert_eq!(own.tint(page).a, 0.7, "our own coat, {place:?}");
+            assert_eq!((look.window, look.glass), (window, true));
+        }
+    }
+
+    /// The system changes its own colour on a window that is not active, never what we paint.
+    #[test]
+    fn our_own_colour_lies_over_every_translucent_material_in_every_place() {
+        let page = gpui::hsla(0.6, 0.5, 0.4, 1.0);
+        for mode in [Mode::Glass, Mode::Blur, Mode::Alpha] {
+            for place in PLACES {
+                for (opacity, alpha) in [(39, 0.4), (40, 0.4), (70, 0.7), (100, 1.0)] {
+                    for edge in [false, true] {
+                        let look = finished(decide(mode, opacity, place, false), edge);
+                        assert_eq!(look.tint(page), page.opacity(alpha), "{mode:?} {place:?}");
+                    }
+                }
+            }
         }
     }
 
@@ -699,9 +679,8 @@ mod tests {
             (Mode::Alpha, true, 2),
             (Mode::Glass, true, 2),
         ] {
-            let look = finished(decide(mode, 80, Place::Filled, false), false, edge_on);
+            let look = finished(decide(mode, 80, Place::Filled, false), edge_on);
             assert_eq!(edge(look, px(12.0), true).len(), lines, "{mode:?}");
-            assert_eq!(look.rim(1.0, true).is_some(), lines > 0, "{mode:?}");
             let colour = gpui::hsla(0.1, 0.2, 0.3, 1.0);
             let plain = Background::from(look.tint(colour));
             assert_eq!(look.paint(colour) == plain, lines == 0, "{mode:?}");
@@ -732,7 +711,7 @@ mod tests {
         use gpui_component::ThemeColor;
         let dark = ThemeColor::dark();
         let plain = decide(Mode::Blur, 80, Place::Main, false);
-        let bright = finished(plain, false, true);
+        let bright = finished(plain, true);
         let (before, after) = (strengthened(&dark, plain), strengthened(&dark, bright));
         assert!(worst(before, dark.background, 0.8, SHEEN) < 4.5);
         for surface in [dark.background, dark.sidebar, dark.popover] {
