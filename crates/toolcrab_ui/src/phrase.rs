@@ -85,8 +85,8 @@ impl Setup {
     }
 }
 
-/// The percent a screen reader is told while `percent` shows: the whole ten below it, so that a
-/// download does not talk over the user at each percent. 100 only when 100 shows.
+/// The percent in the line's accessible label while `percent` shows: the whole ten below it, 100
+/// only at 100. A screen reader reads it when the user moves to the line; nothing announces it.
 fn spoken_percent(percent: u8) -> u8 {
     percent - percent % 10
 }
