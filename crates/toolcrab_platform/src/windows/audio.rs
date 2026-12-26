@@ -851,13 +851,17 @@ impl Session {
                 }
             }
         }
-        // SAFETY: a live session control.
-        let expired = unsafe { self.control.GetState() }
-            .map_or(true, |state| state.0 == model::SESSION_EXPIRED);
+        let expired = self.expired();
         self.left
             .borrow_mut()
             .wrote(volume, channel_levels, done && !expired);
         done
+    }
+
+    /// Whether it expired by now, read from the session; one that cannot be read counts as such.
+    fn expired(&self) -> bool {
+        // SAFETY: a live session control.
+        unsafe { self.control.GetState() }.map_or(true, |state| state.0 == model::SESSION_EXPIRED)
     }
 
     /// Whether setting it to `volumes` changes nothing, as far as known (`LeftWith::stays`).
@@ -2321,10 +2325,13 @@ impl State {
                 continue;
             };
             // A session that is gone keeps its entry, for when the app plays again.
-            let restored = self.sessions.get(&instance).is_some_and(|session| {
+            let session = self.sessions.get(&instance);
+            let restored = session.is_some_and(|session| {
                 session.boosted.store(false, Ordering::SeqCst);
                 session.restore(&claim.original)
             });
+            let open = session.is_some_and(|session| !session.expired());
+            self.ledger.settle(&claim.identifier, restored, open);
             ended.push((claim.identifier, restored));
         }
         self.release_routes(id, false);

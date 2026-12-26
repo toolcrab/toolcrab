@@ -1304,10 +1304,19 @@ impl Ledger {
         self.sessions.remove(id).is_some()
     }
 
+    /// The tap of a session of `id` ended: it got its `own` volume back or not, and is still
+    /// `open` or not. An open one with its own volume settles what an earlier session is owed:
+    /// Windows has a proper volume of the app again, and the listed one may be the sibling's.
+    pub fn settle(&mut self, id: &str, own: bool, open: bool) {
+        if own && open {
+            self.owed.remove(id);
+        }
+    }
+
     /// Forgets the entries that `ended` sessions of taps no longer need: (the identifier,
     /// whether it ended with its own volume, `LeftWith::is`). One stays while a tap holds
     /// another session of it (`held`), or when any of its sessions ended without its own
-    /// volume. True when the list changed.
+    /// volume and no open one got its own back since (`settle`). True when the list changed.
     pub fn forget_ended(&mut self, ended: &[(String, bool)], held: impl Fn(&str) -> bool) -> bool {
         for (id, _) in ended.iter().filter(|(_, own)| !own) {
             self.owed.insert(id.clone());
@@ -3800,6 +3809,110 @@ mod tests {
         // The app runs again and its session ends with the volume back.
         note(&mut ledger, "player", original(QUIET, &[]));
         assert!(ledger.forget_ended(&ended(true), |_| false));
+    }
+
+    /// The end of a tap that held sessions of "player", none held by another tap: each is given
+    /// back its own volume (true) or not, and is still open or not. Then the volume that an open
+    /// session at `found` has after Toolcrab's next look (`Ledger::give_back`).
+    fn after_the_tap(ledger: &mut Ledger, sessions: &[(bool, bool)], found: f32) -> f32 {
+        for &(own, open) in sessions {
+            ledger.settle("player", own, open);
+        }
+        let ended: Vec<_> = sessions
+            .iter()
+            .map(|&(own, _)| ("player".to_string(), own))
+            .collect();
+        ledger.forget_ended(&ended, |_| false);
+        ledger
+            .give_back("player", Some(&original(found, &[])))
+            .map_or(found, |given| given.volume)
+    }
+
+    #[test]
+    fn an_open_session_keeps_its_volume_when_a_sibling_closed_while_lowered() {
+        let lowered = [original(QUIET, &[]), original(QUIET * 0.3, &[])];
+        // `noted`: what the sessions were left at was noted when the sibling closed; `rebuilt`:
+        // their volumes changed after it.
+        for (noted, rebuilt) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[1.0, 0.3]);
+            if noted {
+                assert!(ledger.note("player", lowered.iter().map(Some)));
+            }
+            assert!(!ledger.forget_ended(&[("player".into(), false)], |_| true));
+            if rebuilt {
+                assert_eq!(ledger.unnote("player"), noted);
+                assert!(!ledger.note("player", [Some(&lowered[0])]));
+            }
+            assert_eq!(listed(&ledger), Some(0.3));
+            let case = format!("noted: {noted}, rebuilt: {rebuilt}");
+            assert_eq!(
+                after_the_tap(&mut ledger, &[(true, true)], 1.0),
+                1.0,
+                "{case}"
+            );
+            assert!(ledger.is_empty(), "nothing for the next start: {case}");
+        }
+    }
+
+    #[test]
+    fn two_open_sessions_keep_their_volumes_when_a_third_closed_while_lowered() {
+        let mut ledger = Ledger::default();
+        claimed(&mut ledger, &[1.0, 0.6, 0.3]);
+        ledger.forget_ended(&[("player".into(), false)], |_| true);
+        let mut next = ledger.clone();
+        for own in [1.0, 0.6] {
+            assert_eq!(
+                after_the_tap(&mut ledger, &[(true, true), (true, true)], own),
+                own
+            );
+        }
+        // One of the two is still held by another tap: the entry stays for a crash of that one.
+        next.settle("player", true, true);
+        assert!(!next.forget_ended(&[("player".into(), true)], |_| true));
+        assert_eq!(listed(&next), Some(0.3));
+        assert!(next.note("player", [Some(&original(QUIET, &[]))]));
+        assert!(next.forget_ended(&[("player".into(), true)], |_| false));
+    }
+
+    #[test]
+    fn an_app_whose_last_session_closed_while_lowered_is_given_its_volume_at_its_next_start() {
+        for sessions in [
+            &[(false, false)][..],
+            // The sibling that closed at its own volume before gives nothing back now.
+            &[(false, false), (true, false)],
+            // Windows did not take the volume of one that is open.
+            &[(false, true)],
+            &[(true, true), (false, true)],
+        ] {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[0.3]);
+            assert_eq!(
+                after_the_tap(&mut ledger, sessions, QUIET),
+                0.3,
+                "{sessions:?}"
+            );
+            let next_run = Ledger::decode(&ledger.encode());
+            assert_eq!(listed(&next_run), Some(0.3), "{sessions:?}");
+        }
+        // It closed lowered while its sibling rested at its own volume; that one closed too, or
+        // Windows did not take its volume.
+        for (own, open) in [(true, false), (false, true), (false, false)] {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[0.3, 0.3]);
+            ledger.forget_ended(&[("player".into(), false)], |_| true);
+            ledger.settle("player", own, open);
+            assert!(!ledger.forget_ended(&[("player".into(), true)], |_| false));
+            let given = ledger.give_back("player", Some(&original(QUIET, &[])));
+            assert_eq!(given.unwrap().volume, 0.3, "own: {own}, open: {open}");
+        }
+        // One instance that is open is simply done, and an app that is not listed has no debt.
+        let mut ledger = Ledger::default();
+        claimed(&mut ledger, &[0.3]);
+        assert_eq!(after_the_tap(&mut ledger, &[(true, true)], 0.3), 0.3);
+        assert!(ledger.is_empty());
+        ledger.settle("player", true, true);
+        assert!(ledger.is_empty());
     }
 
     /// The volumes a tap takes sessions of "player" with, found at `volumes`.
