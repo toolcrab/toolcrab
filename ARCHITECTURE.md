@@ -9,7 +9,8 @@ Toolcrab is one binary built from a Cargo workspace.
 
 - **One crate per feature.** Each feature (clipboard, audio mixer, timer, …) is a crate with a
   `service` module (logic, threads, files; no gpui) and a `ui` module (GPUI views). The crate
-  root holds the `Feature` implementation and its commands.
+  root holds the `Feature` implementation and its commands. The logic of the text model, the
+  dictation and Read aloud is in a service crate each instead (section 2).
 - **The binary wires them.** `crates/toolcrab` constructs and registers every feature, builds
   the windows from their views and stores the settings. Feature crates know neither each other
   nor the windows that show them.
@@ -49,10 +50,14 @@ flowchart TD
         text_module[toolcrab_text]
     end
     secret[toolcrab_secret]
+    subgraph services["service crates"]
+        text[toolcrab_text_service]
+        dictation_service[toolcrab_dictation_service]
+        read_aloud_service[toolcrab_read_aloud_service]
+    end
     speech[toolcrab_speech]
     fetch[toolcrab_fetch]
     llm[toolcrab_llm]
-    text[toolcrab_text_service]
     tts_engine[toolcrab_tts]
     kit[toolcrab_engine_kit]
     ipc[toolcrab_ipc]
@@ -65,13 +70,13 @@ flowchart TD
     tts["toolcrab_tts_helper (toolcrab-tts)"]
 
     app --> features
+    app --> services
     app --> ipc
     app --> core
     app --> platform
     app --> ui
     app --> speech
     app --> kit
-    app --> text
     app --> llm
     app --> fetch
     app --> update
@@ -87,15 +92,18 @@ flowchart TD
     clipboard & launcher & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> ui
     clipboard & launcher & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud & text_module --> platform
     clipboard --> secret
-    dictation & read_aloud --> speech
-    dictation & text_module --> llm
-    dictation & text_module --> text
+    dictation --> dictation_service
+    read_aloud --> read_aloud_service
+    dictation_service & read_aloud_service --> core
+    dictation_service & read_aloud_service --> platform
+    dictation & read_aloud & dictation_service & read_aloud_service --> speech
+    dictation_service & text_module --> llm
+    dictation & dictation_service & text_module --> text
     text --> llm
     text --> fetch
-    dictation & speech & llm & text & tts_engine & read_aloud --> kit
-    read_aloud --> tts_engine
-    text_module --> tts_engine
-    read_aloud & tts_engine & text_module --> fetch
+    dictation_service & speech & llm & text & tts_engine & read_aloud & read_aloud_service --> kit
+    read_aloud & read_aloud_service & text_module --> tts_engine
+    dictation & dictation_service & read_aloud & read_aloud_service & tts_engine & text_module --> fetch
     speech --> fetch
     speech --> platform
     update --> fetch
@@ -114,21 +122,25 @@ Rules the diagram encodes:
   `toolcrab_engine_kit`; `toolcrab_tts` only on `toolcrab_engine_kit` and, for its model
   files, `toolcrab_fetch`; `toolcrab_text_service` only on `toolcrab_llm`, `toolcrab_engine_kit` and
   `toolcrab_fetch`.
-- `toolcrab_text_service` is a shared service crate: no UI, no settings, no `Feature`; it owns a
-  model for the features that use it, so they may depend on it as on an engine crate. The
-  feature `toolcrab_text` (the module "Text") starts and stops it; the others only use it.
+- `toolcrab_text_service`, `toolcrab_dictation_service` and `toolcrab_read_aloud_service` are
+  service crates: the work without UI and without a `Feature`. A service crate depends on no
+  feature crate and not on `toolcrab_ui`; a feature may depend on it as on an engine crate. The
+  binary builds each service once (`Services` in `features.rs`), and every user gets a clone of
+  that one instance. The module named after a service (`toolcrab_text`, `toolcrab_dictation`,
+  `toolcrab_read_aloud`) starts and stops it; while it is off, the service does nothing for
+  anyone.
 - `toolcrab_tts_helper` depends on no Toolcrab crate and no crate depends on it: it links its
   own ggml (omnivoice.cpp), which must never meet the app's in one binary.
 - A feature crate never depends on another feature crate or on the binary. What one feature
-  needs of another goes through `toolcrab_ui` (the media controls read the mixer's apps through
-  `toolcrab_ui::playback`; a field hears one spoken phrase of dictation through
+  needs of another goes through a service crate or `toolcrab_ui` (the media controls read the
+  mixer's apps through `toolcrab_ui::playback`; a field hears one spoken phrase of dictation through
   `toolcrab_ui::phrase`).
 
 ## 3. Crates
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the one `toolcrab_text_service::service::TextService` in it, given to the Text module, registered right before dictation, and to dictation), tray and hotkeys, popover, launcher window, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
+| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the three services, `TextService`, `DictationService` and `ReadAloudService`, each built once in `Services` and given to its module, the Text module registered right before dictation; the dictation service also gets the text service), tray and hotkeys, popover, launcher window, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`), the days of lists grouped by day (`calendar`), where a floating panel opens (`PanelPlace`) |
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the pure `equalizer` (10 bands, the presets, a peaking biquad cascade), played by a macOS tap and used by `toolcrab_audio`; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
@@ -145,15 +157,15 @@ Rules the diagram encodes:
 | `toolcrab_timer` | Countdown timers on wall-clock time |
 | `toolcrab_media` | Play / pause, next, previous; a quick item and a widget |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
-| `toolcrab_dictation` | The dictation feature (section 8): the `Feature`, the commands and the UI over `toolcrab_dictation_service` |
-| `toolcrab_dictation_service` | The dictation without UI (section 8): the runtime behind `DictationHandle`, its store, voice commands, replacements, review and delivery, the probe that hears one phrase, the `[dictation]` settings (`DictationSettings`); `testing` (feature `test-support`): the fakes and the `Rig` for the tests of other crates |
-| `toolcrab_read_aloud` | The feature Read aloud over `toolcrab_read_aloud_service` (its alias `service`): the system's clipboard, selection and sounds it gives the service, the reading commands and `read_aloud.status`, a text handed over in the app (a selection action), the `[read_aloud]` settings with a voice per language, the quick-strip buttons, the player bar in the one panel place (`ui/player`) and the Settings page; offered only where a tier exists |
-| `toolcrab_read_aloud_service` | Reading text aloud as a service (no UI, no settings): the voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection, the clipboard or a given text with its cues, its controls (pause, resume, previous, repeat, seek to a unit, a pause that ends after `PAUSE_LIMIT`), the hold that lowers other apps while it sounds (`toolcrab_core::duck`), the languages read and the shipped sample of each voice; `testing` (feature `test-support`): the fakes the feature's tests use |
+| `toolcrab_dictation` | The dictation feature (section 8): the `Feature` that starts and stops the app's one `DictationService`, the settings registry entries of `[dictation]`, the commands with the thread that runs the changing ones (`calls.rs`), the check of the microphone permission and the UI |
+| `toolcrab_dictation_service` | The dictation as a service, without UI (section 8): `DictationService` (its parts made at `start`, the running `DictationHandle` lent to each holder, none while stopped), the runtime behind that handle and its worker, the system's microphone, output, clipboard and folders it runs on (`system.rs`), its store, voice commands, replacements, review and delivery, the probe that hears one phrase, the `[dictation]` settings (`DictationSettings`); `testing` (feature `test-support`): the fakes and the `Rig` for the tests of other crates |
+| `toolcrab_read_aloud` | The feature Read aloud: the `Feature` that starts and stops the app's one `ReadAloudService` and gives it the user's voice, speed and language for each reading, the hold that keeps other apps' selections readable, the reading commands and `read_aloud.status`, a text handed over in the app (a selection action), the `[read_aloud]` settings with a voice per language, the quick-strip buttons, the player bar in the one panel place (`ui/player`) and the Settings page; offered only where a tier exists |
+| `toolcrab_read_aloud_service` | Reading text aloud as a service (no UI, no settings): `ReadAloudService` (the model made at `start`, `read_text` for a text handed over in the app, nothing read while stopped), the system's output, clipboard and selection it runs on (`system.rs`), the voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection, the clipboard or a given text with its cues, its controls (pause, resume, previous, repeat, seek to a unit, a pause that ends after `PAUSE_LIMIT`), the hold that lowers other apps while it sounds (`toolcrab_core::duck`), the languages read and the shipped sample of each voice; `testing` (feature `test-support`): the fakes the feature's tests use |
 | `toolcrab_text` | The module "Text": the `Feature` that starts and stops the app's one `TextService` (its maker makes the models folder and keeps it out of backups), the `[text]` settings (`model`, `keep`) it gives the service (`configure`) and the Settings page with their two rows, and `translate_to` (the language last picked in the Translate menu by a selected text, on no Settings page); four commands (`text.status`, `text.model_download`, `text.model_cancel`, `text.model_delete`); two selection actions, Translate (`text.translate`, rank 20) and Summarize (`text.summarize`, rank 30), ready while the chosen model's file is there and overlay windows are usable, each opening the one result window (`window`: placed by `toolcrab_ui::panel::result_frame`, never key, showing the module's name over the text and `toolcrab_ui::action_row`'s row of text actions under it). A click runs the action on the selected text through the text model on a `job` (`window/run.rs`: the plan names the language `toolcrab_tts::text_language` detects, when sure and in the text's script, in the instruction; Translate's target is `prompt::target` of the remembered pick and the system's languages, and without one nothing runs): the window shows the selected text muted with a spinner, then the answer as it grows, then the result; a failure leaves the selected text with a line saying why. The row runs Summarize on the text shown, Translate by its button (into the rule's target for the text shown, `run::by_rule`, the one rule the plan also uses; without one the button only opens its menu and a line asks for a language) or into a language picked in its menu (one flat list in this narrow window; a pick other than the button's target is stored as `translate_to`, its only writer), Undo steps back through the texts the runs replaced (`Work`'s versions) down to the selected text, and Cancel cancels the run; one run at a time. At the row's right, each waiting while a run is at work: Read aloud (offered while the read aloud action was ready as the window showed, `toolcrab_ui::feature::ready_action`; it reads the text shown and the window stays), Paste (offered where the selection's app is known and its place takes text where a paste can work, `toolcrab_ui::paste::system_pastes`; it puts the text shown in place of the selection through `toolcrab_ui::paste::paste_text` only while that app is in front, at the click and again before the keys, and the window closes once the paste started, else stays with its text) and Copy (`toolcrab_ui::copy::copy_in_background`). Its tooltips show in windows of their own (`toolcrab_ui::popup_tip::PopupTips`), as a tooltip drawn inside this small window would be cut. What it shows follows `toolcrab_ui::action_row`'s row model (`field_shows`, `line`, `left`); each run's events reach only its own view, through a cell and a `follow` of their own. The window owns the run in flight: its close button, Copy, a started Paste, Escape (`watch_escape`), a mouse press outside its frame and outside the frame of the panel shown at the one panel place (`watch_pointer`, `toolcrab_ui::panel::shown_panel_frame`) or another app than the selection's coming in front closes it and cancels the run, the next click replaces what it shows and cancels the run, and the app's quit ends the run and waits for it. While it is off, the service shows no model and refuses downloads and deletes, and dictation's text actions find no model |
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `Model`, the catalog entry of a model file (the speech and the text catalogs), and its `fetch_file`; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech; `testing` (feature `test-support`): the sparse install of a model file and the scripted `FakeFetch` for the model tests |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
-| `toolcrab_text_service` | The local text model as a shared service (no UI): `catalog` (the Gemma 4 files as `toolcrab_fetch::Model`, the model advised or offered per machine memory, `Keep`), `holder` (the text model in a `toolcrab_engine_kit::Holder`, the `TextHolder` trait), `service` (`TextService`: the one owner of the text model's files, their downloads and deletion, the chosen model, the model in memory through a `TextHolder`, one `TextModels` status and subscriptions to it; its parts (folder, fetch, holder) made at `start` and let go at `stop`, a stopped one shows no model; starts no thread of its own), `actions` (the built-in text actions with their shipped prompts, the user's own and their checks; pure) and `prompt` (an instruction's `{LANG}` / `{TARGET}` filled with English language names, the user message, `rewrite_error` from an engine error into `RewriteError`, re-exported from `toolcrab_engine_kit`; the target rule: a selection is translated into the first of the remembered pick and the system's languages that is not the text's own, by its detected language or else its script, `None` when none is left) and `job` (`Job`: one text-model run on a thread of its own, with its cancel flag, its pieces and end as `Event`s and the wait for the thread; dictation's text actions run in one); built once by the binary (`features.rs`) and given to the Text module (`toolcrab_text`), which starts and stops it, and to dictation, which uses it and keeps the `Rewriter` seam and the language of a dictation |
+| `toolcrab_text_service` | The local text model as a shared service (no UI): `catalog` (the Gemma 4 files as `toolcrab_fetch::Model`, the model advised or offered per machine memory, `Keep`), `holder` (the text model in a `toolcrab_engine_kit::Holder`, the `TextHolder` trait), `service` (`TextService`: the one owner of the text model's files, their downloads and deletion, the chosen model, the model in memory through a `TextHolder`, one `TextModels` status and subscriptions to it; its parts (folder, fetch, holder) made at `start` and let go at `stop`, a stopped one shows no model; starts no thread of its own), `actions` (the built-in text actions with their shipped prompts, the user's own and their checks; pure) and `prompt` (an instruction's `{LANG}` / `{TARGET}` filled with English language names, the user message, `rewrite_error` from an engine error into `RewriteError`, re-exported from `toolcrab_engine_kit`; the target rule: a selection is translated into the first of the remembered pick and the system's languages that is not the text's own, by its detected language or else its script, `None` when none is left) and `job` (`Job`: one text-model run on a thread of its own, with its cancel flag, its pieces and end as `Event`s and the wait for the thread; dictation's text actions run in one); built once by the binary (`features.rs`) and given to the Text module (`toolcrab_text`), which starts and stops it, and to the dictation service, which uses it and keeps the `Rewriter` seam and the language of a dictation |
 | `toolcrab_engine_kit` | What the local engines share, std only: `cpu_threads` (half of the logical cores, 1 to 8), and `hold`: `WallClock` (the system's wall time as a `Clock`), `Holder`, one loaded model at a time, loaded by the first use, unloaded after its `Keep` of idle time on an injected `Clock` (the text model's, the speech model's and dictation's recognition engines' holders); `budget`: `Budget`, one byte limit shared by holders, where a load unloads idle models of the others least recently used first, never a busy one, a lone model over the limit still loads, and a load that cannot fit fails with `NoRoom`; `rewrite`: `RewriteError`, why a text-model run gave no text, here so that the UI's action row (`toolcrab_ui::action_row`) and the text service share it without depending on each other |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
 | `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), `helper_path` (the helper as an absolute path: `TOOLCRAB_TTS_HELPER`, else the file beside the running program), a scripted `fake` engine, `prepare` (input text to pieces with time budgets), `text_language` (which language a whole text is in, unsure as `None`), `models` (`ModelSet`: a voice model and its codec, downloaded as one set through `toolcrab_fetch::set`; the `Q8` and `Q4` sets pinned to one Hugging Face revision, `ModelSet::of(Quant)`), `voices` (the fixed set of 102 reference voices for the eight reading languages, `.rvq` + spoken text + the voice's recorded sample (`.ogg`, made by `scripts/record-voice-samples.sh`) embedded from `voices/<lang>/`; `write_to(dir)` puts a voice's file where the helper reads it), `tier` (quantisation and steps per machine, or not offered) and `hold` (the model in a `toolcrab_engine_kit::Holder`; unload ends the helper). A test-only scripted helper (`testing/fake_helper.rs`) never ships |
@@ -979,8 +991,7 @@ that failed for want of Accessibility counts in `permissions::needs_accessibilit
 features' needs.
 
 **One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
-and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A
-voice takes the floor (`Arbiter::take`, `speech_player::read_aloud`): the voice that has it is
+and handed to the dictation service and the Read aloud service. A voice takes the floor (`Arbiter::take`, `speech_player::read_aloud`): the voice that has it is
 stopped first, then the new one starts. A dictation recording (`Arbiter::record`, new or a
 continuation) stops any voice and refuses voices until it ends; the microphone probe stops any
 voice (`Arbiter::hush`) but does not refuse them. A voice asked for some time before it sounds
@@ -1188,8 +1199,9 @@ tests) on every push to main and every pull request; Linux and Windows run with
 
 `toolcrab_speech`, `toolcrab_llm` and `toolcrab_tts` are engines with no UI, no settings and no
 per-OS logic (only a Windows process flag).
-`toolcrab_dictation` is the feature. It needs no capability, so it runs on every OS; options
-that need `synthetic_paste`, `app_activation`, `caret_position` or `overlay_windows` are hidden
+`toolcrab_dictation_service` holds the dictation's work; `toolcrab_dictation` is the feature over
+it, which starts and stops the service the binary built. The feature needs no
+capability, so it runs on every OS; options that need `synthetic_paste`, `app_activation`, `caret_position` or `overlay_windows` are hidden
 where absent.
 
 **Speech** (`toolcrab_speech`). Capture (cpal) → lock-free ring → writer thread
@@ -1217,7 +1229,8 @@ behind it.
 own `Output`; a cue never takes the floor and is refused or stopped by a recording; Read aloud
 plays them.
 
-**Read aloud** (`toolcrab_read_aloud`). `read_aloud.read_selection` and
+**Read aloud** (`toolcrab_read_aloud` over `toolcrab_read_aloud_service`, which holds the voice
+model and the reading). `read_aloud.read_selection` and
 `read_aloud.read_clipboard` (user only: the quick strip, the CLI) start a reading on a thread of
 its own: the text (the selection through `SelectionSource::read`, never through a Copy; or the
 clipboard's text), cut to `MAX_READ_CHARS`, is cut into pieces by `toolcrab_tts::prepare`,
@@ -1247,8 +1260,8 @@ place (`toolcrab_ui::panel`) over a dictation review and under a dictation at wo
 dictation hotkey on a hidden review asks the place back (`panel::ask_back`), which the player
 answers as its Close does. A reading that ends while the pointer is over the bar leaves it up,
 ended (`Stay`, the player's own state; the service does not change), until 2 seconds after the
-pointer left it; Repeat then reads its units again through `Shared::read_text`. While the bar
-shows it holds the platform's `watch_escape`, and Escape does what Close does. Its text stays
+pointer left it; Repeat then reads its units again through `ReadAloudService::read_text`.
+While the bar shows it holds the platform's `watch_escape`, and Escape does what Close does. Its text stays
 in the UI.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
@@ -1260,8 +1273,8 @@ for its `Keep` (at once, 5 minutes, while running) on an injected `Clock`; a use
 the unload waits and loads again. A model the engine reports gone (`Load::alive`: a helper that
 died or was cancelled) is dropped and the next use loads again. The text model's holder
 (`toolcrab_text_service::holder`) and the speech model's (`toolcrab_tts::hold`, unload =
-the helper process ends) are this one, and so is the dictation worker's (`worker.rs`): Whisper and
-its VAD, kept 5 minutes, started with `Holder::start`, outside the `Budget`. Counted in the limit,
+the helper process ends) are this one, and so is the dictation worker's
+(`toolcrab_dictation_service::worker`): Whisper and its VAD, kept 5 minutes, started with `Holder::start`, outside the `Budget`. Counted in the limit,
 the recognition and text models would unload each other in every dictation with clean-up on
 machines where the two do not fit. `cpu_threads` is the one CPU thread rule of whisper.cpp and llama.cpp;
 the `toolcrab-tts` helper's own default differs (half of the logical cores rounded down, no cap).
@@ -1604,7 +1617,8 @@ carry no header beyond `User-Agent: Toolcrab/<version>`, `Accept` and `Range` / 
 against `llama-cpp-sys-2`'s ggml, so the program has one ggml. Metal on macOS; CPU without
 OpenMP elsewhere.
 
-**Threads of the feature** (`crates/toolcrab_dictation/src/service/`):
+**Threads of the dictation** (`crates/toolcrab_dictation_service/src/`, where no other place is
+named):
 
 | Thread | Role |
 | --- | --- |
@@ -1612,7 +1626,7 @@ OpenMP elsewhere.
 | `toolcrab-dictation-worker` | Decodes one job at a time on the engines of its holder; unloads them at quit |
 | `toolcrab-speech-model` (`worker.rs`) | Unloads Whisper and its VAD once idle for 5 minutes (`toolcrab_engine_kit::Holder`) |
 | `toolcrab-dictation-rewrite` (`toolcrab_text_service::job`) | One text action at a time; each result is a new version, so Undo steps back one action |
-| `toolcrab-dictation-calls` (`src/calls.rs`) | Runs changing commands off the main thread; answers at once with a call number for `dictation.status --call` |
+| `toolcrab-dictation-calls` (`crates/toolcrab_dictation/src/calls.rs`) | Runs changing commands off the main thread; answers at once with a call number for `dictation.status --call` |
 | `toolcrab-text-model` (`toolcrab_text_service::holder`) | Unloads the text model once it has been idle for its `[text] keep` (`toolcrab_engine_kit::Holder`) |
 | `toolcrab-model-download` (`toolcrab_fetch::set`) | Downloads one model's set of files at a time, with resume, and reports progress and the end |
 
@@ -1844,9 +1858,9 @@ Say the feature is "snippets".
 1. Make `crates/toolcrab_snippets`, add it to the root `[workspace.dependencies]` and to
    `crates/toolcrab/Cargo.toml`. It may depend on `toolcrab_core`, `toolcrab_ui`,
    `toolcrab_platform`, the shared engine crates (`toolcrab_engine_kit`, `toolcrab_fetch`,
-   `toolcrab_tts`, `toolcrab_speech`, `toolcrab_llm`) and the shared service crate
-   `toolcrab_text_service`, never on another feature crate or the
-   binary.
+   `toolcrab_tts`, `toolcrab_speech`, `toolcrab_llm`) and the service crates
+   (`toolcrab_text_service`, `toolcrab_dictation_service`, `toolcrab_read_aloud_service`; it gets
+   the app's one instance in `features.rs`), never on another feature crate or the binary.
 2. In `src/lib.rs`: `pub const ID`, the `Feature` (`commands` with their `effect` and `Rules`,
    `handle`), the settings struct and `pub fn settings() -> Vec<SettingSpec>`, and a service
    thread if it does slow work.
