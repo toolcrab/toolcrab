@@ -531,8 +531,8 @@ settings:
     allow_call_apps_description: "Zoom, Teams, FaceTime ve diğer arama uygulamaları her uygulama gibi denetlenebilir ve dikte ederken sesleri kısılır. Bu, aramalarda yankı engellemeyi bozabilir. Kapalı: bunlara hiç dokunulmaz."
     boost_above_100_description: "Bir uygulama iki katına kadar yüksek sesli yapılabilir. Bu durumda sesi yaklaşık 20–40 ms gecikir: videolarda ses görüntüden kayar, oyunlarda ve aramalarda fark edilir. %100'ün üzerindeyken Windows ses düzeyi karıştırıcısı onu neredeyse %0'da gösterir ve Toolcrab beklenmedik şekilde kapanırsa uygulama, Toolcrab yeniden başlayana kadar neredeyse sessiz kalır. %100 veya altındaki uygulamalar etkilenmez. Kapalı: en fazla %100."
     master_equalizer_on_description:
-      macos: "Kendi ekolayzeri olmayan tüm uygulamalar için tek ekolayzer. Düz olmadığı sürece Toolcrab bu uygulamaların sesini yakalar ve yeniden çalar: kısa bir gecikme olabilir ve yoğun yük altında ses çıtırdayabilir. Arama uygulamaları ve çıkış aygıtını kendi seçen uygulamalar genellikle olduğu gibi kalır. Kapalı: eğri saklanır ama uygulanmaz."
-      others: "Kendi ekolayzeri olmayan tüm uygulamalar için tek ekolayzer. Düz olmadığı sürece Toolcrab bu uygulamaların sesini yakalar ve yeniden çalar: ses 20–40 ms gecikir, yoğun yük altında çıtırdayabilir ve Windows ses düzeyi karıştırıcısı bu uygulamaları yaklaşık %0'da gösterir. Arama uygulamaları genellikle olduğu gibi kalır. Kapalı: eğri saklanır ama uygulanmaz."
+      macos: "Kendi ekolayzeri olmayan tüm uygulamalar için tek ekolayzer. Düz olmadığı sürece Toolcrab bu uygulamaların sesini yakalar ve yeniden çalar. Kısa bir gecikme olabilir. Yoğun yük altında ses çıtırdayabilir. Arama uygulamaları ve çıkış aygıtını kendi seçen uygulamalar genellikle olduğu gibi kalır. Kapalı: eğri saklanır ama uygulanmaz."
+      others: "Kendi ekolayzeri olmayan tüm uygulamalar için tek ekolayzer. Düz olmadığı sürece Toolcrab bu uygulamaların sesini yakalar ve yeniden çalar. Ses o zaman 20–40 ms gecikir. Yoğun yük altında çıtırdayabilir. Windows ses düzeyi karıştırıcısı bu uygulamaları yaklaşık %0'da gösterir. Arama uygulamaları genellikle olduğu gibi kalır. Kapalı: eğri saklanır ama uygulanmaz."
     volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır."
     volumes_description_off: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
     reset_volumes:
@@ -1328,9 +1328,12 @@ audio:
     points: "Noktalar"
     # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
     point: "Nokta %{number}, %{kind}, %{hz}, %{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
     add_point: "Nokta ekle"
     remove_point: "Noktayı kaldır"
-    points_full: "Zaten %{count} nokta var, en fazla bu kadar olabilir. Yenisini eklemek için birini kaldırın."
+    points_full: "%{count} noktanız var. Sınır bu. Yenisini eklemek için birini kaldırın."
     kind:
       peak: "Tepe"
       low_shelf: "Bas rafı"
@@ -1347,13 +1350,13 @@ audio:
     reset_tooltip: "Tüm bantları 0 dB yap"
     reset_points_tooltip: "Tüm noktaları kaldır"
   processing:
-    master_flat: "Ana ekolayzer düz. Ses değiştirilmeden çalınır."
+    master_flat: "Ana ekolayzer düz. Hiçbir şeyi değiştirmez."
     master_plays: "Kendi ekolayzeri olmayan uygulamalar bunu kullanır. Kısa bir gecikme veya çıtırtı olabilir."
     own_curve: "Bu uygulamanın sesi kendi ekolayzerinden geçer."
     follows_master: "Bu uygulama ana ekolayzeri kullanıyor."
     left_out: "Ana ekolayzer bu uygulamayı değiştirmez: varsayılan aygıtta çalmıyor."
     open_master: "Anayı aç"
-    master_off: "Ana ekolayzer kapalı. Tüm uygulamaların sesini ayarlamak için Ayarlar'dan açın."
+    master_off: "Ana ekolayzer kapalı. Ayarlar'dan açabilirsiniz."
     open_settings: "Ayarları aç"
     apps_now: "Şu anda bunun üzerinden çalan uygulamalar: %{apps}"
     mark: "Bu sesi bir ekolayzer değiştiriyor"

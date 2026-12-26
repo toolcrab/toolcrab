@@ -60,7 +60,7 @@
     "settings.audio.layout_description": "Rows: one line per app. Strips: vertical faders side by side, like a hardware mixer. The island and the window follow this; the menu-bar panel always shows rows.",
     "audio.strip.fader": "Volume (↑ ↓ by 5, ⇧ by 1; ← → select)",
     "settings.dictation.voice_phrase_mic_blocked": "Microphone access is off. Allow it in System Settings → Privacy & Security.",
-    "settings.audio.master_equalizer_on_description": "One equalizer for every app without its own. While it is not flat, Toolcrab captures their sound and plays it again: a short delay is possible, and the sound can crackle under heavy load. Call apps and apps that choose their own output device usually stay as they are. Off: its curve is kept but not played."
+    "settings.audio.master_equalizer_on_description": "One equalizer for every app without its own. While it is not flat, Toolcrab captures the sound of these apps and plays it again. A short delay is possible. The sound can crackle under heavy load. Call apps and apps that choose their own output device usually stay as they are. Off: the curve is kept but not played."
   },
   "uk": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — наступна; перетягніть, щоб змінити порядок, або ⌥⇧← / ⌥⇧→)",
@@ -123,7 +123,7 @@
     "settings.audio.layout_description": "Рядки: один рядок на застосунок. Канали: вертикальні фейдери поруч, як на мікшерному пульті. Острів і вікно дотримуються цього вибору; панель у смузі меню завжди показує рядки.",
     "audio.strip.fader": "Гучність (↑ ↓ на 5, ⇧ на 1; ← → вибір)",
     "settings.dictation.voice_phrase_mic_blocked": "Немає доступу до мікрофона. Дозвольте його: Системні параметри → Приватність і безпека.",
-    "settings.audio.master_equalizer_on_description": "Один еквалайзер для всіх програм, які не мають власного. Поки він не рівний, Toolcrab перехоплює їхній звук і відтворює його знову: можлива коротка затримка, а під великим навантаженням звук може тріщати. Програми для дзвінків і ті, що самі вибирають пристрій виводу, зазвичай лишаються як є. Вимкнено: крива зберігається, але не звучить."
+    "settings.audio.master_equalizer_on_description": "Один еквалайзер для всіх програм, які не мають власного. Поки він не рівний, Toolcrab перехоплює звук цих програм і відтворює його знову. Можлива коротка затримка. Під великим навантаженням звук може тріщати. Програми для дзвінків і ті, що самі вибирають пристрій виводу, зазвичай лишаються як є. Вимкнено: крива зберігається, але не звучить."
   },
   "ru": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — следующая; перетащите, чтобы изменить порядок, или ⌥⇧← / ⌥⇧→)",
@@ -186,7 +186,7 @@
     "settings.audio.layout_description": "Строки: одна строка на приложение. Каналы: вертикальные фейдеры рядом, как на микшерном пульте. Остров и окно следуют этому выбору; панель в строке меню всегда показывает строки.",
     "audio.strip.fader": "Громкость (↑ ↓ на 5, ⇧ на 1; ← → выбор)",
     "settings.dictation.voice_phrase_mic_blocked": "Нет доступа к микрофону. Разрешите его: Системные настройки → Конфиденциальность и безопасность.",
-    "settings.audio.master_equalizer_on_description": "Один эквалайзер для всех приложений, у которых нет своего. Пока он не ровный, Toolcrab перехватывает их звук и воспроизводит его заново: возможна короткая задержка, а под большой нагрузкой звук может трещать. Приложения для звонков и те, что сами выбирают устройство вывода, обычно остаются как есть. Выключено: кривая хранится, но не звучит."
+    "settings.audio.master_equalizer_on_description": "Один эквалайзер для всех приложений, у которых нет своего. Пока он не ровный, Toolcrab перехватывает звук этих приложений и воспроизводит его заново. Возможна короткая задержка. Под большой нагрузкой звук может трещать. Приложения для звонков и те, что сами выбирают устройство вывода, обычно остаются как есть. Выключено: кривая хранится, но не звучит."
   },
   "de": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ nächster; zum Sortieren ziehen oder ⌥⇧← / ⌥⇧→)",
@@ -249,7 +249,7 @@
     "settings.audio.layout_description": "Zeilen: eine Zeile pro App. Kanalzüge: senkrechte Regler nebeneinander wie an einem Mischpult. Island und Fenster folgen dieser Wahl; das Menüleisten-Panel zeigt immer Zeilen.",
     "audio.strip.fader": "Lautstärke (↑ ↓ um 5, ⇧ um 1; ← → auswählen)",
     "settings.dictation.voice_phrase_mic_blocked": "Mikrofonzugriff ist aus. In Systemeinstellungen → Datenschutz & Sicherheit erlauben.",
-    "settings.audio.master_equalizer_on_description": "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab ihren Ton auf und gibt ihn neu wieder: Eine kurze Verzögerung ist möglich, und unter hoher Last kann der Ton knistern. Anruf-Apps und Apps, die ihr Ausgabegerät selbst wählen, bleiben in der Regel unverändert. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
+    "settings.audio.master_equalizer_on_description": "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab den Ton dieser Apps auf und gibt ihn neu wieder. Eine kurze Verzögerung ist möglich. Unter hoher Last kann der Ton knistern. Anruf-Apps und Apps, die ihr Ausgabegerät selbst wählen, bleiben in der Regel unverändert. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
   },
   "es-419": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -312,7 +312,7 @@
     "settings.audio.layout_description": "Filas: una línea por app. Canales: faders verticales uno al lado del otro, como en una mesa de mezclas. La isla y la ventana siguen esta opción; el panel de la barra de menús siempre muestra filas.",
     "audio.strip.fader": "Volumen (↑ ↓ de 5 en 5, ⇧ de 1 en 1; ← → seleccionar)",
     "settings.dictation.voice_phrase_mic_blocked": "Sin acceso al micrófono. Permítelo en Configuración del Sistema → Privacidad y seguridad.",
-    "settings.audio.master_equalizer_on_description": "Un ecualizador para todas las apps que no tienen uno propio. Mientras no esté plano, Toolcrab captura su sonido y lo reproduce de nuevo: puede haber un breve retraso y el sonido puede crepitar con mucha carga. Las apps de llamadas y las que eligen su propio dispositivo de salida normalmente quedan como están. Desactivado: la curva se guarda, pero no suena."
+    "settings.audio.master_equalizer_on_description": "Un ecualizador para todas las apps que no tienen uno propio. Mientras no esté plano, Toolcrab captura el sonido de esas apps y lo reproduce de nuevo. Puede haber un breve retraso. El sonido puede crepitar con mucha carga. Las apps de llamadas y las que eligen su propio dispositivo de salida normalmente quedan como están. Desactivado: la curva se guarda, pero no suena."
   },
   "es-ES": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -375,7 +375,7 @@
     "settings.audio.layout_description": "Filas: una línea por app. Canales: faders verticales uno al lado del otro, como en una mesa de mezclas. La isla y la ventana siguen esta opción; el panel de la barra de menús siempre muestra filas.",
     "audio.strip.fader": "Volumen (↑ ↓ de 5 en 5, ⇧ de 1 en 1; ← → seleccionar)",
     "settings.dictation.voice_phrase_mic_blocked": "Sin acceso al micrófono. Permítelo en Ajustes del Sistema → Privacidad y seguridad.",
-    "settings.audio.master_equalizer_on_description": "Un ecualizador para todas las apps que no tienen uno propio. Mientras no esté plano, Toolcrab captura su sonido y lo reproduce de nuevo: puede haber un breve retraso y el sonido puede crepitar con mucha carga. Las apps de llamadas y las que eligen su propio dispositivo de salida normalmente quedan como están. Desactivado: la curva se guarda, pero no suena."
+    "settings.audio.master_equalizer_on_description": "Un ecualizador para todas las apps que no tienen uno propio. Mientras no esté plano, Toolcrab captura el sonido de esas apps y lo reproduce de nuevo. Puede haber un breve retraso. El sonido puede crepitar con mucha carga. Las apps de llamadas y las que eligen su propio dispositivo de salida normalmente quedan como están. Desactivado: la curva se guarda, pero no suena."
   },
   "fr-CA": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -438,7 +438,7 @@
     "settings.audio.layout_description": "Lignes : une ligne par app. Tranches : des curseurs verticaux côte à côte, comme sur une console de mixage. L’îlot et la fenêtre suivent ce choix; le panneau de la barre des menus affiche toujours des lignes.",
     "audio.strip.fader": "Volume (↑ ↓ par 5, ⇧ par 1; ← → pour sélectionner)",
     "settings.dictation.voice_phrase_mic_blocked": "Accès au micro désactivé. Autorisez-le dans Réglages Système → Confidentialité et sécurité.",
-    "settings.audio.master_equalizer_on_description": "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte leur son et le rejoue : un court retard est possible et le son peut grésiller en cas de forte charge. Les apps d’appels et celles qui choisissent leur propre appareil de sortie restent en général inchangées. Désactivé : la courbe est conservée, mais pas jouée."
+    "settings.audio.master_equalizer_on_description": "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte le son de ces apps et le rejoue. Un court retard est possible. Le son peut grésiller en cas de forte charge. Les apps d’appels et celles qui choisissent leur propre appareil de sortie restent en général inchangées. Désactivé : la courbe est conservée, mais pas jouée."
   },
   "fr-FR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant ; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -501,7 +501,7 @@
     "settings.audio.layout_description": "Lignes : une ligne par app. Tranches : des curseurs verticaux côte à côte, comme sur une console de mixage. L’îlot et la fenêtre suivent ce choix ; le panneau de la barre des menus affiche toujours des lignes.",
     "audio.strip.fader": "Volume (↑ ↓ par 5, ⇧ par 1 ; ← → pour sélectionner)",
     "settings.dictation.voice_phrase_mic_blocked": "Accès au micro désactivé. Autorisez-le dans Réglages Système → Confidentialité et sécurité.",
-    "settings.audio.master_equalizer_on_description": "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte leur son et le rejoue : un court retard est possible et le son peut grésiller en cas de forte charge. Les apps d’appels et celles qui choisissent leur propre périphérique de sortie restent en général inchangées. Désactivé : la courbe est conservée, mais pas jouée."
+    "settings.audio.master_equalizer_on_description": "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte le son de ces apps et le rejoue. Un court retard est possible. Le son peut grésiller en cas de forte charge. Les apps d’appels et celles qui choisissent leur propre périphérique de sortie restent en général inchangées. Désactivé : la courbe est conservée, mais pas jouée."
   },
   "it": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ successivo; trascina per riordinare, o ⌥⇧← / ⌥⇧→)",
@@ -564,7 +564,7 @@
     "settings.audio.layout_description": "Righe: una riga per app. Canali: fader verticali affiancati, come su un mixer. L'isola e la finestra seguono questa scelta; il pannello della barra dei menu mostra sempre le righe.",
     "audio.strip.fader": "Volume (↑ ↓ di 5, ⇧ di 1; ← → seleziona)",
     "settings.dictation.voice_phrase_mic_blocked": "Accesso al microfono disattivato. Consentilo in Impostazioni di Sistema → Privacy e sicurezza.",
-    "settings.audio.master_equalizer_on_description": "Un equalizzatore per tutte le app che non ne hanno uno proprio. Finché non è neutro, Toolcrab cattura il loro suono e lo riproduce di nuovo: è possibile un breve ritardo e il suono può gracchiare sotto carico elevato. Le app per chiamate e quelle che scelgono da sole il dispositivo di uscita di solito restano come sono. Disattivato: la curva resta salvata ma non viene applicata."
+    "settings.audio.master_equalizer_on_description": "Un equalizzatore per tutte le app che non ne hanno uno proprio. Finché non è neutro, Toolcrab cattura il suono di queste app e lo riproduce di nuovo. È possibile un breve ritardo. Il suono può gracchiare sotto carico elevato. Le app per chiamate e quelle che scelgono da sole il dispositivo di uscita di solito restano come sono. Disattivato: la curva resta salvata ma non viene applicata."
   },
   "ja": {
     "ui.tabs.tooltip": "%{title}（⌃⇥で次へ。ドラッグ、または⌥⇧← / ⌥⇧→で並べ替え）",
@@ -627,7 +627,7 @@
     "settings.audio.layout_description": "行：アプリごとに1行。チャンネル：ミキサー卓のように縦のフェーダーを横に並べます。アイランドとウインドウはこの設定に従います。メニューバーパネルは常に行で表示します。",
     "audio.strip.fader": "音量（↑ ↓で5ずつ、⇧で1ずつ。← →で選択）",
     "settings.dictation.voice_phrase_mic_blocked": "マイクへのアクセスがオフです。「システム設定」→「プライバシーとセキュリティ」で許可してください。",
-    "settings.audio.master_equalizer_on_description": "個別のイコライザーがないすべてのアプリに使うイコライザーです。フラットでない間、Toolcrab はそれらのアプリの音を取り込んで再生し直します。音が少し遅れることがあり、負荷が高いと音が途切れたり雑音が入ったりすることがあります。通話アプリと、出力装置を自分で選ぶアプリの音は、通常そのままです。オフ：カーブは保存されますが、適用されません。"
+    "settings.audio.master_equalizer_on_description": "個別のイコライザーがないすべてのアプリに使うイコライザーです。フラットでない間、Toolcrab はそれらのアプリの音を取り込んで再生し直します。音が少し遅れることがあります。負荷が高いと、音が途切れたり雑音が入ったりすることがあります。通話アプリと、出力装置を自分で選ぶアプリの音は、通常そのままです。オフ：カーブは保存されますが、適用されません。"
   },
   "pt-BR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ próxima; arraste para reordenar ou ⌥⇧← / ⌥⇧→)",
@@ -690,7 +690,7 @@
     "settings.audio.layout_description": "Linhas: uma linha por app. Canais: faders verticais lado a lado, como numa mesa de som. A ilha e a janela seguem esta opção; o painel da barra de menus sempre mostra linhas.",
     "audio.strip.fader": "Volume (↑ ↓ de 5 em 5, ⇧ de 1 em 1; ← → selecionam)",
     "settings.dictation.voice_phrase_mic_blocked": "Sem acesso ao microfone. Permita em Ajustes do Sistema → Privacidade e Segurança.",
-    "settings.audio.master_equalizer_on_description": "Um equalizador para todos os apps que não têm o próprio. Enquanto ele não estiver plano, o Toolcrab captura o som deles e o reproduz de novo: pode haver um pequeno atraso, e o som pode estalar com carga alta. Apps de chamadas e apps que escolhem o próprio dispositivo de saída normalmente ficam como estão. Desligado: a curva fica salva, mas não é aplicada."
+    "settings.audio.master_equalizer_on_description": "Um equalizador para todos os apps que não têm o próprio. Enquanto ele não estiver plano, o Toolcrab captura o som desses apps e o reproduz de novo. Pode haver um pequeno atraso. O som pode estalar com carga alta. Apps de chamadas e apps que escolhem o próprio dispositivo de saída normalmente ficam como estão. Desligado: a curva fica salva, mas não é aplicada."
   },
   "tr": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ sonraki; yeniden sıralamak için sürükleyin veya ⌥⇧← / ⌥⇧→)",
@@ -753,6 +753,6 @@
     "settings.audio.layout_description": "Satırlar: her uygulama için bir satır. Kanallar: bir mikser masasındaki gibi yan yana dikey sürgüler. Ada ve pencere bu seçimi izler; menü çubuğu paneli her zaman satırları gösterir.",
     "audio.strip.fader": "Ses düzeyi (↑ ↓ 5'er, ⇧ ile 1'er; ← → seç)",
     "settings.dictation.voice_phrase_mic_blocked": "Mikrofon erişimi kapalı. Sistem Ayarları → Gizlilik ve Güvenlik bölümünde izin verin.",
-    "settings.audio.master_equalizer_on_description": "Kendi ekolayzeri olmayan tüm uygulamalar için tek ekolayzer. Düz olmadığı sürece Toolcrab bu uygulamaların sesini yakalar ve yeniden çalar: kısa bir gecikme olabilir ve yoğun yük altında ses çıtırdayabilir. Arama uygulamaları ve çıkış aygıtını kendi seçen uygulamalar genellikle olduğu gibi kalır. Kapalı: eğri saklanır ama uygulanmaz."
+    "settings.audio.master_equalizer_on_description": "Kendi ekolayzeri olmayan tüm uygulamalar için tek ekolayzer. Düz olmadığı sürece Toolcrab bu uygulamaların sesini yakalar ve yeniden çalar. Kısa bir gecikme olabilir. Yoğun yük altında ses çıtırdayabilir. Arama uygulamaları ve çıkış aygıtını kendi seçen uygulamalar genellikle olduğu gibi kalır. Kapalı: eğri saklanır ama uygulanmaz."
   }
 }

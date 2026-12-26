@@ -531,8 +531,8 @@ settings:
     allow_call_apps_description: "Zoom, Teams, FaceTime und andere Anruf-Apps lassen sich wie jede App regeln und werden beim Diktieren leiser. Das kann die Echounterdrückung in Anrufen stören. Aus: Sie werden nie angetastet."
     boost_above_100_description: "Eine App kann bis zu doppelt so laut werden. Ihr Ton kommt dann etwa 20–40 ms später: In Videos laufen Bild und Ton auseinander, in Spielen und Anrufen spürt man es. Solange sie über 100 % liegt, zeigt der Windows-Lautstärkemixer sie bei fast 0 %, und wenn Toolcrab unerwartet beendet wird, bleibt die App leise, bis Toolcrab wieder startet. Apps bei 100 % oder weniger sind nicht betroffen. Aus: höchstens 100 %."
     master_equalizer_on_description:
-      macos: "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab ihren Ton auf und gibt ihn neu wieder: Eine kurze Verzögerung ist möglich, und unter hoher Last kann der Ton knistern. Anruf-Apps und Apps, die ihr Ausgabegerät selbst wählen, bleiben in der Regel unverändert. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
-      others: "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab ihren Ton auf und gibt ihn neu wieder: Der Ton kommt 20–40 ms später, kann unter hoher Last knistern, und der Windows-Lautstärkemixer zeigt diese Apps bei etwa 0 %. Anruf-Apps bleiben in der Regel unverändert. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
+      macos: "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab den Ton dieser Apps auf und gibt ihn neu wieder. Eine kurze Verzögerung ist möglich. Unter hoher Last kann der Ton knistern. Anruf-Apps und Apps, die ihr Ausgabegerät selbst wählen, bleiben in der Regel unverändert. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
+      others: "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab den Ton dieser Apps auf und gibt ihn neu wieder. Der Ton kommt dann 20–40 ms später. Unter hoher Last kann er knistern. Der Windows-Lautstärkemixer zeigt diese Apps bei etwa 0 %. Anruf-Apps bleiben in der Regel unverändert. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
     volumes_description: "Geänderte Lautstärken werden pro App gemerkt."
     volumes_description_off: "Geänderte Lautstärken werden pro App gemerkt. Zum Zurücksetzen „Audio pro App“ in „Module“ einschalten."
     reset_volumes:
@@ -1328,9 +1328,12 @@ audio:
     points: "Punkte"
     # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
     point: "Punkt %{number}, %{kind}, %{hz}, %{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
     add_point: "Punkt hinzufügen"
     remove_point: "Punkt entfernen"
-    points_full: "Es sind schon %{count} Punkte, mehr geht nicht. Entferne einen, um einen neuen hinzuzufügen."
+    points_full: "Du hast %{count} Punkte. Mehr geht nicht. Entferne einen, um einen neuen hinzuzufügen."
     kind:
       peak: "Glocke"
       low_shelf: "Tiefen-Shelf"
@@ -1347,13 +1350,13 @@ audio:
     reset_tooltip: "Alle Bänder auf 0 dB setzen"
     reset_points_tooltip: "Alle Punkte entfernen"
   processing:
-    master_flat: "Der Master-Equalizer ist linear. Der Ton bleibt unverändert."
+    master_flat: "Der Master-Equalizer ist linear. Er ändert nichts."
     master_plays: "Apps ohne eigenen Equalizer spielen über diesen. Kurze Verzögerung oder Knistern möglich."
     own_curve: "Der Ton dieser App läuft durch ihren eigenen Equalizer."
     follows_master: "Diese App spielt über den Master-Equalizer."
     left_out: "Der Master-Equalizer ändert diese App nicht: Sie spielt nicht auf dem Standardgerät."
     open_master: "Master öffnen"
-    master_off: "Der Master-Equalizer ist aus. In den Einstellungen einschalten, um den Ton aller Apps anzupassen."
+    master_off: "Der Master-Equalizer ist aus. Du kannst ihn in den Einstellungen einschalten."
     open_settings: "Einstellungen öffnen"
     apps_now: "Apps, die gerade darüber spielen: %{apps}"
     mark: "Ein Equalizer verändert diesen Ton"

@@ -9,10 +9,11 @@
 use toolcrab_platform::equalizer::{
     BandKind, EqBand, EqCurve, EqGains, MAX_BAND_DB, MAX_HZ, MIN_HZ, response_db,
 };
+use toolcrab_ui::{i18n, key};
 
 use super::logic::{
     BALANCE_ROW_HEIGHT, EQ_LABEL_HEIGHT, EQ_VALUE_WIDTH, PANEL_MAX_WIDTH, ROW_PART_GAP, band_label,
-    band_value_text,
+    band_value_text, signed_db_in,
 };
 
 /// The sample rate the curve is drawn for, in Hz.
@@ -20,6 +21,8 @@ pub const CURVE_RATE: f32 = 48_000.0;
 /// The scale goes on this far above +`MAX_BAND_DB` and below −`MAX_BAND_DB`, so a handle at the
 /// limit is whole and overlapping boosts still show.
 pub const HEADROOM_DB: f32 = 3.0;
+/// The steps per dB a point's gain is written in.
+const TENTHS: f64 = 10.0;
 /// The gain step of the mouse and the keyboard, in dB.
 pub const DB_STEP: f32 = 0.5;
 /// The keyboard's frequency steps per octave.
@@ -352,25 +355,26 @@ pub fn point_label(curve: &EqCurve, slot: usize) -> Option<PointLabel> {
 /// A point's frequency: "999 Hz", "1 kHz", "1.05 kHz", "10.6 kHz". Fine enough that every
 /// keyboard step changes it.
 pub fn hz_text(hz: f32) -> String {
+    hz_text_in(&i18n::locale(), hz)
+}
+
+/// `hz_text` in `locale`.
+fn hz_text_in(locale: &str, hz: f32) -> String {
     let hz = hz.round();
     if hz < 1000.0 {
-        format!("{hz} Hz")
-    } else if hz < 10_000.0 {
-        format!("{} kHz", (hz / 10.0).round() / 100.0)
-    } else {
-        format!("{} kHz", (hz / 100.0).round() / 10.0)
+        return i18n::text_in(locale, key!("audio.equalizer.hz"), &[("value", &hz)]);
     }
+    let khz = if hz < 10_000.0 {
+        (hz / 10.0).round() / 100.0
+    } else {
+        (hz / 100.0).round() / 10.0
+    };
+    i18n::text_in(locale, key!("audio.equalizer.khz"), &[("value", &khz)])
 }
 
 /// A point's gain to a tenth, with a real minus sign: "+4.5 dB", "0 dB", "−0.5 dB".
 pub fn db_text(db: f32) -> String {
-    let db = (db * 10.0).round() / 10.0;
-    let sign = match db {
-        db if db > 0.0 => "+",
-        db if db < 0.0 => "−",
-        _ => "",
-    };
-    format!("{sign}{} dB", db.abs())
+    signed_db_in(&i18n::locale(), f64::from(db), TENTHS)
 }
 
 /// `curve` with the point in `slot` changed and clamped.
@@ -569,7 +573,7 @@ mod tests {
         let lines = gain_grid(&PLOT);
         assert_eq!(
             lines.each_ref().map(|(_, label)| label.as_str()),
-            ["+12", "+6", "0", "-6", "-12"]
+            ["+12", "+6", "0", "−6", "−12"]
         );
         for ((y, _), wanted) in lines.iter().zip([80.0, 140.0, 200.0, 260.0, 320.0]) {
             close(*y, wanted, 0.001);
@@ -1007,6 +1011,23 @@ mod tests {
                 db: "+4.5 dB".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn a_points_frequency_takes_its_unit_from_the_language() {
+        for (locale, hz, text) in [
+            ("en", 999.0, "999 Hz"),
+            ("en", 1000.0, "1 kHz"),
+            ("ru", 999.0, "999 Гц"),
+            ("ru", 1000.0, "1 кГц"),
+            ("ru", 1050.0, "1.05 кГц"),
+            ("uk", 20.0, "20 Гц"),
+            ("uk", 9999.0, "10 кГц"),
+            ("uk", 12_345.0, "12.3 кГц"),
+            ("ja", 500.0, "500 Hz"),
+        ] {
+            assert_eq!(hz_text_in(locale, hz), text, "{locale} {hz}");
+        }
     }
 
     #[test]

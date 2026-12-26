@@ -11,7 +11,7 @@ use super::processing::LINE_HEIGHT;
 use crate::service::{EqChoice, EqPoints, EqSetting};
 use toolcrab_platform::{AudioSide, BoostProblem, TapError};
 use toolcrab_ui::settings_page::setting_label;
-use toolcrab_ui::{Lucide, Presentation, i18n, t, tokens};
+use toolcrab_ui::{Lucide, Presentation, i18n, key, t, tokens};
 
 use crate::service::{
     AudioApp, Denial, Lost, MAX_BALANCE, MAX_VOLUME, ReplayProblem, gain_of_percent, snap_balance,
@@ -1130,38 +1130,46 @@ pub const EQ_TRACK_HEIGHT: f32 = 96.0;
 const _: () = assert!(EQ_TRACK_HEIGHT >= 96.0);
 /// Room above and below a band's track: the thumb and its hover ring overhang the track's ends.
 pub const EQ_THUMB_ROOM: f32 = 12.0;
-/// Width of a band's value text box, enough for "-12".
+/// Width of a band's value text box, enough for "−12".
 pub const EQ_VALUE_WIDTH: f32 = 28.0;
 /// Height of the equalizer row's band sliders: values, tracks with their thumbs' room, frequencies.
 pub const EQ_SLIDERS_HEIGHT: f32 = 2.0 * EQ_LABEL_HEIGHT + EQ_TRACK_HEIGHT + 2.0 * EQ_THUMB_ROOM;
 
 /// A band's frequency under its slider: "31", "500", "1k", "16k".
 pub fn band_label(hz: f32) -> String {
-    band_text(hz, "k", "")
+    match whole_band(hz) {
+        (khz, true) => format!("{khz}k"),
+        (hz, false) => hz.to_string(),
+    }
 }
 
 /// A band slider's accessibility label: "31 Hz", "1 kHz", "16 kHz".
 pub fn band_accessibility_label(hz: f32) -> String {
-    band_text(hz, " kHz", " Hz")
+    band_accessibility_label_in(&i18n::locale(), hz)
 }
 
-/// `hz` in whole hertz with `unit`, or from 1000 Hz on in whole kilohertz with `kilo`.
-fn band_text(hz: f32, kilo: &str, unit: &str) -> String {
+/// `band_accessibility_label` in `locale`.
+fn band_accessibility_label_in(locale: &str, hz: f32) -> String {
+    let (value, key) = match whole_band(hz) {
+        (khz, true) => (khz, key!("audio.equalizer.khz")),
+        (hz, false) => (hz, key!("audio.equalizer.hz")),
+    };
+    i18n::text_in(locale, key, &[("value", &value)])
+}
+
+/// `hz` in whole hertz (`false`), or from 1000 Hz on in whole kilohertz (`true`).
+fn whole_band(hz: f32) -> (u32, bool) {
     // `as` truncates, so 31.25 and 62.5 Hz read as the usual "31" and "62".
     if hz >= 1000.0 {
-        format!("{}{kilo}", (hz / 1000.0) as u32)
+        ((hz / 1000.0) as u32, true)
     } else {
-        format!("{}{unit}", hz as u32)
+        (hz as u32, false)
     }
 }
 
-/// A band's gain as text above its slider: "+3", "0", "-2".
+/// A band's gain as text above its slider and beside the graph: "+3", "0", "−2".
 pub fn band_value_text(db: i8) -> String {
-    if db > 0 {
-        format!("+{db}")
-    } else {
-        db.to_string()
-    }
+    signed(f64::from(db), WHOLE)
 }
 
 /// The gain for a dragged band slider value, whole dB within ±`MAX_BAND_DB`.
@@ -1331,19 +1339,41 @@ pub fn shown_layout(chosen: MixerLayout, presentation: Presentation) -> MixerLay
 pub fn db_text(volume: u16) -> String {
     let gain = f64::from(gain_of_percent(f32::from(volume)));
     if gain <= 0.0 {
-        return "−∞ dB".to_string();
+        return silent_db();
     }
     whole_db(20.0 * gain.log10())
 }
 
-/// `db` whole (half away from zero) with a real minus sign: "0 dB", "−6 dB", "+4 dB".
+/// The steps per dB of whole decibels.
+const WHOLE: f64 = 1.0;
+
+/// `db` in whole decibels: "0 dB", "−6 dB", "+4 dB".
 fn whole_db(db: f64) -> String {
-    // Adding 0.0 turns a rounded -0 into 0.
-    match db.round() + 0.0 {
-        db if db > 0.0 => format!("+{db} dB"),
-        db if db < 0.0 => format!("−{} dB", -db),
-        _ => "0 dB".to_string(),
-    }
+    signed_db_in(&i18n::locale(), db, WHOLE)
+}
+
+/// The decibels of silence: "−∞ dB".
+fn silent_db() -> String {
+    t!("audio.equalizer.db", value = "−∞")
+}
+
+/// `db` rounded to `1 / steps_per_db` with its sign and the unit of `locale`: "+4.5 dB",
+/// "0 dB", "−6 дБ".
+pub fn signed_db_in(locale: &str, db: f64, steps_per_db: f64) -> String {
+    let value = signed(db, steps_per_db);
+    i18n::text_in(locale, key!("audio.equalizer.db"), &[("value", &value)])
+}
+
+/// `db` rounded to `1 / steps_per_db` (half away from zero), with "+" or a real minus sign:
+/// "+4.5", "0", "−6".
+fn signed(db: f64, steps_per_db: f64) -> String {
+    let db = (db * steps_per_db).round() / steps_per_db;
+    let sign = match db {
+        db if db > 0.0 => "+",
+        db if db < 0.0 => "−",
+        _ => "",
+    };
+    format!("{sign}{}", db.abs())
 }
 
 /// The dB after an app's percent: "(−12 dB)".
@@ -1356,7 +1386,7 @@ pub fn db_note(volume: u16) -> String {
 pub fn device_db_note(percent: u16, db: Option<f32>) -> Option<String> {
     let db = db.filter(|db| !db.is_nan() && *db != f32::INFINITY)?;
     if percent == 0 || db == f32::NEG_INFINITY {
-        return Some("(−∞ dB)".to_string());
+        return Some(format!("({})", silent_db()));
     }
     Some(format!("({})", whole_db(f64::from(db))))
 }
@@ -3537,8 +3567,8 @@ mod tests {
 
     #[test]
     fn band_values_show_a_sign_only_off_zero() {
-        assert_eq!(band_value_text(-12), "-12");
-        assert_eq!(band_value_text(-1), "-1");
+        assert_eq!(band_value_text(-12), "−12");
+        assert_eq!(band_value_text(-1), "−1");
         assert_eq!(band_value_text(0), "0");
         assert_eq!(band_value_text(1), "+1");
         assert_eq!(band_value_text(12), "+12");
@@ -4256,6 +4286,36 @@ mod tests {
         // 20·log10(0.9409) = −0.53 at 97 %, −0.35 at 98 %.
         assert_eq!(db_text(97), "−1 dB");
         assert_eq!(db_text(98), "0 dB");
+    }
+
+    #[test]
+    fn a_signed_gain_is_rounded_to_its_step() {
+        for (db, whole, tenths) in [
+            (-12.0, "−12", "−12"),
+            (-0.5, "−1", "−0.5"),
+            (-0.04, "0", "0"),
+            (0.0, "0", "0"),
+            (0.3, "0", "+0.3"),
+            (0.5, "+1", "+0.5"),
+            (12.0, "+12", "+12"),
+        ] {
+            assert_eq!(signed(db, 1.0), whole, "{db} whole");
+            assert_eq!(signed(db, 10.0), tenths, "{db} in tenths");
+        }
+    }
+
+    #[test]
+    fn decibels_and_band_names_take_their_unit_from_the_language() {
+        for (locale, db, low, high) in [
+            ("en", "−0.5 dB", "500 Hz", "16 kHz"),
+            ("ru", "−0.5 дБ", "500 Гц", "16 кГц"),
+            ("uk", "−0.5 дБ", "500 Гц", "16 кГц"),
+            ("ja", "−0.5 dB", "500 Hz", "16 kHz"),
+        ] {
+            assert_eq!(signed_db_in(locale, -0.5, 10.0), db);
+            assert_eq!(band_accessibility_label_in(locale, 500.0), low);
+            assert_eq!(band_accessibility_label_in(locale, 16_000.0), high);
+        }
     }
 
     #[test]

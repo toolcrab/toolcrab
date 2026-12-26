@@ -539,8 +539,8 @@ settings:
     allow_call_apps_description: "Zoom, Teams, FaceTime and other call apps can be controlled like any app and are lowered while you dictate. This can break echo cancellation in calls. Off: they are never touched."
     boost_above_100_description: "An app can be made up to twice as loud. Its sound then comes about 20–40 ms late: lip sync drifts in videos, and you feel it in games and calls. While it is above 100 %, the Windows volume mixer shows it at almost 0 %, and if Toolcrab stops unexpectedly the app stays quiet until Toolcrab starts again. Apps at 100 % or below are not affected. Off: at most 100 %."
     master_equalizer_on_description:
-      macos: "One equalizer for every app without its own. While it is not flat, Toolcrab captures their sound and plays it again: a short delay is possible, and the sound can crackle under heavy load. Call apps and apps that choose their own output device usually stay as they are. Off: its curve is kept but not played."
-      others: "One equalizer for every app without its own. While it is not flat, Toolcrab captures their sound and plays it again: the sound comes 20–40 ms late and can crackle under heavy load, and the Windows volume mixer shows these apps at about 0 %. Call apps usually stay as they are. Off: its curve is kept but not played."
+      macos: "One equalizer for every app without its own. While it is not flat, Toolcrab captures the sound of these apps and plays it again. A short delay is possible. The sound can crackle under heavy load. Call apps and apps that choose their own output device usually stay as they are. Off: the curve is kept but not played."
+      others: "One equalizer for every app without its own. While it is not flat, Toolcrab captures the sound of these apps and plays it again. The sound then comes 20–40 ms late. It can crackle under heavy load. The Windows volume mixer shows these apps at about 0 %. Call apps usually stay as they are. Off: the curve is kept but not played."
     volumes_description: Volumes you changed are remembered per app.
     volumes_description_off: Volumes you changed are remembered per app. Turn on Per-app audio in Modules to reset them.
     reset_volumes:
@@ -1349,9 +1349,12 @@ audio:
     points: "Points"
     # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
     point: "Point %{number}, %{kind}, %{hz}, %{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
     add_point: "Add point"
     remove_point: "Remove point"
-    points_full: "There are %{count} points already, which is the most. Remove one to add another."
+    points_full: "You have %{count} points. That is the limit. Remove one to add another."
     kind:
       peak: "Peak"
       low_shelf: "Low shelf"
@@ -1368,13 +1371,13 @@ audio:
     reset_tooltip: "Set every band to 0 dB"
     reset_points_tooltip: "Remove every point"
   processing:
-    master_flat: "The master equalizer is flat. Sound plays untouched."
+    master_flat: "The master equalizer is flat. It changes nothing."
     master_plays: "Apps without their own equalizer play through this one. A short delay or crackle is possible."
     own_curve: "This app's sound passes through its own equalizer."
-    follows_master: "This app plays the master equalizer."
+    follows_master: "This app plays through the master equalizer."
     left_out: "The master equalizer does not change this app: it does not play on the default device."
     open_master: "Open master"
-    master_off: "The master equalizer is off. Turn it on in Settings to shape the sound of every app."
+    master_off: "The master equalizer is off. You can turn it on in Settings."
     open_settings: "Open Settings"
     apps_now: "Apps playing through it now: %{apps}"
     mark: "An equalizer changes this sound"

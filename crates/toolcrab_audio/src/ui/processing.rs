@@ -253,7 +253,7 @@ mod tests {
             (Line::MasterFlat, "The master equalizer is flat."),
             (Line::MasterPlays { apps: 1 }, "Apps without their own"),
             (Line::OwnCurve, "its own equalizer"),
-            (Line::FollowsMaster, "plays the master equalizer"),
+            (Line::FollowsMaster, "plays through the master equalizer"),
             (Line::LeftOut, "does not change this app"),
         ] {
             assert!(line.text().contains(words), "{line:?}: {}", line.text());
@@ -412,7 +412,7 @@ mod tests {
                 "Apps without their own equalizer play through this one.",
             ),
             (Line::OwnCurve, "passes through its own equalizer."),
-            (Line::FollowsMaster, "plays the master equalizer."),
+            (Line::FollowsMaster, "plays through the master equalizer."),
             (
                 Line::LeftOut,
                 "The master equalizer does not change this app",
@@ -445,9 +445,8 @@ mod tests {
         use toolcrab_ui::i18n::{LANGUAGES, text_in};
         let key = "settings.audio.master_equalizer_on_description";
         for language in LANGUAGES {
-            // The Japanese text has the costs in a sentence of their own.
-            let sentences = if language.code == "ja" { 5 } else { 4 };
-            for os in ["macos", "others"] {
+            // One fact each; the others' text also has the Windows volume mixer.
+            for (os, sentences) in [("macos", 6), ("others", 7)] {
                 let text = text_in(language.code, &format!("{key}.{os}"), &[]);
                 let ends = text.matches(['.', '。']).count();
                 assert_eq!(ends, sentences, "{} {os}: {text}", language.code);
@@ -456,11 +455,31 @@ mod tests {
             }
         }
         let read = |os: &str| text_in("en", &format!("{key}.{os}"), &[]);
-        assert!(read("macos").contains(
-            "Call apps and apps that choose their own output device usually stay as they are."
-        ));
-        assert!(read("others").contains("Call apps usually stay as they are."));
-        for os in ["macos", "others"] {
+        for (os, facts) in [
+            (
+                "macos",
+                [
+                    "A short delay is possible.",
+                    "Call apps and apps that choose their own output device usually stay as they are.",
+                ],
+            ),
+            (
+                "others",
+                [
+                    "20–40 ms late. It can crackle under heavy load. The Windows volume mixer shows \
+                     these apps at about 0 %.",
+                    "Call apps usually stay as they are.",
+                ],
+            ),
+        ] {
+            for fact in facts.into_iter().chain([
+                "every app without its own.",
+                "While it is not flat, Toolcrab captures the sound of these apps and plays it again.",
+                "can crackle under heavy load.",
+                "Off: the curve is kept but not played.",
+            ]) {
+                assert!(read(os).contains(fact), "{os}: {fact}");
+            }
             assert!(!read(os).contains("every playing app"), "{os}");
         }
     }
@@ -494,23 +513,35 @@ mod tests {
     #[test]
     fn every_translation_fits_two_lines_in_the_narrowest_popover() {
         use toolcrab_ui::i18n::{LANGUAGES, text_in};
+        use toolcrab_ui::tokens;
         let narrowest = toolcrab_platform::sizes::MACOS_PANEL_WIDTH
             - 2.0 * toolcrab_ui::tokens::PANEL_PADDING
             - 2.0 * super::super::logic::ROW_PADDING;
+        // Only the strips' panel shows that the master is off, and the popover has no strips.
+        let strips =
+            (tokens::WINDOW_MIN_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING)
+                .min(436.0)
+                - 2.0 * super::super::logic::ROW_PADDING;
         for language in LANGUAGES {
             let read = |key: &str| text_in(language.code, &format!("audio.processing.{key}"), &[]);
             let icon = 16.0 + ROW_PART_GAP;
-            let button = width(&read("open_master")) * 12.0 / 11.0 + 18.0 + ROW_PART_GAP;
+            let button = |key| width(&read(key)) * 12.0 / 11.0 + 18.0 + ROW_PART_GAP;
             for (key, beside) in [
                 ("master_flat", icon),
                 ("master_plays", icon),
                 ("own_curve", 0.0),
                 ("left_out", 0.0),
-                ("follows_master", button),
+                ("follows_master", button("open_master")),
+                ("master_off", button("open_settings")),
             ] {
                 let text = read(key);
                 let longest_word = text.split(' ').map(width).fold(0.0, f32::max);
-                let room = narrowest - beside;
+                let width_of_line = if key == "master_off" {
+                    strips
+                } else {
+                    narrowest
+                };
+                let room = width_of_line - beside;
                 // A line may end short by the word that did not fit.
                 assert!(
                     width(&text) <= 2.0 * room - longest_word.min(room * 0.3),

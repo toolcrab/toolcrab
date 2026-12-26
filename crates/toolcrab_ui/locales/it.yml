@@ -537,8 +537,8 @@ settings:
     allow_call_apps_description: "Zoom, Teams, FaceTime e le altre app per chiamate si possono regolare come qualsiasi app e si abbassano mentre detti. Può compromettere la cancellazione dell'eco durante le chiamate. Disattivato: non vengono mai toccate."
     boost_above_100_description: "Un'app può diventare fino al doppio più forte. Il suo suono arriva allora con circa 20–40 ms di ritardo: nei video audio e immagine si sfasano, e lo si avverte nei giochi e nelle chiamate. Finché supera il 100 %, il mixer del volume di Windows la mostra quasi a 0 %, e se Toolcrab si chiude inaspettatamente, l'app resta quasi muta finché Toolcrab non si riavvia. Le app al 100 % o meno non ne risentono. Disattivato: al massimo 100 %."
     master_equalizer_on_description:
-      macos: "Un equalizzatore per tutte le app che non ne hanno uno proprio. Finché non è neutro, Toolcrab cattura il loro suono e lo riproduce di nuovo: è possibile un breve ritardo e il suono può gracchiare sotto carico elevato. Le app per chiamate e quelle che scelgono da sole il dispositivo di uscita di solito restano come sono. Disattivato: la curva resta salvata ma non viene applicata."
-      others: "Un equalizzatore per tutte le app che non ne hanno uno proprio. Finché non è neutro, Toolcrab cattura il loro suono e lo riproduce di nuovo: il suono arriva con 20–40 ms di ritardo, può gracchiare sotto carico elevato e il mixer del volume di Windows mostra queste app a circa 0 %. Le app per chiamate di solito restano come sono. Disattivato: la curva resta salvata ma non viene applicata."
+      macos: "Un equalizzatore per tutte le app che non ne hanno uno proprio. Finché non è neutro, Toolcrab cattura il suono di queste app e lo riproduce di nuovo. È possibile un breve ritardo. Il suono può gracchiare sotto carico elevato. Le app per chiamate e quelle che scelgono da sole il dispositivo di uscita di solito restano come sono. Disattivato: la curva resta salvata ma non viene applicata."
+      others: "Un equalizzatore per tutte le app che non ne hanno uno proprio. Finché non è neutro, Toolcrab cattura il suono di queste app e lo riproduce di nuovo. Il suono arriva allora con 20–40 ms di ritardo. Può gracchiare sotto carico elevato. Il mixer del volume di Windows mostra queste app a circa 0 %. Le app per chiamate di solito restano come sono. Disattivato: la curva resta salvata ma non viene applicata."
     volumes_description: I volumi che hai modificato vengono ricordati per ogni app.
     volumes_description_off: I volumi che hai modificato vengono ricordati per ogni app. Attiva Audio per app in Moduli per ripristinarli.
     reset_volumes:
@@ -1364,9 +1364,12 @@ audio:
     points: "Punti"
     # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
     point: "Punto %{number}, %{kind}, %{hz}, %{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
     add_point: "Aggiungi punto"
     remove_point: "Rimuovi punto"
-    points_full: "Ci sono già %{count} punti, il massimo. Rimuovine uno per aggiungerne un altro."
+    points_full: "Hai %{count} punti. È il massimo. Rimuovine uno per aggiungerne un altro."
     kind:
       peak: "Campana"
       low_shelf: "Shelf dei bassi"
@@ -1383,13 +1386,13 @@ audio:
     reset_tooltip: "Porta tutte le bande a 0 dB"
     reset_points_tooltip: "Rimuovi tutti i punti"
   processing:
-    master_flat: "L'equalizzatore generale è neutro. Il suono non cambia."
+    master_flat: "L'equalizzatore generale è neutro. Non cambia nulla."
     master_plays: "Le app senza un proprio equalizzatore usano questo. Possibili un breve ritardo o crepitii."
     own_curve: "Il suono di questa app passa dal suo equalizzatore."
     follows_master: "Questa app usa l'equalizzatore generale."
     left_out: "L'equalizzatore generale non cambia questa app: non suona sul dispositivo predefinito."
     open_master: "Apri generale"
-    master_off: "L'equalizzatore generale è disattivato. Attivalo in Impostazioni per regolare il suono di tutte le app."
+    master_off: "L'equalizzatore generale è disattivato. Puoi attivarlo in Impostazioni."
     open_settings: "Apri Impostazioni"
     apps_now: "App che ora suonano attraverso di esso: %{apps}"
     mark: "Un equalizzatore modifica questo suono"
