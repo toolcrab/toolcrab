@@ -223,7 +223,13 @@ fn slack_tokens_by_each_letter() {
 
 #[test]
 fn stripe_keys_live_and_test() {
-    for prefix in [["sk", "_live_"], ["rk", "_live_"], ["sk", "_test_"]] {
+    for prefix in [
+        ["sk", "_live_"],
+        ["rk", "_live_"],
+        ["sk", "_test_"],
+        ["rk", "_test_"],
+        ["wh", "sec_"],
+    ] {
         assert_token(&token(&prefix, 24), TokenKind::Stripe);
         assert_token(&token(&prefix, 16), TokenKind::Stripe);
         assert_ne!(
@@ -1256,8 +1262,8 @@ fn assert_steady(text: &str, verdict: Verdict) {
     }
 }
 
-/// One made-up token of every kind.
-fn one_token_of_each_kind() -> [(String, TokenKind); 8] {
+/// Made-up tokens: one of every kind, and one of every prefix with a shape of its own.
+fn one_token_of_each_kind() -> [(String, TokenKind); 13] {
     [
         (token(&["gh", "p_"], 36), TokenKind::GitHub),
         (token(&["sk", "-"], 40), TokenKind::ApiKey),
@@ -1273,6 +1279,17 @@ fn one_token_of_each_kind() -> [(String, TokenKind); 8] {
         (format!("eyJhbGci.eyJzdWIi.{}", tail(40)), TokenKind::Jwt),
         (token(&["np", "m_"], 36), TokenKind::Npm),
         (token(&["AI", "za"], 35), TokenKind::GoogleApiKey),
+        (token(&["rk", "_test_"], 24), TokenKind::Stripe),
+        (token(&["wh", "sec_"], 32), TokenKind::Stripe),
+        (
+            format!("xa{}", "pp-1-A0FAKE0FAKE-1234567890-abcdefghij"),
+            TokenKind::Slack,
+        ),
+        (token(&["gl", "pat-"], 20), TokenKind::GitLab),
+        (
+            format!("{}.01.fake0fake", token(&["gl", "pat-"], 40)),
+            TokenKind::GitLab,
+        ),
     ]
 }
 
@@ -1634,4 +1651,59 @@ fn a_flag_is_judged_by_its_last_words() {
         "tool --nopal-password abc",
         Verdict::Likely(Reason::CredentialFlag),
     );
+}
+
+#[test]
+fn gitlab_and_slack_app_tokens_at_their_edges() {
+    let gitlab = |tail: &str| format!("the value is gl{}{tail} now", "pat-");
+    let slack = |tail: &str| format!("the value is xa{}{tail} now", "pp-");
+    for tail in ["abcdefghij_klmn-0123", "abcdefghij_klmn-0123.01.x"] {
+        assert_steady(
+            &gitlab(tail),
+            Verdict::Likely(Reason::EmbeddedToken(TokenKind::GitLab)),
+        );
+    }
+    for tail in [
+        "",
+        "token",
+        "abcdefghij_klmn-012",
+        "abcdefghij_klmn-012.01.fake0fake",
+        "abcdefghij_klmn/0123",
+        "abcdefghij_klmn-0123.01.fake/fake",
+    ] {
+        assert_steady(&gitlab(tail), Verdict::No);
+    }
+    for tail in ["1-A0FAKE-0", "1-A0FAKE-0123-abc"] {
+        assert_steady(
+            &slack(tail),
+            Verdict::Likely(Reason::EmbeddedToken(TokenKind::Slack)),
+        );
+    }
+    for tail in [
+        "",
+        "1-A0FAKE-",
+        "1-A0FAKE/0123",
+        // Names, not tokens: the version number comes first in a token.
+        "gtk3-module-common",
+        "symbolic-icons",
+    ] {
+        assert_steady(&slack(tail), Verdict::No);
+    }
+}
+
+#[test]
+fn a_stripe_like_word_in_a_sentence_is_no() {
+    for prefix in [["rk", "_test_"], ["wh", "sec_"]] {
+        for text in [
+            format!("the value is {} now", token(&prefix, 15)),
+            format!("the value is {}_{} now", token(&prefix, 10), tail(10)),
+            format!("the prefix is {}.", prefix.concat()),
+        ] {
+            assert_steady(&text, Verdict::No);
+        }
+        assert_steady(
+            &format!("the value is {} now", token(&prefix, 16)),
+            Verdict::Likely(Reason::EmbeddedToken(TokenKind::Stripe)),
+        );
+    }
 }

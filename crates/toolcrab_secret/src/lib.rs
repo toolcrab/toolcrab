@@ -38,6 +38,7 @@ pub enum Reason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     GitHub,
+    GitLab,
     /// `sk-…` keys (OpenAI, Anthropic and others).
     ApiKey,
     AwsAccessKey,
@@ -501,6 +502,13 @@ fn known_token(text: &str) -> Option<TokenKind> {
     {
         return Some(TokenKind::GitHub);
     }
+    // 20 characters, or a longer body with `.<version>.<checksum>` after it.
+    if let Some(tail) = tail_of(&["glpat-"])
+        && tail.find('.').unwrap_or(tail.len()) >= 20
+        && tail.split('.').all(word)
+    {
+        return Some(TokenKind::GitLab);
+    }
     if let Some(tail) = tail_of(&["sk-"])
         && tail.len() >= 20
         && word(tail)
@@ -521,7 +529,15 @@ fn known_token(text: &str) -> Option<TokenKind> {
     {
         return Some(TokenKind::Slack);
     }
-    if let Some(tail) = tail_of(&["sk_live_", "rk_live_", "sk_test_"])
+    // `xapp-1-…`; `xapp-gtk3-module` is a package.
+    if let Some(tail) = tail_of(&["xapp-"])
+        && tail.len() >= 10
+        && tail.starts_with(|c: char| c.is_ascii_digit())
+        && word(tail)
+    {
+        return Some(TokenKind::Slack);
+    }
+    if let Some(tail) = tail_of(&["sk_live_", "rk_live_", "sk_test_", "rk_test_", "whsec_"])
         && tail.len() >= 16
         && alnum(tail)
     {
