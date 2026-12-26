@@ -1421,12 +1421,18 @@ impl Ledger {
     /// Takes what came of giving a session of `id` its volumes back as its tap ends, written as
     /// `must_write` says (`None`: the session is gone), and returns its item for `forget_ended`.
     /// One that `settles` pays what an earlier session is owed; the listed volume may be that
-    /// sibling's, so it is not given to the open one.
+    /// sibling's, so it is not given to the open one. One that is gone without its own volume is
+    /// owed it from here on, so a session written after it pays that. The item is false only for
+    /// an open one that Windows left at another volume: no other session makes up for that.
     pub fn given_back(&mut self, id: &str, restored: Option<Restored>) -> (String, bool) {
+        let own = restored.is_some_and(|restored| restored.own);
+        let gone = restored.is_none_or(|restored| !restored.open);
         if restored.is_some_and(Restored::settles) {
             self.owed.remove(id);
+        } else if gone && !own {
+            self.owed.insert(id.to_owned());
         }
-        (id.to_owned(), restored.is_some_and(|restored| restored.own))
+        (id.to_owned(), own || gone)
     }
 
     /// Forgets the entries that `ended` sessions of taps no longer need: (the identifier,
@@ -4237,7 +4243,7 @@ mod tests {
             ledger.forget_ended(&[("player".into(), false)], |_| true);
             let back = restored(&ledger, own, open);
             let ended = ledger.given_back("player", back);
-            assert_eq!(ended, ("player".to_string(), own));
+            assert_eq!(ended, ("player".to_string(), own || !open));
             assert!(!ledger.forget_ended(&[ended], |_| false));
             let given = ledger.give_back("player", Some(&original(QUIET, &[])));
             assert_eq!(given.unwrap().volume, 0.3, "own: {own}, open: {open}");
@@ -4365,6 +4371,36 @@ mod tests {
                 assert_eq!(listed(&next_run), (!taken).then_some(0.3), "{case}");
             }
         }
+    }
+
+    #[test]
+    fn a_debt_paid_later_in_the_same_pass_stays_paid() {
+        // The (own, open) of each session of an app in the order its tap ends; whether the entry
+        // is done with then.
+        let (gone_lowered, gone_own) = ((false, false), (true, false));
+        let (given, refused) = ((true, true), (false, true));
+        for (sessions, done) in [
+            (&[gone_lowered, given][..], true),
+            (&[gone_lowered, gone_lowered, given], true),
+            (&[gone_lowered, gone_own, given], true),
+            (&[given, gone_lowered], false),
+            (&[gone_lowered, given, gone_lowered], false),
+            (&[gone_lowered, gone_own], false),
+            (&[gone_own], true),
+            // One that is open at another volume needs its entry, whatever a sibling was given.
+            (&[refused, given], false),
+            (&[gone_lowered, refused, given], false),
+        ] {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[0.3]);
+            after_the_tap(&mut ledger, sessions, 0.3);
+            let next_run = Ledger::decode(&ledger.encode());
+            assert_eq!(next_run.is_empty(), done, "{sessions:?}");
+        }
+        let mut ledger = Ledger::default();
+        claimed(&mut ledger, &[0.3]);
+        ledger.given_back("player", None);
+        assert!(ledger.must_write("player"), "one that is not known is gone");
     }
 
     /// The volumes a tap takes sessions of "player" with, found at `volumes`.

@@ -2339,6 +2339,10 @@ impl State {
                 session.restore(&claim.original, must_write)
             });
             ended.push(self.ledger.given_back(&claim.identifier, restored));
+            if restored.is_none_or(|restored| !restored.open) {
+                // Counted here: the look below must not count it after a sibling made up for it.
+                self.claims.remove(&instance);
+            }
         }
         if !ended.is_empty() {
             // Another session of the app may have opened since the last look.
