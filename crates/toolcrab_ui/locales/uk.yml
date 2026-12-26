@@ -1365,6 +1365,8 @@ audio:
     unmute: "Увімкнути звук (M)"
     reset: "Скинути до 100 % (R)"
     slider: "Гучність (← → на 5, %{shift_key} на 1; ↑ ↓ вибір)"
+    # Read by a screen reader.
+    volume_of: "Гучність програми %{app}"
     balance: "Баланс: %{balance}"
     equalizer: "Еквалайзер: %{preset}"
   strip:
@@ -1441,6 +1443,9 @@ audio:
   master:
     speakers: "Динаміки"
     microphone: "Мікрофон"
+    # Read by a screen reader.
+    volume: "Загальна гучність"
+    microphone_volume: "Гучність мікрофона"
     listen: "Слухати рівень мікрофона"
     stop_listening: "Перестати слухати"
     equalizer: "Еквалайзер для всіх застосунків: %{preset}"

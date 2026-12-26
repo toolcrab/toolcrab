@@ -315,7 +315,10 @@ impl MixerSection {
         let slider = tracking_press(div().id(SharedString::from(format!("{id}-slider"))), cx)
             .flex_1()
             .min_w_0()
-            .child(Slider::new(self.master.state(side)).disabled(volume.is_none()))
+            .child(
+                volume_slider(self.master.state(side), logic::device_volume_name(side))
+                    .disabled(volume.is_none()),
+            )
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(label.clone())).build(window, cx)
             });

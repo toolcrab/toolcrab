@@ -1365,6 +1365,8 @@ audio:
     unmute: "Включить звук (M)"
     reset: "Сбросить до 100 % (R)"
     slider: "Громкость (← → на 5, %{shift_key} на 1; ↑ ↓ выбор)"
+    # Read by a screen reader.
+    volume_of: "Громкость приложения %{app}"
     balance: "Баланс: %{balance}"
     equalizer: "Эквалайзер: %{preset}"
   strip:
@@ -1441,6 +1443,9 @@ audio:
   master:
     speakers: "Динамики"
     microphone: "Микрофон"
+    # Read by a screen reader.
+    volume: "Общая громкость"
+    microphone_volume: "Громкость микрофона"
     listen: "Слушать уровень микрофона"
     stop_listening: "Перестать слушать"
     equalizer: "Эквалайзер для всех приложений: %{preset}"

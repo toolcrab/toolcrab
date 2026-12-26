@@ -1293,6 +1293,8 @@ audio:
     unmute: "Sesi aç (M)"
     reset: "%100'e sıfırla (R)"
     slider: "Ses düzeyi (← → 5'er, %{shift_key} ile 1'er; ↑ ↓ seç)"
+    # Read by a screen reader.
+    volume_of: "%{app} ses düzeyi"
     balance: "Denge: %{balance}"
     equalizer: "Ekolayzer: %{preset}"
   strip:
@@ -1369,6 +1371,9 @@ audio:
   master:
     speakers: "Hoparlörler"
     microphone: "Mikrofon"
+    # Read by a screen reader.
+    volume: "Ana ses düzeyi"
+    microphone_volume: "Mikrofon ses düzeyi"
     listen: "Mikrofon seviyesini dinle"
     stop_listening: "Dinlemeyi durdur"
     equalizer: "Tüm uygulamalar için ekolayzer: %{preset}"

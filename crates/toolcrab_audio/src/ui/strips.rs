@@ -43,6 +43,8 @@ pub(super) enum PanelScroll {
 struct Fader {
     id: SharedString,
     slider: Option<Entity<SliderState>>,
+    /// The slider's name for a screen reader.
+    name: String,
     disabled: bool,
     boosted: bool,
     /// The level (0–1) beside it; `None` leaves the meter's column empty.
@@ -466,6 +468,7 @@ impl MixerSection {
         let fader = Fader {
             id: SharedString::from(format!("fader-{key}")),
             slider: self.sliders.get(&key).map(|slider| slider.state.clone()),
+            name: logic::app_volume_name(app),
             disabled: !controllable,
             boosted: shows_boost(app),
             level: Some(self.levels.get(&key).copied().unwrap_or(0.0)),
@@ -544,6 +547,7 @@ impl MixerSection {
         let fader = Fader {
             id: SharedString::from(format!("fader{key}")),
             slider: Some(self.master.state(side).clone()),
+            name: logic::device_volume_name(side),
             disabled: volume.is_none(),
             boosted: false,
             level: shows_meter.then(|| self.device_levels.get(&side).copied().unwrap_or(0.0)),
@@ -712,7 +716,7 @@ impl MixerSection {
             .justify_center()
             .when_some(fader.slider, |this, state| {
                 this.child(
-                    Slider::new(&state)
+                    volume_slider(&state, fader.name)
                         .vertical()
                         .h(px(FADER_TRACK_HEIGHT))
                         .disabled(fader.disabled)

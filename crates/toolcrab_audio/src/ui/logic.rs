@@ -8,7 +8,7 @@ use toolcrab_platform::equalizer::{BANDS, EqPreset, MAX_BAND_DB};
 
 use super::eq_mode::EqMode;
 use crate::service::{EqChoice, EqPoints, EqSetting};
-use toolcrab_platform::{BoostProblem, TapError};
+use toolcrab_platform::{AudioSide, BoostProblem, TapError};
 use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{Lucide, Presentation, i18n, t, tokens};
 
@@ -67,6 +67,29 @@ pub const MAX_VISIBLE_ROWS: usize = 8;
 /// The key that identifies a row: the app id's text, or the pid for an app without one.
 pub fn row_key(app: &AudioApp) -> String {
     app.key().unwrap_or_else(|| format!("pid:{}", app.pid))
+}
+
+/// The name of `app` for a screen reader: the shown one, or without one the app id or the
+/// process (`service::apps::group` names an app the same way).
+fn spoken_name(app: &AudioApp) -> String {
+    if app.name.trim().is_empty() {
+        app.key().unwrap_or_else(|| format!("Process {}", app.pid))
+    } else {
+        app.name.clone()
+    }
+}
+
+/// The name of `app`'s volume slider for a screen reader.
+pub fn app_volume_name(app: &AudioApp) -> String {
+    t!("audio.row.volume_of", app = spoken_name(app))
+}
+
+/// The name of `side`'s volume slider for a screen reader.
+pub fn device_volume_name(side: AudioSide) -> String {
+    match side {
+        AudioSide::Output => t!("audio.master.volume"),
+        AudioSide::Input => t!("audio.master.microphone_volume"),
+    }
 }
 
 /// The icon of a device's transport.

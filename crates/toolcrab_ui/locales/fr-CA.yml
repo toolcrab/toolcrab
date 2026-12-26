@@ -1329,6 +1329,8 @@ audio:
     unmute: "Rétablir le son (M)"
     reset: "Remettre à 100 % (R)"
     slider: "Volume (← → par 5, %{shift_key} par 1; ↑ ↓ pour sélectionner)"
+    # Read by a screen reader.
+    volume_of: "Volume de l’app %{app}"
     balance: "Balance : %{balance}"
     equalizer: "Égaliseur : %{preset}"
   strip:
@@ -1405,6 +1407,9 @@ audio:
   master:
     speakers: "Haut-parleurs"
     microphone: "Micro"
+    # Read by a screen reader.
+    volume: "Volume général"
+    microphone_volume: "Volume du micro"
     listen: "Écouter le niveau du micro"
     stop_listening: "Arrêter d'écouter"
     equalizer: "Égaliseur pour toutes les apps : %{preset}"

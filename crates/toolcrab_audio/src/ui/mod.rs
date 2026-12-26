@@ -2073,6 +2073,11 @@ fn render_problem(text: String, width: f32, cx: &App) -> gpui::AnyElement {
         .into_any_element()
 }
 
+/// A volume slider; `name` tells a screen reader what it is and whose.
+fn volume_slider(state: &Entity<SliderState>, name: String) -> Slider {
+    Slider::new(state).accessibility_label(name)
+}
+
 /// The equalizer row's band columns, sharing the row's width: the value, the vertical slider
 /// (up boosts) and the frequency, over a mark at 0 dB.
 fn band_sliders(sliders: &[Entity<SliderState>; BANDS], cx: &App) -> gpui::Div {
@@ -2667,7 +2672,7 @@ impl MixerSection {
             .child(mark)
             .when_some(slider, |this, state| {
                 this.child(
-                    Slider::new(&state)
+                    volume_slider(&state, logic::app_volume_name(app))
                         .disabled(!controllable)
                         .when(boosted, |this| this.bg(theme.warning)),
                 )
