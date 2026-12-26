@@ -42,9 +42,10 @@ const CONTROLS_CONTEXT: &str = "EqGraphControls";
 /// How far the mouse may slip, in px, before a press on a point becomes a drag; as gpui's own
 /// `DRAG_THRESHOLD`, which is private.
 const DRAG_THRESHOLD: f32 = 2.0;
-/// Longer than the wait before a held key's first repeat (660 ms by default on X11), and short
-/// enough that a release the graph never saw does not block the key for long.
-const REPEAT_GAP: Duration = Duration::from_secs(1);
+/// Longer than the longest wait before a held key's first repeat that a system's settings offer:
+/// 2 s on macOS and in GNOME, 5 s in KDE. Only a press after a release the graph never heard has
+/// to wait this long.
+const REPEAT_GAP: Duration = Duration::from_secs(6);
 /// The width slider's values are a `graph::width_share` in percent.
 const PERCENT: f32 = 100.0;
 
@@ -439,7 +440,7 @@ impl GraphView {
     ) {
         let now = cx.background_executor().now();
         let last = self.remove_down_at.replace(now);
-        // gpui's X11 client never sets `is_held`, so the time decides too.
+        // gpui never sets `is_held` for these keys on macOS, nor for any key on X11.
         let repeats = is_held || last.is_some_and(|last| now.duration_since(last) < REPEAT_GAP);
         if !repeats {
             self.remove(slot, window, cx);
@@ -2529,8 +2530,15 @@ mod tests {
     fn a_held_key_removes_one_point(cx: &mut TestAppContext) {
         let mut shown = Shown::new(cx);
         for key in ["delete", "backspace"] {
-            // On X11 a repeat does not say that it is one.
-            for told in [true, false] {
+            // On macOS and X11 a repeat does not say that it is one. The waits before the first
+            // one: a usual delay, the longest of macOS and GNOME, the longest of KDE.
+            for (told, delay) in [
+                (true, 660),
+                (false, 660),
+                (false, 2000),
+                (false, 5000),
+                (true, 60_000),
+            ] {
                 shown.start(filled(4));
                 shown.focus(1);
                 shown.draw();
@@ -2538,11 +2546,11 @@ mod tests {
                 let one = graph::remove(&filled(4), 1);
                 assert_eq!(shown.curve(), one, "{key}");
                 shown.events();
-                for wait in [660, 30, 30, 30] {
+                for wait in [delay, 30, 30, 30] {
                     shown.wait(Duration::from_millis(wait));
                     shown.key_down(key, told);
                 }
-                assert_eq!(shown.curve(), one, "{key} held, told: {told}");
+                assert_eq!(shown.curve(), one, "{key} held, {delay} ms, told: {told}");
                 assert_eq!(shown.events(), []);
                 assert_eq!(shown.focused(), Some(2));
 
@@ -2566,7 +2574,7 @@ mod tests {
         shown.lift_key("shift");
         shown.wait(REPEAT_GAP - Duration::from_millis(1));
         shown.key_down("delete", false);
-        assert_eq!(shown.curve(), one, "999 ms: a repeat");
+        assert_eq!(shown.curve(), one, "just below the gap: a repeat");
         shown.wait(REPEAT_GAP);
         shown.key_down("delete", true);
         assert_eq!(shown.curve(), one, "a slow repeat that says it is one");
@@ -2575,8 +2583,27 @@ mod tests {
         assert_eq!(
             shown.curve(),
             graph::remove(&one, 1),
-            "1000 ms: a new press"
+            "at the gap: a new press"
         );
+    }
+
+    #[gpui::test]
+    fn a_press_after_a_heard_release_removes_at_once(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let gap = REPEAT_GAP.as_millis() as u64;
+        for wait in [0, 1, gap - 1, gap, gap + 1] {
+            shown.start(filled(3));
+            shown.focus(0);
+            shown.draw();
+            shown.key_down("delete", false);
+            shown.lift_key("delete");
+            shown.wait(Duration::from_millis(wait));
+            let one = graph::remove(&filled(3), 0);
+            assert_eq!(shown.curve(), one);
+            shown.key_down("delete", false);
+            assert_eq!(shown.curve(), graph::remove(&one, 1), "{wait} ms");
+            shown.lift_key("delete");
+        }
     }
 
     #[gpui::test]
