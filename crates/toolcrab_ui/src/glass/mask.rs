@@ -16,17 +16,16 @@ use super::{Backdrop, Place};
 const CIRCLE: f64 = 0.552_284_75;
 const QUADRATIC: f64 = 2.0 / 3.0;
 
-fn cuts(kind: Backdrop, place: Place, macos: bool) -> bool {
-    macos
-        && matches!(
-            (kind, place),
-            (Backdrop::Blur, Place::Shaped | Place::Island) | (Backdrop::Glass, Place::Island)
-        )
+fn cuts(kind: Backdrop, place: Place) -> bool {
+    matches!(
+        (kind, place),
+        (Backdrop::Blur, Place::Shaped | Place::Island) | (Backdrop::Glass, Place::Island)
+    )
 }
 
 /// Whether a window in `place` cuts its blur now.
 pub fn on(place: Place, cx: &App) -> bool {
-    cuts(super::now(cx).kind, place, cfg!(target_os = "macos"))
+    cuts(super::now(cx).kind, place)
 }
 
 /// A rounded rectangle drawn in a window.
@@ -261,15 +260,29 @@ mod tests {
     fn a_blur_is_cut_to_shapes_and_glass_leaves_only_the_islands() {
         for place in [Place::Main, Place::Filled, Place::Shaped, Place::Island] {
             let shape = matches!(place, Place::Shaped | Place::Island);
-            assert_eq!(cuts(Backdrop::Blur, place, true), shape, "{place:?}");
+            assert_eq!(cuts(Backdrop::Blur, place), shape, "{place:?}");
             let island = place == Place::Island;
-            assert_eq!(cuts(Backdrop::Glass, place, true), island, "{place:?}");
+            assert_eq!(cuts(Backdrop::Glass, place), island, "{place:?}");
             for kind in [Backdrop::Solid, Backdrop::Transparent] {
-                assert!(!cuts(kind, place, true), "{kind:?}");
+                assert!(!cuts(kind, place), "{kind:?}");
             }
-            for kind in Backdrop::ALL {
-                assert!(!cuts(kind, place, false), "another system");
-            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_system_without_translucent_windows_cuts_no_blur(cx: &mut gpui::TestAppContext) {
+        use super::super::{self as glass, System};
+        for translucent in [true, false] {
+            cx.update(|cx| {
+                cx.set_global(System {
+                    translucent,
+                    ..System::default()
+                });
+                glass::set(Backdrop::Blur, 70, cx);
+                for place in [Place::Shaped, Place::Island] {
+                    assert_eq!(on(place, cx), translucent, "{place:?}");
+                }
+            });
         }
     }
 
@@ -515,11 +528,10 @@ mod tests {
             });
             glass::follow(Place::Shaped, window, cx);
         });
-        let mac = cfg!(target_os = "macos");
         for (kind, filled, shaped, mask) in [
             (Backdrop::Transparent, false, false, None),
             (Backdrop::Glass, true, true, None),
-            (Backdrop::Blur, false, mac, mac.then_some(BlurMask::Hidden)),
+            (Backdrop::Blur, false, true, Some(BlurMask::Hidden)),
         ] {
             cx.update(|_, cx| glass::set(kind, 70, cx));
             cx.run_until_parked();
