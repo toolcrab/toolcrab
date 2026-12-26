@@ -583,3 +583,60 @@ fn the_note_goes_with_its_dictation_deleted_while_it_was_decoded() {
     rig.release_decode();
     handle.shutdown();
 }
+
+#[test]
+fn a_saved_note_turns_to_nothing_heard_when_the_late_decode_finds_no_words() {
+    for (name, samples, heard) in [
+        ("silent", audio(&[(2_000, None)]), false),
+        ("words", one(2), true),
+    ] {
+        let (rig, handle) = ready(&format!("note-late-{name}"), AfterStop::Paste);
+        rig.hold_decode(&handle, 1);
+        let id = stopped_quietly(&rig, &handle, &samples);
+        handle.apply_settings(with_turbo(AfterStop::Paste)).unwrap();
+        decided(&handle);
+        let saved = saved_for(&id, &rig, 4_000);
+        assert_eq!(note(&handle), saved, "{name}: it waits for the model");
+
+        let settings = with(AfterStop::Paste);
+        tick(&rig, &handle, 3_000, &settings);
+        rig.release_decode();
+        if heard {
+            wait_state(&handle, &id, State::Done);
+            assert_eq!(note(&handle), saved, "{name}: its time goes on");
+        } else {
+            wait_for("the removal", || {
+                handle.snapshot().dictations.iter().all(|d| d.id != id)
+            });
+            let until_ms = rig.clock.now_ms() + 4_000;
+            let state = NoteState::NothingHeard { until_ms };
+            assert_eq!(note(&handle), Some(SavedNote { id, state }), "{name}");
+            tick(&rig, &handle, 3_999, &settings);
+            assert!(note(&handle).is_some(), "still there 1 ms before");
+            tick(&rig, &handle, 1, &settings);
+            assert_eq!(note(&handle), None, "gone on the dot");
+        }
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn an_empty_decode_leaves_the_note_of_another_dictation_alone() {
+    let (rig, handle) = ready("note-other", AfterStop::Paste);
+    rig.hold_decode(&handle, 1);
+    let silent = stopped_quietly(&rig, &handle, &audio(&[(2_000, None)]));
+    rig.clock.advance(1_000);
+    let words = stopped_quietly(&rig, &handle, &one(2));
+    handle.apply_settings(with_turbo(AfterStop::Paste)).unwrap();
+    decided(&handle);
+    let saved = saved_for(&words, &rig, 4_000);
+    assert_eq!(note(&handle), saved);
+    handle.apply_settings(with(AfterStop::Paste)).unwrap();
+    rig.release_decode();
+    wait_for("the removal", || {
+        handle.snapshot().dictations.iter().all(|d| d.id != silent)
+    });
+    wait_state(&handle, &words, State::Done);
+    assert_eq!(note(&handle), saved);
+    handle.shutdown();
+}

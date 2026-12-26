@@ -136,6 +136,8 @@ pre-release.
   the list, and a notice says so. This happens when Toolcrab was restarted before the words were
   transcribed, when a newer dictation took the panel, or when you retry a failed one. Before, it
   was copied and could be pasted without you seeing it.
+- Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
+  “Nothing heard”, also when it already said that the recording is saved.
 - Dictation: in the form of a voice command of your own, Space and Enter now choose “Insert a text”
   or “Stop the recording”. Before, only a click did.
 
