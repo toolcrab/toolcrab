@@ -1869,3 +1869,52 @@ fn a_value_that_only_resembles_code_is_a_password() {
         assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
     }
 }
+
+#[test]
+fn a_quoted_sentence_is_no_password() {
+    for text in [
+        "\"password\": \"Enter your password\"",
+        "\"token\": \"Your session token has expired\"",
+        "\"password\": \"Enter your password\", \"host\": \"db\"",
+        "password: \"Please choose a password\"",
+        "'secret' => 'This is a secret message'",
+        "password = 'Enter your password'; // label",
+        "\"password\": \"Введите ваш пароль\"",
+        // One small word after the capital is enough.
+        "\"api_key\": \"Your API Key is INVALID\"",
+        // A mark at the end makes a sentence without a capital, or with many.
+        "\"password\": \"enter your password...\"",
+        "\"password\": \"enter your password…\"",
+        "\"password\": \"enter your password:\"",
+        "\"password\": \"forgot your password?\"",
+        "\"password\": \"Enter Your Password!\"",
+        "\"password\": \" enter your password. \"",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+}
+
+#[test]
+fn quoted_words_that_may_be_a_passphrase_are_a_password() {
+    for text in [
+        "\"password\": \"correct horse battery staple\"",
+        "\"password\": \"Correct Horse Battery Staple\"",
+        "\"password\": \"CORRECT HORSE BATTERY\"",
+        "\"password\": \"correct Horse battery\"",
+        // Fewer than three words.
+        "password: \"two words\"",
+        "password: \"Two words.\"",
+        "password: \"Two  words\"",
+        "\"password\": \"Hunter.\"",
+        // A digit or a symbol inside.
+        "\"password\": \"Tr0ub4dor &3 x\"",
+        "\"password\": \"hunter2 is here\"",
+        "\"password\": \"Hunter2 is here.\"",
+        "\"password\": \"My dog, is cute\"",
+        "\"password\": \"My dog is cute!x\"",
+        // A flag takes a password, not a label.
+        "tool --password=\"My dog is cute\"",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+}

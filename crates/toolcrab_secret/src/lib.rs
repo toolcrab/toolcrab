@@ -319,11 +319,30 @@ fn is_value_before_more(separator: &str, rest: &str) -> bool {
 /// text, so only a constant is excluded there.
 fn is_no_password(name: &str, rest: &str, is_argument: bool) -> bool {
     let text = rest.trim_start();
+    if let Some((value, _)) = quoted_value(text) {
+        return !is_argument && is_sentence(value);
+    }
     let is_constant = CONSTANTS.iter().any(|constant| {
         text.split_at_checked(constant.len())
             .is_some_and(|(word, after)| word.eq_ignore_ascii_case(constant) && is_value_end(after))
     });
     is_constant || (!is_argument && is_code(name, text))
+}
+
+/// Three or more words of letters only that end in a mark, or start with a capital and go on in
+/// small letters. `correct horse battery staple` and `Correct Horse Battery Staple` are likely
+/// passphrases.
+fn is_sentence(text: &str) -> bool {
+    let text = text.trim();
+    let body = text.trim_end_matches(|c: char| ".!?…:".contains(c));
+    let words = || body.split_whitespace();
+    let has_capital_start = body.starts_with(char::is_uppercase)
+        && words()
+            .skip(1)
+            .any(|word| word.starts_with(char::is_lowercase));
+    words().count() >= 3
+        && words().all(|word| word.chars().all(char::is_alphabetic))
+        && (body.len() < text.len() || has_capital_start)
 }
 
 /// Whether `text` starts with a type, the name of the key itself (`token=token`), a call or a
