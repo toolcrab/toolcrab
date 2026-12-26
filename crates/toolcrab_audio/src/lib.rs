@@ -6799,6 +6799,8 @@ pub(crate) mod tests {
             assert_eq!(shown_and_saved_volume(&setup), (100, 100), "{what}");
             assert_eq!(music(&setup).tap_error, refusal(), "{what}");
             assert!(music(&setup).reason.is_some(), "{what}");
+            let reset = setup.handle.shared.reset(None, service::Apply::Async);
+            assert_eq!(reset, Ok(vec![]), "{what}: back at the default, not stored");
         }
     }
 
@@ -6878,6 +6880,39 @@ pub(crate) mod tests {
         assert_eq!(music(&setup).tap_error, None);
         assert_eq!(starts_on(&setup, &[200]), 1, "the start after the refusal");
         assert_eq!(shown_and_saved_volume(&setup), (100, 100));
+    }
+
+    #[test]
+    fn a_master_command_waits_for_no_start_when_every_follower_has_its_tap() {
+        let browser = "com.example.Browser";
+        let mut setup = setup("au-master-no-wait");
+        setup.handle.set_master_equalizer_on(true);
+        started(&mut setup);
+        setup
+            .handle
+            .set_equalizer(browser, EqPreset::Flat.into())
+            .unwrap();
+        setup
+            .handle
+            .set_master_equalizer(EqPreset::Rock.into())
+            .unwrap();
+        planned(&setup);
+        let (entered, answers) = gate_tap_starts(&setup);
+        setup
+            .handle
+            .set_equalizer(browser, EqPreset::Jazz.into())
+            .unwrap();
+        let limit = Duration::from_secs(10);
+        assert_eq!(entered.recv_timeout(limit).unwrap(), [101, 102]);
+        // The browser's start is held, so a command that waited for the plan would time out.
+        let pop = setup.handle.shared.set_master_equalizer(
+            |master| master.with_choice(EqPreset::Pop),
+            service::Apply::Wait,
+        );
+        assert_eq!(pop, Ok(setup.handle.master_equalizer()));
+        drop(answers);
+        drained(&setup);
+        assert!(taps_playing(&setup, EqPreset::Pop.gains()).contains(&(vec![200], true)));
     }
 
     #[test]
