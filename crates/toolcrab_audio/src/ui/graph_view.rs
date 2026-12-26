@@ -1,25 +1,55 @@
 //! The equalizer's "Points" graph on screen: paints the numbers of `graph` and turns the mouse
-//! into its calls. It keeps the curve it shows and tells its owner what the user did
-//! (`GraphEvent`); it saves nothing.
+//! and the arrow keys into its calls. It keeps the curve it shows and tells its owner what the
+//! user did (`GraphEvent`); it saves nothing.
 
 use gpui::prelude::*;
 use gpui::{
-    App, BorderStyle, Bounds, Context, Entity, EventEmitter, Font, Hitbox, HitboxBehavior, Hsla,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
-    SharedString, TextAlign, TextRun, Window, canvas, div, fill, point, px, quad, size,
+    AccessibleAction, App, BorderStyle, Bounds, Context, Div, Entity, EventEmitter, FocusHandle,
+    Font, Hitbox, HitboxBehavior, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Orientation, PathBuilder, Pixels, Point, Role, SharedString, Stateful,
+    Subscription, TextAlign, TextRun, Window, canvas, div, fill, point, px, quad, relative, size,
 };
-use gpui_component::ActiveTheme;
-use toolcrab_platform::equalizer::EqCurve;
-use toolcrab_ui::tokens;
+use gpui_component::{ActiveTheme, ThemeStyled};
+use toolcrab_platform::equalizer::{BANDS, BandKind, EqBand, EqCurve, MAX_BAND_DB};
+use toolcrab_ui::{t, tokens};
 
-use super::graph::{self, GRAPH_HEIGHT, Grab, HANDLE_RADIUS, Plot, SCALE_WIDTH};
+use super::graph::{
+    self, DB_STEP, GRAPH_HEIGHT, Grab, HANDLE_RADIUS, Nudge, PLOT_HEIGHT, PLOT_SIDE_ROOM, Plot,
+    SCALE_WIDTH,
+};
 use super::logic::EQ_LABEL_HEIGHT;
 
 /// Line width of the curve and of a handle's edge.
 const STROKE: f32 = 2.0;
 /// Outer radius of the ring around the selected handle, within the plot's side room.
 const RING_RADIUS: f32 = HANDLE_RADIUS + 3.5;
-const _: () = assert!(RING_RADIUS <= graph::PLOT_SIDE_ROOM);
+const _: () = assert!(RING_RADIUS <= PLOT_SIDE_ROOM);
+/// The key context of a focused point.
+const POINT_CONTEXT: &str = "EqGraphPoint";
+
+/// An arrow key on the focused point; `large` with Shift.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = audio, no_json)]
+struct MovePoint {
+    way: Nudge,
+    large: bool,
+}
+
+/// The keys of a focused point. They win over the mixer's arrows around the graph.
+pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
+    [
+        ("left", Nudge::Left, false),
+        ("right", Nudge::Right, false),
+        ("up", Nudge::Up, false),
+        ("down", Nudge::Down, false),
+        ("shift-left", Nudge::Left, true),
+        ("shift-right", Nudge::Right, true),
+        ("shift-up", Nudge::Up, true),
+        ("shift-down", Nudge::Down, true),
+    ]
+    .into_iter()
+    .map(|(keys, way, large)| KeyBinding::new(keys, MovePoint { way, large }, Some(POINT_CONTEXT)))
+}
 
 /// What the user did in the graph. What the owner sets itself is not reported.
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -28,7 +58,8 @@ pub enum GraphEvent {
     Selected(Option<usize>),
     /// The curve changed under a drag that goes on: play it, do not save it yet.
     Dragged(EqCurve),
-    /// The drag is over: save this curve. Once per drag that sent `Dragged`.
+    /// A finished change: play this curve and save it. Once at the end of a drag that sent
+    /// `Dragged`, and once per key step that moved a point (no `Dragged` comes before it).
     DragEnded(EqCurve),
 }
 
@@ -48,18 +79,33 @@ pub struct GraphView {
     selected: Option<usize>,
     disabled: bool,
     held: Option<Held>,
+    /// The focus of the point in each slot; it goes with the point when points cross.
+    focus: [FocusHandle; BANDS],
+    _focused: Vec<Subscription>,
 }
 
 impl EventEmitter<GraphEvent> for GraphView {}
 
 impl GraphView {
     /// The graph of `curve`, enabled, with no point selected.
-    pub fn new(curve: EqCurve) -> Self {
+    pub fn new(curve: EqCurve, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus: [FocusHandle; BANDS] = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+        let focused = focus
+            .iter()
+            .enumerate()
+            .map(|(slot, handle)| {
+                cx.on_focus(handle, window, move |this, _, cx| {
+                    this.select(Some(slot), cx)
+                })
+            })
+            .collect();
         Self {
             curve,
             selected: None,
             disabled: false,
             held: None,
+            focus,
+            _focused: focused,
         }
     }
 
@@ -100,7 +146,8 @@ impl GraphView {
         }
     }
 
-    /// Disabled, the graph is dimmed and takes no press; a drag under way ends as at a release.
+    /// Disabled, the graph is dimmed and takes no press, focus or key; a drag under way ends
+    /// as at a release.
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled != disabled {
             self.disabled = disabled;
@@ -111,18 +158,47 @@ impl GraphView {
         }
     }
 
-    /// The left button goes down at `at`; returns whether it took a handle.
-    fn press(&mut self, plot: &Plot, at: (f32, f32), cx: &mut Context<Self>) -> bool {
+    /// Selects as the user does: a change is reported.
+    fn select(&mut self, slot: Option<usize>, cx: &mut Context<Self>) {
+        if self.selected != slot {
+            self.selected = slot;
+            cx.emit(GraphEvent::Selected(slot));
+            cx.notify();
+        }
+    }
+
+    /// Moves the point in `slot` by one key step; nothing while the mouse holds a point.
+    fn step(&mut self, slot: usize, way: Nudge, large: bool, cx: &mut Context<Self>) {
+        if self.disabled || self.dragging() {
+            return;
+        }
+        // The owner may have selected another point, or none.
+        self.select(Some(slot), cx);
+        let next = graph::nudge(&self.curve, slot, way, large);
+        if next != self.curve {
+            self.curve = next;
+            cx.emit(GraphEvent::DragEnded(next));
+            cx.notify();
+        }
+    }
+
+    /// The left button goes down at `at`; returns whether it took a handle, which gets the focus.
+    fn press(
+        &mut self,
+        plot: &Plot,
+        at: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.disabled {
             return false;
         }
         // The release of an earlier press may have been lost.
         self.release(cx);
         let grab = graph::hit(&self.curve, plot, at, self.selected);
-        let selected = grab.map(|grab| grab.slot);
-        if self.selected != selected {
-            self.selected = selected;
-            cx.emit(GraphEvent::Selected(selected));
+        self.select(grab.map(|grab| grab.slot), cx);
+        if let Some(grab) = grab {
+            window.focus(&self.focus[grab.slot], cx);
         }
         self.held = grab.map(|grab| Held {
             grab,
@@ -153,12 +229,101 @@ impl GraphView {
         }
         cx.notify();
     }
+
+    /// The Tab stop and the accessibility node of the point in `slot`, over its handle. The
+    /// handle itself is painted by the canvas, which also takes the mouse.
+    fn point(
+        &self,
+        slot: usize,
+        band: &EqBand,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        // In a parent that lies over the plot, so x is a share of its width.
+        let (x, y) = Plot {
+            left: 0.0,
+            top: 0.0,
+            width: 1.0,
+            height: PLOT_HEIGHT,
+        }
+        .handle(band);
+        let focus = &self.focus[slot];
+        let element = div()
+            .id(("eq-graph-point", slot))
+            .debug_selector(|| format!("point-{slot}"))
+            .absolute()
+            .left(relative(x))
+            .top(px(y - RING_RADIUS))
+            .ml(px(-RING_RADIUS))
+            .size(px(2.0 * RING_RADIUS))
+            .rounded_full()
+            .border(px(STROKE))
+            .border_color(cx.theme().transparent)
+            .role(Role::Slider)
+            .when_some(point_name(&self.curve, slot), |this, name| {
+                this.aria_label(name)
+            })
+            .aria_numeric_value(f64::from(band.db))
+            .aria_min_numeric_value(f64::from(-MAX_BAND_DB))
+            .aria_max_numeric_value(f64::from(MAX_BAND_DB))
+            .aria_numeric_value_step(f64::from(DB_STEP))
+            .aria_orientation(Orientation::Vertical);
+        if self.disabled {
+            return element;
+        }
+        let assisted = |way| {
+            let view = cx.weak_entity();
+            move |_: Option<&_>, _: &mut Window, cx: &mut App| {
+                // Fails only when the graph is gone.
+                let _ = view.update(cx, |view, cx| view.step(slot, way, false, cx));
+            }
+        };
+        element
+            .on_a11y_action(AccessibleAction::Increment, assisted(Nudge::Up))
+            .on_a11y_action(AccessibleAction::Decrement, assisted(Nudge::Down))
+            .key_context(POINT_CONTEXT)
+            .track_focus(focus)
+            .on_action(cx.listener(move |this, step: &MovePoint, _, cx| {
+                this.step(slot, step.way, step.large, cx)
+            }))
+            // Else any mouse button would focus this point, also where `press` takes another.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .when(focus.is_focused(window), |this| {
+                this.focus_ring_style(window, cx)
+            })
+    }
+}
+
+/// The name of the point in `slot` for assistive technology: "Point 2, High shelf, 1.2 kHz,
+/// +4.5 dB".
+fn point_name(curve: &EqCurve, slot: usize) -> Option<String> {
+    let label = graph::point_label(curve, slot)?;
+    let kind = match label.kind {
+        BandKind::Peak => t!("audio.equalizer.kind.peak"),
+        BandKind::LowShelf => t!("audio.equalizer.kind.low_shelf"),
+        BandKind::HighShelf => t!("audio.equalizer.kind.high_shelf"),
+    };
+    Some(
+        t!(
+            "audio.equalizer.point",
+            number = label.number,
+            kind = kind,
+            hz = label.hz,
+            db = label.db
+        )
+        .to_string(),
+    )
 }
 
 impl Render for GraphView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        let points: Vec<_> = graph::by_frequency(&self.curve)
+            .into_iter()
+            .filter_map(|slot| Some(self.point(slot, &self.curve.bands[slot]?, window, cx)))
+            .collect();
         div()
+            .relative()
             .flex_none()
             .w_full()
             .h(px(GRAPH_HEIGHT))
@@ -184,6 +349,16 @@ impl Render for GraphView {
                 )
                 .size_full(),
             )
+            .child(
+                // Lies over the plot, as `Plot::in_graph` places it.
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(SCALE_WIDTH + PLOT_SIDE_ROOM))
+                    .right(px(PLOT_SIDE_ROOM))
+                    .h(px(PLOT_HEIGHT))
+                    .children(points),
+            )
     }
 }
 
@@ -196,7 +371,9 @@ fn listen(view: Entity<GraphView>, plot: Plot, hitbox: Hitbox, window: &mut Wind
         if phase.bubble()
             && event.button == MouseButton::Left
             && hitbox.is_hovered(window)
-            && press.update(cx, |view, cx| view.press(&plot, at(event.position), cx))
+            && press.update(cx, |view, cx| {
+                view.press(&plot, at(event.position), window, cx)
+            })
         {
             cx.stop_propagation();
         }
@@ -351,11 +528,11 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use toolcrab_platform::equalizer::{BandKind, EqBand};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, accesskit};
 
     use super::*;
-    use crate::ui::graph::{HIT_RADIUS, PLOT_HEIGHT};
+    use crate::ui::graph::HIT_RADIUS;
+    use crate::ui::{VolumeDown, VolumeDownFine};
 
     const LEFT: f32 = 40.0;
     const TOP: f32 = 30.0;
@@ -365,27 +542,37 @@ mod tests {
     const LOW: usize = 4;
 
     /// The graph `WIDTH` wide with its corner at (`LEFT`, `TOP`), in a column too low for it, over
-    /// a mark.
+    /// a mark; inside a mixer, whose arrow keys it counts.
     struct Page {
         graph: Entity<GraphView>,
+        focus: FocusHandle,
+        mixer_keys: usize,
     }
 
     impl Render for Page {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().pl(px(LEFT)).pt(px(TOP)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(WIDTH))
-                    .h(px(50.0))
-                    .child(self.graph.clone())
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(px(1.0))
-                            .debug_selector(|| "under".into()),
-                    ),
-            )
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .key_context("MixerSection")
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &VolumeDown, _, _| this.mixer_keys += 1))
+                .on_action(cx.listener(|this, _: &VolumeDownFine, _, _| this.mixer_keys += 1))
+                .size_full()
+                .pl(px(LEFT))
+                .pt(px(TOP))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(px(WIDTH))
+                        .h(px(50.0))
+                        .child(self.graph.clone())
+                        .child(
+                            div()
+                                .flex_none()
+                                .h(px(1.0))
+                                .debug_selector(|| "under".into()),
+                        ),
+                )
         }
     }
 
@@ -416,6 +603,7 @@ mod tests {
 
     /// A graph of `curve()` in a window, what it reported, and the window.
     struct Shown<'a> {
+        page: Entity<Page>,
         graph: Entity<GraphView>,
         events: Rc<RefCell<Vec<GraphEvent>>>,
         cx: &'a mut VisualTestContext,
@@ -424,17 +612,28 @@ mod tests {
     impl Shown<'_> {
         fn new(cx: &mut TestAppContext) -> Shown<'_> {
             cx.update(gpui_component::init);
-            let graph = cx.new(|_| GraphView::new(curve()));
+            cx.update(crate::ui::init);
+            let (page, cx) = cx.add_window_view(|window, cx| Page {
+                graph: cx.new(|cx| GraphView::new(curve(), window, cx)),
+                focus: cx.focus_handle(),
+                mixer_keys: 0,
+            });
+            let graph = page.read_with(cx, |page, _| page.graph.clone());
             let events: Rc<RefCell<Vec<GraphEvent>>> = Rc::default();
             let heard = events.clone();
-            cx.update(|cx| {
+            cx.update(|window, cx| {
+                window.activate_window();
                 cx.subscribe(&graph, move |_, event, _| heard.borrow_mut().push(*event))
                     .detach();
             });
-            let page = graph.clone();
-            let (_, cx) = cx.add_window_view(|_, _| Page { graph: page });
+            cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            Shown { graph, events, cx }
+            Shown {
+                page,
+                graph,
+                events,
+                cx,
+            }
         }
 
         fn down(&mut self, (x, y): (f32, f32), button: MouseButton) {
@@ -459,6 +658,43 @@ mod tests {
         fn set(&mut self, change: impl FnOnce(&mut GraphView, &mut Context<GraphView>)) {
             self.graph.update(self.cx, change);
             self.cx.run_until_parked();
+        }
+
+        fn tab(&mut self, forward: bool) {
+            self.cx.update(|window, cx| {
+                if forward {
+                    window.focus_next(cx);
+                } else {
+                    window.focus_prev(cx);
+                }
+            });
+            self.cx.run_until_parked();
+        }
+
+        /// The slot of the focused point.
+        fn focused(&mut self) -> Option<usize> {
+            let graph = self.graph.clone();
+            self.cx.update(|window, cx| {
+                let graph = graph.read(cx);
+                graph
+                    .focus
+                    .iter()
+                    .position(|focus| focus.is_focused(window))
+            })
+        }
+
+        /// The accessibility node of the point in `slot`.
+        fn node(&mut self, slot: usize) -> accesskit::Node {
+            let graph = self.graph.clone();
+            self.cx.update(|window, cx| {
+                graph.update(cx, |graph, cx| {
+                    let band = graph.curve.bands[slot].expect("a point");
+                    let element = graph.point(slot, &band, window, cx);
+                    let mut node = accesskit::Node::new(element.a11y_role().expect("a role"));
+                    element.write_a11y_info(&mut node);
+                    node
+                })
+            })
         }
 
         /// The events since the last call.
@@ -746,6 +982,291 @@ mod tests {
         shown.set(|graph, cx| graph.set_selected(Some(99), cx));
         assert_eq!(shown.selected(), None);
         assert_eq!(shown.events(), []);
+    }
+
+    /// `curve()` with the points in more slots, out of frequency order.
+    fn four_points() -> EqCurve {
+        let mut curve = curve();
+        curve.bands[0] = peak(900.0, 0.0);
+        curve.bands[9] = peak(50.0, 1.0);
+        curve
+    }
+
+    #[gpui::test]
+    fn tab_goes_through_the_points_by_frequency(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.set(|graph, cx| graph.set_curve(four_points(), cx));
+        assert_eq!(shown.focused(), None);
+        for slot in [9, LOW, 0, HIGH, 9] {
+            shown.tab(true);
+            assert_eq!(shown.focused(), Some(slot));
+            assert_eq!(shown.events(), [GraphEvent::Selected(Some(slot))]);
+            assert_eq!(shown.selected(), Some(slot));
+        }
+        shown.tab(false);
+        assert_eq!(shown.focused(), Some(HIGH), "backwards from the first");
+        shown.tab(false);
+        assert_eq!(shown.focused(), Some(0));
+        assert_eq!(shown.curve(), four_points(), "Tab moves no point");
+    }
+
+    #[gpui::test]
+    fn only_the_focused_point_shows_the_focus_ring(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.set(|graph, cx| graph.set_selected(Some(HIGH), cx));
+        shown.tab(true);
+        let graph = shown.graph.clone();
+        let ringed = [LOW, HIGH].map(|slot| {
+            shown.cx.update(|window, cx| {
+                graph.update(cx, |graph, cx| {
+                    let band = graph.curve.bands[slot].expect("a point");
+                    let mut element = graph.point(slot, &band, window, cx);
+                    element.style().border_color == Some(cx.theme().ring)
+                })
+            })
+        });
+        assert_eq!(ringed, [true, false]);
+    }
+
+    #[gpui::test]
+    fn the_focus_on_the_selected_point_reports_nothing(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.set(|graph, cx| graph.set_selected(Some(LOW), cx));
+        shown.tab(true);
+        assert_eq!(shown.focused(), Some(LOW));
+        assert_eq!(shown.events(), []);
+    }
+
+    #[gpui::test]
+    fn the_focus_stays_with_a_point_that_crosses_another(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let mut near = curve();
+        near.bands[LOW] = peak(3900.0, 3.0);
+        shown.set(|graph, cx| graph.set_curve(near, cx));
+        shown.tab(true);
+        shown.cx.simulate_keystrokes("right");
+        let order = graph::by_frequency(&shown.curve());
+        assert_eq!(order, [HIGH, LOW], "they crossed");
+        assert_eq!(shown.focused(), Some(LOW));
+        shown.tab(false);
+        assert_eq!(shown.focused(), Some(HIGH), "the new neighbour below");
+    }
+
+    #[gpui::test]
+    fn a_press_gives_its_point_the_focus(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        // Two handles that overlap: the press on the selected one takes it, whichever is on top.
+        let mut close = curve();
+        close.bands[HIGH] = peak(210.0, 3.0);
+        shown.set(|graph, cx| graph.set_curve(close, cx));
+        for slot in [LOW, HIGH] {
+            shown.set(|graph, cx| graph.set_selected(Some(slot), cx));
+            let at = handle(&close, slot);
+            shown.down(at, MouseButton::Left);
+            shown.up(at, MouseButton::Left);
+            assert_eq!(shown.focused(), Some(slot));
+            assert_eq!(shown.events(), [], "it was selected already");
+        }
+        let other = handle(&close, LOW);
+        shown.down(other, MouseButton::Right);
+        assert_eq!(shown.focused(), Some(HIGH), "only the left button");
+    }
+
+    #[gpui::test]
+    fn an_arrow_moves_the_focused_point_one_step(cx: &mut TestAppContext) {
+        for (keys, way, large) in [
+            ("left", Nudge::Left, false),
+            ("right", Nudge::Right, false),
+            ("up", Nudge::Up, false),
+            ("down", Nudge::Down, false),
+            ("shift-left", Nudge::Left, true),
+            ("shift-right", Nudge::Right, true),
+            ("shift-up", Nudge::Up, true),
+            ("shift-down", Nudge::Down, true),
+        ] {
+            let mut shown = Shown::new(cx);
+            shown.tab(true);
+            shown.events();
+            let once = graph::nudge(&curve(), LOW, way, large);
+            let twice = graph::nudge(&once, LOW, way, large);
+            assert!(once != curve() && twice != once, "{keys}");
+            for next in [once, twice] {
+                shown.cx.simulate_keystrokes(keys);
+                assert_eq!(shown.events(), [GraphEvent::DragEnded(next)], "{keys}");
+                assert_eq!(shown.curve(), next, "{keys}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn arrows_change_frequency_sideways_and_gain_up_and_down(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.tab(true);
+        for (keys, hz, db) in [
+            ("up", 200.0, 3.5),
+            ("down", 200.0, 3.0),
+            ("right", 212.0, 3.0),
+            ("left", 200.0, 3.0),
+        ] {
+            shown.cx.simulate_keystrokes(keys);
+            assert_eq!(shown.curve().bands[LOW], peak(hz, db), "{keys}");
+            assert_eq!(shown.curve().bands[HIGH], curve().bands[HIGH]);
+        }
+    }
+
+    #[gpui::test]
+    fn an_arrow_at_a_limit_stops_there_and_reports_nothing(cx: &mut TestAppContext) {
+        for (keys, near, limit) in [
+            ("left", peak(20.5, 0.0), peak(20.0, 0.0)),
+            ("right", peak(19_900.0, 0.0), peak(20_000.0, 0.0)),
+            ("up", peak(500.0, 11.5), peak(500.0, 12.0)),
+            ("down", peak(500.0, -11.5), peak(500.0, -12.0)),
+        ] {
+            let mut shown = Shown::new(cx);
+            let mut start = EqCurve::default();
+            start.bands[LOW] = near;
+            shown.set(|graph, cx| graph.set_curve(start, cx));
+            shown.tab(true);
+            shown.events();
+            shown.cx.simulate_keystrokes(keys);
+            assert_eq!(shown.curve().bands[LOW], limit, "{keys}");
+            assert_eq!(shown.events().len(), 1, "the last step, cut short");
+            shown.cx.simulate_keystrokes(keys);
+            assert_eq!(shown.curve().bands[LOW], limit, "{keys}");
+            assert_eq!(shown.events(), [], "{keys}: nothing to save");
+        }
+    }
+
+    #[gpui::test]
+    fn the_mixer_hears_no_arrow_of_a_focused_point(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let keys = |shown: &mut Shown| shown.page.read_with(shown.cx, |page, _| page.mixer_keys);
+        let page = shown.page.read_with(shown.cx, |page, _| page.focus.clone());
+        shown.cx.update(|window, cx| window.focus(&page, cx));
+        shown.cx.simulate_keystrokes("left shift-left");
+        assert_eq!(keys(&mut shown), 2, "the mixer has the focus");
+        assert_eq!(shown.curve(), curve());
+
+        // At the limit too, where the point does not move.
+        let mut start = EqCurve::default();
+        start.bands[LOW] = peak(21.0, 0.0);
+        shown.set(|graph, cx| graph.set_curve(start, cx));
+        shown.tab(true);
+        shown.cx.simulate_keystrokes("left left shift-left");
+        assert_eq!(shown.curve().bands[LOW], peak(20.0, 0.0));
+        assert_eq!(keys(&mut shown), 2);
+    }
+
+    #[gpui::test]
+    fn an_arrow_during_a_drag_changes_nothing(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let (x, y) = handle(&curve(), LOW);
+        shown.down((x, y), MouseButton::Left);
+        shown.events();
+        shown.cx.simulate_keystrokes("up left");
+        assert_eq!(shown.curve(), curve(), "pressed, not moved yet");
+        shown.drag((x + 30.0, y));
+        let dragged = shown.curve();
+        shown.events();
+        shown.cx.simulate_keystrokes("up left");
+        assert_eq!(shown.curve(), dragged);
+        assert_eq!(shown.events(), []);
+        assert!(shown.dragging());
+
+        shown.up((x + 30.0, y), MouseButton::Left);
+        assert_eq!(shown.events(), [GraphEvent::DragEnded(dragged)]);
+        shown.cx.simulate_keystrokes("up");
+        let next = graph::nudge(&dragged, LOW, Nudge::Up, false);
+        assert_eq!(shown.events(), [GraphEvent::DragEnded(next)]);
+    }
+
+    #[gpui::test]
+    fn an_arrow_selects_the_focused_point_again(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.tab(true);
+        shown.set(|graph, cx| graph.set_selected(None, cx));
+        assert_eq!(shown.focused(), Some(LOW));
+        shown.events();
+        shown.cx.simulate_keystrokes("up");
+        let next = graph::nudge(&curve(), LOW, Nudge::Up, false);
+        assert_eq!(
+            shown.events(),
+            [GraphEvent::Selected(Some(LOW)), GraphEvent::DragEnded(next)]
+        );
+    }
+
+    #[gpui::test]
+    fn disabled_it_has_no_tab_stop_and_takes_no_key(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.set(|graph, cx| graph.set_disabled(true, cx));
+        shown.tab(true);
+        assert_eq!(shown.focused(), None);
+        assert_eq!(shown.events(), []);
+
+        shown.set(|graph, cx| graph.set_disabled(false, cx));
+        shown.tab(true);
+        assert_eq!(shown.focused(), Some(LOW));
+        shown.events();
+        shown.set(|graph, cx| graph.set_disabled(true, cx));
+        shown.cx.simulate_keystrokes("up right");
+        assert_eq!(shown.curve(), curve(), "disabled while it had the focus");
+        assert_eq!(shown.events(), []);
+    }
+
+    #[gpui::test]
+    fn a_tab_stop_lies_on_its_handle(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let mut ends = curve();
+        ends.bands[HIGH] = peak(20_000.0, 12.0);
+        ends.bands[LOW] = peak(20.0, -12.0);
+        for curve in [curve(), ends] {
+            shown.set(|graph, cx| graph.set_curve(curve, cx));
+            for (slot, name) in [(HIGH, "point-1"), (LOW, "point-4")] {
+                let centre = shown.cx.debug_bounds(name).expect("drawn").center();
+                let (x, y) = handle(&curve, slot);
+                assert!((f32::from(centre.x) - x).abs() <= 0.5, "{name}: {centre:?}");
+                assert!((f32::from(centre.y) - y).abs() <= 0.5, "{name}: {centre:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_point_tells_its_name_and_gain(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for (slot, name, db) in [
+            (HIGH, "Point 2, Peak, 4 kHz, −6 dB", -6.0),
+            (LOW, "Point 1, Peak, 200 Hz, +3 dB", 3.0),
+        ] {
+            let node = shown.node(slot);
+            assert_eq!(node.role(), Role::Slider);
+            assert_eq!(node.label(), Some(name));
+            assert_eq!(node.numeric_value(), Some(db));
+            assert_eq!(node.min_numeric_value(), Some(-12.0));
+            assert_eq!(node.max_numeric_value(), Some(12.0));
+        }
+        shown.tab(true);
+        shown.cx.simulate_keystrokes("up");
+        let node = shown.node(LOW);
+        assert_eq!(node.label(), Some("Point 1, Peak, 200 Hz, +3.5 dB"));
+        assert_eq!(node.numeric_value(), Some(3.5));
+    }
+
+    #[test]
+    fn each_kind_has_its_own_name() {
+        let mut curve = curve();
+        let mut name = |kind| {
+            curve.bands[LOW].as_mut().expect("a point").kind = kind;
+            point_name(&curve, LOW).expect("a name")
+        };
+        assert_eq!(
+            name(BandKind::LowShelf),
+            "Point 1, Low shelf, 200 Hz, +3 dB"
+        );
+        assert_eq!(
+            name(BandKind::HighShelf),
+            "Point 1, High shelf, 200 Hz, +3 dB"
+        );
+        assert_eq!(point_name(&curve, 0), None, "empty slot");
     }
 
     #[test]

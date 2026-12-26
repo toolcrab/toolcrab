@@ -90,7 +90,7 @@ actions!(
 
 /// Registers the mixer's key bindings. Call once, after `gpui_component::init`.
 pub fn init(cx: &mut App) {
-    cx.bind_keys(key_bindings());
+    cx.bind_keys(key_bindings().into_iter().chain(graph_view::key_bindings()));
 }
 
 /// The mixer's keys. Rows go up and down and their volume left and right; strips the other way.

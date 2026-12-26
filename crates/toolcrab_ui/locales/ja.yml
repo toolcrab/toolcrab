@@ -1278,6 +1278,12 @@ audio:
     vocal: "ボーカル"
     custom: "カスタム"
     points: "ポイント"
+    # Read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
+    point: "ポイント %{number}、%{kind}、%{hz}、%{db}"
+    kind:
+      peak: "ピーク"
+      low_shelf: "ローシェルフ"
+      high_shelf: "ハイシェルフ"
     default: "デフォルト"
     default_tooltip: "すべてのアプリのイコライザーに従う"
     reset: "リセット"

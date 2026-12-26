@@ -1314,6 +1314,12 @@ audio:
     vocal: "Vokal"
     custom: "Özel"
     points: "Noktalar"
+    # Read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
+    point: "Nokta %{number}, %{kind}, %{hz}, %{db}"
+    kind:
+      peak: "Tepe"
+      low_shelf: "Bas rafı"
+      high_shelf: "Tiz rafı"
     default: "Varsayılan"
     default_tooltip: "Tüm uygulamalar için ekolayzeri izle"
     reset: "Sıfırla"
