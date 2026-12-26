@@ -947,9 +947,8 @@ struct Hold {
     volume: bool,
     /// The volume its sessions had before it (`session_model::loudest_own`), as last applied.
     own: f32,
-    /// The gain, balance, boost and relative mode last applied (`None`: apply on the next
-    /// tick).
-    applied: Option<(f32, f32, bool, bool)>,
+    /// What its sessions were last written for (`None`: apply on the next tick).
+    applied: Option<Playing>,
     boost: Option<Boost>,
     /// After a boost failed or ended by itself: when it may be tried again.
     boost_retry_at: Option<Instant>,
@@ -1687,26 +1686,32 @@ impl State {
             .as_ref()
             .is_some_and(|boost| boost.links.iter().any(|link| !link.alive()));
         // As far as known without a plan; a dead boost is always due.
-        let want = streams_run && hold.wants_boost(self.can_boost);
-        let state = (
+        let (boosted, resting) = sessions::boost_state(
+            hold.wants_boost(self.can_boost),
+            streams_run,
+            hold.boost.is_some() || !retry_wait,
+        );
+        let next = Playing {
             gain,
             balance,
-            want && (hold.boost.is_some() || !retry_wait),
             relative,
-        );
+            boosted,
+            resting,
+            own: hold.own,
+        };
         let leading = sessions::leading(
             hold.boost.as_ref().map(|boost| boost.lowered),
             self.held(id).map(|(session, _)| session.playing()),
         );
-        if hold.applied == Some(state) && !force && !dead && !leading {
+        if !sessions::outdated(hold.applied.as_ref(), &next) && !force && !dead && !leading {
             return;
         }
         let mut own = self.take_own(id, relative);
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
-        let wanted = hold.wants_boost(self.can_boost);
-        let want = streams_run && wanted;
+        let (want, resting) =
+            sessions::boost_state(hold.wants_boost(self.can_boost), streams_run, true);
         // The sessions or the processes changed since the boost started: it may no longer
         // capture what it should, or play where it should.
         let replan = match &hold.boost {
@@ -1819,7 +1824,7 @@ impl State {
             balance,
             relative,
             boosted,
-            resting: wanted && !streams_run,
+            resting,
             own,
         };
         let mut quiet: Option<(f32, f32)> = None;
@@ -1852,7 +1857,7 @@ impl State {
         }
         let before = self.volume_before(id);
         if let Some(hold) = self.holds.get_mut(&id) {
-            hold.applied = Some((gain, balance, boosted, relative));
+            hold.applied = Some(playing);
             if let Some(boost) = hold.boost.as_ref().filter(|boost| !boost.lowered) {
                 boost.level.hold(before);
             }

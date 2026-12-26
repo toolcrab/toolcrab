@@ -127,6 +127,18 @@ impl Playing {
     }
 }
 
+/// `Playing::boosted` and `Playing::resting` of an app that asks for a boost (`wanted`) and whose
+/// streams may run or not (`LastPlayed`); `can_run`: its boost runs, or may be tried now.
+pub fn boost_state(wanted: bool, streams_run: bool, can_run: bool) -> (bool, bool) {
+    (wanted && streams_run && can_run, wanted && !streams_run)
+}
+
+/// Whether the sessions of an app, last written for `applied`, have to be written for `now`.
+/// An app without a boost differs once it rests: it gets its own volume back then.
+pub fn outdated(applied: Option<&Playing>, now: &Playing) -> bool {
+    applied != Some(now)
+}
+
 /// What a session that had `original` gets now; `active`: it plays. `None` gives `original`
 /// back (`held_volume`), also while the app is `resting`. While boosted the copy carries the balance, so the channels keep theirs.
 pub fn session_write(original: &Original, playing: &Playing, active: bool) -> Option<Written> {
@@ -3005,6 +3017,121 @@ mod tests {
         for active in [true, false] {
             let write = session_write(&had, &failed, active).expect("a write");
             assert_eq!(write.volumes.volume, 1.0);
+        }
+    }
+
+    /// The master volumes an app at 30 % of its own has under a tap of `gain` at each (ms,
+    /// whether it plays, whether its boost runs or may be tried), looked at like the worker's
+    /// tick does: written only when `outdated`.
+    fn ticked<const N: usize>(gain: f32, looks: [(u64, bool, bool); N]) -> [f32; N] {
+        let had = original(0.3, &[]);
+        let start = Instant::now();
+        let mut last = LastPlayed::default();
+        let mut applied: Option<Playing> = None;
+        let mut volume = had.volume;
+        looks.map(|(ms, plays, can_run)| {
+            let runs = last.streams_run([plays], start + Duration::from_millis(ms));
+            let direct = playing(gain, false, 0.3, &EqCurve::flat());
+            let (boosted, resting) = boost_state(direct.boosted, runs, can_run);
+            let now = Playing {
+                boosted,
+                resting,
+                ..direct
+            };
+            if outdated(applied.as_ref(), &now) {
+                volume = session_write(&had, &now, plays)
+                    .map_or(had.volume, |write| write.volumes.volume);
+                applied = Some(now);
+            }
+            volume
+        })
+    }
+
+    #[test]
+    fn an_app_whose_boost_failed_has_its_own_volume_back_in_the_look_that_sees_it_rest() {
+        let hold = IDLE_HOLD.as_millis() as u64;
+        assert_eq!(
+            ticked(
+                1.5,
+                [
+                    (0, true, false),
+                    (20, false, false),
+                    (hold - 1, false, false),
+                    (hold, false, false),
+                    (hold + 20, false, true),
+                    (hold + 40, true, false),
+                    (hold + 60, true, true),
+                    (2 * hold + 60, false, true),
+                ]
+            ),
+            [1.0, 1.0, 1.0, 0.3, 0.3, 1.0, QUIET, 0.3],
+            "it plays again before the next try, then boosted"
+        );
+        assert_eq!(
+            ticked(
+                1.5,
+                [
+                    (0, true, true),
+                    (hold - 1, false, false),
+                    (hold, false, false)
+                ]
+            ),
+            [QUIET, 1.0, 0.3],
+            "failed during the pause"
+        );
+        assert_eq!(
+            ticked(
+                1.0,
+                [
+                    (0, true, false),
+                    (hold - 1, false, false),
+                    (hold, false, false)
+                ]
+            ),
+            [1.0; 3],
+            "no boost asked for"
+        );
+    }
+
+    #[test]
+    fn a_boost_runs_only_where_it_is_wanted_and_an_app_rests_only_without_streams() {
+        for (wanted, runs, can_run, state) in [
+            (true, true, true, (true, false)),
+            (true, true, false, (false, false)),
+            (true, false, true, (false, true)),
+            (true, false, false, (false, true)),
+            (false, true, true, (false, false)),
+            (false, false, true, (false, false)),
+        ] {
+            assert_eq!(boost_state(wanted, runs, can_run), state);
+        }
+    }
+
+    #[test]
+    fn an_unchanged_app_is_not_written_again() {
+        let now = resting(1.5, 0.3);
+        assert!(outdated(None, &now), "never written");
+        assert!(!outdated(Some(&now), &now));
+        for other in [
+            Playing { gain: 1.4, ..now },
+            Playing {
+                balance: 0.1,
+                ..now
+            },
+            Playing {
+                relative: true,
+                ..now
+            },
+            Playing {
+                boosted: true,
+                ..now
+            },
+            Playing {
+                resting: false,
+                ..now
+            },
+        ] {
+            assert!(outdated(Some(&other), &now), "{other:?}");
         }
     }
 
