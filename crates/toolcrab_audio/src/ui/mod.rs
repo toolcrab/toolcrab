@@ -415,7 +415,7 @@ impl AudioModel {
             + logic::balance_row_space(self.balance_shown())
             + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
             + logic::app_equalizer_row_space(self.app_equalizer_mode(), layout, width)
-            + logic::master_equalizer_row_space(self.master_equalizer_shown(master), width)
+            + logic::master_equalizer_row_space(self.master_equalizer_mode(master), width)
             + processing::line_space(equalizer.and_then(|target| self.processing_line(&target)))
     }
 
@@ -488,6 +488,13 @@ impl AudioModel {
         self.extra_open == Some(ExtraRow::MasterEqualizer)
             && rows.speakers
             && self.handle.master_equalizer_offered()
+    }
+
+    /// The mode of the master equalizer's row among the master `rows`; `None` without one.
+    fn master_equalizer_mode(&self, rows: MasterRows) -> Option<EqMode> {
+        self.master_equalizer_shown(rows)
+            .then(|| self.eq_mode(&EqTarget::Master))
+            .flatten()
     }
 
     /// `target`'s equalizer as a row shows it; `None` where none is offered, for the master

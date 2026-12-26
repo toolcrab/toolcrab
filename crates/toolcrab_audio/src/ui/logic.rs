@@ -1035,13 +1035,11 @@ pub fn app_equalizer_row_space(mode: Option<EqMode>, layout: RowLayout, width: f
 }
 
 /// The height the master's equalizer row adds under the speakers row for a mixer `width`
-/// points wide (the row and the gap below it) while it is shown.
-pub fn master_equalizer_row_space(shown: bool, width: f32) -> f32 {
-    if shown {
-        equalizer_row_height(MASTER_EQ_CELLS, width) + tokens::GAP
-    } else {
-        0.0
-    }
+/// points wide (the row and the gap below it) while it shows `mode`; `None`: no row.
+pub fn master_equalizer_row_space(mode: Option<EqMode>, width: f32) -> f32 {
+    mode.map_or(0.0, |mode| {
+        switched_equalizer_row_height(mode, MASTER_EQ_CELLS, width) + tokens::GAP
+    })
 }
 
 /// Height of a band's value text above its slider and of its frequency under it.
@@ -3118,7 +3116,7 @@ mod tests {
         for layout in [RowLayout::Narrow, RowLayout::Wide] {
             for width in [0.0, 332.0, 548.0, 600.0, f32::INFINITY] {
                 assert_eq!(app_equalizer_row_space(None, layout, width), 0.0);
-                assert_eq!(master_equalizer_row_space(false, width), 0.0);
+                assert_eq!(master_equalizer_row_space(None, width), 0.0);
             }
             assert_eq!(
                 app_equalizer_row_space(SLIDERS, layout, cells_width(11.0)),
@@ -3152,16 +3150,16 @@ mod tests {
             );
         }
         assert_eq!(
-            master_equalizer_row_space(true, cells_width(10.0)),
-            line + sliders + tokens::GAP
-        );
-        assert_eq!(
-            master_equalizer_row_space(true, cells_width(10.0) - 0.5),
+            master_equalizer_row_space(SLIDERS, cells_width(10.0)),
             2.0 * line + sliders + tokens::GAP
         );
         assert_eq!(
-            master_equalizer_row_space(true, 548.0),
-            2.0 * 26.0 + 152.0 + 8.0
+            master_equalizer_row_space(SLIDERS, cells_width(10.0) - 0.5),
+            3.0 * line + sliders + tokens::GAP
+        );
+        assert_eq!(
+            master_equalizer_row_space(SLIDERS, 548.0),
+            3.0 * 26.0 + 152.0 + 8.0
         );
         for width in [
             popover(MACOS_PANEL_WIDTH),
@@ -3169,14 +3167,14 @@ mod tests {
             332.0,
         ] {
             assert_eq!(
-                master_equalizer_row_space(true, width),
-                4.0 * line + sliders + tokens::GAP,
+                master_equalizer_row_space(SLIDERS, width),
+                5.0 * line + sliders + tokens::GAP,
                 "{width}"
             );
         }
         assert_eq!(
-            master_equalizer_row_space(true, 0.0),
-            10.0 * line + sliders + tokens::GAP
+            master_equalizer_row_space(SLIDERS, 0.0),
+            11.0 * line + sliders + tokens::GAP
         );
         let wide = row_layout(548.0);
         assert_eq!(wide, RowLayout::Wide);
@@ -3235,10 +3233,18 @@ mod tests {
                         + row_gap(layout)
                 );
             }
+            assert_eq!(
+                master_equalizer_row_space(Some(EqMode::Points), width),
+                switched_equalizer_row_height(EqMode::Points, MASTER_EQ_CELLS, width) + tokens::GAP
+            );
         }
         assert_eq!(
             app_equalizer_row_space(Some(EqMode::Points), RowLayout::Wide, 548.0),
             (4.0 + CONTROL_LINES) * 26.0 + GRAPH_HEIGHT + 2.0
+        );
+        assert_eq!(
+            master_equalizer_row_space(Some(EqMode::Points), 548.0),
+            (3.0 + CONTROL_LINES) * 26.0 + GRAPH_HEIGHT + 8.0
         );
     }
 
