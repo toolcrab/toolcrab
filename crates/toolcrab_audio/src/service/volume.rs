@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use toolcrab_platform::equalizer::{BANDS, EqCurve, EqGains, EqPreset, MAX_BAND_DB};
-use toolcrab_platform::{AppId, AppIdKind, Capabilities, Capability, Pid, TapError};
+use toolcrab_platform::{AppId, AppIdKind, BoostProblem, Capabilities, Capability, Pid, TapError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -588,6 +588,19 @@ impl Setting {
         .is_default()
     }
 
+    /// What is not heard while the copy of the app's sound cannot play; `None` when the setting
+    /// needs no copy: silent, or flat and at most 100 %.
+    /// Asked of a `resolved` setting, so a following app hears the master.
+    pub fn needs_replay(&self) -> Option<Lost> {
+        if self.gain() == 0.0 {
+            None
+        } else if !self.equalizer_curve().is_flat() {
+            Some(Lost::Equalizer)
+        } else {
+            (self.volume > 100).then_some(Lost::Boost)
+        }
+    }
+
     /// The balance as the tap takes it, -1 (full left) to 1 (full right).
     pub fn balance_factor(&self) -> f32 {
         snap_balance(self.balance) as f32 / MAX_BALANCE as f32
@@ -599,6 +612,44 @@ impl Setting {
             return 0.0;
         }
         gain_of_percent(f32::from(self.volume))
+    }
+}
+
+/// What an app's sound misses while its copy cannot play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// The volume above 100 %.
+    Boost,
+    /// The equalizer, and the volume above 100 % if there is one.
+    Equalizer,
+}
+
+/// Why a part of an app's setting is not heard. The text is the English reason of the commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayProblem {
+    pub lost: Lost,
+    pub why: BoostProblem,
+}
+
+impl std::fmt::Display for ReplayProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.lost == Lost::Boost {
+            return self.why.fmt(f);
+        }
+        f.write_str(match self.why {
+            BoostProblem::Helper => {
+                "its equalizer cannot play: its sound comes from a helper process"
+            }
+            BoostProblem::SeveralDevices => {
+                "its equalizer cannot play: it plays on several devices"
+            }
+            BoostProblem::StartedToolcrab => {
+                "its equalizer cannot play: Toolcrab was started from it"
+            }
+            BoostProblem::CaptureFailed => {
+                "its equalizer cannot play: the system stopped the copy of its sound"
+            }
+        })
     }
 }
 
@@ -3562,5 +3613,71 @@ mod tests {
             actions,
             "rebuilds and creates stay"
         );
+    }
+
+    #[test]
+    fn a_setting_needs_the_copy_for_a_curve_or_a_volume_above_100_and_names_the_curve_first() {
+        use crate::service::points::tests::points;
+        let flat = |volume| Setting::new(volume, false);
+        let rock = |volume| flat(volume).with_equalizer(EqPreset::Rock);
+        let cases = [
+            (flat(0), None),
+            (flat(80), None),
+            (flat(100), None),
+            (flat(101), Some(Lost::Boost)),
+            (flat(150), Some(Lost::Boost)),
+            (rock(0), None),
+            (rock(1), Some(Lost::Equalizer)),
+            (rock(80), Some(Lost::Equalizer)),
+            (rock(100), Some(Lost::Equalizer)),
+            (rock(101), Some(Lost::Equalizer)),
+            (rock(200), Some(Lost::Equalizer)),
+            (Setting::new(150, true), None),
+            (Setting::new(80, true).with_equalizer(EqPreset::Rock), None),
+            (flat(80).with_balance(-50), None),
+        ];
+        for (setting, lost) in cases {
+            assert_eq!(setting.needs_replay(), lost, "{setting:?}");
+        }
+
+        let own = |db| flat(80).with_equalizer_points(points(&[(500.0, db)]));
+        assert_eq!(own(4.0).needs_replay(), Some(Lost::Equalizer));
+        assert_eq!(own(0.0).needs_replay(), None, "a point at 0 dB is flat");
+        let kept = own(4.0).with_equalizer(EqPreset::Flat);
+        assert_eq!(kept.needs_replay(), None, "kept points do not play");
+
+        let master = EqSetting::default().with_choice(EqPreset::Rock);
+        let follower = flat(80);
+        assert_eq!(
+            follower.resolved(master).needs_replay(),
+            Some(Lost::Equalizer)
+        );
+        assert_eq!(follower.resolved(EqSetting::default()).needs_replay(), None);
+        let own_flat = follower.with_equalizer(EqPreset::Flat);
+        assert_eq!(own_flat.resolved(master).needs_replay(), None);
+    }
+
+    #[test]
+    fn the_english_reason_names_what_is_lost_and_why() {
+        let text = |lost, why| ReplayProblem { lost, why }.to_string();
+        let cases = [
+            (BoostProblem::Helper, "helper process"),
+            (BoostProblem::SeveralDevices, "several devices"),
+            (
+                BoostProblem::StartedToolcrab,
+                "Toolcrab was started from it",
+            ),
+            (BoostProblem::CaptureFailed, "the system stopped"),
+        ];
+        for (why, words) in cases {
+            assert_eq!(text(Lost::Boost, why), why.to_string());
+            let equalizer = text(Lost::Equalizer, why);
+            assert!(
+                equalizer.starts_with("its equalizer cannot play: "),
+                "{equalizer}"
+            );
+            assert!(equalizer.contains(words), "{equalizer}");
+            assert!(!equalizer.contains('%'), "{equalizer}");
+        }
     }
 }

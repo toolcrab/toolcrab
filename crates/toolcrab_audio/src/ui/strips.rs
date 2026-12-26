@@ -455,10 +455,10 @@ impl MixerSection {
             .is_some_and(|(dragged, _)| *dragged == key);
         let is_selected = selected == Some(key.as_str());
         let controllable = app.controllable;
-        let boost_lost = app.boost_problem.is_some();
+        let boost_lost = logic::boost_lost(app);
         let icon = self.app_icon(app, cx);
         let reason = logic::reason_label(app).map(SharedString::from);
-        let tooltip = match reason.filter(|_| !controllable || boost_lost) {
+        let tooltip = match reason.filter(|_| !controllable || app.boost_problem.is_some()) {
             Some(reason) => reason,
             None => SharedString::from(t!("audio.strip.fader")),
         };

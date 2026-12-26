@@ -12,7 +12,9 @@ use toolcrab_platform::{BoostProblem, TapError};
 use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{Lucide, Presentation, i18n, t, tokens};
 
-use crate::service::{AudioApp, Denial, MAX_BALANCE, MAX_VOLUME, gain_of_percent, snap_balance};
+use crate::service::{
+    AudioApp, Denial, Lost, MAX_BALANCE, MAX_VOLUME, ReplayProblem, gain_of_percent, snap_balance,
+};
 use crate::{MixerLayout, SortMode};
 
 /// The drag after a slider change on `row`: a drag of `row` goes on, else one begins with
@@ -147,8 +149,8 @@ pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String 
     }
 }
 
-/// Why `app` cannot be controlled, why its tap failed, or why its volume above 100 % is not in
-/// effect, in the user's language (the commands return the English `AudioApp::reason`).
+/// Why `app` cannot be controlled, why its tap failed, or why its equalizer or its volume above
+/// 100 % is not heard, in the user's language (the commands return the English `AudioApp::reason`).
 pub fn reason_label(app: &AudioApp) -> Option<String> {
     if let Some(denial) = app.denial {
         return Some(match denial {
@@ -179,11 +181,30 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
     });
     tap.or_else(|| {
         let percent = percent_text(100);
-        Some(match app.boost_problem? {
-            BoostProblem::Helper => t!("audio.reason.boost.helper", percent = percent),
-            BoostProblem::SeveralDevices => t!("audio.reason.boost.devices", percent = percent),
-            BoostProblem::StartedToolcrab => t!("audio.reason.boost.toolcrab", percent = percent),
-            BoostProblem::CaptureFailed => t!("audio.reason.boost.capture", percent = percent),
+        let ReplayProblem { lost, why } = app.boost_problem?;
+        Some(match (lost, why) {
+            (Lost::Boost, BoostProblem::Helper) => {
+                t!("audio.reason.boost.helper", percent = percent)
+            }
+            (Lost::Boost, BoostProblem::SeveralDevices) => {
+                t!("audio.reason.boost.devices", percent = percent)
+            }
+            (Lost::Boost, BoostProblem::StartedToolcrab) => {
+                t!("audio.reason.boost.toolcrab", percent = percent)
+            }
+            (Lost::Boost, BoostProblem::CaptureFailed) => {
+                t!("audio.reason.boost.capture", percent = percent)
+            }
+            (Lost::Equalizer, BoostProblem::Helper) => t!("audio.reason.equalizer.helper"),
+            (Lost::Equalizer, BoostProblem::SeveralDevices) => {
+                t!("audio.reason.equalizer.devices")
+            }
+            (Lost::Equalizer, BoostProblem::StartedToolcrab) => {
+                t!("audio.reason.equalizer.toolcrab")
+            }
+            (Lost::Equalizer, BoostProblem::CaptureFailed) => {
+                t!("audio.reason.equalizer.capture")
+            }
         })
     })
 }
@@ -465,6 +486,12 @@ pub fn is_boosted(volume: u16) -> bool {
 /// plays at 100 % and the reason is shown instead).
 pub fn shows_boost(app: &AudioApp) -> bool {
     is_boosted(app.volume) && app.boost_problem.is_none()
+}
+
+/// The volume above 100 % is not in effect, so its number is struck through; one up to 100 %
+/// stays in effect when only the equalizer is lost.
+pub fn boost_lost(app: &AudioApp) -> bool {
+    is_boosted(app.volume) && app.boost_problem.is_some()
 }
 
 /// The reset button shows only when there is something to reset.
@@ -3643,7 +3670,10 @@ mod tests {
     fn a_boost_not_in_effect_names_why_and_drops_the_boost_colour() {
         let at = |volume: u16, problem: Option<BoostProblem>| AudioApp {
             volume,
-            boost_problem: problem,
+            boost_problem: problem.map(|why| ReplayProblem {
+                lost: Lost::Boost,
+                why,
+            }),
             ..app("Edge", Some("exe:c:/edge.exe"))
         };
         assert!(shows_boost(&at(150, None)));
@@ -4766,6 +4796,69 @@ mod tests {
         assert!(
             !follower.reset_enabled(EqMode::Points),
             "the master's points"
+        );
+    }
+
+    #[test]
+    fn a_lost_equalizer_names_why_in_every_language_and_leaves_the_volume_alone() {
+        let at = |volume: u16, why: BoostProblem| AudioApp {
+            volume,
+            boost_problem: Some(ReplayProblem {
+                lost: Lost::Equalizer,
+                why,
+            }),
+            ..app("Edge", Some("exe:c:/edge.exe"))
+        };
+        let cases = [
+            (BoostProblem::Helper, "helper", "a helper process"),
+            (BoostProblem::SeveralDevices, "devices", "several devices"),
+            (
+                BoostProblem::StartedToolcrab,
+                "toolcrab",
+                "Toolcrab was started from it",
+            ),
+            (
+                BoostProblem::CaptureFailed,
+                "capture",
+                "the system stopped the copy",
+            ),
+        ];
+        for (why, key, words) in cases {
+            for volume in [80, 100, 101] {
+                let reason = reason_label(&at(volume, why)).unwrap();
+                assert!(
+                    reason.starts_with("The equalizer cannot play for this app"),
+                    "{reason}"
+                );
+                assert!(reason.contains(words), "{reason}");
+                assert!(!reason.contains('%'), "{reason}");
+            }
+            let key = format!("audio.reason.equalizer.{key}");
+            let english = i18n::text_in("en", &key, &[]);
+            for locale in i18n::available() {
+                let text = i18n::text_in(locale, &key, &[]);
+                assert!(!text.contains(&key), "{locale}: {text}");
+                assert!(!text.contains('%'), "{locale}: {text}");
+                assert_eq!(text == english, locale == "en", "{locale}: {text}");
+            }
+        }
+        for (volume, lost) in [(80, false), (100, false), (101, true), (150, true)] {
+            let app = at(volume, BoostProblem::Helper);
+            assert_eq!(boost_lost(&app), lost, "{volume}");
+            assert!(!shows_boost(&app), "{volume}");
+        }
+        assert!(!boost_lost(&AudioApp {
+            volume: 150,
+            ..app("Edge", None)
+        }));
+        let failed = AudioApp {
+            tap_error: Some(TapError::ProcessesGone),
+            ..at(80, BoostProblem::Helper)
+        };
+        assert_eq!(
+            reason_label(&failed).unwrap(),
+            "The app's audio processes are gone.",
+            "a failed tap comes first"
         );
     }
 }

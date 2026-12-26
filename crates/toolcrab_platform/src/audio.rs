@@ -338,7 +338,9 @@ impl std::fmt::Display for TapError {
 
 impl std::error::Error for TapError {}
 
-/// Why an app's volume above 100 % is not in effect: it plays at 100 % meanwhile.
+/// Why the copy of an app's sound that plays a volume above 100 % or an equalizer does not run:
+/// the app plays at most at 100 % and without its equalizer meanwhile. As text: the volume's
+/// side of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoostProblem {
     /// A helper process in the app's process tree plays on its own; capturing the tree would
@@ -652,7 +654,8 @@ impl TapMeter {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = device;
     }
 
-    /// Why the gain above 1 is not applied (`None`: it is, or the gain is at most 1).
+    /// Why the gain above 1 or the equalizer is not applied (`None`: it is, neither is asked for,
+    /// or the backend reports failures as a `TapError` only).
     pub fn boost_problem(&self) -> Option<BoostProblem> {
         let code = self.boost_problem.load(Ordering::Relaxed) as usize;
         code.checked_sub(1)

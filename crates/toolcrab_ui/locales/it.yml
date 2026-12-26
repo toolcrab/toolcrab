@@ -1423,6 +1423,11 @@ audio:
       devices: "Suona al %{percent}: suona su più dispositivi insieme, e l'amplificazione ne richiede uno solo."
       toolcrab: "Suona al %{percent}: Toolcrab è stato avviato da questa app, quindi l'amplificazione catturerebbe l'audio di Toolcrab stesso."
       capture: "Per ora suona al %{percent}: il sistema ha interrotto la copia amplificata del suo audio. Toolcrab riprova ogni pochi secondi."
+    equalizer:
+      helper: "L'equalizzatore non può funzionare per questa app: il suo audio viene da un processo ausiliario che non si può catturare in sicurezza."
+      devices: "L'equalizzatore non può funzionare per questa app: suona su più dispositivi insieme, e l'equalizzatore ne richiede uno solo."
+      toolcrab: "L'equalizzatore non può funzionare per questa app: Toolcrab è stato avviato da qui, quindi verrebbe catturato anche l'audio di Toolcrab stesso."
+      capture: "Per ora l'equalizzatore non può funzionare per questa app: il sistema ha interrotto la copia del suo audio. Toolcrab riprova ogni pochi secondi."
     failed: "Il sistema audio non è riuscito a completare un passaggio (%{step}, errore %{status})."
     no_microphone_access: "Toolcrab non ha il permesso di usare il microfono."
     refused:

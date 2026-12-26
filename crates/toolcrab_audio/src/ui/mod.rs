@@ -2503,7 +2503,7 @@ impl MixerSection {
         let selected = self.selected.as_deref() == Some(key.as_str());
         let level = self.levels.get(&key).copied().unwrap_or(0.0);
         let boosted = shows_boost(app);
-        let boost_lost = app.boost_problem.is_some();
+        let boost_lost = logic::boost_lost(app);
         let controllable = app.controllable;
         let reason = logic::reason_label(app).map(SharedString::from);
         let slider = self.sliders.get(&key).map(|slider| slider.state.clone());
@@ -2545,7 +2545,10 @@ impl MixerSection {
                 })
             });
 
-        let slider_tip = match reason.clone().filter(|_| !controllable || boost_lost) {
+        let slider_tip = match reason
+            .clone()
+            .filter(|_| !controllable || app.boost_problem.is_some())
+        {
             Some(reason) => reason,
             None => SharedString::from(t!("audio.row.slider")),
         };

@@ -39,10 +39,10 @@ pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
 pub use volume::{
-    Action, Change, Denial, EqChoice, EqSetting, LINGER_HOLD, Level, MAX_VOLUME, NEVER_CONTROLLED,
-    Route, Setting, TapTarget, Wanted, active_routes, band_db, bundle_denial, can_heal, denial,
-    device_percent, gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device,
-    wanted_taps,
+    Action, Change, Denial, EqChoice, EqSetting, LINGER_HOLD, Level, Lost, MAX_VOLUME,
+    NEVER_CONTROLLED, ReplayProblem, Route, Setting, TapTarget, Wanted, active_routes, band_db,
+    bundle_denial, can_heal, denial, device_percent, gain_of_percent, max_volume, mute_at_zero,
+    plan, resolve, resolve_device, wanted_taps,
 };
 use volume::{linger, linger_end, plays_elsewhere, route_connected, track_quiet};
 
@@ -56,9 +56,8 @@ use anyhow::{Context, Result};
 use toolcrab_core::notice::Notifier;
 use toolcrab_platform::equalizer::BANDS;
 use toolcrab_platform::{
-    AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, Capabilities,
-    Capability, OutputDevice, Pid, TapCounters, TapError, TapLevels, TapMeter, Transport,
-    VolumeTap,
+    AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, Capabilities, Capability,
+    OutputDevice, Pid, TapCounters, TapError, TapLevels, TapMeter, Transport, VolumeTap,
 };
 
 /// Samples older than this are not shown: the app stopped or its tap went away.
@@ -139,9 +138,9 @@ pub struct AudioApp {
     pub reason: Option<String>,
     /// The last tap failure of this app, if any.
     pub tap_error: Option<TapError>,
-    /// Why its volume above 100 % is not in effect, so it plays at 100 % (`None`: it is, or the
-    /// volume is at most 100 % or muted).
-    pub boost_problem: Option<BoostProblem>,
+    /// Why its equalizer or its volume above 100 % is not heard (`None`: it is, or the app needs
+    /// neither, see `Setting::needs_replay`).
+    pub boost_problem: Option<ReplayProblem>,
     pub has_owner: bool,
     /// The app follows the master equalizer, which plays, but its sound is left untouched: only
     /// the master would need its tap, and the app plays to a device of its own or there is no
@@ -694,10 +693,10 @@ impl Shared {
                     }
                 };
                 let denied = denial.map(|denial| denial.to_string());
-                let boost_problem = taps
-                    .get(&key)
-                    .and_then(|meter| meter.boost_problem())
-                    .filter(|_| setting.volume > 100 && !setting.muted);
+                let boost_problem = setting.needs_replay().and_then(|lost| {
+                    let why = taps.get(&key)?.boost_problem()?;
+                    Some(ReplayProblem { lost, why })
+                });
                 let output = shown_output(
                     routes.get(&key).filter(|_| denial.is_none() && routed),
                     taps.get(&key).and_then(|meter| meter.kept_device()),

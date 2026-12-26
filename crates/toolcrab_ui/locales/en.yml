@@ -1408,6 +1408,11 @@ audio:
       devices: "Plays at %{percent}: it plays on several devices at once, and a boost needs one."
       toolcrab: "Plays at %{percent}: Toolcrab was started from this app, so a boost would capture Toolcrab's own sound."
       capture: "Plays at %{percent} for now: the system stopped the boosted copy of its sound. Toolcrab tries again every few seconds."
+    equalizer:
+      helper: "The equalizer cannot play for this app: its sound comes from a helper process that cannot be captured safely."
+      devices: "The equalizer cannot play for this app: it plays on several devices at once, and the equalizer needs one."
+      toolcrab: "The equalizer cannot play for this app: Toolcrab was started from it, so Toolcrab's own sound would be captured too."
+      capture: "The equalizer cannot play for this app for now: the system stopped the copy of its sound. Toolcrab tries again every few seconds."
     failed: "The sound system failed a step (%{step}, error %{status})."
     no_microphone_access: "Toolcrab is not allowed to use the microphone."
     refused:

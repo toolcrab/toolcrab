@@ -1387,6 +1387,11 @@ audio:
       devices: "Spielt mit %{percent}: Die App spielt auf mehreren Geräten gleichzeitig, eine Verstärkung braucht genau eines."
       toolcrab: "Spielt mit %{percent}: Toolcrab wurde aus dieser App gestartet, eine Verstärkung würde Toolcrabs eigenen Ton mitaufnehmen."
       capture: "Spielt vorerst mit %{percent}: Das System hat die verstärkte Kopie seines Tons beendet. Toolcrab versucht es alle paar Sekunden erneut."
+    equalizer:
+      helper: "Der Equalizer kann für diese App nicht spielen: Ihr Ton kommt aus einem Hilfsprozess, der sich nicht sicher aufnehmen lässt."
+      devices: "Der Equalizer kann für diese App nicht spielen: Sie spielt auf mehreren Geräten gleichzeitig, der Equalizer braucht genau eines."
+      toolcrab: "Der Equalizer kann für diese App nicht spielen: Toolcrab wurde aus ihr gestartet, daher würde auch Toolcrabs eigener Ton aufgenommen."
+      capture: "Der Equalizer kann für diese App vorerst nicht spielen: Das System hat die Kopie ihres Tons beendet. Toolcrab versucht es alle paar Sekunden erneut."
     failed: "Das Audiosystem hat einen Schritt nicht geschafft (%{step}, Fehler %{status})."
     no_microphone_access: "Toolcrab darf das Mikrofon nicht verwenden."
     refused:

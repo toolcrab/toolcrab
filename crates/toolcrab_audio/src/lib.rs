@@ -4418,7 +4418,10 @@ pub(crate) mod tests {
         let music = app_named(&setup, "com.apple.Music");
         assert_eq!(
             music.boost_problem,
-            Some(toolcrab_platform::BoostProblem::Helper)
+            Some(crate::service::ReplayProblem {
+                lost: crate::service::Lost::Boost,
+                why: toolcrab_platform::BoostProblem::Helper,
+            })
         );
         assert!(music.controllable, "still controlled up to 100 %");
         assert_eq!(
@@ -8243,5 +8246,88 @@ pub(crate) mod tests {
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
         assert!(relative_after(None), "not routed, flat");
         assert!(!relative_after(Some("desk")), "routed, flat and ducked");
+    }
+
+    #[test]
+    fn an_equalizer_that_cannot_play_says_why_at_the_app_at_any_volume() {
+        use crate::service::Lost;
+        use toolcrab_platform::BoostProblem;
+        const MUSIC: &str = "com.apple.Music";
+        let mut setup = saved_setup("au-eq-problem", ROCK_MASTER, native_boost());
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        // What Music shows while the system refuses the copy of its sound.
+        let refused = || {
+            drained(&setup);
+            if gain_on(&setup, &[200]).is_some() {
+                let meter = setup.source.tap_meter_on(&[200]);
+                meter.set_boost_problem(Some(BoostProblem::Helper));
+            }
+            let app = music(&setup);
+            assert_eq!(app.reason.is_some(), app.boost_problem.is_some());
+            app.boost_problem.map(|problem| problem.lost)
+        };
+
+        handle.set_volume(MUSIC, 80).unwrap();
+        assert_eq!(refused(), None, "flat at 80 %");
+        handle.set_equalizer(MUSIC, EqPreset::Jazz.into()).unwrap();
+        for volume in [80, 100, 101] {
+            handle.set_volume(MUSIC, volume).unwrap();
+            assert_eq!(refused(), Some(Lost::Equalizer), "a curve at {volume} %");
+        }
+        handle.set_equalizer(MUSIC, EqPreset::Flat.into()).unwrap();
+        handle.set_volume(MUSIC, 150).unwrap();
+        assert_eq!(refused(), Some(Lost::Boost), "150 % without a curve");
+        handle.set_volume(MUSIC, 80).unwrap();
+        assert_eq!(refused(), None, "the old problem does not stick");
+        let own = points(&[(500.0, 4.0)]);
+        handle.set_equalizer_points(MUSIC, own).unwrap();
+        assert_eq!(refused(), Some(Lost::Equalizer), "own points");
+
+        handle.follow_master_equalizer(MUSIC).unwrap();
+        assert_eq!(refused(), None, "it follows a master that is off");
+        handle.set_master_equalizer_on(true);
+        assert_eq!(refused(), Some(Lost::Equalizer), "the master's curve");
+        for other in handle.apps().iter().filter(|app| app.name != "Music") {
+            assert_eq!(other.boost_problem, None, "{}", other.name);
+        }
+        handle.set_muted(MUSIC, true).unwrap();
+        assert_eq!(refused(), None, "muted");
+        handle.set_muted(MUSIC, false).unwrap();
+        assert_eq!(refused(), Some(Lost::Equalizer));
+
+        let listed = run(&mut setup.registry, LIST, json!({})).unwrap();
+        let apps = listed.as_array().unwrap();
+        let row = apps.iter().find(|app| app["name"] == "Music").unwrap();
+        assert_eq!(
+            row["reason"],
+            "its equalizer cannot play: its sound comes from a helper process"
+        );
+    }
+
+    #[test]
+    fn where_a_refused_equalizer_is_a_tap_error_only_that_error_shows() {
+        let mut setup = setup("au-eq-tap-error");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let rock = EqPreset::Rock.into();
+        handle.set_equalizer("com.apple.Music", rock).unwrap();
+        drained(&setup);
+        assert!(gain_on(&setup, &[200]).is_some());
+        let app = music(&setup);
+        assert_eq!((app.boost_problem, app.reason), (None, None), "it plays");
+
+        handle.reset(Some("com.apple.Music")).unwrap();
+        wait_until("no tap", || gain_on(&setup, &[200]).is_none());
+        let error = TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        };
+        setup.source.fail_taps(Some(error.clone()));
+        handle.set_equalizer("com.apple.Music", rock).unwrap();
+        wait_until("failure", || music(&setup).tap_error.is_some());
+        let app = music(&setup);
+        assert_eq!(app.boost_problem, None);
+        assert_eq!(app.reason, Some(error.to_string()));
     }
 }

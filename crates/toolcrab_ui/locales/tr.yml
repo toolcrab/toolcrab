@@ -1387,6 +1387,11 @@ audio:
       devices: "%{percent} çalıyor: aynı anda birden çok cihazda çalıyor; yükseltme için tek cihaz gerekir."
       toolcrab: "%{percent} çalıyor: Toolcrab bu uygulamadan başlatıldı; yükseltme Toolcrab'ın kendi sesini de yakalardı."
       capture: "Şimdilik %{percent} çalıyor: sistem sesinin yükseltilmiş kopyasını durdurdu. Toolcrab birkaç saniyede bir yeniden dener."
+    equalizer:
+      helper: "Ekolayzer bu uygulamada çalışamıyor: ses, güvenle yakalanamayan bir yardımcı işlemden geliyor."
+      devices: "Ekolayzer bu uygulamada çalışamıyor: uygulama aynı anda birden çok cihazda çalıyor; ekolayzer için tek cihaz gerekir."
+      toolcrab: "Ekolayzer bu uygulamada çalışamıyor: Toolcrab bu uygulamadan başlatıldı; Toolcrab'ın kendi sesi de yakalanırdı."
+      capture: "Ekolayzer şimdilik bu uygulamada çalışamıyor: sistem, uygulama sesinin kopyasını durdurdu. Toolcrab birkaç saniyede bir yeniden dener."
     failed: "Ses sistemi bir adımı tamamlayamadı (%{step}, hata %{status})."
     no_microphone_access: "Toolcrab'in mikrofonu kullanma izni yok."
     refused:
