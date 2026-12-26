@@ -3387,6 +3387,16 @@ pub(crate) mod tests {
                 toolcrab_audio::MASTER_EQUALIZER,
             ),
             (
+                Capability::AppEqualizer,
+                "app_equalizer",
+                toolcrab_audio::PRESETS,
+            ),
+            (
+                Capability::AppEqualizer,
+                "app_equalizer",
+                toolcrab_audio::PRESET_DELETE,
+            ),
+            (
                 Capability::OutputChoice,
                 "output_choice",
                 toolcrab_audio::SET_OUTPUT,

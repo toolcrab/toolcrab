@@ -1226,6 +1226,59 @@ mod tests {
     }
 
     #[test]
+    fn preset_commands_take_names_as_positional_values() {
+        let specs = toolcrab_clipboard_specs();
+        let parsed =
+            |words: &[&str]| parse(&args(words), &specs).map(|i| (i.command.name, i.command.args));
+        for (words, name, args) in [
+            (&["audio", "presets"][..], "audio.presets", json!({})),
+            (
+                &["audio", "preset-save", "Late night", "--app", "Music"],
+                "audio.preset_save",
+                json!({ "name": "Late night", "app": "Music" }),
+            ),
+            (
+                &["audio", "preset-save", "Night", "--master", "--replace"],
+                "audio.preset_save",
+                json!({ "name": "Night", "master": true, "replace": true }),
+            ),
+            (
+                &[
+                    "audio",
+                    "preset-save",
+                    "Night",
+                    "--bands",
+                    "-3,0,0,0,0,0,0,0,0,2",
+                ],
+                "audio.preset_save",
+                json!({ "name": "Night", "bands": "-3,0,0,0,0,0,0,0,0,2" }),
+            ),
+            (
+                &["audio", "preset-rename", "Night", "Desk"],
+                "audio.preset_rename",
+                json!({ "preset": "Night", "name": "Desk" }),
+            ),
+            (
+                &["audio", "preset-delete", "Night"],
+                "audio.preset_delete",
+                json!({ "preset": "Night" }),
+            ),
+            (
+                &["audio", "equalizer", "Music", "--saved", "Night"],
+                "audio.equalizer",
+                json!({ "app": "Music", "saved": "Night" }),
+            ),
+            (
+                &["audio", "master-equalizer", "--saved=Night"],
+                "audio.master_equalizer",
+                json!({ "saved": "Night" }),
+            ),
+        ] {
+            assert_eq!(parsed(words), Ok((name.to_string(), args)), "{words:?}");
+        }
+    }
+
+    #[test]
     fn media_commands_take_dashes() {
         let specs = toolcrab_clipboard_specs();
         let name = |words: &[&str]| parse(&args(words), &specs).map(|i| i.command.name);

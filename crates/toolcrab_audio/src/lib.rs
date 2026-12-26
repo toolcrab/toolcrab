@@ -17,7 +17,8 @@ use toolcrab_core::{Command, CommandSpec, Feature};
 
 pub use commands::{
     APP_OUTPUT, BALANCE, DEVICE_BALANCE, EQUALIZER, LIST, MASTER_EQUALIZER, MIC_MUTE, MUTE,
-    MUTE_ALL, OUTPUTS, RESET, SET, SET_OUTPUT, STATUS, transport_name,
+    MUTE_ALL, OUTPUTS, PRESET_DELETE, PRESET_RENAME, PRESET_SAVE, PRESETS, RESET, SET, SET_OUTPUT,
+    STATUS, transport_name,
 };
 use commands::{check_band, curve_of, require_equalizer, require_master, volume_change};
 use service::{
@@ -2082,7 +2083,7 @@ pub(crate) mod tests {
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
             json!({
-                "master_equalizer": "flat", "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "master_equalizer": "flat", "master_equalizer_saved": null, "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "master_equalizer_points": [],
                 "master_equalizer_on": false,
                 "output_muted": false, "input_muted": false, "output_balance": null
@@ -2149,7 +2150,7 @@ pub(crate) mod tests {
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
             json!({
-                "master_equalizer": "flat", "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "master_equalizer": "flat", "master_equalizer_saved": null, "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "master_equalizer_points": [],
                 "master_equalizer_on": false,
                 "output_muted": true, "input_muted": null, "output_balance": null
@@ -2272,7 +2273,7 @@ pub(crate) mod tests {
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
             json!({
-                "master_equalizer": "flat", "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "master_equalizer": "flat", "master_equalizer_saved": null, "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "master_equalizer_points": [],
                 "master_equalizer_on": false,
                 "output_muted": null, "input_muted": null, "output_balance": null
@@ -3053,6 +3054,7 @@ pub(crate) mod tests {
             json!({
                 "name": "Browser", "bundle_id": "com.example.Browser", "pid": 100, "playing": true,
                 "audible": null, "volume": 100, "muted": false, "balance": 0, "equalizer": "default",
+                "equalizer_saved": null,
                 "equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "equalizer_points": [],
                 "equalizer_points_left_out": [],
@@ -5066,7 +5068,7 @@ pub(crate) mod tests {
             let error = equalizer_change(&setup.handle.shared, &neither, true).err();
             assert_eq!(
                 error.as_deref(),
-                Some("give `preset`, `bands` or `points`"),
+                Some("give `preset`, `saved`, `bands` or `points`"),
                 "{neither}"
             );
         }
@@ -5531,6 +5533,7 @@ pub(crate) mod tests {
             set,
             json!({
                 "master_equalizer": "points",
+                "master_equalizer_saved": null,
                 "master_equalizer_bands": vec![0; 10],
                 "master_equalizer_points": points,
             })
@@ -6470,6 +6473,7 @@ pub(crate) mod tests {
             rock,
             json!({
                 "master_equalizer": "rock",
+                "master_equalizer_saved": null,
                 "master_equalizer_bands": rounded(EqPreset::Rock),
                 "master_equalizer_points": [],
             })

@@ -1311,7 +1311,14 @@ mod tests {
         let no_selection = without(Capability::SelectionCopy);
         assert!(!no_selection.contains(&"clipboard.select_app".to_string()));
         assert_eq!(no_selection.len(), all.len() - 1);
-        let equalizers = [toolcrab_audio::EQUALIZER, toolcrab_audio::MASTER_EQUALIZER];
+        let equalizers = [
+            toolcrab_audio::EQUALIZER,
+            toolcrab_audio::MASTER_EQUALIZER,
+            toolcrab_audio::PRESETS,
+            toolcrab_audio::PRESET_SAVE,
+            toolcrab_audio::PRESET_RENAME,
+            toolcrab_audio::PRESET_DELETE,
+        ];
         assert!(
             equalizers
                 .iter()
@@ -1324,7 +1331,7 @@ mod tests {
                 .any(|name| no_equalizer.contains(&name.to_string()))
         );
         assert!(no_equalizer.contains(&toolcrab_audio::SET_OUTPUT.to_string()));
-        assert_eq!(no_equalizer.len(), all.len() - 2);
+        assert_eq!(no_equalizer.len(), all.len() - equalizers.len());
         for (capability, name) in [
             (Capability::OutputChoice, toolcrab_audio::SET_OUTPUT),
             (Capability::AppOutput, toolcrab_audio::APP_OUTPUT),
@@ -1659,7 +1666,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (127, 128));
+        assert_eq!((off.len(), on.len()), (131, 132));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1752,7 +1759,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            127
+            131
         );
     }
 
@@ -1945,6 +1952,10 @@ mod tests {
                 "audio_balance",
                 "audio_equalizer",
                 "audio_master_equalizer",
+                "audio_presets",
+                "audio_preset_save",
+                "audio_preset_rename",
+                "audio_preset_delete",
                 "audio_mute",
                 "audio_mute_all",
                 "audio_mic_mute",
@@ -2546,7 +2557,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 128] = {
+    const EFFECTS: [(&str, Effect); 132] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2565,6 +2576,10 @@ mod tests {
             ("audio_balance", Idempotent),
             ("audio_equalizer", Idempotent),
             ("audio_master_equalizer", Idempotent),
+            ("audio_presets", ReadOnly),
+            ("audio_preset_save", Idempotent),
+            ("audio_preset_rename", Idempotent),
+            ("audio_preset_delete", Destructive),
             ("audio_mute", Idempotent),
             ("audio_mute_all", Changes),
             ("audio_mic_mute", Changes),
@@ -3330,6 +3345,18 @@ mod tests {
                 RUN_READONLY,
             ),
             ("audio_set", "audio.set", "idempotent", RUN_CHANGE),
+            (
+                "audio_preset_save",
+                "audio.preset_save",
+                "idempotent",
+                RUN_CHANGE,
+            ),
+            (
+                "audio.preset_delete",
+                "audio.preset_delete",
+                "destructive",
+                RUN_ACTION,
+            ),
             ("settings.set", "settings.set", "idempotent", RUN_CHANGE),
             ("awake.set", "awake.set", "changes", RUN_CHANGE),
             ("timer_start", "timer.start", "changes", RUN_CHANGE),
