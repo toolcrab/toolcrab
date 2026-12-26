@@ -40,7 +40,7 @@ use toolcrab_ui::{
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
     EarContent, EarLayout, FrameState, Paint, PathStep, Place, Rect, Screen, Shape, Sides,
-    card_edge, card_outline, closed_zone, ear_side, ears_target, expanded_width, glass_shapes,
+    black_shapes, card_edge, card_outline, closed_zone, ear_side, ears_target, expanded_width,
     outline, paint, painted_bounds, pointer_zone, press_place, ring_arc, strip_edge, strip_marks,
     top_clearance, window_frame,
 };
@@ -2250,7 +2250,7 @@ fn coats(
         colour: look.paint(colour.opacity(alpha)),
     };
     let black = gpui::black();
-    let mut shapes = glass_shapes(frame);
+    let mut shapes = black_shapes(frame);
     // The open shape comes last; its card takes a part out of it.
     let with_card = card.and_then(|card| shapes.pop().zip(Some(card)));
     let mut covered = with_card.map_or(0.0, |((_, alpha), _)| alpha);
@@ -2278,7 +2278,7 @@ fn coats(
 
 /// The blur under the black shapes of `frame`, in a window `width` wide.
 fn blur_mask(frame: &Paint, width: f32) -> BlurMask {
-    let outlines: Vec<_> = glass_shapes(frame)
+    let outlines: Vec<_> = black_shapes(frame)
         .iter()
         .map(|(shape, alpha)| BlurOutline {
             steps: blur_steps(&outline(shape, width)),
@@ -2878,7 +2878,7 @@ mod tests {
                         with_item(empty, 1.0),
                         FrameState { peek: 0.5, ..state },
                     ] {
-                        let shapes = glass_shapes(&paint(&screen, WINDOW, state));
+                        let shapes = black_shapes(&paint(&screen, WINDOW, state));
                         let outlines: Vec<_> = shapes
                             .iter()
                             .map(|(shape, _)| outline(shape, WINDOW))

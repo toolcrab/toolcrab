@@ -710,9 +710,10 @@ pub fn painted_bounds(paint: &Paint, window_width: f32) -> Vec<Rect> {
     bounds
 }
 
-/// The black shapes the translucent look shows for `paint`, lowest first, with their opacity.
+/// The black shapes of `paint` that show in the translucent look, lowest first, with their
+/// opacity: those the island paints and the blur lies under.
 /// The ears go when the card comes, except under a Reduce Motion fade.
-pub fn glass_shapes(paint: &Paint) -> Vec<(Shape, f32)> {
+pub fn black_shapes(paint: &Paint) -> Vec<(Shape, f32)> {
     paint
         .ears
         .filter(|_| paint.content.is_none() || paint.base.is_some())
@@ -1928,9 +1929,9 @@ mod tests {
     }
 
     #[test]
-    fn glass_shapes_are_the_visible_ones() {
+    fn black_shapes_are_the_visible_ones() {
         let width = window_frame(&notched()).width;
-        let count = |screen: &Screen, state| glass_shapes(&paint(screen, width, state)).len();
+        let count = |screen: &Screen, state| black_shapes(&paint(screen, width, state)).len();
         let notched = notched();
         for reduce_motion in [false, true] {
             assert_eq!(count(&notched, state(0.0, 0.0, reduce_motion)), 1, "closed");
@@ -1944,7 +1945,7 @@ mod tests {
         );
         let fading = paint(&notched, width, state(0.5, 1.0, true));
         assert_eq!(
-            glass_shapes(&fading),
+            black_shapes(&fading),
             [(Shape::closed(&notched), 1.0), (fading.shape, 0.5)]
         );
         let opening = |reduce_motion| ears(state(0.9, 1.0, reduce_motion), both(40.0), 1.0);
