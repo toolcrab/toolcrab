@@ -664,8 +664,13 @@ impl GraphView {
             .xsmall()
             .track_focus(&self.remove_focus)
             .disabled(self.disabled || selected.is_none())
-            .when_some(selected, |this, slot| {
-                this.on_click(cx.listener(move |this, _, window, cx| this.remove(slot, window, cx)))
+            .map(|this| match selected {
+                Some(slot) => this.on_click(
+                    cx.listener(move |this, _, window, cx| this.remove(slot, window, cx)),
+                ),
+                None => this.tooltip(toolcrab_ui::tooltip::text(t!(
+                    "audio.equalizer.select_point"
+                ))),
             })
     }
 
@@ -2373,6 +2378,38 @@ mod tests {
         shown.click("eq-add-point");
         assert_eq!(shown.curve(), curve(), "disabled");
         assert_eq!(shown.events(), []);
+    }
+
+    #[gpui::test]
+    fn without_a_selected_point_remove_point_has_a_tooltip(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let tips = Rc::new(RefCell::new(0));
+        let made = tips.clone();
+        cx.update(|cx| {
+            cx.observe_new::<Tooltip>(move |_, _, _| *made.borrow_mut() += 1)
+                .detach()
+        });
+        let shown = Rc::new(RefCell::new(None));
+        let graph = shown.clone();
+        // Only a window with the library's root shows a button's tooltip.
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| GraphView::new(curve(), window, cx));
+            *graph.borrow_mut() = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let graph = shown.take().expect("made with its window");
+        let empty_slot = 0;
+        for (slot, wanted) in [(None, 1), (Some(LOW), 0), (Some(empty_slot), 1)] {
+            graph.update(cx, |graph, cx| graph.set_selected(slot, cx));
+            cx.simulate_mouse_move(point(px(1.0), px(1.0)), None, Modifiers::none());
+            cx.run_until_parked();
+            tips.take();
+            let button = cx.debug_bounds("eq-remove-point").expect("shown");
+            cx.simulate_mouse_move(button.center(), None, Modifiers::none());
+            cx.background_executor.advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            assert_eq!(tips.take(), wanted, "{slot:?}");
+        }
     }
 
     #[gpui::test]
