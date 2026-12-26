@@ -289,7 +289,7 @@ impl FeatureUi for AudioFeatureUi {
         cx.global::<AudioUi>()
             .0
             .read(cx)
-            .wanted_height(width, Presentation::Popover)
+            .wanted_height(width, Presentation::Popover, cx)
     }
 
     fn popover_screen_fraction(&self) -> f32 {

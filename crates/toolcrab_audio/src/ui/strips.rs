@@ -308,7 +308,7 @@ impl MixerSection {
 
     /// The panel under the strips for the selected strip (`None` without one shown): a top line,
     /// then the lines of `logic::strip_panel`, each as high as `logic::panel_line_height`
-    /// (an equalizer with a state line is `processing::line_space` higher).
+    /// (an equalizer with a line at its end is `AudioModel::state_space` higher).
     pub(super) fn render_strip_panel(
         &self,
         apps: &[AudioApp],
@@ -509,11 +509,7 @@ impl MixerSection {
             .child(name)
             .child(
                 self.fader_column(fader, cx)
-                    .children(corner_mark(self.processed_mark(
-                        &key,
-                        processing::Subject::App(processing::AppCurve::of(app)),
-                        cx,
-                    ))),
+                    .children(corner_mark(self.app_mark(&key, app, cx))),
             )
             .child(value)
             .child(button_line(buttons))

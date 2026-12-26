@@ -209,6 +209,12 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
     })
 }
 
+/// What of `app`'s setting is not heard and why, to be shown as visible text; `None` when all of
+/// it is, and for an app that cannot be controlled (nothing of it is set here).
+pub fn problem_label(app: &AudioApp) -> Option<String> {
+    app.controllable.then(|| reason_label(app)).flatten()
+}
+
 /// The output picker's tooltip for the current device's `name` (`None`: no output); without
 /// `choosable` (the system's default device cannot be chosen here) it only names the device.
 pub fn output_tooltip(name: Option<&str>, choosable: bool) -> String {
@@ -2768,6 +2774,32 @@ mod tests {
         denied.controllable = false;
         assert_eq!(row_equalizer_button(&denied, false), None);
         assert_eq!(row_equalizer_button(&denied, true), None);
+    }
+
+    #[test]
+    fn a_problem_is_a_visible_text_only_for_an_app_that_can_be_controlled() {
+        let fine = app("A", Some("a"));
+        assert_eq!(problem_label(&fine), None);
+        let mut left_out = fine.clone();
+        left_out.master_left_out = true;
+        assert_eq!(problem_label(&left_out), None, "that is no failure");
+        let mut failed = fine.clone();
+        failed.tap_error = Some(TapError::ProcessesGone);
+        assert_eq!(
+            problem_label(&failed).as_deref(),
+            Some("The app's audio processes are gone.")
+        );
+        for lost in [Lost::Boost, Lost::Equalizer] {
+            let mut app = fine.clone();
+            let why = BoostProblem::SeveralDevices;
+            app.boost_problem = Some(ReplayProblem { lost, why });
+            assert!(problem_label(&app).is_some());
+            assert_eq!(problem_label(&app), reason_label(&app), "{lost:?}");
+        }
+        let mut denied = fine;
+        (denied.controllable, denied.denial) = (false, Some(Denial::CallApp));
+        assert_eq!(problem_label(&denied), None);
+        assert!(reason_label(&denied).is_some());
     }
 
     #[test]

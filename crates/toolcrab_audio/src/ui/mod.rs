@@ -348,30 +348,29 @@ impl AudioModel {
     }
 
     /// How tall the mixer wants to be now when it is `width` points wide in `presentation`.
-    pub fn wanted_height(&self, width: f32, presentation: Presentation) -> f32 {
+    pub fn wanted_height(&self, width: f32, presentation: Presentation, cx: &App) -> f32 {
         match logic::shown_layout(self.layout, presentation) {
-            MixerLayout::Rows => self.rows_height(width),
-            MixerLayout::Strips => self.strips_height(width),
+            MixerLayout::Rows => self.rows_height(width, cx),
+            MixerLayout::Strips => self.strips_height(width, cx),
         }
     }
 
     /// The strips layout's height when it is `width` points wide (`logic::strips_height`).
-    fn strips_height(&self, width: f32) -> f32 {
+    fn strips_height(&self, width: f32, cx: &App) -> f32 {
         let order: Vec<String> = self
             .apps
             .iter()
             .filter(|app| is_listed(app))
             .map(row_key)
             .collect();
-        let line = self
-            .shown_strip(&order)
-            .and_then(|key| self.processing_line(&EqTarget::of_strip(&key)));
+        let target = self.shown_strip(&order).map(|key| EqTarget::of_strip(&key));
+        let content = logic::panel_content_width(width);
         logic::strips_height(
             permission_refused(&self.apps),
             self.mic_notice(self.master_rows(true)),
             &logic::strip_panel(self.panel_subject(&order)),
             width,
-        ) + processing::line_space(line)
+        ) + target.map_or(0.0, |target| self.state_space(&target, content, cx))
     }
 
     /// What the panel under the strips shows for the selected strip among `order` (the app
@@ -399,7 +398,7 @@ impl AudioModel {
 
     /// The rows layout's height (its rows, the permission notice, the balance rows and the
     /// equalizer row) when it is `width` points wide.
-    fn rows_height(&self, width: f32) -> f32 {
+    fn rows_height(&self, width: f32, cx: &App) -> f32 {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
         let layout = row_layout(width);
         let master = self.master_rows(false);
@@ -416,7 +415,30 @@ impl AudioModel {
             + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
             + logic::app_equalizer_row_space(self.app_equalizer_mode(), layout, width)
             + logic::master_equalizer_row_space(self.master_equalizer_mode(master), width)
-            + processing::line_space(equalizer.and_then(|target| self.processing_line(&target)))
+            + equalizer.map_or(0.0, |target| self.state_space(&target, width, cx))
+    }
+
+    /// The height the line at the end of `target`'s equalizer row adds, with the gap above it,
+    /// in a row `width` points wide: its problem or its state line; 0 without either.
+    fn state_space(&self, target: &EqTarget, width: f32, cx: &App) -> f32 {
+        match self.problem(target) {
+            Some(text) => problem_height(&text, width, cx) + logic::ROW_PART_GAP,
+            None => processing::line_space(self.processing_line(target)),
+        }
+    }
+
+    /// What `target`'s equalizer row says instead of its state line while a part of the app's
+    /// setting is not heard; `None` where all is well or there is no equalizer row.
+    fn problem(&self, target: &EqTarget) -> Option<String> {
+        self.equalizer_shown(target)?;
+        let EqTarget::App(key) = target else {
+            return None;
+        };
+        let app = self
+            .apps
+            .iter()
+            .find(|app| is_listed(app) && row_key(app) == *key)?;
+        logic::problem_label(app)
     }
 
     /// What says which sound passes through an equalizer now.
@@ -844,7 +866,7 @@ impl MixerSection {
     pub fn height(&self, cx: &App) -> f32 {
         self.model
             .read(cx)
-            .wanted_height(self.width.get(), self.presentation)
+            .wanted_height(self.width.get(), self.presentation, cx)
     }
 
     /// The section shows strips: chosen, and not in the popover.
@@ -1252,12 +1274,12 @@ impl MixerSection {
                 },
             )
             // Last, so the chips and the sliders stay in place when it comes and goes.
-            .children(
-                self.model
-                    .read(cx)
+            .children(match model.problem(target) {
+                Some(text) => Some(render_problem(text, width, cx)),
+                None => model
                     .processing_line(target)
-                    .map(|line| self.render_processing_line(line, cx)),
-            ),
+                    .map(|line| self.render_processing_line(line, cx).into_any_element()),
+            }),
             cx,
         ))
     }
@@ -1354,6 +1376,39 @@ impl MixerSection {
                     Tooltip::new(toolcrab_ui::tooltip::text(name.clone())).build(window, cx)
                 })
         })
+    }
+
+    /// `app`'s mark at its row or strip: a warning while a part of its setting is not heard, else
+    /// `processed_mark`.
+    fn app_mark(
+        &self,
+        key: &str,
+        app: &AudioApp,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let Some(problem) = logic::problem_label(app) else {
+            let curve = processing::AppCurve::of(app);
+            return self.processed_mark(key, processing::Subject::App(curve), cx);
+        };
+        use toolcrab_ui::attention::{self, Tone};
+        let id = format!("problem-{key}");
+        let problem = SharedString::from(problem);
+        Some(
+            div()
+                .debug_selector(|| id.clone())
+                .id(SharedString::from(id))
+                .role(Role::Image)
+                .aria_label(problem.clone())
+                .flex_none()
+                .child(
+                    gpui_component::Icon::from(attention::icon(Tone::Warning))
+                        .size(px(PROCESSED_MARK))
+                        .text_color(attention::colour(Tone::Warning, cx)),
+                )
+                .tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(problem.clone())).build(window, cx)
+                }),
+        )
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1970,6 +2025,49 @@ fn equalizer_row(
         .child(body)
 }
 
+/// `processing::problem_height` in the font the problem is drawn in.
+fn problem_height(text: &str, width: f32, cx: &App) -> f32 {
+    let font = gpui::font(cx.theme().font_family.clone());
+    let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
+    processing::problem_height(text, font, width, &text_system)
+}
+
+/// The line that says why a part of an app's setting is not heard, whole, at the end of its
+/// equalizer row `width` points wide.
+fn render_problem(text: String, width: f32, cx: &App) -> gpui::AnyElement {
+    use toolcrab_ui::attention::{self, Tone};
+    let theme = cx.theme();
+    let height = problem_height(&text, width, cx);
+    let text = SharedString::from(text);
+    h_flex()
+        .debug_selector(|| "eq-problem".into())
+        .id("eq-problem")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .h(px(height))
+        .flex_none()
+        .gap_1()
+        .items_start()
+        .font_family(theme.font_family.clone())
+        .text_size(px(tokens::TEXT_SMALL))
+        .line_height(px(processing::LINE_TEXT_HEIGHT))
+        .text_color(theme.foreground)
+        .child(
+            gpui_component::Icon::from(attention::icon(Tone::Warning))
+                .size(px(processing::PROBLEM_ICON))
+                .flex_none()
+                .text_color(attention::colour(Tone::Warning, cx)),
+        )
+        .child(
+            div()
+                .debug_selector(|| "eq-problem-text".into())
+                .flex_1()
+                .min_w_0()
+                .child(text),
+        )
+        .into_any_element()
+}
+
 /// The equalizer row's band columns, sharing the row's width: the value, the vertical slider
 /// (up boosts) and the frequency, over a mark at 0 dB.
 fn band_sliders(sliders: &[Entity<SliderState>; BANDS], cx: &App) -> gpui::Div {
@@ -2528,11 +2626,7 @@ impl MixerSection {
             }))
             .child(div().min_w_0().truncate().child(app.name.clone()))
             // Inside the name's fixed width: the slider and the buttons keep their places.
-            .children(self.processed_mark(
-                &key,
-                processing::Subject::App(processing::AppCurve::of(app)),
-                cx,
-            ))
+            .children(self.app_mark(&key, app, cx))
             .when_some(
                 bar_heights(level, bar_time(self.epoch.elapsed()))
                     .filter(|_| layout == RowLayout::Wide),
@@ -2896,7 +2990,7 @@ mod tests {
             MixerSection::new(model, width, presentation, window, cx)
         });
         let wanted = view.update(cx, |view, cx| {
-            view.model.read(cx).wanted_height(width, presentation)
+            view.model.read(cx).wanted_height(width, presentation, cx)
         });
         for (short, scrolls) in [(0.0, false), (3.0, true)] {
             cx.simulate_resize(gpui::size(px(width), px(wanted - short)));
@@ -2980,6 +3074,182 @@ mod tests {
             let off = drawn_height(&model, presentation, width, false, cx);
             assert!(off < flat - space, "{width}: no master row while off");
             handle.set_master_equalizer_on(true);
+        }
+    }
+
+    /// Where `ids` are drawn in the mixer `width` wide in `presentation`; `None`: not drawn.
+    fn drawn_at(
+        model: &Entity<AudioModel>,
+        presentation: Presentation,
+        width: f32,
+        ids: &[&'static str],
+        cx: &mut gpui::TestAppContext,
+    ) -> Vec<Option<gpui::Bounds<gpui::Pixels>>> {
+        let model = model.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            MixerSection::new(model, width, presentation, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(width), px(1200.0)));
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let drawn = ids.iter().map(|id| cx.debug_bounds(id)).collect();
+        cx.update(|window, _| window.remove_window());
+        drawn
+    }
+
+    #[gpui::test]
+    fn a_problem_is_a_line_in_the_open_row_and_a_mark_on_the_closed_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::service::{Lost, ReplayProblem};
+        use toolcrab_platform::{BoostProblem, TapError};
+        const IDS: [&str; 5] = [
+            "eq-problem",
+            "eq-problem-text",
+            "problem-com.apple.Music",
+            "processed-com.apple.Music",
+            "mixer-control-com.apple.Music",
+        ];
+        let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let (_setup, model) = running_model("au-ui-problem", rock, true, true, cx);
+        let lost = |lost| {
+            let why = BoostProblem::CaptureFailed;
+            (None, Some(ReplayProblem { lost, why }))
+        };
+        let refused = TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        };
+        // The tap error and the replay problem, and the least lines of the text (one: exactly).
+        let cases = [
+            ((Some(TapError::ProcessesGone), None), 1),
+            ((Some(refused), None), 3),
+            (lost(Lost::Equalizer), 2),
+            (lost(Lost::Boost), 2),
+        ];
+        for (presentation, width) in [
+            (Presentation::Popover, 308.0),
+            (Presentation::Popover, 332.0),
+            (Presentation::Window, 408.0),
+            (Presentation::Window, 800.0),
+        ] {
+            let set = |problem: (Option<TapError>, Option<ReplayProblem>),
+                       open: bool,
+                       cx: &mut gpui::TestAppContext| {
+                model.update(cx, |model, cx| {
+                    model.extra_open =
+                        open.then(|| ExtraRow::App(MUSIC.into(), AppExtra::Equalizer));
+                    model.set_strip_selected(open.then(|| MUSIC.into()), cx);
+                    model.refresh(cx);
+                    let mut apps = model.apps.iter_mut();
+                    let app = apps.find(|app| app.name == "Music").unwrap();
+                    (app.tap_error, app.boost_problem) = problem;
+                });
+            };
+            let at = format!("{presentation:?} {width}");
+            set((None, None), true, cx);
+            let fine = drawn_height(&model, presentation, width, true, cx)
+                - processing::line_space(Some(processing::Line::FollowsMaster));
+            let bounds = drawn_at(&model, presentation, width, &IDS, cx);
+            let shown: Vec<bool> = bounds.iter().map(Option::is_some).collect();
+            assert_eq!(
+                shown,
+                [false, false, false, true, true],
+                "{at}: all is well"
+            );
+            let control = bounds[4];
+
+            for (problem, least) in &cases {
+                let at = format!("{at}: {problem:?}");
+                set(problem.clone(), false, cx);
+                let closed = drawn_at(&model, presentation, width, &IDS, cx);
+                let shown: Vec<bool> = closed.iter().map(Option::is_some).collect();
+                assert_eq!(shown, [false, false, true, false, true], "{at}, closed");
+                // A refused tap also shows the permission notice above the rows.
+                let notice = match problem.0 {
+                    Some(TapError::Refused { .. }) => tokens::NOTICE_HEIGHT + tokens::GAP,
+                    _ => 0.0,
+                };
+                let below =
+                    |bounds: gpui::Bounds<gpui::Pixels>| bounds + gpui::point(px(0.0), px(notice));
+                assert_eq!(
+                    closed[4],
+                    control.map(below),
+                    "{at}: the mark moves no control"
+                );
+
+                set(problem.clone(), true, cx);
+                let wanted = drawn_height(&model, presentation, width, false, cx);
+                let bounds = drawn_at(&model, presentation, width, &IDS, cx);
+                assert!(bounds[2].is_some() && bounds[3].is_none(), "{at}, open");
+                let (line, text) = (bounds[0].unwrap(), bounds[1].unwrap());
+                let height = f32::from(line.size.height);
+                assert_eq!(height, f32::from(text.size.height), "{at}: not clipped");
+                assert_eq!(
+                    wanted,
+                    fine + notice + height + logic::ROW_PART_GAP,
+                    "{at}: counted"
+                );
+                let lines = height / processing::LINE_TEXT_HEIGHT;
+                if *least == 1 {
+                    assert_eq!(lines, 1.0, "{at}");
+                } else if width < 500.0 {
+                    assert!(lines >= *least as f32, "{at}: {lines} lines");
+                }
+                assert!(line.right() <= px(width), "{at}: inside the section");
+            }
+        }
+    }
+
+    /// Draws one problem line.
+    struct ProblemLine(String, f32);
+
+    impl Render for ProblemLine {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(self.1))
+                .px_1()
+                .child(render_problem(self.0.clone(), self.1, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn every_problem_is_drawn_whole_in_every_language_at_the_narrowest_widths(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use toolcrab_ui::i18n::{LANGUAGES, text_in};
+        cx.update(gpui_component::init);
+        let kinds = ["helper", "devices", "toolcrab", "capture"];
+        let lost = ["boost", "equalizer"]
+            .iter()
+            .flat_map(|lost| kinds.map(|kind| format!("audio.reason.{lost}.{kind}")));
+        let keys: Vec<String> = lost.chain(["audio.reason.refused".into()]).collect();
+        for width in [308.0, 332.0, 408.0] {
+            let mut most = 0.0_f32;
+            for (language, key) in LANGUAGES
+                .iter()
+                .flat_map(|language| keys.iter().map(move |key| (language, key)))
+            {
+                let args: [(&str, &dyn std::fmt::Display); 3] = [
+                    ("percent", &"100 %"),
+                    ("step", &"create the tap"),
+                    ("status", &1),
+                ];
+                let line = ProblemLine(text_in(language.code, key, &args), width);
+                let (_, cx) = cx.add_window_view(|_, _| line);
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let line = cx.debug_bounds("eq-problem").unwrap();
+                let text = cx.debug_bounds("eq-problem-text").unwrap();
+                let at = format!("{} {key} at {width}", language.code);
+                assert_eq!(line.size.height, text.size.height, "{at}");
+                most = most.max(line.size.height.into());
+                cx.update(|window, _| window.remove_window());
+            }
+            assert!(
+                most >= 3.0 * processing::LINE_TEXT_HEIGHT,
+                "{width}: {most}"
+            );
         }
     }
 
