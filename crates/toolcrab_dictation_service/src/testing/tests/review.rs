@@ -1017,3 +1017,93 @@ fn a_paste_asked_for_by_hand_goes_to_whatever_app_is_in_front() {
     assert!(rig.outlet.calls().ends_with(&[Out::Paste]));
     handle.shutdown();
 }
+
+/// `with(after)` and a model that `Rig::install` does not install.
+fn without_model(after: AfterStop) -> DictationSettings {
+    DictationSettings {
+        after_stop: after.as_config().into(),
+        ..turbo()
+    }
+}
+
+/// Puts the model of `without_model` on the disk and has the service look.
+fn model_arrives(rig: &Rig, handle: &DictationHandle, after: AfterStop) {
+    let settings = without_model(after);
+    install(&rig.models(), settings.model());
+    handle.apply_settings(settings).unwrap();
+}
+
+#[test]
+fn after_a_restart_only_a_text_that_was_to_be_reviewed_is_saved_and_not_handed_on() {
+    for (name, set, ending, panel, saved) in [
+        ("set", AfterStop::Review, Ending::AsSet, true, true),
+        ("own", AfterStop::Paste, Ending::Review, true, true),
+        ("send", AfterStop::PasteAndSend, Ending::Review, true, true),
+        ("other", AfterStop::Review, Ending::Paste, true, false),
+        ("paste", AfterStop::Paste, Ending::AsSet, true, false),
+        ("no-panel", AfterStop::Review, Ending::AsSet, false, false),
+    ] {
+        let (rig, handle) = started(&format!("review-restart-{name}"), set);
+        *lock(&rig.outlet.no_panel) = !panel;
+        handle.apply_settings(without_model(set)).unwrap();
+        let id = handle.start_recording().unwrap();
+        rig.record(&id, &one(1), 6 * S);
+        handle.stop_to(ending, false).unwrap();
+        assert_eq!(review(&handle).is_some(), saved, "{name}: before");
+        handle.shutdown();
+
+        let handle = rig.start_with(without_model(set));
+        assert_eq!(review(&handle), None, "{name}: the restart ends it");
+        model_arrives(&rig, &handle, set);
+        assert_eq!(wait_state(&handle, &id, State::Done).text, "w1.", "{name}");
+        if saved {
+            assert_eq!(rig.glances.notices(), [SAVED], "{name}");
+            rig.clock.advance(PASTE_DELAY_MS);
+            handle.apply_settings(without_model(set)).unwrap();
+            assert_eq!(rig.outlet.calls(), [], "{name}");
+            assert_eq!(review(&handle), None, "{name}");
+            handle.copy(&id).unwrap();
+            assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())], "{name}");
+        } else {
+            assert_eq!(
+                rig.outlet.calls(),
+                [Out::CopyKeeping("w1.".into())],
+                "{name}"
+            );
+        }
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_text_whose_review_gave_way_to_a_newer_one_is_saved_and_not_handed_on() {
+    let (rig, handle) = started("review-replaced", AfterStop::Review);
+    handle
+        .apply_settings(without_model(AfterStop::Review))
+        .unwrap();
+    let older = rig.dictate(&handle, &one(1));
+    rig.clock.advance(1_000);
+    let newer = rig.dictate(&handle, &one(2));
+    model_arrives(&rig, &handle, AfterStop::Review);
+    wait_state(&handle, &older, State::Done);
+    wait_state(&handle, &newer, State::Done);
+    assert_eq!(review(&handle).map(|r| r.id), Some(newer));
+    assert_eq!(rig.glances.notices(), [SAVED], "the older one only");
+    assert_eq!(rig.outlet.calls(), []);
+    handle.shutdown();
+}
+
+#[test]
+fn a_failed_dictation_that_was_to_be_reviewed_is_saved_once_retried() {
+    let (rig, handle) = started("review-retried", AfterStop::Review);
+    *lock(&rig.engines.fail) = Some(1);
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Failed);
+    assert_eq!(review(&handle), None, "the failure ended it");
+    *lock(&rig.engines.fail) = None;
+    handle.retry(&id, false).unwrap();
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(rig.glances.notices(), [FAILED, SAVED]);
+    assert_eq!(rig.outlet.calls(), []);
+    handle.shutdown();
+}

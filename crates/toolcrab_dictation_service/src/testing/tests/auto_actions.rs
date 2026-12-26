@@ -938,3 +938,31 @@ fn with_the_panel_a_cut_answer_is_shown_in_review_with_undo_and_not_pasted() {
         case.handle.shutdown();
     }
 }
+
+#[test]
+fn a_text_to_be_reviewed_with_no_review_open_gets_its_actions_and_stays_in_the_list() {
+    let settings = DictationSettings {
+        model: TURBO.into(),
+        ..with(AfterStop::Review, &[CLEAN_UP])
+    };
+    let rig = rig("auto-review-gone");
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    lock(&rig.rewrite.answers).push_back(Answer::text("Clean."));
+    let handle = rig.start_with(settings.clone());
+    let id = rig.dictate(&handle, &one(1));
+    handle.shutdown();
+    let handle = rig.start_with(settings.clone());
+    rig.install();
+    install(&rig.models(), settings.model());
+    handle.apply_settings(settings.clone()).unwrap();
+    wait_for("the action", || find(&handle, &id).text == "Clean.");
+    wait_for("the action to end", || handle.snapshot().action.is_none());
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(settings).unwrap();
+    assert_eq!(handle.snapshot().review, None);
+    assert_eq!(rig.outlet.calls(), []);
+    assert_eq!(rig.glances.notices(), [SAVED]);
+    handle.shutdown();
+}

@@ -132,6 +132,10 @@ pre-release.
   speech model was there.
 - Dictation: after Escape the panel no longer goes on showing “Saving…” while the recording waits
   for the speech model. It says that the recording is saved and closes after the usual time.
+- Dictation: with “Show the text first”, a text whose review panel is no longer open is only saved in
+  the list, and a notice says so. This happens when Toolcrab was restarted before the words were
+  transcribed, when a newer dictation took the panel, or when you retry a failed one. Before, it
+  was copied and could be pasted without you seeing it.
 - Dictation: in the form of a voice command of your own, Space and Enter now choose “Insert a text”
   or “Stop the recording”. Before, only a click did.
 

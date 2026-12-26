@@ -4106,7 +4106,8 @@ impl Controller {
 
     /// Hands the text of a dictation that just became Done to the outlet, or says why not;
     /// after its automatic actions unless `continued` (it had them already). A quiet one
-    /// (`Dictation::quiet`) goes nowhere.
+    /// (`Dictation::quiet`) goes nowhere. One to be reviewed whose review is not open any more
+    /// (a restart, a newer review, a failed decode) gets its actions and only `SAVED`.
     fn deliver(&mut self, id: &str, continued: bool) {
         let Some(d) = self.index(id).map(|i| &self.list[i]) else {
             return;
@@ -4136,14 +4137,22 @@ impl Controller {
             return;
         }
         let with = d.stopped_by.clone().unwrap_or_default();
-        let send = with.ending.after(self.settings.after_stop()) == AfterStop::PasteAndSend;
-        let then = match (in_review, send) {
-            (true, _) => Then::Stay,
-            (false, false) => Then::Paste,
-            (false, true) => Then::Send,
+        let ending = with
+            .ending
+            .after(self.settings.after_stop())
+            .with_panel(self.outlet.panel_offered());
+        let then = match ending {
+            _ if in_review => Then::Stay,
+            AfterStop::Review => {
+                self.glances.notice(notice(SAVED));
+                Then::Stay
+            }
+            AfterStop::Paste => Then::Paste,
+            AfterStop::PasteAndSend => Then::Send,
         };
-        if (continued || !self.auto_actions(id, then, with.action.as_deref())) && !in_review {
-            self.hand_over(id, send);
+        let running = !continued && self.auto_actions(id, then, with.action.as_deref());
+        if !running && then != Then::Stay {
+            self.hand_over(id, then == Then::Send);
         }
     }
 
