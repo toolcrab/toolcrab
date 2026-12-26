@@ -533,6 +533,28 @@ mod tests {
     }
 
     #[test]
+    fn the_body_has_room_for_the_graph_and_three_lines_of_controls() {
+        // Each line is 22 px high with a gap of 4 px above it.
+        assert_eq!(GRAPH_BODY_HEIGHT, 176.0 + 3.0 * 26.0);
+    }
+
+    #[test]
+    fn the_plot_is_under_the_mouse_up_to_its_edges() {
+        for (at, inside) in [
+            ((250.0, ZERO_Y), true),
+            ((100.0, 50.0), true),
+            ((400.0, 350.0), true),
+            ((99.9, ZERO_Y), false),
+            ((400.1, ZERO_Y), false),
+            ((250.0, 49.9), false),
+            ((250.0, 350.1), false),
+            ((99.9, 350.1), false),
+        ] {
+            assert_eq!(PLOT.contains(at), inside, "{at:?}");
+        }
+    }
+
+    #[test]
     fn the_grid_has_its_lines_and_labels() {
         let lines = frequency_grid(&PLOT);
         assert_eq!(
@@ -829,8 +851,8 @@ mod tests {
         close(free_hz(&ends), 632.4555, 0.1);
         // Ten in a row never land on each other.
         let mut curve = EqCurve::flat();
-        while let Some((next, _)) = add(&curve, free_hz(&curve), 0.0) {
-            curve = next;
+        for _ in 0..BANDS {
+            (curve, _) = add(&curve, free_hz(&curve), 0.0).unwrap();
         }
         let hz: Vec<f32> = by_frequency(&curve)
             .into_iter()
