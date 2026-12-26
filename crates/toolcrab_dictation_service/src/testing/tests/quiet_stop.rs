@@ -641,6 +641,45 @@ fn an_empty_decode_leaves_the_note_of_another_dictation_alone() {
     handle.shutdown();
 }
 
+/// Stops the app and starts it again as `ready` did.
+fn restart_as_before(rig: &Rig, handle: &DictationHandle) -> DictationHandle {
+    handle.shutdown();
+    rig.start_with(with(AfterStop::PasteAndSend))
+}
+
+#[test]
+fn a_quiet_dictation_that_failed_stays_quiet_when_it_is_retried() {
+    for restarted in [false, true] {
+        let what = format!("restarted: {restarted}");
+        let name = format!("quiet-retried-{restarted}");
+        let (rig, mut handle) = ready(&name, AfterStop::PasteAndSend);
+        *lock(&rig.engines.fail) = Some(1);
+        let id = stopped_quietly(&rig, &handle, &one(1));
+        let failed = wait_state(&handle, &id, State::Failed);
+        assert_eq!(failed.quiet, Some(Quiet::Stopped), "{what}");
+        let notices = rig.glances.notices();
+        assert_eq!(notices, [FAILED], "{what}");
+        *lock(&rig.engines.fail) = None;
+        if restarted {
+            handle = restart_as_before(&rig, &handle);
+        }
+        handle.retry(&id, false).unwrap();
+        let d = wait_state(&handle, &id, State::Done);
+        assert_eq!(
+            (d.text.as_str(), d.quiet),
+            ("w1.", Some(Quiet::ReviewClosed)),
+            "{what}: quiet, and kept whatever its words"
+        );
+        assert_eq!(rig.outlet.calls(), [], "{what}");
+        assert_eq!(rig.glances.notices(), notices, "{what}: nothing new said");
+        assert!(lock(&rig.rewrite.calls).is_empty(), "{what}: no action ran");
+        assert_eq!(handle.snapshot().review, None, "{what}");
+        handle.copy(&id).unwrap();
+        assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())], "{what}");
+        handle.shutdown();
+    }
+}
+
 #[test]
 fn a_quiet_dictation_without_words_is_kept_once_retried() {
     // Alone, and with the others that failed: both retries are asked for.

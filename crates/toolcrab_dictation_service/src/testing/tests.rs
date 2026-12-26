@@ -359,7 +359,7 @@ fn a_download_that_outlives_its_cancel_and_ends_well_queues_the_waiting_dictatio
     rig.hold_downloads(false);
     wait_for("the model", || handle.snapshot().model == ModelState::Ready);
     wait_state(&handle, &new, State::Done);
-    assert_eq!(rig.decoded(), [4, 8], "the oldest first, each once");
+    rig.assert_decoded(&handle, &[4, 8], "the oldest first, each once");
     assert_eq!(waiting(), [None; 2]);
     assert_eq!(texts(&find(&handle, &old)), ["w4."]);
     assert_eq!(rig.stopped_downloads(), 0);
