@@ -461,7 +461,7 @@ pub(crate) mod tests {
         };
         let shown = |cx: &App| {
             let look = glass::look(Place::Main, cx);
-            (look.glass, look.alpha)
+            (look.translucent, look.alpha)
         };
         cx.update(|cx| {
             gpui_component::init(cx);

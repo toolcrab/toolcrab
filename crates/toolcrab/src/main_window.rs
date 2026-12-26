@@ -746,7 +746,7 @@ impl MainWindow {
                     .h(px(tokens::WINDOW_PINNED_ROW))
                     .px_3()
                     .pb_3()
-                    .when(!glass::look(Place::Main, cx).glass, |this| {
+                    .when(!glass::look(Place::Main, cx).translucent, |this| {
                         this.bg(cx.theme().sidebar)
                     })
                     .child(back),
@@ -781,8 +781,8 @@ fn updates_badge(count: Option<usize>) -> AnyElement {
 fn header_room(cx: &App) -> StyleRefinement {
     let mut style = StyleRefinement::default();
     style.border_widths.top = Some(px(tokens::WINDOW_SIDEBAR_HEADER).into());
-    if glass::look(Place::Main, cx).glass {
-        // `glass_panes` paints the sidebar and its divider; a second coat would hide the glass.
+    if glass::look(Place::Main, cx).translucent {
+        // `page_coats` paints the sidebar and its divider; a second coat would be denser.
         style.background = Some(gpui::transparent_black().into());
         style.border_color = Some(gpui::transparent_black());
     }
@@ -790,7 +790,7 @@ fn header_room(cx: &App) -> StyleRefinement {
 }
 
 /// The sidebar's and the page's colours side by side under the whole window, each painted once.
-fn glass_panes(look: glass::Look, cx: &App) -> gpui::Div {
+fn page_coats(look: glass::Look, cx: &App) -> gpui::Div {
     let theme = cx.theme();
     h_flex()
         .absolute()
@@ -824,7 +824,7 @@ fn app_header(cx: &App) -> AnyElement {
         .pt_3()
         .px_3()
         .gap_2()
-        .when(!glass::look(Place::Main, cx).glass, |this| {
+        .when(!glass::look(Place::Main, cx).translucent, |this| {
             this.bg(cx.theme().sidebar)
         })
         .child(
@@ -906,8 +906,8 @@ impl Render for MainWindow {
             .relative()
             .size_full()
             .map(|this| {
-                if look.glass {
-                    this.child(glass_panes(look, cx))
+                if look.translucent {
+                    this.child(page_coats(look, cx))
                 } else {
                     this.bg(cx.theme().background)
                 }

@@ -155,14 +155,15 @@ pub struct Look {
     pub window: WindowBackgroundAppearance,
     /// 0–1, for the surface's background only, never its text.
     pub alpha: f32,
-    /// Something behind the window may show through, so nothing opaque may lie under the surface.
-    pub glass: bool,
+    /// Any kind but a solid one, at full opacity too: what is behind the window may show through,
+    /// so nothing opaque may lie under the surface.
+    pub translucent: bool,
 }
 
 impl Look {
     /// `colour` as this look's surface paints it.
     pub fn paint(&self, colour: Hsla) -> Hsla {
-        if self.glass {
+        if self.translucent {
             colour.opacity(self.alpha)
         } else {
             colour
@@ -191,7 +192,7 @@ fn decide(kind: Backdrop, opacity: u8, place: Place) -> Look {
                     Place::Shaped | Place::Island => WindowBackgroundAppearance::Transparent,
                 },
                 alpha: 1.0,
-                glass: false,
+                translucent: false,
             };
         }
         // The island's outline moves and is no rectangle: a blur with a mask follows it.
@@ -202,7 +203,7 @@ fn decide(kind: Backdrop, opacity: u8, place: Place) -> Look {
     Look {
         window,
         alpha: f32::from(opacity) / 100.0,
-        glass: true,
+        translucent: true,
     }
 }
 
@@ -370,11 +371,12 @@ fn worst(text: Hsla, surface: Hsla, alpha: f32) -> f32 {
 }
 
 /// `muted` made as much stronger as it needs to be readable on each of `surfaces` under `look`:
-/// first toward the body text `body`, then toward black or white. Unchanged without glass, at
-/// full opacity and where it is strong enough. Where nothing is, the strongest colour there is.
+/// first toward the body text `body`, then toward black or white. Unchanged on a solid
+/// background, at full opacity and where it is strong enough. Where nothing is, the
+/// strongest colour there is.
 pub fn readable_muted(muted: Hsla, body: Hsla, surfaces: &[Hsla], look: Look) -> Hsla {
     const STEPS: u8 = 100;
-    if !look.glass || look.alpha >= 1.0 {
+    if !look.translucent || look.alpha >= 1.0 {
         return muted;
     }
     let reads = |text: Hsla| {
@@ -439,7 +441,10 @@ mod tests {
                     .zip([Opaque, Opaque, Transparent, Transparent])
             {
                 let look = decide(Backdrop::Solid, opacity, place);
-                assert_eq!((look.window, look.alpha, look.glass), (window, 1.0, false));
+                assert_eq!(
+                    (look.window, look.alpha, look.translucent),
+                    (window, 1.0, false)
+                );
                 let colour = gpui::hsla(0.3, 0.4, 0.5, 0.9);
                 assert_eq!(look.paint(colour), colour, "the very same colour");
             }
@@ -455,7 +460,7 @@ mod tests {
             for place in PLACES {
                 for (opacity, alpha) in [(50, 0.5), (80, 0.8), (100, 1.0)] {
                     let look = decide(kind, opacity, place);
-                    assert_eq!((look.window, look.glass), (window, true));
+                    assert_eq!((look.window, look.translucent), (window, true));
                     assert_eq!(look.alpha, alpha, "{kind:?} {opacity}");
                     assert_eq!(look.paint(gpui::white()).a, alpha);
                 }
@@ -781,7 +786,7 @@ mod tests {
             let look = decide(Backdrop::Glass, 70, place);
             let island = place == Place::Island;
             let window = if island { Blurred } else { Transparent };
-            assert_eq!((look.window, look.glass), (window, true));
+            assert_eq!((look.window, look.translucent), (window, true));
         }
     }
 

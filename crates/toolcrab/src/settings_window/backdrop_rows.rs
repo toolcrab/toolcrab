@@ -449,7 +449,7 @@ mod tests {
         cx.simulate_keystrokes("home");
         assert_eq!(stored(cx).1, 50);
         let look = cx.update(|_, cx| toolcrab_ui::glass::look(toolcrab_ui::glass::Place::Main, cx));
-        assert_eq!((look.glass, look.alpha), (true, 0.5));
+        assert_eq!((look.translucent, look.alpha), (true, 0.5));
     }
 
     #[gpui::test]

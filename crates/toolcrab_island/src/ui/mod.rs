@@ -1969,7 +1969,7 @@ impl Render for IslandView {
                         );
                     }
                 };
-                if look.glass {
+                if look.translucent {
                     let card = card
                         .as_ref()
                         .map(|(steps, colour, ..)| (&steps[..], *colour));
@@ -2676,7 +2676,7 @@ mod tests {
         glass::Look {
             window: gpui::WindowBackgroundAppearance::Transparent,
             alpha,
-            glass: true,
+            translucent: true,
         }
     }
 
@@ -2846,7 +2846,7 @@ mod tests {
         let at = |opacity| ear_detail_colour(see_through(opacity));
         assert_near(at(1.0).l, on_black.l, "nothing shows through");
         let solid = glass::Look {
-            glass: false,
+            translucent: false,
             ..see_through(1.0)
         };
         assert_near(ear_detail_colour(solid).l, on_black.l, "solid");
