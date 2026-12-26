@@ -1263,7 +1263,7 @@ impl MixerSection {
         };
         Some(tracking_press(
             equalizer_row(
-                id,
+                (id, model.equalizer_name(target)?),
                 (&shown, mode),
                 self.render_eq_switch(target, mode, cx),
                 body,
@@ -1956,9 +1956,10 @@ pub(super) enum EqChange {
 
 /// An equalizer row: the `switch` line; the chips of `shown` in its mode (a click calls
 /// `on_pick`) and "Reset" (calls `on_reset`) on as many lines as a mixer `width` points wide
-/// needs (`logic::equalizer_lines`); under them `body`, the band sliders or the graph.
+/// needs (`logic::equalizer_lines`); under them `body`, the band sliders or the graph. `name`
+/// tells a screen reader whose equalizer the controls inside belong to.
 fn equalizer_row(
-    id: String,
+    (id, name): (String, String),
     (shown, mode): (&EqShown, EqMode),
     switch: impl IntoElement,
     body: gpui::AnyElement,
@@ -2021,6 +2022,8 @@ fn equalizer_row(
     v_flex()
         .debug_selector(|| "equalizer-row".into())
         .id(SharedString::from(id))
+        .role(Role::Group)
+        .aria_label(name)
         .key_context(EQUALIZER_CONTEXT)
         .flex_none()
         .gap_1()

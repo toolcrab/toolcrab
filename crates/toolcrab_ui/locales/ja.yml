@@ -1261,6 +1261,8 @@ audio:
     volume_of: "%{app} の音量"
     balance: "バランス：%{balance}"
     equalizer: "イコライザー：%{preset}"
+    # Read by a screen reader.
+    equalizer_of: "%{app} のイコライザー"
   strip:
     select: "このチャンネルを選択"
     deselect: "選択を解除"
@@ -1341,6 +1343,8 @@ audio:
     listen: "マイクのレベルを聞く"
     stop_listening: "聞くのをやめる"
     equalizer: "すべてのアプリのイコライザー：%{preset}"
+    # Read by a screen reader.
+    equalizer_name: "マスターイコライザー"
   input:
     none: "入力なし"
     tooltip: "入力：%{name} — クリックして切り替え"

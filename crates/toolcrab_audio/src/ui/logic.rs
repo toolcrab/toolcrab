@@ -92,6 +92,16 @@ pub fn device_volume_name(side: AudioSide) -> String {
     }
 }
 
+/// The name of `app`'s equalizer block for a screen reader.
+pub fn app_equalizer_name(app: &AudioApp) -> String {
+    t!("audio.row.equalizer_of", app = spoken_name(app))
+}
+
+/// The name of the master's equalizer block for a screen reader.
+pub fn master_equalizer_name() -> String {
+    t!("audio.master.equalizer_name")
+}
+
 /// The icon of a device's transport.
 pub fn transport_icon(transport: toolcrab_platform::Transport) -> toolcrab_ui::Lucide {
     use toolcrab_platform::Transport::*;

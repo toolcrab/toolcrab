@@ -1297,6 +1297,8 @@ audio:
     volume_of: "%{app} ses düzeyi"
     balance: "Denge: %{balance}"
     equalizer: "Ekolayzer: %{preset}"
+    # Read by a screen reader.
+    equalizer_of: "%{app} ekolayzeri"
   strip:
     select: "Bu kanalı seç"
     deselect: "Seçimi kaldır"
@@ -1377,6 +1379,8 @@ audio:
     listen: "Mikrofon seviyesini dinle"
     stop_listening: "Dinlemeyi durdur"
     equalizer: "Tüm uygulamalar için ekolayzer: %{preset}"
+    # Read by a screen reader.
+    equalizer_name: "Ana ekolayzer"
   input:
     none: "Giriş yok"
     tooltip: "Giriş: %{name} — değiştirmek için tıklayın"

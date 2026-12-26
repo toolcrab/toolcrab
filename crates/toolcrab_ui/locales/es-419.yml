@@ -1333,6 +1333,8 @@ audio:
     volume_of: "Volumen de %{app}"
     balance: "Balance: %{balance}"
     equalizer: "Ecualizador: %{preset}"
+    # Read by a screen reader.
+    equalizer_of: "Ecualizador de %{app}"
   strip:
     select: "Seleccionar este canal"
     deselect: "Quitar la selección"
@@ -1413,6 +1415,8 @@ audio:
     listen: "Escuchar el nivel del micrófono"
     stop_listening: "Dejar de escuchar"
     equalizer: "Ecualizador para todas las apps: %{preset}"
+    # Read by a screen reader.
+    equalizer_name: "Ecualizador maestro"
   input:
     none: "Sin entrada"
     tooltip: "Entrada: %{name}; clic para cambiar"

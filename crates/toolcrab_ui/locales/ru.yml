@@ -1369,6 +1369,8 @@ audio:
     volume_of: "Громкость приложения %{app}"
     balance: "Баланс: %{balance}"
     equalizer: "Эквалайзер: %{preset}"
+    # Read by a screen reader.
+    equalizer_of: "Эквалайзер приложения %{app}"
   strip:
     select: "Выбрать этот канал"
     deselect: "Снять выбор"
@@ -1449,6 +1451,8 @@ audio:
     listen: "Слушать уровень микрофона"
     stop_listening: "Перестать слушать"
     equalizer: "Эквалайзер для всех приложений: %{preset}"
+    # Read by a screen reader.
+    equalizer_name: "Общий эквалайзер"
   input:
     none: "Нет ввода"
     tooltip: "Ввод: %{name} — щелкните, чтобы сменить"

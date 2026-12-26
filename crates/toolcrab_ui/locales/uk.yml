@@ -1369,6 +1369,8 @@ audio:
     volume_of: "Гучність програми %{app}"
     balance: "Баланс: %{balance}"
     equalizer: "Еквалайзер: %{preset}"
+    # Read by a screen reader.
+    equalizer_of: "Еквалайзер програми %{app}"
   strip:
     select: "Вибрати цей канал"
     deselect: "Зняти вибір"
@@ -1449,6 +1451,8 @@ audio:
     listen: "Слухати рівень мікрофона"
     stop_listening: "Перестати слухати"
     equalizer: "Еквалайзер для всіх застосунків: %{preset}"
+    # Read by a screen reader.
+    equalizer_name: "Загальний еквалайзер"
   input:
     none: "Немає вводу"
     tooltip: "Ввід: %{name} — клацніть, щоб змінити"

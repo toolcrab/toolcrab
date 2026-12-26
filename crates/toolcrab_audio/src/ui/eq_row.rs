@@ -11,7 +11,7 @@ use toolcrab_ui::t;
 
 use super::eq_mode::{self, EqMode, EqStep, EqView};
 use super::graph_view::{GraphEvent, GraphView};
-use super::logic::{BALANCE_ROW_HEIGHT, EqChip, EqTarget, is_listed, row_key};
+use super::logic::{self, BALANCE_ROW_HEIGHT, EqChip, EqTarget, is_listed, row_key};
 use super::{AudioModel, EqChange, MixerSection};
 use crate::service::{AudioApp, EqChoice, EqPoints};
 
@@ -33,6 +33,14 @@ impl AudioModel {
 
     fn eq_view(&self, target: &EqTarget) -> EqView {
         self.eq_views.get(target).copied().unwrap_or_default()
+    }
+
+    /// The name of `target`'s equalizer block; `None` for an app that has no row.
+    pub(super) fn equalizer_name(&self, target: &EqTarget) -> Option<String> {
+        match target {
+            EqTarget::Master => Some(logic::master_equalizer_name()),
+            EqTarget::App(key) => self.eq_app(key).map(logic::app_equalizer_name),
+        }
     }
 
     /// The points stored as `target`'s own, playing or not.
@@ -260,7 +268,7 @@ mod tests {
         Setup, music, native_boost, saved_file, saved_setup, scene, setup, started, wait_until,
     };
     use crate::ui::graph::{self, GRAPH_BODY_HEIGHT, Plot};
-    use crate::ui::logic::{self, APP_EQ_CELLS, AppExtra, ExtraRow, MASTER_EQ_CELLS};
+    use crate::ui::logic::{APP_EQ_CELLS, AppExtra, ExtraRow, MASTER_EQ_CELLS};
     use crate::ui::processing::LINE_HEIGHT;
 
     const MUSIC: &str = "com.apple.Music";
