@@ -8,8 +8,8 @@ use toolcrab_platform::equalizer::{BANDS, EqBand, MAX_HZ, MIN_HZ};
 
 use crate::service::points::{band_of_json, band_of_text, kind_ids};
 use crate::service::{
-    Apply, AudioApp, Change, EqChoice, EqPoint, EqPoints, EqSetting, Level, MAX_BALANCE,
-    MAX_VOLUME, Setting, Shared,
+    Apply, AudioApp, Change, EqChoice, EqPoint, EqPoints, EqSetting, EqualizerBlock, Level,
+    MAX_BALANCE, MAX_VOLUME, Setting, Shared,
 };
 
 pub const LIST: &str = "audio.list";
@@ -41,7 +41,12 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                           known for apps whose volume is changed, and for every app with an open stream \
                           while the mixer is open in the popover (null otherwise). \
                           `equalizer_points` = the points the app plays, `equalizer_points_left_out` = \
-                          those its output cannot play, as their `hz` is too high for its sample rate."
+                          those its output cannot play, as their `hz` is too high for its sample rate. \
+                          `equalizer` = the app's own choice, `default` = it follows the master equalizer; \
+                          `equalizer_bands` and `equalizer_points` are then the master's, or flat while the \
+                          master does not reach the app. `master_left_out` = it follows the master, but does \
+                          not play on the default output device, so its sound is left as it is. `reason` = \
+                          why the app cannot be controlled, or why a part of its setting is not heard."
                 .into(),
             params: json!({
                 "type": "object",
@@ -747,13 +752,19 @@ fn row_json(
 
 /// One app in command results. `level` (input and output peak since the last read, 0–1) is
 /// only present for apps with a tap; it shows the gain at work. `rate`: the sample rate its
-/// equalizer runs at, if known; points it cannot play there are listed as left out.
+/// equalizer runs at, if known; points it cannot play there are listed as left out. An app the
+/// master does not reach has no curve: the master's is not its own.
 pub(crate) fn app_json(
     app: &AudioApp,
     levels: Option<toolcrab_platform::TapLevels>,
     rate: Option<f32>,
 ) -> Value {
-    let (points, left_out) = app.equalizer_points.split_at_rate(rate);
+    let (bands, points) = if app.follows_in_vain() {
+        Default::default()
+    } else {
+        (app.equalizer_bands, app.equalizer_points)
+    };
+    let (points, left_out) = points.split_at_rate(rate);
     let mut value = json!({
         "name": app.name,
         "bundle_id": app.key(),
@@ -764,9 +775,10 @@ pub(crate) fn app_json(
         "muted": app.muted,
         "balance": app.balance,
         "equalizer": app.equalizer_own.map_or(FOLLOW_ID, EqChoice::id),
-        "equalizer_bands": app.equalizer_bands,
+        "equalizer_bands": bands,
         "equalizer_points": points.to_json(),
         "equalizer_points_left_out": left_out.to_json(),
+        "master_left_out": app.equalizer_block() == Some(EqualizerBlock::LeftOut),
         "controllable": app.controllable,
         "reason": app.reason,
     });

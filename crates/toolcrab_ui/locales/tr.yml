@@ -1346,6 +1346,7 @@ audio:
     master_plays: "Kendi ekolayzeri olmayan uygulamalar bunu kullanır. Kısa bir gecikme veya çıtırtı olabilir."
     own_curve: "Bu uygulamanın sesi kendi ekolayzerinden geçer."
     follows_master: "Bu uygulama ana ekolayzeri kullanıyor."
+    left_out: "Ana ekolayzer bu uygulamayı değiştirmez: varsayılan aygıtta çalmıyor."
     open_master: "Anayı aç"
     apps_now: "Şu anda bunun üzerinden çalan uygulamalar: %{apps}"
     mark: "Bu sesi bir ekolayzer değiştiriyor"

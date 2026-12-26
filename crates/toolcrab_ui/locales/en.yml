@@ -1367,6 +1367,7 @@ audio:
     master_plays: "Apps without their own equalizer play through this one. A short delay or crackle is possible."
     own_curve: "This app's sound passes through its own equalizer."
     follows_master: "This app plays the master equalizer."
+    left_out: "The master equalizer does not change this app: it does not play on the default device."
     open_master: "Open master"
     apps_now: "Apps playing through it now: %{apps}"
     mark: "An equalizer changes this sound"

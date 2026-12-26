@@ -1382,6 +1382,7 @@ audio:
     master_plays: "Le app senza un proprio equalizzatore usano questo. Possibili un breve ritardo o crepitii."
     own_curve: "Il suono di questa app passa dal suo equalizzatore."
     follows_master: "Questa app usa l'equalizzatore generale."
+    left_out: "L'equalizzatore generale non cambia questa app: non suona sul dispositivo predefinito."
     open_master: "Apri generale"
     apps_now: "App che ora suonano attraverso di esso: %{apps}"
     mark: "Un equalizzatore modifica questo suono"

@@ -2970,6 +2970,7 @@ pub(crate) mod tests {
                 "equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "equalizer_points": [],
                 "equalizer_points_left_out": [],
+                "master_left_out": false,
                 "controllable": true,
                 "reason": null,
             })
@@ -6829,6 +6830,83 @@ pub(crate) mod tests {
         handle.set_master_equalizer_on(false);
         plays_to(&setup, &hdmi, Some("speakers"));
         check(false, false, "off again");
+    }
+
+    #[test]
+    fn the_list_gives_the_masters_curve_only_for_an_app_it_reaches() {
+        let points = r#"{"version":1,"apps":{},"master_equalizer":"points","master_equalizer_points":[{"hz":100,"db":3,"q":1,"kind":"peak"}]}"#;
+        for (name, file) in [("au-list-rock", ROCK_MASTER), ("au-list-points", points)] {
+            let mut setup = saved_setup(name, file, native_boost());
+            started(&mut setup);
+            let handle = setup.handle.clone();
+            let check =
+                |setup: &mut Setup, choice: &str, curve: bool, left_out: bool, what: &str| {
+                    drained(setup);
+                    let apps = run(&mut setup.registry, LIST, json!({})).unwrap();
+                    let mut apps = apps.as_array().unwrap().iter();
+                    let row = apps.find(|row| row["name"] == "Music").unwrap();
+                    assert_eq!(row["equalizer"], choice, "{name}: {what}");
+                    let flat = row["equalizer_bands"] == json!(vec![0; BANDS])
+                        && row["equalizer_points"] == json!([]);
+                    assert_eq!(flat, !curve, "{name}: {what}: {row}");
+                    assert_eq!(row["equalizer_points_left_out"], json!([]), "{what}");
+                    assert_eq!(row["master_left_out"], left_out, "{name}: {what}");
+                };
+            check(&mut setup, "default", false, false, "the master is off");
+            handle.set_master_equalizer_on(true);
+            check(
+                &mut setup,
+                "default",
+                true,
+                false,
+                "it plays on the default device",
+            );
+            plays_to(&setup, &[(200, "hdmi")], Some("speakers"));
+            check(
+                &mut setup,
+                "default",
+                false,
+                true,
+                "it plays on its own device",
+            );
+            handle.set_equalizer(MUSIC, EqPreset::Pop.into()).unwrap();
+            check(
+                &mut setup,
+                "pop",
+                true,
+                false,
+                "its own preset taps it there",
+            );
+            handle.follow_master_equalizer(MUSIC).unwrap();
+            check(&mut setup, "default", false, true, "it follows again");
+            handle.set_master_equalizer_on(false);
+            check(&mut setup, "default", false, false, "off again");
+        }
+    }
+
+    #[test]
+    fn a_failed_tap_lists_an_own_curve_and_not_the_masters() {
+        for own in [false, true] {
+            let mut setup = saved_setup(
+                &format!("au-list-failed-{own}"),
+                ROCK_MASTER,
+                native_boost(),
+            );
+            started(&mut setup);
+            if own {
+                let pop = EqPreset::Pop.into();
+                setup.handle.set_equalizer(MUSIC, pop).unwrap();
+                drained(&setup);
+            }
+            let mut app = music(&setup);
+            app.tap_error = Some(TapError::ProcessesGone);
+            app.equalizer_bands = [3; BANDS];
+            let row = app_json(&app, None, None);
+            assert_eq!(row["equalizer"], if own { "pop" } else { "default" });
+            let bands = if own { [3; BANDS] } else { [0; BANDS] };
+            assert_eq!(row["equalizer_bands"], json!(bands));
+            assert_eq!(row["master_left_out"], false, "the reason says why");
+        }
     }
 
     #[test]

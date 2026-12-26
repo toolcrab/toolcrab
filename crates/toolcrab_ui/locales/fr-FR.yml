@@ -1382,6 +1382,7 @@ audio:
     master_plays: "Les apps sans égaliseur propre passent par celui-ci. Court retard ou grésillements possibles."
     own_curve: "Le son de cette app passe par son propre égaliseur."
     follows_master: "Cette app utilise l’égaliseur général."
+    left_out: "L’égaliseur général ne change pas cette app : elle ne joue pas sur le périphérique par défaut."
     open_master: "Ouvrir le général"
     apps_now: "Apps qui jouent à travers lui : %{apps}"
     mark: "Un égaliseur modifie ce son"

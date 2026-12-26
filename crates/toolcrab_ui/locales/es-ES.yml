@@ -1382,6 +1382,7 @@ audio:
     master_plays: "Las apps sin ecualizador propio usan este. Puede haber un breve retraso o crujidos."
     own_curve: "El sonido de esta app pasa por su propio ecualizador."
     follows_master: "Esta app usa el ecualizador maestro."
+    left_out: "El ecualizador maestro no cambia esta app: no suena en el dispositivo predeterminado."
     open_master: "Abrir maestro"
     apps_now: "Apps que suenan por él ahora: %{apps}"
     mark: "Un ecualizador cambia este sonido"

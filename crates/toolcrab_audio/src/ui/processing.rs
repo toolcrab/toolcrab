@@ -5,7 +5,7 @@
 use toolcrab_ui::t;
 
 use super::logic::{EqShown, ROW_PART_GAP, is_listed};
-use crate::service::AudioApp;
+use crate::service::{AudioApp, EqualizerBlock};
 
 /// What an app plays, as far as equalizers go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,20 +16,20 @@ pub enum AppCurve {
     OwnFlat,
     /// Its own curve, not flat.
     OwnShaped,
-    /// Untouched sound whatever is chosen (`AudioApp::equalizer_untouched`).
+    /// Untouched sound: it follows a master that leaves it out.
+    LeftOut,
+    /// Untouched sound whatever is chosen: every other `AudioApp::equalizer_block`.
     Untouched,
 }
 
 impl AppCurve {
     pub fn of(app: &AudioApp) -> Self {
-        if app.equalizer_untouched() {
-            Self::Untouched
-        } else if app.equalizer_own.is_none() {
-            Self::Follows
-        } else if EqShown::of_app(app).on() {
-            Self::OwnShaped
-        } else {
-            Self::OwnFlat
+        match app.equalizer_block() {
+            Some(EqualizerBlock::LeftOut) => Self::LeftOut,
+            Some(EqualizerBlock::Denied | EqualizerBlock::Failed) => Self::Untouched,
+            None if app.equalizer_own.is_none() => Self::Follows,
+            None if EqShown::of_app(app).on() => Self::OwnShaped,
+            None => Self::OwnFlat,
         }
     }
 }
@@ -52,6 +52,8 @@ pub enum Line {
     OwnCurve,
     /// The app plays the master's curve; the line has a button to the master.
     FollowsMaster,
+    /// The master plays, but its curve does not reach the app.
+    LeftOut,
 }
 
 /// What decides the lines and the marks.
@@ -68,12 +70,15 @@ pub struct Processing {
 }
 
 impl Processing {
+    fn master_plays(self) -> bool {
+        self.master_on && !self.master_flat
+    }
+
     /// The sound of `subject` passes through an equalizer now.
     pub fn marks(self, subject: Subject) -> bool {
-        let master_plays = self.master_on && !self.master_flat;
         self.offered
             && match subject {
-                Subject::Master | Subject::App(AppCurve::Follows) => master_plays,
+                Subject::Master | Subject::App(AppCurve::Follows) => self.master_plays(),
                 Subject::App(curve) => curve == AppCurve::OwnShaped,
             }
     }
@@ -85,6 +90,9 @@ impl Processing {
             Subject::Master if marks => Some(Line::MasterPlays { apps: self.apps }),
             Subject::Master => (self.offered && self.master_on).then_some(Line::MasterFlat),
             Subject::App(AppCurve::Follows) => marks.then_some(Line::FollowsMaster),
+            Subject::App(AppCurve::LeftOut) => {
+                (self.offered && self.master_plays()).then_some(Line::LeftOut)
+            }
             Subject::App(_) => marks.then_some(Line::OwnCurve),
         }
     }
@@ -98,6 +106,7 @@ impl Line {
             Self::MasterPlays { .. } => t!("audio.processing.master_plays"),
             Self::OwnCurve => t!("audio.processing.own_curve"),
             Self::FollowsMaster => t!("audio.processing.follows_master"),
+            Self::LeftOut => t!("audio.processing.left_out"),
         }
     }
 
@@ -112,7 +121,7 @@ impl Line {
                 costs(),
                 t!("audio.processing.apps_now", apps = apps)
             )),
-            Self::OwnCurve | Self::FollowsMaster => None,
+            Self::OwnCurve | Self::FollowsMaster | Self::LeftOut => None,
         }
     }
 }
@@ -143,10 +152,11 @@ mod tests {
     use toolcrab_platform::equalizer::{BANDS, EqPreset};
     use toolcrab_platform::{AppId, BoostProblem, Pid, TapError};
 
-    const CURVES: [AppCurve; 4] = [
+    const CURVES: [AppCurve; 5] = [
         AppCurve::Follows,
         AppCurve::OwnFlat,
         AppCurve::OwnShaped,
+        AppCurve::LeftOut,
         AppCurve::Untouched,
     ];
 
@@ -197,11 +207,13 @@ mod tests {
                             let line = match curve {
                                 AppCurve::Follows if plays => Some(Line::FollowsMaster),
                                 AppCurve::OwnShaped if offered => Some(Line::OwnCurve),
+                                AppCurve::LeftOut if plays => Some(Line::LeftOut),
                                 _ => None,
                             };
                             let subject = Subject::App(curve);
                             assert_eq!(processing.line(subject), line, "{at}, {curve:?}");
-                            assert_eq!(processing.marks(subject), line.is_some(), "{at}");
+                            let shaped = line.is_some() && curve != AppCurve::LeftOut;
+                            assert_eq!(processing.marks(subject), shaped, "{at}");
                         }
                     }
                 }
@@ -268,7 +280,10 @@ mod tests {
         assert_eq!(AppCurve::of(&failed), AppCurve::Untouched);
         let mut left_out = follower.clone();
         left_out.master_left_out = true;
-        assert_eq!(AppCurve::of(&left_out), AppCurve::Untouched);
+        assert_eq!(AppCurve::of(&left_out), AppCurve::LeftOut);
+        let mut failed_too = left_out.clone();
+        failed_too.tap_error = Some(TapError::ProcessesGone);
+        assert_eq!(AppCurve::of(&failed_too), AppCurve::Untouched);
         assert_eq!(following(std::slice::from_ref(&left_out)), 0);
         let mut own_since = own.clone();
         own_since.master_left_out = true;
@@ -358,6 +373,7 @@ mod tests {
         }
         assert_eq!(Line::OwnCurve.info(), None);
         assert_eq!(Line::FollowsMaster.info(), None);
+        assert_eq!(Line::LeftOut.info(), None);
     }
 
     #[test]
@@ -368,6 +384,7 @@ mod tests {
             Line::MasterPlays { apps: 3 },
             Line::OwnCurve,
             Line::FollowsMaster,
+            Line::LeftOut,
         ] {
             assert_eq!(line_space(Some(line)), 32.0 + 4.0, "{line:?}");
         }
@@ -399,6 +416,7 @@ mod tests {
                 ("master_flat", icon),
                 ("master_plays", icon),
                 ("own_curve", 0.0),
+                ("left_out", 0.0),
                 ("follows_master", button),
             ] {
                 let text = read(key);

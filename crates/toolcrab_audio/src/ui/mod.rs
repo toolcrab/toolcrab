@@ -2654,7 +2654,7 @@ impl MixerSection {
                     icon_button(
                         SharedString::from(format!("equalizer-{key}")),
                         Lucide::SlidersVertical,
-                        logic::row_equalizer_tooltip(app.equalizer),
+                        logic::row_equalizer_tooltip(app),
                     )
                     .flex_none()
                     .selected(highlighted)
@@ -3135,7 +3135,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_app_the_master_leaves_on_its_own_device_has_no_mark_line_or_place_in_the_count(
+    fn an_app_the_master_leaves_on_its_own_device_says_so_and_has_no_mark_or_place_in_the_count(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::tests::plays_to;
@@ -3152,7 +3152,17 @@ mod tests {
                 assert_eq!(model.processing().apps, usize::from(shaped));
             });
             for presentation in [Presentation::Popover, Presentation::Window] {
-                drawn_height(&model, presentation, 548.0, shaped, cx);
+                let target = EqTarget::App(BROWSER.into());
+                let line = model.read_with(cx, |model, _| model.processing_line(&target));
+                assert_eq!(
+                    line,
+                    Some(if shaped {
+                        processing::Line::FollowsMaster
+                    } else {
+                        processing::Line::LeftOut
+                    })
+                );
+                drawn_height(&model, presentation, 548.0, true, cx);
                 let shown = model.clone();
                 let (_, cx) = cx.add_window_view(|window, cx| {
                     MixerSection::new(shown, 548.0, presentation, window, cx)

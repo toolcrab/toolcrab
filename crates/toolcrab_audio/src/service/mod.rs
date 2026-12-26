@@ -144,7 +144,8 @@ pub struct AudioApp {
     pub has_owner: bool,
     /// The app follows the master equalizer, which plays, but its sound is left untouched: only
     /// the master would need its tap, and the app plays to a device of its own or there is no
-    /// output device. The equalizer fields still show the master's curve.
+    /// output device. The equalizer fields still hold the master's curve, from which a change
+    /// of the app's own starts.
     pub master_left_out: bool,
     /// The device chosen for this app (`None`: the system default).
     pub output: Option<AppOutput>,
@@ -158,17 +159,37 @@ impl AudioApp {
         self.app_id.as_ref().map(AppId::to_string)
     }
 
-    /// No equalizer shapes its sound now, whatever is chosen: it cannot be controlled, its tap
-    /// failed, its equalizer is lost (`Lost::Equalizer`), or it follows a master that leaves it
-    /// out. A lost boost alone does not count.
-    pub fn equalizer_untouched(&self) -> bool {
-        !self.controllable
-            || self.tap_error.is_some()
-            || self
-                .boost_problem
-                .is_some_and(|problem| problem.lost == Lost::Equalizer)
-            || (self.equalizer_own.is_none() && self.master_left_out)
+    /// Why no equalizer shapes its sound now, whatever is chosen; `None`: the chosen one does.
+    /// A lost boost alone blocks nothing.
+    pub fn equalizer_block(&self) -> Option<EqualizerBlock> {
+        let lost = self
+            .boost_problem
+            .is_some_and(|problem| problem.lost == Lost::Equalizer);
+        if !self.controllable {
+            Some(EqualizerBlock::Denied)
+        } else if self.tap_error.is_some() || lost {
+            Some(EqualizerBlock::Failed)
+        } else {
+            (self.equalizer_own.is_none() && self.master_left_out)
+                .then_some(EqualizerBlock::LeftOut)
+        }
     }
+
+    /// The app follows the master equalizer, but the master does not reach its sound.
+    pub fn follows_in_vain(&self) -> bool {
+        self.equalizer_own.is_none() && self.equalizer_block().is_some()
+    }
+}
+
+/// Why no equalizer shapes an app's sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqualizerBlock {
+    /// The app cannot be controlled (`AudioApp::denial`).
+    Denied,
+    /// Its tap failed or its equalizer is lost (`AudioApp::reason`).
+    Failed,
+    /// It follows a master that leaves it out (`AudioApp::master_left_out`).
+    LeftOut,
 }
 
 /// An app's chosen output device as the mixer shows it.

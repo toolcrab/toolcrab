@@ -1346,6 +1346,7 @@ audio:
     master_plays: "Apps ohne eigenen Equalizer spielen über diesen. Kurze Verzögerung oder Knistern möglich."
     own_curve: "Der Ton dieser App läuft durch ihren eigenen Equalizer."
     follows_master: "Diese App spielt über den Master-Equalizer."
+    left_out: "Der Master-Equalizer ändert diese App nicht: Sie spielt nicht auf dem Standardgerät."
     open_master: "Master öffnen"
     apps_now: "Apps, die gerade darüber spielen: %{apps}"
     mark: "Ein Equalizer verändert diesen Ton"

@@ -288,7 +288,7 @@ pub fn is_listed(app: &AudioApp) -> bool {
 /// True when the app's setting differs from the default (volume changed, muted, off centre
 /// or not flat).
 fn is_changed(app: &AudioApp) -> bool {
-    app.volume != 100 || app.muted || app.balance != 0 || equalizer_on(app)
+    app.volume != 100 || app.muted || app.balance != 0 || EqShown::of_app(app).on()
 }
 
 /// The row keys in display order. `previous` is the order already shown: its rows keep their
@@ -974,9 +974,10 @@ impl EqShown {
 
 /// The equalizer button of `app`'s row on a system that offers an app equalizer, `open` when
 /// its equalizer row is shown: `None` when the app cannot be controlled, `Some(true)`
-/// highlighted (not flat, or open).
+/// highlighted (a curve that is not flat shapes it, or open).
 pub fn row_equalizer_button(app: &AudioApp, open: bool) -> Option<bool> {
-    app.controllable.then_some(equalizer_on(app) || open)
+    let shaped = EqShown::of_app(app).on() && app.equalizer_block().is_none();
+    app.controllable.then_some(shaped || open)
 }
 
 /// The speakers row's equalizer button for the master: `None` hides it (`offered` false: no app
@@ -988,11 +989,6 @@ pub fn master_equalizer_button(offered: bool, master: EqSetting, open: bool) -> 
 /// The tooltip of the speakers row's equalizer button: "Equalizer for all apps: Rock".
 pub fn master_equalizer_tooltip(choice: EqChoice) -> String {
     t!("audio.master.equalizer", preset = preset_label(choice))
-}
-
-/// True when the app's playing curve is not flat.
-fn equalizer_on(app: &AudioApp) -> bool {
-    EqShown::of_app(app).on()
 }
 
 /// The choice's name on screen: "Flat", "Bass boost", "Custom".
@@ -1018,9 +1014,15 @@ pub const APP_EQ_CELLS: usize = EQ_CHOICES + 2;
 /// The master's equalizer row's cells: the choices, then "Reset" (no "Default").
 pub const MASTER_EQ_CELLS: usize = EQ_CHOICES + 1;
 
-/// The tooltip of a row's equalizer button: "Equalizer: Rock".
-pub fn row_equalizer_tooltip(choice: EqChoice) -> String {
-    t!("audio.row.equalizer", preset = preset_label(choice))
+/// The tooltip of `app`'s equalizer button: "Equalizer: Rock"; "Default" for an app the master
+/// does not reach, not the master's choice.
+pub fn row_equalizer_tooltip(app: &AudioApp) -> String {
+    let chip = if app.follows_in_vain() {
+        EqChip::Default
+    } else {
+        EqChip::Choice(app.equalizer)
+    };
+    t!("audio.row.equalizer", preset = chip.label())
 }
 
 /// An equalizer cell (a chip or "Reset") is never narrower than this, so the longest names
@@ -2769,6 +2771,66 @@ mod tests {
     }
 
     #[test]
+    fn the_equalizer_button_is_lit_only_by_a_curve_that_shapes_the_app() {
+        use crate::service::Setting;
+        let follower = {
+            let mut app = app("A", Some("a"));
+            app.equalizer = EqPreset::Rock.into();
+            app.equalizer_bands = [3; BANDS];
+            app
+        };
+        let own = tuned(
+            follower.clone(),
+            Setting::default().with_equalizer(EqPreset::Pop),
+        );
+        let lost = |lost| {
+            Some(ReplayProblem {
+                lost,
+                why: BoostProblem::Helper,
+            })
+        };
+        let failed = Some(TapError::ProcessesGone);
+        // The state, then whether the button is lit and what it says: a follower's, an own one's.
+        type Change = Box<dyn Fn(&mut AudioApp)>;
+        let cases: [(&str, Change, _, _); 5] = [
+            ("fine", Box::new(|_| ()), (true, "Rock"), (true, "Pop")),
+            (
+                "left out",
+                Box::new(|app| app.master_left_out = true),
+                (false, "Default"),
+                (true, "Pop"),
+            ),
+            (
+                "failed",
+                Box::new(move |app| app.tap_error = failed.clone()),
+                (false, "Default"),
+                (false, "Pop"),
+            ),
+            (
+                "lost",
+                Box::new(move |app| app.boost_problem = lost(Lost::Equalizer)),
+                (false, "Default"),
+                (false, "Pop"),
+            ),
+            (
+                "a boost lost",
+                Box::new(move |app| app.boost_problem = lost(Lost::Boost)),
+                (true, "Rock"),
+                (true, "Pop"),
+            ),
+        ];
+        for (what, change, follows, owns) in cases {
+            for (app, (lit, name)) in [(&follower, follows), (&own, owns)] {
+                let mut app = app.clone();
+                change(&mut app);
+                assert_eq!(row_equalizer_button(&app, false), Some(lit), "{what}");
+                assert_eq!(row_equalizer_button(&app, true), Some(true), "{what}, open");
+                assert_eq!(row_equalizer_tooltip(&app), format!("Equalizer: {name}"));
+            }
+        }
+    }
+
+    #[test]
     fn opening_one_extra_row_closes_the_other_and_a_second_click_closes_it() {
         use AppExtra::{Balance, Equalizer};
         use ExtraRow::{DeviceBalance, MasterEqualizer};
@@ -2961,15 +3023,17 @@ mod tests {
             choices().iter().all(|choice| choice.id() != "default"),
             "the chips' ids differ"
         );
+        let tooltip = |choice| {
+            let mut app = app("A", Some("a"));
+            app.equalizer = choice;
+            row_equalizer_tooltip(&app)
+        };
+        assert_eq!(tooltip(EqChoice::default()), "Equalizer: Flat");
         assert_eq!(
-            row_equalizer_tooltip(EqChoice::default()),
-            "Equalizer: Flat"
-        );
-        assert_eq!(
-            row_equalizer_tooltip(EqPreset::TrebleBoost.into()),
+            tooltip(EqPreset::TrebleBoost.into()),
             "Equalizer: Treble boost"
         );
-        assert_eq!(row_equalizer_tooltip(EqChoice::Custom), "Equalizer: Custom");
+        assert_eq!(tooltip(EqChoice::Custom), "Equalizer: Custom");
         assert_eq!(
             master_equalizer_tooltip(EqPreset::Rock.into()),
             "Equalizer for all apps: Rock"
