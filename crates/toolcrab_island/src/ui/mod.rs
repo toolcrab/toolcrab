@@ -2232,8 +2232,8 @@ struct Coat {
 }
 
 /// What the translucent look paints for `frame` in a window `width` wide, lowest first; `card`
-/// is the content card's outline and colour. Where coats lie over each other they are thinned,
-/// or they would add up and hide what is behind the island.
+/// is the content card's outline and colour. Where shapes overlap, all coats together cover as
+/// much as the strongest shape there alone, or they would add up and hide what is behind.
 fn coats(
     frame: &Paint,
     width: f32,
@@ -2248,29 +2248,27 @@ fn coats(
     };
     let black = gpui::black();
     let mut shapes = glass_shapes(frame);
-    let over = if frame.shape_alpha > 0.0 && (card.is_some() || frame.base.is_some()) {
-        shapes.pop()
-    } else {
-        None
-    };
-    let over_alpha = over.map_or(0.0, |(_, alpha)| alpha);
-    let whole = shapes.iter().map(|(_, alpha)| *alpha).fold(0.0, f32::max);
-    let lower = look.under(whole, over_alpha);
+    // The open shape comes last; its card takes a part out of it.
+    let with_card = card.and_then(|card| shapes.pop().zip(Some(card)));
+    let mut covered = with_card.map_or(0.0, |((_, alpha), _)| alpha);
+    let mut levels: Vec<f32> = shapes.iter().map(|(_, alpha)| *alpha).collect();
+    levels.sort_by(f32::total_cmp);
     let mut coats = Vec::new();
-    if lower > 0.0 {
-        let parts = shapes.iter().map(|(shape, _)| outline(shape, width));
-        coats.push(coat(parts.collect(), NonZero, lower, black));
-    }
-    if let Some((shape, alpha)) = over {
-        let shape = outline(&shape, width);
-        match card {
-            Some((steps, colour)) => {
-                let steps = steps.to_vec();
-                coats.push(coat(vec![shape, steps.clone()], EvenOdd, alpha, black));
-                coats.push(coat(vec![steps], EvenOdd, alpha, black.blend(colour)));
-            }
-            None => coats.push(coat(vec![shape], NonZero, alpha, black)),
+    // Each level's coat adds to those before it what its shapes lack.
+    for level in levels {
+        let alpha = look.under(level, covered);
+        if alpha > 0.0 {
+            let parts = shapes.iter().filter(|(_, alpha)| *alpha >= level);
+            let parts = parts.map(|(shape, _)| outline(shape, width)).collect();
+            coats.push(coat(parts, NonZero, alpha, black));
+            covered = level;
         }
+    }
+    if let Some(((shape, alpha), (steps, colour))) = with_card {
+        let steps = steps.to_vec();
+        let shape = outline(&shape, width);
+        coats.push(coat(vec![shape, steps.clone()], EvenOdd, alpha, black));
+        coats.push(coat(vec![steps], EvenOdd, alpha, black.blend(colour)));
     }
     coats
 }
@@ -2751,6 +2749,69 @@ mod tests {
                 let peeked = FrameState { peek: 1.0, ..item };
                 assert_near(cover(&screen, peeked, look)(on_strip[2]), opacity, "peek");
             }
+        }
+    }
+
+    #[test]
+    fn with_reduce_motion_the_ears_fade_at_their_own_opacity_beside_a_steady_notch() {
+        let screen = mac_screen(NOTCH);
+        let sides = Sides {
+            left: 40.0,
+            right: 40.0,
+        };
+        let (notch, ear) = ((WINDOW / 2.0, 10.0), (WINDOW / 2.0 - 110.0, 10.0));
+        let comes = ears_target(Some(sides), true, Sides::default(), 0.0);
+        let goes = ears_target(None, true, comes.sides, comes.out);
+        for opacity in [0.4, 0.7, 1.0] {
+            let look = see_through(opacity);
+            for (from, to) in [(goes, comes), (comes, goes)] {
+                for share in [0.0, 0.25, 0.5, 0.9, 1.0] {
+                    let alpha = from.alpha + (to.alpha - from.alpha) * share;
+                    let state = FrameState {
+                        ears: to.sides,
+                        ears_out: to.out,
+                        ears_alpha: alpha,
+                        ..frame_state(0.0, 0.0, true)
+                    };
+                    let cover = cover(&screen, state, look);
+                    assert_near(cover(ear), opacity * alpha, "ear");
+                    assert_near(cover(notch), opacity, "notch");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shapes_of_different_opacity_cover_each_point_once_as_the_strongest_one() {
+        let look = see_through(0.7);
+        let notched = mac_screen(NOTCH);
+        let (notch, ear, open) = (
+            (WINDOW / 2.0, 10.0),
+            (WINDOW / 2.0 - 110.0, 10.0),
+            (WINDOW / 2.0 - 200.0, 10.0),
+        );
+        for has_content in [false, true] {
+            for (fade, ears) in [(0.2, 0.6), (0.6, 0.2), (0.5, 0.5), (1.0, 0.5)] {
+                let state = FrameState {
+                    has_content,
+                    ..with_item(frame_state(fade, 1.0, true), ears)
+                };
+                let cover = cover(&notched, state, look);
+                assert_near(cover(open), 0.7 * fade, "open");
+                assert_near(cover(ear), 0.7 * fade.max(ears), "ear");
+                assert_near(cover(notch), 0.7, "notch");
+            }
+        }
+        let strip = mac_screen(None);
+        let line = Shape::closed(&strip).body(WINDOW);
+        for reduce_motion in [false, true] {
+            let state = FrameState {
+                peek: 0.3,
+                ..with_item(frame_state(0.0, 0.0, reduce_motion), 1.0)
+            };
+            let cover = cover(&strip, state, look);
+            assert_near(cover((line.x + 10.0, 2.0)), 0.7 * 0.3, "peeking strip");
+            assert_near(cover((WINDOW / 2.0, 15.0)), 0.7, "notice");
         }
     }
 
