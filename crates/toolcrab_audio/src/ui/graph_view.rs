@@ -2,12 +2,15 @@
 //! the keys and the buttons under it into its calls. It keeps the curve it shows and tells its
 //! owner what the user did (`GraphEvent`); it saves nothing.
 
+use std::time::{Duration, Instant};
+
 use gpui::prelude::*;
 use gpui::{
     AccessibleAction, App, BorderStyle, Bounds, Context, Div, Entity, EventEmitter, FocusHandle,
-    Font, Hitbox, HitboxBehavior, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Orientation, PathBuilder, Pixels, Point, Role, SharedString, Stateful,
-    Subscription, TextAlign, TextRun, Window, canvas, div, fill, point, px, quad, relative, size,
+    Font, Hitbox, HitboxBehavior, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, PathBuilder, Pixels,
+    Point, Role, SharedString, Stateful, Subscription, TextAlign, TextRun, Window, canvas, div,
+    fill, point, px, quad, relative, size,
 };
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
@@ -38,6 +41,9 @@ const CONTROLS_CONTEXT: &str = "EqGraphControls";
 /// How far the mouse may slip, in px, before a press on a point becomes a drag; as gpui's own
 /// `DRAG_THRESHOLD`, which is private.
 const DRAG_THRESHOLD: f32 = 2.0;
+/// Longer than the wait before a held key's first repeat (660 ms by default on X11), and short
+/// enough that a release the graph never saw does not block the key for long.
+const REPEAT_GAP: Duration = Duration::from_secs(1);
 /// The width slider's values are a `graph::width_share` in percent.
 const PERCENT: f32 = 100.0;
 
@@ -48,11 +54,6 @@ struct MovePoint {
     way: Nudge,
     large: bool,
 }
-
-/// Delete or Backspace on the focused point.
-#[derive(Clone, PartialEq, Debug, gpui::Action)]
-#[action(namespace = audio, no_json)]
-struct RemovePoint;
 
 /// Enter on the focused point: on to its controls.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
@@ -73,6 +74,7 @@ struct StepWidth {
 }
 
 /// The keys of a focused point and of the controls. They win over the mixer's keys around the graph.
+/// Delete and Backspace are not among them: an action does not tell a held key from a press.
 pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
     [
         ("left", Nudge::Left, false),
@@ -86,9 +88,6 @@ pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
     ]
     .into_iter()
     .map(|(keys, way, large)| KeyBinding::new(keys, MovePoint { way, large }, Some(POINT_CONTEXT)))
-    .chain(
-        ["delete", "backspace"].map(|key| KeyBinding::new(key, RemovePoint, Some(POINT_CONTEXT))),
-    )
     .chain([
         KeyBinding::new("enter", OpenControls, Some(POINT_CONTEXT)),
         KeyBinding::new("escape", BackToPoint, Some(CONTROLS_CONTEXT)),
@@ -168,6 +167,8 @@ pub struct GraphView {
     width_focus: FocusHandle,
     /// The last press took no handle.
     pressed_empty: bool,
+    /// The last key-down that removes a point, a repeat included, while its release is not heard.
+    remove_down_at: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -202,6 +203,7 @@ impl GraphView {
             width,
             width_focus: cx.focus_handle().tab_stop(true),
             pressed_empty: false,
+            remove_down_at: None,
             _subscriptions: subscriptions,
         }
     }
@@ -417,6 +419,24 @@ impl GraphView {
         self.finish(next, neighbour, window, cx);
     }
 
+    /// Delete or Backspace goes down on the point in `slot`: one press removes one point, however
+    /// long the key is held.
+    fn remove_key(
+        &mut self,
+        slot: usize,
+        is_held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = cx.background_executor().now();
+        let last = self.remove_down_at.replace(now);
+        // gpui's X11 client never sets `is_held`, so the time decides too.
+        let repeats = is_held || last.is_some_and(|last| now.duration_since(last) < REPEAT_GAP);
+        if !repeats {
+            self.remove(slot, window, cx);
+        }
+    }
+
     /// Removes every point, with the focus on "Add point"; nothing on an empty graph or while the
     /// mouse holds something.
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -577,9 +597,12 @@ impl GraphView {
             .on_action(cx.listener(move |this, step: &MovePoint, _, cx| {
                 this.step(slot, step.way, step.large, cx)
             }))
-            .on_action(
-                cx.listener(move |this, _: &RemovePoint, window, cx| this.remove(slot, window, cx)),
-            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if removes(&event.keystroke) && event.keystroke.modifiers == Modifiers::none() {
+                    this.remove_key(slot, event.is_held, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(move |this, _: &OpenControls, window, cx| {
                 this.open_controls(slot, window, cx)
             }))
@@ -789,6 +812,11 @@ impl GraphView {
     }
 }
 
+/// Whether the key of `keystroke` removes the focused point.
+fn removes(keystroke: &Keystroke) -> bool {
+    matches!(keystroke.key.as_str(), "delete" | "backspace")
+}
+
 /// The element id of the button for `kind`.
 fn kind_id(kind: BandKind) -> &'static str {
     match kind {
@@ -903,6 +931,12 @@ impl Render for GraphView {
                     .children(points),
             );
         v_flex()
+            // Here, as the key comes up on the point that took over the focus, or on "Add point".
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                if removes(&event.keystroke) {
+                    this.remove_down_at = None;
+                }
+            }))
             .flex_none()
             .w_full()
             .h(px(GRAPH_BODY_HEIGHT))
@@ -1078,7 +1112,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, accesskit};
+    use gpui::{TestAppContext, VisualTestContext, accesskit};
     use toolcrab_platform::equalizer::EqPreset;
 
     use super::*;
@@ -2218,14 +2252,14 @@ mod tests {
         for key in ["delete", "backspace"] {
             shown.start(filled(2));
             shown.focus(0);
-            shown.cx.simulate_keystrokes(key);
+            shown.press_key(key);
             assert_eq!(shown.curve(), graph::remove(&filled(2), 0), "{key}");
             assert_eq!(shown.focused(), Some(1));
             assert_eq!(shown.mixer_resets(), 0);
-            // The key is held on.
-            shown.cx.simulate_keystrokes(key);
+            shown.press_key(key);
+            assert_eq!(shown.curve(), EqCurve::default(), "a new press");
             assert!(shown.add_focused());
-            shown.cx.simulate_keystrokes(key);
+            shown.press_key(key);
             assert_eq!(shown.mixer_resets(), 0, "{key} on an empty graph");
             assert_eq!(shown.curve(), EqCurve::default());
         }
@@ -2234,9 +2268,16 @@ mod tests {
         shown.start(curve());
         let at = handle(&curve(), LOW);
         shown.down(at, MouseButton::Left);
-        shown.cx.simulate_keystrokes("backspace");
+        shown.press_key("backspace");
         assert_eq!(shown.curve(), curve());
         shown.up(at, MouseButton::Left);
+
+        // Keys that are others with a modifier.
+        shown.focus(LOW);
+        for key in ["shift-delete", "alt-backspace"] {
+            shown.press_key(key);
+            assert_eq!(shown.curve(), curve(), "{key}");
+        }
 
         // On a button beside points, and outside the graph.
         let add = shown
@@ -2249,6 +2290,76 @@ mod tests {
             assert_eq!(shown.mixer_resets(), resets);
             assert_eq!(shown.curve(), curve());
         }
+    }
+
+    impl Shown<'_> {
+        /// `key` goes down, or repeats while it `is_held`, and a frame.
+        fn key_down(&mut self, key: &'static str, is_held: bool) {
+            self.cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held,
+                prefer_character_input: false,
+            });
+            self.draw();
+        }
+
+        fn wait(&mut self, time: Duration) {
+            self.cx.background_executor.advance_clock(time);
+        }
+    }
+
+    #[gpui::test]
+    fn a_held_key_removes_one_point(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for key in ["delete", "backspace"] {
+            // On X11 a repeat does not say that it is one.
+            for told in [true, false] {
+                shown.start(filled(4));
+                shown.focus(1);
+                shown.draw();
+                shown.key_down(key, false);
+                let one = graph::remove(&filled(4), 1);
+                assert_eq!(shown.curve(), one, "{key}");
+                shown.events();
+                for wait in [660, 30, 30, 30] {
+                    shown.wait(Duration::from_millis(wait));
+                    shown.key_down(key, told);
+                }
+                assert_eq!(shown.curve(), one, "{key} held, told: {told}");
+                assert_eq!(shown.events(), []);
+                assert_eq!(shown.focused(), Some(2));
+
+                shown.lift_key(key);
+                shown.key_down(key, false);
+                assert_eq!(shown.curve(), graph::remove(&one, 2), "a new press");
+                shown.lift_key(key);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_key_whose_release_was_missed_removes_again_after_the_repeat_gap(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.start(filled(3));
+        shown.focus(0);
+        shown.draw();
+        shown.key_down("delete", false);
+        let one = graph::remove(&filled(3), 0);
+        // Another key's release is not this one's.
+        shown.lift_key("shift");
+        shown.wait(REPEAT_GAP - Duration::from_millis(1));
+        shown.key_down("delete", false);
+        assert_eq!(shown.curve(), one, "999 ms: a repeat");
+        shown.wait(REPEAT_GAP);
+        shown.key_down("delete", true);
+        assert_eq!(shown.curve(), one, "a slow repeat that says it is one");
+        shown.wait(REPEAT_GAP);
+        shown.key_down("delete", false);
+        assert_eq!(
+            shown.curve(),
+            graph::remove(&one, 1),
+            "1000 ms: a new press"
+        );
     }
 
     #[gpui::test]
@@ -2438,7 +2549,7 @@ mod tests {
         shown.focus(HIGH);
         shown.draw();
         let down = |shown: &mut Shown, is_held| {
-            shown.cx.simulate_event(gpui::KeyDownEvent {
+            shown.cx.simulate_event(KeyDownEvent {
                 keystroke: Keystroke::parse("enter").unwrap(),
                 is_held,
                 prefer_character_input: false,
