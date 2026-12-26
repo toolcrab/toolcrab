@@ -251,6 +251,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_large_screenshot_is_stored_up_to_16_mib() {
+        const MIB: usize = 1024 * 1024;
+        let stored = |len: usize| kind_for(&PasteboardContent::Image(vec![0; len]), "id").is_some();
+        for mib in [1, 2, 8, 16] {
+            assert!(stored(mib * MIB), "{mib} MiB");
+        }
+        assert!(!stored(17 * MIB), "17 MiB");
+    }
+
+    #[test]
+    fn the_size_is_read_from_the_first_24_bytes() {
+        let png = png_header(640, 480);
+        assert_eq!(png_size(&png[..23]), None, "the height is cut off");
+        assert_eq!(
+            png_size(&png[..24]),
+            Some((640, 480)),
+            "nothing after the size"
+        );
+        assert_eq!(png_size(&png[..25]), Some((640, 480)));
+    }
+
+    #[test]
     fn files_are_stored_in_order() {
         let paths = vec![PathBuf::from("/b"), PathBuf::from("/a b/ü.txt")];
         assert_eq!(
