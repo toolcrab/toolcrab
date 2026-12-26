@@ -307,10 +307,11 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Bool,
             json!(false),
             "One equalizer for every app without its own (audio.master_equalizer). While it is \
-             not flat, Toolcrab captures every playing app and plays it again: a short delay is \
+             not flat, Toolcrab captures their sound and plays it again: a short delay is \
              possible and the sound can crackle under heavy load; on Windows the delay is 20–40 \
-             ms and the Windows volume mixer shows these apps at about 0 %. Off: the curve is \
-             kept but not played.",
+             ms and the Windows volume mixer shows these apps at about 0 %. Call apps usually stay \
+             as they are, and on macOS so do apps that choose their own output device. Off: the \
+             curve is kept but not played.",
         )
         .page("Audio"),
         SettingSpec::new(

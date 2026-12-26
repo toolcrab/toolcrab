@@ -394,6 +394,31 @@ mod tests {
     }
 
     #[test]
+    fn the_masters_costs_name_the_apps_it_leaves_alone_and_fit_as_a_tooltip() {
+        use toolcrab_ui::i18n::{LANGUAGES, text_in};
+        let key = "settings.audio.master_equalizer_on_description";
+        for language in LANGUAGES {
+            // The Japanese text has the costs in a sentence of their own.
+            let sentences = if language.code == "ja" { 5 } else { 4 };
+            for os in ["macos", "others"] {
+                let text = text_in(language.code, &format!("{key}.{os}"), &[]);
+                let ends = text.matches(['.', '。']).count();
+                assert_eq!(ends, sentences, "{} {os}: {text}", language.code);
+                let lines = toolcrab_ui::tooltip::text(&text).lines().count();
+                assert!(lines <= 11, "{} {os}: {lines} lines", language.code);
+            }
+        }
+        let read = |os: &str| text_in("en", &format!("{key}.{os}"), &[]);
+        assert!(read("macos").contains(
+            "Call apps and apps that choose their own output device usually stay as they are."
+        ));
+        assert!(read("others").contains("Call apps usually stay as they are."));
+        for os in ["macos", "others"] {
+            assert!(!read(os).contains("every playing app"), "{os}");
+        }
+    }
+
+    #[test]
     fn the_line_adds_its_height_and_gap_only_while_shown() {
         assert_eq!(line_space(None), 0.0);
         for line in [

@@ -537,8 +537,8 @@ settings:
     allow_call_apps_description: "Zoom, Teams, FaceTime et les autres apps d’appels se règlent comme n’importe quelle app et baissent pendant que vous dictez. Cela peut nuire à l’annulation d’écho pendant les appels. Désactivé : elles ne sont jamais modifiées."
     boost_above_100_description: "Une app peut devenir jusqu’à deux fois plus forte. Son son arrive alors avec environ 20 à 40 ms de retard : dans les vidéos, l’image et le son se décalent, et on le sent dans les jeux et les appels. Tant qu’elle dépasse 100 %, le mélangeur de volume de Windows l’affiche à presque 0 %, et si Toolcrab s’arrête de façon inattendue, l’app reste presque inaudible jusqu’au prochain démarrage de Toolcrab. Les apps à 100 % ou moins ne sont pas touchées. Désactivé : 100 % au maximum."
     master_equalizer_on_description:
-      macos: "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte chaque app en lecture et la rejoue : un court retard est possible et le son peut grésiller en cas de forte charge. Désactivé : la courbe est conservée, mais pas jouée."
-      others: "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte chaque app en lecture et la rejoue : le son arrive avec 20 à 40 ms de retard, peut grésiller en cas de forte charge, et le mélangeur de volume de Windows affiche ces apps à environ 0 %. Désactivé : la courbe est conservée, mais pas jouée."
+      macos: "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte leur son et le rejoue : un court retard est possible et le son peut grésiller en cas de forte charge. Les apps d’appels et celles qui choisissent leur propre appareil de sortie restent en général inchangées. Désactivé : la courbe est conservée, mais pas jouée."
+      others: "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte leur son et le rejoue : le son arrive avec 20 à 40 ms de retard, peut grésiller en cas de forte charge, et le mélangeur de volume de Windows affiche ces apps à environ 0 %. Les apps d’appels restent en général inchangées. Désactivé : la courbe est conservée, mais pas jouée."
     volumes_description: "Les volumes que vous avez modifiés sont mémorisés par app."
     volumes_description_off: "Les volumes que vous avez modifiés sont mémorisés par app. Activez Audio par app dans Modules pour les réinitialiser."
     reset_volumes:
@@ -1382,7 +1382,7 @@ audio:
     master_plays: "Les apps sans égaliseur propre passent par celui-ci. Court retard ou grésillements possibles."
     own_curve: "Le son de cette app passe par son propre égaliseur."
     follows_master: "Cette app utilise l’égaliseur général."
-    left_out: "L’égaliseur général ne change pas cette app : elle ne joue pas sur l’appareil par défaut."
+    left_out: "L’égaliseur général ne change pas cette app : elle ne joue pas sur l’appareil par défaut."
     open_master: "Ouvrir le général"
     apps_now: "Apps qui jouent à travers lui : %{apps}"
     mark: "Un égaliseur modifie ce son"
