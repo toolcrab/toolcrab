@@ -954,6 +954,12 @@ pub fn relative_level(before: f32, gain: f32) -> f32 {
     before.max(0.0) * gain.max(0.0)
 }
 
+/// Whether two volumes on a scale whose 100 % is `norm` are within half a percent, so neither
+/// is a change of the other.
+pub fn same_volume(a: f64, b: f64, norm: f64) -> bool {
+    (a - b).abs() <= norm / 200.0
+}
+
 /// The volume a relative tap keeps as an app's own (`before`) once it reads `observed` where
 /// it last wrote `written`, `before × factor`, all on one scale whose 100 % is `norm`: `before`
 /// while the two are within half a percent; else the volume was changed from outside, so
@@ -961,7 +967,7 @@ pub fn relative_level(before: f32, gain: f32) -> f32 {
 /// from the new volume and gets it back. A factor of 0 (or NaN) cannot be divided back, so
 /// `observed` is the app's own then.
 pub fn rebased_before(before: f64, written: f64, observed: f64, factor: f64, norm: f64) -> f64 {
-    if (observed - written).abs() <= norm / 200.0 {
+    if same_volume(observed, written, norm) {
         return before;
     }
     if factor.is_nan() || factor <= 0.0 {
@@ -2592,6 +2598,18 @@ mod tests {
             assert_eq!(TapMeter::at(given).level(), first, "{given:?}");
         }
         assert_eq!(TapMeter::new(0.5).level(), level(0.5, false, 0.0));
+    }
+
+    #[test]
+    fn volumes_within_half_a_percent_are_the_same() {
+        for (norm, edge) in [(1.0, 0.005), (65536.0, 327.68)] {
+            assert!(same_volume(0.0, 0.0, norm));
+            assert!(same_volume(edge, 0.0, norm) && same_volume(0.0, edge, norm));
+            let beside = f64::next_up(edge);
+            assert!(!same_volume(beside, 0.0, norm) && !same_volume(0.0, beside, norm));
+            assert!(!same_volume(norm, 0.0, norm));
+        }
+        assert!(!same_volume(f64::NAN, 0.5, 1.0), "not known");
     }
 
     #[test]

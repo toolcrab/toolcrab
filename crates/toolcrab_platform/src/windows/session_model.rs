@@ -575,12 +575,21 @@ impl LeftWith {
         self.0 = (kept || before.as_ref() == Some(&now)).then_some(now);
     }
 
+    /// Whether setting the session to `volume` and `channels` (empty: left as they are) changes
+    /// nothing.
+    pub fn stays(&self, volume: f32, channels: &[f32]) -> bool {
+        self.0.as_ref().is_some_and(|left| {
+            left.volume == volume && (channels.is_empty() || left.channels == channels)
+        })
+    }
+
+    pub fn volumes(&self) -> Option<&Original> {
+        self.0.as_ref()
+    }
+
     /// Whether that is exactly `original`; one without channels tells only the volume.
     pub fn is(&self, original: &Original) -> bool {
-        self.0.as_ref().is_some_and(|left| {
-            left.volume == original.volume
-                && (original.channels.is_empty() || left.channels == original.channels)
-        })
+        self.stays(original.volume, &original.channels)
     }
 }
 
@@ -988,6 +997,10 @@ pub fn lowers(
     !hushed && (first.is_some_and(|first| now >= first.saturating_add(lead)) || waited >= most)
 }
 
+/// How long the taps' volumes stay the same before the ledger notes them (`Ledger::note`), so a
+/// fade or a dragged slider does not write its file at every step.
+pub const NOTE_SETTLE: Duration = Duration::from_secs(1);
+
 /// How long an app may play nothing before its streams stop: longer than the pause between two
 /// tracks, and well below the shortest time after which Windows sleeps (one minute).
 pub const IDLE_HOLD: Duration = Duration::from_secs(10);
@@ -1090,11 +1103,14 @@ pub fn quietest<'a>(originals: impl IntoIterator<Item = &'a Original>) -> Option
 /// (`quietest`), and the apps it sent to
 /// another device, by exe path (`route_key`: Windows keeps that choice per exe, across runs),
 /// with the device each had first. Kept in a file while not empty, so a crash leaves the list for the
-/// next start.
+/// next start; with the volumes Toolcrab last set, so a change made meanwhile is told from them.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ledger {
     sessions: BTreeMap<String, Original>,
     routes: BTreeMap<String, AppDevice>,
+    /// The volumes the listed sessions were left at (`LeftWith`), one for each session; an
+    /// identifier that is not here has sessions whose volumes are not known or just change.
+    wrote: BTreeMap<String, Vec<Original>>,
     /// The listed sessions of which one ended without its own volume, so the next one of the
     /// app may start lowered; not in the file, as every entry read from it counts as such.
     owed: BTreeSet<String>,
@@ -1116,7 +1132,32 @@ impl Ledger {
                 .cloned()
                 .unwrap_or_default()
         };
-        let entries = list("sessions");
+        let volumes = |entry: &Value| -> Option<Original> {
+            let channels = match entry.get("channels") {
+                Some(Value::Array(channels)) => {
+                    channels.iter().map(level).collect::<Option<Vec<f32>>>()?
+                }
+                _ => Vec::new(),
+            };
+            Some(Original {
+                volume: level(entry.get("volume")?)?,
+                channels,
+            })
+        };
+        let mut sessions = BTreeMap::new();
+        let mut wrote = BTreeMap::new();
+        for entry in list("sessions") {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+            let Some(original) = volumes(&entry).filter(|_| !id.is_empty()) else {
+                continue;
+            };
+            sessions.insert(id.to_owned(), original);
+            let left = entry.get("wrote").and_then(Value::as_array);
+            match left.and_then(|left| left.iter().map(volumes).collect::<Option<Vec<_>>>()) {
+                Some(left) if !left.is_empty() => wrote.insert(id.to_owned(), left),
+                _ => wrote.remove(id),
+            };
+        }
         let mut routes = BTreeMap::new();
         for (exe, had) in list("routes").iter().filter_map(|entry| {
             let exe = entry.get("exe")?.as_str()?;
@@ -1128,33 +1169,24 @@ impl Ledger {
         }
         Self {
             routes,
+            wrote,
             owed: BTreeSet::new(),
-            sessions: entries
-                .iter()
-                .filter_map(|entry| {
-                    let id = entry.get("id")?.as_str()?.to_owned();
-                    let channels = match entry.get("channels") {
-                        Some(Value::Array(channels)) => {
-                            channels.iter().map(level).collect::<Option<Vec<f32>>>()?
-                        }
-                        _ => Vec::new(),
-                    };
-                    let original = Original {
-                        volume: level(entry.get("volume")?)?,
-                        channels,
-                    };
-                    (!id.is_empty()).then_some((id, original))
-                })
-                .collect(),
+            sessions,
         }
     }
 
     pub fn encode(&self) -> String {
+        let volumes = |of: &Original| json!({ "volume": of.volume, "channels": of.channels });
         let sessions: Vec<Value> = self
             .sessions
             .iter()
             .map(|(id, original)| {
-                json!({ "id": id, "volume": original.volume, "channels": original.channels })
+                let mut entry = volumes(original);
+                entry["id"] = json!(id);
+                if let Some(wrote) = self.wrote.get(id) {
+                    entry["wrote"] = wrote.iter().map(volumes).collect();
+                }
+                entry
             })
             .collect();
         let routes: Vec<Value> = self
@@ -1192,24 +1224,83 @@ impl Ledger {
         originals
     }
 
+    /// Notes the volumes all sessions of `id` were `left` at, once they no longer change (`None`:
+    /// one is not known, so nothing is noted). While a session that ended lowered is owed its
+    /// volume, what it was left at stays noted too. True when the list changed.
+    pub fn note<'a>(
+        &mut self,
+        id: &str,
+        left: impl IntoIterator<Item = Option<&'a Original>>,
+    ) -> bool {
+        let owed = self.owed.contains(id);
+        if !self.sessions.contains_key(id) || (owed && !self.wrote.contains_key(id)) {
+            return false;
+        }
+        let Some(left) = left.into_iter().collect::<Option<Vec<_>>>() else {
+            return self.unnote(id);
+        };
+        let before = self.wrote.get(id).cloned().unwrap_or_default();
+        let mut now = if owed { before.clone() } else { Vec::new() };
+        for volumes in left {
+            if !now.contains(volumes) {
+                now.push(volumes.clone());
+            }
+        }
+        if now.is_empty() || now == before {
+            return false;
+        }
+        self.wrote.insert(id.to_owned(), now);
+        true
+    }
+
+    /// The volumes of `id`'s sessions are about to change: until `note` the listed ones are given
+    /// back whatever is found, so a crash meanwhile leaves no app lowered. True when the list
+    /// changed.
+    pub fn unnote(&mut self, id: &str) -> bool {
+        self.wrote.remove(id).is_some()
+    }
+
+    /// What to give a session of `id` that no tap holds and that is `found` at some volumes: what
+    /// it had, but a master volume or channels Toolcrab did not leave there (`same_volume`) were
+    /// changed since, so they stay. `None`: `id` is not listed.
+    pub fn give_back(&self, id: &str, found: Option<&Original>) -> Option<Original> {
+        let mut original = self.get(id)?.clone();
+        let (Some(found), Some(wrote)) = (found, self.wrote.get(id)) else {
+            return Some(original);
+        };
+        let same = |a: f32, b: f32| crate::audio::same_volume(a.into(), b.into(), 1.0);
+        if !wrote.iter().any(|left| same(left.volume, found.volume)) {
+            original.volume = found.volume;
+        }
+        let ours = |left: &Original| {
+            left.channels.len() != found.channels.len()
+                || (left.channels.iter().zip(&found.channels)).all(|(&a, &b)| same(a, b))
+        };
+        if !wrote.iter().any(ours) {
+            original.channels = found.channels.clone();
+        }
+        Some(original)
+    }
+
     /// Lists `id` with the `quietest` of `originals`, what its sessions have now, in place of
-    /// what it had; true when the list changed.
+    /// what it had; true when the list changed (`unnote` then).
     pub fn replace<'a>(
         &mut self,
         id: &str,
         originals: impl IntoIterator<Item = &'a Original>,
     ) -> bool {
-        quietest(originals).is_some_and(|original| {
-            self.sessions
-                .insert(id.to_owned(), original.clone())
-                .as_ref()
-                != Some(original)
-        })
+        let Some(original) = quietest(originals).filter(|&now| self.get(id) != Some(now)) else {
+            return false;
+        };
+        self.sessions.insert(id.to_owned(), original.clone());
+        self.unnote(id);
+        true
     }
 
     /// True when `id` was listed.
     pub fn remove(&mut self, id: &str) -> bool {
         self.owed.remove(id);
+        self.unnote(id);
         self.sessions.remove(id).is_some()
     }
 
@@ -3710,6 +3801,141 @@ mod tests {
         let quiet = original(0.3, &[0.5]);
         assert_eq!(quietest([&original(1.0, &[1.0]), &quiet]), Some(&quiet));
         assert_eq!(quietest([]), None);
+    }
+
+    /// The next start's list after a crash: "player" had `had` and its sessions were `left`.
+    fn after_a_crash(had: Original, left: &[Original]) -> Ledger {
+        let mut ledger = Ledger::default();
+        note(&mut ledger, "player", had);
+        assert!(ledger.note("player", left.iter().map(Some)));
+        Ledger::decode(&ledger.encode())
+    }
+
+    #[test]
+    fn after_a_crash_only_a_volume_toolcrab_left_there_is_put_back() {
+        let given = |ledger: &Ledger, found: f32| {
+            let found = original(found, &[]);
+            ledger.give_back("player", Some(&found)).unwrap().volume
+        };
+        // At its own volume, lowered by a gain, and lowered for a boost.
+        for left in [0.3, 0.25, QUIET] {
+            let ledger = after_a_crash(original(0.3, &[]), &[original(left, &[])]);
+            assert_eq!(given(&ledger, left), 0.3, "{left}: as Toolcrab left it");
+            assert_eq!(given(&ledger, 0.8), 0.8, "{left}: the user's");
+            assert_eq!(given(&ledger, 0.05), 0.05, "{left}: the user's, quieter");
+        }
+        // 0 and 0.005 are half a percent apart; the next number is the user's.
+        let ledger = after_a_crash(original(0.3, &[]), &[original(0.0, &[])]);
+        assert_eq!(given(&ledger, 0.005), 0.3);
+        let beside = f32::next_up(0.005);
+        assert_eq!(given(&ledger, beside), beside);
+        // Two sessions of one app: what either was left at is not the user's.
+        let left = [original(QUIET, &[]), original(0.6, &[])];
+        let ledger = after_a_crash(original(0.3, &[]), &left);
+        assert_eq!(given(&ledger, QUIET), 0.3);
+        assert_eq!(given(&ledger, 0.6), 0.3);
+        assert_eq!(given(&ledger, 0.5), 0.5);
+        // Not running, or not readable: the entry waits as it is.
+        assert_eq!(
+            ledger.give_back("player", None),
+            Some(original(0.3, &[])),
+            "not known"
+        );
+        assert_eq!(ledger.give_back("other", Some(&original(0.5, &[]))), None);
+        assert_eq!(ledger.ids(), ["player"]);
+    }
+
+    #[test]
+    fn after_a_crash_a_new_volume_stays_and_toolcrabs_balance_goes() {
+        let ledger = after_a_crash(original(0.3, &[1.0, 0.8]), &[original(0.25, &[0.0, 0.8])]);
+        let given = |volume, channels: &[f32]| {
+            ledger
+                .give_back("player", Some(&original(volume, channels)))
+                .unwrap()
+        };
+        assert_eq!(given(0.25, &[0.0, 0.8]), original(0.3, &[1.0, 0.8]));
+        assert_eq!(given(0.9, &[0.0, 0.8]), original(0.9, &[1.0, 0.8]));
+        assert_eq!(given(0.25, &[0.5, 0.8]), original(0.3, &[0.5, 0.8]));
+        assert_eq!(given(0.9, &[0.5, 0.5]), original(0.9, &[0.5, 0.5]));
+        assert_eq!(given(0.9, &[]).channels, [1.0, 0.8], "not readable");
+    }
+
+    #[test]
+    fn a_list_that_does_not_say_what_toolcrab_left_puts_every_volume_back() {
+        for wrote in [
+            "",
+            r#", "wrote": []"#,
+            r#", "wrote": 0.25"#,
+            r#", "wrote": [{"volume": 2}]"#,
+            r#", "wrote": [{"volume": 0.25}, {"channels": [1]}]"#,
+        ] {
+            let text = format!(
+                r#"{{"sessions": [{{"id": "player", "volume": 0.3, "channels": [1]{wrote}}}]}}"#
+            );
+            let ledger = Ledger::decode(&text);
+            let found = original(0.8, &[0.5]);
+            let given = ledger.give_back("player", Some(&found));
+            assert_eq!(given, Some(original(0.3, &[1.0])), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_crash_while_the_volume_changes_puts_the_old_one_back() {
+        let half_way = original(0.17, &[]);
+        let own = original(0.3, &[]);
+        let mut ledger = Ledger::default();
+        note(&mut ledger, "player", own.clone());
+        let given = |ledger: &Ledger| {
+            let next_run = Ledger::decode(&ledger.encode());
+            next_run.give_back("player", Some(&half_way)).unwrap()
+        };
+        assert_eq!(given(&ledger), own, "nothing noted yet");
+        assert!(ledger.note("player", [Some(&own)]));
+        assert!(!ledger.note("player", [Some(&own)]), "the same");
+        assert_eq!(given(&ledger), half_way);
+        assert!(ledger.unnote("player"));
+        assert!(!ledger.unnote("player"), "written once for a whole fade");
+        assert_eq!(given(&ledger), own);
+
+        // A session whose volume is not known, a changed original, an entry that is gone.
+        ledger.note("player", [Some(&own)]);
+        assert!(ledger.note("player", [Some(&own), None]));
+        assert_eq!(given(&ledger), own);
+        ledger.note("player", [Some(&own)]);
+        assert!(ledger.replace("player", [&original(0.4, &[])]));
+        assert_eq!(given(&ledger).volume, 0.4);
+        assert!(!ledger.note("player", []), "no session to tell");
+        assert!(!ledger.note("other", [Some(&own)]), "not listed");
+        ledger.note("player", [Some(&own)]);
+        ledger.remove("player");
+        assert!(ledger.is_empty() && !ledger.unnote("player"));
+    }
+
+    #[test]
+    fn what_a_closed_session_was_left_at_stays_noted_beside_the_others() {
+        let (own, lowered) = (original(0.3, &[]), original(QUIET, &[]));
+        let given = |ledger: &Ledger| ledger.give_back("player", Some(&lowered)).unwrap();
+        for noted in [true, false] {
+            let mut ledger = Ledger::default();
+            note(&mut ledger, "player", own.clone());
+            if noted {
+                ledger.note("player", [Some(&lowered)]);
+            }
+            ledger.forget_ended(&[("player".into(), false)], |_| true);
+            ledger.note("player", [Some(&own)]);
+            assert_eq!(given(&ledger), own, "noted before it closed: {noted}");
+        }
+    }
+
+    #[test]
+    fn a_write_of_the_volumes_a_session_has_changes_nothing() {
+        let mut left = LeftWith::default();
+        assert!(!left.stays(0.3, &[]), "not known");
+        assert_eq!(left.volumes(), None);
+        left.found(original(0.3, &[1.0, 0.5]));
+        assert!(left.stays(0.3, &[]) && left.stays(0.3, &[1.0, 0.5]));
+        assert!(!left.stays(0.301, &[]) && !left.stays(0.3, &[1.0, 1.0]));
+        assert_eq!(left.volumes(), Some(&original(0.3, &[1.0, 0.5])));
     }
 
     #[test]

@@ -860,6 +860,11 @@ impl Session {
         done
     }
 
+    /// Whether setting it to `volumes` changes nothing, as far as known (`LeftWith::stays`).
+    fn stays(&self, volumes: &Original) -> bool {
+        self.left.borrow().stays(volumes.volume, &volumes.channels)
+    }
+
     /// Gives `original` back; false when the app may not start with it next time.
     fn restore(&self, original: &Original) -> bool {
         self.written.replace(None);
@@ -1154,6 +1159,8 @@ struct State {
     routes: BTreeMap<String, RouteClaim>,
     ledger: Ledger,
     ledger_file: Option<PathBuf>,
+    /// When the ledger notes the volumes the taps set (`note_left`); `None`: it did.
+    note_at: Option<Instant>,
     can_boost: bool,
     /// The apps whose hush was taken from `audio_boost` and whose volumes were not applied
     /// again yet.
@@ -1188,6 +1195,7 @@ impl State {
             routes: BTreeMap::new(),
             ledger,
             ledger_file,
+            note_at: None,
             can_boost: boost_support().usable(),
             catching_up: ChangedApps::default(),
             boosted_pids: Vec::new(),
@@ -1467,7 +1475,50 @@ impl State {
         }
     }
 
-    /// Gives every listed session no tap holds what it had, and forgets it.
+    /// Before a tap sets other volumes on sessions with the identifiers `changing`.
+    fn unnote(&mut self, changing: &[String]) {
+        if changing.is_empty() {
+            return;
+        }
+        self.note_at = Some(Instant::now() + sessions::NOTE_SETTLE);
+        let mut noted = false;
+        for identifier in changing {
+            noted |= self.ledger.unnote(identifier);
+        }
+        if noted {
+            self.save_ledger();
+        }
+    }
+
+    /// Notes in the ledger what the taps' sessions were left at, once that is due at `now`.
+    fn note_left(&mut self, now: Instant) {
+        if self.note_at.is_none_or(|at| now < at) {
+            return;
+        }
+        self.note_at = None;
+        let held: BTreeSet<&str> = self
+            .claims
+            .values()
+            .map(|claim| claim.identifier.as_str())
+            .collect();
+        let mut noted = false;
+        for identifier in held {
+            let left: Vec<LeftWith> = self
+                .sessions
+                .values()
+                .filter(|session| session.identifier == identifier)
+                .map(|session| session.left.borrow().clone())
+                .collect();
+            noted |= self
+                .ledger
+                .note(identifier, left.iter().map(LeftWith::volumes));
+        }
+        if noted {
+            self.save_ledger();
+        }
+    }
+
+    /// Gives every listed session no tap holds what it had (`Ledger::give_back`), and forgets it.
     fn give_back_left_over(&mut self) {
         let held: BTreeSet<&str> = self
             .claims
@@ -1479,15 +1530,16 @@ impl State {
             if held.contains(id.as_str()) {
                 continue;
             }
-            let Some(original) = self.ledger.get(&id) else {
-                continue;
+            let give_back = |session: &Session| {
+                let volumes = self.ledger.give_back(&id, session.read().as_ref());
+                volumes.is_some_and(|volumes| session.restore(&volumes))
             };
             let found: Vec<&Session> = self
                 .sessions
                 .values()
                 .filter(|session| session.identifier == id)
                 .collect();
-            if !found.is_empty() && found.iter().all(|session| session.restore(original)) {
+            if !found.is_empty() && found.into_iter().all(give_back) {
                 given.push(id);
             }
         }
@@ -1598,8 +1650,11 @@ impl State {
             self.save_ledger();
         }
         taken |= claimed;
-        if taken && let Some(hold) = self.holds.get_mut(&id) {
-            hold.applied = None;
+        if taken {
+            self.note_at = Some(Instant::now() + sessions::NOTE_SETTLE);
+            if let Some(hold) = self.holds.get_mut(&id) {
+                hold.applied = None;
+            }
         }
         for older in superseded {
             if let Some(hold) = self.holds.get_mut(&older) {
@@ -1795,12 +1850,30 @@ impl State {
                 resting: false,
                 own,
             };
-            for (session, claim) in self.held(id) {
-                // A volume from elsewhere hushes from here on, until it is observed.
-                session.boosted.store(true, Ordering::SeqCst);
-                if let Some(mut write) = sessions::session_write(&claim.original, &waiting, false) {
+            let writes: Vec<Option<Written>> = self
+                .held(id)
+                .map(|(_, claim)| {
+                    let mut write = sessions::session_write(&claim.original, &waiting, false)?;
                     // The app is still heard itself, so its channels keep the balance.
                     write.volumes.channels.clear();
+                    Some(write)
+                })
+                .collect();
+            let changing: Vec<String> = self
+                .held(id)
+                .zip(&writes)
+                .filter(|((session, _), write)| {
+                    write
+                        .as_ref()
+                        .is_some_and(|write| !session.stays(&write.volumes))
+                })
+                .map(|((_, claim), _)| claim.identifier.clone())
+                .collect();
+            self.unnote(&changing);
+            for ((session, claim), write) in self.held(id).zip(writes) {
+                // A volume from elsewhere hushes from here on, until it is observed.
+                session.boosted.store(true, Ordering::SeqCst);
+                if let Some(write) = write {
                     session.write(&claim.original, Some(write), relative, false);
                 } else {
                     session.observe();
@@ -1857,14 +1930,27 @@ impl State {
         let idle = !self.held(id).any(|(session, _)| session.playing());
         let mut quiet: Option<(f32, f32)> = None;
         let mut lowering = Vec::new();
+        let mut writes = Vec::new();
+        let mut changing = Vec::new();
         for (session, claim) in self.held(id) {
             session.boosted.store(boosted, Ordering::SeqCst);
             let active = session.playing();
-            if sessions::keeps_volume(boosted, ready, active) {
+            let keeps = sessions::keeps_volume(boosted, ready, active);
+            let write = sessions::session_write(&claim.original, &playing, active);
+            let volumes = write
+                .as_ref()
+                .map_or(&claim.original, |write| &write.volumes);
+            if !keeps && !session.stays(volumes) {
+                changing.push(claim.identifier.clone());
+            }
+            writes.push((active, keeps, write));
+        }
+        self.unnote(&changing);
+        for ((session, claim), (active, keeps, write)) in self.held(id).zip(writes) {
+            if keeps {
                 session.observe();
                 continue;
             }
-            let write = sessions::session_write(&claim.original, &playing, active);
             let given_back = write.is_none();
             let written = session.write(&claim.original, write, relative, idle);
             if boosted && !given_back {
@@ -1935,6 +2021,7 @@ impl State {
                 session.left.borrow_mut().found(observed);
             }
         }
+        self.unnote(&changed);
         let mut noted = false;
         for identifier in changed {
             let originals = self
@@ -2086,6 +2173,7 @@ impl State {
     /// Applies the taps' gains and reads every level.
     fn tick(&mut self, now: Instant) {
         self.publish_pids();
+        self.note_left(now);
         let ids: Vec<u64> = self.holds.keys().copied().collect();
         for id in ids {
             self.judge_route(id, now);
