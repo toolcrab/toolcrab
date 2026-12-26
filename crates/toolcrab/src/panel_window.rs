@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Root};
 use toolcrab_platform::{PanelWindow, ScreenRect};
+use toolcrab_ui::glass::{self, Place};
 
 /// An open panel, kept so a later request can close or change it. It may already be closed by
 /// losing focus.
@@ -26,6 +27,7 @@ impl<V: Render> OpenPanel<V> {
         cx: &mut App,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
     ) -> anyhow::Result<Self> {
+        let look = glass::look(Place::Filled);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 point(px(frame.x as f32), px(frame.y as f32)),
@@ -38,6 +40,7 @@ impl<V: Render> OpenPanel<V> {
             is_resizable: false,
             is_minimizable: false,
             app_id: Some(crate::APP_ID.into()),
+            window_background: look.window,
             ..Default::default()
         };
         let mut created = None;
@@ -46,7 +49,12 @@ impl<V: Render> OpenPanel<V> {
             created = Some(view.clone());
             cx.new(|cx| {
                 toolcrab_ui::paste::report_focus(window, cx);
-                Root::new(view, window, cx)
+                let root = Root::new(view, window, cx);
+                if look.glass {
+                    root.bg(gpui::transparent_black())
+                } else {
+                    root
+                }
             })
         })?;
         let view = created.ok_or_else(|| anyhow::anyhow!("the {name} view was not created"))?;

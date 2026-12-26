@@ -27,6 +27,7 @@ use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem
 use gpui_component::tag::Tag;
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, StyledExt, h_flex, v_flex};
 use toolcrab_ui::feature::UiRegistry;
+use toolcrab_ui::glass::{self, Place};
 use toolcrab_ui::{
     APP_ICON_IMAGE, APP_ICON_TILE, CloseSection, Lucide, Presentation, Section, icon_button, tokens,
 };
@@ -262,6 +263,7 @@ fn show(request: Request, cx: &mut App) {
             cx,
         ))
     });
+    let look = glass::look(Place::Main);
     let options = WindowOptions {
         window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
@@ -275,6 +277,7 @@ fn show(request: Request, cx: &mut App) {
             px(tokens::WINDOW_MIN_HEIGHT),
         )),
         app_id: Some(crate::APP_ID.into()),
+        window_background: look.window,
         ..Default::default()
     };
     let mut created = None;
@@ -283,7 +286,12 @@ fn show(request: Request, cx: &mut App) {
         created = Some(view.downgrade());
         cx.new(|cx| {
             toolcrab_ui::paste::report_focus(window, cx);
-            Root::new(view, window, cx)
+            let root = Root::new(view, window, cx);
+            if look.glass {
+                root.bg(gpui::transparent_black())
+            } else {
+                root
+            }
         })
     });
     match (opened, created) {
@@ -743,7 +751,9 @@ impl MainWindow {
                     .h(px(tokens::WINDOW_PINNED_ROW))
                     .px_3()
                     .pb_3()
-                    .bg(cx.theme().sidebar)
+                    .when(!glass::look(Place::Main).glass, |this| {
+                        this.bg(cx.theme().sidebar)
+                    })
                     .child(back),
             )
             .into_any_element()
@@ -776,7 +786,30 @@ fn updates_badge(count: Option<usize>) -> AnyElement {
 fn header_room() -> StyleRefinement {
     let mut style = StyleRefinement::default();
     style.border_widths.top = Some(px(tokens::WINDOW_SIDEBAR_HEADER).into());
+    if glass::look(Place::Main).glass {
+        // `glass_panes` paints the sidebar and its divider; a second coat would hide the glass.
+        style.background = Some(gpui::transparent_black().into());
+        style.border_color = Some(gpui::transparent_black());
+    }
     style
+}
+
+/// The sidebar's and the page's colours side by side under the whole window, each painted once.
+fn glass_panes(look: glass::Look, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    h_flex()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .flex_none()
+                .h_full()
+                .w(px(tokens::WINDOW_SIDEBAR))
+                .bg(look.tint(theme.sidebar))
+                .border_r_1()
+                .border_color(theme.sidebar_border),
+        )
+        .child(div().flex_1().h_full().bg(look.tint(theme.background)))
 }
 
 /// The app icon and name at the top of the sidebar, like the account at the top of System
@@ -795,7 +828,9 @@ fn app_header(cx: &App) -> AnyElement {
         .pt_3()
         .px_3()
         .gap_2()
-        .bg(cx.theme().sidebar)
+        .when(!glass::look(Place::Main).glass, |this| {
+            this.bg(cx.theme().sidebar)
+        })
         .child(
             img(APP_ICON_IMAGE)
                 .flex_none()
@@ -864,6 +899,7 @@ impl Render for MainWindow {
         let visible = clipboard_visible(self.nav.mode, self.nav.tool);
         self.capture
             .apply(crate::capture::mode(cx), visible, window);
+        let look = glass::look(Place::Main);
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -873,7 +909,13 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::close_window))
             .relative()
             .size_full()
-            .bg(cx.theme().background)
+            .map(|this| {
+                if look.glass {
+                    this.child(glass_panes(look, cx))
+                } else {
+                    this.bg(cx.theme().background)
+                }
+            })
             .text_color(cx.theme().foreground)
             .child(body)
             .child(app_header(cx))

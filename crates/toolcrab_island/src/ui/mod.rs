@@ -19,8 +19,7 @@ use futures::channel::mpsc;
 use gpui::prelude::*;
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, FocusHandle, KeyBinding, Task, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
-    canvas, div, point, px, size,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, canvas, div, point, px, size,
 };
 use gpui_component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
@@ -31,7 +30,7 @@ use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is
 use toolcrab_ui::attention::{Choice, Item as AttentionItem, State};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
-    CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection, opener,
+    CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection, glass, opener,
     quick_strip_height, tokens,
 };
 
@@ -158,7 +157,7 @@ impl Island {
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
+            window_background: glass::look(glass::Place::Shaped).window,
             // The non-activating panel never becomes active, and the default inactive limit (about 30 fps) would
             // make the motion stutter.
             inactive_frame_interval: None,
@@ -1919,6 +1918,7 @@ impl Render for IslandView {
                 cx.theme().border.opacity(opacity),
             )
         });
+        let look = glass::look(glass::Place::Shaped);
         let feeds_pointer = !self.global_pointer;
         let feed = cx.entity().downgrade();
         let painter = canvas(
@@ -1944,17 +1944,7 @@ impl Render for IslandView {
                         Some(line) => gpui::PathBuilder::stroke(px(line)),
                         None => gpui::PathBuilder::fill(),
                     };
-                    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
-                    for step in steps {
-                        match *step {
-                            PathStep::Move(x, y) => path.move_to(at(x, y)),
-                            PathStep::Line(x, y) => path.line_to(at(x, y)),
-                            PathStep::Quad((x, y), (cx, cy)) => path.curve_to(at(x, y), at(cx, cy)),
-                            PathStep::Arc((x, y), r) => {
-                                path.arc_to(point(px(r), px(r)), px(0.0), false, true, at(x, y))
-                            }
-                        }
-                    }
+                    trace(steps, origin, &mut path);
                     if stroke.is_none() {
                         path.close();
                     }
@@ -1972,6 +1962,52 @@ impl Render for IslandView {
                         );
                     }
                 };
+                if look.glass {
+                    // Each point is painted once, or the coats add up and hide the glass.
+                    let mut cover = |parts: &[&[PathStep]], rule, alpha: f32, colour| {
+                        if alpha <= 0.0 {
+                            return;
+                        }
+                        let options = gpui::FillOptions::default().with_fill_rule(rule);
+                        let mut path =
+                            gpui::PathBuilder::fill().with_style(gpui::PathStyle::Fill(options));
+                        for part in parts {
+                            trace(part, origin, &mut path);
+                            path.close();
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, look.tint(colour).opacity(alpha));
+                        }
+                    };
+                    let black = gpui::black();
+                    // With Reduce Motion the open shape is there, unseen, while the island is closed.
+                    let (shape, shape_alpha) = match &frame.base {
+                        Some((base, alpha)) if frame.shape_alpha <= 0.0 => (base, *alpha),
+                        _ => (&frame.shape, frame.shape_alpha),
+                    };
+                    let shape = outline(shape, width);
+                    let ears = frame.ears.filter(|(ears, _)| ears.height > 0.0);
+                    match (&card, ears) {
+                        (Some((steps, colour, ..)), _) => {
+                            let rule = gpui::FillRule::EvenOdd;
+                            cover(&[&shape, steps], rule, shape_alpha, black);
+                            cover(&[steps], rule, shape_alpha, black.blend(*colour));
+                        }
+                        (None, Some((ears, alpha))) => cover(
+                            &[&outline(&ears, width), &shape],
+                            gpui::FillRule::NonZero,
+                            alpha.max(shape_alpha),
+                            black,
+                        ),
+                        (None, None) => {
+                            cover(&[&shape], gpui::FillRule::NonZero, shape_alpha, black);
+                        }
+                    }
+                    if let Some((_, _, edge, border)) = &card {
+                        draw(edge, *border, Some(CARD_EDGE), window);
+                    }
+                    return;
+                }
                 if let Some((ears, alpha)) = &frame.ears {
                     fill(ears, *alpha, window);
                 }
@@ -2204,6 +2240,21 @@ fn raised_attentions(board: &Board, now: Instant) -> Vec<(Source, Attention)> {
         })
     });
     activities.chain(notice).collect()
+}
+
+/// Adds `steps` (window-local, the window at `origin`) to `path`.
+fn trace(steps: &[PathStep], origin: gpui::Point<gpui::Pixels>, path: &mut gpui::PathBuilder) {
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    for step in steps {
+        match *step {
+            PathStep::Move(x, y) => path.move_to(at(x, y)),
+            PathStep::Line(x, y) => path.line_to(at(x, y)),
+            PathStep::Quad((x, y), (cx, cy)) => path.curve_to(at(x, y), at(cx, cy)),
+            PathStep::Arc((x, y), r) => {
+                path.arc_to(point(px(r), px(r)), px(0.0), false, true, at(x, y))
+            }
+        }
+    }
 }
 
 /// What the ears show for `item`.

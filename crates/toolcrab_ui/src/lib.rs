@@ -34,6 +34,7 @@ pub mod copy;
 pub mod escape;
 pub mod feature;
 pub mod follow;
+pub mod glass;
 pub mod host;
 pub mod hotkeys;
 pub mod i18n;
@@ -326,7 +327,7 @@ pub fn popup_surface<E: Styled>(element: E, radius: Pixels, cx: &App) -> E {
         .rounded(radius)
         .border_1()
         .border_color(theme.border)
-        .bg(theme.popover)
+        .bg(glass::look(glass::Place::Shaped).tint(theme.popover))
         .text_color(theme.popover_foreground)
 }
 
