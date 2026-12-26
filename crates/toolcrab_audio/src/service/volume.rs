@@ -8,6 +8,8 @@ use toolcrab_platform::equalizer::{BANDS, EqCurve, EqGains, EqPreset, MAX_BAND_D
 use toolcrab_platform::{AppId, AppIdKind, Capabilities, Capability, Pid, TapError};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use serde_json::value::RawValue;
 
 use super::apps::AppRow;
 use super::balance::{MAX_BALANCE, snap_balance};
@@ -244,6 +246,14 @@ impl EqSetting {
         }
     }
 
+    /// This equalizer without its points; what plays stays, flat if it was the points.
+    pub fn without_points(self) -> Self {
+        Self {
+            points: EqPoints::default(),
+            ..self
+        }
+    }
+
     /// The ten sliders' curve that plays, in whole dB: the preset's gains rounded, or the
     /// custom curve; all zeros while points play (`playing_points`).
     pub fn bands(&self) -> [i8; BANDS] {
@@ -294,11 +304,49 @@ fn own_choice_id<S: serde::Serializer>(
     choice_id(&choice.unwrap_or_default(), serializer)
 }
 
+/// A stored value whose numbers may lie beyond f64: such a number is the f64 limit of its sign,
+/// so the reader brings it into range like any other. `serde_json` alone refuses it, and the
+/// whole file with it.
+pub(super) fn lenient_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Value, D::Error> {
+    // The deepest stored value: a number in a point in a list.
+    const DEPTH: u8 = 2;
+    Ok(saturated(
+        &Box::<RawValue>::deserialize(deserializer)?,
+        DEPTH,
+    ))
+}
+
+/// `raw` with each number within f64; a part that cannot be read, or lies deeper than `depth`
+/// lists and objects next to such a number, is null.
+fn saturated(raw: &RawValue, depth: u8) -> Value {
+    let text = raw.get();
+    if let Ok(value) = serde_json::from_str(text) {
+        return value;
+    }
+    if let Ok(number) = text.parse::<f64>() {
+        return number.clamp(f64::MIN, f64::MAX).into();
+    }
+    let Some(depth) = depth.checked_sub(1) else {
+        return Value::Null;
+    };
+    if let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(text) {
+        return items.into_iter().map(|raw| saturated(raw, depth)).collect();
+    }
+    serde_json::from_str::<BTreeMap<String, &RawValue>>(text).map_or(Value::Null, |fields| {
+        fields
+            .into_iter()
+            .map(|(key, raw)| (key, saturated(raw, depth)))
+            .collect()
+    })
+}
+
 /// A stored app choice: a known id is that choice; anything else follows the master (`None`).
 fn lenient_own_choice<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<EqChoice>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
+    let value = lenient_value(deserializer)?;
     Ok(value.as_str().and_then(EqChoice::from_id))
 }
 
@@ -313,7 +361,7 @@ pub(super) fn lenient_choice<'de, D: serde::Deserializer<'de>>(
 pub(super) fn lenient_curve<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<[i8; BANDS], D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
+    let value = lenient_value(deserializer)?;
     let curve = value
         .as_array()
         .filter(|bands| bands.len() == BANDS)
@@ -330,7 +378,7 @@ pub(super) fn lenient_curve<'de, D: serde::Deserializer<'de>>(
 
 /// A stored balance: a number is rounded, clamped and snapped; anything else is the centre.
 fn lenient_balance<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
+    let value = lenient_value(deserializer)?;
     // `as` saturates, and `snap_balance` clamps.
     Ok(value
         .as_f64()
@@ -445,6 +493,14 @@ impl Setting {
     /// This setting playing its own `points`; its custom curve stays.
     pub fn with_equalizer_points(self, points: EqPoints) -> Self {
         self.with_eq(self.own_eq().with_points(points))
+    }
+
+    /// This setting without its own points; what plays stays, flat if it was the points.
+    pub fn without_equalizer_points(self) -> Self {
+        Self {
+            equalizer_points: EqPoints::default(),
+            ..self
+        }
     }
 
     /// The app's own equalizer; flat, with the kept curve and points, while it follows.

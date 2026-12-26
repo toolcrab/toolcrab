@@ -2966,6 +2966,7 @@ pub(crate) mod tests {
                 "audible": null, "volume": 100, "muted": false, "balance": 0, "equalizer": "default",
                 "equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "equalizer_points": [],
+                "equalizer_points_left_out": [],
                 "controllable": true,
                 "reason": null,
             })
@@ -3070,7 +3071,7 @@ pub(crate) mod tests {
             wait_until("Music back with its setting", || {
                 let apps = setup.handle.apps();
                 let music = apps.iter().find(|app| app.name == "Music");
-                music.is_some_and(|music| app_json(music, None)[field] == value)
+                music.is_some_and(|music| app_json(music, None, None)[field] == value)
             });
         }
     }
@@ -5162,6 +5163,14 @@ pub(crate) mod tests {
                     "point 1: `q` must be 0.3 to 6",
                 ),
                 (json!({ "points": "NaN:1" }), "finite"),
+                (
+                    json!({ "points": "1e999:1" }),
+                    "point 1: `hz` must be 20 to 20000",
+                ),
+                (
+                    json!({ "points": [{ "hz": 100, "db": -1e39 }] }),
+                    "point 1: `db` must be -12 to 12",
+                ),
                 (json!({ "points": "100" }), "hz:db[:q[:kind]]"),
                 (json!({ "points": "100:1," }), "point 2"),
                 (json!({ "points": 5 }), "must be a list"),
@@ -5205,6 +5214,166 @@ pub(crate) mod tests {
             json!({ "app": "Music", "preset": "default", "points": "100:1" }),
         );
         assert!(refused.is_err(), "following takes no points");
+    }
+
+    /// The setting of the app `key`, with what it keeps while something else plays.
+    fn kept_setting(handle: &AudioHandle, key: &str) -> Setting {
+        let mut kept = Setting::default();
+        let read = |setting: &mut Setting| kept = *setting;
+        handle.shared.update(key, read, Apply::Async).unwrap();
+        kept
+    }
+
+    #[test]
+    fn an_empty_list_of_points_alone_removes_them_and_leaves_what_plays() {
+        let mut setup = setup("au-eq-points-cleared");
+        started(&mut setup);
+        setup.handle.set_master_equalizer_on(true);
+        let handle = setup.handle.clone();
+        for name in [EQUALIZER, MASTER_EQUALIZER] {
+            let app = name == EQUALIZER;
+            let mut set = |mut args: Value| {
+                if app {
+                    args["app"] = json!("Music");
+                }
+                run(&mut setup.registry, name, args).unwrap()
+            };
+            let choice_key = if app { "equalizer" } else { "master_equalizer" };
+            let kept = || {
+                if app {
+                    kept_setting(&handle, "com.apple.Music").equalizer_points
+                } else {
+                    handle.master_equalizer().points
+                }
+            };
+            let chosen: &[&str] = if app {
+                &["rock", "custom", "flat", "points", "default"]
+            } else {
+                &["rock", "custom", "flat", "points"]
+            };
+            for none in [json!([]), json!(""), json!(" ")] {
+                for &choice in chosen {
+                    set(json!({ "points": "100:3" }));
+                    set(json!({ "preset": choice }));
+                    assert!(!kept().is_empty(), "{name} {choice}: kept");
+                    let done = set(json!({ "points": none }));
+                    assert_eq!(done[choice_key], choice, "{name} {none}");
+                    assert!(kept().is_empty(), "{name} {none} under {choice}");
+                }
+                set(json!({ "points": "100:3" }));
+                set(json!({ "preset": "rock" }));
+                let done = set(json!({ "preset": "points", "points": none }));
+                assert_eq!(done[choice_key], "points", "{name} {none}: named");
+                assert!(kept().is_empty(), "{name} {none}: named");
+            }
+            set(json!({ "preset": "flat" }));
+        }
+    }
+
+    #[test]
+    fn a_reset_removes_the_kept_points_of_the_app_or_of_all_and_the_master() {
+        let mut setup = setup("au-eq-points-reset");
+        started(&mut setup);
+        setup.handle.set_master_equalizer_on(true);
+        let handle = setup.handle.clone();
+        let (own, master) = (points(&[(100.0, 3.0)]), points(&[(200.0, 3.0)]));
+        let app_points = |key: &str| kept_setting(&handle, key).equalizer_points;
+        let keep = || {
+            for key in ["com.apple.Music", "com.example.Browser"] {
+                handle.set_equalizer_points(key, own).unwrap();
+                handle.set_equalizer(key, EqPreset::Rock.into()).unwrap();
+            }
+            handle.set_master_equalizer_points(master).unwrap();
+            handle.set_master_equalizer(EqPreset::Rock.into()).unwrap();
+        };
+        keep();
+        run(&mut setup.registry, RESET, json!({ "app": "Music" })).unwrap();
+        assert!(app_points("com.apple.Music").is_empty());
+        assert_eq!(app_points("com.example.Browser"), own, "only the app named");
+        assert_eq!(handle.master_equalizer().points, master);
+        keep();
+        run(&mut setup.registry, RESET, json!({})).unwrap();
+        assert!(app_points("com.apple.Music").is_empty());
+        assert!(app_points("com.example.Browser").is_empty());
+        assert_eq!(handle.master_equalizer(), EqSetting::default());
+        wait_until("saved without points", || {
+            saved_file(&setup.dir) == Some(json!({ "version": 1, "apps": {} }))
+        });
+    }
+
+    #[test]
+    fn a_command_whose_tap_fails_brings_back_the_points_kept_under_a_preset() {
+        let mut setup = setup("au-eq-points-refused-tap");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let before = points(&[(100.0, 3.0), (200.0, -3.0)]);
+        handle
+            .set_equalizer_points("com.apple.Music", before)
+            .unwrap();
+        wait_until("tap", || handle.has_taps());
+        handle
+            .set_equalizer("com.apple.Music", EqPreset::Flat.into())
+            .unwrap();
+        wait_until("flat: no tap", || setup.source.taps().is_empty());
+        drained(&setup);
+        let args = json!({ "app": "Music", "points": "500:4" });
+        setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        run(&mut setup.registry, EQUALIZER, args.clone()).unwrap_err();
+        let setting = kept_setting(&handle, "com.apple.Music");
+        assert_eq!(
+            (setting.equalizer, setting.equalizer_points),
+            (Some(EqPreset::Flat.into()), before)
+        );
+        wait_until("the points before in the file", || {
+            saved_music_points(&setup) == Some(before)
+        });
+        setup.source.fail_taps(None);
+        run(&mut setup.registry, EQUALIZER, args).unwrap();
+        let setting = kept_setting(&handle, "com.apple.Music");
+        assert_eq!(setting.equalizer_points, points(&[(500.0, 4.0)]));
+    }
+
+    #[test]
+    fn points_too_high_for_the_outputs_rate_are_listed_as_left_out() {
+        let mut setup = setup("au-eq-points-rate");
+        started(&mut setup);
+        let args =
+            json!({ "app": "Music", "points": "19844:6,19845:6,20000:6:0.7:low_shelf,100:3" });
+        run(&mut setup.registry, EQUALIZER, args.clone()).unwrap();
+        let hz = |row: &Value, key: &str| {
+            let points = row[key].as_array().unwrap().iter();
+            points
+                .map(|point| point["hz"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let all = vec![19_844, 19_845, 20_000, 100];
+        let meter = setup.source.tap_meter_on(&[200]);
+        for (rate, played, left_out) in [
+            (0.0, all.clone(), vec![]),
+            (44_100.0, vec![19_844, 100], vec![19_845, 20_000]),
+            (48_000.0, all.clone(), vec![]),
+            (96_000.0, all.clone(), vec![]),
+        ] {
+            meter.set_sample_rate(rate);
+            let rows = run(&mut setup.registry, LIST, json!({})).unwrap();
+            let mut rows = rows.as_array().unwrap().iter();
+            let listed = rows.find(|row| row["name"] == "Music").unwrap();
+            let done = run(&mut setup.registry, EQUALIZER, args.clone()).unwrap();
+            for row in [listed, &done] {
+                assert_eq!(hz(row, "equalizer_points"), played, "{rate}");
+                assert_eq!(hz(row, "equalizer_points_left_out"), left_out, "{rate}");
+            }
+        }
+        meter.set_sample_rate(44_100.0);
+        let kept = music(&setup).equalizer_points;
+        assert_eq!(
+            kept.0.iter().flatten().count(),
+            4,
+            "all stay in the setting"
+        );
     }
 
     #[test]

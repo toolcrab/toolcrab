@@ -1497,6 +1497,11 @@ impl Shared {
         meter.map(|meter| meter.take_levels())
     }
 
+    /// The sample rate the app's equalizer runs at, once its volume tap knows it.
+    pub fn equalizer_rate(&self, bundle_id: &str) -> Option<f32> {
+        lock(&self.meters).get(bundle_id)?.sample_rate()
+    }
+
     /// Changes the volume setting of `app` (bundle id or name). A new gain reaches an existing
     /// tap at once. With `Apply::Wait`, a tap that must be started is waited for (up to 3 s),
     /// so its failure (such as a missing permission) is the error; with `Apply::Async` the

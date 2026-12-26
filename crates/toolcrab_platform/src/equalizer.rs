@@ -106,6 +106,12 @@ impl EqBand {
                 q: self.q.clamp(MIN_Q, max_q),
             })
     }
+
+    /// True when an `Equalizer` at `sample_rate` Hz has a filter for this band; it leaves out
+    /// one too close to Nyquist, and every band at an invalid rate.
+    pub fn plays_at(&self, sample_rate: f32) -> bool {
+        is_valid_rate(sample_rate) && band_coefficients(self, sample_rate).is_some()
+    }
 }
 
 /// What the audio thread plays: up to `BANDS` bands in any order, `None` for an unused slot.
@@ -1365,6 +1371,27 @@ mod tests {
             assert_eq!(*slot, Some(expected));
         }
         assert_eq!(curve, curve.clamped());
+    }
+
+    #[test]
+    fn a_band_plays_below_0_45_of_the_rate_only() {
+        for (rate, limit) in [
+            (16_000.0, 7_200.0),
+            (44_100.0, 19_845.0),
+            (48_000.0, 21_600.0),
+            (96_000.0, 43_200.0),
+        ] {
+            for kind in KINDS {
+                let plays = |hz| band(kind, hz, 6.0, 0.7).plays_at(rate);
+                assert!(plays(1_000.0), "{kind:?} at {rate}");
+                assert!(plays(limit - 1.0), "{kind:?} below {limit}");
+                assert!(!plays(limit), "{kind:?} at {limit}");
+                assert!(!plays(limit + 1.0), "{kind:?} above {limit}");
+            }
+        }
+        for rate in [0.0, -48_000.0, f32::NAN, f32::INFINITY] {
+            assert!(!band(Peak, 1_000.0, 6.0, 1.0).plays_at(rate), "{rate}");
+        }
     }
 
     #[test]

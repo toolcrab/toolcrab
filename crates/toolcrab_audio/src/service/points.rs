@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use toolcrab_platform::equalizer::{BANDS, BandKind, EqBand, EqCurve, MAX_BAND_DB, MAX_HZ, MIN_HZ};
 
+use super::volume::lenient_value;
+
 /// The Q of a point given without one (a shelf takes its steepest instead).
 const DEFAULT_Q: f32 = 1.0;
 
@@ -123,11 +125,17 @@ fn clamped_q(kind: BandKind, q: f32) -> f32 {
     band.clamped().map_or(DEFAULT_Q, |band| band.q)
 }
 
+/// `number` as f32; beyond it the f32 limit of its sign, so that it is out of range like any
+/// other large number and not infinite. NaN stays.
+fn within_f32(number: f64) -> f32 {
+    number.clamp(f32::MIN.into(), f32::MAX.into()) as f32
+}
+
 /// The band `{hz, db, q, kind}` names, its values not checked yet; `q` and `kind` may be left
 /// out (1, a shelf's steepest, and `peak`). Other keys are ignored.
 pub fn band_of_json(value: &Value) -> Result<EqBand, String> {
     let number = |key: &str| {
-        let number = value[key].as_f64().map(|number| number as f32);
+        let number = value[key].as_f64().map(within_f32);
         number.ok_or_else(|| format!("`{key}` must be a number"))
     };
     let given = |key: &str| value.get(key).is_some_and(|value| !value.is_null());
@@ -160,7 +168,8 @@ pub fn band_of_text(text: &str) -> Result<EqBand, String> {
         _ => return Err(format!("{text:?} is not `hz:db[:q[:kind]]`")),
     };
     let number = |key: &str, word: &str| {
-        word.parse::<f32>()
+        word.parse()
+            .map(within_f32)
             .map_err(|_| format!("`{key}` must be a number, not {word:?}"))
     };
     let kind = rest
@@ -180,7 +189,8 @@ pub fn band_of_text(text: &str) -> Result<EqBand, String> {
 /// The points of one equalizer in any order, `None` for an unused slot. A point keeps its slot
 /// while it or another one changes: the tap glides each slot by itself, so sorting or closing a
 /// gap would be heard. In the file a list, `null` for a gap; read leniently (a bad point
-/// leaves its slot unused, entries after `BANDS` are cut, anything but a list is no points).
+/// leaves its slot unused, a number out of range is brought into it however large, entries after
+/// `BANDS` are cut, anything but a list is no points).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EqPoints(pub [Option<EqPoint>; BANDS]);
 
@@ -207,6 +217,20 @@ impl EqPoints {
         .clamped()
     }
 
+    /// The points an output at `sample_rate` Hz plays and those its filter leaves out
+    /// (`EqBand::plays_at`), each in its slot; an unknown rate leaves out none.
+    pub fn split_at_rate(&self, sample_rate: Option<f32>) -> (Self, Self) {
+        let plays = self.curve().bands.map(|band| {
+            band.is_some_and(|band| sample_rate.is_none_or(|rate| band.plays_at(rate)))
+        });
+        let only = |wanted: bool| {
+            Self(std::array::from_fn(|slot| {
+                self.0[slot].filter(|_| plays[slot] == wanted)
+            }))
+        };
+        (only(true), only(false))
+    }
+
     /// The points without the unused slots, for command results.
     pub fn to_json(self) -> Value {
         self.0.into_iter().flatten().map(EqPoint::to_json).collect()
@@ -223,7 +247,7 @@ impl Serialize for EqPoints {
 
 impl<'de> Deserialize<'de> for EqPoints {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
+        let value = lenient_value(deserializer)?;
         let point = |value: &Value| band_of_json(value).ok().and_then(EqPoint::new);
         Ok(Self(std::array::from_fn(|slot| {
             value.get(slot).and_then(point)
@@ -355,6 +379,92 @@ pub(crate) mod tests {
             ),
         ] {
             assert_eq!(EqPoint::checked(outside), Err(range.into()), "{outside:?}");
+        }
+    }
+
+    #[test]
+    fn q_is_checked_as_stored_and_hz_and_db_as_given() {
+        for (fits, q) in [
+            (peak(100.0, 0.0, 0.296), 0.3),
+            (peak(100.0, 0.0, 6.004), 6.0),
+            (shelf(0.296), 0.3),
+            (shelf(0.714), 0.71),
+        ] {
+            let kept = EqPoint::checked(fits).map(|point| point.band().q);
+            assert_eq!(kept, Ok(q), "{fits:?}");
+        }
+        for (outside, key) in [
+            (peak(100.0, 0.0, 0.294), "`q`"),
+            (peak(100.0, 0.0, 6.006), "`q`"),
+            (shelf(0.294), "`q`"),
+            (shelf(0.716), "`q`"),
+            (peak(19.6, 0.0, 1.0), "`hz`"),
+            (peak(20_000.4, 0.0, 1.0), "`hz`"),
+            (peak(100.0, 12.1, 1.0), "`db`"),
+            (peak(100.0, -12.1, 1.0), "`db`"),
+        ] {
+            let error = EqPoint::checked(outside).unwrap_err();
+            assert!(error.starts_with(key), "{outside:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_number_however_large_is_out_of_range_and_only_nan_is_not_finite() {
+        let ranges = [
+            "`hz` must be 20 to 20000",
+            "`db` must be -12 to 12",
+            "`q` must be 0.3 to 6 for `kind` `peak`",
+        ];
+        // Around the largest f32 (3.4028e38) and, in text, the largest f64 (1.7977e308).
+        for number in [
+            "1e30", "3.4e38", "3.5e38", "1e39", "1.7e308", "1.8e308", "1e999",
+        ] {
+            for number in [number.to_string(), format!("-{number}")] {
+                for (field, range) in ranges.into_iter().enumerate() {
+                    let mut words = ["100", "3", "1"];
+                    words[field] = &number;
+                    let text = words.join(":");
+                    let checked = band_of_text(&text).and_then(EqPoint::checked);
+                    assert_eq!(checked, Err(range.to_string()), "{text}");
+                    let Ok(numbers) =
+                        serde_json::from_str::<Value>(&format!("[{}]", words.join(",")))
+                    else {
+                        assert!(number.ends_with("1.8e308") || number.ends_with("1e999"));
+                        continue;
+                    };
+                    let json = json!({ "hz": numbers[0], "db": numbers[1], "q": numbers[2] });
+                    let band = band_of_json(&json).unwrap();
+                    assert_eq!(EqPoint::checked(band), Err(range.to_string()), "{json}");
+                    assert!(
+                        EqPoint::new(band).is_some(),
+                        "clamped from the file: {json}"
+                    );
+                }
+            }
+        }
+        let error = band_of_text("NaN:3").and_then(EqPoint::checked);
+        assert_eq!(
+            error,
+            Err("`hz`, `db` and `q` must be finite numbers".into())
+        );
+    }
+
+    #[test]
+    fn points_split_at_the_rate_keep_their_slots() {
+        let given = points(&[
+            (19_844.0, 3.0),
+            (19_845.0, 3.0),
+            (100.0, 3.0),
+            (20_000.0, 3.0),
+        ]);
+        let mut played = given;
+        (played.0[1], played.0[3]) = (None, None);
+        let mut left_out = given;
+        (left_out.0[0], left_out.0[2]) = (None, None);
+        assert_eq!(given.split_at_rate(Some(44_100.0)), (played, left_out));
+        for rate in [None, Some(48_000.0), Some(96_000.0)] {
+            let all = (given, EqPoints::default());
+            assert_eq!(given.split_at_rate(rate), all, "{rate:?}");
         }
     }
 

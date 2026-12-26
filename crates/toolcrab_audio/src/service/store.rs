@@ -151,12 +151,13 @@ fn saved_of(file: VolumesFile) -> Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::points::EqPoint;
     use crate::tests::TempDir;
     use std::fs;
     use toolcrab_core::testing::assert_mode;
     #[cfg(unix)]
     use toolcrab_core::testing::set_mode;
-    use toolcrab_platform::equalizer::EqPreset;
+    use toolcrab_platform::equalizer::{EqBand, EqPreset};
 
     fn settings(pairs: &[(&str, u16, bool)]) -> BTreeMap<String, Setting> {
         pairs
@@ -614,6 +615,90 @@ mod tests {
         let old = store.load_all().unwrap();
         assert!(old.apps["a"].equalizer_points.is_empty(), "an older file");
         assert!(old.master_equalizer.points.is_empty());
+    }
+
+    #[test]
+    fn a_stored_number_however_large_is_brought_into_range_and_the_file_stays() {
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-huge");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let digits = "9".repeat(400);
+        // Around the largest f32 (3.4028e38) and the largest f64 (1.7977e308).
+        for huge in [
+            "1e30", "3.4e38", "3.5e38", "1.7e308", "1.8e308", "1e999", &digits,
+        ] {
+            let list = format!(
+                r#"[{{"hz":{huge},"db":3}},{{"hz":-{huge},"db":-{huge}}},{{"hz":100,"db":{huge},"q":{huge}}},{{"hz":100,"db":3,"new":[[{huge}]]}}]"#
+            );
+            let mut read = points(&[(20_000.0, 3.0), (20.0, -12.0), (100.0, 12.0), (100.0, 3.0)]);
+            let widest = EqBand {
+                q: 6.0,
+                ..read.0[2].unwrap().band()
+            };
+            read.0[2] = EqPoint::new(widest);
+            let curve = format!("[{huge},-{huge},1,0,0,0,0,0,0,0]");
+            let custom = [12, -12, 1, 0, 0, 0, 0, 0, 0, 0];
+            fs::write(
+                store.path(),
+                format!(
+                    r#"{{"version":1,"apps":{{
+                        "a":{{"volume":50,"muted":false,"balance":-{huge},"equalizer":"points","equalizer_custom":{curve},"equalizer_points":{list}}},
+                        "b":{{"volume":30,"muted":false,"equalizer":{huge}}}
+                    }},"master_equalizer":"points","master_equalizer_custom":{curve},"master_equalizer_points":{list}}}"#
+                ),
+            )
+            .unwrap();
+            let saved = store.load_all().unwrap();
+            let a = saved.apps["a"];
+            assert_eq!(a.equalizer_points, read, "{huge}");
+            assert_eq!((a.equalizer_custom, a.balance), (custom, -100), "{huge}");
+            assert_eq!(saved.apps["b"], Setting::new(30, false), "{huge}");
+            let master = EqSetting {
+                choice: EqChoice::Points,
+                custom,
+                points: read,
+            };
+            assert_eq!(saved.master_equalizer, master, "{huge}");
+            assert!(store.path().exists(), "not moved aside: {huge}");
+        }
+    }
+
+    #[test]
+    fn a_bad_point_beside_a_huge_number_empties_only_its_own_slot() {
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-huge-bad");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        fs::write(
+            store.path(),
+            r#"{"version":1,"apps":{},"master_equalizer_points":[{"hz":"90","db":1},{"hz":1e999,"db":3},1e999]}"#,
+        )
+        .unwrap();
+        let mut read = points(&[(100.0, 0.0), (20_000.0, 3.0)]);
+        read.0[0] = None;
+        assert_eq!(store.load_all().unwrap().master_equalizer.points, read);
+    }
+
+    #[test]
+    fn a_point_in_the_last_slot_alone_round_trips_and_one_slot_later_is_cut() {
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-last-slot");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let mut last = EqPoints::default();
+        last.0[BANDS - 1] = points(&[(100.0, 3.0)]).0[0];
+        let master = EqSetting::default().with_points(last);
+        let app = Setting::default().with_equalizer_points(last);
+        let apps = [("a".to_string(), app)].into();
+        store.save_all(&apps, &BTreeMap::new(), master).unwrap();
+        let saved = store.load_all().unwrap();
+        assert_eq!((saved.apps, saved.master_equalizer), (apps, master));
+        let text = fs::read_to_string(store.path()).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let list = json["master_equalizer_points"].as_array_mut().unwrap();
+        assert_eq!(list.len(), BANDS);
+        assert!(list[..BANDS - 1].iter().all(serde_json::Value::is_null));
+        list.insert(0, serde_json::Value::Null);
+        fs::write(store.path(), json.to_string()).unwrap();
+        assert!(store.load_all().unwrap().master_equalizer.points.is_empty());
     }
 
     #[test]

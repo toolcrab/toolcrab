@@ -39,7 +39,9 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             description: "List apps that use audio, playing first. `playing` = an output stream is open (it may \
                           be silent: browsers keep one open); `audible` = sound was measured in the last 1.5 s, \
                           known for apps whose volume is changed, and for every app with an open stream \
-                          while the mixer is open in the popover (null otherwise)."
+                          while the mixer is open in the popover (null otherwise). \
+                          `equalizer_points` = the points the app plays, `equalizer_points_left_out` = \
+                          those its output cannot play, as their `hz` is too high for its sample rate."
                 .into(),
             params: json!({
                 "type": "object",
@@ -304,7 +306,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                     Apply::Wait,
                 )
                 .map_err(fail)?;
-            Ok(app_json(&changed, None))
+            Ok(row_json(shared, &changed, None))
         }
         BALANCE => {
             let balance = command.args["balance"].as_i64().unwrap_or(0);
@@ -315,7 +317,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                     Apply::Wait,
                 )
                 .map_err(fail)?;
-            Ok(app_json(&changed, None))
+            Ok(row_json(shared, &changed, None))
         }
         EQUALIZER => {
             let change = equalizer_change(shared, &command.args, true).map_err(fail)?;
@@ -326,7 +328,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                     Apply::Wait,
                 )
                 .map_err(fail)?;
-            Ok(app_json(&changed, None))
+            Ok(row_json(shared, &changed, None))
         }
         MASTER_EQUALIZER => {
             require_master(shared).map_err(fail)?;
@@ -345,7 +347,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                     Apply::Wait,
                 )
                 .map_err(fail)?;
-            Ok(app_json(&changed, None))
+            Ok(row_json(shared, &changed, None))
         }
         MUTE_ALL => {
             let muted = command.args["muted"].as_bool();
@@ -471,7 +473,7 @@ fn list(shared: &Shared, only_playing: bool, all: bool) -> Value {
             .filter(|app| app.playing || !only_playing)
             .map(|app| {
                 let levels = app.key().and_then(|id| shared.take_levels(&id));
-                app_json(app, levels)
+                row_json(shared, app, levels)
             })
             .collect(),
     )
@@ -556,7 +558,8 @@ fn points_param(whose: &str) -> Value {
                                 steps of 0.5), `q` (the width, higher is narrower: 0.3 to 6, a shelf at most \
                                 0.71; 1 when left out, 0.71 for a shelf) and `kind` (`peak` when left out). An \
                                 array, or text such as 100:3,2500:-4:2,60:5:0.7:low_shelf (hz:db[:q[:kind]]). \
-                                An empty list removes them all. Only with `preset` `points`, or alone."),
+                                An empty list alone removes them all and leaves the chosen preset as it is; with \
+                                `preset` `points` it also plays them, which is flat. Only with `preset` `points`, or alone."),
     })
 }
 
@@ -590,6 +593,8 @@ pub(crate) enum EqCommand {
     Choice(EqChoice),
     Curve([i64; BANDS]),
     Points(EqPoints),
+    /// The points are removed; what is chosen stays.
+    ClearPoints,
 }
 
 impl EqCommand {
@@ -599,6 +604,7 @@ impl EqCommand {
             Self::Choice(choice) => setting.with_equalizer(choice),
             Self::Curve(curve) => setting.with_equalizer_curve(curve),
             Self::Points(points) => setting.with_equalizer_points(points),
+            Self::ClearPoints => setting.without_equalizer_points(),
         }
     }
 
@@ -612,13 +618,14 @@ impl EqCommand {
             Self::Choice(choice) => master.with_choice(choice),
             Self::Curve(curve) => master.with_curve(curve),
             Self::Points(points) => master.with_points(points),
+            Self::ClearPoints => master.without_points(),
         }
     }
 }
 
 /// What `audio.equalizer` (`follow` allowed) or `audio.master_equalizer` with `args` asks
-/// for: `preset`, `bands` (alone or with `custom`) or `points` (alone or with `points`); a value
-/// outside its range is refused.
+/// for: `preset`, `bands` (alone or with `custom`) or `points` (alone or with `points`; none of
+/// them alone only removes the kept ones); a value outside its range is refused.
 pub(crate) fn equalizer_change(
     shared: &Shared,
     args: &Value,
@@ -650,6 +657,7 @@ pub(crate) fn equalizer_change(
         }
     };
     match preset {
+        None if values == EqCommand::Points(EqPoints::default()) => Ok(EqCommand::ClearPoints),
         None => Ok(values),
         Some(FOLLOW_ID) if follow => Err(wrong.to_string()),
         Some(id) if equalizer_choice(shared, id)? == alone => Ok(values),
@@ -727,9 +735,25 @@ fn master_json(master: Option<EqSetting>) -> Value {
     })
 }
 
+/// `app_json` at the rate the app's equalizer runs at now.
+fn row_json(
+    shared: &Shared,
+    app: &AudioApp,
+    levels: Option<toolcrab_platform::TapLevels>,
+) -> Value {
+    let rate = app.key().and_then(|id| shared.equalizer_rate(&id));
+    app_json(app, levels, rate)
+}
+
 /// One app in command results. `level` (input and output peak since the last read, 0–1) is
-/// only present for apps with a tap; it shows the gain at work.
-pub(crate) fn app_json(app: &AudioApp, levels: Option<toolcrab_platform::TapLevels>) -> Value {
+/// only present for apps with a tap; it shows the gain at work. `rate`: the sample rate its
+/// equalizer runs at, if known; points it cannot play there are listed as left out.
+pub(crate) fn app_json(
+    app: &AudioApp,
+    levels: Option<toolcrab_platform::TapLevels>,
+    rate: Option<f32>,
+) -> Value {
+    let (points, left_out) = app.equalizer_points.split_at_rate(rate);
     let mut value = json!({
         "name": app.name,
         "bundle_id": app.key(),
@@ -741,7 +765,8 @@ pub(crate) fn app_json(app: &AudioApp, levels: Option<toolcrab_platform::TapLeve
         "balance": app.balance,
         "equalizer": app.equalizer_own.map_or(FOLLOW_ID, EqChoice::id),
         "equalizer_bands": app.equalizer_bands,
-        "equalizer_points": app.equalizer_points.to_json(),
+        "equalizer_points": points.to_json(),
+        "equalizer_points_left_out": left_out.to_json(),
         "controllable": app.controllable,
         "reason": app.reason,
     });

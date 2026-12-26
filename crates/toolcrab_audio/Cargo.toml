@@ -12,7 +12,7 @@ gpui.workspace = true
 gpui-component.workspace = true
 log.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 toolcrab_core.workspace = true
 toolcrab_platform.workspace = true
 toolcrab_ui.workspace = true
