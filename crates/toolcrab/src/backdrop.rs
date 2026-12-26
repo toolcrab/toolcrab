@@ -10,7 +10,7 @@ use gpui::App;
 use serde_json::{Value, json};
 use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_platform::{Capabilities, Capability, DisplayNeeds};
+use toolcrab_platform::{Capabilities, Capability, DisplayNeeds, DisplayNeedsWatch};
 use toolcrab_ui::glass::{
     self, Backdrop, DEFAULT_BACKDROP, DEFAULT_OPACITY, MAX_OPACITY, MIN_OPACITY, Solidifier, System,
 };
@@ -129,10 +129,20 @@ fn system(capabilities: &Capabilities, has_glass: bool, needs: DisplayNeeds) -> 
 /// theme is first shown.
 pub fn init(cx: &mut App) {
     read_system(cx);
-    let (sender, mut changes) = mpsc::unbounded();
+    let (sender, changes) = mpsc::unbounded();
     let watch = toolcrab_platform::watch_display_needs(Box::new(move || {
         let _ = sender.unbounded_send(());
     }));
+    follow_system(watch, changes, cx);
+}
+
+/// Reads the system again at each of `changes` and keeps `watch`, their source, until they end.
+/// A watch that failed is logged, unless this system has none.
+fn follow_system(
+    watch: anyhow::Result<Box<dyn DisplayNeedsWatch>>,
+    mut changes: mpsc::UnboundedReceiver<()>,
+    cx: &mut App,
+) {
     let watch = match watch {
         Ok(watch) => watch,
         Err(error) => {
@@ -181,7 +191,9 @@ pub(crate) fn show(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use toolcrab_platform::Support;
+    use std::rc::Rc;
+    use toolcrab_core::testing::{capture_logs, logged_here};
+    use toolcrab_platform::{Support, Unsupported};
     use toolcrab_ui::glass::Place;
 
     fn read(text: &str) -> (Backdrop, u8) {
@@ -359,6 +371,84 @@ mod tests {
             assert_eq!(System::now(cx).translucent, cfg!(target_os = "macos"));
             assert_eq!(System::now(cx).glass, toolcrab_platform::glass_available());
         });
+    }
+
+    /// Makes the app believe the opposite of what the system says; returns the truth.
+    fn mistake_the_system(cx: &mut App) -> System {
+        read_system(cx);
+        let truth = System::now(cx);
+        cx.set_global(System {
+            translucent: !truth.translucent,
+            glass: !truth.glass,
+            reduce_transparency: !truth.reduce_transparency,
+            increase_contrast: !truth.increase_contrast,
+        });
+        truth
+    }
+
+    /// The failures to follow the system this test's thread logged so far.
+    fn failed_watches() -> Vec<String> {
+        let mut lines = logged_here();
+        lines.retain(|line| line.starts_with("cannot follow the system's display settings"));
+        lines
+    }
+
+    #[gpui::test]
+    fn the_start_reads_the_system_and_tells_of_a_watch_that_failed(cx: &mut gpui::TestAppContext) {
+        capture_logs();
+        cx.update(|cx| {
+            let truth = mistake_the_system(cx);
+            // A test is not on the main thread, where macOS wants its watch.
+            let failed = toolcrab_platform::watch_display_needs(Box::new(|| {}))
+                .is_err_and(|error| !toolcrab_platform::is_unsupported(&error));
+            init(cx);
+            assert_eq!(System::now(cx), truth);
+            assert_eq!(failed_watches().len(), usize::from(failed));
+        });
+    }
+
+    #[gpui::test]
+    fn a_failed_watch_is_logged_but_not_one_the_system_does_not_have(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        capture_logs();
+        cx.update(|cx| {
+            follow_system(Err(Unsupported("watching").into()), mpsc::unbounded().1, cx);
+            assert_eq!(failed_watches(), [""; 0]);
+            follow_system(Err(anyhow::anyhow!("no centre")), mpsc::unbounded().1, cx);
+            let line = "cannot follow the system's display settings: no centre";
+            assert_eq!(failed_watches(), [line]);
+        });
+    }
+
+    #[gpui::test]
+    fn each_change_reads_the_system_again_while_the_watch_is_kept(cx: &mut gpui::TestAppContext) {
+        struct Watch(#[allow(dead_code)] Rc<()>);
+        impl DisplayNeedsWatch for Watch {}
+
+        let held = Rc::new(());
+        let (sender, changes) = mpsc::unbounded();
+        let truth = cx.update(|cx| {
+            let truth = mistake_the_system(cx);
+            follow_system(Ok(Box::new(Watch(held.clone()))), changes, cx);
+            truth
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert_ne!(System::now(cx), truth, "nothing changed yet"));
+        for _ in 0..2 {
+            cx.update(mistake_the_system);
+            sender.unbounded_send(()).unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| assert_eq!(System::now(cx), truth));
+            assert_eq!(Rc::strong_count(&held), 2, "the watch is kept");
+        }
+        drop(sender);
+        cx.run_until_parked();
+        assert_eq!(
+            Rc::strong_count(&held),
+            1,
+            "the watch ends with its changes"
+        );
     }
 
     #[gpui::test]

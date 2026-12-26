@@ -76,6 +76,14 @@ fn kind_label(kind: Backdrop) -> String {
     }
 }
 
+/// The kinds to choose from on `system`, plainest first, each with whether it is `current`.
+fn kinds(system: System, current: Backdrop) -> impl Iterator<Item = (Backdrop, bool)> {
+    Backdrop::ALL
+        .into_iter()
+        .filter(move |kind| system.offers(*kind))
+        .map(move |kind| (kind, kind == current))
+}
+
 fn kind_field(layout: Axis, size: Size, cx: &App) -> AnyElement {
     let system = System::now(cx);
     let (current, _) = chosen(cx);
@@ -89,18 +97,15 @@ fn kind_field(layout: Axis, size: Size, cx: &App) -> AnyElement {
         .with_size(size)
         .disabled(kind_locked(system).is_some())
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            Backdrop::ALL
-                .into_iter()
-                .filter(|kind| system.offers(*kind))
-                .fold(menu, |menu, kind| {
-                    menu.item(
-                        PopupMenuItem::new(kind_label(kind))
-                            .checked(kind == current)
-                            .on_click(move |_, _, cx| {
-                                host::store(KIND, json!(kind.as_config()), cx);
-                            }),
-                    )
-                })
+            kinds(system, current).fold(menu, |menu, (kind, checked)| {
+                menu.item(
+                    PopupMenuItem::new(kind_label(kind))
+                        .checked(checked)
+                        .on_click(move |_, _, cx| {
+                            host::store(KIND, json!(kind.as_config()), cx);
+                        }),
+                )
+            })
         })
         .into_any_element()
 }
@@ -355,6 +360,35 @@ mod tests {
         assert_eq!(labels, ["Solid", "Transparent", "Blur", "Glass"]);
     }
 
+    #[test]
+    fn the_list_checks_the_one_kind_that_is_current() {
+        use Backdrop::{Blur, Glass, Solid, Transparent};
+        let list = |system, current| kinds(system, current).collect::<Vec<_>>();
+        for current in Backdrop::ALL {
+            let all = [Solid, Transparent, Blur, Glass].map(|kind| (kind, kind == current));
+            assert_eq!(list(MAC, current), all);
+            let locked = System {
+                increase_contrast: true,
+                reduce_transparency: true,
+                ..MAC
+            };
+            assert_eq!(list(locked, current), all, "the stored kind stays checked");
+        }
+        let no_glass = System {
+            glass: false,
+            ..MAC
+        };
+        assert_eq!(
+            list(no_glass, no_glass.nearest(Glass)),
+            [(Solid, false), (Transparent, false), (Blur, true)]
+        );
+        let opaque = System {
+            translucent: false,
+            ..MAC
+        };
+        assert_eq!(list(opaque, opaque.nearest(Glass)), [(Solid, true)]);
+    }
+
     #[gpui::test]
     fn the_thumb_goes_to_an_opacity_changed_elsewhere(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
@@ -487,6 +521,43 @@ mod tests {
                 assert!(node.supports_action(action), "{action:?}");
             }
         }
+    }
+
+    /// Whether the slider is drawn with the focus ring while it does or does not have the focus.
+    fn ringed(has_focus: bool, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            let state = cx.new(OpacitySlider::new);
+            let (slider, focus) = {
+                let state = state.read(cx);
+                (state.slider.clone(), state.focus.clone())
+            };
+            if has_focus {
+                window.focus(&focus, cx);
+            } else {
+                window.blur(cx);
+            }
+            let ring = cx.theme().ring;
+            let mut track = opacity_track(&slider, &focus, window, cx);
+            track.style().border_color == Some(ring)
+        })
+    }
+
+    #[gpui::test]
+    fn only_the_keyboard_focus_draws_the_ring_and_never_on_a_locked_slider(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = open(MAC, cx);
+        cx.update(|_, cx| gpui_component::Theme::global_mut(cx).focus_ring = true);
+        let keyboard = |cx: &mut VisualTestContext| cx.simulate_keystrokes("a");
+        press(0.5, cx);
+        assert!(!ringed(true, cx), "focused by the mouse");
+        assert!(!ringed(false, cx), "neither");
+        keyboard(cx);
+        assert!(ringed(true, cx), "focused by the keyboard");
+        assert!(!ringed(false, cx), "the keyboard is elsewhere");
+        cx.update(|_, cx| host::store(KIND, json!("solid"), cx));
+        keyboard(cx);
+        assert!(!ringed(true, cx), "locked");
     }
 
     #[gpui::test]
