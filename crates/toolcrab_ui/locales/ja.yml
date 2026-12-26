@@ -1282,6 +1282,8 @@ audio:
     treble_boost: "高音強調"
     vocal: "ボーカル"
     custom: "カスタム"
+    mode: "スライダーまたはポイント"
+    sliders: "スライダー"
     points: "ポイント"
     # Read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
     point: "ポイント %{number}、%{kind}、%{hz}、%{db}"

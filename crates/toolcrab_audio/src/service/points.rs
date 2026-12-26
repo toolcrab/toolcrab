@@ -190,6 +190,11 @@ impl EqPoints {
         (points.len() <= BANDS).then(|| Self(std::array::from_fn(|slot| points.get(slot).copied())))
     }
 
+    /// `curve`'s bands as points, each in its slot; one that is not finite leaves it unused.
+    pub fn from_curve(curve: &EqCurve) -> Self {
+        Self(curve.bands.map(|band| band.and_then(EqPoint::new)))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(Option::is_none)
     }

@@ -5,6 +5,8 @@
 //! through the handle's change notification.
 
 pub mod contract;
+pub mod eq_mode;
+mod eq_row;
 pub mod graph;
 pub mod graph_view;
 pub mod logic;
@@ -37,8 +39,9 @@ use toolcrab_ui::{
     t, tokens,
 };
 
-use crate::service::{AudioApp, EqSetting, Level, MAX_BALANCE};
+use crate::service::{AudioApp, EqPoints, EqSetting, Level, MAX_BALANCE};
 use crate::{AudioHandle, MixerLayout, SortMode};
+use eq_mode::{EqMode, EqView};
 use gpui::Role;
 use logic::{
     ANIMATION_FRAME, AppExtra, BALANCE_ROW_HEIGHT, BUTTON_LINE_HEIGHT, DB_WIDTH, EqChip, EqShown,
@@ -146,6 +149,8 @@ pub struct AudioModel {
     /// The one extra row open in the mixer (in every view): the device balance, the master
     /// equalizer or an app's balance or equalizer.
     extra_open: Option<ExtraRow>,
+    /// The equalizer rows' switches `Sliders | Points`, in every view.
+    eq_views: HashMap<EqTarget, EqView>,
     /// Saves a sort mode chosen with the mixer's button (set by the app).
     on_sort_change: Option<OnSortChange>,
     /// `[audio] order`: the rows as the user put them (empty: automatic).
@@ -203,6 +208,7 @@ impl AudioModel {
                 output_balance: handle.output_balance(),
                 master_equalizer: handle.master_equalizer(),
                 extra_open: None,
+                eq_views: HashMap::new(),
                 handle,
                 icons: HashMap::new(),
                 sort: SortMode::default(),
@@ -408,7 +414,7 @@ impl AudioModel {
             + logic::mic_notice_space(self.mic_notice(master))
             + logic::balance_row_space(self.balance_shown())
             + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
-            + logic::app_equalizer_row_space(self.app_equalizer_shown().is_some(), layout, width)
+            + logic::app_equalizer_row_space(self.app_equalizer_mode(), layout, width)
             + logic::master_equalizer_row_space(self.master_equalizer_shown(master), width)
             + processing::line_space(equalizer.and_then(|target| self.processing_line(&target)))
     }
@@ -463,6 +469,12 @@ impl AudioModel {
         self.app_extra_shown()
             .filter(|(_, extra)| *extra == AppExtra::Equalizer)
             .map(|(app, _)| app)
+    }
+
+    /// The mode of the app equalizer row on screen; `None` without one.
+    fn app_equalizer_mode(&self) -> Option<EqMode> {
+        let app = self.app_equalizer_shown()?;
+        self.eq_mode(&EqTarget::App(row_key(app)))
     }
 
     /// The balance row is on screen: opened, and the device has a balance.
@@ -634,6 +646,8 @@ pub struct MixerSection {
     /// The target of the band sliders and the band whose slider is held down.
     eq_dragging: Option<(EqTarget, usize)>,
     _eq_events: Vec<Subscription>,
+    /// The graph of the open equalizer row, while that shows points.
+    eq_graph: Option<eq_row::EqGraph>,
     selected: Option<String>,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -715,6 +729,7 @@ impl MixerSection {
             eq_sliders,
             eq_dragging: None,
             _eq_events: eq_events,
+            eq_graph: None,
             master,
             device_levels: BTreeMap::new(),
             balance_slider,
@@ -1146,13 +1161,16 @@ impl MixerSection {
     }
 
     /// Changes `target`'s equalizer: a chip picked, one band moved (a following app turns to
-    /// its own "Custom"), or "Reset" (its custom curve to 0 dB).
+    /// its own "Custom"), "Reset" (its custom curve to 0 dB), or its own points set.
     pub(super) fn change_equalizer(
         &mut self,
         target: &EqTarget,
         change: EqChange,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(change, EqChange::Points(_)) {
+            self.forget_sent_points();
+        }
         let handle = self.model.read(cx).handle.clone();
         let result = match target {
             EqTarget::Master => match change {
@@ -1160,6 +1178,7 @@ impl MixerSection {
                 EqChange::Pick(EqChip::Default) => return,
                 EqChange::Band(band, db) => handle.set_master_equalizer_band(band, i64::from(db)),
                 EqChange::Reset => handle.set_master_equalizer_bands(&[0; BANDS]),
+                EqChange::Points(points) => handle.set_master_equalizer_points(points),
             },
             EqTarget::App(key) => {
                 let model = self.model.read(cx);
@@ -1176,17 +1195,20 @@ impl MixerSection {
                     EqChange::Pick(EqChip::Default) => handle.follow_master_equalizer(&id),
                     EqChange::Band(band, db) => handle.set_equalizer_band(&id, band, i64::from(db)),
                     EqChange::Reset => handle.set_equalizer_bands(&id, &[0; BANDS]),
+                    EqChange::Points(points) => handle.set_equalizer_points(&id, points),
                 }
             }
         };
         if let Err(error) = result {
             log::error!("{error}");
+            self.forget_sent_points();
         }
         self.model.update(cx, |model, cx| model.refresh(cx));
     }
 
-    /// The equalizer block of `target` (its chips, "Reset" and the band sliders, see
-    /// `equalizer_row`, then its state line) for a mixer `width` points wide; `None` where it has none.
+    /// The equalizer block of `target` (its switch where it has one, its chips, "Reset" and the
+    /// band sliders or the graph, see `equalizer_row`, then its state line) for a mixer `width`
+    /// points wide; `None` where it has none.
     pub(super) fn render_equalizer(
         &self,
         target: &EqTarget,
@@ -1194,6 +1216,13 @@ impl MixerSection {
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let shown = self.model.read(cx).equalizer_shown(target)?;
+        let switch = self.switch_mode(target, cx);
+        let mode = switch.unwrap_or_default();
+        let graph = self.eq_graph.as_ref().filter(|_| mode == EqMode::Points);
+        let body = graph.map_or_else(
+            || band_sliders(&self.eq_sliders, cx).into_any_element(),
+            |graph| graph.view.clone().into_any_element(),
+        );
         let (pick, reset) = (cx.entity(), cx.entity());
         let (pick_target, reset_target) = (target.clone(), target.clone());
         let id = match target {
@@ -1203,20 +1232,18 @@ impl MixerSection {
         Some(tracking_press(
             equalizer_row(
                 id,
-                &shown,
-                &self.eq_sliders,
+                (&shown, mode),
+                switch.map(|mode| self.render_eq_switch(target, mode, cx).into_any_element()),
+                body,
                 width,
                 move |chip, cx| {
-                    pick.update(cx, |this, cx| {
-                        this.change_equalizer(&pick_target, EqChange::Pick(chip), cx)
-                    })
+                    pick.update(cx, |this, cx| this.pick_eq_chip(&pick_target, chip, cx))
                 },
                 move |cx| {
                     reset.update(cx, |this, cx| {
                         this.change_equalizer(&reset_target, EqChange::Reset, cx)
                     })
                 },
-                cx,
             )
             // Last, so the chips and the sliders stay in place when it comes and goes.
             .children(
@@ -1520,6 +1547,7 @@ impl Render for MixerSection {
         self.sync_sliders(&apps, window, cx);
         self.sync_balance_sliders(window, cx);
         self.sync_eq_sliders(window, cx);
+        self.sync_eq_graph(window, cx);
         self.sync_master_sliders(window, cx);
         let strips = self.strips(cx);
         if strips {
@@ -1857,23 +1885,25 @@ pub(super) enum EqChange {
     /// A band (lowest first) to this many dB.
     Band(usize, i8),
     Reset,
+    /// These as the own points.
+    Points(EqPoints),
 }
 
-/// An equalizer row: the chips of `shown` (a click calls `on_pick`) and "Reset" (calls
-/// `on_reset`) on as many lines as a mixer `width` points wide needs (`logic::equalizer_lines`);
-/// under them a column per band with its value, its slider from `sliders` and its frequency.
+/// An equalizer row: the `switch` line, if any; the chips of `shown` in its mode (a click calls
+/// `on_pick`) and "Reset" (calls `on_reset`) on as many lines as a mixer `width` points wide
+/// needs (`logic::equalizer_lines`); under them `body`, the band sliders or the graph.
 fn equalizer_row(
     id: String,
-    shown: &EqShown,
-    sliders: &[Entity<SliderState>; BANDS],
+    (shown, mode): (&EqShown, EqMode),
+    switch: Option<gpui::AnyElement>,
+    body: gpui::AnyElement,
     width: f32,
     on_pick: impl Fn(EqChip, &mut App) + 'static,
     on_reset: impl Fn(&mut App) + 'static,
-    cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let on_pick = Rc::new(on_pick);
     let (_, per_line) = logic::equalizer_lines(shown.cells(), width);
-    let chips = shown.chips().into_iter().map(|(chip, on)| {
+    let chips = shown.chips(mode).into_iter().map(|(chip, on)| {
         let on_pick = on_pick.clone();
         let button = Button::new(SharedString::from(format!("eq-{}", chip.id())))
             .label(chip.label())
@@ -1887,7 +1917,8 @@ fn equalizer_row(
             })
             .on_click(move |_, _, cx| on_pick(chip, cx));
         // The cell owns the width: a button's flex basis grows by its border.
-        chip_cell().child(if on {
+        let cell = chip_cell().debug_selector(move || format!("eq-chip-{}", chip.id()));
+        cell.child(if on {
             button.primary()
         } else {
             button.outline()
@@ -1921,12 +1952,14 @@ fn equalizer_row(
         )
     });
     v_flex()
+        .debug_selector(|| "equalizer-row".into())
         .id(SharedString::from(id))
         .flex_none()
         .gap_1()
         .px_1()
+        .children(switch)
         .children(lines)
-        .child(band_sliders(sliders, cx))
+        .child(body)
 }
 
 /// The equalizer row's band columns, sharing the row's width: the value, the vertical slider

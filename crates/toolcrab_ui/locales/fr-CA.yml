@@ -1354,6 +1354,8 @@ audio:
     treble_boost: "Plus d’aigus"
     vocal: "Voix"
     custom: "Personnalisé"
+    mode: "Curseurs ou points"
+    sliders: "Curseurs"
     points: "Points"
     # Read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
     point: "Point %{number}, %{kind}, %{hz}, %{db}"

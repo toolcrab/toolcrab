@@ -1081,6 +1081,16 @@ impl Shared {
         self.as_here(setting).resolved(self.master_played())
     }
 
+    /// The points stored as the own ones of the app with this id text, playing or not.
+    pub fn kept_points(&self, app_id: &str) -> EqPoints {
+        let settings = lock(&self.settings);
+        settings
+            .get(app_id)
+            .copied()
+            .unwrap_or_default()
+            .equalizer_points
+    }
+
     /// The master equalizer as saved, whether or not it plays (`master_played`).
     pub fn master_equalizer(&self) -> EqSetting {
         *lock(&self.master_equalizer)

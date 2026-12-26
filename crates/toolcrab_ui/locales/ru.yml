@@ -1390,6 +1390,8 @@ audio:
     treble_boost: "Больше высоких"
     vocal: "Вокал"
     custom: "Свой"
+    mode: "Ползунки или точки"
+    sliders: "Ползунки"
     points: "Точки"
     # Read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
     point: "Точка %{number}, %{kind}, %{hz}, %{db}"

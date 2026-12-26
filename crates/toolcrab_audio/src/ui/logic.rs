@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use toolcrab_platform::equalizer::{BANDS, EqPreset, MAX_BAND_DB};
 
+use super::eq_mode::EqMode;
 use crate::service::{EqChoice, EqPoints, EqSetting};
 use toolcrab_platform::{BoostProblem, TapError};
 use toolcrab_ui::settings_page::setting_label;
@@ -806,7 +807,7 @@ pub fn toggle_extra(open: Option<ExtraRow>, clicked: ExtraRow) -> Option<ExtraRo
 
 /// Whose equalizer a row or a panel shows: the master (what every following app plays) or one
 /// app, by its row key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EqTarget {
     Master,
     App(String),
@@ -858,6 +859,8 @@ impl EqChip {
 pub struct EqShown {
     /// The target's own choice; `None` while an app follows the master.
     pub own: Option<EqChoice>,
+    /// The choice that plays: the own one, or the master's while an app follows it.
+    pub playing: EqChoice,
     /// The curve that plays, dB per band.
     pub bands: [i8; BANDS],
     /// The points that play; none under a preset or the custom curve.
@@ -871,6 +874,7 @@ impl EqShown {
     pub fn of_app(app: &AudioApp) -> Self {
         Self {
             own: app.equalizer_own,
+            playing: app.equalizer,
             bands: app.equalizer_bands,
             points: app.equalizer_points,
             follow_offered: true,
@@ -881,15 +885,27 @@ impl EqShown {
     pub fn of_master(master: EqSetting) -> Self {
         Self {
             own: Some(master.choice),
+            playing: master.choice,
             bands: master.bands(),
             points: master.playing_points(),
             follow_offered: false,
         }
     }
 
+    /// The chip of what the target chose; its own points have none by themselves.
+    pub fn picked(&self) -> EqChip {
+        self.own.map_or(EqChip::Default, EqChip::Choice)
+    }
+
     /// The chips in order ("Default" where offered, the presets, "Custom"), each with whether
-    /// it is selected: "Default" while following, else the own choice's.
-    pub fn chips(&self) -> Vec<(EqChip, bool)> {
+    /// it is selected: "Default" while following, else the own choice's. "Custom" stands for
+    /// the own curve of `mode`.
+    pub fn chips(&self, mode: EqMode) -> Vec<(EqChip, bool)> {
+        let picked = if self.own == Some(mode.own_choice()) {
+            EqChip::Choice(EqChoice::Custom)
+        } else {
+            self.picked()
+        };
         let choices = EqPreset::ALL
             .into_iter()
             .map(EqChoice::Preset)
@@ -899,13 +915,7 @@ impl EqShown {
             .then_some(EqChip::Default)
             .into_iter()
             .chain(choices)
-            .map(|chip| {
-                let selected = match chip {
-                    EqChip::Default => self.own.is_none(),
-                    EqChip::Choice(choice) => self.own == Some(choice),
-                };
-                (chip, selected)
-            })
+            .map(|chip| (chip, chip == picked))
             .collect()
     }
 
@@ -1004,14 +1014,19 @@ pub fn equalizer_row_height(cells: usize, width: f32) -> f32 {
     lines as f32 * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT
 }
 
+/// The own height of an equalizer row with the switch `Sliders | Points`, showing `mode`: the
+/// switch's line, then as `equalizer_row_height` with the sliders or the graph.
+pub fn switched_equalizer_row_height(mode: EqMode, cells: usize, width: f32) -> f32 {
+    BALANCE_ROW_HEIGHT + ROW_PART_GAP + equalizer_row_height(cells, width) - EQ_SLIDERS_HEIGHT
+        + mode.body_height()
+}
+
 /// The height an app's equalizer row adds to the list of rows in `layout` for a mixer
-/// `width` points wide (the row and the gap above it) while it is shown.
-pub fn app_equalizer_row_space(shown: bool, layout: RowLayout, width: f32) -> f32 {
-    if shown {
-        equalizer_row_height(APP_EQ_CELLS, width) + row_gap(layout)
-    } else {
-        0.0
-    }
+/// `width` points wide (the row and the gap above it) while it shows `mode`; `None`: no row.
+pub fn app_equalizer_row_space(mode: Option<EqMode>, layout: RowLayout, width: f32) -> f32 {
+    mode.map_or(0.0, |mode| {
+        switched_equalizer_row_height(mode, APP_EQ_CELLS, width) + row_gap(layout)
+    })
 }
 
 /// The height the master's equalizer row adds under the speakers row for a mixer `width`
@@ -2789,7 +2804,7 @@ mod tests {
     /// The selected chips of `shown`.
     fn selected(shown: EqShown) -> Vec<EqChip> {
         shown
-            .chips()
+            .chips(EqMode::Sliders)
             .into_iter()
             .filter(|(_, on)| *on)
             .map(|(chip, _)| chip)
@@ -2807,7 +2822,7 @@ mod tests {
         let following = EqShown::of_app(&plain);
         assert_eq!(
             following
-                .chips()
+                .chips(EqMode::Sliders)
                 .into_iter()
                 .map(|(chip, _)| chip)
                 .collect::<Vec<_>>(),
@@ -2843,7 +2858,7 @@ mod tests {
             let shown = EqShown::of_master(master);
             assert_eq!(
                 shown
-                    .chips()
+                    .chips(EqMode::Sliders)
                     .into_iter()
                     .map(|(chip, _)| chip)
                     .collect::<Vec<_>>(),
@@ -2865,17 +2880,20 @@ mod tests {
             "the choices; Default, the choices and Reset; the choices and Reset"
         );
         let app_shown = EqShown::of_app(&app("A", Some("a")));
-        assert_eq!(app_shown.cells(), app_shown.chips().len() + 1);
+        assert_eq!(
+            app_shown.cells(),
+            app_shown.chips(EqMode::Sliders).len() + 1
+        );
         assert_eq!(app_shown.cells(), APP_EQ_CELLS);
         let master = EqShown::of_master(EqSetting::default());
-        assert_eq!(master.cells(), master.chips().len() + 1);
+        assert_eq!(master.cells(), master.chips(EqMode::Sliders).len() + 1);
         assert_eq!(master.cells(), MASTER_EQ_CELLS);
     }
 
     #[test]
     fn choice_names_and_the_equalizer_tooltips() {
         let names: Vec<String> = EqShown::of_app(&app("A", Some("a")))
-            .chips()
+            .chips(EqMode::Sliders)
             .into_iter()
             .map(|(chip, _)| chip.label())
             .collect();
@@ -3087,27 +3105,28 @@ mod tests {
 
     #[test]
     fn an_equalizer_row_adds_its_lines_and_a_gap_only_while_shown() {
+        const SLIDERS: Option<EqMode> = Some(EqMode::Sliders);
         let sliders = EQ_SLIDERS_HEIGHT;
         assert_eq!(EQ_SLIDERS_HEIGHT, 152.0);
         let line = tokens::ICON_BUTTON + ROW_PART_GAP;
         for layout in [RowLayout::Narrow, RowLayout::Wide] {
             for width in [0.0, 332.0, 548.0, 600.0, f32::INFINITY] {
-                assert_eq!(app_equalizer_row_space(false, layout, width), 0.0);
+                assert_eq!(app_equalizer_row_space(None, layout, width), 0.0);
                 assert_eq!(master_equalizer_row_space(false, width), 0.0);
             }
             assert_eq!(
-                app_equalizer_row_space(true, layout, cells_width(11.0)),
-                app_balance_row_space(true, layout) + ROW_PART_GAP + sliders,
-                "one cell line is as tall as a balance row"
+                app_equalizer_row_space(SLIDERS, layout, cells_width(11.0)),
+                app_balance_row_space(true, layout) + ROW_PART_GAP + line + sliders,
+                "the switch and one cell line are each as tall as a balance row"
             );
             assert_eq!(
-                app_equalizer_row_space(true, layout, cells_width(11.0) - 0.5),
-                2.0 * line + sliders + row_gap(layout),
+                app_equalizer_row_space(SLIDERS, layout, cells_width(11.0) - 0.5),
+                3.0 * line + sliders + row_gap(layout),
                 "just under one line"
             );
             assert_eq!(
-                app_equalizer_row_space(true, layout, 548.0),
-                3.0 * line + sliders + row_gap(layout)
+                app_equalizer_row_space(SLIDERS, layout, 548.0),
+                4.0 * line + sliders + row_gap(layout)
             );
             for width in [
                 popover(MACOS_PANEL_WIDTH),
@@ -3115,14 +3134,14 @@ mod tests {
                 332.0,
             ] {
                 assert_eq!(
-                    app_equalizer_row_space(true, layout, width),
-                    4.0 * line + sliders + row_gap(layout),
+                    app_equalizer_row_space(SLIDERS, layout, width),
+                    5.0 * line + sliders + row_gap(layout),
                     "{width}"
                 );
             }
             assert_eq!(
-                app_equalizer_row_space(true, layout, 0.0),
-                11.0 * line + sliders + row_gap(layout),
+                app_equalizer_row_space(SLIDERS, layout, 0.0),
+                12.0 * line + sliders + row_gap(layout),
                 "one cell per line"
             );
         }
@@ -3156,21 +3175,21 @@ mod tests {
         let wide = row_layout(548.0);
         assert_eq!(wide, RowLayout::Wide);
         assert_eq!(
-            app_equalizer_row_space(true, wide, 548.0),
-            3.0 * 26.0 + 152.0 + 2.0
+            app_equalizer_row_space(SLIDERS, wide, 548.0),
+            4.0 * 26.0 + 152.0 + 2.0
         );
         let narrow = row_layout(332.0);
         assert_eq!(narrow, RowLayout::Narrow);
         assert_eq!(
-            app_equalizer_row_space(true, narrow, 332.0),
-            4.0 * 26.0 + 152.0 + NARROW_ROW_GAP
+            app_equalizer_row_space(SLIDERS, narrow, 332.0),
+            5.0 * 26.0 + 152.0 + NARROW_ROW_GAP
         );
         // At the layout threshold only the gap above the row changes.
         for width in [WIDE_ROW_MIN_WIDTH - 0.5, WIDE_ROW_MIN_WIDTH] {
             let layout = row_layout(width);
             assert_eq!(
-                app_equalizer_row_space(true, layout, width),
-                equalizer_row_height(APP_EQ_CELLS, width) + row_gap(layout),
+                app_equalizer_row_space(SLIDERS, layout, width),
+                line + equalizer_row_height(APP_EQ_CELLS, width) + row_gap(layout),
                 "{width}"
             );
         }
@@ -3184,6 +3203,56 @@ mod tests {
                     "{cells} at {width}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_graph_makes_the_row_higher_by_the_difference_to_the_sliders() {
+        use crate::ui::graph::GRAPH_HEIGHT;
+        for width in [0.0, 332.0, 548.0, 1200.0] {
+            for cells in [APP_EQ_CELLS, MASTER_EQ_CELLS] {
+                let row = |mode| switched_equalizer_row_height(mode, cells, width);
+                let switch = BALANCE_ROW_HEIGHT + ROW_PART_GAP;
+                assert_eq!(
+                    row(EqMode::Sliders),
+                    switch + equalizer_row_height(cells, width)
+                );
+                assert_eq!(
+                    row(EqMode::Points) - row(EqMode::Sliders),
+                    GRAPH_HEIGHT - EQ_SLIDERS_HEIGHT
+                );
+            }
+            for layout in [RowLayout::Narrow, RowLayout::Wide] {
+                assert_eq!(
+                    app_equalizer_row_space(Some(EqMode::Points), layout, width),
+                    switched_equalizer_row_height(EqMode::Points, APP_EQ_CELLS, width)
+                        + row_gap(layout)
+                );
+            }
+        }
+        assert_eq!(
+            app_equalizer_row_space(Some(EqMode::Points), RowLayout::Wide, 548.0),
+            4.0 * 26.0 + 176.0 + 2.0
+        );
+    }
+
+    #[test]
+    fn own_points_select_custom_in_the_graph_only() {
+        let points = EqSetting::default().with_choice(EqChoice::Points);
+        let custom = EqSetting::default().with_choice(EqChoice::Custom);
+        let on = |setting, mode| {
+            let chips = EqShown::of_master(setting).chips(mode).into_iter();
+            chips
+                .filter_map(|(chip, on)| on.then_some(chip))
+                .collect::<Vec<_>>()
+        };
+        let own = [EqChip::Choice(EqChoice::Custom)];
+        assert_eq!(on(points, EqMode::Points), own);
+        assert_eq!(on(points, EqMode::Sliders), []);
+        assert_eq!(on(custom, EqMode::Sliders), own);
+        let rock = EqSetting::default().with_choice(EqPreset::Rock);
+        for mode in EqMode::ALL {
+            assert_eq!(on(rock, mode), [EqChip::Choice(EqPreset::Rock.into())]);
         }
     }
 

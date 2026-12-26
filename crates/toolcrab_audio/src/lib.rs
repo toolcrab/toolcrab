@@ -497,6 +497,11 @@ impl AudioHandle {
             .map(|_| ())
     }
 
+    /// An app's own points as stored, also while something else plays; none for an unknown app.
+    pub fn kept_equalizer_points(&self, bundle_id: &str) -> EqPoints {
+        self.shared.kept_points(bundle_id)
+    }
+
     /// Whether this system offers an equalizer for one app.
     pub fn equalizer_offered(&self) -> bool {
         require_equalizer(&self.shared).is_ok()
@@ -1048,7 +1053,7 @@ pub(crate) mod tests {
     }
 
     impl FakeSource {
-        fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
+        pub(crate) fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
             // One delivery at a time, in the order the state changed.
             let callback = loop {
                 let mut state = self.0.lock().unwrap();
@@ -1225,7 +1230,9 @@ pub(crate) mod tests {
         }
 
         /// Live taps as (pids, equalizer generation, curve).
-        fn tap_equalizers(&self) -> Vec<(Vec<u32>, u32, toolcrab_platform::equalizer::EqCurve)> {
+        pub(crate) fn tap_equalizers(
+            &self,
+        ) -> Vec<(Vec<u32>, u32, toolcrab_platform::equalizer::EqCurve)> {
             let state = self.0.lock().unwrap();
             state
                 .taps
@@ -1237,7 +1244,7 @@ pub(crate) mod tests {
                 .collect()
         }
 
-        fn fail_taps(&self, error: Option<TapError>) {
+        pub(crate) fn fail_taps(&self, error: Option<TapError>) {
             self.0.lock().unwrap().fail_with = error;
         }
     }
@@ -1471,13 +1478,13 @@ pub(crate) mod tests {
     use crate::service::test_support::{owners, process};
 
     pub(crate) struct Setup {
-        registry: Registry,
-        source: FakeSource,
+        pub(crate) registry: Registry,
+        pub(crate) source: FakeSource,
         pub(crate) handle: AudioHandle,
-        dir: TempDir,
+        pub(crate) dir: TempDir,
     }
 
-    fn setup(name: &str) -> Setup {
+    pub(crate) fn setup(name: &str) -> Setup {
         setup_of(name, AudioFeature::default())
     }
 
@@ -1519,7 +1526,7 @@ pub(crate) mod tests {
     }
 
     /// Waits until the controller thread has caught up (10 s at most).
-    fn wait_until(what: &str, done: impl Fn() -> bool) {
+    pub(crate) fn wait_until(what: &str, done: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -1544,7 +1551,7 @@ pub(crate) mod tests {
     }
 
     /// Browser helpers 101 and 102, Music 200, a daemon 600, Zoom 520.
-    fn scene() -> Vec<AudioProcess> {
+    pub(crate) fn scene() -> Vec<AudioProcess> {
         vec![
             process(101, None, true),
             process(102, None, false),
@@ -3741,7 +3748,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn saved_file(dir: &TempDir) -> Option<Value> {
+    pub(crate) fn saved_file(dir: &TempDir) -> Option<Value> {
         let bytes = std::fs::read(dir.path().join("volumes.json")).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
@@ -4541,7 +4548,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn music(setup: &Setup) -> AudioApp {
+    pub(crate) fn music(setup: &Setup) -> AudioApp {
         setup
             .handle
             .apps()
