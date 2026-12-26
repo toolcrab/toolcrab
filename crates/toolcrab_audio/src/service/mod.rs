@@ -434,6 +434,9 @@ enum Message {
     SaveSoon,
     /// Lower other apps to this fraction of their own volume (`None`: bring them back).
     Duck(Option<f32>),
+    /// Answers once everything queued before it is handled; changes nothing.
+    #[cfg(test)]
+    Handled(mpsc::Sender<()>),
     Stop,
 }
 
@@ -1805,6 +1808,18 @@ impl Shared {
         true
     }
 
+    /// Returns once the controller has handled all it was asked before, without a re-plan of its
+    /// own (`planned` would hide a missing one).
+    #[cfg(test)]
+    pub(crate) fn handled(&self) {
+        let (reply, answer) = mpsc::channel();
+        let control = lock(&self.control).clone().expect("the controller runs");
+        control.send(Message::Handled(reply)).unwrap();
+        answer
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the controller answers");
+    }
+
     /// Re-plans the taps and returns once the controller has done it and all it was asked before.
     #[cfg(test)]
     pub(crate) fn planned(&self) -> Result<(), String> {
@@ -2407,6 +2422,10 @@ impl Controller {
                         );
                     }
                     self.shared.notify();
+                }
+                #[cfg(test)]
+                Message::Handled(reply) => {
+                    let _ = reply.send(());
                 }
                 Message::Stop => break,
             }

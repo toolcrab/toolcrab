@@ -1579,10 +1579,7 @@ pub(crate) mod tests {
 
     /// Waits until the controller thread has handled everything queued before this call.
     fn drained(setup: &Setup) {
-        let reads = || setup.source.0.lock().unwrap().balance_reads;
-        let before = reads();
-        setup.handle.refresh_balance();
-        wait_until("the controller thread", || reads() > before);
+        setup.handle.shared.handled();
     }
 
     fn wait_until_within(what: &str, limit: Duration, done: impl Fn() -> bool) {
@@ -2347,6 +2344,7 @@ pub(crate) mod tests {
 
         permit.send(()).unwrap();
         setup.source.0.lock().unwrap().balance_gate = None;
+        setup.handle.refresh_balance();
         drained(&setup);
         assert_eq!(balance_calls(&setup), [0.25, 0.8]);
         assert_eq!(
@@ -2371,6 +2369,7 @@ pub(crate) mod tests {
         );
         permit.send(()).unwrap();
         setup.source.0.lock().unwrap().balance_gate = None;
+        setup.handle.refresh_balance();
         drained(&setup);
         assert_eq!(setup.handle.output_balance(), Some(30));
     }
@@ -5690,8 +5689,7 @@ pub(crate) mod tests {
 
     const MUSIC: &str = "com.apple.Music";
 
-    /// Waits until the taps are planned for everything asked before this call. `drained` can
-    /// return earlier after a change of the default device: that reads the balance too.
+    /// Re-plans the taps and waits for it; `drained` only waits.
     fn planned(setup: &Setup) {
         setup.handle.shared.planned().unwrap();
     }
