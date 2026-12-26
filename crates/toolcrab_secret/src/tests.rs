@@ -1755,3 +1755,117 @@ fn an_empty_value_does_not_take_the_next_word() {
         assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
     }
 }
+
+#[test]
+fn a_value_that_is_code_is_no_password() {
+    for text in [
+        // Constants.
+        "showPassword: false",
+        "show_password=false",
+        "rememberPassword: true",
+        "nextPageToken: null",
+        "password=None",
+        "password=NULL",
+        "password: undefined,",
+        "password = nil",
+        "def f(token=None):",
+        "f(ready, token=true,x=1)",
+        "tool --show-password=false",
+        // Types.
+        "accessToken: string;",
+        "password: string; // the password",
+        "password: String,",
+        "var token: String?",
+        "fn login(password: &str)",
+        "def login(password: str)",
+        "password: number",
+        "int token = int",
+        "secret: bool,",
+        "secret: boolean;",
+        "pub token: Option<String>,",
+        "token: Option<&str>,",
+        "token: Optional[str]",
+        // The name of the key itself.
+        "this.accessToken = accessToken;",
+        "f(token=token, x=1)",
+        "f(x=1, token=token)",
+        "api_key = api_key",
+        // Calls.
+        "const accessToken = getToken();",
+        "token := getToken()",
+        "token = getToken()",
+        "token=getToken(a, b)",
+        "token=get(user1(2), 3) # on",
+        "let token = String::new();",
+        "let token = env::var(\"TOKEN\").unwrap();",
+        // Members.
+        "self.token = config.token",
+        "f(x=1, token=config.token)",
+        "f(g(token=getToken()))",
+        "const token = process.env.API_TOKEN;",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+}
+
+#[test]
+fn a_password_that_is_exactly_a_constant_a_type_or_its_own_name_is_given_up() {
+    for text in [
+        "password=true",
+        "password=false",
+        "password=null",
+        "password=string",
+        "password=password",
+        "password=correct.horse",
+        "password=hunter(two)",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+}
+
+#[test]
+fn a_value_that_only_resembles_code_is_a_password() {
+    for text in [
+        "password: hunter2",
+        "password=Tr0ub4dor&3",
+        "accessToken: \"eyJhbGciOi\"",
+        "token = abc123def456",
+        // More than the bare word.
+        "password=true1234",
+        "password: None1",
+        "password=true!",
+        "password=true,x9",
+        "api_key=string123",
+        "password=strings",
+        "password=password1",
+        "password=trueabc=1",
+        // A literal in quotes.
+        "password=\"true\"",
+        "password: \"string\"",
+        "password: \"password\"",
+        // Another name, or the same in other letters.
+        "POSTGRES_PASSWORD=password",
+        "password=Password",
+        "api-key=key",
+        // Neither calls nor members.
+        "password=hunter2(two)",
+        "password=P(ass)word",
+        "password=(abc)",
+        "password=abc)",
+        "password=abc(def",
+        "password=abc(def)9",
+        "password=.a.b",
+        "password=a..b",
+        "password=a.b.",
+        "password=a.b1",
+        "password=ab:cd.ef",
+        "password=hunter",
+        "password=correct.horse.battery.staple",
+        // A flag takes text, not code.
+        "tool --password=correct.horse",
+        "tool --token=token",
+        "tool --password=string",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+}

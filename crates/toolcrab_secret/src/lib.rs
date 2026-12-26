@@ -70,6 +70,25 @@ const CREDENTIAL_WORDS: &[&str] = &[
 /// What a `key` must be to count: `api_key` or `privateKey`, but not `sort_key` or `public_key`.
 const SECRET_KEY_KINDS: &[&str] = &["api", "access", "secret", "private", "client", "auth"];
 
+/// Unquoted values that say "on", "off" or "nothing", in any case.
+const CONSTANTS: &[&str] = &["none", "null", "nil", "undefined", "true", "false"];
+
+/// The types a password or a token commonly has in code.
+const TYPE_WORDS: &[&str] = &[
+    "string",
+    "String",
+    "String?",
+    "str",
+    "&str",
+    "number",
+    "int",
+    "bool",
+    "boolean",
+    "Option<String>",
+    "Option<&str>",
+    "Optional[str]",
+];
+
 const QUOTES: [char; 2] = ['"', '\''];
 
 /// 10^8 guesses: what zxcvbn charges for 8 random characters, and its own "score 3" boundary.
@@ -217,7 +236,10 @@ fn has_credential_assignment(line: &str) -> bool {
                 .next()
                 .unwrap_or_default();
             let is_in_link = argument.contains("://");
-            if is_empty_before_space(separator, rest, is_in_link || argument.starts_with("--")) {
+            let is_argument = is_in_link || argument.starts_with("--");
+            if is_empty_before_space(separator, rest, is_argument)
+                || is_no_password(name, rest, is_argument)
+            {
                 return false;
             }
             let last = rest.trim().trim_matches(|c: char| "\"',;".contains(c));
@@ -271,7 +293,7 @@ fn is_value_before_more(separator: &str, rest: &str) -> bool {
         .trim()
         .trim_matches(QUOTES)
         .trim_end_matches(|c| ".:!?…)`".contains(c));
-    let is_constant = ["none", "null", "nil", "undefined", "true", "false"]
+    let is_constant = CONSTANTS
         .iter()
         .any(|constant| plain.eq_ignore_ascii_case(constant));
     if is_expression || is_constant || is_placeholder(plain) {
@@ -290,6 +312,75 @@ fn is_value_before_more(separator: &str, rest: &str) -> bool {
         return !is_prose || comment.is_empty() || comment.starts_with(char::is_whitespace);
     }
     !is_prose && (after.is_empty() || starts_with_pair(after, quoted.is_some()))
+}
+
+/// Whether the value `rest` starts with cannot be a password. A password that is exactly `true`,
+/// `string` or the name of its own key is given up. An `argument` (a flag or a link) holds plain
+/// text, so only a constant is excluded there.
+fn is_no_password(name: &str, rest: &str, is_argument: bool) -> bool {
+    let text = rest.trim_start();
+    let is_constant = CONSTANTS.iter().any(|constant| {
+        text.split_at_checked(constant.len())
+            .is_some_and(|(word, after)| word.eq_ignore_ascii_case(constant) && is_value_end(after))
+    });
+    is_constant || (!is_argument && is_code(name, text))
+}
+
+/// Whether `text` starts with a type, the name of the key itself (`token=token`), a call or a
+/// member (`config.token`).
+fn is_code(name: &str, text: &str) -> bool {
+    let key = name
+        .rsplit(|c: char| !(c.is_alphanumeric() || "_-".contains(c)))
+        .next()
+        .unwrap_or_default();
+    TYPE_WORDS
+        .iter()
+        .chain([&key])
+        .any(|word| text.strip_prefix(word).is_some_and(is_value_end))
+        || is_call_or_member(text)
+}
+
+/// `getToken(a, b)`, `env.get("X").trim()`, `this.token`, `process.env.TOKEN`. Names with a digit
+/// do not count, nor do four words joined by dots: both are likely passwords.
+fn is_call_or_member(text: &str) -> bool {
+    let mut depth = 0_usize;
+    let end = text
+        .find(|c: char| {
+            match c {
+                '(' => depth += 1,
+                ')' if depth > 0 => depth -= 1,
+                _ => return depth == 0 && !(c.is_alphabetic() || "_.:".contains(c)),
+            }
+            false
+        })
+        .unwrap_or(text.len());
+    let (code, after) = text.split_at(end);
+    let is_name = |name: &str| !name.is_empty() && !name.contains(':');
+    let is_code = match code.split_once('(') {
+        // `P(ass)word` is no call.
+        Some((function, arguments)) => {
+            depth == 0
+                && function
+                    .split("::")
+                    .flat_map(|path| path.split('.'))
+                    .all(is_name)
+                && !arguments
+                    .split(')')
+                    .skip(1)
+                    .any(|next| next.starts_with(char::is_alphabetic))
+        }
+        None => (2..=3).contains(&code.split('.').count()) && code.split('.').all(is_name),
+    };
+    is_code && is_value_end(after)
+}
+
+/// Whether a value is over where `after` starts: at the end of the line, a space, or closing
+/// punctuation with nothing or the next pair behind it. `password=true,x9` goes on.
+fn is_value_end(after: &str) -> bool {
+    let next = after.trim_start_matches(|c: char| ")]}>\"'`,;:&".contains(c));
+    next.is_empty()
+        || next.starts_with(char::is_whitespace)
+        || (next.len() < after.len() && starts_with_pair(next, true))
 }
 
 /// The text between the quote `text` starts with and the next one, and what follows it.
