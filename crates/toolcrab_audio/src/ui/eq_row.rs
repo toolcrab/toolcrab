@@ -2097,6 +2097,14 @@ mod tests {
             self.cx.update(|window, cx| window.focus_next(cx));
             self.draw();
         }
+
+        /// Shows `set` in the graph whatever was done there a moment ago.
+        fn put_back(&mut self, of: &str, set: EqPoints) {
+            self.section
+                .update(self.cx, |section, _| section.forget_sent_points());
+            self.set_strip_points(of, set);
+            assert_eq!(self.graph(), Some(set.curve()));
+        }
     }
 
     #[gpui::test]
@@ -2143,6 +2151,92 @@ mod tests {
             shown.draw();
             shown.press("backspace");
             assert_eq!(music(&shown.setup).volume, 100, "{place}: the mixer's key");
+        }
+    }
+
+    /// The volume and the mute of every app.
+    fn sound(setup: &Setup) -> Vec<(u16, bool)> {
+        let apps = setup.handle.apps();
+        apps.iter().map(|app| (app.volume, app.muted)).collect()
+    }
+
+    #[gpui::test]
+    fn no_volume_key_of_the_mixer_works_inside_an_equalizer(cx: &mut TestAppContext) {
+        const ARROWS: [&str; 4] = ["left", "right", "shift-left", "shift-right"];
+        const STRIP_ARROWS: [&str; 4] = ["down", "up", "shift-down", "shift-up"];
+        for place in PLACES {
+            let before = points(&[(1000.0, 3.0)]);
+            let (mut shown, of) = Shown::at_place("au-eq-volume-keys", place, before, cx);
+            let arrows = if place == "strip" {
+                STRIP_ARROWS
+            } else {
+                ARROWS
+            };
+            let keys = || ["m", "r", "backspace"].into_iter().chain(arrows);
+            let heard = sound(&shown.setup);
+            assert_eq!(music(&shown.setup).volume, 40, "{place}");
+
+            for key in keys() {
+                let at = format!("{place}, {key}");
+                shown.put_back(of, before);
+                shown.pick(0);
+                shown.press(key);
+                assert_eq!(sound(&shown.setup), heard, "{at} on a point");
+                let moved = shown.choice(of).1 != before;
+                assert_eq!(moved, !["m", "r"].contains(&key), "{at}: the point's own");
+
+                shown.put_back(of, before);
+                shown.pick(0);
+                shown.press("enter");
+                shown.press(key);
+                assert_eq!(sound(&shown.setup), heard, "{at} on a kind button");
+                assert_eq!(shown.choice(of).1, before, "{at} on a kind button");
+                shown.press("escape");
+                shown.press("up");
+                assert_ne!(shown.choice(of).1, before, "{at}: the focus was there");
+            }
+
+            // The chip before "Custom", which stays when the sliders take the place of the graph.
+            shown.put_back(of, before);
+            shown.pick(0);
+            for _ in 0..3 {
+                shown.cx.update(|window, cx| window.focus_prev(cx));
+            }
+            shown.section.update(shown.cx, |section, cx| {
+                let target = section.eq_target(cx).expect("an equalizer");
+                section.switch_eq_mode(&target, EqMode::Sliders, cx);
+            });
+            shown.sync();
+            assert_eq!(shown.graph(), None, "{place}");
+            let choice = shown.choice(of).0;
+            for key in keys() {
+                shown.press(key);
+                assert_eq!(sound(&shown.setup), heard, "{place}, {key}: Sliders");
+            }
+            shown.press("space");
+            assert_ne!(
+                shown.choice(of).0,
+                choice,
+                "{place}: the focus was on a chip"
+            );
+
+            for key in keys() {
+                shown.setup.handle.set_volume(MUSIC, 40).unwrap();
+                shown.sync();
+                shown.section.update_in(shown.cx, |section, window, cx| {
+                    window.focus(&section.focus, cx)
+                });
+                shown.draw();
+                shown.press(key);
+                assert_ne!(
+                    sound(&shown.setup),
+                    heard,
+                    "{place}, {key}: the mixer's key"
+                );
+                if key == "m" {
+                    shown.press(key);
+                }
+            }
         }
     }
 

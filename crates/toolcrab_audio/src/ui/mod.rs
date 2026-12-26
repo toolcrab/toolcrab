@@ -108,28 +108,43 @@ pub fn init(cx: &mut App) {
 fn key_bindings() -> Vec<KeyBinding> {
     let context = Some(CONTEXT);
     let (rows, strips) = (Some(IN_ROWS), Some(IN_STRIPS));
-    vec![
+    let mut keys = vec![
         KeyBinding::new("up", SelectPrevious, rows),
         KeyBinding::new("down", SelectNext, rows),
-        KeyBinding::new("left", VolumeDown, rows),
-        KeyBinding::new("right", VolumeUp, rows),
-        KeyBinding::new("shift-left", VolumeDownFine, rows),
-        KeyBinding::new("shift-right", VolumeUpFine, rows),
         KeyBinding::new("left", SelectPrevious, strips),
         KeyBinding::new("right", SelectNext, strips),
-        KeyBinding::new("down", VolumeDown, strips),
-        KeyBinding::new("up", VolumeUp, strips),
-        KeyBinding::new("shift-down", VolumeDownFine, strips),
-        KeyBinding::new("shift-up", VolumeUpFine, strips),
-        KeyBinding::new("m", ToggleMute, context),
-        KeyBinding::new("r", ResetVolume, context),
-        KeyBinding::new("backspace", ResetVolume, context),
-        // There it removes points; a missed or repeated press must not reach the volume.
-        KeyBinding::new("backspace", gpui::NoAction, Some(EQUALIZER_CONTEXT)),
         KeyBinding::new("alt-shift-up", MoveRowUp, context),
         KeyBinding::new("alt-shift-down", MoveRowDown, context),
         KeyBinding::new("alt-shift-left", MoveRowUp, strips),
         KeyBinding::new("alt-shift-right", MoveRowDown, strips),
+    ];
+    keys.extend(
+        [
+            volume_key("left", VolumeDown, IN_ROWS),
+            volume_key("right", VolumeUp, IN_ROWS),
+            volume_key("shift-left", VolumeDownFine, IN_ROWS),
+            volume_key("shift-right", VolumeUpFine, IN_ROWS),
+            volume_key("down", VolumeDown, IN_STRIPS),
+            volume_key("up", VolumeUp, IN_STRIPS),
+            volume_key("shift-down", VolumeDownFine, IN_STRIPS),
+            volume_key("shift-up", VolumeUpFine, IN_STRIPS),
+            volume_key("m", ToggleMute, CONTEXT),
+            volume_key("r", ResetVolume, CONTEXT),
+            volume_key("backspace", ResetVolume, CONTEXT),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    keys
+}
+
+/// A key that changes the selected app's volume or mute where `within` holds, but not inside an
+/// equalizer: there the user works on the curve, and a missed key must not change the sound.
+fn volume_key(keys: &'static str, action: impl gpui::Action, within: &str) -> [KeyBinding; 2] {
+    let in_equalizer = format!("({within}) > {EQUALIZER_CONTEXT}");
+    [
+        KeyBinding::new(keys, action, Some(within)),
+        KeyBinding::new(keys, gpui::NoAction, Some(&in_equalizer)),
     ]
 }
 
