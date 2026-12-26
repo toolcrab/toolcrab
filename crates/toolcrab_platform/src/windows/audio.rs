@@ -953,7 +953,7 @@ struct Hold {
     boost: Option<Boost>,
     /// After a boost failed or ended by itself: when it may be tried again.
     boost_retry_at: Option<Instant>,
-    /// Why that boost failed or ended; the meter shows it while a boost is wanted and not running.
+    /// Why that boost failed or ended; the meter shows it while `session_model::shown_boost_problem`.
     boost_problem: Option<BoostProblem>,
     /// The output id the tap sends its apps to (`None`: they play where they play).
     routed: Option<String>,
@@ -2067,6 +2067,7 @@ impl State {
             };
             hold.meter.set_boost_problem(sessions::shown_boost_problem(
                 hold.wants_boost(self.can_boost),
+                hold.last_played.may_run(now),
                 hold.boost.is_some(),
                 hold.boost_problem,
             ));

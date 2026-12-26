@@ -833,13 +833,15 @@ pub fn boost_retry(error: &TapError) -> Duration {
 }
 
 /// What a hold's meter shows about its boost: nothing unless a boost is `wanted` (`boosted`) and
-/// not `running`; then the last failure (`failed`).
+/// not `running`; then the last failure (`failed`). Nothing either while the app's streams may
+/// not run (`LastPlayed::may_run`), as the boost is not tried again before the app plays.
 pub fn shown_boost_problem(
     wanted: bool,
+    streams_run: bool,
     running: bool,
     failed: Option<BoostProblem>,
 ) -> Option<BoostProblem> {
-    failed.filter(|_| wanted && !running)
+    failed.filter(|_| wanted && streams_run && !running)
 }
 
 /// The one endpoint all of `endpoints` are on; `None` when there are none or more than one.
@@ -950,6 +952,11 @@ impl LastPlayed {
         if playing.into_iter().any(|playing| playing) {
             self.0 = Some(now);
         }
+        self.may_run(now)
+    }
+
+    /// The same at `now`, from when the app was last seen playing.
+    pub fn may_run(&self, now: Instant) -> bool {
         self.0
             .is_some_and(|at| now.saturating_duration_since(at) < IDLE_HOLD)
     }
@@ -2709,18 +2716,78 @@ mod tests {
     #[test]
     fn a_boost_problem_shows_only_while_a_wanted_boost_does_not_run() {
         let helper = Some(BoostProblem::Helper);
-        assert_eq!(shown_boost_problem(true, false, helper), helper);
+        assert_eq!(shown_boost_problem(true, true, false, helper), helper);
         assert_eq!(
-            shown_boost_problem(true, true, helper),
+            shown_boost_problem(true, true, true, helper),
             None,
             "retry worked"
         );
         assert_eq!(
-            shown_boost_problem(false, false, helper),
+            shown_boost_problem(false, true, false, helper),
             None,
             "at most 100 %"
         );
-        assert_eq!(shown_boost_problem(true, false, None), None, "starting");
+        assert_eq!(
+            shown_boost_problem(true, true, false, None),
+            None,
+            "starting"
+        );
+        for (wanted, running) in [(true, false), (true, true), (false, false)] {
+            assert_eq!(
+                shown_boost_problem(wanted, false, running, helper),
+                None,
+                "at rest"
+            );
+        }
+    }
+
+    /// What the meter shows at each (ms, whether the app plays, the last failure) of an app
+    /// above 100 % without a running boost.
+    fn shown<const N: usize>(
+        looks: [(u64, bool, Option<BoostProblem>); N],
+    ) -> [Option<BoostProblem>; N] {
+        let start = Instant::now();
+        let mut last = LastPlayed::default();
+        looks.map(|(ms, plays, failed)| {
+            let now = start + Duration::from_millis(ms);
+            last.streams_run([plays], now);
+            shown_boost_problem(true, last.may_run(now), false, failed)
+        })
+    }
+
+    #[test]
+    fn a_boost_problem_goes_when_the_app_rests_and_is_back_when_the_boost_fails_again() {
+        let hold = IDLE_HOLD.as_millis() as u64;
+        let capture = Some(BoostProblem::CaptureFailed);
+        let helper = Some(BoostProblem::Helper);
+        assert_eq!(
+            shown([
+                (0, true, None),
+                (hold / 2, false, capture),
+                (hold - 1, false, capture),
+                (hold, false, capture),
+                (hold + 1, false, capture),
+                (9 * hold, false, capture),
+                (9 * hold + 20, true, helper),
+                (9 * hold + 40, true, None),
+            ]),
+            [None, capture, capture, None, None, None, helper, None],
+            "failed during the pause; the next try fails for another reason, then works"
+        );
+        assert_eq!(
+            shown([
+                (0, true, capture),
+                (hold - 1, false, capture),
+                (hold, false, capture)
+            ]),
+            [capture, capture, None],
+            "failed while it played"
+        );
+        assert_eq!(
+            shown([(0, false, None), (20, false, capture), (40, true, capture)]),
+            [None, None, capture],
+            "failed at rest, before it ever played"
+        );
     }
 
     #[test]
