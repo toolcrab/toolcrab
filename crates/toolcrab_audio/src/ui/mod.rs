@@ -106,41 +106,36 @@ pub fn init(cx: &mut App) {
 
 /// The mixer's keys. Rows go up and down and their volume left and right; strips the other way.
 fn key_bindings() -> Vec<KeyBinding> {
-    let context = Some(CONTEXT);
-    let (rows, strips) = (Some(IN_ROWS), Some(IN_STRIPS));
-    let mut keys = vec![
-        KeyBinding::new("up", SelectPrevious, rows),
-        KeyBinding::new("down", SelectNext, rows),
-        KeyBinding::new("left", SelectPrevious, strips),
-        KeyBinding::new("right", SelectNext, strips),
-        KeyBinding::new("alt-shift-up", MoveRowUp, context),
-        KeyBinding::new("alt-shift-down", MoveRowDown, context),
-        KeyBinding::new("alt-shift-left", MoveRowUp, strips),
-        KeyBinding::new("alt-shift-right", MoveRowDown, strips),
-    ];
-    keys.extend(
-        [
-            volume_key("left", VolumeDown, IN_ROWS),
-            volume_key("right", VolumeUp, IN_ROWS),
-            volume_key("shift-left", VolumeDownFine, IN_ROWS),
-            volume_key("shift-right", VolumeUpFine, IN_ROWS),
-            volume_key("down", VolumeDown, IN_STRIPS),
-            volume_key("up", VolumeUp, IN_STRIPS),
-            volume_key("shift-down", VolumeDownFine, IN_STRIPS),
-            volume_key("shift-up", VolumeUpFine, IN_STRIPS),
-            volume_key("m", ToggleMute, CONTEXT),
-            volume_key("r", ResetVolume, CONTEXT),
-            volume_key("backspace", ResetVolume, CONTEXT),
-        ]
-        .into_iter()
-        .flatten(),
-    );
-    keys
+    [
+        mixer_key("up", SelectPrevious, IN_ROWS),
+        mixer_key("down", SelectNext, IN_ROWS),
+        mixer_key("left", SelectPrevious, IN_STRIPS),
+        mixer_key("right", SelectNext, IN_STRIPS),
+        mixer_key("alt-shift-up", MoveRowUp, CONTEXT),
+        mixer_key("alt-shift-down", MoveRowDown, CONTEXT),
+        mixer_key("alt-shift-left", MoveRowUp, IN_STRIPS),
+        mixer_key("alt-shift-right", MoveRowDown, IN_STRIPS),
+        mixer_key("left", VolumeDown, IN_ROWS),
+        mixer_key("right", VolumeUp, IN_ROWS),
+        mixer_key("shift-left", VolumeDownFine, IN_ROWS),
+        mixer_key("shift-right", VolumeUpFine, IN_ROWS),
+        mixer_key("down", VolumeDown, IN_STRIPS),
+        mixer_key("up", VolumeUp, IN_STRIPS),
+        mixer_key("shift-down", VolumeDownFine, IN_STRIPS),
+        mixer_key("shift-up", VolumeUpFine, IN_STRIPS),
+        mixer_key("m", ToggleMute, CONTEXT),
+        mixer_key("r", ResetVolume, CONTEXT),
+        mixer_key("backspace", ResetVolume, CONTEXT),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
-/// A key that changes the selected app's volume or mute where `within` holds, but not inside an
-/// equalizer: there the user works on the curve, and a missed key must not change the sound.
-fn volume_key(keys: &'static str, action: impl gpui::Action, within: &str) -> [KeyBinding; 2] {
+/// A key that acts on the selected app or selects another one where `within` holds, but not
+/// inside an equalizer: there the user works on the curve, and a missed key must not change the
+/// sound, move the app or put another app's equalizer under the focus.
+fn mixer_key(keys: &'static str, action: impl gpui::Action, within: &str) -> [KeyBinding; 2] {
     let in_equalizer = format!("({within}) > {EQUALIZER_CONTEXT}");
     [
         KeyBinding::new(keys, action, Some(within)),

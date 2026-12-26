@@ -2353,6 +2353,109 @@ mod tests {
         }
     }
 
+    impl Shown<'_> {
+        /// The selected row, the selected strip and the mixer's order.
+        fn arranged(&mut self) -> (Option<String>, Option<String>, Vec<String>) {
+            let strip = self.selected();
+            self.section.read_with(self.cx, |section, _| {
+                (section.selected.clone(), strip, section.order.clone())
+            })
+        }
+
+        /// Selects Music with one app before it and the browser after it.
+        fn arrange(&mut self) {
+            let (_, _, mut order) = self.arranged();
+            order.retain(|key| key != MUSIC && key != BROWSER);
+            assert!(!order.is_empty(), "an app on each side");
+            order.splice(1..1, [MUSIC.into(), BROWSER.into()]);
+            self.model
+                .update(self.cx, |model, cx| model.reorder(&order, cx));
+            self.select(Some(MUSIC));
+            self.section.update(self.cx, |section, cx| {
+                section.selected = Some(MUSIC.into());
+                cx.notify();
+            });
+            self.draw();
+            assert_eq!(self.arranged().2, order);
+        }
+
+        fn focused(&mut self) -> Option<gpui::FocusHandle> {
+            self.cx.update(|window, cx| window.focused(cx))
+        }
+    }
+
+    #[gpui::test]
+    fn no_key_selects_or_moves_an_app_inside_an_equalizer(cx: &mut TestAppContext) {
+        const MOVES: [&str; 2] = ["alt-shift-up", "alt-shift-down"];
+        const IN_ROWS: [&str; 2] = ["up", "down"];
+        const IN_STRIPS: [&str; 4] = ["left", "right", "alt-shift-left", "alt-shift-right"];
+        for place in PLACES {
+            let before = points(&[(1000.0, 3.0)]);
+            let (mut shown, of) = Shown::at_place("au-eq-select-keys", place, before, cx);
+            shown.arrange();
+            if place == "strip" {
+                assert_eq!(shown.selected().as_deref(), Some(MUSIC));
+            }
+            let strips = place == "strip";
+            let own: &[&str] = if strips { &IN_STRIPS } else { &IN_ROWS };
+            let keys = || MOVES.iter().chain(own).copied();
+            let arranged = shown.arranged();
+
+            // Tab stops from the point: the chip, the point, "Add point", a kind button.
+            for (stop, steps) in [("chip", -3), ("point", 0), ("add", 1), ("kind", 3)] {
+                for key in keys() {
+                    let at = format!("{place}, {key} on {stop}");
+                    shown.put_back(of, before);
+                    shown.pick(0);
+                    for _ in 0..i32::abs(steps) {
+                        shown.cx.update(|window, cx| match steps {
+                            ..0 => window.focus_prev(cx),
+                            _ => window.focus_next(cx),
+                        });
+                        shown.draw();
+                    }
+                    let focus = shown.focused();
+                    shown.press(key);
+                    assert_eq!(shown.arranged(), arranged, "{at}");
+                    assert_eq!(shown.focused(), focus, "{at}: the focus");
+                    let moved = shown.choice(of).1 != before;
+                    let points_own = stop == "point" && own[..2].contains(&key);
+                    assert_eq!(moved, points_own, "{at}: only a point's own arrow");
+                }
+                // A key of its own shows where the focus was.
+                let set = shown.choice(of);
+                match stop {
+                    "chip" => shown.press("space"),
+                    "point" => shown.press("delete"),
+                    "add" => shown.press("space"),
+                    _ => {
+                        shown.tab();
+                        shown.press("space");
+                    }
+                }
+                assert_ne!(shown.choice(of), set, "{place}: the focus was on {stop}");
+            }
+
+            for key in keys() {
+                shown.arrange();
+                shown.section.update_in(shown.cx, |section, window, cx| {
+                    window.focus(&section.focus, cx)
+                });
+                shown.draw();
+                shown.press(key);
+                let (row, strip, order) = shown.arranged();
+                let at = format!("{place}, {key}: the mixer's key");
+                if key.starts_with("alt") {
+                    assert_ne!(order, arranged.2, "{at}");
+                } else {
+                    assert_eq!(order, arranged.2, "{at}");
+                    let selected = if strips { strip } else { row };
+                    assert_ne!(selected.as_deref(), Some(MUSIC), "{at}");
+                }
+            }
+        }
+    }
+
     #[gpui::test]
     fn enter_reaches_the_controls_of_each_point_and_escape_goes_back(cx: &mut TestAppContext) {
         for place in PLACES {
