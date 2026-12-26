@@ -63,7 +63,8 @@ use super::audio_model::{
 };
 use super::imaging::Com;
 use super::session_model::{
-    self as sessions, AppDevice, ChangedApps, HeldLevel, Hush, Ledger, Original, Playing, Written,
+    self as sessions, AppDevice, ChangedApps, HeldLevel, Hush, LastPlayed, Ledger, Original,
+    Playing, Written,
 };
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
@@ -952,6 +953,8 @@ struct Hold {
     moved_at: Option<Instant>,
     /// Since when its apps' sound may be moving between devices (`session_model::MOVE_SETTLE`).
     unsettled: Option<Instant>,
+    /// When its apps last played: its boost and captures run only until a while after that.
+    last_played: LastPlayed,
     /// The captures that only feed the spectrum while not boosted.
     sampling: Option<Sampling>,
     /// When those last failed to start.
@@ -1592,6 +1595,19 @@ impl State {
         )
     }
 
+    /// Whether the streams of hold `id`'s apps may run at `now` (`session_model::LastPlayed`).
+    fn streams_run(&mut self, id: u64, now: Instant) -> bool {
+        let Some(hold) = self.holds.get_mut(&id) else {
+            return false;
+        };
+        let playing = self
+            .sessions
+            .values()
+            .filter(|session| hold.pids.contains(&session.pid))
+            .map(Session::playing);
+        hold.last_played.streams_run(playing, now)
+    }
+
     /// Takes the pending hushes before the sessions are read and their volumes applied again.
     fn take_hush(&mut self) {
         let taken = audio_boost::take_hush(self.holds.values().map(|hold| &*hold.hush));
@@ -1634,7 +1650,8 @@ impl State {
 
     /// Brings hold `id`'s sessions and boost in line with its gain, balance and equalizer (a
     /// running boost follows a new curve by itself); `force` writes the volumes even when they
-    /// did not change (one may have been changed from outside).
+    /// did not change (one may have been changed from outside). An app that plays nothing has no
+    /// boost (`streams_run`) and waits at the volume it has without one.
     fn apply(&mut self, id: u64, now: Instant, force: bool) {
         let Some(hold) = self.holds.get(&id) else {
             return;
@@ -1650,6 +1667,7 @@ impl State {
             }
             return;
         }
+        let streams_run = self.streams_run(id, now);
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
@@ -1662,7 +1680,7 @@ impl State {
             .as_ref()
             .is_some_and(|boost| boost.links.iter().any(|link| !link.alive()));
         // As far as known without a plan; a dead boost is always due.
-        let want = hold.wants_boost(self.can_boost);
+        let want = streams_run && hold.wants_boost(self.can_boost);
         let state = (
             gain,
             balance,
@@ -1680,7 +1698,7 @@ impl State {
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
-        let want = hold.wants_boost(self.can_boost);
+        let want = streams_run && hold.wants_boost(self.can_boost);
         // The sessions or the processes changed since the boost started: it may no longer
         // capture what it should, or play where it should.
         let replan = match &hold.boost {
@@ -1953,6 +1971,14 @@ impl State {
     /// Runs or stops hold `id`'s captures for the spectrum while it is not boosted (a boost's
     /// captures keep the samples then).
     fn sample(&mut self, id: u64, now: Instant) {
+        let asked = self
+            .holds
+            .get(&id)
+            .is_some_and(|hold| hold.sampling.is_some() || hold.meter.samples_until().is_some());
+        if !asked {
+            return;
+        }
+        let streams_run = self.streams_run(id, now);
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
@@ -1963,7 +1989,7 @@ impl State {
             .sampling
             .as_ref()
             .is_some_and(|sampling| sampling.links.iter().all(Link::alive));
-        let playing = self
+        let listed = self
             .sessions
             .values()
             .any(|session| hold.pids.contains(&session.pid));
@@ -1971,7 +1997,7 @@ impl State {
             running,
             hold.meter.samples_until(),
             now,
-            self.can_boost && playing,
+            self.can_boost && listed && streams_run,
             hold.sampling_failed,
         );
         if running == wanted {
@@ -2114,6 +2140,7 @@ impl State {
                 routed: None,
                 moved_at: None,
                 unsettled: None,
+                last_played: LastPlayed::default(),
                 sampling: None,
                 sampling_failed: None,
             },

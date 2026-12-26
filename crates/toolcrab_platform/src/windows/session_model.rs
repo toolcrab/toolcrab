@@ -1,7 +1,7 @@
 //! The plain parts of per-app volume on Windows: the session volume a gain asks for, the factor
 //! a boosted app's captured sound is played back with, the processes a process loopback must
-//! capture, when a capture runs only for the spectrum, where a boost plays and when it is tried
-//! again, when an app sent to another device gets its own device back, and the list of
+//! capture, when a capture runs only for the spectrum, when an app that plays nothing has no
+//! streams (`LastPlayed`), where a boost plays and when it is tried again, when an app sent to another device gets its own device back, and the list of
 //! changed sessions and routed apps kept for a crash. Plain Rust, so it builds and is
 //! tested on every OS; `audio` and `audio_boost` talk to Core Audio.
 //!
@@ -894,6 +894,28 @@ pub fn lowers(
     !hushed && (first.is_some_and(|first| now >= first.saturating_add(lead)) || waited >= most)
 }
 
+/// How long an app may play nothing before its streams stop: longer than the pause between two
+/// tracks, and well below the shortest time after which Windows sleeps (one minute).
+pub const IDLE_HOLD: Duration = Duration::from_secs(10);
+
+/// When an app was last seen playing. Its capture and playback run only from then until
+/// `IDLE_HOLD` later, as Windows does not go to sleep by itself while one of them runs, silent
+/// or not.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LastPlayed(Option<Instant>);
+
+impl LastPlayed {
+    /// Whether the app's streams may run at `now`; `playing`: whether each of its sessions
+    /// plays now.
+    pub fn streams_run(&mut self, playing: impl IntoIterator<Item = bool>, now: Instant) -> bool {
+        if playing.into_iter().any(|playing| playing) {
+            self.0 = Some(now);
+        }
+        self.0
+            .is_some_and(|at| now.saturating_duration_since(at) < IDLE_HOLD)
+    }
+}
+
 /// How long a capture for the spectrum outlives the last sample request, so it does not stop
 /// and start again between two reads of the UI.
 pub const SAMPLES_GRACE: Duration = Duration::from_secs(1);
@@ -902,7 +924,7 @@ pub const SAMPLES_RETRY: Duration = Duration::from_secs(5);
 
 /// Whether a hold that is not boosted runs a capture that only feeds the spectrum, at `now`:
 /// samples are asked for until `until` (one `running` keeps going `SAMPLES_GRACE` longer),
-/// `can_capture` (process loopback, sessions to capture), and the last failed start (`failed`)
+/// `can_capture` (process loopback, an app whose streams may run, `LastPlayed`), and the last failed start (`failed`)
 /// is `SAMPLES_RETRY` ago.
 pub fn sample_capture(
     running: bool,
@@ -2631,6 +2653,141 @@ mod tests {
         assert!(sample_capture(true, until, at(1599), true, None), "grace");
         assert!(!sample_capture(true, until, at(1600), true, None));
         assert!(!sample_capture(true, until, at(0), false, None));
+    }
+
+    /// `LastPlayed::streams_run` at each (ms, whether each session plays).
+    fn runs<const N: usize>(looks: [(u64, &[bool]); N]) -> [bool; N] {
+        let start = Instant::now();
+        let mut last = LastPlayed::default();
+        looks.map(|(ms, playing)| {
+            last.streams_run(playing.iter().copied(), start + Duration::from_millis(ms))
+        })
+    }
+
+    #[test]
+    fn the_streams_of_an_app_stop_once_it_played_nothing_for_the_hold_time() {
+        let hold = IDLE_HOLD.as_millis() as u64;
+        assert_eq!(
+            runs([
+                (0, &[true]),
+                (3_000, &[true]),
+                (3_020, &[false]),
+                (3_000 + hold / 2, &[false]),
+                (3_000 + hold - 1, &[false]),
+                (3_000 + hold, &[false]),
+                (3_000 + hold + 1, &[false]),
+            ]),
+            [true, true, true, true, true, false, false],
+            "counted from the last time it played"
+        );
+    }
+
+    #[test]
+    fn a_pause_shorter_than_the_hold_time_never_stops_the_streams() {
+        let hold = IDLE_HOLD.as_millis() as u64;
+        assert_eq!(
+            runs([
+                (0, &[true]),
+                (hold - 1, &[false]),
+                (hold, &[true]),
+                (2 * hold - 1, &[false]),
+                (2 * hold, &[false]),
+            ]),
+            [true, true, true, true, false],
+            "the next track starts the time again"
+        );
+        assert!(
+            IDLE_HOLD >= Duration::from_secs(5),
+            "a pause between tracks"
+        );
+        assert!(
+            IDLE_HOLD <= Duration::from_secs(30),
+            "half the shortest sleep time"
+        );
+    }
+
+    #[test]
+    fn the_streams_start_again_at_once_when_the_app_plays() {
+        let hold = IDLE_HOLD.as_millis() as u64;
+        assert_eq!(
+            runs([
+                (0, &[true]),
+                (hold, &[false]),
+                (100 * hold, &[false]),
+                (100 * hold + 20, &[true]),
+                (100 * hold + 40, &[false]),
+            ]),
+            [true, false, false, true, true]
+        );
+    }
+
+    #[test]
+    fn an_app_that_never_played_has_no_streams() {
+        assert_eq!(
+            runs([(0, &[false]), (20, &[false, false]), (60_000, &[])]),
+            [false; 3]
+        );
+        assert_eq!(runs([(0, &[false]), (20, &[true])]), [false, true]);
+    }
+
+    #[test]
+    fn one_playing_session_keeps_the_streams_of_its_app() {
+        let hold = IDLE_HOLD.as_millis() as u64;
+        assert_eq!(
+            runs([
+                (0, &[true, true]),
+                (hold, &[false, true]),
+                (3 * hold, &[true, false]),
+                (4 * hold - 1, &[false, false]),
+                (4 * hold, &[false, false]),
+            ]),
+            [true, true, true, true, false]
+        );
+    }
+
+    #[test]
+    fn a_session_that_ends_counts_as_one_that_does_not_play() {
+        let hold = IDLE_HOLD.as_millis() as u64;
+        assert_eq!(
+            runs([
+                (0, &[true]),
+                (20, &[]),
+                (hold - 1, &[]),
+                (hold, &[]),
+                (hold + 20, &[false]),
+                (hold + 40, &[true]),
+            ]),
+            [true, true, true, false, false, true],
+            "gone while the streams run, and again while they are stopped"
+        );
+    }
+
+    #[test]
+    fn a_relative_app_whose_copy_stopped_keeps_its_own_volume_and_starts_at_it() {
+        let before = original(0.3, &[1.0, 1.0]);
+        let stopped = Playing {
+            gain: 1.0,
+            balance: 0.0,
+            relative: true,
+            boosted: false,
+            own: 0.3,
+        };
+        let direct = session_write(&before, &stopped, false).expect("a write");
+        assert_eq!(direct.volumes.volume, 0.3);
+        assert!(!direct.lowered);
+        // The copy starts again: what the session waits at is what its blocks carry.
+        let starting = Playing {
+            boosted: true,
+            ..stopped
+        };
+        let waiting = session_write(&before, &starting, false).expect("a write");
+        assert_eq!(waiting.volumes.volume, direct.volumes.volume);
+        // The user moved the Windows mixer while the copy was stopped.
+        let moved = Original {
+            volume: 0.6,
+            ..direct.volumes.clone()
+        };
+        assert_eq!(rebased_original(&before, &direct, &moved).volume, 0.6);
     }
 
     #[test]
