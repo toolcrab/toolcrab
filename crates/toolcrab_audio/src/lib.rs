@@ -845,7 +845,7 @@ pub(crate) mod tests {
         /// Every `start_tap` call, in order, when it came and the equalizer it was given.
         started: Vec<Vec<u32>>,
         started_at: Vec<std::time::Instant>,
-        started_equalizers: Vec<toolcrab_platform::equalizer::EqGains>,
+        started_equalizers: Vec<toolcrab_platform::equalizer::EqCurve>,
         fail_with: Option<TapError>,
         /// A device every tap towards fails on.
         fail_on: Option<String>,
@@ -1139,8 +1139,8 @@ pub(crate) mod tests {
             tap.expect("a tap on these pids").1.clone()
         }
 
-        /// Live taps as (pids, equalizer generation, gains).
-        fn tap_equalizers(&self) -> Vec<(Vec<u32>, u32, toolcrab_platform::equalizer::EqGains)> {
+        /// Live taps as (pids, equalizer generation, curve).
+        fn tap_equalizers(&self) -> Vec<(Vec<u32>, u32, toolcrab_platform::equalizer::EqCurve)> {
             let state = self.0.lock().unwrap();
             state
                 .taps
@@ -1175,7 +1175,7 @@ pub(crate) mod tests {
             &self,
             pids: &[Pid],
             gain: f32,
-            equalizer: toolcrab_platform::equalizer::EqGains,
+            equalizer: toolcrab_platform::equalizer::EqCurve,
             output: &str,
         ) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
@@ -1207,7 +1207,7 @@ pub(crate) mod tests {
             &self,
             pids: &[Pid],
             gain: f32,
-            equalizer: toolcrab_platform::equalizer::EqGains,
+            equalizer: toolcrab_platform::equalizer::EqCurve,
             output: &str,
         ) -> Result<Box<dyn VolumeTap>, TapError> {
             let tap = self.start_tap(pids, gain, equalizer, output)?;
@@ -3902,7 +3902,7 @@ pub(crate) mod tests {
             .into_iter()
             .map(|(pids, _, gains)| (pids, gains))
             .collect();
-        let own = toolcrab_platform::equalizer::EqGains(curve.map(|db| db as f32));
+        let own = toolcrab_platform::equalizer::EqGains(curve.map(|db| db as f32)).into();
         assert!(played.contains(&(vec![200], own)), "{played:?}");
         assert_eq!(
             played.len(),
@@ -4511,12 +4511,12 @@ pub(crate) mod tests {
         let [(_, first, gains)] = setup.source.tap_equalizers()[..] else {
             panic!("one tap");
         };
-        assert_eq!(gains, EqPreset::Rock.gains());
+        assert_eq!(gains, EqPreset::Rock.gains().into());
         set(&mut setup, json!("vocal")).unwrap();
         let [(_, second, gains)] = setup.source.tap_equalizers()[..] else {
             panic!("one tap");
         };
-        assert_eq!(gains, EqPreset::Vocal.gains());
+        assert_eq!(gains, EqPreset::Vocal.gains().into());
         assert!(second > first, "the generation moves");
         assert_eq!(setup.source.started().len(), 1, "not rebuilt");
         for bad in [json!("disco"), json!("Rock"), json!(3), json!(null)] {
@@ -4572,10 +4572,13 @@ pub(crate) mod tests {
         wait_until("tap", || setup.source.taps().len() == 1);
         assert_eq!(
             setup.source.0.lock().unwrap().started_equalizers,
-            [EqPreset::Jazz.gains()],
+            [EqPreset::Jazz.gains().into()],
             "given as the tap is made, before its first buffer"
         );
-        assert_eq!(setup.source.tap_equalizers()[0].2, EqPreset::Jazz.gains());
+        assert_eq!(
+            setup.source.tap_equalizers()[0].2,
+            EqPreset::Jazz.gains().into()
+        );
         setup.handle.reset_volume("com.apple.Music").unwrap();
         assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, 0.0)]);
         assert_eq!(
@@ -4583,7 +4586,10 @@ pub(crate) mod tests {
             EqPreset::Jazz.into(),
             "the preset stays"
         );
-        assert_eq!(setup.source.tap_equalizers()[0].2, EqPreset::Jazz.gains());
+        assert_eq!(
+            setup.source.tap_equalizers()[0].2,
+            EqPreset::Jazz.gains().into()
+        );
         run(&mut setup.registry, RESET, json!({ "app": "Music" })).unwrap();
         wait_until("tap removed", || setup.source.taps().is_empty());
         assert_eq!(music(&setup).equalizer, EqPreset::Flat.into());
@@ -4675,7 +4681,7 @@ pub(crate) mod tests {
             assert_eq!(music(&setup).equalizer_bands[9], played, "{db}");
         }
         assert_eq!(
-            setup.source.tap_equalizers()[0].2.0[9],
+            setup.source.tap_equalizers()[0].2.bands[9].unwrap().db,
             -12.0,
             "the tap plays the curve"
         );
@@ -4983,7 +4989,7 @@ pub(crate) mod tests {
     ) -> Vec<(Vec<u32>, bool)> {
         let taps = setup.source.tap_equalizers();
         taps.into_iter()
-            .map(|(pids, _, played)| (pids, played == gains))
+            .map(|(pids, _, played)| (pids, played == gains.into()))
             .collect()
     }
 
@@ -5168,8 +5174,9 @@ pub(crate) mod tests {
             moved,
             "an own curve is not stacked"
         );
-        let own = toolcrab_platform::equalizer::EqGains(moved.map(f32::from));
-        let master_gains = toolcrab_platform::equalizer::EqGains(master_moved.map(f32::from));
+        let own = toolcrab_platform::equalizer::EqGains(moved.map(f32::from)).into();
+        let master_gains =
+            toolcrab_platform::equalizer::EqGains(master_moved.map(f32::from)).into();
         wait_until("Music plays its own curve, the others the master's", || {
             let taps = setup.source.tap_equalizers();
             taps.len() == 3

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
-use crate::equalizer::{BANDS, EqGains};
+use crate::equalizer::{BANDS, BandKind, EqBand, EqCurve};
 
 /// A process that holds an audio connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,15 +186,15 @@ pub trait AudioSource: Send {
 
     /// Starts a volume tap on the processes `pids` (an app and its helpers) towards the output
     /// device `output` (a device UID; `TapError::NoOutputDevice` when it is not there), at
-    /// `gain` and, where the tap plays an equalizer (`Capability::AppEqualizer`), with the band
-    /// gains `equalizer` from its first buffer on. While the tap exists the processes are heard only through it. Dropping the tap
-    /// ends it and their sound returns to normal. Never call it on the main thread: it talks
-    /// to the audio server.
+    /// `gain` and, where the tap plays an equalizer (`Capability::AppEqualizer`), with the
+    /// curve `equalizer` from its first buffer on. While the tap exists the processes are heard
+    /// only through it. Dropping the tap ends it and their sound returns to normal. Never call
+    /// it on the main thread: it talks to the audio server.
     fn start_tap(
         &self,
         pids: &[crate::Pid],
         gain: f32,
-        equalizer: EqGains,
+        equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError>;
 
@@ -205,7 +205,7 @@ pub trait AudioSource: Send {
         &self,
         pids: &[crate::Pid],
         gain: f32,
-        equalizer: EqGains,
+        equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         self.start_tap(pids, gain, equalizer, output)
@@ -410,9 +410,9 @@ pub struct TapMeter {
     boost_problem: AtomicU8,
     /// See `kept_device`.
     kept_device: Mutex<Option<String>>,
-    /// The wanted equalizer band gains in dB (f32 bits); see `equalizer`.
-    eq_gains: [AtomicU32; BANDS],
-    /// Bumped after `eq_gains` change.
+    /// The wanted equalizer curve, one `band_bits` per slot; see `equalizer`.
+    eq_bands: [[AtomicU32; 4]; BANDS],
+    /// Bumped after `eq_bands` change.
     eq_generation: AtomicU32,
     /// See `TapCounters`.
     hot: AtomicU64,
@@ -481,6 +481,35 @@ pub struct TapLevels {
     pub output_peak: f32,
 }
 
+/// An equalizer slot for `TapMeter`'s atomics: the kind (0: unused), then the frequency, the
+/// gain and the width as f32 bits.
+fn band_bits(band: Option<EqBand>) -> [u32; 4] {
+    let Some(band) = band else {
+        return [0; 4];
+    };
+    let kind = match band.kind {
+        BandKind::Peak => 1,
+        BandKind::LowShelf => 2,
+        BandKind::HighShelf => 3,
+    };
+    [kind, band.hz.to_bits(), band.db.to_bits(), band.q.to_bits()]
+}
+
+fn band_from_bits([kind, hz, db, q]: [u32; 4]) -> Option<EqBand> {
+    let kind = match kind {
+        1 => BandKind::Peak,
+        2 => BandKind::LowShelf,
+        3 => BandKind::HighShelf,
+        _ => return None,
+    };
+    Some(EqBand {
+        kind,
+        hz: f32::from_bits(hz),
+        db: f32::from_bits(db),
+        q: f32::from_bits(q),
+    })
+}
+
 impl TapMeter {
     pub fn new(gain: f32) -> Self {
         Self {
@@ -499,7 +528,7 @@ impl TapMeter {
             written: AtomicU64::new(0),
             boost_problem: AtomicU8::new(0),
             kept_device: Mutex::new(None),
-            eq_gains: std::array::from_fn(|_| AtomicU32::new(0)),
+            eq_bands: Default::default(),
             eq_generation: AtomicU32::new(0),
             hot: AtomicU64::new(0),
             limited: AtomicU64::new(0),
@@ -578,24 +607,30 @@ impl TapMeter {
         self.starved_flag.swap(false, Ordering::Acquire)
     }
 
-    /// The equalizer gains the audio thread should play and their generation, which moves
-    /// whenever they change. A read racing `set_equalizer` may mix old and new bands; the
-    /// generation then differs on the next read.
-    pub fn equalizer(&self) -> (u32, EqGains) {
+    /// The equalizer curve the audio thread should play and its generation, which moves
+    /// whenever it changes. A read racing `set_equalizer` may mix old and new values, each
+    /// within its range; the generation then differs on the next read.
+    pub fn equalizer(&self) -> (u32, EqCurve) {
         let generation = self.eq_generation.load(Ordering::Acquire);
-        let gains =
-            std::array::from_fn(|band| f32::from_bits(self.eq_gains[band].load(Ordering::Relaxed)));
-        (generation, EqGains(gains))
+        let bands = std::array::from_fn(|slot| {
+            band_from_bits(std::array::from_fn(|part| {
+                self.eq_bands[slot][part].load(Ordering::Relaxed)
+            }))
+        });
+        (generation, EqCurve { bands })
     }
 
-    /// Sets the equalizer gains (clamped); the generation moves only when they changed.
-    pub fn set_equalizer(&self, gains: EqGains) {
-        let gains = gains.clamped();
-        if self.equalizer().1 == gains {
+    /// Sets the equalizer curve (clamped); the generation moves only when the sound changes, so
+    /// not from one flat curve to another.
+    pub fn set_equalizer(&self, curve: EqCurve) {
+        let curve = curve.clamped();
+        if self.equalizer().1.sounds_like(&curve) {
             return;
         }
-        for (slot, db) in self.eq_gains.iter().zip(gains.0) {
-            slot.store(db.to_bits(), Ordering::Relaxed);
+        for (slot, band) in self.eq_bands.iter().zip(curve.bands) {
+            for (part, bits) in slot.iter().zip(band_bits(band)) {
+                part.store(bits, Ordering::Relaxed);
+            }
         }
         self.eq_generation.fetch_add(1, Ordering::Release);
     }
@@ -1191,6 +1226,7 @@ pub fn sides_with_balance(left: f64, right: f64, balance: f32) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::equalizer::EqGains;
 
     const FRESH: Duration = Duration::from_millis(200);
 
@@ -2535,28 +2571,57 @@ mod tests {
     #[test]
     fn the_equalizer_generation_moves_only_on_a_change() {
         let meter = TapMeter::new(1.0);
-        assert_eq!(meter.equalizer(), (0, EqGains::flat()));
-        meter.set_equalizer(EqGains::flat());
+        assert_eq!(meter.equalizer(), (0, EqCurve::flat()));
+        meter.set_equalizer(EqCurve::flat());
         assert_eq!(meter.equalizer().0, 0, "flat over flat");
-        let rock = crate::equalizer::EqPreset::Rock.gains();
+        meter.set_equalizer(EqGains::flat().into());
+        assert_eq!(meter.equalizer().0, 0, "ten sliders at 0 dB over flat");
+        let rock = crate::equalizer::EqPreset::Rock.gains().into();
         meter.set_equalizer(rock);
         assert_eq!(meter.equalizer(), (1, rock));
         meter.set_equalizer(rock);
         assert_eq!(meter.equalizer().0, 1, "the same again");
-        let mut wild = EqGains([f32::NAN; BANDS]);
-        wild.0[0] = 40.0;
-        wild.0[9] = -40.0;
+        let mut wild = rock;
+        wild.bands[0].as_mut().unwrap().db = 40.0;
+        wild.bands[1].as_mut().unwrap().db = f32::NAN;
+        wild.bands[9].as_mut().unwrap().db = -40.0;
         meter.set_equalizer(wild);
-        let (generation, gains) = meter.equalizer();
+        let (generation, curve) = meter.equalizer();
         assert_eq!(generation, 2);
-        assert_eq!(gains, wild.clamped());
-        assert_eq!(gains.0[0], 12.0);
-        assert_eq!(gains.0[9], -12.0);
-        assert_eq!(gains.0[1], 0.0, "NaN is 0");
+        assert_eq!(curve, wild.clamped());
+        assert_eq!(curve.bands[0].unwrap().db, 12.0);
+        assert_eq!(curve.bands[9].unwrap().db, -12.0);
+        assert_eq!(curve.bands[1], None, "NaN drops the band");
         meter.set_equalizer(wild);
         assert_eq!(meter.equalizer().0, 2, "clamped to what it already holds");
-        meter.set_equalizer(EqGains::flat());
-        assert_eq!(meter.equalizer(), (3, EqGains::flat()));
+        meter.set_equalizer(EqCurve::flat());
+        assert_eq!(meter.equalizer(), (3, EqCurve::flat()));
+    }
+
+    #[test]
+    fn the_meter_carries_every_part_of_a_band() {
+        let meter = TapMeter::new(1.0);
+        let band = |kind, hz, db, q| Some(EqBand { kind, hz, db, q });
+        let mut curve = EqCurve::flat();
+        curve.bands[0] = band(BandKind::LowShelf, 20.0, -12.0, 0.3);
+        curve.bands[4] = band(BandKind::Peak, 1234.5, 0.5, 6.0);
+        curve.bands[9] = band(BandKind::HighShelf, 20_000.0, 12.0, 0.7);
+        meter.set_equalizer(curve);
+        assert_eq!(meter.equalizer(), (1, curve));
+        let moves: [fn(&mut EqBand); 4] = [
+            |band| band.kind = BandKind::HighShelf,
+            |band| band.hz += 1.0,
+            |band| band.db += 0.5,
+            |band| band.q -= 0.1,
+        ];
+        for (step, change) in moves.into_iter().enumerate() {
+            change(curve.bands[4].as_mut().unwrap());
+            meter.set_equalizer(curve);
+            assert_eq!(meter.equalizer(), (step as u32 + 2, curve), "part {step}");
+        }
+        curve.bands[4] = None;
+        meter.set_equalizer(curve);
+        assert_eq!(meter.equalizer(), (6, curve), "a removed band");
     }
 
     #[test]

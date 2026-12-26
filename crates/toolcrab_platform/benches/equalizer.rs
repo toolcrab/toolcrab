@@ -34,7 +34,7 @@ fn process(c: &mut Criterion) {
     ] {
         let input = signal(rate);
         let mut output = vec![0.0_f32; input.len()];
-        let mut equalizer = Equalizer::tuned(gains, rate);
+        let mut equalizer = Equalizer::tuned(gains.into(), rate);
         group.bench_function(name, |b| {
             b.iter(|| equalizer.process(black_box(&input), 2, black_box(&mut output)))
         });
@@ -44,8 +44,8 @@ fn process(c: &mut Criterion) {
     group.bench_function("10 bands 48 kHz, gliding after set", |b| {
         b.iter_batched_ref(
             || {
-                let mut equalizer = Equalizer::tuned(CURVE, 48_000.0);
-                equalizer.set(OTHER, 48_000.0);
+                let mut equalizer = Equalizer::tuned(CURVE.into(), 48_000.0);
+                equalizer.set(OTHER.into(), 48_000.0);
                 equalizer
             },
             |equalizer| equalizer.process(black_box(&input), 2, black_box(&mut output)),
@@ -58,8 +58,8 @@ fn process(c: &mut Criterion) {
 fn set(c: &mut Criterion) {
     c.bench_function("equalizer set/boost curve 48 kHz", |b| {
         b.iter_batched_ref(
-            || Equalizer::tuned(OTHER, 48_000.0),
-            |equalizer| equalizer.set(black_box(CURVE), black_box(48_000.0)),
+            || Equalizer::tuned(OTHER.into(), 48_000.0),
+            |equalizer| equalizer.set(black_box(CURVE.into()), black_box(48_000.0)),
             BatchSize::SmallInput,
         )
     });

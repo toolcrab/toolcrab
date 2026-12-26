@@ -2855,7 +2855,7 @@ impl AudioSource for WindowsAudioSource {
         &self,
         pids: &[crate::Pid],
         gain: f32,
-        _equalizer: crate::equalizer::EqGains,
+        _equalizer: crate::equalizer::EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
@@ -2867,7 +2867,7 @@ impl AudioSource for WindowsAudioSource {
         &self,
         pids: &[crate::Pid],
         gain: f32,
-        _equalizer: crate::equalizer::EqGains,
+        _equalizer: crate::equalizer::EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();

@@ -27,7 +27,7 @@ use crate::audio::{
     AudioProcess, AudioSnapshot, AudioSource, AudioWatch, MAX_MERGE, MERGE_WINDOW, OnAudioUpdate,
     TapError, VolumeTap,
 };
-use crate::equalizer::EqGains;
+use crate::equalizer::EqCurve;
 
 /// A plausible device name: not empty, not an option, no control characters.
 pub fn checked_name(name: &str) -> Result<&str> {
@@ -173,7 +173,7 @@ impl AudioSource for PulseAudioSource {
         &self,
         pids: &[crate::Pid],
         gain: f32,
-        _equalizer: EqGains,
+        _equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         tap::start_volume(&self.taps, pids, gain, false, output)
@@ -183,7 +183,7 @@ impl AudioSource for PulseAudioSource {
         &self,
         pids: &[crate::Pid],
         gain: f32,
-        _equalizer: EqGains,
+        _equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         tap::start_volume(&self.taps, pids, gain, true, output)
@@ -1085,7 +1085,7 @@ mod tests {
         let fake = tap_fake();
         let source = source(&fake);
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         assert_eq!(
             fake.setters(),
@@ -1112,7 +1112,7 @@ mod tests {
         let fake = tap_fake();
         let source = source(&fake);
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         let meter = tap.meter();
         meter.set_gain(2.0);
@@ -1136,7 +1136,7 @@ mod tests {
         let fake = tap_fake();
         let source = source(&fake);
         let tap = source
-            .start_relative_tap(&[crate::Pid(42)], 0.125, EqGains::flat(), SPEAKERS)
+            .start_relative_tap(&[crate::Pid(42)], 0.125, EqCurve::flat(), SPEAKERS)
             .unwrap();
         assert_eq!(
             fake.setters(),
@@ -1182,9 +1182,9 @@ mod tests {
         let _watch = source.watch(on_update).unwrap();
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         let tap = if relative {
-            source.start_relative_tap(&[crate::Pid(42)], gain, EqGains::flat(), SPEAKERS)
+            source.start_relative_tap(&[crate::Pid(42)], gain, EqCurve::flat(), SPEAKERS)
         } else {
-            source.start_tap(&[crate::Pid(42)], gain, EqGains::flat(), SPEAKERS)
+            source.start_tap(&[crate::Pid(42)], gain, EqCurve::flat(), SPEAKERS)
         }
         .unwrap();
         let set = fake.setters();
@@ -1268,7 +1268,7 @@ mod tests {
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         let taps = [crate::Pid(42), crate::Pid(7)].map(|pid| {
             source
-                .start_relative_tap(&[pid], 1.0, EqGains::flat(), SPEAKERS)
+                .start_relative_tap(&[pid], 1.0, EqCurve::flat(), SPEAKERS)
                 .unwrap()
         });
         for step in 1..=12 {
@@ -1316,7 +1316,7 @@ mod tests {
         let _watch = source.watch(on_update).unwrap();
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         let tap = source
-            .start_relative_tap(&[crate::Pid(42)], 0.125, EqGains::flat(), SPEAKERS)
+            .start_relative_tap(&[crate::Pid(42)], 0.125, EqCurve::flat(), SPEAKERS)
             .unwrap();
         fake.answer(
             "streams",
@@ -1358,7 +1358,7 @@ mod tests {
         let _watch = source.watch(on_update).unwrap();
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         fake.answer("streams", later_streams());
         assert!(fake.send(Facility::SinkInput));
@@ -1380,7 +1380,7 @@ mod tests {
         let fake = tap_fake();
         let source = source(&fake);
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         fake.fail("set-sink-input-volume 80 65536 60000", "No such entity");
         drop(tap);
@@ -1405,7 +1405,7 @@ mod tests {
             .start_tap(
                 &[crate::Pid(42)],
                 1.0,
-                EqGains::flat(),
+                EqCurve::flat(),
                 "bluez_output.00_1B_66_AA_BB_CC.1",
             )
             .unwrap();
@@ -1437,22 +1437,22 @@ mod tests {
         let source = source(&fake);
         let error = |result: Result<Box<dyn VolumeTap>, TapError>| result.err().unwrap();
         assert_eq!(
-            error(source.start_tap(&[crate::Pid(5)], 0.5, EqGains::flat(), SPEAKERS)),
+            error(source.start_tap(&[crate::Pid(5)], 0.5, EqCurve::flat(), SPEAKERS)),
             TapError::ProcessesGone
         );
         assert_eq!(
-            error(source.start_tap(&[], 0.5, EqGains::flat(), SPEAKERS)),
+            error(source.start_tap(&[], 0.5, EqCurve::flat(), SPEAKERS)),
             TapError::ProcessesGone
         );
         for output in ["not-there", "--server=x", ""] {
             assert_eq!(
-                error(source.start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), output)),
+                error(source.start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), output)),
                 TapError::NoOutputDevice
             );
         }
         fake.fail("streams", "Connection refused");
         assert_eq!(
-            error(source.start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)),
+            error(source.start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)),
             TapError::ProcessesGone
         );
         assert!(fake.setters().is_empty());
@@ -1465,7 +1465,7 @@ mod tests {
         fake.record_fails.store(true, Ordering::SeqCst);
         let source = source(&fake);
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.0, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.0, EqCurve::flat(), SPEAKERS)
             .unwrap();
         assert_eq!(fake.setters()[0], "set-sink-input-volume 80 0 0");
         assert!(lock(&fake.recorded).is_empty());
@@ -1478,7 +1478,7 @@ mod tests {
         let file = MemoryFile::default();
         let source = source_with(&fake, file.clone());
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         let left = crate::linux::audio::restore::decode(&file.read().unwrap()).unwrap();
         assert_eq!(left.server, "pw|1:2");
@@ -1510,7 +1510,7 @@ mod tests {
             "no desktop entry: the raw name"
         );
         let tap = source
-            .start_tap(&[crate::Pid(pid)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(pid)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         assert_eq!(fake.setters(), ["set-sink-input-volume 95 52016 52016"]);
         let left = crate::linux::audio::restore::decode(&file.read().unwrap()).unwrap();
@@ -1605,7 +1605,7 @@ mod tests {
         let file = crashed("pw|9:9");
         let source = source_with(&fake, file.clone());
         let tap = source
-            .start_tap(&[crate::Pid(7)], 1.0, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(7)], 1.0, EqCurve::flat(), SPEAKERS)
             .unwrap();
         assert_eq!(fake.setters(), ["set-sink-input-volume 90 65536 65536"]);
         drop(tap);
@@ -1665,12 +1665,12 @@ mod tests {
         let file = MemoryFile::default();
         let source = source_with(&fake, file.clone());
         let routed = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), HEADPHONES)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), HEADPHONES)
             .unwrap();
         fake.answer("streams", Answer::Streams(tap_streams_on(61)));
         let before = fake.calls().len();
         let back = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         drop(routed);
         assert_eq!(
@@ -1707,7 +1707,7 @@ mod tests {
         let _watch = source.watch(on_update).unwrap();
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), HEADPHONES)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), HEADPHONES)
             .unwrap();
         assert!(!fake.calls().iter().any(|call| call.starts_with("move-")));
         fake.answer("info", Answer::Info(info()));
@@ -1738,7 +1738,7 @@ mod tests {
         let file = MemoryFile::default();
         let source = source_with(&fake, file.clone());
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         fake.fail("set-sink-input-volume 80 65536 60000", "Timeout");
         drop(tap);
@@ -1748,7 +1748,7 @@ mod tests {
         assert!(file.read().is_some(), "still failing: still listed");
         fake.answer("set-sink-input-volume 80 65536 60000", Answer::Done);
         let tap = source
-            .start_tap(&[crate::Pid(7)], 1.0, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(7)], 1.0, EqCurve::flat(), SPEAKERS)
             .unwrap();
         let retries = fake
             .setters()
@@ -1769,7 +1769,7 @@ mod tests {
         let file = MemoryFile::default();
         let source = source_with(&fake, file.clone());
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         fake.fail("set-sink-input-volume 80 65536 60000", "No such entity");
         fake.answer("streams", Answer::Streams(Vec::new()));
@@ -1815,7 +1815,7 @@ mod tests {
             hub.wake();
         }));
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         wait_for_setter(&fake, "set-sink-input-volume 82 52016 52016");
         drop(tap);
@@ -1829,7 +1829,7 @@ mod tests {
         let _watch = source.watch(on_update).unwrap();
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         let tap = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         fake.end_subscription();
         fake.answer("streams", later_streams());
@@ -1886,10 +1886,10 @@ mod tests {
         let file = MemoryFile::default();
         let source = source_with(&fake, file.clone());
         let first = source
-            .start_tap(&[crate::Pid(42)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(42)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         let second = source
-            .start_tap(&[crate::Pid(7)], 0.5, EqGains::flat(), SPEAKERS)
+            .start_tap(&[crate::Pid(7)], 0.5, EqCurve::flat(), SPEAKERS)
             .unwrap();
         fake.hang.store(true, Ordering::SeqCst);
         let dropped = Instant::now();

@@ -1575,7 +1575,7 @@ impl Shared {
             meter.set_relative(setting.plays_default() && !routed);
             meter.set_gain(ducked_gain(&setting, factor));
             meter.set_balance(setting.balance_factor());
-            meter.set_equalizer(setting.equalizer_gains());
+            meter.set_equalizer(setting.equalizer_gains().into());
         }
         meter.is_some()
     }
@@ -2667,7 +2667,7 @@ impl Controller {
         let equalizer = {
             let settings = lock(&self.shared.settings);
             let setting = settings.get(&app).copied().unwrap_or_default();
-            self.shared.as_played(setting).equalizer_gains()
+            self.shared.as_played(setting).equalizer_gains().into()
         };
         let started = if duck_only {
             self.source
