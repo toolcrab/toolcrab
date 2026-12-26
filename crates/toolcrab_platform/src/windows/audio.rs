@@ -2315,7 +2315,8 @@ impl State {
     }
 
     /// Ends tap, meter or level `id`; a tap's sessions that no newer tap holds get back what
-    /// they had or were set to from outside, and its routes are released (`release_routes`).
+    /// they had or were set to from outside, as do those of its apps that no tap took yet
+    /// (`session_model::never_held`), and its routes are released (`release_routes`).
     fn end(&mut self, id: u64) {
         self.levels.remove(&id);
         // A change in the Windows mixer may not be handled yet.
@@ -2334,7 +2335,7 @@ impl State {
             .collect();
         let mut ended = Vec::new();
         for instance in mine {
-            let Some(claim) = self.claims.remove(&instance) else {
+            let Some(claim) = self.claims.get(&instance) else {
                 continue;
             };
             // A session that is gone keeps its entry, for when the app plays again.
@@ -2345,6 +2346,27 @@ impl State {
             });
             ended.push(self.ledger.given_back(&claim.identifier, restored));
         }
+        if !ended.is_empty() {
+            // Another session of the app may have opened since the last look.
+            let _ = self.read_sessions();
+        }
+        let open = self
+            .sessions
+            .iter()
+            .map(|(instance, session)| (instance.as_str(), session.identifier.as_str()));
+        let held = |instance: &str| self.claims.contains_key(instance);
+        for (instance, identifier) in sessions::never_held(open, &ended, held) {
+            let Some(session) = self.sessions.get(&instance) else {
+                continue;
+            };
+            let found = session.read();
+            let Some(volumes) = self.ledger.give_back(&identifier, found.as_ref()) else {
+                continue;
+            };
+            let restored = session.restore(&volumes, self.ledger.must_write(&identifier));
+            ended.push(self.ledger.given_back(&identifier, Some(restored)));
+        }
+        self.claims.retain(|_, claim| claim.owner != id);
         self.release_routes(id, false);
         self.forget_ended(&ended);
     }

@@ -1137,6 +1137,21 @@ pub fn quietest<'a>(originals: impl IntoIterator<Item = &'a Original>) -> Option
         .min_by(|a, b| a.volume.total_cmp(&b.volume))
 }
 
+/// The (instance, identifier) of the `open` sessions no tap holds (`held`, by instance) of the
+/// apps whose sessions `ended` with their tap (`Ledger::forget_ended`). Windows may have opened
+/// one at a lowered volume before the tap could take it, so it is given its volume
+/// (`Ledger::give_back`) before the entry goes.
+pub fn never_held<'a>(
+    open: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ended: &[(String, bool)],
+    held: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    open.into_iter()
+        .filter(|(instance, id)| !held(instance) && ended.iter().any(|(ended, _)| ended == id))
+        .map(|(instance, id)| (instance.to_owned(), id.to_owned()))
+        .collect()
+}
+
 /// The sessions Toolcrab changed, by session identifier (`GetSessionIdentifier`: the app and
 /// the device, the same across runs and for two instances of an app), with what each had first
 /// (`quietest`), and the apps it sent to
@@ -4105,6 +4120,62 @@ mod tests {
         let ended = ledger.given_back("player", Some(kept));
         assert!(ledger.forget_ended(&[ended], |_| false));
         assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_session_opened_before_the_tap_could_take_it_is_found_when_the_tap_ends() {
+        let open = [
+            ("player#1", "player"),
+            ("player#3", "player"),
+            ("music#1", "music"),
+            ("player#4", "player"),
+        ];
+        let held = |instance: &str| instance == "player#1";
+        let ended = |ids: &[&str]| -> Vec<(String, bool)> {
+            ids.iter().map(|id| (id.to_string(), true)).collect()
+        };
+        let named = |found: Vec<(String, String)>| -> Vec<String> {
+            found
+                .into_iter()
+                .map(|(instance, id)| format!("{instance} of {id}"))
+                .collect()
+        };
+        assert_eq!(
+            named(never_held(open, &ended(&["player", "player"]), held)),
+            ["player#3 of player", "player#4 of player"],
+            "each once"
+        );
+        assert_eq!(
+            named(never_held(open, &ended(&["player", "music"]), held)).len(),
+            3
+        );
+        assert!(never_held(open, &ended(&["player"]), |_| true).is_empty());
+        assert!(never_held(open, &[], held).is_empty(), "a meter ended");
+    }
+
+    #[test]
+    fn a_session_the_tap_never_took_gets_its_volume_before_the_entry_goes() {
+        for debt in [true, false] {
+            // What Windows does with the volume of the session that was never held.
+            for taken in [true, false] {
+                let mut ledger = Ledger::default();
+                claimed(&mut ledger, &[1.0, 0.3]);
+                if debt {
+                    ledger.forget_ended(&[("player".into(), false)], |_| true);
+                }
+                let back = restored(&ledger, true, true);
+                let mut ended = vec![ledger.given_back("player", back)];
+                // The first one settled the debt, and the entry still tells the volume.
+                let given = ledger.give_back("player", Some(&original(QUIET, &[])));
+                assert_eq!(given, Some(original(0.3, &[])));
+                let back = restored(&ledger, taken, true);
+                ended.push(ledger.given_back("player", back));
+                let case = format!("debt: {debt}, taken: {taken}");
+                assert_eq!(ledger.forget_ended(&ended, |_| false), taken, "{case}");
+                let next_run = Ledger::decode(&ledger.encode());
+                assert_eq!(listed(&next_run), (!taken).then_some(0.3), "{case}");
+            }
+        }
     }
 
     /// The volumes a tap takes sessions of "player" with, found at `volumes`.
