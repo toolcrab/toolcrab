@@ -1331,7 +1331,7 @@ pub(crate) mod tests {
             output: &str,
         ) -> Result<Box<dyn VolumeTap>, TapError> {
             let tap = self.start_tap(pids, gain, equalizer, output)?;
-            tap.meter().set_relative(true);
+            tap.meter().set_level(gain, true);
             self.0.lock().unwrap().started_relative.push(raw(pids));
             Ok(tap)
         }

@@ -386,9 +386,8 @@ pub const SAMPLE_RING: usize = 4096;
 /// never waits or allocates.
 #[derive(Debug)]
 pub struct TapMeter {
-    gain: AtomicU32,
-    /// See `relative`.
-    relative: AtomicBool,
+    /// The gain and the `relative` flag as one value (`level_bits`); see `level`.
+    level: AtomicU64,
     /// -1 (full left) ..= 1 (full right), as f32 bits.
     balance: AtomicU32,
     peak_in: AtomicU32,
@@ -512,11 +511,21 @@ fn band_from_bits([kind, hz, db, q]: [u32; 4]) -> Option<EqBand> {
     })
 }
 
+/// A tap's gain and `relative` flag in one number: the gain's f32 bits in the low half, the
+/// flag in the bit above them (`level_of` reads it back).
+fn level_bits(gain: f32, relative: bool) -> u64 {
+    u64::from(relative) << 32 | u64::from(gain.to_bits())
+}
+
+/// The gain and the `relative` flag in `bits` (`level_bits`).
+fn level_of(bits: u64) -> (f32, bool) {
+    (f32::from_bits(bits as u32), bits >> 32 != 0)
+}
+
 impl TapMeter {
     pub fn new(gain: f32) -> Self {
         Self {
-            gain: AtomicU32::new(gain.to_bits()),
-            relative: AtomicBool::new(false),
+            level: AtomicU64::new(level_bits(gain, false)),
             balance: AtomicU32::new(0.0f32.to_bits()),
             peak_in: AtomicU32::new(0),
             peak_out: AtomicU32::new(0),
@@ -751,24 +760,28 @@ impl TapMeter {
         true
     }
 
-    pub fn gain(&self) -> f32 {
-        f32::from_bits(self.gain.load(Ordering::Acquire))
+    /// The gain and whether it is `relative`, as one `set_level` wrote them: whoever needs both
+    /// reads them here, never one after the other. One atomic load.
+    pub fn level(&self) -> (f32, bool) {
+        level_of(self.level.load(Ordering::Acquire))
     }
 
-    pub fn set_gain(&self, gain: f32) {
-        // Release, like `set_relative`: a reader on another core sees the two in the order written.
-        self.gain.store(gain.max(0.0).to_bits(), Ordering::Release);
+    /// Sets the gain, never below 0, together with the `relative` flag.
+    pub fn set_level(&self, gain: f32, relative: bool) {
+        self.level
+            .store(level_bits(gain.max(0.0), relative), Ordering::Release);
+    }
+
+    /// The gain alone, for a reader that the `relative` flag does not concern.
+    pub fn gain(&self) -> f32 {
+        self.level().0
     }
 
     /// Whether the gain scales the volume the tapped streams (Linux) or sessions (Windows) had
     /// before the tap (`relative_level`) instead of replacing it. A macOS tap always scales the
     /// app's own sound, so there it changes nothing.
     pub fn relative(&self) -> bool {
-        self.relative.load(Ordering::Acquire)
-    }
-
-    pub fn set_relative(&self, relative: bool) {
-        self.relative.store(relative, Ordering::Release);
+        self.level().1
     }
 
     /// The left/right balance, -1 (full left) through 0 (centre) to 1 (full right).
@@ -1428,9 +1441,9 @@ mod tests {
         }
         let meter = TapMeter::new(0.5);
         assert!(!meter.relative(), "absolute until asked");
-        meter.set_relative(true);
+        meter.set_level(0.5, true);
         assert!(meter.relative());
-        meter.set_relative(false);
+        meter.set_level(0.5, false);
         assert!(!meter.relative());
     }
 
@@ -2489,10 +2502,70 @@ mod tests {
     fn meter_gain_is_shared_and_never_negative() {
         let meter = TapMeter::new(0.25);
         assert_eq!(meter.gain(), 0.25);
-        meter.set_gain(1.5);
+        meter.set_level(1.5, false);
         assert_eq!(meter.gain(), 1.5);
-        meter.set_gain(-1.0);
-        assert_eq!(meter.gain(), 0.0);
+        for relative in [false, true] {
+            meter.set_level(-1.0, relative);
+            assert_eq!(meter.level(), (0.0, relative), "the flag is kept");
+        }
+    }
+
+    #[test]
+    fn a_level_keeps_every_gain_and_flag_apart() {
+        let gains = [
+            0.0,
+            f32::MIN_POSITIVE,
+            0.3,
+            1.0,
+            1.0 + f32::EPSILON,
+            2.0,
+            f32::MAX,
+        ];
+        let meter = TapMeter::new(0.3);
+        assert_eq!(meter.level(), (0.3, false), "absolute from the start");
+        for gain in gains {
+            for relative in [true, false] {
+                meter.set_level(gain, relative);
+                assert_eq!(meter.level(), (gain, relative));
+                assert_eq!((meter.gain(), meter.relative()), (gain, relative));
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_never_sees_the_gain_of_one_level_with_the_flag_of_another() {
+        const READS: usize = 300_000;
+        // An app at 30 % in the system mixer, left alone and then set to 25 % by the user:
+        // (1.0, false) would be heard at 100 %.
+        let levels = [(1.0, true), (0.25, false)];
+        let meter = TapMeter::new(1.0);
+        meter.set_level(1.0, true);
+        let done = AtomicBool::new(false);
+        let (mut seen, mut mixed) = ([0usize; 2], None);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    for (gain, relative) in levels {
+                        meter.set_level(gain, relative);
+                    }
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while mixed.is_none()
+                && (seen.iter().sum::<usize>() < READS || seen.contains(&0))
+                && Instant::now() < deadline
+            {
+                let read = meter.level();
+                match levels.iter().position(|level| *level == read) {
+                    Some(index) => seen[index] += 1,
+                    None => mixed = Some(read),
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(mixed, None, "after {seen:?} whole reads");
+        assert!(seen.iter().sum::<usize>() >= READS, "{seen:?}");
+        assert!(!seen.contains(&0), "the writer ran meanwhile: {seen:?}");
     }
 
     #[test]

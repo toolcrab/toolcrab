@@ -231,7 +231,7 @@ mod tests {
         measure(&meter, &[0.1, -0.25, 0.2], Hears::AfterGain, false, now);
         let levels = meter.take_levels();
         assert_eq!((levels.input_peak, levels.output_peak), (0.5, 0.25));
-        meter.set_gain(0.0);
+        meter.set_level(0.0, false);
         measure(&meter, &[-1.0], Hears::AfterGain, false, now);
         assert_eq!(meter.take_levels().input_peak, 1.0, "no division by zero");
         measure(&meter, &[-1.0], Hears::AsIs, false, now);

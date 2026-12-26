@@ -1274,12 +1274,12 @@ mod tests {
             Some(1.0),
             "its own sound again, as loud as the copy was"
         );
-        meter.set_gain(1.01);
+        meter.set_level(1.01, false);
         meter.set_equalizer(rock());
         assert!(boosts());
         meter.set_equalizer(EqCurve::flat());
         assert!(boosts(), "above 100 % the copy stays");
-        meter.set_gain(1.0);
+        meter.set_level(1.0, false);
         assert!(!boosts());
     }
 

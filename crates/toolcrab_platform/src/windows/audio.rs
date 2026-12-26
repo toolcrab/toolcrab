@@ -972,7 +972,8 @@ struct Hold {
 impl Hold {
     /// Whether it is a volume tap whose gain or equalizer asks for a boost that `can_boost`.
     fn wants_boost(&self, can_boost: bool) -> bool {
-        let gain = sessions::heard_gain(self.meter.gain(), self.meter.relative(), self.own);
+        let (gain, relative) = self.meter.level();
+        let gain = sessions::heard_gain(gain, relative, self.own);
         self.volume && sessions::boosted(gain, &self.meter.equalizer().1, can_boost)
     }
 
@@ -1675,9 +1676,8 @@ impl State {
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
-        let gain = hold.meter.gain();
+        let (gain, relative) = hold.meter.level();
         let balance = hold.meter.balance();
-        let relative = hold.meter.relative();
         let retry_wait = hold.boost_retry_at.is_some_and(|at| now < at);
         let dead = hold
             .boost
@@ -2129,7 +2129,7 @@ impl State {
         self.next_id += 1;
         let id = self.next_id;
         let meter = Arc::new(TapMeter::new(gain));
-        meter.set_relative(relative);
+        meter.set_level(gain, relative);
         meter.set_equalizer(equalizer);
         let hush = Hush::new(
             &pids,

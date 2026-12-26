@@ -1181,7 +1181,7 @@ mod tests {
         };
         assert_eq!(cycle(1.3), [1.3; 8], "the app's own overs pass at unity");
         assert_eq!(cycle(0.5), [0.5; 8]);
-        meter.set_gain(2.0);
+        meter.set_level(2.0, false);
         assert!(cycle(0.8).iter().all(|s| s.abs() <= 1.0));
         let counters = meter.counters();
         assert_eq!((counters.hot, counters.limited, counters.gaps), (1, 1, 0));
@@ -1276,7 +1276,7 @@ mod tests {
         let first = cycle();
         assert_eq!(first, [APP / 4.0, APP / 2.0, APP * 0.75, APP], "a fade in");
         assert_eq!(cycle(), [APP; 4], "then steady");
-        meter.set_gain(0.5);
+        meter.set_level(0.5, false);
         let lowered = cycle();
         assert!(
             lowered.windows(2).all(|pair| pair[0] > pair[1]),
@@ -1399,7 +1399,7 @@ mod tests {
             "in"
         );
         assert_eq!(glide.state.load(Ordering::Relaxed), OPEN);
-        meter.set_gain(0.5);
+        meter.set_level(0.5, false);
         let lowered = cycle();
         assert!(lowered[..4].iter().all(|&level| level > 0.5), "{lowered:?}");
         assert_eq!(lowered[7], 0.5, "a gain change spans the buffer");

@@ -263,94 +263,6 @@ fn counters_line(
     ))
 }
 
-/// Writes a tap's gain and its `relative` flag in the order that is safe for an audio thread
-/// reading between the two writes: the tap is relative there, and the app's own volume
-/// (0..=1) can only make the old or the new gain quieter.
-fn write_level(relative: bool, set_gain: impl FnOnce(), set_relative: impl FnOnce()) {
-    if relative {
-        set_relative();
-        set_gain();
-    } else {
-        set_gain();
-        set_relative();
-    }
-}
-
-#[cfg(test)]
-mod write_level_tests {
-    use super::write_level;
-    use std::cell::Cell;
-    use toolcrab_platform::relative_level;
-
-    /// The level heard before, between and after the writes that take a tap from `old` to
-    /// `new` (gain, relative) for an app at `own` in the system mixer.
-    fn heard(old: (f32, bool), new: (f32, bool), own: f32) -> [f32; 3] {
-        let state = Cell::new(old);
-        let level = || match state.get() {
-            (gain, true) => relative_level(own, gain),
-            (gain, false) => gain,
-        };
-        let (before, between) = (level(), Cell::new(None));
-        let wrote = || {
-            if between.get().is_none() {
-                between.set(Some(level()));
-            }
-        };
-        write_level(
-            new.1,
-            || {
-                state.set((new.0, state.get().1));
-                wrote();
-            },
-            || {
-                state.set((state.get().0, new.1));
-                wrote();
-            },
-        );
-        assert_eq!(state.get(), new, "both are written");
-        [before, between.get().unwrap(), level()]
-    }
-
-    #[test]
-    fn no_moment_between_the_writes_is_louder_than_both_the_old_and_the_new_level() {
-        // Relative gains end at 1 (100 % or ducked); absolute ones go up to 2 (200 %).
-        let relative = [0.0, 0.04, 1.0];
-        let absolute = [0.0, 0.25, 0.98, 1.0, 2.0];
-        let states: Vec<(f32, bool)> = relative
-            .map(|gain| (gain, true))
-            .into_iter()
-            .chain(absolute.map(|gain| (gain, false)))
-            .collect();
-        for own in [0.0, 0.3, 1.0] {
-            for &old in &states {
-                for &new in &states {
-                    let [before, between, after] = heard(old, new, own);
-                    assert!(
-                        between <= before.max(after),
-                        "own {own}, {old:?} to {new:?}: {before}, {between}, {after}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn an_app_at_30_percent_in_the_mixer_never_passes_100_percent_on_the_way() {
-        let cases = [
-            ("stays absolute", (0.25, false), (0.5, false), 0.5),
-            ("stays relative", (1.0, true), (0.5, true), 0.3),
-            ("leaves", (1.0, true), (0.25, false), 0.075),
-            ("leaves for mute", (1.0, true), (0.0, false), 0.0),
-            ("enters", (0.25, false), (1.0, true), 0.075),
-            ("enters from mute", (0.0, false), (1.0, true), 0.0),
-        ];
-        for (what, old, new, expected) in cases {
-            let [_, between, _] = heard(old, new, 0.3);
-            assert!((between - expected).abs() < 1e-6, "{what}: {between}");
-        }
-    }
-}
-
 #[cfg(test)]
 mod counters_line_tests {
     use super::*;
@@ -1733,11 +1645,7 @@ impl Shared {
             let gain = self.gain_now(app, &setting);
             let routed = lock(&self.routed_taps).contains(app);
             let relative = setting.keeps_own_volume() && !routed;
-            write_level(
-                relative,
-                || meter.set_gain(gain),
-                || meter.set_relative(relative),
-            );
+            meter.set_level(gain, relative);
             meter.set_balance(setting.balance_factor());
             meter.set_equalizer(setting.equalizer_curve());
         }

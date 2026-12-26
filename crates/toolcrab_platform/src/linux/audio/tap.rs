@@ -323,11 +323,8 @@ struct Worker {
 impl Worker {
     /// The gain, the balance and whether the tap is relative.
     fn settings(&self) -> (f32, f32, bool) {
-        (
-            self.meter.gain(),
-            self.meter.balance(),
-            self.meter.relative(),
-        )
+        let (gain, relative) = self.meter.level();
+        (gain, self.meter.balance(), relative)
     }
 
     fn since_change(&self) -> Option<Duration> {
@@ -709,7 +706,7 @@ fn start(
 ) -> Result<Box<dyn VolumeTap>, TapError> {
     hub.recover();
     let meter = Arc::new(TapMeter::new(gain));
-    meter.set_relative(relative);
+    meter.set_level(gain, relative);
     meter.set_sample_rate(super::meter::RATE as f32);
     let mut worker = Worker {
         hub: hub.clone(),
