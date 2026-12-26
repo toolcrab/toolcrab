@@ -263,7 +263,12 @@ fn before_retina_mark(word: &str) -> Option<&str> {
 fn has_credential_assignment(line: &str) -> bool {
     // ASCII lowercase keeps byte offsets equal to the original line.
     let lower = line.to_ascii_lowercase();
+    let is_mark = |c: char| "\"',;".contains(c);
+    let trimmed = line.trim_end().trim_end_matches(is_mark);
+    let last_space = trimmed.rfind(char::is_whitespace);
     CREDENTIAL_WORDS.iter().chain(&["key"]).any(|word| {
+        // Kept from match to match: a scan of the whole argument for each one is quadratic.
+        let (mut scanned, mut argument_start, mut is_in_link) = (0, 0, false);
         lower.match_indices(word).any(|(start, _)| {
             let after_word = &line[start + word.len()..];
             let number = after_word.len() - without_number(after_word).len();
@@ -275,21 +280,32 @@ fn has_credential_assignment(line: &str) -> bool {
                 return false;
             };
             let separator = &after_key[..after_key.len() - rest.len()];
-            let argument = line[..start]
+            let unscanned = &line[scanned..start];
+            let argument = unscanned
                 .rsplit(|c: char| QUOTES.contains(&c) || c.is_whitespace())
                 .next()
                 .unwrap_or_default();
-            let is_in_link = argument.contains("://");
-            let is_argument = is_in_link || argument.starts_with("--");
+            if argument.len() < unscanned.len() {
+                argument_start = start - argument.len();
+                is_in_link = false;
+            }
+            is_in_link |= argument.contains("://");
+            scanned = start;
+            let is_argument = is_in_link || line[argument_start..start].starts_with("--");
             if is_empty_before_space(separator, rest, is_argument)
                 || is_no_password(name, rest, is_argument)
             {
                 return false;
             }
-            let last = rest.trim().trim_matches(|c: char| "\"',;".contains(c));
-            let is_last_word = !last.is_empty() && !last.contains(char::is_whitespace);
+            let last = trimmed
+                .get(line.len() - rest.len()..)
+                .unwrap_or_default()
+                .trim_start()
+                .trim_start_matches(is_mark);
+            let is_last_word = !last.is_empty()
+                && last_space.is_none_or(|space| space < trimmed.len() - last.len());
             // `url_credential` judges the rest of a link.
-            let value = if is_in_link {
+            let value = if is_in_link && is_last_word {
                 // Only `;` ends a value of `jdbc:sqlserver://host;user=sa;password=…`.
                 let is_after_semicolon = key_start(name).0.ends_with(';');
                 last.split(|c| c == ';' || (!is_after_semicolon && matches!(c, '&' | '#')))
@@ -309,6 +325,9 @@ fn has_credential_assignment(line: &str) -> bool {
 /// `password= host=db` goes on with the next pair, unless that is a random word with a symbol
 /// after its `=` and no address, date or path there.
 fn is_empty_before_space(separator: &str, rest: &str, is_argument: bool) -> bool {
+    if !rest.starts_with(char::is_whitespace) {
+        return false;
+    }
     let next = rest.trim_start();
     let is_pair = || {
         let word = next.split(char::is_whitespace).next().unwrap_or_default();
@@ -321,7 +340,6 @@ fn is_empty_before_space(separator: &str, rest: &str, is_argument: bool) -> bool
     };
     separator.ends_with('=')
         && !separator.contains(char::is_whitespace)
-        && rest.starts_with(char::is_whitespace)
         && !next.starts_with(QUOTES)
         && (is_argument || is_pair())
 }
@@ -686,16 +704,22 @@ fn is_placeholder_in_prose(value: &str) -> bool {
 fn without_closers(text: &str) -> &str {
     let kept = text.trim_end_matches(|c: char| "\"'`,;:.()[]{}<>".contains(c));
     let value = kept.rfind('=').map_or(0, |equals| equals + 1);
+    let unclosed = |open: char, close: char| {
+        let count = |bracket: char| kept[value..].matches(bracket).count();
+        count(open).saturating_sub(count(close))
+    };
+    let (mut braces, mut angles) = (unclosed('{', '}'), unclosed('<', '>'));
     let own_closers = text[kept.len()..]
-        .char_indices()
-        .take_while(|(at, close)| {
-            let open = match close {
-                '}' => '{',
-                '>' => '<',
+        .chars()
+        .take_while(|close| {
+            let left = match close {
+                '}' => &mut braces,
+                '>' => &mut angles,
                 _ => return false,
             };
-            let before = &text[value..kept.len() + at];
-            before.matches(open).count() > before.matches(*close).count()
+            let is_own = *left > 0;
+            *left = left.saturating_sub(1);
+            is_own
         })
         .count();
     &text[..kept.len() + own_closers]
@@ -704,13 +728,21 @@ fn without_closers(text: &str) -> &str {
 /// `value` without the trailing `}` / `]` it does not open, and the quotes before them: the end
 /// of a one-line mapping such as `{"token": "{{token}}"}`.
 fn drop_unopened_closers(mut value: &str) -> &str {
+    let unopened = |open: char, close: char| {
+        let count = |bracket: char| value.matches(bracket).count();
+        count(close).saturating_sub(count(open))
+    };
+    let (mut braces, mut squares) = (unopened('{', '}'), unopened('[', ']'));
     loop {
-        let unopened = |open: char, close: char| {
-            value.ends_with(close) && value.matches(close).count() > value.matches(open).count()
+        let left = match value.chars().next_back() {
+            Some('}') => &mut braces,
+            Some(']') => &mut squares,
+            _ => return value,
         };
-        if !(unopened('{', '}') || unopened('[', ']')) {
+        if *left == 0 {
             return value;
         }
+        *left -= 1;
         value = value[..value.len() - 1].trim_end_matches(['"', '\'']);
     }
 }
@@ -719,8 +751,9 @@ fn drop_unopened_closers(mut value: &str) -> &str {
 /// userinfo, a known token in the path, query or fragment, or a query pair with a credential
 /// key. Path and query parts are not judged by randomness: ids and hashes there are ordinary.
 fn url_credential(word: &str) -> Option<Reason> {
-    let word = without_closers(word);
+    // No closer holds a `/`, so the place stays the same.
     let separator = word.find("://")?;
+    let word = without_closers(word);
     let scheme = word[..separator]
         .rsplit(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
         .next()?;

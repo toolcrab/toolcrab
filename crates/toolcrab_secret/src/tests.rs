@@ -1125,6 +1125,78 @@ fn a_variable_ends_where_its_name_ends() {
 }
 
 #[test]
+fn only_the_brackets_a_value_opens_stay_at_its_end() {
+    for (text, kept) in [
+        ("{a}", "{a}"),
+        ("{a}}", "{a}"),
+        ("{{a}", "{{a}"),
+        ("{{a}}).", "{{a}}"),
+        ("<a>>", "<a>"),
+        ("{<a>}>}", "{<a>}"),
+        ("{<a}>", "{<a}>"),
+        // Another mark ends the run, and a bracket closed inside is used up.
+        ("{a)}", "{a"),
+        ("{a}b}", "{a}b"),
+        ("<a>b>", "<a>b"),
+        // Only the value after the last `=` opens brackets.
+        ("{x=a}", "{x=a"),
+        ("x={a}}", "x={a}"),
+        ("[a]", "[a"),
+        ("}}", ""),
+        ("", ""),
+    ] {
+        assert_eq!(without_closers(text), kept, "{text}");
+    }
+}
+
+#[test]
+fn only_the_brackets_a_value_does_not_open_are_dropped() {
+    for (text, kept) in [
+        ("{a}", "{a}"),
+        ("{a}}", "{a}"),
+        ("{a}}}", "{a}"),
+        ("[a]]", "[a]"),
+        ("a}]}", "a"),
+        ("{a}]}", "{a}"),
+        ("a\"}'\"]", "a"),
+        // Quotes go only together with a bracket.
+        ("a\"", "a\""),
+        ("{a}\"", "{a}\""),
+        ("a}b", "a}b"),
+        ("a}b}", "a}b"),
+        ("{a}b}", "{a}b"),
+        ("a>}", "a>"),
+        ("}}", ""),
+        ("", ""),
+    ] {
+        assert_eq!(drop_unopened_closers(text), kept, "{text}");
+    }
+}
+
+/// The verdict on a long text, found in linear time. In a debug build linear work takes
+/// under a twentieth of the limit and quadratic work several times the limit, so a busy machine
+/// changes neither side.
+fn assert_linear(text: &str, verdict: Verdict) {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+    let start = std::time::Instant::now();
+    assert_eq!(classify(text), verdict);
+    let taken = start.elapsed();
+    let shown: String = text.chars().take(30).collect();
+    assert!(taken < LIMIT, "{shown}… took {taken:?}");
+}
+
+#[test]
+fn many_closing_brackets_take_linear_time() {
+    const COUNT: usize = 100_000;
+    let (open, close) = ("{".repeat(COUNT), "}".repeat(COUNT));
+    assert_linear(&format!("{open}a{close}"), Verdict::No);
+    assert_linear(&format!("https://h/{open}a{close}"), Verdict::No);
+    assert_linear(&format!("password={close}"), Verdict::No);
+    let password = Verdict::Likely(Reason::CredentialAssignment);
+    assert_linear(&format!("password={open}a{close}"), password);
+}
+
+#[test]
 fn a_bare_variable_needs_a_letter() {
     for input in [
         "password=$_",
@@ -2046,6 +2118,74 @@ fn an_empty_value_does_not_take_the_next_word() {
     ] {
         assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
     }
+}
+
+#[test]
+fn a_flag_or_link_goes_on_over_several_keys_to_a_space_or_quote() {
+    for text in [
+        "--token:null,token= hunter2",
+        "--token:null,a,token:null,token= hunter2",
+        "https://h/?token=<a>&token= now",
+        "https://h/?token=<a>&token=<b>&token= now",
+        // The link starts after the first key.
+        "token:null,https://h/?token= now",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+    for text in [
+        "--token:null token= hunter2",
+        "--token:null\u{3000}token= hunter2",
+        "--token:null,\"a,token= hunter2",
+        "--token:null,'a,token= hunter2",
+        "https://h/?token=<a> token= hunter2",
+        "https://h/?token=<a>&b=\"token= hunter2",
+        // `--` inside an argument starts no flag.
+        "token:null,--token= hunter2",
+        // Nor is `:/` a link.
+        "token:null,h:/token= hunter2",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+}
+
+#[test]
+fn the_last_word_may_have_marks_and_spaces_around_it() {
+    for text in [
+        "password: hunter2",
+        "password: hunter2;  ",
+        "password:\u{3000}hunter2\u{3000}",
+        "password: ',hunter2',;",
+        "token:null, password: hunter2",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+    for text in [
+        "password: hunter2 ;",
+        "password: hunter2\u{3000}now",
+        "password: , hunter2",
+        "password: ,;",
+        "password: ; ;",
+        "password:",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+}
+
+#[test]
+fn many_keys_without_a_password_take_linear_time() {
+    const CHARS: usize = 200_000;
+    for part in [
+        "token:null,",
+        "this.token=e.token;",
+        "--token:null;",
+        "https://h/?token=<a>&",
+    ] {
+        assert_linear(&part.repeat(CHARS / part.len()), Verdict::No);
+    }
+    let half = "token:null,".repeat(CHARS / 22);
+    assert_linear(&(half + &",".repeat(CHARS / 2)), Verdict::No);
+    let values = "token:a;".repeat(CHARS / 8);
+    assert_linear(&(values + " x"), Verdict::No);
 }
 
 #[test]
