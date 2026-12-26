@@ -13,6 +13,7 @@
 //! in Toolcrab (`heard_gain`).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -245,10 +246,183 @@ pub fn all_lowered(sessions: impl IntoIterator<Item = (bool, bool)>) -> bool {
     any
 }
 
-/// Whether a session going to `state` hushes the boosted copies: one Toolcrab holds lowered
+/// Whether a session going to `state` hushes its app's boosted copy: one Toolcrab holds lowered
 /// (`boosted`) starts playing at the volume it had before, until the worker lowers it again.
 pub fn state_hushes(boosted: bool, state: i32) -> bool {
     boosted && state == SESSION_ACTIVE
+}
+
+/// How many changed processes `Changed` tells apart.
+const MOST_CHANGED: usize = 64;
+
+/// The processes whose sessions were changed from outside since the worker last looked: the
+/// copies of their apps (`Hush`) play silence, every other copy plays on. The session callbacks
+/// and the audio threads use it, so it is atomics only.
+pub struct Changed {
+    /// The pids, plus 1 (0: a free slot).
+    slots: [AtomicU64; MOST_CHANGED],
+    /// A process that is not known, or more than fit: every app counts as changed.
+    all: AtomicBool,
+}
+
+impl Changed {
+    pub const fn new() -> Self {
+        Self {
+            slots: [const { AtomicU64::new(0) }; MOST_CHANGED],
+            all: AtomicBool::new(false),
+        }
+    }
+
+    /// A session of `pid` (`None`: unknown, so it may be any app's) changed.
+    pub fn mark(&self, pid: Option<u32>) {
+        let Some(pid) = pid else {
+            self.all.store(true, Ordering::SeqCst);
+            return;
+        };
+        let value = u64::from(pid) + 1;
+        for slot in &self.slots {
+            match slot.compare_exchange(0, value, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return,
+                Err(found) if found == value => return,
+                Err(_) => {}
+            }
+        }
+        self.all.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a change waits for the worker.
+    pub fn pending(&self) -> bool {
+        self.all.load(Ordering::SeqCst)
+            || self
+                .slots
+                .iter()
+                .any(|slot| slot.load(Ordering::SeqCst) != 0)
+    }
+
+    fn touches(&self, pids: &[u32]) -> bool {
+        self.all.load(Ordering::SeqCst)
+            || self.slots.iter().any(|slot| {
+                let value = slot.load(Ordering::SeqCst);
+                value != 0 && pids.iter().any(|&pid| u64::from(pid) + 1 == value)
+            })
+    }
+
+    /// Takes the changes for the worker, which reads the sessions and applies the volumes next.
+    /// `hold` has to hold the copies they touch (`ChangedApps::hold`): it runs before they are
+    /// cleared here, so no block slips through in between.
+    pub fn take(&self, hold: impl FnOnce(&ChangedApps)) -> ChangedApps {
+        let mut taken = ChangedApps {
+            pids: Vec::new(),
+            all: self.all.load(Ordering::SeqCst),
+        };
+        let mut read = Vec::new();
+        for slot in &self.slots {
+            let value = slot.load(Ordering::SeqCst);
+            if value != 0 {
+                read.push(slot);
+                taken.pids.push((value - 1) as u32);
+            }
+        }
+        hold(&taken);
+        for slot in read {
+            slot.store(0, Ordering::SeqCst);
+        }
+        if taken.all {
+            self.all.store(false, Ordering::SeqCst);
+        }
+        taken
+    }
+}
+
+impl Default for Changed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Changes taken from `Changed` whose apps did not have their volumes applied again yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChangedApps {
+    pids: Vec<u32>,
+    all: bool,
+}
+
+impl ChangedApps {
+    pub fn is_empty(&self) -> bool {
+        !self.all && self.pids.is_empty()
+    }
+
+    /// Whether the app with the processes `pids` is one of them.
+    pub fn touches(&self, pids: &[u32]) -> bool {
+        self.all || self.pids.iter().any(|pid| pids.contains(pid))
+    }
+
+    /// Adds the changes `newer`.
+    pub fn add(&mut self, newer: ChangedApps) {
+        self.pids.extend(newer.pids);
+        self.all |= newer.all;
+    }
+
+    /// Silences the copies of these apps among `copies` until `release`.
+    pub fn hold<'a>(&self, copies: impl IntoIterator<Item = &'a Hush>) {
+        self.set(copies, u64::MAX);
+    }
+
+    /// The volumes are applied: the copies of these apps play the blocks captured from `from`
+    /// on (a newer change still silences them).
+    pub fn release<'a>(self, copies: impl IntoIterator<Item = &'a Hush>, from: u64) {
+        self.set(copies, from);
+    }
+
+    fn set<'a>(&self, copies: impl IntoIterator<Item = &'a Hush>, until: u64) {
+        for copy in copies {
+            if self.touches(&copy.pids) {
+                copy.until.store(until, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// Whether one app's copy is silent because a session of that app changed: its blocks may be
+/// captured at a volume Toolcrab does not know.
+pub struct Hush {
+    pids: Vec<u32>,
+    /// Blocks captured before this time are not played.
+    until: AtomicU64,
+}
+
+impl Hush {
+    /// For the copy of the app with the processes `pids`. It starts silent while the app is one
+    /// of `changed`, and until any of `others` with one of its processes (the copy it takes over
+    /// from) is released, where that time is known.
+    pub fn new<'a>(
+        pids: &[u32],
+        changed: &ChangedApps,
+        others: impl IntoIterator<Item = &'a Hush>,
+    ) -> Self {
+        let until = if changed.touches(pids) {
+            u64::MAX
+        } else {
+            others
+                .into_iter()
+                .filter(|other| other.pids.iter().any(|pid| pids.contains(pid)))
+                .map(|other| other.until.load(Ordering::SeqCst))
+                // One held for a process this app does not have: `release` would not reach it.
+                .filter(|&until| until != u64::MAX)
+                .max()
+                .unwrap_or(0)
+        };
+        Self {
+            pids: pids.to_vec(),
+            until: AtomicU64::new(until),
+        }
+    }
+
+    /// Whether a block captured at `captured` is not played, with the changes in `changed`.
+    pub fn hushes(&self, changed: &Changed, captured: u64) -> bool {
+        // In this order: `Changed::take` holds the copy before it clears the change.
+        changed.touches(&self.pids) || captured < self.until.load(Ordering::SeqCst)
+    }
 }
 
 /// The volumes of a session's `count` channels for `balance` (-1 full left ..= 1 full right):
@@ -708,7 +882,7 @@ pub fn new_session_of(pid: Option<u32>, own: u32, of: impl Fn(u32) -> bool) -> b
 /// Whether a new boost lowers its sessions at `now` (`clock`, 100 ns units): `lead` after its
 /// copy handed the first block to the playback (`first`), so the copy is heard by the time the
 /// app goes quiet, or once `waited` since the start reaches `most` when it never does.
-/// Never while the copies are `hushed`: the app would go quiet under a silent copy.
+/// Never while the copy is `hushed`: the app would go quiet under a silent copy.
 pub fn lowers(
     first: Option<u64>,
     now: u64,
@@ -1431,6 +1605,235 @@ mod tests {
             !state_hushes(false, SESSION_ACTIVE),
             "not lowered by Toolcrab"
         );
+    }
+
+    const MUSIC: &[u32] = &[10, 11];
+    const CHAT: &[u32] = &[20];
+    const GAME: &[u32] = &[30];
+
+    /// The copies of some apps and the worker, as `audio` drives them.
+    struct Copies {
+        changed: Changed,
+        catching_up: ChangedApps,
+        copies: Vec<Hush>,
+    }
+
+    impl Copies {
+        fn of(apps: &[&[u32]]) -> Self {
+            let nothing = ChangedApps::default();
+            Self {
+                changed: Changed::new(),
+                catching_up: ChangedApps::default(),
+                copies: apps
+                    .iter()
+                    .map(|pids| Hush::new(pids, &nothing, []))
+                    .collect(),
+            }
+        }
+
+        fn take(&mut self) {
+            let taken = self.changed.take(|changed| changed.hold(&self.copies));
+            self.catching_up.add(taken);
+        }
+
+        fn release(&mut self, from: u64) {
+            std::mem::take(&mut self.catching_up).release(&self.copies, from);
+        }
+
+        /// Which copies do not play a block captured at `captured`.
+        fn silent(&self, captured: u64) -> Vec<bool> {
+            self.copies
+                .iter()
+                .map(|copy| copy.hushes(&self.changed, captured))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_changed_app_is_hushed_until_its_volumes_settled_and_the_others_play_on() {
+        for (pid, app) in [(10, 0), (11, 0), (20, 1), (30, 2)] {
+            let mut all = Copies::of(&[MUSIC, CHAT, GAME]);
+            let only: Vec<bool> = (0..3).map(|index| index == app).collect();
+            assert_eq!(all.silent(100), [false; 3], "before any change");
+            assert!(!all.changed.pending());
+            all.changed.mark(Some(pid));
+            assert!(all.changed.pending());
+            assert_eq!(all.silent(100), only, "{pid}: at once");
+            all.take();
+            assert!(!all.changed.pending());
+            assert_eq!(all.silent(5_000), only, "{pid}: while the worker is at it");
+            all.release(5_060);
+            assert_eq!(all.silent(5_059), only, "{pid}: captured before it settled");
+            assert_eq!(all.silent(5_060), [false; 3], "{pid}: settled");
+        }
+    }
+
+    #[test]
+    fn a_change_of_an_app_without_a_copy_hushes_nobody() {
+        let mut all = Copies::of(&[MUSIC, CHAT]);
+        for pid in [0, 9, 12, u32::MAX] {
+            all.changed.mark(Some(pid));
+            assert_eq!(all.silent(100), [false; 2], "{pid}");
+        }
+        all.take();
+        assert_eq!(all.silent(100), [false; 2]);
+        all.release(160);
+        assert_eq!(all.silent(100), [false; 2]);
+        assert!(!all.changed.pending(), "nothing is left for the worker");
+    }
+
+    #[test]
+    fn two_apps_that_change_close_together_catch_up_each_on_its_own() {
+        let mut all = Copies::of(&[MUSIC, CHAT, GAME]);
+        all.changed.mark(Some(10));
+        all.take();
+        all.changed.mark(Some(20));
+        assert_eq!(all.silent(100), [true, true, false]);
+        all.release(160);
+        assert_eq!(all.silent(160), [false, true, false], "the second waits");
+        all.take();
+        all.release(190);
+        assert_eq!(all.silent(159), [true, true, false]);
+        assert_eq!(all.silent(189), [false, true, false], "the first plays on");
+        assert_eq!(all.silent(190), [false; 3]);
+
+        all.changed.mark(Some(10));
+        all.changed.mark(Some(20));
+        all.take();
+        assert_eq!(all.silent(200), [true, true, false], "both in one go");
+        all.release(260);
+        assert_eq!(all.silent(260), [false; 3]);
+    }
+
+    #[test]
+    fn an_app_that_changes_again_while_it_catches_up_stays_hushed() {
+        let mut all = Copies::of(&[MUSIC, CHAT]);
+        all.changed.mark(Some(20));
+        all.take();
+        all.changed.mark(Some(20));
+        all.release(160);
+        assert_eq!(all.silent(500), [false, true], "the newer change");
+        all.take();
+        all.release(560);
+        assert_eq!(all.silent(559), [false, true]);
+        assert_eq!(all.silent(560), [false; 2]);
+    }
+
+    #[test]
+    fn a_change_whose_sessions_could_not_be_read_is_not_forgotten() {
+        let mut all = Copies::of(&[MUSIC, CHAT, GAME]);
+        all.changed.mark(Some(10));
+        all.take();
+        all.changed.mark(Some(20));
+        all.take();
+        assert_eq!(all.silent(100), [true, true, false]);
+        all.release(160);
+        assert_eq!(all.silent(160), [false; 3], "one good read ends both");
+        assert!(all.catching_up.is_empty());
+    }
+
+    #[test]
+    fn a_change_is_seen_at_every_moment_it_is_taken() {
+        let all = Copies::of(&[MUSIC, CHAT]);
+        for pid in [Some(10), None] {
+            all.changed.mark(pid);
+            let taken = all.changed.take(|changed| {
+                assert_eq!(all.silent(100), [true, pid.is_none()], "not cleared yet");
+                changed.hold(&all.copies);
+                all.changed.mark(Some(20));
+            });
+            assert!(!taken.touches(CHAT) || pid.is_none(), "it came later");
+            assert!(
+                all.changed.pending() && all.silent(100)[1],
+                "it still waits"
+            );
+            let _ = all.changed.take(|_| {});
+            taken.release(&all.copies, 0);
+        }
+    }
+
+    #[test]
+    fn a_change_of_an_unknown_process_hushes_every_copy() {
+        let mut all = Copies::of(&[MUSIC, CHAT, GAME]);
+        all.changed.mark(None);
+        assert!(all.changed.pending());
+        assert_eq!(all.silent(100), [true; 3]);
+        all.take();
+        assert!(!all.changed.pending());
+        assert_eq!(all.silent(100), [true; 3]);
+        all.release(160);
+        assert_eq!(all.silent(159), [true; 3]);
+        assert_eq!(all.silent(160), [false; 3]);
+    }
+
+    #[test]
+    fn more_changes_than_fit_hush_every_copy_and_the_same_one_again_does_not_count() {
+        let mut all = Copies::of(&[MUSIC, CHAT]);
+        for _ in 0..=MOST_CHANGED {
+            all.changed.mark(Some(20));
+        }
+        for pid in 0..MOST_CHANGED as u32 - 1 {
+            all.changed.mark(Some(1_000 + pid));
+        }
+        assert_eq!(all.silent(100), [false, true], "just full");
+        all.changed.mark(Some(5_000));
+        assert_eq!(all.silent(100), [true, true], "one too many");
+        all.take();
+        all.release(160);
+        assert_eq!(all.silent(160), [false; 2]);
+        all.changed.mark(Some(20));
+        assert_eq!(all.silent(160), [false, true], "the slots are free again");
+    }
+
+    #[test]
+    fn a_new_copy_takes_over_the_hush_of_its_app_only() {
+        let mut all = Copies::of(&[MUSIC, CHAT]);
+        all.changed.mark(Some(20));
+        all.take();
+        let starting = |all: &Copies, pids: &[u32]| Hush::new(pids, &all.catching_up, &all.copies);
+        let (chat, music) = (starting(&all, CHAT), starting(&all, MUSIC));
+        all.copies.extend([chat, music]);
+        assert_eq!(all.silent(100), [false, true, true, false]);
+        all.release(160);
+        assert_eq!(all.silent(159), [false, true, true, false]);
+        let (chat, game) = (starting(&all, CHAT), starting(&all, GAME));
+        assert!(chat.hushes(&all.changed, 159), "still settling");
+        assert!(!chat.hushes(&all.changed, 160));
+        assert!(!game.hushes(&all.changed, 0));
+
+        // Process 11 changed and left the app: nothing would release its new copy.
+        all.changed.mark(Some(11));
+        all.take();
+        assert!(!starting(&all, &[10]).hushes(&all.changed, 200));
+    }
+
+    #[test]
+    fn the_filter_of_the_music_keeps_its_state_while_a_chat_app_changes() {
+        let curve: EqCurve = EqPreset::BassBoost.gains().into();
+        let mut all = Copies::of(&[MUSIC, CHAT]);
+        let mut filters = [ReplayFilter::new(960), ReplayFilter::new(960)];
+        let mut alone = ReplayFilter::new(960);
+        for index in 0..10usize {
+            let captured = index as u64 * 10;
+            match index {
+                3 => all.changed.mark(Some(20)),
+                4 => all.take(),
+                5 => all.release(70),
+                _ => {}
+            }
+            let want = filtered(&mut alone, index, curve, QUIET);
+            let heard = [0, 1].map(|app| {
+                let hushed = all.silent(captured)[app];
+                let mut block: Vec<f32> = tone(index).iter().map(|s| s * QUIET).collect();
+                let fits = fits_session(QUIET, peak_of(&block), hushed);
+                filters[app]
+                    .filter(&mut block, 2, RATE, curve, QUIET, fits)
+                    .to_vec()
+            });
+            assert_eq!(heard[0], want, "the music, block {index}");
+            let silent = heard[1].iter().all(|&sample| sample == 0.0);
+            assert_eq!(silent, (3..7).contains(&index), "the chat, block {index}");
+        }
     }
 
     #[test]

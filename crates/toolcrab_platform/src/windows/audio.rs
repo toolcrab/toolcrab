@@ -63,7 +63,7 @@ use super::audio_model::{
 };
 use super::imaging::Com;
 use super::session_model::{
-    self as sessions, AppDevice, HeldLevel, Ledger, Original, Playing, Written,
+    self as sessions, AppDevice, ChangedApps, HeldLevel, Hush, Ledger, Original, Playing, Written,
 };
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
@@ -687,7 +687,7 @@ fn run(mut state: State, messages: &mpsc::Receiver<Message>) {
             Ok(Message::Job(job)) => job(&mut state),
             Ok(Message::Changed) => {
                 let now = Instant::now();
-                // A hush keeps the boosted copies silent until the next refresh.
+                // A hush keeps its app's copy silent until the next refresh.
                 let prompt = PROMPT.swap(false, Ordering::SeqCst);
                 let tapped = NEW_TAPPED.swap(false, Ordering::SeqCst);
                 if tapped
@@ -765,6 +765,7 @@ impl Session {
         let boosted = Arc::new(AtomicBool::new(audio_boost::is_boosted(pid)));
         let callback: IAudioSessionEvents = SessionEvents {
             events: events.clone(),
+            pid,
             boosted: boosted.clone(),
         }
         .into();
@@ -930,6 +931,8 @@ struct Claim {
 /// A volume tap or a passive meter on some processes.
 struct Hold {
     pids: Vec<u32>,
+    /// When its copy is silent, over all its boosts.
+    hush: Arc<Hush>,
     meter: Arc<TapMeter>,
     /// A volume tap (else it only measures).
     volume: bool,
@@ -1129,8 +1132,9 @@ struct State {
     ledger: Ledger,
     ledger_file: Option<PathBuf>,
     can_boost: bool,
-    /// A hush was taken from `audio_boost` and the volumes were not applied again yet.
-    catching_up: bool,
+    /// The apps whose hush was taken from `audio_boost` and whose volumes were not applied
+    /// again yet.
+    catching_up: ChangedApps,
     /// The pids last told to `audio_boost::set_boosted`.
     boosted_pids: Vec<u32>,
     /// The pids last put in `TAPPED`.
@@ -1162,7 +1166,7 @@ impl State {
             ledger,
             ledger_file,
             can_boost: boost_support().usable(),
-            catching_up: false,
+            catching_up: ChangedApps::default(),
             boosted_pids: Vec::new(),
             tapped_pids: Vec::new(),
         }
@@ -1588,20 +1592,18 @@ impl State {
         )
     }
 
-    /// Takes a pending hush before the sessions are read and their volumes applied again; true
-    /// when one was pending.
-    fn take_hush(&mut self) -> bool {
-        let taken = audio_boost::take_hush();
-        self.catching_up |= taken;
-        taken
+    /// Takes the pending hushes before the sessions are read and their volumes applied again.
+    fn take_hush(&mut self) {
+        let taken = audio_boost::take_hush(self.holds.values().map(|hold| &*hold.hush));
+        self.catching_up.add(taken);
     }
 
-    /// Lets the copies play again after a hush, from the blocks that carry the volumes just
-    /// applied.
+    /// Lets the hushed copies play again, from the blocks that carry the volumes just applied.
     fn caught_up(&mut self) {
-        if std::mem::take(&mut self.catching_up) {
-            audio_boost::caught_up(audio_boost::clock() + audio_boost::ticks(SETTLE));
-        }
+        std::mem::take(&mut self.catching_up).release(
+            self.holds.values().map(|hold| &*hold.hush),
+            audio_boost::clock() + audio_boost::ticks(SETTLE),
+        );
     }
 
     /// Tells the session callbacks the pids of the apps that are boosted or about to be, and
@@ -1773,8 +1775,8 @@ impl State {
         let ready = self
             .holds
             .get(&id)
-            .and_then(|hold| hold.boost.as_ref())
-            .is_none_or(|boost| {
+            .and_then(|hold| Some((hold.boost.as_ref()?, &hold.hush)))
+            .is_none_or(|(boost, hush)| {
                 boost.lowered
                     || sessions::lowers(
                         boost.level.first(),
@@ -1782,7 +1784,7 @@ impl State {
                         audio_boost::ticks(LEAD),
                         boost.started.elapsed(),
                         MOST_LEAD,
-                        audio_boost::hushing(),
+                        audio_boost::hushing(hush),
                     )
             });
         let playing = Playing {
@@ -1922,6 +1924,7 @@ impl State {
         let plan = self.boost_plan(id, now)?;
         let hold = self.holds.get_mut(&id).ok_or(TapError::ProcessesGone)?;
         let own = hold.own;
+        let hush = hold.hush.clone();
         let links = match hold.sampling.take() {
             Some(sampling)
                 if sampling.roots == plan.roots && sampling.links.iter().all(Link::alive) =>
@@ -1934,7 +1937,7 @@ impl State {
                 .map(|&root| Link::start(root, hold.meter.clone()))
                 .collect::<Result<Vec<Link>, TapError>>()?,
         };
-        let level = Level::new(self.volume_before(id), own);
+        let level = Level::new(self.volume_before(id), own, hush);
         for link in &links {
             link.play(&plan.endpoint, level.clone())?;
         }
@@ -2073,7 +2076,7 @@ impl State {
         relative: bool,
         output: Option<&str>,
     ) -> Result<(u64, Arc<TapMeter>), TapError> {
-        let hushed = self.take_hush();
+        self.take_hush();
         self.read_sessions().map_err(|_| TapError::Failed {
             step: "read the app's sessions",
             status: 0,
@@ -2091,10 +2094,16 @@ impl State {
         let meter = Arc::new(TapMeter::new(gain));
         meter.set_relative(relative);
         meter.set_equalizer(equalizer);
+        let hush = Hush::new(
+            &pids,
+            &self.catching_up,
+            self.holds.values().map(|hold| &*hold.hush),
+        );
         self.holds.insert(
             id,
             Hold {
                 pids,
+                hush: Arc::new(hush),
                 meter: meter.clone(),
                 volume,
                 own: 1.0,
@@ -2120,12 +2129,12 @@ impl State {
                 None => self.give_back_played_here(id),
             }
         }
-        if hushed {
-            // The hush silenced every copy: all of them catch up, not only this one.
-            self.reapply();
-        } else {
+        if self.catching_up.is_empty() {
             self.claim(id);
             self.apply(id, Instant::now(), true);
+        } else {
+            // The app that changed may be another one: its copy catches up too.
+            self.reapply();
         }
         self.caught_up();
         Ok((id, meter))
@@ -2761,7 +2770,7 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeEvents_Impl {
     }
 }
 
-/// A new session on an endpoint: a boosted app's hushes the boosted copies (it plays at its own
+/// A new session on an endpoint: a boosted app's hushes that app's copy (it plays at its own
 /// volume until the worker lowers it); a tapped app's has the worker read the sessions at once,
 /// and while a boost runs any but Toolcrab's own (a copy) does; it wakes the worker.
 #[::windows::core::implement(IAudioSessionNotification)]
@@ -2776,7 +2785,7 @@ impl IAudioSessionNotification_Impl for NewSessions_Impl {
             .and_then(|session| unsafe { session.GetProcessId() }.ok());
         let own = std::process::id();
         if sessions::new_session_of(pid, own, audio_boost::is_boosted) {
-            audio_boost::hush();
+            audio_boost::hush(pid);
         }
         if sessions::new_session_of(pid, own, |pid| TAPPED.contains(pid)) {
             NEW_TAPPED.store(true, Ordering::SeqCst);
@@ -2796,11 +2805,13 @@ fn ours(context: *const GUID) -> bool {
 }
 
 /// One session's changes (state, volume from elsewhere, end): they wake the worker. On a
-/// session a boost holds, a volume from elsewhere or the start of playing also hushes the
-/// boosted copies, and a change of state has the worker read the sessions at once.
+/// session a boost holds, a volume from elsewhere or the start of playing also hushes its
+/// app's copy, and a change of state has the worker read the sessions at once.
 #[::windows::core::implement(IAudioSessionEvents)]
 struct SessionEvents {
     events: mpsc::Sender<Message>,
+    /// The session's process.
+    pid: u32,
     boosted: Arc<AtomicBool>,
 }
 
@@ -2815,7 +2826,7 @@ impl SessionEvents_Impl {
             return Ok(());
         }
         if self.boosted.load(Ordering::SeqCst) {
-            audio_boost::hush();
+            audio_boost::hush(Some(self.pid));
         }
         self.changed()
     }
@@ -2860,7 +2871,7 @@ impl IAudioSessionEvents_Impl for SessionEvents_Impl {
     fn OnStateChanged(&self, state: AudioSessionState) -> ::windows::core::Result<()> {
         let boosted = self.boosted.load(Ordering::SeqCst);
         if sessions::state_hushes(boosted, state.0) {
-            audio_boost::hush();
+            audio_boost::hush(Some(self.pid));
         }
         if boosted {
             PROMPT.store(true, Ordering::SeqCst);
