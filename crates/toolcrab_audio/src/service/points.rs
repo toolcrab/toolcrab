@@ -10,18 +10,15 @@ use super::volume::lenient_value;
 /// The Q of a point given without one (a shelf takes its steepest instead).
 const DEFAULT_Q: f32 = 1.0;
 
-/// The id of each kind of point, for settings and commands.
-const KINDS: [(&str, BandKind); 3] = [
-    ("peak", BandKind::Peak),
-    ("low_shelf", BandKind::LowShelf),
-    ("high_shelf", BandKind::HighShelf),
-];
+/// The kinds a point can have.
+const KINDS: [BandKind; 3] = [BandKind::Peak, BandKind::LowShelf, BandKind::HighShelf];
 
-/// The kinds a point can have, by id.
+/// The ids of the kinds a point can have.
 pub fn kind_ids() -> [&'static str; 3] {
-    KINDS.map(|(id, _)| id)
+    KINDS.map(kind_id)
 }
 
+/// The id of a kind, for settings and commands.
 fn kind_id(kind: BandKind) -> &'static str {
     match kind {
         BandKind::Peak => "peak",
@@ -33,8 +30,7 @@ fn kind_id(kind: BandKind) -> &'static str {
 fn kind_from_id(id: &str) -> Result<BandKind, String> {
     KINDS
         .into_iter()
-        .find(|(known, _)| *known == id)
-        .map(|(_, kind)| kind)
+        .find(|kind| kind_id(*kind) == id)
         .ok_or_else(|| {
             format!(
                 "unknown `kind` {id:?}; use one of: {}",
@@ -43,8 +39,8 @@ fn kind_from_id(id: &str) -> Result<BandKind, String> {
         })
 }
 
-/// One point: always within the ranges of `EqBand::clamped`, on whole Hz, half dB and
-/// hundredths of Q.
+/// One point: always within the ranges of `EqBand::clamped` (a shelf's Q up to one rounding
+/// step above), on whole Hz, half dB and hundredths of Q.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EqPoint {
     kind: BandKind,
@@ -530,7 +526,11 @@ pub(crate) mod tests {
 
     #[test]
     fn every_kind_has_one_id() {
-        for (id, kind) in KINDS {
+        for (id, kind) in [
+            ("peak", BandKind::Peak),
+            ("low_shelf", BandKind::LowShelf),
+            ("high_shelf", BandKind::HighShelf),
+        ] {
             assert_eq!(kind_id(kind), id);
             assert_eq!(kind_from_id(id), Ok(kind));
         }
