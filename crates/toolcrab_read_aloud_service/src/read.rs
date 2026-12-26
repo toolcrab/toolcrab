@@ -115,7 +115,7 @@ pub struct Sampled {
 
 /// What a source holds now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Found {
+pub enum Found {
     /// The text and its blocks (`SelectionRead::blocks`); no blocks when the source tells none.
     Text(String, Vec<TextBlock>),
     /// No text: empty, not text (an image, files) or marked secret.
@@ -125,7 +125,7 @@ pub(crate) enum Found {
 }
 
 /// The clipboard and the selection; both may block, so they are read on the reading's thread.
-pub(crate) trait Sources: Send + Sync {
+pub trait Sources: Send + Sync {
     /// The clipboard's text; an error as written.
     fn clipboard(&self) -> Result<Found, String>;
     /// The selected text; an error as written (macOS: without Accessibility).
@@ -133,7 +133,7 @@ pub(crate) trait Sources: Send + Sync {
 }
 
 /// What the user hears and is told of a reading besides its speech.
-pub(crate) trait Sounds: Send + Sync {
+pub trait Sounds: Send + Sync {
     /// The output a reading's speech plays on; an error as written.
     fn output(&self) -> Result<Box<dyn Output>, String>;
     /// Plays `cue` and returns at once, from any thread (the main one too), under the service's
@@ -251,7 +251,7 @@ fn plain(pieces: Vec<Piece>) -> (Vec<Piece>, Shapes) {
 /// was cut. With `blocks`, each block is a paragraph of its own, so no piece spans two, and the
 /// list marker the app reports (`TextBlock::marker`) is shown, not spoken; a block whose marker
 /// is not on a char boundary keeps all its text. Without, the pieces of the text as written.
-pub(crate) fn prepared(
+pub fn prepared(
     text: &str,
     blocks: &[TextBlock],
     max: usize,
@@ -395,7 +395,7 @@ impl ReadPlace {
 
 /// One unit of a reading's text, for the user's own player only, as `ReadPlace`.
 #[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(test, derive(Debug))]
+#[cfg_attr(any(test, feature = "test-support"), derive(Debug))]
 pub struct UnitText {
     pub text: String,
     /// The code (`LANGUAGES`) of the language the unit is read in.

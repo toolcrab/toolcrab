@@ -7680,14 +7680,28 @@ name = "toolcrab_read_aloud"
 version = "0.4.1"
 dependencies = [
  "anyhow",
- "futures",
  "gpui-component",
  "gpui-pre",
+ "log",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_engine_kit",
+ "toolcrab_fetch",
+ "toolcrab_platform",
+ "toolcrab_read_aloud_service",
+ "toolcrab_speech",
+ "toolcrab_tts",
+ "toolcrab_ui",
+]
+
+[[package]]
+name = "toolcrab_read_aloud_service"
+version = "0.4.1"
+dependencies = [
  "lewton",
  "log",
  "rtrb",
- "serde",
- "serde_json",
  "sha2 0.11.1",
  "toolcrab_core",
  "toolcrab_engine_kit",
@@ -7695,7 +7709,6 @@ dependencies = [
  "toolcrab_platform",
  "toolcrab_speech",
  "toolcrab_tts",
- "toolcrab_ui",
 ]
 
 [[package]]

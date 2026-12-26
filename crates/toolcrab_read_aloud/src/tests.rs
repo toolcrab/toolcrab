@@ -8,11 +8,11 @@ use toolcrab_core::testing::{capture_logs, logged};
 use toolcrab_fetch::set::{DownloadFailure, FailureCause};
 use toolcrab_platform::{Capabilities, Support};
 use toolcrab_tts::models::{Q4, Q8};
-use toolcrab_tts::{Quant, tier};
+use toolcrab_tts::{Language, Quant, tier};
 
 use super::*;
-use crate::service::DeleteFailure;
-use crate::service::tests::{FakeFetch, FakeSources, SET, deps, folder, install, until};
+use crate::service::testing::{FakeFetch, FakeSources, SET, deps, folder, install, until};
+use crate::service::{DeleteFailure, SAMPLES};
 
 const GIB: u64 = 1 << 30;
 

@@ -18,7 +18,7 @@
 # pause between units. ffmpeg's own Vorbis encoder takes only stereo, so the mono speech is
 # copied to both channels at its level (`-ac 2` would lower it by 3 dB). The ffmpeg line must
 # stay equal to the one in a_tone_round_trips_through_the_recorders_encoder
-# (crates/toolcrab_read_aloud/src/service/samples/tests.rs).
+# (crates/toolcrab_read_aloud_service/src/samples/tests.rs).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -41,8 +41,8 @@ cargo build --release -p toolcrab_tts_helper
 TOOLCRAB_TTS_HELPER="${CARGO_TARGET_DIR:-$PWD/target}/release/toolcrab-tts" \
 TOOLCRAB_VOICE_MODELS="$models" \
 TOOLCRAB_SAMPLES_OUT="$out" \
-    cargo test -p toolcrab_read_aloud --lib -- --ignored --exact \
-    service::samples::tests::record_voice_samples
+    cargo test -p toolcrab_read_aloud_service --lib -- --ignored --exact \
+    samples::tests::record_voice_samples
 
 # Every voice is encoded into $out first, so a failure leaves the voices' folder as it was.
 count=0
@@ -60,8 +60,8 @@ for dir in "$out"/*/*/; do
     count=$((count + 1))
 done
 TOOLCRAB_SAMPLES_OUT="$out" \
-    cargo test -p toolcrab_read_aloud --lib -- --ignored --exact \
-    service::samples::tests::write_voice_samples_manifest
+    cargo test -p toolcrab_read_aloud_service --lib -- --ignored --exact \
+    samples::tests::write_voice_samples_manifest
 
 for ogg in "$out"/*/*.ogg; do
     code=$(basename "$(dirname "$ogg")")

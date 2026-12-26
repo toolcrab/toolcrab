@@ -15,8 +15,8 @@ use toolcrab_tts::voices::{self, Voice};
 use toolcrab_tts::{Engine, Language, LoadOptions, Piece, ProcessEngine, Quant, Unit};
 
 use super::*;
-use crate::service::read::sample_pieces;
-use crate::service::tests::folder;
+use crate::read::sample_pieces;
+use crate::testing::folder;
 
 /// 0.5 s of 440 Hz at half scale in both channels.
 const TONE: &[u8] = include_bytes!("../fixtures/tone.ogg");

@@ -22,16 +22,19 @@ use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
 
+mod languages;
 mod read;
 mod samples;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
-#[cfg(test)]
-pub(crate) use read::prepared;
+pub use languages::{LANGUAGES, SAMPLES, code_of, language_of, sample};
+#[cfg(any(test, feature = "test-support"))]
+pub use read::prepared;
 pub use read::{
-    Chosen, Control, ControlError, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError,
-    ReadPlace, Reading, Sampled, Source, UnitText,
+    Chosen, Control, ControlError, Found, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError,
+    ReadPlace, Reading, Sampled, Sounds, Source, Sources, UnitText,
 };
-pub(crate) use read::{Found, Sounds, Sources};
 use read::{Job, silence};
 
 /// The name of the holder's unloading thread.
@@ -105,7 +108,7 @@ pub struct Status {
 }
 
 /// The service's parts that differ in tests.
-pub(crate) struct Deps<E> {
+pub struct Deps<E> {
     /// The folder of the voice model's files.
     pub dir: PathBuf,
     pub set: &'static ModelSet,
@@ -380,7 +383,7 @@ fn engine_failed(error: Error) -> Reason {
 
 /// Starts the service: publishes `Reason::Starting` at once, then looks for the helper and the
 /// files on a thread of its own.
-pub(crate) fn start<E: Engine + 'static>(
+pub fn start<E: Engine + 'static>(
     deps: Deps<E>,
     keep: Keep,
     publish: Publish,
@@ -545,8 +548,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
     }
 
     /// The holder, for the tests.
-    #[cfg(test)]
-    pub(crate) fn holder(&self) -> Option<Arc<SpeechHolder<E>>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn holder(&self) -> Option<Arc<SpeechHolder<E>>> {
         lock(&self.inner).helper.clone()?.ok()
     }
 
@@ -798,4 +801,4 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

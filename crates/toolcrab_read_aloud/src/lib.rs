@@ -4,13 +4,13 @@
 //! and the reading of the clipboard, the selection, a text handed over in the app (a selection
 //! action) or a sample in a chosen voice, with cues for every end and a system notification with
 //! the reason when a reading is refused or fails.
-//! Offered only where `toolcrab_tts::tier` gives a tier. `service` holds the logic and must not
-//! import gpui; `ui` holds the quick-strip buttons, the notifications and the Settings page.
+//! Offered only where `toolcrab_tts::tier` gives a tier. `service` (the crate
+//! `toolcrab_read_aloud_service`) holds the logic, without gpui; `ui` holds the quick-strip
+//! buttons, the notifications and the Settings page.
 //!
 //! The reading commands are the user's only (agents are never offered them) and no answer or
 //! notification carries the text read or its length; an agent is not told whether one runs.
 
-pub mod service;
 pub mod ui;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -35,13 +35,16 @@ use toolcrab_speech::playback::Output;
 use toolcrab_speech::playback_cpal::CpalOutput;
 use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::voices::{self, Voice as TtsVoice};
-use toolcrab_tts::{Language, ProcessEngine, Tier};
+use toolcrab_tts::{ProcessEngine, Tier};
 use toolcrab_ui::key;
 
+pub use service::LANGUAGES;
 use service::{
     Chosen, Control, ControlError, Deps, Found, MAX_READ_CHARS, Model, Moved, Outcome, PAUSE_LIMIT,
     Publish, ReadError, ReadPlace, Reading, Reason, Sounds, Source, Sources, State, Status,
 };
+use service::{code_of, language_of, sample};
+pub use toolcrab_read_aloud_service as service;
 
 pub const ID: &str = "read_aloud";
 pub const STATUS: &str = "read_aloud.status";
@@ -68,19 +71,6 @@ pub const AUTO: &str = "auto";
 /// The reading speed's range, in percent of the voice's own pace (the player's 0.5x to 2x).
 const MIN_SPEED_PERCENT: i64 = 50;
 const MAX_SPEED_PERCENT: i64 = 200;
-
-/// The languages read, by the code `default_language` stores: those with voices
-/// (`toolcrab_tts::voices`).
-pub const LANGUAGES: [(&str, Language); 8] = [
-    ("en", Language::En),
-    ("de", Language::De),
-    ("es", Language::Es),
-    ("fr", Language::Fr),
-    ("it", Language::It),
-    ("pt", Language::Pt),
-    ("ru", Language::Ru),
-    ("uk", Language::Uk),
-];
 
 /// The `[read_aloud]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,45 +231,6 @@ pub(crate) fn voice_setting(code: &str) -> &'static VoiceSetting {
         .find(|((known, _), _)| *known == code)
         .map(|(_, setting)| setting)
         .expect("a code of LANGUAGES")
-}
-
-/// The sentence `read_aloud.play_sample` reads in each language, in the order of `LANGUAGES`.
-const SAMPLES: [&str; LANGUAGES.len()] = [
-    "Hello! This is how I sound when I read a text aloud for you.",
-    "Hallo! So klinge ich, wenn ich dir einen Text vorlese.",
-    "¡Hola! Así sueno cuando te leo un texto en voz alta.",
-    "Bonjour ! Voici ma voix quand je vous lis un texte.",
-    "Ciao! Ecco come suono quando ti leggo un testo ad alta voce.",
-    "Olá! É assim que eu soo quando leio um texto em voz alta para você.",
-    "Привет! Вот так звучит мой голос, когда я читаю вам текст вслух.",
-    "Привіт! Ось так звучить мій голос, коли я читаю вам текст уголос.",
-];
-
-/// The sample sentence of `code`, a code of `LANGUAGES`.
-fn sample(code: &str) -> &'static str {
-    LANGUAGES
-        .iter()
-        .zip(SAMPLES)
-        .find(|((known, _), _)| *known == code)
-        .map(|(_, text)| text)
-        .expect("a code of LANGUAGES")
-}
-
-/// The language of a code of `LANGUAGES`; English for any other.
-fn language_of(code: &str) -> Language {
-    LANGUAGES
-        .iter()
-        .find(|(known, _)| *known == code)
-        .map_or(Language::En, |(_, language)| *language)
-}
-
-/// The inverse of `language_of`: the code of `language` in `LANGUAGES`; `None` for a language
-/// without a voice.
-pub(crate) fn code_of(language: Language) -> Option<&'static str> {
-    LANGUAGES
-        .iter()
-        .find(|(_, known)| *known == language)
-        .map(|(code, _)| *code)
 }
 
 /// `code` as a code of `LANGUAGES`, when it is one.

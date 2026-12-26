@@ -27,6 +27,7 @@ toolcrab_monitor = { path = "crates/toolcrab_monitor" }
 toolcrab_platform = { path = "crates/toolcrab_platform" }
 toolcrab_processes = { path = "crates/toolcrab_processes" }
 toolcrab_read_aloud = { path = "crates/toolcrab_read_aloud" }
+toolcrab_read_aloud_service = { path = "crates/toolcrab_read_aloud_service" }
 toolcrab_secret = { path = "crates/toolcrab_secret" }
 toolcrab_speech = { path = "crates/toolcrab_speech" }
 toolcrab_timer = { path = "crates/toolcrab_timer" }

@@ -128,7 +128,7 @@ Example in the code: `swap_remove` in `toolcrab/src/quick.rs` and the dictation 
 
 **Shared frozen data as `Arc<[T]>`.** Data that never grows and is read by several owners is a
 shared slice, so a reader clones a pointer.
-Example in the code: `texts: Arc<[UnitText]>` in `toolcrab_read_aloud/src/service/read.rs`.
+Example in the code: `texts: Arc<[UnitText]>` in `toolcrab_read_aloud_service/src/read.rs`.
 
 **Enums sent at a high rate stay small.** `clippy::large_enum_variant` is on through CI; check
 `size_of` when you add such an enum.

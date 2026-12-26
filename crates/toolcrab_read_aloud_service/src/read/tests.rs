@@ -10,10 +10,8 @@ use toolcrab_tts::fake::{Clock as FakeClock, FakeEngine, RealClock};
 use toolcrab_tts::{LoadOptions, Loads, ModelFiles};
 
 use super::*;
-use crate::service::tests::{
-    FakeFetch, FakeSounds, FakeSources, Step, deps, folder, install, until,
-};
-use crate::service::{Deps, Model, Publish, Status, finish_stops, start};
+use crate::testing::{FakeFetch, FakeSounds, FakeSources, Step, deps, folder, install, until};
+use crate::{Deps, Model, Publish, Status, finish_stops, start};
 
 /// The fake engine's waits: each load, and each piece of a unit's sound.
 const LOAD: Duration = Duration::from_millis(1);
@@ -890,7 +888,7 @@ fn other_holder(rig: &Rig, name: &str, keep: Keep) -> (Arc<SpeechHolder<FakeEngi
     std::fs::write(&model, vec![0; 999]).unwrap();
     let other = Holder::start_sharing(
         Loads(FakeEngine::new(Arc::new(RealClock))),
-        Arc::new(crate::service::tests::Still),
+        Arc::new(crate::testing::Still),
         "test-other",
         &rig.budget,
         Error::NoRoom,

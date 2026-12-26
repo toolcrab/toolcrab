@@ -1,0 +1,26 @@
+[package]
+name = "toolcrab_read_aloud_service"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lewton.workspace = true
+log.workspace = true
+rtrb = { workspace = true, optional = true }
+toolcrab_core.workspace = true
+toolcrab_engine_kit.workspace = true
+toolcrab_fetch.workspace = true
+toolcrab_platform.workspace = true
+toolcrab_speech.workspace = true
+toolcrab_tts.workspace = true
+
+[features]
+# Test helpers (`toolcrab_read_aloud_service::testing`) for the tests of other crates.
+test-support = ["dep:rtrb", "toolcrab_fetch/test-support"]
+
+[dev-dependencies]
+rtrb.workspace = true
+sha2.workspace = true
+toolcrab_fetch = { workspace = true, features = ["test-support"] }
