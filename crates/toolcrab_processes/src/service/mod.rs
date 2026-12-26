@@ -970,4 +970,171 @@ pub(crate) mod tests {
         );
         assert!(shared.is_ready(false));
     }
+
+    #[test]
+    fn a_share_measured_over_at_most_two_rounds_is_a_reading_of_now() {
+        let ready_after = |gap: Duration| {
+            let (shared, _) = super::tests::shared();
+            shared.read();
+            lock(&shared.state).cpu.at = Some(Instant::now().checked_sub(gap).unwrap());
+            shared.read();
+            shared.is_ready(true)
+        };
+        assert!(ready_after(EVERY), "one round");
+        assert!(ready_after(EVERY + EVERY / 2), "one round, read late");
+        assert!(!ready_after(EVERY * 2), "a little over two rounds by now");
+    }
+
+    #[test]
+    fn has_snapshot_follows_the_first_reading_and_the_end_of_the_sampler() {
+        let (shared, _) = shared();
+        assert!(!shared.has_snapshot());
+        let sampler = Sampler::start(shared.clone()).unwrap();
+        shared.read();
+        assert!(shared.has_snapshot());
+        drop(sampler);
+        assert!(!shared.has_snapshot());
+    }
+
+    #[test]
+    fn every_reading_and_the_end_of_the_sampler_tell_the_listener() {
+        let (shared, _) = shared();
+        shared.read();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counter = changes.clone();
+        shared.set_on_change(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let told = || changes.load(Ordering::SeqCst);
+        assert_eq!(told(), 0, "nothing new since it was set");
+        shared.read();
+        assert_eq!(told(), 1);
+        shared.current(true);
+        assert_eq!(told(), 3, "both readings");
+        shared.recent(true);
+        assert_eq!(told(), 3, "a stored snapshot is no change");
+        drop(Sampler::start(shared.clone()).unwrap());
+        assert_eq!(told(), 4, "the lists are gone");
+    }
+
+    #[test]
+    fn the_first_cpu_share_waits_for_a_gap_long_enough_to_measure() {
+        let (shared, _) = shared();
+        let times = Arc::new(Mutex::new(Vec::new()));
+        let log = times.clone();
+        shared.set_on_change(Arc::new(move || lock(&log).push(Instant::now())));
+        let sampler = Sampler::start(shared.clone()).unwrap();
+        shared.keep_sampling();
+        wait_for("two readings", || lock(&times).len() >= 2);
+        drop(sampler);
+        let times = lock(&times);
+        let gap = times[1].duration_since(times[0]);
+        assert!(gap >= Duration::from_millis(400), "{gap:?}");
+    }
+
+    #[test]
+    fn at_most_32_parents_are_followed_and_a_loop_of_parents_ends() {
+        let parents_of = |parents: i32| {
+            let (shared, source) = shared();
+            let last = ME + parents;
+            *lock(&source.processes) = (ME..=last)
+                .map(|pid| sample(pid, if pid == last { 1 } else { pid + 1 }, "zsh", 0))
+                .collect();
+            shared.me().ancestors
+        };
+        for (parents, followed) in [(0, 0), (1, 1), (31, 31), (32, 32), (33, 32), (60, 32)] {
+            let expected: Vec<i32> = (1..=followed).map(|n| ME + n).collect();
+            assert_eq!(parents_of(parents), expected, "{parents} parents");
+        }
+
+        let (shared, source) = shared();
+        *lock(&source.processes) = vec![
+            sample(ME, 400, "toolcrab", 0),
+            sample(400, 401, "zsh", 0),
+            sample(401, 400, "zsh", 0),
+        ];
+        assert_eq!(shared.me().ancestors, [400, 401]);
+    }
+
+    #[test]
+    fn the_system_source_reads_this_process() {
+        let own = Pid(std::process::id());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let process = SystemSource.process(own).unwrap();
+        assert_eq!(process.pid, own);
+        assert_eq!(SystemSource.me(), (own.0 as i32, process.uid));
+        assert!(SystemSource.processes().iter().any(|p| p.pid == own));
+        let sockets = SystemSource.sockets(own);
+        assert!(
+            sockets.iter().any(|s| s.port == port && s.pid == own),
+            "{sockets:?}"
+        );
+        let folder = SystemSource.working_dir(own).map(std::path::PathBuf::from);
+        if cfg!(windows) {
+            assert_eq!(folder, None);
+        } else {
+            let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+            assert_eq!(folder, Some(here));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_source_finds_the_app_of_a_path() {
+        let path = "/Applications/Editor.app/Contents/MacOS/Editor";
+        let app = SystemSource.app_group(Pid(11), Some(path)).unwrap();
+        assert_eq!((app.name.as_str(), app.is_main), ("Editor", true));
+        assert_eq!(SystemSource.app_group(Pid(11), Some("/bin/zsh")), None);
+    }
+
+    #[test]
+    fn the_system_source_protects_what_this_session_needs() {
+        let needed = if cfg!(target_os = "macos") {
+            "WindowServer"
+        } else if cfg!(windows) {
+            "explorer.exe"
+        } else {
+            "gnome-shell"
+        };
+        let shared = Shared::new(Box::new(SystemSource));
+        assert_eq!(
+            shared.refusal(i32::MAX, needed),
+            Some(Reason::Protected(needed.into()))
+        );
+        assert_eq!(shared.refusal(i32::MAX, "node"), None);
+    }
+
+    #[test]
+    fn a_forced_stop_ends_a_real_child_but_not_another_run_of_its_pid() {
+        let mut command = if cfg!(windows) {
+            let mut ping = std::process::Command::new("ping.exe");
+            ping.args(["-n", "60", "127.0.0.1"]);
+            ping
+        } else {
+            let mut sleep = std::process::Command::new("sleep");
+            sleep.arg("60");
+            sleep
+        };
+        let mut child = command.stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        let shared = Shared::new(Box::new(SystemSource));
+        let started = shared.process(pid).map(|process| process.started_us);
+        let other_run = shared.stop(pid, started.map(|at| at + 1), true);
+        let survived = child.try_wait().unwrap().is_none();
+        let stopped = shared.stop(pid, started, true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut ended = false;
+        while !ended && Instant::now() < deadline {
+            ended = child.try_wait().unwrap().is_some();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(started.is_some());
+        assert_eq!(other_run, Err(Reason::Ended));
+        assert!(survived, "a start time that differs sends nothing");
+        assert!(stopped.is_ok(), "{stopped:?}");
+        assert!(ended, "still running 5 s after the stop");
+    }
 }
