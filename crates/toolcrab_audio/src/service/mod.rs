@@ -137,7 +137,8 @@ pub struct AudioApp {
     pub controllable: bool,
     /// Why the app is never controlled (`None`: it is controllable).
     pub denial: Option<Denial>,
-    /// Why the app cannot be controlled, or why its tap failed.
+    /// Why the app cannot be controlled, why its tap failed, or why a part of its setting is
+    /// not heard.
     pub reason: Option<String>,
     /// The last tap failure of this app, if any.
     pub tap_error: Option<TapError>,

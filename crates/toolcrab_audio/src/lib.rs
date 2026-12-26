@@ -451,8 +451,9 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// Sets an app's equalizer (a preset, or `Custom` for its own curve) without waiting; the
-    /// same path `audio.equalizer` uses. Refused where this system offers no app equalizer.
+    /// Sets an app's equalizer (a preset, `Custom` for its own curve or `Points` for its own
+    /// points) without waiting; the same path `audio.equalizer` uses. Refused where this system
+    /// offers no app equalizer.
     pub fn set_equalizer(&self, bundle_id: &str, choice: EqChoice) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         self.shared
@@ -464,8 +465,8 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// Has an app follow the master equalizer again without waiting; its own custom curve is
-    /// kept. Refused where this system offers no app equalizer.
+    /// Has an app follow the master equalizer again without waiting; its own custom curve and
+    /// points are kept. Refused where this system offers no app equalizer.
     pub fn follow_master_equalizer(&self, bundle_id: &str) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         self.shared
@@ -540,9 +541,9 @@ impl AudioHandle {
         self.shared.master_equalizer()
     }
 
-    /// Sets the master equalizer (a preset, or `Custom` for its own curve) without waiting; the
-    /// same path `audio.master_equalizer` uses. Refused where there is no app equalizer and
-    /// while the master is off (`set_master_equalizer_on`).
+    /// Sets the master equalizer (a preset, `Custom` for its own curve or `Points` for its own
+    /// points) without waiting; the same path `audio.master_equalizer` uses. Refused where there
+    /// is no app equalizer and while the master is off (`set_master_equalizer_on`).
     pub fn set_master_equalizer(&self, choice: EqChoice) -> Result<(), String> {
         self.change_master(|master| master.with_choice(choice))
     }

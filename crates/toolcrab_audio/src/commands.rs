@@ -45,7 +45,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                           `equalizer` = the app's own choice, `default` = it follows the master equalizer; \
                           `equalizer_bands` and `equalizer_points` are then the master's, or flat while the \
                           master does not reach the app. `master_left_out` = it follows the master, but does \
-                          not play on the default output device, so its sound is left as it is. `reason` = \
+                          not play on the default output device, or there is no output device, so its sound \
+                          is left as it is. `reason` = \
                           why the app cannot be controlled, or why a part of its setting is not heard."
                 .into(),
             params: json!({

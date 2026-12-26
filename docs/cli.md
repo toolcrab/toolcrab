@@ -129,7 +129,7 @@ build 20348. Elsewhere, as on Linux, they answer that the command is not availab
   - `equalizer_points_left_out`: points that are too high for the sample rate of the app's output,
     so they are not played.
   - `master_left_out`: `true` when the app follows the master, but the master leaves its sound as
-    it is, because the app does not play on the default output device.
+    it is, because the app does not play on the default output device or there is no output device.
   - `reason`: why the app cannot be controlled, or why a part of its setting is not heard.
 - `audio status --json` shows the master as saved (`master_equalizer`, `master_equalizer_bands`,
   `master_equalizer_points`), and whether it plays (`master_equalizer_on`). All four are `null`
