@@ -446,6 +446,15 @@ enum Message {
     Stop,
 }
 
+/// Why an app's volume tap did not start, as shown on its row.
+#[derive(Clone)]
+struct StartError {
+    error: TapError,
+    /// A refusal put an earlier setting back since the user last changed the app: the error is
+    /// the only sign of that, so only the user's next change or a tap that runs clears it.
+    undid_change: bool,
+}
+
 /// Why a re-plan did not give an app its tap.
 enum NotPlanned {
     /// The tap could not start.
@@ -553,7 +562,7 @@ pub struct Shared {
     counters_logged: Mutex<BTreeMap<String, (TapCounters, Option<Instant>)>>,
     /// Made on the first `spectra` call.
     analyzer: Mutex<Option<spectrum::Analyzer>>,
-    errors: Mutex<BTreeMap<String, TapError>>,
+    errors: Mutex<BTreeMap<String, StartError>>,
     /// Until when a refused volume tap is tried again each `ANSWER_POLL` (`retry_refused_for`).
     retry_refused_until: Mutex<Option<Instant>>,
     /// By app, the setting that last played, kept only while a changed one waits for its tap:
@@ -692,9 +701,9 @@ impl Shared {
                     controllable: denied.is_none(),
                     denial,
                     reason: denied
-                        .or_else(|| errors.get(&key).map(|error| error.to_string()))
+                        .or_else(|| errors.get(&key).map(|shown| shown.error.to_string()))
                         .or_else(|| boost_problem.map(|problem| problem.to_string())),
-                    tap_error: errors.get(&key).cloned(),
+                    tap_error: errors.get(&key).map(|shown| shown.error.clone()),
                     boost_problem,
                     master_left_out: master_left_out.contains(&key),
                     name: row.name,
@@ -1186,9 +1195,10 @@ impl Shared {
         let followers = {
             let settings = lock(&self.settings);
             self.sync_taps(&settings);
-            self.followers(&settings)
+            let followers = self.followers(&settings);
+            self.forget_errors(&followers);
+            followers
         };
-        self.forget_errors(&followers);
         // An error only says that the service does not run: it starts with `master_on` as set.
         let _ = self.reconcile(followers, false);
         self.notify();
@@ -1209,6 +1219,25 @@ impl Shared {
         for app in apps {
             errors.remove(app);
         }
+    }
+
+    /// Drops the errors of `apps` whose start a later change overtook, not one that undid a
+    /// change.
+    fn forget_overtaken_errors(&self, apps: &[String]) {
+        lock(&self.errors).retain(|app, shown| shown.undid_change || !apps.contains(app));
+    }
+
+    /// Shows why the tap of `app` did not start; `undid_change`: its earlier setting is back.
+    fn show_error(&self, app: String, error: TapError, undid_change: bool) {
+        let mut errors = lock(&self.errors);
+        let undid_change = undid_change || errors.get(&app).is_some_and(|old| old.undid_change);
+        errors.insert(
+            app,
+            StartError {
+                error,
+                undid_change,
+            },
+        );
     }
 
     /// Changes the master equalizer by `change`; every app that follows it hears the new curve
@@ -1243,9 +1272,9 @@ impl Shared {
                 let setting = settings.get(key).copied().unwrap_or_default();
                 !tapped.contains(key) && !self.as_played(setting).plays_default()
             });
+            self.forget_errors(&followers);
             (master, waiting, followers, needs_new_tap)
         };
-        self.forget_errors(&followers);
         self.persist(apply);
         let wait = needs_new_tap && apply == Apply::Wait;
         let outcome = self.reconcile(followers, wait);
@@ -1612,9 +1641,10 @@ impl Shared {
             } else {
                 previous.remove(&key);
             }
+            // Under the settings lock, so it never clears a refusal that undoes this change.
+            lock(&self.errors).remove(&key);
             needs_new_tap
         };
-        lock(&self.errors).remove(&key);
         self.persist(apply);
         let starts_tap = needs_new_tap && apply == Apply::Wait;
         let outcome = self.reconcile(vec![key.clone()], starts_tap);
@@ -2314,8 +2344,8 @@ impl Controller {
                         self.route_failed.remove(app);
                         self.route_attempts.remove(app);
                     }
-                    // A start that ended after the caller forgot them may have put one back.
-                    self.shared.forget_errors(&retry);
+                    // A start that ended after the caller forgot them may have shown one again.
+                    self.shared.forget_overtaken_errors(&retry);
                     self.reconcile();
                     if let Some(reply) = reply {
                         let _ = reply.send(retry.iter().try_for_each(|app| self.outcome(app)));
@@ -2507,7 +2537,10 @@ impl Controller {
         if self.taps.contains_key(app) {
             return Ok(());
         }
-        let shown = || lock(&self.shared.errors).get(app).cloned();
+        let shown = || {
+            let errors = lock(&self.shared.errors);
+            errors.get(app).map(|shown| shown.error.clone())
+        };
         if let Some(error) = self.start_errors.get(app).cloned().or_else(shown) {
             return Err(NotPlanned::Tap(error));
         }
@@ -2881,7 +2914,8 @@ impl Controller {
         }
         for app in std::mem::take(&mut self.refused).into_keys() {
             let mut errors = lock(&self.shared.errors);
-            if matches!(errors.get(&app), Some(TapError::Refused { .. })) {
+            let shown = errors.get(&app).map(|shown| &shown.error);
+            if matches!(shown, Some(TapError::Refused { .. })) {
                 errors.remove(&app);
             }
         }
@@ -2974,7 +3008,7 @@ impl Controller {
                     self.failed.insert(app.clone(), failed);
                 }
                 self.start_errors.insert(app.clone(), error.clone());
-                lock(&self.shared.errors).insert(app, error);
+                self.shared.show_error(app, error, false);
                 false
             }
             Err(error) => {
@@ -2992,9 +3026,11 @@ impl Controller {
                     self.refused.insert(app.clone(), target.clone());
                 }
                 // The change did not happen, so the app keeps (and shows) its earlier setting.
-                {
+                let undid_change = {
                     let mut settings = lock(&self.shared.settings);
-                    match lock(&self.shared.previous).remove(&app) {
+                    let previous = lock(&self.shared.previous).remove(&app);
+                    let undid_change = previous.is_some();
+                    match previous {
                         Some(previous) if previous.is_default() => {
                             settings.remove(&app);
                         }
@@ -3003,10 +3039,18 @@ impl Controller {
                         }
                         None => {}
                     }
-                }
+                    if undid_change {
+                        // Under the settings lock, so a change made after this clears it.
+                        self.shared.show_error(app.clone(), error.clone(), true);
+                    }
+                    undid_change
+                };
                 self.shared.save();
-                self.start_errors.insert(app.clone(), error.clone());
-                lock(&self.shared.errors).insert(app, error);
+                if !undid_change {
+                    // After the slow save: the next message may drop it at once.
+                    self.shared.show_error(app.clone(), error.clone(), false);
+                }
+                self.start_errors.insert(app, error);
                 false
             }
         }

@@ -6738,6 +6738,165 @@ pub(crate) mod tests {
         }
     }
 
+    /// Music's volume as shown and as saved.
+    fn shown_and_saved_volume(setup: &Setup) -> (u16, u16) {
+        let store = VolumeStore::new(setup.dir.path().to_path_buf());
+        let saved = store.load_all().unwrap().apps;
+        let saved = saved.get(MUSIC).copied().unwrap_or_default();
+        (music(setup).volume, saved.volume)
+    }
+
+    /// Changes Music from 100 % to 50 %, has `later` run while that tap starts, and refuses it
+    /// and every tap after it.
+    fn refused_after(name: &str, later: impl FnOnce(&mut Setup)) -> Setup {
+        let mut setup = setup(name);
+        started(&mut setup);
+        let (entered, answers) = gate_tap_starts(&setup);
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        let limit = Duration::from_secs(10);
+        assert_eq!(entered.recv_timeout(limit).unwrap(), [200]);
+        later(&mut setup);
+        setup.source.fail_taps(refusal());
+        answers.send(refusal()).unwrap();
+        drop(answers);
+        drained(&setup);
+        setup
+    }
+
+    #[test]
+    fn a_refusal_that_undid_a_change_keeps_its_error_whatever_was_queued_meanwhile() {
+        type Later = fn(&mut Setup);
+        let queued: [(&str, Later); 6] = [
+            ("another volume", |setup| {
+                setup.handle.set_volume(MUSIC, 60).unwrap()
+            }),
+            ("master on", |setup| {
+                setup.handle.set_master_equalizer_on(true)
+            }),
+            ("another output", |setup| {
+                setup.handle.set_app_output(MUSIC, None).unwrap()
+            }),
+            ("master on and a curve", |setup| {
+                setup.handle.set_master_equalizer_on(true);
+                let rock = EqPreset::Rock.into();
+                setup.handle.set_master_equalizer(rock).unwrap();
+            }),
+            ("a curve that goes again", |setup| {
+                setup.handle.set_master_equalizer_on(true);
+                let rock = EqPreset::Rock.into();
+                setup.handle.set_master_equalizer(rock).unwrap();
+                setup.handle.set_master_equalizer_on(false);
+            }),
+            ("a second refusal, then no output", |setup| {
+                setup.handle.set_master_equalizer_on(true);
+                setup.source.emit(scene(), None);
+                let rock = EqPreset::Rock.into();
+                setup.handle.set_master_equalizer(rock).unwrap();
+            }),
+        ];
+        for (index, (what, later)) in queued.into_iter().enumerate() {
+            let setup = refused_after(&format!("au-undone-{index}"), later);
+            assert_eq!(shown_and_saved_volume(&setup), (100, 100), "{what}");
+            assert_eq!(music(&setup).tap_error, refusal(), "{what}");
+            assert!(music(&setup).reason.is_some(), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_command_whose_change_a_refusal_undid_answers_the_error() {
+        let mut setup = setup("au-undone-answer");
+        started(&mut setup);
+        let (entered, answers) = gate_tap_starts(&setup);
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        let shared = setup.handle.shared.clone();
+        let refuse = std::thread::spawn(move || {
+            wait_until("the command's volume", || {
+                let mut apps = shared.apps().into_iter();
+                apps.any(|app| app.name == "Music" && app.volume == 60)
+            });
+            // The command queues its re-plan right after its volume shows.
+            std::thread::sleep(Duration::from_millis(50));
+            answers.send(refusal()).unwrap();
+        });
+        let args = json!({ "app": "Music", "volume": 60 });
+        let answer = run(&mut setup.registry, SET, args);
+        refuse.join().unwrap();
+        let error = answer.unwrap_err().to_string();
+        assert!(
+            error.contains(&refusal().unwrap().to_string()),
+            "the refusal is the error: {error}"
+        );
+        assert_eq!(shown_and_saved_volume(&setup), (100, 100));
+    }
+
+    #[test]
+    fn the_error_of_an_undone_change_goes_with_the_next_change_or_a_tap_that_runs() {
+        type Next = fn(&AudioHandle);
+        let changes: [(&str, Next, u16, bool); 3] = [
+            ("a volume", |to| to.set_volume(MUSIC, 40).unwrap(), 40, true),
+            ("100 %", |to| to.set_volume(MUSIC, 100).unwrap(), 100, false),
+            (
+                "a master curve",
+                |to| to.set_master_equalizer(EqPreset::Rock.into()).unwrap(),
+                100,
+                true,
+            ),
+        ];
+        for (index, (what, next, volume, has_tap)) in changes.into_iter().enumerate() {
+            let setup = refused_after(&format!("au-undone-goes-{index}"), |setup| {
+                setup.handle.set_master_equalizer_on(true);
+                setup.handle.set_volume(MUSIC, 60).unwrap();
+            });
+            assert_eq!(music(&setup).tap_error, refusal(), "{what}: before");
+            setup.source.fail_taps(None);
+            next(&setup.handle);
+            drained(&setup);
+            assert_eq!(music(&setup).tap_error, None, "{what}");
+            assert_eq!(music(&setup).volume, volume, "{what}");
+            let taps = setup.source.taps();
+            let tapped = taps.iter().any(|tap| tap.0 == [200]);
+            assert_eq!(tapped, has_tap, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_start_queued_before_the_refusal_that_succeeds_clears_the_error() {
+        let mut setup = setup("au-undone-then-runs");
+        started(&mut setup);
+        let (entered, answers) = gate_tap_starts(&setup);
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        let limit = Duration::from_secs(10);
+        assert_eq!(entered.recv_timeout(limit).unwrap(), [200]);
+        setup.handle.set_master_equalizer_on(true);
+        let rock = EqPreset::Rock.into();
+        setup.handle.set_master_equalizer(rock).unwrap();
+        answers.send(refusal()).unwrap();
+        wait_until("the error", || music(&setup).tap_error.is_some());
+        drop(answers);
+        drained(&setup);
+        assert_eq!(music(&setup).tap_error, None);
+        assert_eq!(starts_on(&setup, &[200]), 1, "the start after the refusal");
+        assert_eq!(shown_and_saved_volume(&setup), (100, 100));
+    }
+
+    #[test]
+    fn a_later_overtaken_start_leaves_no_error_after_an_undone_change_was_answered() {
+        let setup = refused_after("au-undone-then-overtaken", |setup| {
+            setup.handle.set_volume(MUSIC, 60).unwrap()
+        });
+        assert_eq!(music(&setup).tap_error, refusal());
+        let (entered, answers) = gate_tap_starts(&setup);
+        setup.handle.set_volume(MUSIC, 40).unwrap();
+        let limit = Duration::from_secs(10);
+        assert_eq!(entered.recv_timeout(limit).unwrap(), [200]);
+        setup.handle.set_volume(MUSIC, 100).unwrap();
+        answers.send(refusal()).unwrap();
+        drained(&setup);
+        assert_eq!(music(&setup).tap_error, None);
+        assert_eq!(shown_and_saved_volume(&setup), (100, 100));
+    }
+
     #[test]
     fn a_reset_during_a_start_that_is_refused_holds_and_is_what_is_saved() {
         type Step = fn(&AudioHandle);
