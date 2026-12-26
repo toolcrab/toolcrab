@@ -3618,6 +3618,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_the_line_of_a_flat_master_is_quiet(cx: &mut gpui::TestAppContext) {
+        use processing::Line;
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (_setup, model) = running_model("au-ui-line-colour", file, true, true, cx);
+        let (section, cx) = cx.add_window_view(|window, cx| {
+            MixerSection::new(model, 548.0, Presentation::Window, window, cx)
+        });
+        section.update(cx, |section, cx| {
+            let (quiet, plain) = (cx.theme().muted_foreground, cx.theme().foreground);
+            assert_ne!(quiet, plain);
+            for (line, wanted) in [
+                (Line::MasterFlat, quiet),
+                (Line::MasterOff, plain),
+                (Line::MasterPlays { apps: 1 }, plain),
+                (Line::FollowsMaster, plain),
+            ] {
+                let mut drawn = section.render_processing_line(line, cx);
+                assert_eq!(drawn.style().text.color, Some(wanted), "{line:?}");
+            }
+        });
+    }
+
+    #[gpui::test]
     fn the_problem_line_is_a_status_named_by_its_text(cx: &mut gpui::TestAppContext) {
         use crate::service::{Lost, ReplayProblem};
         use toolcrab_platform::{BoostProblem, TapError};
