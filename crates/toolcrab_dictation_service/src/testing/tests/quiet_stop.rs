@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::actions::CLEAN_UP;
-use crate::rewrite::fake::Answer;
+use crate::rewrite::fake::{Answer, Step};
 
 /// One 6 s piece (`one`), in samples.
 const ONE: usize = 6 * S;
@@ -591,7 +591,7 @@ fn a_saved_note_turns_to_nothing_heard_when_the_late_decode_finds_no_words() {
         ("words", one(2), true),
     ] {
         let (rig, handle) = ready(&format!("note-late-{name}"), AfterStop::Paste);
-        rig.hold_decode(&handle, 1);
+        let held = rig.hold_decode(&handle, 1);
         let id = stopped_quietly(&rig, &handle, &samples);
         handle.apply_settings(with_turbo(AfterStop::Paste)).unwrap();
         decided(&handle);
@@ -600,6 +600,8 @@ fn a_saved_note_turns_to_nothing_heard_when_the_late_decode_finds_no_words() {
 
         let settings = with(AfterStop::Paste);
         tick(&rig, &handle, 3_000, &settings);
+        // Its text actions would open a review, which keeps the note silent.
+        handle.delete(&held).unwrap();
         rig.release_decode();
         if heard {
             wait_state(&handle, &id, State::Done);
@@ -855,6 +857,49 @@ fn nothing_heard_is_not_said_over_the_review_of_another_dictation_nor_once_it_cl
     handle.review_close(&words, None).unwrap();
     assert_eq!(note(&handle), None, "nor once it closes");
     handle.shutdown();
+}
+
+#[test]
+fn a_note_still_shown_goes_without_nothing_heard_when_the_actions_of_another_open_its_review() {
+    for shown in ["saving", "saved"] {
+        let (rig, handle) = ready(&format!("note-under-review-{shown}"), AfterStop::Paste);
+        *lock(&rig.rewrite.answers) = [Answer {
+            steps: vec![Step::Until(1_000)],
+            end: Ok("Clean.".into()),
+        }]
+        .into();
+        let settings = with(AfterStop::Paste);
+        let other = rig.hold_decode(&handle, 1);
+        let empty = stopped_quietly(&rig, &handle, &audio(&[(2_000, None)]));
+        if shown == "saved" {
+            handle.apply_settings(with_turbo(AfterStop::Paste)).unwrap();
+            decided(&handle);
+            assert_eq!(note(&handle), saved_for(&empty, &rig, 4_000));
+            handle.apply_settings(settings.clone()).unwrap();
+        } else {
+            assert_eq!(note_state(&handle), Some(NoteState::Saving));
+        }
+        rig.release_decode();
+        wait_for("the removal", || {
+            handle.snapshot().dictations.iter().all(|d| d.id != empty)
+        });
+        let review = handle.snapshot().review.map(|r| r.id);
+        assert_eq!(review, Some(other), "{shown}: its action still runs");
+        assert_eq!(note(&handle), None, "{shown}");
+
+        wait_for("the action at work", || {
+            rig.rewrite.waiting.load(Ordering::SeqCst)
+        });
+        rig.clock.advance(1_000);
+        wait_for("the end of the review", || {
+            handle.snapshot().review.is_none()
+        });
+        tick(&rig, &handle, PASTE_DELAY_MS, &settings);
+        let pasted = [Out::CopyKeeping("Clean.".into()), Out::Paste];
+        assert_eq!(rig.outlet.calls(), pasted, "{shown}");
+        assert_eq!(note(&handle), None, "{shown}: nor once the review closed");
+        handle.shutdown();
+    }
 }
 
 #[test]

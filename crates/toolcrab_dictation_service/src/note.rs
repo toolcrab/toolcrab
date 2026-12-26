@@ -53,11 +53,18 @@ impl Controller {
 
     /// The decoding of `id` ended: kept, or deleted as `empty`, which also takes back a note
     /// that says saved, or that said so until its time was up. One the user `closed` does not
-    /// come back, nor does one in place of another's or while another dictation is at work
-    /// (`other_at_work`): of several empty ones in a row only the last is reported.
+    /// come back, nor does one in place of another's: of several empty ones in a row only the
+    /// last is reported. While another dictation is at work (`other_at_work`) an empty one is
+    /// not reported at all, and its note goes.
     pub(super) fn note_decoded(&mut self, id: &str, empty: bool, closed: bool) {
+        if empty && self.other_at_work() {
+            if self.saved_note.as_ref().is_some_and(|n| n.id == id) {
+                self.note_close();
+            }
+            return;
+        }
         let until_ms = self.clock.now_ms() + self.settings.saved_note_ms();
-        if empty && !closed && self.saved_note.is_none() && !self.other_at_work() {
+        if empty && !closed && self.saved_note.is_none() {
             self.note_stopped(id, true);
         }
         if let Some(note) = self
