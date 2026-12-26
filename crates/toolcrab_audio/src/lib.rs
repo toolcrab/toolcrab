@@ -21,8 +21,8 @@ pub use commands::{
 };
 use commands::{check_band, curve_of, require_equalizer, volume_change};
 use service::{
-    Apply, AudioApp, AudioService, Change, EqChoice, EqSetting, Level, OwnerLookup, Setting,
-    Shared, VolumeStore,
+    Apply, AudioApp, AudioService, Change, EqChoice, EqPoints, EqSetting, Level, OwnerLookup,
+    Setting, Shared, VolumeStore,
 };
 
 /// How the mixer orders its rows (`[audio] sort`).
@@ -436,13 +436,28 @@ impl AudioHandle {
             .map(|_| ())
     }
 
+    /// Sets an app's own points (all of them; each keeps its slot) and plays them, without
+    /// waiting; its custom curve stays, and no points at all play flat. The running tap takes
+    /// them at once and the file is saved shortly after, so a graph may call this on every move.
+    /// Refused where this system offers no app equalizer.
+    pub fn set_equalizer_points(&self, bundle_id: &str, points: EqPoints) -> Result<(), String> {
+        require_equalizer(&self.shared)?;
+        self.shared
+            .update(
+                bundle_id,
+                |setting| *setting = setting.with_equalizer_points(points),
+                Apply::Async,
+            )
+            .map(|_| ())
+    }
+
     /// Whether this system offers an equalizer for one app.
     pub fn equalizer_offered(&self) -> bool {
         require_equalizer(&self.shared).is_ok()
     }
 
-    /// The master equalizer: its choice, its kept custom curve, and (`EqSetting::bands`) the
-    /// curve every following app plays.
+    /// The master equalizer: its choice, its kept custom curve and points, and what every
+    /// following app plays (`EqSetting::bands`, `EqSetting::playing_points`).
     pub fn master_equalizer(&self) -> EqSetting {
         self.shared.master_equalizer()
     }
@@ -465,6 +480,12 @@ impl AudioHandle {
     pub fn set_master_equalizer_bands(&self, bands: &[i64]) -> Result<(), String> {
         let curve = curve_of(bands)?;
         self.change_master(|master| master.with_curve(curve))
+    }
+
+    /// Sets the master's points (as `set_equalizer_points`) and plays them in every app that
+    /// follows it.
+    pub fn set_master_equalizer_points(&self, points: EqPoints) -> Result<(), String> {
+        self.change_master(|master| master.with_points(points))
     }
 
     fn change_master(&self, change: impl FnOnce(EqSetting) -> EqSetting) -> Result<(), String> {
@@ -1383,6 +1404,7 @@ pub(crate) mod tests {
         }
     }
 
+    use crate::service::points::tests::points;
     use crate::service::test_support::{owners, process};
 
     struct Setup {
@@ -5142,6 +5164,239 @@ pub(crate) mod tests {
         assert_eq!(music(&setup).equalizer_points, own);
     }
 
+    /// Points across the audible range, one per gain, the highest first so that sorting them
+    /// would show.
+    fn falling_points(count: usize) -> EqPoints {
+        let values: Vec<_> = (0..count)
+            .map(|index| (10_000.0 - 1_000.0 * index as f32, index as f32 - 4.5))
+            .collect();
+        points(&values)
+    }
+
+    /// The points stored in the file for `com.apple.Music`, read back.
+    fn saved_music_points(setup: &Setup) -> Option<EqPoints> {
+        let entry = saved_file(&setup.dir)?["apps"]["com.apple.Music"].clone();
+        serde_json::from_value(entry.get("equalizer_points")?.clone()).ok()
+    }
+
+    fn saved_master_points(setup: &Setup) -> Option<EqPoints> {
+        let file = saved_file(&setup.dir)?;
+        serde_json::from_value(file.get("master_equalizer_points")?.clone()).ok()
+    }
+
+    #[test]
+    fn dragged_points_reach_the_running_tap_at_once_and_only_the_last_is_saved() {
+        let mut setup = setup("au-handle-points");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let set = |points| handle.set_equalizer_points("com.apple.Music", points);
+        let heard = || setup.source.tap_equalizers()[0].2;
+        let first = points(&[(100.0, 3.0)]);
+        set(first).unwrap();
+        // The service's own view of the tap: the fake records it a moment earlier.
+        wait_until("tap", || handle.has_taps());
+        assert_eq!(heard(), first.curve(), "1 point");
+        wait_until("first save", || saved_music_points(&setup) == Some(first));
+
+        let ten = falling_points(BANDS);
+        set(ten).unwrap();
+        assert_eq!(heard(), ten.curve(), "10 points, each in its slot");
+        assert_eq!(music(&setup).equalizer_points, ten);
+
+        let mut gap = ten;
+        gap.0[3] = None;
+        set(gap).unwrap();
+        assert_eq!(heard(), gap.curve(), "a removed point leaves its slot");
+        assert_eq!(heard().bands[3], None);
+        assert_eq!(heard().bands[4], ten.curve().bands[4]);
+
+        let mut last = gap;
+        for step in 0..=24 {
+            last.0[0] = points(&[(200.0, step as f32 / 2.0 - 6.0)]).0[0];
+            set(last).unwrap();
+            assert_eq!(heard(), last.curve(), "step {step}");
+        }
+        assert_eq!(
+            saved_music_points(&setup),
+            Some(first),
+            "nothing written during the drag"
+        );
+        assert_eq!(setup.source.started().len(), 1, "never rebuilt");
+        wait_until("the last points saved, the gap included", || {
+            saved_music_points(&setup) == Some(last)
+        });
+        assert_eq!(
+            saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"]["equalizer"],
+            "points"
+        );
+
+        set(EqPoints::default()).unwrap();
+        let app = music(&setup);
+        assert_eq!(
+            (app.equalizer_own, app.equalizer_points),
+            (Some(EqChoice::Points), EqPoints::default()),
+            "no points: flat, still the points' choice"
+        );
+        wait_until("no points: no tap", || setup.source.taps().is_empty());
+    }
+
+    #[test]
+    fn dragged_master_points_reach_the_running_taps_at_once_and_only_the_last_is_saved() {
+        let mut setup = setup("au-handle-master-points");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let first = falling_points(1);
+        handle.set_master_equalizer_points(first).unwrap();
+        wait_until("a tap for each app", || setup.source.taps().len() == 3);
+        wait_until("first save", || saved_master_points(&setup) == Some(first));
+        drained(&setup);
+        let mut last = first;
+        for count in 2..=BANDS {
+            last = falling_points(count);
+            handle.set_master_equalizer_points(last).unwrap();
+            for (pids, _, heard) in setup.source.tap_equalizers() {
+                assert_eq!(heard, last.curve(), "{count} points on {pids:?}");
+            }
+        }
+        assert_eq!(
+            saved_master_points(&setup),
+            Some(first),
+            "nothing written during the drag"
+        );
+        assert_eq!(setup.source.started().len(), 3, "never rebuilt");
+        wait_until("the last points saved", || {
+            saved_master_points(&setup) == Some(last)
+        });
+        let file = saved_file(&setup.dir).unwrap();
+        assert_eq!(file["master_equalizer"], "points");
+        handle
+            .set_master_equalizer_points(EqPoints::default())
+            .unwrap();
+        let master = handle.master_equalizer();
+        assert_eq!(
+            (master.choice, master.playing_points()),
+            (EqChoice::Points, EqPoints::default())
+        );
+        wait_until("no points: no taps", || setup.source.taps().is_empty());
+    }
+
+    #[test]
+    fn points_set_right_before_the_feature_stops_are_saved() {
+        let mut setup = setup("au-handle-points-stop");
+        started(&mut setup);
+        let (own, master) = (falling_points(2), falling_points(3));
+        setup
+            .handle
+            .set_equalizer_points("com.apple.Music", own)
+            .unwrap();
+        setup.handle.set_master_equalizer_points(master).unwrap();
+        setup.registry.sync(&|_| false);
+        assert_eq!(saved_music_points(&setup), Some(own));
+        assert_eq!(saved_master_points(&setup), Some(master));
+    }
+
+    #[test]
+    fn an_apps_points_and_the_masters_do_not_touch_each_other_or_the_custom_curves() {
+        let mut setup = setup("au-handle-points-apart");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let (own_curve, master_curve) = ([1; BANDS], [2; BANDS]);
+        handle
+            .set_equalizer_bands("com.apple.Music", &own_curve)
+            .unwrap();
+        handle.follow_master_equalizer("com.apple.Music").unwrap();
+        handle.set_master_equalizer_bands(&master_curve).unwrap();
+
+        let master = falling_points(3);
+        handle.set_master_equalizer_points(master).unwrap();
+        let read = handle.master_equalizer();
+        assert_eq!(
+            (read.choice, read.playing_points()),
+            (EqChoice::Points, master)
+        );
+        assert_eq!(read.custom, [2; BANDS], "the master's curve is kept");
+        let app = music(&setup);
+        assert_eq!((app.equalizer_own, app.equalizer_points), (None, master));
+
+        let own = falling_points(2);
+        handle.set_equalizer_points("com.apple.Music", own).unwrap();
+        assert_eq!(handle.master_equalizer(), read, "the master is untouched");
+        let app = music(&setup);
+        assert_eq!(
+            (app.equalizer_own, app.equalizer_points),
+            (Some(EqChoice::Points), own)
+        );
+        assert_eq!(browser(&setup).equalizer_points, master, "still follows");
+
+        let moved = falling_points(4);
+        handle.set_master_equalizer_points(moved).unwrap();
+        assert_eq!(music(&setup).equalizer_points, own, "the app is untouched");
+        wait_until("Music plays its points, the others the master's", || {
+            let taps = setup.source.tap_equalizers();
+            taps.len() == 3
+                && taps.iter().all(|(pids, _, heard)| {
+                    *heard == if *pids == [200] { own } else { moved }.curve()
+                })
+        });
+
+        handle
+            .set_equalizer("com.apple.Music", EqChoice::Custom)
+            .unwrap();
+        assert_eq!(
+            music(&setup).equalizer_bands,
+            [1; BANDS],
+            "the app's curve is kept"
+        );
+    }
+
+    #[test]
+    fn points_whose_tap_fails_go_back_to_the_points_before() {
+        let mut setup = setup("au-handle-points-fail");
+        started(&mut setup);
+        // A point at 0 dB is flat, so it needs no tap yet.
+        let before = points(&[(500.0, 0.0)]);
+        setup
+            .handle
+            .set_equalizer_points("com.apple.Music", before)
+            .unwrap();
+        drained(&setup);
+        assert!(setup.source.taps().is_empty());
+        setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        setup
+            .handle
+            .set_equalizer_points("com.apple.Music", points(&[(500.0, 4.0)]))
+            .unwrap();
+        wait_until("failure shown", || music(&setup).tap_error.is_some());
+        let app = music(&setup);
+        assert_eq!(
+            (app.equalizer_own, app.equalizer_points),
+            (Some(EqChoice::Points), before)
+        );
+        assert_eq!(saved_music_points(&setup), Some(before));
+    }
+
+    #[test]
+    fn points_for_an_unknown_app_are_refused_as_a_band_is() {
+        let mut setup = setup("au-handle-points-unknown");
+        started(&mut setup);
+        let handle = &setup.handle;
+        let refused = handle
+            .set_equalizer_points("com.example.Nobody", falling_points(1))
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            handle
+                .set_equalizer_band("com.example.Nobody", 0, 1)
+                .unwrap_err()
+        );
+        assert!(refused.contains("com.example.Nobody"), "{refused}");
+        setup.registry.sync(&|_| false);
+        assert_eq!(saved_file(&setup.dir), None, "nothing was stored");
+    }
+
     #[test]
     fn a_saved_points_choice_without_points_plays_flat() {
         let mut setup = saved_setup(
@@ -5187,6 +5442,9 @@ pub(crate) mod tests {
             setup
                 .handle
                 .set_equalizer("com.apple.Music", EqChoice::Custom),
+            setup
+                .handle
+                .set_equalizer_points("com.apple.Music", falling_points(1)),
         ] {
             assert_eq!(
                 refused.unwrap_err(),
@@ -5549,6 +5807,7 @@ pub(crate) mod tests {
             setup.handle.set_master_equalizer(EqPreset::Pop.into()),
             setup.handle.set_master_equalizer_band(0, 3),
             setup.handle.set_master_equalizer_bands(&[0; 10]),
+            setup.handle.set_master_equalizer_points(falling_points(1)),
             setup.handle.follow_master_equalizer("com.apple.Music"),
         ] {
             assert_eq!(refused.unwrap_err(), unsupported);
