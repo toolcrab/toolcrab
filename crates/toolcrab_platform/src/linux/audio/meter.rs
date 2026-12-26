@@ -77,8 +77,8 @@ pub fn samples(bytes: &[u8], carry: &mut Option<u8>, out: &mut Vec<f32>) {
 pub fn measure(meter: &TapMeter, chunk: &[f32], hears: Hears, keeps: bool, now: Instant) {
     let peak = crate::audio::peak_of(chunk);
     let peak_in = match hears {
-        Hears::AfterGain if meter.gain() > 0.0 => peak / meter.gain(),
-        _ => peak,
+        Hears::AfterGain => crate::input_peak(peak, meter.gain()),
+        Hears::AsIs => peak,
     };
     if keeps {
         meter.keep_samples(chunk, 1, 1.0, now);

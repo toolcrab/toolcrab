@@ -855,6 +855,18 @@ pub fn peak_of(samples: &[f32]) -> f32 {
         .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
 }
 
+/// The input peak of a tap that hears its app only after the volume: `output_peak` undone by
+/// `gain`, or `output_peak` itself when the gain is 0 or too small to undo. Finite for every
+/// finite peak.
+pub fn input_peak(output_peak: f32, gain: f32) -> f32 {
+    let undone = output_peak / gain;
+    if gain > 0.0 && undone.is_finite() {
+        undone
+    } else {
+        output_peak
+    }
+}
+
 /// How the samples of a captured buffer are stored, in the machine's byte order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleFormat {
@@ -1606,6 +1618,24 @@ mod tests {
         assert_eq!(peak_of(&[0.0, 0.0]), 0.0);
         assert_eq!(peak_of(&[0.2, -0.7, 0.5]), 0.7);
         assert_eq!(peak_of(&[1.5]), 1.5, "not clamped");
+    }
+
+    #[test]
+    fn an_input_peak_is_the_output_undone_by_the_gain_and_always_finite() {
+        assert_eq!(input_peak(0.25, 0.5), 0.5);
+        assert_eq!(input_peak(0.25, 1.0), 0.25);
+        assert_eq!(input_peak(1.0, 2.0), 0.5, "a boost is undone too");
+        assert_eq!(input_peak(0.25, 0.0), 0.25, "muted: the output itself");
+        assert_eq!(input_peak(0.0, 0.0), 0.0);
+        let small = input_peak(1.0, f32::MIN_POSITIVE);
+        assert_eq!(small, 1.0 / f32::MIN_POSITIVE, "small, yet undone");
+        let tiny = f32::from_bits(1);
+        assert_eq!(input_peak(1.0, tiny), 1.0, "too small to undo");
+        for peak in [0.0, 1e-6, 0.5, 1.0, 4.0] {
+            for gain in [0.0, -0.0, tiny, f32::MIN_POSITIVE, 1.0, 4.0, -1.0, f32::NAN] {
+                assert!(input_peak(peak, gain).is_finite(), "{peak} by {gain}");
+            }
+        }
     }
 
     fn f32_bytes(samples: &[f32]) -> Vec<u8> {
