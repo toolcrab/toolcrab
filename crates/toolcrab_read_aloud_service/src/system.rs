@@ -146,3 +146,89 @@ pub fn start_system(
     };
     Ok(start(deps, keep, hooks.publish)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use toolcrab_engine_kit::NoRoom;
+    use toolcrab_platform::RichText;
+    use toolcrab_platform::keeper::Board;
+    use toolcrab_tts::tier::GPU_STEPS;
+
+    use super::*;
+
+    #[test]
+    fn it_is_offered_on_apple_silicon_only_with_the_steps_of_a_gpu() {
+        let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        assert_eq!(
+            this_tier().map(|tier| tier.steps),
+            apple_silicon.then_some(GPU_STEPS)
+        );
+    }
+
+    #[test]
+    fn each_notice_reaches_the_teller_as_it_is_in_order() {
+        let told = Arc::<Mutex<Vec<ReadError>>>::default();
+        let heard = told.clone();
+        let tell: Tell = Arc::new(move |error| lock(&heard).push(error));
+        let sounds = SystemSounds(Arbiter::default(), tell);
+        assert!(lock(&told).is_empty(), "nothing before a notice");
+        let room = NoRoom { needs: 2, busy: 1 };
+        let errors = [
+            ReadError::EmptyClipboard,
+            ReadError::NoRoom(room),
+            ReadError::Failed("no output".into()),
+        ];
+        for error in &errors {
+            sounds.notice(error);
+        }
+        assert_eq!(*lock(&told), errors);
+    }
+
+    /// Sources over a clipboard that answers `read`; the system's own is never opened.
+    fn over(read: Result<PasteboardRead, String>) -> SystemSources {
+        let board = Board::default();
+        *lock(&board.now) = Some(read);
+        SystemSources {
+            pasteboard: Mutex::new(Some(Box::new(board))),
+        }
+    }
+
+    fn copied(content: PasteboardContent) -> PasteboardRead {
+        PasteboardRead::Content {
+            content,
+            source_app: None,
+            rich: RichText::default(),
+        }
+    }
+
+    #[test]
+    fn only_a_text_on_the_clipboard_is_found() {
+        let text = |text: &str| copied(PasteboardContent::Text(text.into()));
+        let found = |text: &str| Found::Text(text.into(), Vec::new());
+        let cases = [
+            (text(" Two\nlines. "), found(" Two\nlines. ")),
+            (text(""), found("")),
+            (copied(PasteboardContent::Image(vec![1, 2])), Found::Nothing),
+            (
+                copied(PasteboardContent::Files(vec!["/a/b.txt".into()])),
+                Found::Nothing,
+            ),
+            (PasteboardRead::Empty, Found::Nothing),
+            (PasteboardRead::Concealed, Found::Nothing),
+            (PasteboardRead::Transient, Found::Nothing),
+        ];
+        for (read, want) in cases {
+            let case = format!("{read:?}");
+            assert_eq!(over(Ok(read)).clipboard(), Ok(want), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_clipboard_that_failed_says_why_and_stays_open_for_the_next_read() {
+        let sources = over(Err("the owner is gone".into()));
+        for _ in 0..2 {
+            assert_eq!(sources.clipboard(), Err("the owner is gone".into()));
+            assert!(lock(&sources.pasteboard).is_some(), "kept open");
+        }
+    }
+}

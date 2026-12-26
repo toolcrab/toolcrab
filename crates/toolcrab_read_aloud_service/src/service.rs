@@ -187,6 +187,15 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn two_services_built_alike_are_not_the_same() {
+        let build = || ReadAloudService::new(Box::new(|_, _| Err(io::Error::other("never"))));
+        let (one, two) = (build(), build());
+        assert!(!one.same(&two) && !two.same(&one));
+        assert!(!one.clone().same(&two), "nor a clone of one and the other");
+        assert!(one.same(&one.clone()) && one.same(&one));
+    }
+
     /// A service over the fakes in a fresh folder, without the model's files.
     fn without_files(name: &str, sounds: &Arc<FakeSounds>) -> (ReadAloudService, PathBuf) {
         let dir = folder(name);

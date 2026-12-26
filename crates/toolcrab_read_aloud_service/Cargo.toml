@@ -24,3 +24,4 @@ test-support = ["dep:rtrb", "toolcrab_fetch/test-support"]
 rtrb.workspace = true
 sha2.workspace = true
 toolcrab_fetch = { workspace = true, features = ["test-support"] }
+toolcrab_platform = { workspace = true, features = ["test-support"] }
