@@ -496,7 +496,10 @@ pub struct Shared {
     errors: Mutex<BTreeMap<String, TapError>>,
     /// Until when a refused volume tap is tried again each `ANSWER_POLL` (`retry_refused_for`).
     retry_refused_until: Mutex<Option<Instant>>,
-    /// The setting before a change whose tap is still starting; restored if it fails.
+    /// By app, the setting that last played, kept only while a changed one waits for its tap:
+    /// restored if that tap fails, dropped once the tap runs or the setting needs none.
+    /// Written with the settings lock held while the service runs. The master has no entry
+    /// (`set_master_equalizer` puts its own back).
     previous: Mutex<BTreeMap<String, Setting>>,
     store: Mutex<Option<VolumeStore>>,
     /// The output device chosen per app (bundle id), as saved.
@@ -1024,11 +1027,7 @@ impl Shared {
     pub fn set_boost_allowed(&self, on: bool) {
         let changed = std::mem::replace(&mut *lock(&self.boost_allowed), on) != on;
         if changed {
-            let settings = lock(&self.settings);
-            for app in settings.keys() {
-                self.sync_gain(&settings, app);
-            }
-            drop(settings);
+            self.sync_taps(&lock(&self.settings));
             self.ask_reconcile();
             self.notify();
         }
@@ -1199,8 +1198,13 @@ impl Shared {
         outcome.map(|()| master)
     }
 
-    /// `sync_gain` for every app with a tap.
+    /// After a change that can reach many apps: `sync_gain` for every app with a tap, and no
+    /// `previous` for one whose setting needs no tap (any more).
     fn sync_taps(&self, settings: &BTreeMap<String, Setting>) {
+        lock(&self.previous).retain(|app, _| {
+            let setting = settings.get(app).copied().unwrap_or_default();
+            !self.as_played(setting).plays_default()
+        });
         let tapped: Vec<String> = lock(&self.meters).keys().cloned().collect();
         for app in tapped {
             self.sync_gain(settings, &app);
@@ -1530,8 +1534,11 @@ impl Shared {
             }
             let has_tap = self.sync_gain(&settings, &key);
             let needs_new_tap = !has_tap && !self.as_played(setting).plays_default();
+            let mut previous = lock(&self.previous);
             if needs_new_tap {
-                lock(&self.previous).entry(key.clone()).or_insert(before);
+                previous.entry(key.clone()).or_insert(before);
+            } else {
+                previous.remove(&key);
             }
             needs_new_tap
         };
@@ -1562,7 +1569,7 @@ impl Shared {
     pub fn reset(&self, app: Option<&str>, apply: Apply) -> Result<Vec<String>, String> {
         let reset: Vec<String> = {
             let mut settings = lock(&self.settings);
-            match app {
+            let reset = match app {
                 None => {
                     *lock(&self.master_equalizer) = EqSetting::default();
                     std::mem::take(&mut *settings).into_keys().collect()
@@ -1580,7 +1587,9 @@ impl Shared {
                     };
                     settings.remove(&key).map(|_| key).into_iter().collect()
                 }
-            }
+            };
+            self.sync_taps(&settings);
+            reset
         };
         Ok(self.apply_reset(reset, apply))
     }
@@ -1605,16 +1614,16 @@ impl Shared {
                     settings.insert(key.clone(), kept);
                 }
             }
+            self.sync_taps(&settings);
             changed
         };
         self.apply_reset(reset, apply)
     }
 
-    /// Saves and applies the settings of the apps `reset` changed (and the master equalizer);
-    /// returns `reset`.
+    /// Saves the settings of the apps `reset` changed (and the master equalizer) and has their
+    /// taps planned again; returns `reset`.
     fn apply_reset(&self, reset: Vec<String>, apply: Apply) -> Vec<String> {
         self.persist(apply);
-        self.sync_taps(&lock(&self.settings));
         for key in &reset {
             lock(&self.errors).remove(key);
         }
@@ -1728,6 +1737,12 @@ impl Shared {
             return false;
         }
         true
+    }
+
+    /// Re-plans the taps and returns once the controller has done it and all it was asked before.
+    #[cfg(test)]
+    pub(crate) fn planned(&self) -> Result<(), String> {
+        self.reconcile(Vec::new(), true)
     }
 
     /// Asks the controller to re-plan; with `wait`, returns the first failure among `retry`.
@@ -2432,6 +2447,14 @@ impl Controller {
             .filter(|app| output.is_none() || duck.elsewhere.contains(app))
             .collect();
         settings.retain(|app, _| !left_out.contains(app));
+        {
+            // Left out, an app plays its setting untouched, so nothing waits for a tap.
+            let settings = lock(&self.shared.settings);
+            lock(&self.shared.previous).retain(|app, _| {
+                let own = settings.get(app).copied().unwrap_or_default();
+                !(duck.elsewhere.contains(app) && left_out.contains(app) && own.plays_default())
+            });
+        }
         *lock(&self.shared.master_left_out) = left_out;
         let playing: BTreeSet<String> = lock(&self.shared.rows)
             .iter()
@@ -2821,13 +2844,16 @@ impl Controller {
                     self.refused.insert(app.clone(), target.clone());
                 }
                 // The change did not happen, so the app keeps (and shows) its earlier setting.
-                let previous = lock(&self.shared.previous).remove(&app);
-                if let Some(previous) = previous {
+                {
                     let mut settings = lock(&self.shared.settings);
-                    if previous.is_default() {
-                        settings.remove(&app);
-                    } else {
-                        settings.insert(app.clone(), previous);
+                    match lock(&self.shared.previous).remove(&app) {
+                        Some(previous) if previous.is_default() => {
+                            settings.remove(&app);
+                        }
+                        Some(previous) => {
+                            settings.insert(app.clone(), previous);
+                        }
+                        None => {}
                     }
                 }
                 self.shared.save();

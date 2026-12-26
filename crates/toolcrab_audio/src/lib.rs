@@ -5655,6 +5655,217 @@ pub(crate) mod tests {
         assert_eq!(saved_music_points(&setup), Some(before));
     }
 
+    const MUSIC: &str = "com.apple.Music";
+
+    /// Waits until the taps are planned for everything asked before this call. `drained` can
+    /// return earlier after a change of the default device: that reads the balance too.
+    fn planned(setup: &Setup) {
+        setup.handle.shared.planned().unwrap();
+    }
+
+    /// From now on no tap can start: there is no output device to play to.
+    fn no_output(setup: &Setup) {
+        plays_to(setup, &[], None);
+        planned(setup);
+        assert!(setup.source.taps().is_empty(), "no device: no tap");
+    }
+
+    /// The speakers are there (again) but every tap towards them is refused.
+    fn refusing_speakers(setup: &Setup) {
+        setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        plays_to(setup, &[], Some("speakers"));
+        planned(setup);
+    }
+
+    /// Asks for `volume` for Music, whose tap must be refused.
+    fn refused_volume(setup: &mut Setup, volume: u16) {
+        let args = json!({ "app": "Music", "volume": volume });
+        let error = run(&mut setup.registry, SET, args).unwrap_err();
+        assert!(error.message.contains("refused"), "{}", error.message);
+    }
+
+    #[test]
+    fn points_undone_before_their_tap_starts_stay_kept_when_a_later_tap_fails() {
+        let mut setup = setup("au-undone-points");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let kept = points(&[(100.0, 3.0), (200.0, -3.0)]);
+        no_output(&setup);
+        handle.set_equalizer_points(MUSIC, kept).unwrap();
+        handle.set_equalizer(MUSIC, EqPreset::Flat.into()).unwrap();
+        refusing_speakers(&setup);
+        assert!(setup.source.started().is_empty(), "flat needs no tap");
+        let args = json!({ "app": "Music", "points": "500:4" });
+        run(&mut setup.registry, EQUALIZER, args).unwrap_err();
+        let app = music(&setup);
+        assert_eq!(
+            (app.equalizer_own, handle.kept_equalizer_points(MUSIC)),
+            (Some(EqPreset::Flat.into()), kept)
+        );
+        assert_eq!(saved_music_points(&setup), Some(kept));
+    }
+
+    #[test]
+    fn a_volume_undone_or_reset_before_its_tap_starts_leaves_nothing_to_restore() {
+        type Undo = fn(&AudioHandle);
+        let undos: [(&str, Undo); 3] = [
+            ("100 %", |handle| handle.set_volume(MUSIC, 100).unwrap()),
+            ("reset", |handle| handle.reset(Some(MUSIC)).unwrap()),
+            ("reset volumes", |handle| handle.reset_volumes()),
+        ];
+        for (index, (what, undo)) in undos.into_iter().enumerate() {
+            let mut setup = setup(&format!("au-undone-volume-{index}"));
+            started(&mut setup);
+            let handle = setup.handle.clone();
+            handle.set_volume(MUSIC, 80).unwrap();
+            wait_until("80 % plays", || setup.source.taps().len() == 1);
+            no_output(&setup);
+            handle.set_volume(MUSIC, 50).unwrap();
+            undo(&handle);
+            refusing_speakers(&setup);
+            refused_volume(&mut setup, 30);
+            assert_eq!(music(&setup).volume, 100, "{what}: not the 80 % before");
+        }
+    }
+
+    #[test]
+    fn changes_waiting_for_one_tap_all_go_back_to_the_setting_that_last_played() {
+        let mut setup = setup("au-waiting-changes");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        handle.set_volume(MUSIC, 80).unwrap();
+        wait_until("80 % plays", || setup.source.taps().len() == 1);
+        no_output(&setup);
+        handle.set_volume(MUSIC, 50).unwrap();
+        handle.set_volume(MUSIC, 30).unwrap();
+        refusing_speakers(&setup);
+        let app = music(&setup);
+        assert_eq!(app.volume, 80, "neither the 50 % nor the 30 % played");
+        assert!(app.tap_error.is_some());
+    }
+
+    #[test]
+    fn a_change_that_played_is_what_a_later_failed_change_goes_back_to() {
+        let mut setup = setup("au-played-change");
+        started(&mut setup);
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        wait_until("50 % plays", || setup.source.taps().len() == 1);
+        no_output(&setup);
+        setup.handle.set_volume(MUSIC, 30).unwrap();
+        refusing_speakers(&setup);
+        assert_eq!(music(&setup).volume, 50, "not the 100 % before it");
+        refused_volume(&mut setup, 20);
+        assert_eq!(music(&setup).volume, 50, "the same after one more");
+    }
+
+    #[test]
+    fn a_master_undone_before_its_taps_start_stays_undone_when_a_later_one_fails() {
+        let mut setup = setup("au-undone-master");
+        setup.handle.set_master_equalizer_on(true);
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let kept = points(&[(100.0, 3.0)]);
+        no_output(&setup);
+        handle.set_master_equalizer_points(kept).unwrap();
+        handle.set_master_equalizer(EqPreset::Flat.into()).unwrap();
+        refusing_speakers(&setup);
+        let args = json!({ "points": "500:4" });
+        run(&mut setup.registry, MASTER_EQUALIZER, args).unwrap_err();
+        let master = handle.master_equalizer();
+        assert_eq!(
+            (master.choice, master.points),
+            (EqPreset::Flat.into(), kept)
+        );
+        assert_eq!(saved_master_points(&setup), Some(kept));
+    }
+
+    #[test]
+    fn an_app_that_follows_a_master_gone_flat_still_follows_when_a_later_tap_fails() {
+        type Quiet = fn(&AudioHandle);
+        let ways: [(&str, Quiet); 2] = [
+            ("off", |handle| handle.set_master_equalizer_on(false)),
+            ("flat", |handle| {
+                handle.set_master_equalizer(EqPreset::Flat.into()).unwrap()
+            }),
+        ];
+        for (index, (what, quiet)) in ways.into_iter().enumerate() {
+            let mut setup = setup(&format!("au-follows-gone-master-{index}"));
+            setup.handle.set_master_equalizer_on(true);
+            started(&mut setup);
+            let handle = setup.handle.clone();
+            no_output(&setup);
+            handle.set_equalizer(MUSIC, EqPreset::Flat.into()).unwrap();
+            handle.set_master_equalizer(EqPreset::Rock.into()).unwrap();
+            handle.follow_master_equalizer(MUSIC).unwrap();
+            quiet(&handle);
+            refusing_speakers(&setup);
+            refused_volume(&mut setup, 50);
+            let app = music(&setup);
+            assert_eq!((app.volume, app.equalizer_own), (100, None), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_app_the_master_leaves_out_still_follows_it_when_a_later_tap_fails() {
+        let mut setup = setup("au-left-out-follows");
+        setup.handle.set_master_equalizer_on(true);
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        handle.set_equalizer(MUSIC, EqPreset::Flat.into()).unwrap();
+        plays_to(&setup, &[(200, "hdmi")], Some("speakers"));
+        handle.set_master_equalizer(EqPreset::Rock.into()).unwrap();
+        handle.follow_master_equalizer(MUSIC).unwrap();
+        planned(&setup);
+        assert!(music(&setup).master_left_out);
+        setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        refused_volume(&mut setup, 50);
+        let app = music(&setup);
+        assert_eq!((app.volume, app.equalizer_own), (100, None));
+    }
+
+    #[test]
+    fn an_app_whose_master_tap_waited_for_a_device_goes_back_to_its_own_flat_when_refused() {
+        let mut setup = setup("au-waits-for-device");
+        setup.handle.set_master_equalizer_on(true);
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        handle.set_equalizer(MUSIC, EqPreset::Flat.into()).unwrap();
+        no_output(&setup);
+        handle.set_master_equalizer(EqPreset::Rock.into()).unwrap();
+        handle.follow_master_equalizer(MUSIC).unwrap();
+        planned(&setup);
+        refusing_speakers(&setup);
+        let app = music(&setup);
+        assert!(app.tap_error.is_some());
+        assert_eq!(app.equalizer_own, Some(EqPreset::Flat.into()));
+    }
+
+    #[test]
+    fn a_boost_switched_off_before_its_tap_starts_stays_saved_when_a_later_tap_fails() {
+        let mut setup = saved_setup(
+            "au-undone-boost",
+            r#"{"version":1,"apps":{}}"#,
+            toolcrab_platform::Capabilities::ALL,
+        );
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        handle.set_boost_allowed(true);
+        no_output(&setup);
+        handle.set_volume(MUSIC, 150).unwrap();
+        handle.set_boost_allowed(false);
+        refusing_speakers(&setup);
+        assert!(setup.source.started().is_empty(), "100 % needs no tap");
+        handle.set_boost_allowed(true);
+        wait_until("refused", || music(&setup).tap_error.is_some());
+        assert_eq!(music(&setup).volume, 150);
+    }
+
     #[test]
     fn points_for_an_unknown_app_are_refused_as_a_band_is() {
         let mut setup = setup("au-handle-points-unknown");
