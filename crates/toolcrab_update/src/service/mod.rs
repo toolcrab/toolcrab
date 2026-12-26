@@ -3,6 +3,7 @@
 //! prepares the install for this system and starts it. It reaches the world only through
 //! `toolcrab_fetch::Http` and `System`; an `Install::Unmanaged` copy makes no request at all.
 
+mod stoppable;
 mod system;
 
 use std::collections::VecDeque;
@@ -21,6 +22,8 @@ pub use system::{
     FileId, RealSystem, Saved, SavedAsset, SavedRelease, Snooze, System, load_file, save_file,
     writable,
 };
+
+use stoppable::Stoppable;
 
 use crate::bundle::{self, Refusal, SwapError};
 use crate::install::{self, Arch, Install, MacApp, PageReason, Plan, ProgramFacts, SUMS_NAME};
@@ -264,7 +267,7 @@ struct Core {
     arch: Arch,
     list_url: String,
     settings: Settings,
-    http: Box<dyn Http + Send>,
+    http: Arc<dyn Http + Send + Sync>,
     system: Box<dyn System>,
     shared: Arc<Shared>,
     cancel: Arc<AtomicBool>,
@@ -289,7 +292,7 @@ struct Core {
 impl Core {
     fn new(
         config: Config,
-        http: Box<dyn Http + Send>,
+        http: Box<dyn Http + Send + Sync>,
         system: Box<dyn System>,
         shared: Arc<Shared>,
         cancel: Arc<AtomicBool>,
@@ -312,7 +315,7 @@ impl Core {
             arch: config.arch,
             list_url: config.source.list_url(),
             settings: config.settings,
-            http,
+            http: http.into(),
             system,
             shared,
             cancel,
@@ -663,14 +666,16 @@ impl Core {
                 return Event::DownloadFailed;
             }
         };
-        let sha256 = match self.sha256_of(&sums.url, &file.name) {
+        self.part = Some(dir.join(part_name(&name)));
+        let http = Stoppable::new(self.http.clone(), self.cancel.clone());
+        let sha256 = match sha256_of(&http, &sums.url, &file.name) {
             Ok(sha256) => sha256,
+            Err(_) if http.stopped() => return Event::Cancel,
             Err(failure) => {
                 self.error = Some(failure);
                 return Event::DownloadFailed;
             }
         };
-        self.part = Some(dir.join(part_name(&name)));
         let shared = &self.shared;
         let result = toolcrab_fetch::download(
             &toolcrab_fetch::File {
@@ -680,13 +685,14 @@ impl Core {
                 url: &file.url,
             },
             &dir,
-            &*self.http,
+            &http,
             &self.cancel,
             &|done, total| shared.progress(version, done, total),
         );
         let mut path = match result {
             Ok(path) => path,
             Err(DownloadError::Cancelled) => return Event::Cancel,
+            Err(_) if http.stopped() => return Event::Cancel,
             Err(error) => {
                 self.error = Some(match error {
                     DownloadError::Network(_) => Failure::Offline,
@@ -722,21 +728,6 @@ impl Core {
             sha256,
         });
         Event::Downloaded
-    }
-
-    /// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex.
-    fn sha256_of(&self, url: &str, name: &str) -> Result<String, Failure> {
-        let answer = self
-            .http
-            .get_text(url, None)
-            .map_err(|_| Failure::Offline)?;
-        if answer.status != 200 {
-            return Err(Failure::Server(answer.status));
-        }
-        let text = trusted_sums(&answer.body, None)?;
-        let list = sums::parse(text).map_err(|_| Failure::BadSums)?;
-        let hash = list.get(name).ok_or(Failure::NotInSums)?;
-        Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
     /// Unpacks the checked zip beside the app bundle `target` into a fresh folder and checks
@@ -885,6 +876,18 @@ fn trusted_sums<'a>(sums: &'a str, signature: Option<&[u8]>) -> Result<&'a str, 
     Ok(sums)
 }
 
+/// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex.
+fn sha256_of(http: &dyn Http, url: &str, name: &str) -> Result<String, Failure> {
+    let answer = http.get_text(url, None).map_err(|_| Failure::Offline)?;
+    if answer.status != 200 {
+        return Err(Failure::Server(answer.status));
+    }
+    let text = trusted_sums(&answer.body, None)?;
+    let list = sums::parse(text).map_err(|_| Failure::BadSums)?;
+    let hash = list.get(name).ok_or(Failure::NotInSums)?;
+    Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn part_name(name: &str) -> String {
     format!("{name}.part")
 }
@@ -1000,7 +1003,7 @@ impl Worker {
     /// Starts the thread. `on_change` is called on it after each change of `status`.
     pub fn start(
         config: Config,
-        http: Box<dyn Http + Send>,
+        http: Box<dyn Http + Send + Sync>,
         system: Box<dyn System>,
         on_change: OnChange,
     ) -> io::Result<Self> {

@@ -6,6 +6,10 @@ use std::sync::mpsc::TryRecvError;
 use sha2::{Digest, Sha256};
 use toolcrab_fetch::{Response, TextResponse};
 
+mod stall;
+
+use stall::{Hang, Stall};
+
 use super::*;
 use crate::bundle::tests::FakeTools;
 use crate::bundle::{APP_NAME, Tools};
@@ -103,9 +107,15 @@ struct Net {
     break_at: Mutex<Option<usize>>,
     /// The next body sets the flag after this many bytes of the file.
     cancel_at: Mutex<Option<(usize, Arc<AtomicBool>)>>,
+    /// The next request it names hangs.
+    stall: Mutex<Option<Stall>>,
 }
 
 impl Net {
+    fn stall(&self, wanted: impl Fn(Hang) -> bool) -> Option<Stall> {
+        lock(&self.stall).take_if(|stall| wanted(stall.at))
+    }
+
     fn list(&self, answers: impl IntoIterator<Item = Answer>) {
         *lock(&self.list) = answers.into_iter().collect();
     }
@@ -131,6 +141,9 @@ struct FakeHttp(Arc<Net>);
 impl Http for FakeHttp {
     fn get(&self, url: &str, from: Option<u64>) -> Result<Response, String> {
         lock(&self.0.gets).push((url.to_string(), from));
+        if let Some(stall) = self.0.stall(|at| at == Hang::Connect) {
+            stall.hang()?;
+        }
         let Some(file) = lock(&self.0.files).get(url).cloned() else {
             return Ok(Response {
                 status: 404,
@@ -140,6 +153,14 @@ impl Http for FakeHttp {
             });
         };
         let start = from.unwrap_or(0) as usize;
+        if from.is_some() && start >= file.len() {
+            return Ok(Response {
+                status: 416,
+                range_start: None,
+                total: Some(file.len() as u64),
+                body: Box::new(io::empty()),
+            });
+        }
         Ok(Response {
             status: if from.is_some() { 206 } else { 200 },
             range_start: from,
@@ -149,6 +170,7 @@ impl Http for FakeHttp {
                 pos: start,
                 break_at: lock(&self.0.break_at).take(),
                 cancel_at: lock(&self.0.cancel_at).take(),
+                stall: self.0.stall(|at| matches!(at, Hang::Body(_))),
             }),
         })
     }
@@ -163,6 +185,9 @@ impl Http for FakeHttp {
                 list.front().cloned()
             }
         } else {
+            if let Some(stall) = self.0.stall(|at| at == Hang::Sums) {
+                stall.hang()?;
+            }
             lock(&self.0.sums).clone()
         };
         match answer.unwrap_or(Answer::Down) {
@@ -188,6 +213,7 @@ struct Body {
     pos: usize,
     break_at: Option<usize>,
     cancel_at: Option<(usize, Arc<AtomicBool>)>,
+    stall: Option<Stall>,
 }
 
 impl Read for Body {
@@ -202,6 +228,16 @@ impl Read for Body {
             .min(self.pos + buf.len());
         if let Some(at) = self.break_at {
             end = end.min(at);
+        }
+        if let Some(stall) = &self.stall
+            && let Hang::Body(at) = stall.at
+        {
+            if self.pos < at {
+                end = end.min(at);
+            } else {
+                stall.hang().map_err(io::Error::other)?;
+                self.stall = None;
+            }
         }
         let n = end - self.pos;
         buf[..n].copy_from_slice(&self.file[self.pos..end]);
@@ -464,6 +500,10 @@ impl Rig {
 
     /// A worker core as the program starts; `start` has run.
     fn core(&self) -> Core {
+        self.core_with(Box::new(FakeSystem(self.world.clone())))
+    }
+
+    fn core_with(&self, system: Box<dyn System>) -> Core {
         let config = Config {
             facts: self.facts.clone(),
             running: self.running.clone(),
@@ -477,7 +517,7 @@ impl Rig {
         let mut core = Core::new(
             config,
             Box::new(FakeHttp(self.net.clone())),
-            Box::new(FakeSystem(self.world.clone())),
+            system,
             self.shared.clone(),
             self.cancel.clone(),
         );
