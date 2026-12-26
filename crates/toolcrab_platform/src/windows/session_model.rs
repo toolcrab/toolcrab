@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::audio_model::{ChannelSide, SESSION_ACTIVE, channel_side};
-use crate::audio::peak_of;
+use crate::audio::{TapGain, peak_of};
 use crate::capabilities::Support;
 use crate::equalizer::{EqCurve, Equalizer};
 use crate::{BoostProblem, ChannelGains, Mixdown, TapError};
@@ -487,6 +487,48 @@ pub struct Written {
     pub volumes: Original,
 }
 
+/// The writes of one pass that lowers a boost's sessions, for the volume its copy then divides by.
+#[derive(Debug, Default)]
+pub struct Lowering {
+    /// Each session's (playing, written), for `all_lowered`.
+    sessions: Vec<(bool, bool)>,
+    /// The share of the loudest playing session (`Playing::share`) and what a share of 1 is
+    /// captured at; `None` there: that session is no longer where it was written.
+    loudest: Option<(f32, Option<f32>)>,
+}
+
+impl Lowering {
+    /// A session of `share` that plays or not was set to `target` (`written`: Windows took it);
+    /// `observe` reads its volume back, asked only where the answer counts: the loudest one
+    /// tells the most exactly what a share of 1 is captured at.
+    pub fn wrote(
+        &mut self,
+        playing: bool,
+        written: bool,
+        share: f32,
+        target: f32,
+        observe: impl FnOnce() -> Option<f32>,
+    ) {
+        self.sessions.push((playing, written));
+        if playing
+            && written
+            && share > 0.0
+            && self.loudest.is_none_or(|(most, _)| share > most)
+            && let Some(volume) = observe()
+        {
+            let lowered = still_lowered(target, volume);
+            self.loudest = Some((share, lowered.then_some(volume / share)));
+        }
+    }
+
+    /// The session volume a share of 1 is captured at once lowered; `None`: not all are lowered
+    /// (one changed from outside since its write too), so the next pass writes again.
+    pub fn quiet(self) -> Option<f32> {
+        let (_, quiet) = self.loudest?;
+        quiet.filter(|_| all_lowered(self.sessions))
+    }
+}
+
 /// What to keep of a tap's write on a session that had `original`, to tell a later change from
 /// outside (`rebased_original`): a `relative` tap's, and any tap's that gave the session its own
 /// volume back (`write` is `None`, as from `session_write`) while no session of the app plays
@@ -800,15 +842,18 @@ pub fn meter_peaks(peak: f32, volume: f32, after_volume: bool) -> (f32, f32) {
     }
 }
 
-/// `meter_peaks` of a session without a copy under a volume tap of `gain`, `relative` or not, that
-/// had the volume `own` before: both levels count it, as those of a copy do (`heard_gain`).
+/// `meter_peaks` of a session without a copy under a volume tap at `level`: both levels count the
+/// volume it had before, as those of a copy do (`heard_gain`). That is its `claimed` one, or its
+/// `app`'s (`loudest_own`) while the tap has not taken it.
 pub fn direct_peaks(
     peak: f32,
-    gain: f32,
-    relative: bool,
-    own: f32,
+    level: TapGain,
+    claimed: Option<&Original>,
+    app: f32,
     after_volume: bool,
 ) -> (f32, f32) {
+    let TapGain { gain, relative, .. } = level;
+    let own = claimed.map_or(app, |original| original.volume);
     let volume = session_volume(heard_gain(gain, relative, own), false);
     let (sound, heard) = meter_peaks(peak, volume, after_volume);
     (heard_gain(sound, relative, own), heard)
@@ -2314,6 +2359,19 @@ mod tests {
     }
 
     #[test]
+    fn a_session_volume_or_a_peak_that_is_no_number_is_silence() {
+        for session in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0, -QUIET] {
+            assert!(!fits_session(session, 0.0, false), "{session}");
+            assert_eq!(replay_factor(1.5, session, 0.0), 0.0, "{session}");
+        }
+        for peak in [f32::NAN, f32::INFINITY] {
+            assert_eq!(replay_factor(1.5, QUIET, peak), 0.0, "{peak}");
+        }
+        assert_eq!(replay_factor(f32::INFINITY, QUIET, 0.0), 0.0);
+        assert!(replay_factor(1.5, f32::MIN_POSITIVE, 0.0) > 0.0);
+    }
+
+    #[test]
     fn a_block_too_loud_for_the_quiet_session_is_not_played() {
         assert!(
             replay_factor(2.0, QUIET, QUIET * GUARD) > 0.0,
@@ -2810,18 +2868,30 @@ mod tests {
             assert!(close(own, a) && close(heard, b), "{own} / {heard}");
         };
         // 30 % in the mixer at 100 % in Toolcrab, then ducked to a half.
-        near(direct_peaks(0.8, 1.0, true, 0.3, false), (0.24, 0.24));
-        near(direct_peaks(0.8, 0.5, true, 0.3, false), (0.24, 0.12));
+        let direct = |peak, gain, relative, own, after_volume| {
+            let level = TapGain {
+                gain,
+                balance: 0.0,
+                relative,
+            };
+            let claimed = original(own, &[]);
+            let peaks = direct_peaks(peak, level, Some(&claimed), 0.9, after_volume);
+            let not_taken = direct_peaks(peak, level, None, own, after_volume);
+            assert_eq!(not_taken, peaks, "the app's volume until it is taken");
+            peaks
+        };
+        near(direct(0.8, 1.0, true, 0.3, false), (0.24, 0.24));
+        near(direct(0.8, 0.5, true, 0.3, false), (0.24, 0.12));
         // The meter may read after the session's volume: the same levels.
-        near(direct_peaks(0.24, 1.0, true, 0.3, true), (0.24, 0.24));
-        near(direct_peaks(0.12, 0.5, true, 0.3, true), (0.24, 0.12));
+        near(direct(0.24, 1.0, true, 0.3, true), (0.24, 0.24));
+        near(direct(0.12, 0.5, true, 0.3, true), (0.24, 0.12));
         for (own, heard) in [(0.0, 0.0), (1.0, 0.8)] {
-            near(direct_peaks(0.8, 1.0, true, own, false), (heard, heard));
+            near(direct(0.8, 1.0, true, own, false), (heard, heard));
         }
         // A tap that sets the volume itself replaces the mixer's.
         for own in [0.0, 0.3, 1.0] {
-            near(direct_peaks(0.8, 0.5, false, own, false), (0.8, 0.4));
-            near(direct_peaks(0.8, 1.5, false, own, false), (0.8, 0.8));
+            near(direct(0.8, 0.5, false, own, false), (0.8, 0.4));
+            near(direct(0.8, 1.5, false, own, false), (0.8, 0.8));
         }
     }
 
@@ -3766,6 +3836,64 @@ mod tests {
         // A session whose own volume is 0 is lowered to 0.
         assert!(still_lowered(0.0, 0.0));
         assert!(!still_lowered(0.0, f32::MIN_POSITIVE));
+    }
+
+    /// What a boost divides by after a pass over sessions of (playing, written, share, read
+    /// back), each set to `QUIET` times its share.
+    fn quiet_after(sessions: &[(bool, bool, f32, Option<f32>)]) -> Option<f32> {
+        let mut lowering = Lowering::default();
+        for &(playing, written, share, observed) in sessions {
+            lowering.wrote(playing, written, share, QUIET * share, || observed);
+        }
+        lowering.quiet()
+    }
+
+    #[test]
+    fn a_boost_divides_by_what_its_loudest_playing_session_reads_back() {
+        let at = |share: f32| (true, true, share, Some(QUIET * share));
+        assert_eq!(quiet_after(&[]), None, "nothing plays");
+        assert!(close(quiet_after(&[at(0.3)]).unwrap(), QUIET));
+        // Windows took a bit more than it was given on the loudest one.
+        let loudest = (true, true, 0.5, Some(QUIET * 0.6));
+        for sessions in [[at(0.3), loudest], [loudest, at(0.3)]] {
+            assert!((quiet_after(&sessions).unwrap() - QUIET * 1.2).abs() < 1e-8);
+        }
+        let first = (true, true, 0.5, Some(QUIET * 0.5));
+        assert_eq!(quiet_after(&[first, loudest]), Some(QUIET), "of two equals");
+        // The loudest one was moved since: no other one stands in for it.
+        for moved in [0.0, 0.5, 1.0] {
+            let moved = (true, true, 0.5, Some(moved));
+            assert_eq!(quiet_after(&[at(0.3), moved]), None);
+            assert_eq!(quiet_after(&[moved, at(0.3)]), None);
+        }
+        assert_eq!(quiet_after(&[at(0.3), (true, false, 0.5, None)]), None);
+        let paused = (false, true, 1.0, Some(1.0));
+        assert_eq!(quiet_after(&[paused]), None, "nothing plays");
+        assert!(close(quiet_after(&[paused, at(0.3)]).unwrap(), QUIET));
+        assert_eq!(quiet_after(&[at(0.0)]), None, "nothing to divide by");
+        let unread = (true, true, 0.5, None);
+        assert_eq!(quiet_after(&[unread]), None);
+        assert!(close(quiet_after(&[unread, at(0.3)]).unwrap(), QUIET));
+    }
+
+    #[test]
+    fn a_boost_reads_back_only_the_sessions_it_may_divide_by() {
+        for (playing, written, share, reads) in [
+            (true, true, 0.6, true),
+            (true, true, 0.5, false),
+            (true, true, 0.4, false),
+            (false, true, 0.6, false),
+            (true, false, 0.6, false),
+        ] {
+            let mut lowering = Lowering::default();
+            lowering.wrote(true, true, 0.5, QUIET * 0.5, || Some(QUIET * 0.5));
+            let mut read = false;
+            lowering.wrote(playing, written, share, QUIET * share, || {
+                read = true;
+                Some(QUIET * share)
+            });
+            assert_eq!(read, reads, "{playing}, {written}, {share}");
+        }
     }
 
     #[test]

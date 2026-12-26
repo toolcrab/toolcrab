@@ -65,7 +65,7 @@ use super::audio_model::{
 use super::imaging::Com;
 use super::session_model::{
     self as sessions, AppDevice, ChangedApps, HeldLevel, Hush, LastPlayed, Ledger, LeftWith,
-    Original, Playing, Restored, Written,
+    Lowering, Original, Playing, Restored, Written,
 };
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
@@ -1939,8 +1939,7 @@ impl State {
             own,
         };
         let idle = !self.held(id).any(|(session, _)| session.playing());
-        let mut quiet: Option<(f32, Option<f32>)> = None;
-        let mut lowering = Vec::new();
+        let mut lowering = Lowering::default();
         let mut writes = Vec::new();
         let mut changing = Vec::new();
         for (session, claim) in self.held(id) {
@@ -1965,19 +1964,8 @@ impl State {
             let target = write.as_ref().map(|write| write.volumes.volume);
             let written = session.write(&claim.original, write, relative, idle);
             if boosted && let Some(target) = target {
-                lowering.push((active, written));
-                // The loudest one tells the most exactly what a share of 1 is captured at.
                 let share = playing.share(claim.original.volume);
-                if active
-                    && written
-                    && share > 0.0
-                    && quiet.is_none_or(|(most, _)| share > most)
-                    && let Some(volume) = session.observe()
-                {
-                    // One changed from outside since the write is lowered again by the next tick.
-                    let lowered = sessions::still_lowered(target, volume);
-                    quiet = Some((share, lowered.then_some(volume / share)));
-                }
+                lowering.wrote(active, written, share, target, || session.observe());
             }
         }
         let before = self.volume_before(id);
@@ -1986,9 +1974,8 @@ impl State {
             if let Some(boost) = hold.boost.as_ref().filter(|boost| !boost.lowered) {
                 boost.level.hold(before);
             }
-            if let (Some(boost), Some((_, Some(quiet)))) = (&mut hold.boost, quiet)
+            if let (Some(boost), Some(quiet)) = (&mut hold.boost, lowering.quiet())
                 && !boost.lowered
-                && sessions::all_lowered(lowering)
             {
                 let now = audio_boost::clock();
                 let (from, gone) = (
@@ -2215,12 +2202,9 @@ impl State {
                     continue;
                 };
                 let (own, heard) = if hold.volume {
-                    let TapGain { gain, relative, .. } = hold.meter.level();
-                    let own = self
-                        .claims
-                        .get(instance)
-                        .map_or(hold.own, |claim| claim.original.volume);
-                    sessions::direct_peaks(peak, gain, relative, own, METER_AFTER_VOLUME)
+                    let claimed = self.claims.get(instance).map(|claim| &claim.original);
+                    let level = hold.meter.level();
+                    sessions::direct_peaks(peak, level, claimed, hold.own, METER_AFTER_VOLUME)
                 } else {
                     sessions::meter_peaks(peak, 1.0, METER_AFTER_VOLUME)
                 };
