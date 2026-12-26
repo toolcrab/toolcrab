@@ -8,11 +8,11 @@
 //! every COM object; the `AudioSource` methods send it jobs and wait for the answer, and the
 //! change callbacks (on COM threads) only send it a token. Every session volume changed is
 //! listed with what it had (`session_model::Ledger`), in a file while the list is not empty,
-//! and given back when its tap ends; a boosted session also gets it back while it plays
-//! nothing, as Windows keeps that for the app's next run. What a crash or an app closed
+//! and given back when its tap ends; a session boosted above 100 % also gets it back while it
+//! plays nothing, as Windows keeps that for the app's next run. What a crash or an app closed
 //! mid-sound left is given back when the app plays again while Toolcrab runs
-//! (`give_back_at_start` starts the worker for it). A volume above 100 % plays through
-//! `audio_boost`. Nothing runs in a test build. The rules live in `audio_model` and
+//! (`give_back_at_start` starts the worker for it). A volume above 100 % and an equalizer
+//! play through `audio_boost`. Nothing runs in a test build. The rules live in `audio_model` and
 //! `session_model`.
 
 use std::cell::{Cell, RefCell};
@@ -67,6 +67,7 @@ use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
     TapError, TapMeter, VolumeTap, peak_of,
 };
+use crate::equalizer::EqCurve;
 use crate::{Capability, Support, Unsupported};
 
 /// How long a caller waits for the worker's answer.
@@ -114,13 +115,10 @@ pub(crate) fn support() -> Support {
     }
 }
 
-/// The boost above 100 %: where process loopback capture exists (Windows build 20348 and later).
+/// The boost above 100 % and the per-app equalizer: where process loopback capture exists
+/// (Windows build 20348 and later).
 pub(crate) fn boost_support() -> Support {
-    if support().usable() && sessions::has_process_loopback(build_number()) {
-        Support::Available
-    } else {
-        Support::Absent
-    }
+    sessions::boost_support(support(), build_number())
 }
 
 /// The Windows build number from the registry (`None` when it cannot be read).
@@ -924,9 +922,9 @@ struct Hold {
 }
 
 impl Hold {
-    /// Whether it is a volume tap whose gain asks for a boost that `can_boost`.
+    /// Whether it is a volume tap whose gain or equalizer asks for a boost that `can_boost`.
     fn wants_boost(&self, can_boost: bool) -> bool {
-        self.volume && sessions::boosted(self.meter.gain(), can_boost)
+        self.volume && sessions::boosted(self.meter.gain(), &self.meter.equalizer().1, can_boost)
     }
 
     /// Notes at `now` that its boost could not start or stopped (`error`; `None`: its capture
@@ -1588,8 +1586,9 @@ impl State {
         }
     }
 
-    /// Brings hold `id`'s sessions and boost in line with its gain and balance; `force` writes
-    /// the volumes even when they did not change (one may have been changed from outside).
+    /// Brings hold `id`'s sessions and boost in line with its gain, balance and equalizer (a
+    /// running boost follows a new curve by itself); `force` writes the volumes even when they
+    /// did not change (one may have been changed from outside).
     fn apply(&mut self, id: u64, now: Instant, force: bool) {
         let Some(hold) = self.holds.get(&id) else {
             return;
@@ -1630,16 +1629,18 @@ impl State {
         if let Some(Err(error)) = &replan
             && !sessions::settling(error)
         {
-            log::warn!("a boosted app plays at 100 % for now: {error}");
+            log::warn!("an app plays without its boost or equalizer for now: {error}");
         }
         let mut boosted = hold.boost.is_some() && !dead && !refused && !moved;
         if dead {
-            log::warn!("a boosted app's capture ended; it plays at 100 % for now");
+            log::warn!("an app's capture ended; it plays without its boost or equalizer for now");
         }
         let starting = want && !boosted && !retry_wait && !dead && !refused;
         let state = (gain, balance, want && (boosted || starting), relative);
         let changed = hold.applied != Some(state);
-        let leading = hold.boost.as_ref().is_some_and(|boost| !boost.lowered);
+        // An app that starts playing hushes, which applies again, so an idle one is left alone.
+        let leading = hold.boost.as_ref().is_some_and(|boost| !boost.lowered)
+            && self.held(id).any(|(session, _)| session.playing());
         if !changed && !force && !dead && !leading {
             return;
         }
@@ -1674,6 +1675,10 @@ impl State {
             let mut before = 0.0f32;
             for (session, _) in self.held(id) {
                 session.boosted.store(true, Ordering::SeqCst);
+                if gain <= 1.0 && !relative {
+                    // The capture can take a while to start; the app does not wait louder.
+                    session.set(sessions::session_volume(gain, false), None);
+                }
                 // SAFETY: a live session volume.
                 before = before.max(unsafe { session.simple.GetMasterVolume() }.unwrap_or(1.0));
             }
@@ -1689,7 +1694,7 @@ impl State {
                 }
                 Err(error) => {
                     if !sessions::settling(&error) {
-                        log::warn!("no boost above 100 % for this app: {error}");
+                        log::warn!("no boost or equalizer for this app: {error}");
                     }
                     if let Some(hold) = self.holds.get_mut(&id) {
                         // After the attempt, which can take seconds.
@@ -1760,7 +1765,7 @@ impl State {
             session.lowered.set(boosted);
             if boosted {
                 lowering.push((active, written));
-                if written && quiet.is_none() {
+                if active && written && quiet.is_none() {
                     // SAFETY: a live session volume.
                     quiet = unsafe { session.simple.GetMasterVolume() }.ok();
                 }
@@ -1981,12 +1986,14 @@ impl State {
         }
     }
 
-    /// Starts a volume tap (`volume`) or a passive meter on `pids`; a tap whose `output` is
-    /// not the default output sends its apps there; `relative` as `TapMeter::relative`.
+    /// Starts a volume tap (`volume`), which plays `equalizer`, or a passive meter on `pids`; a
+    /// tap whose `output` is not the default output sends its apps there; `relative` as
+    /// `TapMeter::relative`.
     fn start_hold(
         &mut self,
         pids: &[crate::Pid],
         gain: f32,
+        equalizer: EqCurve,
         volume: bool,
         relative: bool,
         output: Option<&str>,
@@ -2008,6 +2015,7 @@ impl State {
         let id = self.next_id;
         let meter = Arc::new(TapMeter::new(gain));
         meter.set_relative(relative);
+        meter.set_equalizer(equalizer);
         self.holds.insert(
             id,
             Hold {
@@ -2855,24 +2863,26 @@ impl AudioSource for WindowsAudioSource {
         &self,
         pids: &[crate::Pid],
         gain: f32,
-        _equalizer: crate::equalizer::EqCurve,
+        equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
         let output = output.to_owned();
-        ask_tap(move |state| state.start_hold(&pids, gain, true, false, Some(&output))).map(tap)
+        ask_tap(move |state| state.start_hold(&pids, gain, equalizer, true, false, Some(&output)))
+            .map(tap)
     }
 
     fn start_relative_tap(
         &self,
         pids: &[crate::Pid],
         gain: f32,
-        _equalizer: crate::equalizer::EqCurve,
+        equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
         let output = output.to_owned();
-        ask_tap(move |state| state.start_hold(&pids, gain, true, true, Some(&output))).map(tap)
+        ask_tap(move |state| state.start_hold(&pids, gain, equalizer, true, true, Some(&output)))
+            .map(tap)
     }
 
     fn set_default_output(&self, uid: &str) -> Result<()> {
@@ -2882,7 +2892,8 @@ impl AudioSource for WindowsAudioSource {
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
-        ask_tap(move |state| state.start_hold(&pids, 1.0, false, false, None)).map(tap)
+        ask_tap(move |state| state.start_hold(&pids, 1.0, EqCurve::flat(), false, false, None))
+            .map(tap)
     }
 
     fn set_output_mute(&self, muted: bool) -> Result<()> {

@@ -6,8 +6,10 @@
 //! tested on every OS; `audio` and `audio_boost` talk to Core Audio.
 //!
 //! Up to 100 % an app's volume is its session volume (`ISimpleAudioVolume`), with no delay.
-//! Above 100 % its session is made almost silent (`QUIET`), its sound is captured with a process
-//! loopback (which follows the session volume) and played again × gain / session volume.
+//! Above 100 %, and at any volume with an equalizer, it plays through a "boost": its session is
+//! made almost silent (`QUIET`), its sound is captured with a process loopback (which follows the
+//! session volume), brought back to its own level, filtered (`ReplayFilter`) and played again
+//! × gain.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -15,6 +17,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::audio_model::{ChannelSide, SESSION_ACTIVE, channel_side};
+use crate::audio::peak_of;
+use crate::capabilities::Support;
+use crate::equalizer::{EqCurve, Equalizer};
 use crate::{BoostProblem, ChannelGains, Mixdown, TapError};
 
 /// The session volume of a boosted app (-60 dB): its own sound is inaudible, and the captured
@@ -34,9 +39,21 @@ pub fn has_process_loopback(build: Option<u32>) -> bool {
     build.is_some_and(|build| build >= LOOPBACK_BUILD)
 }
 
-/// Whether `gain` plays through a boost: above 1, where the boost works.
-pub fn boosted(gain: f32, can_boost: bool) -> bool {
-    can_boost && gain > 1.0
+/// Whether Windows build `build` can play an app through a boost, above 100 % or with an
+/// equalizer; `audio`: per-app volume itself.
+pub fn boost_support(audio: Support, build: Option<u32>) -> Support {
+    if audio.usable() && has_process_loopback(build) {
+        Support::Available
+    } else {
+        Support::Absent
+    }
+}
+
+/// Whether `gain` and the equalizer `curve` play through a boost, where the boost works: a gain
+/// above 1, or a curve that is not flat. A muted app needs none: its session is silent at 0,
+/// and only almost at `QUIET`.
+pub fn boosted(gain: f32, curve: &EqCurve, can_boost: bool) -> bool {
+    can_boost && (gain > 1.0 || (gain > 0.0 && !curve.is_flat()))
 }
 
 /// The session's master volume for `gain`: `QUIET` while boosted, else `gain` within 0..=1.
@@ -48,11 +65,16 @@ pub fn session_volume(gain: f32, boosted: bool) -> f32 {
     }
 }
 
-/// The master volume a held session gets for `gain`: `None` (it keeps what it had before
-/// Toolcrab) while boosted and the session does not play (`active`), as Windows saves an idle
-/// session's volume for the app's next run, and a lowered one would start near silent.
+/// The master volume a held session gets for `gain`. While boosted, one that does not play
+/// (`active`) is not lowered, as Windows saves an idle session's volume for the app's next run
+/// and that would start near silent: it waits at `gain`, so the app does not start louder than
+/// that, or above 1 at what it had before Toolcrab (`None`).
 pub fn held_volume(gain: f32, boosted: bool, active: bool) -> Option<f32> {
-    (!boosted || active).then(|| session_volume(gain, boosted))
+    if boosted && !active {
+        (gain <= 1.0).then(|| session_volume(gain, false))
+    } else {
+        Some(session_volume(gain, boosted))
+    }
 }
 
 /// Whether a boost may take its sessions as lowered, from each held session's (playing, written
@@ -202,12 +224,81 @@ impl Replay {
     }
 }
 
+/// Whether a block with `peak` can be brought back to the app's own level from the session volume
+/// `session`: not while `hushed` (that volume is not known) and not when it is too loud for it
+/// (`GUARD`).
+pub fn fits_session(session: f32, peak: f32, hushed: bool) -> bool {
+    !hushed && session.is_finite() && session > 0.0 && peak <= session * GUARD
+}
+
+/// A filtered block quieter than this (-200 dB) after a silent one has rung out.
+const RUNG_OUT: f32 = 1e-10;
+
+/// The equalizer of a boost's copy, one per playback stream, owned by its thread; `filter` never
+/// allocates.
+pub struct ReplayFilter {
+    equalizer: Equalizer,
+    /// The last sound has rung out: silence passes unfiltered until the next one, as filters fed
+    /// with zeros settle on subnormal numbers, which some processors calculate slowly.
+    at_rest: bool,
+    filtered: Vec<f32>,
+}
+
+impl ReplayFilter {
+    /// Flat, with room for blocks of up to `samples` samples (a larger one plays unfiltered).
+    pub fn new(samples: usize) -> Self {
+        Self {
+            equalizer: Equalizer::new(),
+            at_rest: true,
+            filtered: vec![0.0; samples],
+        }
+    }
+
+    /// `block` (`channels` interleaved, at `rate` Hz), captured at the session volume `session`,
+    /// as the app's own sound through `curve`. It is brought to its own level first, so a
+    /// session volume that changes between blocks is no step in the filter. A block that does
+    /// not fit (`fits_session`) is silence, and the filter forgets what it heard. Every captured
+    /// block goes through here, played or not.
+    pub fn filter<'a>(
+        &'a mut self,
+        block: &'a mut [f32],
+        channels: usize,
+        rate: f32,
+        curve: EqCurve,
+        session: f32,
+        fits: bool,
+    ) -> &'a [f32] {
+        if !fits {
+            self.equalizer = Equalizer::new();
+            self.at_rest = true;
+            block.fill(0.0);
+            return block;
+        }
+        for sample in block.iter_mut() {
+            *sample /= session;
+        }
+        self.equalizer.set(curve, rate);
+        let silent = peak_of(block) == 0.0;
+        if self.equalizer.is_flat() || (silent && self.at_rest) {
+            return block;
+        }
+        let Some(filtered) = self.filtered.get_mut(..block.len()) else {
+            return block;
+        };
+        self.equalizer.process(block, channels, filtered);
+        self.at_rest = silent && peak_of(filtered) < RUNG_OUT;
+        if self.at_rest {
+            self.equalizer = Equalizer::tuned(curve, rate);
+        }
+        filtered
+    }
+}
+
 /// Where a boost's copy left off at the last frame it played, carried to its next block: the
-/// gains on the app's own sound (the factor × the session volume the block was captured at,
-/// so a block captured at another session volume continues without a step) and the
-/// limiter's factor (`Mixdown::limiter`). One per playback stream, owned by its thread. A
-/// hushed block, or one too loud for its session volume, is cut to silence at once and the
-/// next block fades in from it.
+/// gains on the app's own sound (so a block captured at another session volume continues
+/// without a step) and the limiter's factor (`Mixdown::limiter`). One per playback stream,
+/// owned by its thread. A hushed block, or one too loud for its session volume, is cut to
+/// silence at once and the next block fades in from it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReplayGlide {
     own: ChannelGains,
@@ -224,43 +315,31 @@ impl ReplayGlide {
         limiter: 1.0,
     };
 
-    /// The mix of the first `frames` frames of `block` (`channels` interleaved, at `rate` Hz),
-    /// captured at the session volume `session` with `peak`, towards `gains` (the block's
-    /// factor and balance): the gains glide over the frames played from where the copy left
-    /// off, the limiter continues from its last factor, and the copy is left at the last
-    /// frame played. No frame played leaves the copy where it was. A `hushed` block (its
-    /// session volume is not known) or one too loud for `session` (`GUARD`) is silent from
-    /// its first frame, whatever `gains` say, as no factor fits it.
-    #[allow(clippy::too_many_arguments)]
+    /// The mix of the first `frames` frames of `block` (the app's own sound, `channels`
+    /// interleaved, at `rate` Hz) towards `gains`: the gains glide over the frames played from
+    /// where the copy left off, the limiter continues from its last factor and keeps the copy
+    /// within full scale, and the copy is left at the last frame played. No frame played leaves
+    /// the copy where it was. A block that does not fit its session volume (`fits_session`) is
+    /// silent from its first frame, whatever `gains` say.
     pub fn mix(
         &mut self,
         block: &[f32],
         channels: usize,
         gains: ChannelGains,
-        session: f32,
-        peak: f32,
-        hushed: bool,
+        fits: bool,
         frames: usize,
         rate: f32,
     ) -> Mixdown {
-        let times = |gains: ChannelGains, by: f32| ChannelGains {
-            left: gains.left * by,
-            right: gains.right * by,
-        };
-        let fits = !hushed && session.is_finite() && session > 0.0 && peak <= session * GUARD;
         let (from, gains) = if fits {
-            (times(self.own, 1.0 / session), gains)
+            (self.own, gains)
         } else {
             (Self::START.own, Self::START.own)
         };
+        // A peak of 1.0 makes full scale the ceiling at every gain, also for a hot app.
         let mix = Mixdown::gliding(block, channels, from, gains, usize::MAX, channels, frames)
-            .limiter(self.limiter, rate, None);
+            .limiter(self.limiter, rate, Some(1.0));
         if (block.len() / channels.max(1)).min(frames) > 0 {
-            self.own = if fits {
-                times(gains, session)
-            } else {
-                Self::START.own
-            };
+            self.own = gains;
             self.limiter = mix.scale();
         }
         mix
@@ -378,8 +457,8 @@ pub fn boost_retry(error: &TapError) -> Duration {
     }
 }
 
-/// What a hold's meter shows about its boost: nothing unless a boost is `wanted` (gain above 1
-/// where boosting is possible) and not `running`; then the last failure (`failed`).
+/// What a hold's meter shows about its boost: nothing unless a boost is `wanted` (`boosted`) and
+/// not `running`; then the last failure (`failed`).
 pub fn shown_boost_problem(
     wanted: bool,
     running: bool,
@@ -683,6 +762,12 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::TapMeter;
+    use crate::equalizer::{BandKind, EqBand, EqGains, EqPreset};
+
+    fn rock() -> EqCurve {
+        EqPreset::Rock.gains().into()
+    }
 
     #[test]
     fn process_loopback_starts_with_build_20348() {
@@ -695,12 +780,75 @@ mod tests {
 
     #[test]
     fn only_a_gain_above_one_boosts_and_only_where_it_can() {
-        assert!(boosted(1.01, true));
-        assert!(boosted(2.0, true));
-        assert!(!boosted(1.0, true), "100 % plays directly");
-        assert!(!boosted(0.5, true));
-        assert!(!boosted(2.0, false), "no loopback: no boost");
-        assert!(!boosted(f32::NAN, true));
+        for flat in [EqCurve::flat(), EqGains::flat().into()] {
+            assert!(boosted(1.01, &flat, true));
+            assert!(boosted(2.0, &flat, true));
+            assert!(!boosted(1.0, &flat, true), "100 % plays directly");
+            assert!(!boosted(0.5, &flat, true));
+            assert!(!boosted(2.0, &flat, false), "no loopback: no boost");
+            assert!(!boosted(f32::NAN, &flat, true));
+        }
+    }
+
+    #[test]
+    fn an_equalizer_boosts_at_any_gain_that_is_heard_and_only_where_it_can() {
+        for gain in [f32::MIN_POSITIVE, 0.0001, 0.5, 1.0, 1.01, 2.0] {
+            assert!(boosted(gain, &rock(), true), "{gain}");
+            assert!(!boosted(gain, &rock(), false), "{gain} without loopback");
+        }
+        assert!(
+            !boosted(0.0, &rock(), true),
+            "muted: silent at 0, not QUIET"
+        );
+        assert!(!boosted(f32::NAN, &rock(), true));
+        let mut one = EqCurve::flat();
+        one.bands[9] = Some(EqBand {
+            kind: BandKind::HighShelf,
+            hz: 8_000.0,
+            db: -0.5,
+            q: 0.7,
+        });
+        assert!(boosted(1.0, &one, true), "one band half a dB down");
+    }
+
+    #[test]
+    fn a_curve_that_goes_flat_ends_the_boost_up_to_100_and_keeps_it_above() {
+        let meter = TapMeter::new(1.0);
+        let boosts = || boosted(meter.gain(), &meter.equalizer().1, true);
+        assert!(!boosts());
+        meter.set_equalizer(rock());
+        assert!(boosts());
+        assert_eq!(held_volume(meter.gain(), boosts(), true), Some(QUIET));
+        meter.set_equalizer(EqGains::flat().into());
+        assert!(!boosts());
+        assert_eq!(
+            held_volume(meter.gain(), boosts(), true),
+            Some(1.0),
+            "its own sound again, as loud as the copy was"
+        );
+        meter.set_gain(1.01);
+        meter.set_equalizer(rock());
+        assert!(boosts());
+        meter.set_equalizer(EqCurve::flat());
+        assert!(boosts(), "above 100 % the copy stays");
+        meter.set_gain(1.0);
+        assert!(!boosts());
+    }
+
+    #[test]
+    fn the_boost_and_the_equalizer_need_the_mixer_and_build_20348() {
+        let limited = Support::Limited("platform.x");
+        for (audio, build, expected) in [
+            (Support::Available, Some(20348), Support::Available),
+            (Support::Available, Some(26300), Support::Available),
+            (limited, Some(20348), Support::Available),
+            (Support::Available, Some(20347), Support::Absent),
+            (Support::Available, Some(19045), Support::Absent),
+            (Support::Available, None, Support::Absent),
+            (Support::Absent, Some(20348), Support::Absent),
+        ] {
+            assert_eq!(boost_support(audio, build), expected, "{audio:?} {build:?}");
+        }
     }
 
     #[test]
@@ -726,6 +874,14 @@ mod tests {
             None,
             "idle: Windows saves it"
         );
+        assert_eq!(held_volume(1.01, true, false), None);
+        assert_eq!(
+            held_volume(1.0, true, false),
+            Some(1.0),
+            "idle with an equalizer: starts no louder than its gain"
+        );
+        assert_eq!(held_volume(0.4, true, false), Some(0.4));
+        assert_eq!(held_volume(0.4, true, true), Some(QUIET));
         assert_eq!(held_volume(0.4, false, false), Some(0.4), "not boosted");
         assert_eq!(held_volume(0.4, false, true), Some(0.4));
     }
@@ -878,12 +1034,14 @@ mod tests {
         hushed: bool,
         frames: usize,
     ) -> (Vec<f32>, f32) {
-        let block = [sample; BLOCK * 2];
-        let gains = ChannelGains::new(factor, 0.0, 2);
-        let peak = sample.abs();
-        let mix = glide.mix(&block, 2, gains, session, peak, hushed, frames, 48_000.0);
+        let mut block = [sample; BLOCK * 2];
+        let gains = ChannelGains::new(factor * session, 0.0, 2);
+        let fits = fits_session(session, sample.abs(), hushed);
+        let mut filter = ReplayFilter::new(block.len());
+        let sound = filter.filter(&mut block, 2, 48_000.0, EqCurve::flat(), session, fits);
+        let mix = glide.mix(sound, 2, gains, fits, frames, 48_000.0);
         let mut out = vec![0.0; frames * 2];
-        mix.render(&block, &mut out, 0, 2);
+        mix.render(sound, &mut out, 0, 2);
         (out.into_iter().step_by(2).collect(), mix.scale())
     }
 
@@ -1016,6 +1174,154 @@ mod tests {
             glide, kept,
             "a block not played leaves the copy where it was"
         );
+    }
+
+    const RATE: f32 = 48_000.0;
+
+    /// Block `index` (480 stereo frames, 10 ms) of a 100 Hz tone, the right side half as loud.
+    fn tone(index: usize) -> Vec<f32> {
+        (index * 480..(index + 1) * 480)
+            .flat_map(|frame| {
+                let sample = (std::f32::consts::TAU * 100.0 * frame as f32 / RATE).sin() * 0.5;
+                [sample, sample / 2.0]
+            })
+            .collect()
+    }
+
+    /// Block `index` of the tone captured at `session` and put through `filter`.
+    fn filtered(filter: &mut ReplayFilter, index: usize, curve: EqCurve, session: f32) -> Vec<f32> {
+        let mut block: Vec<f32> = tone(index).iter().map(|sample| sample * session).collect();
+        let fits = fits_session(session, peak_of(&block), false);
+        filter
+            .filter(&mut block, 2, RATE, curve, session, fits)
+            .to_vec()
+    }
+
+    fn furthest(a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .fold(0.0, |far, (a, b)| far.max((a - b).abs()))
+    }
+
+    #[test]
+    fn a_session_volume_that_changes_is_not_heard_by_the_filter() {
+        let curve = EqPreset::BassBoost.gains().into();
+        let mut steady = ReplayFilter::new(960);
+        let mut lowered = ReplayFilter::new(960);
+        let mut heard = 0.0f32;
+        for (index, session) in [1.0, 1.0, 0.3, QUIET, QUIET, 0.7].into_iter().enumerate() {
+            let want = filtered(&mut steady, index, curve, 1.0);
+            let got = filtered(&mut lowered, index, curve, session);
+            // The rounding of the division, enlarged by the narrow 31 Hz band.
+            let off = furthest(&want, &got);
+            assert!(off < 1e-3, "block {index} at {session}: off by {off}");
+            heard = heard.max(furthest(&want, &tone(index)));
+        }
+        assert!(heard > 0.05, "the curve is heard at all: {heard}");
+    }
+
+    #[test]
+    fn a_flat_curve_hands_over_the_apps_own_sound() {
+        let mut filter = ReplayFilter::new(960);
+        for index in 0..3 {
+            let got = filtered(&mut filter, index, EqGains::flat().into(), 0.25);
+            assert_eq!(got, tone(index), "block {index}");
+        }
+    }
+
+    #[test]
+    fn a_new_curve_glides_in_without_a_restart_of_the_filter() {
+        let (bass, flat) = (EqPreset::BassBoost.gains().into(), EqCurve::flat());
+        let mut filter = ReplayFilter::new(960);
+        let mut last = 0.0f32;
+        let mut steepest = 0.0f32;
+        for (index, curve) in [flat, bass, bass, rock(), rock(), flat, flat]
+            .into_iter()
+            .enumerate()
+        {
+            let out = filtered(&mut filter, index, curve, QUIET);
+            for left in out.iter().step_by(2) {
+                steepest = steepest.max((left - last).abs());
+                last = *left;
+            }
+            if index == 6 {
+                assert!(furthest(&out, &tone(6)) < 1e-6, "flat again");
+            }
+        }
+        assert!(steepest < 0.03, "a step of {steepest}");
+    }
+
+    #[test]
+    fn a_block_that_does_not_fit_is_silence_and_the_filter_forgets() {
+        let curve = EqPreset::BassBoost.gains().into();
+        let mut fresh = ReplayFilter::new(960);
+        let expected = filtered(&mut fresh, 4, curve, QUIET);
+        for (session, peak, hushed) in [
+            (QUIET, 0.0005, true),
+            (QUIET, QUIET * GUARD * 1.01, false),
+            (0.0, 0.0, false),
+            (f32::NAN, 0.0005, false),
+        ] {
+            let fits = fits_session(session, peak, hushed);
+            assert!(!fits, "{session} {peak} {hushed}");
+            let mut filter = ReplayFilter::new(960);
+            for index in 0..3 {
+                filtered(&mut filter, index, curve, QUIET);
+            }
+            let mut block = vec![peak; 960];
+            let out = filter.filter(&mut block, 2, RATE, curve, session, fits);
+            assert!(out.iter().all(|&sample| sample == 0.0));
+            let next = filtered(&mut filter, 4, curve, QUIET);
+            assert_eq!(next, expected, "as a new filter: {session} {peak} {hushed}");
+        }
+        assert!(fits_session(QUIET, QUIET * GUARD, false), "at the guard");
+    }
+
+    #[test]
+    fn a_filter_rings_out_after_the_sound_and_then_rests() {
+        let curve = EqPreset::BassBoost.gains().into();
+        let mut filter = ReplayFilter::new(960);
+        for index in 0..5 {
+            filtered(&mut filter, index, curve, QUIET);
+        }
+        let silence = |filter: &mut ReplayFilter| {
+            let mut block = vec![0.0; 960];
+            peak_of(filter.filter(&mut block, 2, RATE, curve, QUIET, true))
+        };
+        assert!(silence(&mut filter) > 1e-4, "the tail is not cut");
+        assert!(!filter.at_rest);
+        for _ in 0..200 {
+            silence(&mut filter);
+        }
+        assert!(filter.at_rest, "two seconds later");
+        assert_eq!(silence(&mut filter), 0.0);
+        let again = filtered(&mut filter, 0, curve, QUIET);
+        let mut expected = vec![0.0; 960];
+        Equalizer::tuned(curve, RATE).process(&tone(0), 2, &mut expected);
+        assert!(
+            furthest(&again, &expected) < 1e-4,
+            "the next sound is filtered from its first frame"
+        );
+    }
+
+    #[test]
+    fn a_block_larger_than_its_room_plays_unfiltered() {
+        let mut filter = ReplayFilter::new(958);
+        let out = filtered(&mut filter, 1, rock(), 0.5);
+        assert!(furthest(&out, &tone(1)) < 1e-6);
+    }
+
+    #[test]
+    fn an_equalizers_copy_stays_within_full_scale_at_a_gain_of_one() {
+        let mut glide = ReplayGlide::START;
+        let block = [1.5f32; BLOCK * 2];
+        let gains = ChannelGains::new(1.0, 0.0, 2);
+        for _ in 0..3 {
+            let mix = glide.mix(&block, 2, gains, true, BLOCK, RATE);
+            let mut out = [0.0; BLOCK * 2];
+            assert!(mix.render(&block, &mut out, 0, 2) <= 1.0);
+        }
     }
 
     #[test]

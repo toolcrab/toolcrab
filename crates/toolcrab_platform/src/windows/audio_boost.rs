@@ -1,9 +1,10 @@
-//! The boost above 100 %: one thread per captured process tree takes the app's sound with a
-//! process loopback (`ActivateAudioInterfaceAsync`, Windows build 20348 and later) and plays it
-//! again on the device the app's sessions are on, × gain / the session volume it was captured
-//! at. Below that the same capture runs without playback, only for the spectrum's samples, and
-//! starts playing in place when the app is boosted. The thread runs under MMCSS "Pro Audio" and
-//! has its own COM apartment; the rules live in `session_model`.
+//! The boost, for a volume above 100 % and for an equalizer at any volume: one thread per
+//! captured process tree takes the app's sound with a process loopback
+//! (`ActivateAudioInterfaceAsync`, Windows build 20348 and later) and plays it again on the
+//! device the app's sessions are on, divided by the session volume it was captured at, through
+//! the equalizer and × gain. Without a boost the same capture runs without playback, only for
+//! the spectrum's samples, and starts playing in place when the app is boosted. The thread runs
+//! under MMCSS "Pro Audio" and has its own COM apartment; the rules live in `session_model`.
 
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -399,14 +400,15 @@ struct Capture {
     client: IAudioCaptureClient,
 }
 
-/// A link's playback, with the session volume its captured sound was taken at and where its
-/// copy left off.
+/// A link's playback, with the session volume its captured sound was taken at, its equalizer and
+/// where its copy left off.
 struct Render {
     _running: Running,
     client: IAudioClient,
     render: IAudioRenderClient,
     frames: u32,
     level: Arc<Level>,
+    filter: model::ReplayFilter,
     glide: model::ReplayGlide,
 }
 
@@ -559,6 +561,7 @@ fn open_render(output: &HSTRING, level: Arc<Level>) -> Result<Render, TapError> 
         render,
         frames,
         level,
+        filter: model::ReplayFilter::new(MOST_FRAMES * CHANNELS),
         glide: model::ReplayGlide::START,
     })
 }
@@ -613,13 +616,14 @@ fn pump(
     }
 }
 
-/// Plays one block, captured at `captured` (`clock`): as much of it as the playback has room
-/// for, gliding on from where the last block played left off (`ReplayGlide`); a block not
-/// played leaves the glide there. A hushed block is cut to silence at once.
+/// Plays one block, captured at `captured` (`clock`), through the meter's equalizer: as much of
+/// it as the playback has room for, gliding on from where the last block played left off
+/// (`ReplayGlide`); a block not played leaves the glide there. A hushed block is cut to silence
+/// at once.
 fn play(
     render: &mut Render,
     meter: &TapMeter,
-    block: &[f32],
+    block: &mut [f32],
     captured: u64,
 ) -> ::windows::core::Result<()> {
     let now = Instant::now();
@@ -629,33 +633,32 @@ fn play(
     let queued = unsafe { render.client.GetCurrentPadding() }?;
     let hushed = hushed(captured);
     let session = replay.session(captured);
-    let factor = if hushed {
-        0.0
-    } else {
+    let fits = model::fits_session(session, peak, hushed);
+    // On the app's own sound, as `filter` hands it over.
+    let gain = if fits {
         // The block is heard after the frames already queued.
         let mixed = clock() + u64::from(queued) * 10_000_000 / u64::from(RATE);
-        replay.factor(meter.gain(), captured, mixed, peak)
+        replay.factor(meter.gain(), captured, mixed, peak) * session
+    } else {
+        0.0
     };
+    let (_, curve) = meter.equalizer();
+    let sound = render
+        .filter
+        .filter(block, CHANNELS, RATE as f32, curve, session, fits);
     let room = render.frames.saturating_sub(queued);
-    let frames = ((block.len() / CHANNELS) as u32).min(room);
+    let frames = ((sound.len() / CHANNELS) as u32).min(room);
     let mut peak_out = 0.0;
     if queued <= frames_in(MOST_QUEUED) && frames > 0 {
         // SAFETY: `frames` fit the free part of the buffer; it is released right after.
         let target = unsafe { render.render.GetBuffer(frames) }? as *mut f32;
         // SAFETY: the buffer holds `frames` frames of the float stereo format asked for.
         let target = unsafe { std::slice::from_raw_parts_mut(target, frames as usize * CHANNELS) };
-        let gains = ChannelGains::new(factor, meter.balance(), CHANNELS);
-        let mix = render.glide.mix(
-            block,
-            CHANNELS,
-            gains,
-            session,
-            peak,
-            hushed,
-            frames as usize,
-            RATE as f32,
-        );
-        peak_out = mix.render(block, target, 0, CHANNELS);
+        let gains = ChannelGains::new(gain, meter.balance(), CHANNELS);
+        let mix = render
+            .glide
+            .mix(sound, CHANNELS, gains, fits, frames as usize, RATE as f32);
+        peak_out = mix.render(sound, target, 0, CHANNELS);
         // SAFETY: releases the frames `GetBuffer` gave.
         unsafe { render.render.ReleaseBuffer(frames, 0) }?;
         if !hushed {
@@ -669,7 +672,7 @@ fn play(
     }
     let peak_in = if session > 0.0 { peak / session } else { 0.0 };
     meter.record(peak_in, peak_out, now);
-    meter.keep_samples(block, CHANNELS, factor, now);
+    meter.keep_samples(sound, CHANNELS, gain, now);
     Ok(())
 }
 
