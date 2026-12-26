@@ -1366,7 +1366,7 @@ impl MixerSection {
                 theme.foreground
             })
             .children(info)
-            .child(div().flex_1().min_w_0().line_clamp(2).child(line.text()))
+            .child(processing_note(line))
             .children(open)
     }
 
@@ -2072,6 +2072,21 @@ fn equalizer_row(
         .child(switch)
         .children(lines)
         .child(body)
+}
+
+/// The words of a state line, read by a screen reader apart from the mark and the button beside
+/// them.
+fn processing_note(line: processing::Line) -> gpui::Stateful<gpui::Div> {
+    let text = SharedString::from(line.text());
+    div()
+        .debug_selector(|| "eq-processing-note".into())
+        .id("eq-processing-note")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .flex_1()
+        .min_w_0()
+        .line_clamp(2)
+        .child(text)
 }
 
 /// `processing::problem_height` in the font the problem is drawn in.
@@ -3533,6 +3548,28 @@ mod tests {
     }
 
     #[gpui::test]
+    #[gpui::test]
+    fn each_state_line_is_a_status_named_by_its_words_alone(cx: &mut gpui::TestAppContext) {
+        use processing::Line;
+        cx.update(gpui_component::init);
+        let mut names = BTreeSet::new();
+        for line in [
+            Line::MasterOff,
+            Line::MasterFlat,
+            Line::MasterPlays { apps: 2 },
+            Line::OwnCurve,
+            Line::FollowsMaster,
+            Line::LeftOut,
+        ] {
+            let node = node_of(&processing_note(line));
+            assert_eq!(node.role(), Role::Status, "{line:?}");
+            assert_eq!(node.label(), Some(line.text().as_str()), "{line:?}");
+            names.insert(line.text());
+        }
+        assert_eq!(names.len(), 6, "each says something else");
+    }
+
+    #[gpui::test]
     fn the_problem_line_is_a_status_named_by_its_text(cx: &mut gpui::TestAppContext) {
         use crate::service::{Lost, ReplayProblem};
         use toolcrab_platform::{BoostProblem, TapError};
@@ -3827,6 +3864,14 @@ mod tests {
                 assert_eq!(cx.debug_bounds(BUTTON).is_some(), shown, "{at}");
                 let line = cx.debug_bounds("eq-processing-line");
                 assert_eq!(line.is_some(), offered, "{at}");
+                let note = cx.debug_bounds("eq-processing-note");
+                assert_eq!(note.is_some(), offered, "{at}");
+                if let (Some(note), Some(button)) = (note, cx.debug_bounds(BUTTON)) {
+                    assert!(
+                        note.right() <= button.left(),
+                        "{at}: the button is not in it"
+                    );
+                }
                 if on {
                     others = stops(cx);
                 }
