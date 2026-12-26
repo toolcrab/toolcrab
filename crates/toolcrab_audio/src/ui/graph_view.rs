@@ -148,8 +148,10 @@ pub struct GraphView {
     focus: [FocusHandle; BANDS],
     /// The focus of "Add point".
     add_focus: FocusHandle,
-    /// The focus of the first kind button.
-    kind_focus: FocusHandle,
+    /// The focus of "Remove point".
+    remove_focus: FocusHandle,
+    /// The focus of each kind button, in the order of `KINDS`.
+    kind_focus: [FocusHandle; KINDS.len()],
     width: Entity<SliderState>,
     width_focus: FocusHandle,
     /// The last press took no handle.
@@ -182,7 +184,8 @@ impl GraphView {
             held: None,
             focus,
             add_focus: cx.focus_handle(),
-            kind_focus: cx.focus_handle(),
+            remove_focus: cx.focus_handle(),
+            kind_focus: std::array::from_fn(|_| cx.focus_handle()),
             width,
             width_focus: cx.focus_handle().tab_stop(true),
             pressed_empty: false,
@@ -264,8 +267,16 @@ impl GraphView {
         if !self.disabled && !self.dragging() {
             // The owner may have selected another point, or none.
             self.select(Some(slot), cx);
-            window.focus(&self.kind_focus, cx);
+            window.focus(&self.kind_focus[0], cx);
         }
+    }
+
+    /// Whether the focus is on a control that acts on the selected point.
+    fn point_control_focused(&self, window: &Window) -> bool {
+        [&self.remove_focus, &self.width_focus]
+            .into_iter()
+            .chain(&self.kind_focus)
+            .any(|focus| focus.is_focused(window))
     }
 
     /// Moves the focus from a control to its point. The key goes on to the mixer's surroundings
@@ -568,6 +579,7 @@ impl GraphView {
             .label(t!("audio.equalizer.remove_point"))
             .outline()
             .xsmall()
+            .track_focus(&self.remove_focus)
             .disabled(self.disabled || selected.is_none())
             .when_some(selected, |this, slot| {
                 this.on_click(cx.listener(move |this, _, window, cx| this.remove(slot, window, cx)))
@@ -578,6 +590,7 @@ impl GraphView {
     fn kind_buttons(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = self.selected();
         let current = selected.and_then(|slot| Some(self.curve.bands[slot]?.kind));
+        let mut focus = self.kind_focus.iter();
         let buttons = KINDS.map(|kind| {
             let id = kind_id(kind);
             let on = current == Some(kind);
@@ -589,7 +602,7 @@ impl GraphView {
                 .selected(on)
                 .toggled(on)
                 .disabled(self.disabled || selected.is_none())
-                .when(kind == KINDS[0], |this| this.track_focus(&self.kind_focus));
+                .when_some(focus.next(), |this, focus| this.track_focus(focus));
             let button = match selected {
                 Some(slot) => button
                     .when_some(kind_name(&self.curve, slot, kind), |this, name| {
@@ -775,9 +788,10 @@ impl Render for GraphView {
         let gone = |(focus, band): (&FocusHandle, &Option<EqBand>)| {
             band.is_none() && focus.is_focused(window)
         };
-        // The owner took the focused point away, e.g. after a failed change.
-        let width_gone = self.selected().is_none() && self.width_focus.is_focused(window);
-        if !self.disabled && (width_gone || self.focus.iter().zip(&self.curve.bands).any(gone)) {
+        // The owner took the focused point or the focused control's point away, e.g. after a
+        // failed change.
+        let control_gone = self.selected().is_none() && self.point_control_focused(window);
+        if !self.disabled && (control_gone || self.focus.iter().zip(&self.curve.bands).any(gone)) {
             window.focus(&self.add_focus, cx);
         }
         let band = self.selected().and_then(|slot| self.curve.bands[slot]);
@@ -2185,7 +2199,7 @@ mod tests {
         fn kind_focused(&mut self) -> bool {
             let graph = self.graph.clone();
             self.cx
-                .update(|window, cx| graph.read(cx).kind_focus.is_focused(window))
+                .update(|window, cx| graph.read(cx).kind_focus[0].is_focused(window))
         }
 
         /// The release of `key` alone, and a frame.
@@ -2309,7 +2323,7 @@ mod tests {
         // The mouse holds the point while the focus is on a control.
         let kind = shown
             .graph
-            .read_with(shown.cx, |graph, _| graph.kind_focus.clone());
+            .read_with(shown.cx, |graph, _| graph.kind_focus[0].clone());
         shown.down(at, MouseButton::Left);
         shown.cx.update(|window, cx| window.focus(&kind, cx));
         shown.draw();
@@ -2562,19 +2576,91 @@ mod tests {
         assert_eq!(shown.cx.debug_bounds(WIDTH_ID), place, "in place");
     }
 
+    /// The controls of the selected point, in Tab order after "Add point".
+    const POINT_CONTROLS: [&str; 5] = [
+        "eq-remove-point",
+        KIND_IDS[0],
+        KIND_IDS[1],
+        KIND_IDS[2],
+        WIDTH_ID,
+    ];
+
+    impl Shown<'_> {
+        /// Selects the point at `LOW` and tabs from "Add point" to `control`.
+        fn focus_control(&mut self, control: usize) -> FocusHandle {
+            self.start(curve());
+            self.select(Some(LOW));
+            self.draw();
+            let add = self
+                .graph
+                .read_with(self.cx, |graph, _| graph.add_focus.clone());
+            self.cx.update(|window, cx| window.focus(&add, cx));
+            for _ in 0..=control {
+                self.cx.update(|window, cx| window.focus_next(cx));
+            }
+            self.draw();
+            self.events();
+            self.cx
+                .update(|window, cx| window.focused(cx).expect("a focus"))
+        }
+
+        fn has_focus(&mut self, focus: &FocusHandle) -> bool {
+            self.cx.update(|window, _| focus.is_focused(window))
+        }
+    }
+
     #[gpui::test]
-    fn a_point_the_owner_takes_away_leaves_the_focus_of_its_width_on_add_point(
+    fn a_control_whose_point_the_owner_takes_away_leaves_the_focus_on_add_point(
         cx: &mut TestAppContext,
     ) {
         let mut shown = Shown::new(cx);
-        shown.select(Some(LOW));
-        shown.draw();
-        let at = shown.width_at(0.5);
-        shown.down(at, MouseButton::Left);
-        shown.up(at, MouseButton::Left);
-        assert!(shown.width_focused());
-        shown.start(graph::remove(&curve(), LOW));
-        assert!(!shown.width_focused() && shown.add_focused());
+        for (control, id) in POINT_CONTROLS.into_iter().enumerate() {
+            let focus = shown.focus_control(control);
+            let mut changed = curve();
+            changed.bands[LOW] = peak(300.0, 1.0);
+            let changed = graph::set_kind(&changed, LOW, BandKind::LowShelf);
+            for (what, kept) in [
+                ("its point changed", changed),
+                ("another point went", graph::remove(&changed, HIGH)),
+            ] {
+                shown.start(kept);
+                shown.draw();
+                assert!(shown.has_focus(&focus), "{id}: {what}");
+            }
+
+            // While the graph is off nothing takes the focus; it moves once the graph is on.
+            shown.set(|graph, cx| graph.set_disabled(true, cx));
+            shown.start(EqCurve::default());
+            shown.draw();
+            assert!(!shown.add_focused(), "{id}: disabled");
+            shown.set(|graph, cx| graph.set_disabled(false, cx));
+            shown.draw();
+            assert!(shown.add_focused(), "{id}: enabled again");
+
+            shown.focus_control(control);
+            shown.set(|graph, cx| graph.set_curve(graph::remove(&curve(), LOW), cx));
+            shown.draw();
+            assert!(shown.add_focused(), "{id}: its point went");
+            assert_eq!(
+                shown.events(),
+                vec![],
+                "{id}: the owner's change is its own"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_controls_of_a_point_follow_add_point_in_tab_order(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for (control, id) in POINT_CONTROLS.into_iter().enumerate() {
+            let focus = shown.focus_control(control);
+            let expected = shown.graph.read_with(shown.cx, |graph, _| {
+                let [peak, low, high] = graph.kind_focus.clone();
+                let (remove, width) = (graph.remove_focus.clone(), graph.width_focus.clone());
+                [remove, peak, low, high, width][control].clone()
+            });
+            assert_eq!(focus, expected, "{id}");
+        }
     }
 
     #[test]
