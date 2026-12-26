@@ -564,6 +564,10 @@ refused with the reason.
   `Phrase::put_away` (the view closes). Neither stops the download.
 - **Its size** is measured with `Line::widest`, the text at 100 %, while the percent counts, so a
   step of the percent does not change it.
+- **For a screen reader** the view sets `Line::label` as the accessible name, not `Line::text`: the
+  same words with the percent in whole tens, so while the percent counts the name changes only at
+  whole tens. The app announces nothing, as this gpui has no live region; whether a change of the
+  name is spoken is up to the screen reader.
 
 **The launcher** (`toolcrab_launcher::ui`, pure rules in `ui/logic.rs`). One section in every
 surface: a grid of tiles in the popover, the island and the main window (`Layout::Grid`), a row
