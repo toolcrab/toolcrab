@@ -1,5 +1,5 @@
-//! The boost, for a volume above 100 % and for an equalizer at any volume: one thread per
-//! captured process tree takes the app's sound with a process loopback
+//! The boost, for a volume above 100 % and for an equalizer (`session_model::boosted`): one
+//! thread per captured process tree takes the app's sound with a process loopback
 //! (`ActivateAudioInterfaceAsync`, Windows build 20348 and later) and plays it again on the
 //! device the app's sessions are on, divided by the session volume it was captured at, through
 //! the equalizer and × gain. Without a boost the same capture runs without playback, only for
@@ -113,6 +113,11 @@ impl Level {
             gone: AtomicU64::new(u64::MAX),
             first: AtomicU64::new(0),
         })
+    }
+
+    /// Blocks taken before the lowering were taken at up to `before`, from now on.
+    pub(super) fn hold(&self, before: f32) {
+        self.before.store(before.to_bits(), Ordering::SeqCst);
     }
 
     /// When the copy handed its first block not hushed to the playback (`clock`).

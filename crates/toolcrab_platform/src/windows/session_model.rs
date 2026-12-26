@@ -6,10 +6,10 @@
 //! tested on every OS; `audio` and `audio_boost` talk to Core Audio.
 //!
 //! Up to 100 % an app's volume is its session volume (`ISimpleAudioVolume`), with no delay.
-//! Above 100 %, and at any volume with an equalizer, it plays through a "boost": its session is
-//! made almost silent (`QUIET`), its sound is captured with a process loopback (which follows the
-//! session volume), brought back to its own level, filtered (`ReplayFilter`) and played again
-//! × gain.
+//! Above 100 %, and from `REPLAY_FLOOR` up with an equalizer, it plays through a "boost": its
+//! session is made almost silent (`QUIET`), its sound is captured with a process loopback (which
+//! follows the session volume), brought back to its own level, filtered (`ReplayFilter`) and
+//! played again × gain.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -25,6 +25,11 @@ use crate::{BoostProblem, ChannelGains, Mixdown, TapError};
 /// The session volume of a boosted app (-60 dB): its own sound is inaudible, and the captured
 /// copy keeps its full float precision when it is multiplied back.
 pub const QUIET: f32 = 0.001;
+
+/// The lowest gain an equalizer plays through a boost at (-40 dB, 10 % on the slider): the app's
+/// own unfiltered sound at `QUIET` is then at least 20 dB below the copy. Below it the app plays
+/// directly at its gain, without the equalizer.
+pub const REPLAY_FLOOR: f32 = 0.01;
 
 /// A captured block whose peak is above this many times the session volume it was meant to be
 /// captured at is not played: the session is not at that volume (it is still being lowered,
@@ -50,10 +55,9 @@ pub fn boost_support(audio: Support, build: Option<u32>) -> Support {
 }
 
 /// Whether `gain` and the equalizer `curve` play through a boost, where the boost works: a gain
-/// above 1, or a curve that is not flat. A muted app needs none: its session is silent at 0,
-/// and only almost at `QUIET`.
+/// above 1, or a curve that is not flat at a gain from `REPLAY_FLOOR` up.
 pub fn boosted(gain: f32, curve: &EqCurve, can_boost: bool) -> bool {
-    can_boost && (gain > 1.0 || (gain > 0.0 && !curve.is_flat()))
+    can_boost && (gain > 1.0 || (gain >= REPLAY_FLOOR && !curve.is_flat()))
 }
 
 /// The session's master volume for `gain`: `QUIET` while boosted, else `gain` within 0..=1.
@@ -75,6 +79,77 @@ pub fn held_volume(gain: f32, boosted: bool, active: bool) -> Option<f32> {
     } else {
         Some(session_volume(gain, boosted))
     }
+}
+
+/// The master volume a session gets before its boost starts, as the capture can take a while and
+/// the app must not wait louder than `gain`. `None` keeps what it has: above 1 the app plays on
+/// as it is, and a `relative` tap's volumes are not the bare gain.
+pub fn start_volume(gain: f32, relative: bool) -> Option<f32> {
+    (gain <= 1.0 && !relative).then(|| session_volume(gain, false))
+}
+
+/// Whether a boost still has to lower its sessions (`lowered`; `None`: no boost) while one of
+/// them plays (`playing`), so it is looked at on every tick. An idle app is left alone: it
+/// hushes when it starts playing, which applies its volumes again.
+pub fn leading(lowered: Option<bool>, playing: impl IntoIterator<Item = bool>) -> bool {
+    lowered == Some(false) && playing.into_iter().any(|playing| playing)
+}
+
+/// Whether a session of a boost that may not lower yet (`ready` false) keeps the volume it has:
+/// one that plays (`active`) does, as the copy is not heard yet. An idle one follows the gain at
+/// once, so it does not start at an old volume.
+pub fn keeps_volume(boosted: bool, ready: bool, active: bool) -> bool {
+    boosted && !ready && active
+}
+
+/// The master volume a session holds and since when, on the `clock` of the captured blocks
+/// (100 ns units). Every write and every read of that volume is noted here (`hold`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeldLevel {
+    volume: f32,
+    since: u64,
+    /// The loudest its blocks may still be from before `since`.
+    earlier: f32,
+}
+
+impl HeldLevel {
+    /// A session found at `volume` at `now`.
+    pub fn new(volume: f32, now: u64) -> Self {
+        Self {
+            volume,
+            since: now,
+            earlier: volume,
+        }
+    }
+
+    /// The session is at `volume` at `now`; the same volume again changes nothing. A change
+    /// reaches the captured blocks within `settle`.
+    pub fn hold(&mut self, volume: f32, now: u64, settle: u64) {
+        if volume != self.volume {
+            self.earlier = self.loudest(now, settle);
+            self.volume = volume;
+            self.since = now;
+        }
+    }
+
+    /// The highest volume a block captured at `now` may have been taken at.
+    pub fn loudest(&self, now: u64, settle: u64) -> f32 {
+        if now < self.since.saturating_add(settle) {
+            self.volume.max(self.earlier)
+        } else {
+            self.volume
+        }
+    }
+}
+
+/// What a boost divides its blocks by until its sessions are lowered (`Replay::before`): the
+/// loudest any of its sessions (`levels`) may be captured at. Too high plays a moment too
+/// quiet; too low would blast.
+pub fn volume_before(levels: impl IntoIterator<Item = HeldLevel>, now: u64, settle: u64) -> f32 {
+    levels
+        .into_iter()
+        .map(|level| level.loudest(now, settle))
+        .fold(0.0, f32::max)
 }
 
 /// Whether a boost may take its sessions as lowered, from each held session's (playing, written
@@ -791,8 +866,8 @@ mod tests {
     }
 
     #[test]
-    fn an_equalizer_boosts_at_any_gain_that_is_heard_and_only_where_it_can() {
-        for gain in [f32::MIN_POSITIVE, 0.0001, 0.5, 1.0, 1.01, 2.0] {
+    fn an_equalizer_boosts_from_the_floor_up_and_only_where_it_can() {
+        for gain in [REPLAY_FLOOR, 0.5, 1.0, 1.01, 2.0] {
             assert!(boosted(gain, &rock(), true), "{gain}");
             assert!(!boosted(gain, &rock(), false), "{gain} without loopback");
         }
@@ -884,6 +959,205 @@ mod tests {
         assert_eq!(held_volume(0.4, true, true), Some(QUIET));
         assert_eq!(held_volume(0.4, false, false), Some(0.4), "not boosted");
         assert_eq!(held_volume(0.4, false, true), Some(0.4));
+    }
+
+    #[test]
+    fn the_apps_own_sound_stays_20_db_below_its_copy_or_there_is_no_copy() {
+        let below = f32::from_bits(REPLAY_FLOOR.to_bits() - 1);
+        for (gain, replays) in [
+            (0.0, false),
+            (f32::MIN_POSITIVE, false),
+            (0.0001, false),
+            (0.001, false),
+            (0.09f32.powi(2), false),
+            (below, false),
+            (REPLAY_FLOOR, true),
+            (0.01, true),
+            ((10.0f32 / 100.0).powi(2), true),
+            (0.25, true),
+            (1.0, true),
+            (1.01, true),
+            (2.0, true),
+        ] {
+            let boosted = boosted(gain, &rock(), true);
+            assert_eq!(boosted, replays, "{gain}");
+            let own = held_volume(gain, boosted, true).unwrap();
+            if replays {
+                assert!(own <= gain * 0.1 * 1.000_001, "{gain}: own sound at {own}");
+            } else {
+                assert_eq!(own, gain, "plays directly at its gain");
+            }
+        }
+    }
+
+    #[test]
+    fn a_boost_starts_from_the_gain_up_to_one_and_leaves_louder_and_relative_taps() {
+        assert_eq!(start_volume(0.25, false), Some(0.25));
+        assert_eq!(start_volume(1.0, false), Some(1.0));
+        assert_eq!(start_volume(1.01, false), None, "plays on as it is");
+        assert_eq!(start_volume(0.25, true), None, "relative");
+        assert_eq!(start_volume(1.01, true), None);
+        assert_eq!(start_volume(f32::NAN, false), None);
+    }
+
+    #[test]
+    fn only_a_playing_app_whose_boost_is_not_lowered_is_looked_at_on_every_tick() {
+        assert!(leading(Some(false), [true]));
+        assert!(leading(Some(false), [false, true]), "one of two plays");
+        assert!(!leading(Some(false), [false, false]), "idle");
+        assert!(!leading(Some(false), []));
+        assert!(!leading(Some(true), [true]), "lowered already");
+        assert!(!leading(None, [true]), "no boost");
+    }
+
+    #[test]
+    fn only_a_playing_session_waits_for_the_copy_with_its_volume() {
+        assert!(keeps_volume(true, false, true));
+        assert!(!keeps_volume(true, false, false), "idle: follows the gain");
+        assert!(!keeps_volume(true, true, true), "the copy is heard");
+        assert!(!keeps_volume(false, false, true), "no boost");
+    }
+
+    #[test]
+    fn a_held_level_is_the_louder_of_old_and_new_until_a_change_has_settled() {
+        let mut level = HeldLevel::new(0.25, 0);
+        assert_eq!(level.loudest(0, 60), 0.25);
+        level.hold(1.0, 100, 60);
+        assert_eq!(level.loudest(100, 60), 1.0, "raised: at once");
+        level.hold(0.5, 200, 60);
+        assert_eq!(level.loudest(259, 60), 1.0, "lowered: not settled");
+        assert_eq!(level.loudest(260, 60), 0.5);
+        level.hold(0.5, 300, 60);
+        assert_eq!(level.loudest(300, 60), 0.5, "the same again is no change");
+        level.hold(0.4, 400, 60);
+        level.hold(0.3, 430, 60);
+        assert_eq!(level.loudest(489, 60), 0.5, "both changes in flight");
+        assert_eq!(level.loudest(490, 60), 0.3);
+        level.hold(0.2, u64::MAX - 1, 60);
+        assert_eq!(level.loudest(u64::MAX - 1, 60), 0.3, "no overflow");
+    }
+
+    #[test]
+    fn a_boost_divides_by_its_loudest_session() {
+        let at = |volume| HeldLevel::new(volume, 0);
+        assert_eq!(volume_before([at(0.25), at(0.9), at(0.5)], 0, 60), 0.9);
+        assert_eq!(volume_before([at(0.0)], 0, 60), 0.0, "muted: no copy");
+        assert_eq!(volume_before([], 0, 60), 0.0);
+        let mut lowered = at(1.0);
+        lowered.hold(0.1, 100, 60);
+        assert_eq!(volume_before([at(0.5), lowered], 159, 60), 1.0);
+        assert_eq!(volume_before([at(0.5), lowered], 160, 60), 0.5);
+    }
+
+    /// Runs an app that plays from `play` on while its session gets `writes` (time in ms,
+    /// volume; the first when its boost starts), is lowered 80 ms after `play` (the hush and a
+    /// tick) and has `gain` from then on. Whatever the delay of the capture, the app and its copy
+    /// together are never louder than the gain or the app alone, and the copy reaches the gain.
+    fn plays_no_louder(writes: &[(u64, f32)], gain: f32, play: u64) {
+        const SETTLE: u64 = 60;
+        let lowered = play + 80;
+        let mut held = writes.to_vec();
+        held.push((lowered, held_volume(gain, true, true).unwrap()));
+        let volume_at = |time: u64| {
+            let past = held.iter().rev().find(|(at, _)| *at <= time);
+            past.unwrap_or(&held[0]).1
+        };
+        let mut level = HeldLevel::new(held[0].1, held[0].0);
+        let mut before = 0.0;
+        for now in held[0].0..=lowered {
+            level.hold(volume_at(now), now, SETTLE);
+            before = volume_before([level], now, SETTLE);
+            if now >= play && now < lowered {
+                let replay = Replay {
+                    before,
+                    quiet: 0.0,
+                    from: u64::MAX,
+                    gone: u64::MAX,
+                };
+                let own = volume_at(now);
+                for delay in [0, 31, 42, SETTLE - 1] {
+                    let taken = volume_at(now.saturating_sub(delay));
+                    let copy = replay.factor(gain, now, now, taken * 0.01) * taken;
+                    assert!(own + copy <= gain.max(own) * 1.0001, "{now} {delay}");
+                }
+            }
+        }
+        let replay = Replay {
+            before,
+            quiet: volume_at(lowered),
+            from: lowered + SETTLE,
+            gone: lowered + 10,
+        };
+        for now in lowered + 10..lowered + 200 {
+            for delay in [0, 31, 42, SETTLE - 1] {
+                let taken = volume_at(now - delay);
+                let copy = replay.factor(gain, now, now, taken * 0.01) * taken;
+                assert!(copy <= gain * 1.0001, "{now} {delay}: {copy} over {gain}");
+                if now >= lowered + SETTLE {
+                    assert!(copy >= gain * 0.999, "{now} {delay}: {copy} under {gain}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_whose_volume_changed_while_idle_starts_without_a_burst() {
+        plays_no_louder(&[(1_000, 0.25)], 0.25, 2_000);
+        plays_no_louder(&[(1_000, 0.25), (1_500, 1.0)], 1.0, 2_000);
+        plays_no_louder(&[(1_000, 0.01), (1_500, 1.0)], 1.0, 2_000);
+        plays_no_louder(&[(1_000, 1.0), (1_500, 0.25)], 0.25, 2_000);
+        plays_no_louder(&[(1_000, 0.25), (1_500, 1.0), (1_600, 0.5)], 0.5, 2_000);
+        plays_no_louder(&[(1_000, 1.0), (1_500, 0.1), (1_520, 0.5)], 0.5, 2_000);
+        plays_no_louder(&[(1_000, 0.25), (1_500, 0.6)], 1.5, 2_000);
+    }
+
+    #[test]
+    fn a_volume_changed_right_before_or_during_the_hush_starts_without_a_burst() {
+        for at in [1_990, 2_000, 2_010, 2_070] {
+            plays_no_louder(&[(1_000, 0.25), (at, 1.0)], 1.0, 2_000);
+            plays_no_louder(&[(1_000, 1.0), (at, 0.25)], 0.25, 2_000);
+        }
+        // The gain moved while the app played: its session keeps the volume it started at.
+        plays_no_louder(&[(1_000, 0.25)], 1.0, 2_000);
+        plays_no_louder(&[(1_000, 1.0)], 0.25, 2_000);
+    }
+
+    #[test]
+    fn an_app_ducked_while_idle_and_unducked_starts_without_a_burst() {
+        let (full, ducked) = (0.64, 0.64 * 0.04);
+        let idle = |gain| held_volume(gain, true, false).unwrap();
+        // The boost started under the duck, or the duck came and went while it waited.
+        plays_no_louder(&[(1_000, idle(ducked)), (1_500, idle(full))], full, 2_000);
+        plays_no_louder(
+            &[
+                (1_000, idle(full)),
+                (1_300, idle(ducked)),
+                (1_600, idle(full)),
+            ],
+            full,
+            2_000,
+        );
+        plays_no_louder(&[(1_000, idle(full)), (1_500, idle(ducked))], ducked, 2_000);
+    }
+
+    #[test]
+    fn a_gain_changed_after_the_lowering_moves_only_the_copy() {
+        let mut level = HeldLevel::new(0.25, 0);
+        level.hold(held_volume(0.25, true, true).unwrap(), 100, 60);
+        let lowered = level;
+        let replay = Replay {
+            before: volume_before([level], 100, 60),
+            quiet: QUIET,
+            from: 160,
+            gone: 110,
+        };
+        assert_eq!(replay.before, 0.25, "not the volume just written");
+        for (now, gain) in [(300, 1.0), (400, REPLAY_FLOOR), (500, 2.0)] {
+            level.hold(held_volume(gain, true, true).unwrap(), now, 60);
+            assert_eq!(level, lowered, "the session is not written again");
+            let copy = replay.factor(gain, now, now, QUIET * 0.5) * QUIET;
+            assert!((copy - gain).abs() < gain * 1e-4, "{gain}");
+        }
     }
 
     #[test]
