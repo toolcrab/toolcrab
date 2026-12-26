@@ -1995,6 +1995,28 @@ pub(super) enum EqChange {
     Points(EqPoints),
 }
 
+/// The button of `chip`, filled and reported as pressed while `on`.
+fn eq_chip(chip: EqChip, on: bool) -> Button {
+    #[cfg(test)]
+    tests::PRESSED_CHIPS.with_borrow_mut(|chips| chips.push((chip, on)));
+    let button = Button::new(SharedString::from(format!("eq-{}", chip.id())))
+        .label(chip.label())
+        .xsmall()
+        .w_full()
+        // Only outline buttons draw a border; the same one keeps the label still.
+        .border_1()
+        .selected(on)
+        .toggled(on)
+        .when_some(chip.tooltip(), |this, tooltip| {
+            this.tooltip(toolcrab_ui::tooltip::text(tooltip))
+        });
+    if on {
+        button.primary()
+    } else {
+        button.outline()
+    }
+}
+
 /// An equalizer row: the `switch` line; the chips of `shown` in its mode (a click calls
 /// `on_pick`) and "Reset" (calls `on_reset`) on as many lines as a mixer `width` points wide
 /// needs (`logic::equalizer_lines`); under them `body`, the band sliders or the graph. `name`
@@ -2012,24 +2034,9 @@ fn equalizer_row(
     let (_, per_line) = logic::equalizer_lines(shown.cells(), width);
     let chips = shown.chips(mode).into_iter().map(|(chip, on)| {
         let on_pick = on_pick.clone();
-        let button = Button::new(SharedString::from(format!("eq-{}", chip.id())))
-            .label(chip.label())
-            .xsmall()
-            .w_full()
-            // Only outline buttons draw a border; the same one keeps the label still.
-            .border_1()
-            .selected(on)
-            .when_some(chip.tooltip(), |this, tooltip| {
-                this.tooltip(toolcrab_ui::tooltip::text(tooltip))
-            })
-            .on_click(move |_, _, cx| on_pick(chip, cx));
         // The cell owns the width: a button's flex basis grows by its border.
         let cell = chip_cell().debug_selector(move || format!("eq-chip-{}", chip.id()));
-        cell.child(if on {
-            button.primary()
-        } else {
-            button.outline()
-        })
+        cell.child(eq_chip(chip, on).on_click(move |_, _, cx| on_pick(chip, cx)))
     });
     let reset = chip_cell().child(
         Button::new("eq-reset")
@@ -3322,6 +3329,10 @@ mod tests {
         pub(super) static SLIDER_NAMES: std::cell::RefCell<Vec<String>> = const {
             std::cell::RefCell::new(Vec::new())
         };
+        /// The chips `eq_chip` was called with, and whether each is reported as pressed.
+        pub(super) static PRESSED_CHIPS: std::cell::RefCell<Vec<(EqChip, bool)>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
         /// The owners `owner_group` was called with.
         pub(super) static OWNERS: std::cell::RefCell<Vec<String>> = const {
             std::cell::RefCell::new(Vec::new())
@@ -3548,6 +3559,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_the_chip_that_plays_is_reported_as_pressed(cx: &mut gpui::TestAppContext) {
+        use crate::service::EqChoice;
+        use toolcrab_platform::equalizer::EqPreset;
+        let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let (setup, model) = running_model("au-ui-chips", rock, true, true, cx);
+        let handle = setup.handle.clone();
+        let vocal = EqChoice::Preset(EqPreset::Vocal);
+        let custom = EqChip::Choice(EqChoice::Custom);
+        for (own, wanted) in [
+            (None, EqChip::Default),
+            (Some(vocal), EqChip::Choice(vocal)),
+            (Some(EqChoice::Custom), custom),
+            (Some(EqChoice::Points), custom),
+        ] {
+            match own {
+                Some(choice) => handle.set_equalizer(MUSIC, choice).unwrap(),
+                None => handle.follow_master_equalizer(MUSIC).unwrap(),
+            }
+            model.update(cx, |model, cx| {
+                model.extra_open = Some(ExtraRow::App(MUSIC.into(), AppExtra::Equalizer));
+                model.set_strip_selected(Some(MUSIC.into()), cx);
+                model.refresh(cx);
+            });
+            for presentation in [Presentation::Popover, Presentation::Window] {
+                PRESSED_CHIPS.take();
+                drawn_at(&model, presentation, 548.0, &[], cx);
+                let reported = PRESSED_CHIPS.take();
+                let cells = logic::APP_EQ_CELLS - 1;
+                assert!(reported.len() >= cells, "{presentation:?} {own:?}");
+                for row in reported.chunks(cells) {
+                    let pressed = row.iter().filter(|(_, on)| *on);
+                    let pressed: Vec<_> = pressed.map(|(chip, _)| *chip).collect();
+                    assert_eq!(pressed, [wanted], "{presentation:?} {own:?}");
+                }
+            }
+        }
+    }
+
     #[gpui::test]
     fn each_state_line_is_a_status_named_by_its_words_alone(cx: &mut gpui::TestAppContext) {
         use processing::Line;
