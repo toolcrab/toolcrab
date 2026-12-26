@@ -3,8 +3,10 @@
 //! `audio_days`. Stored under `<app data>/dictation/`, the speech models under
 //! `<app data>/models/`, which is kept out of backups; the text models in its `text/` belong to
 //! the text model service (`toolcrab_text_service`, run by the Text module). The logic
-//! is in `toolcrab_dictation_service` (`service` here), without gpui; `ui` holds what the app shows: the section (popover, island, main window), the
-//! quick-strip button, the recording panel, the hotkey, the tray mark and the settings page.
+//! is in `toolcrab_dictation_service` (`service` here), without gpui: the app builds it once, the
+//! module starts and stops it. `ui` holds what the app shows: the section (popover, island, main
+//! window), the quick-strip button, the recording panel, the hotkey, the tray mark and the
+//! settings page.
 
 mod calls;
 pub mod commands;
@@ -15,19 +17,16 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
-use toolcrab_core::duck::{Ducking, MAX_DUCK_PERCENT};
-use toolcrab_core::notice::Notifier;
+use toolcrab_core::duck::MAX_DUCK_PERCENT;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
-use toolcrab_fetch::UreqHttp;
-use toolcrab_platform::{Capability, Permission};
-use toolcrab_speech::arbiter::Arbiter;
+use toolcrab_platform::Permission;
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, Facts, MODELS, SMALL_Q5, Suggestion};
 use toolcrab_speech::recorder::BANDS;
 use toolcrab_ui::panel::PanelPlace;
 
-pub use toolcrab_dictation_service as service;
+use toolcrab_dictation_service as service;
 pub use toolcrab_dictation_service::{
     AUTO, DEFAULT_LANGUAGES, DEFAULT_PAUSE_REMINDER_MINUTES, DEFAULT_SAVED_NOTE_SECONDS,
     DictationSettings, ID, MAX_PAUSE_REMINDER_MINUTES, MAX_SAVED_NOTE_SECONDS,
@@ -38,10 +37,7 @@ use calls::{Answer, Calls};
 use commands::*;
 use service::retention::AudioDays;
 use service::review::{AfterStop, ReviewHotkey};
-use service::{
-    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock,
-    SystemOutlet, TextService, WhisperEngines,
-};
+use service::{DictationHandle, DictationService};
 
 /// The `[dictation]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
@@ -394,26 +390,6 @@ impl Shared {
     }
 }
 
-/// The keep-awake of a recording: its own inhibition, apart from the user's keep-awake switch;
-/// nothing where this session cannot keep the machine awake.
-#[derive(Default)]
-struct SystemAwake(Mutex<Option<Box<dyn toolcrab_platform::AwakeGuard>>>);
-
-impl KeepAwake for SystemAwake {
-    fn hold(&self, on: bool) {
-        let mut guard = lock(&self.0);
-        if let Some(mut held) = guard.take() {
-            held.end();
-        }
-        if on && toolcrab_platform::capabilities().offers(Some(Capability::KeepAwake)) {
-            match toolcrab_platform::keep_awake() {
-                Ok(held) => *guard = Some(held),
-                Err(error) => log::warn!("a dictation cannot keep awake: {error:#}"),
-            }
-        }
-    }
-}
-
 /// `models::Facts` of this computer with `memory` bytes.
 pub(crate) fn this_machine(memory: u64) -> Facts {
     Facts {
@@ -437,45 +413,6 @@ fn model_for(facts: &Facts) -> &'static str {
 pub fn fresh_model(memory: Option<u64>) -> Option<&'static str> {
     memory.map(|memory| model_for(&this_machine(memory)))
 }
-
-/// The real parts, the folders under the app's data folder, over `text`, the app's text model
-/// service.
-fn system_deps(
-    notifier: Notifier,
-    ducking: Ducking,
-    arbiter: Arbiter,
-    text: Option<TextService>,
-) -> Result<Deps> {
-    let text = text.ok_or_else(|| anyhow!("dictation was built without the text service"))?;
-    let data = toolcrab_platform::app_dirs()?.data;
-    let models = data.join("models");
-    toolcrab_platform::keep_out_of_backups(&models);
-    let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
-    let fetch: Arc<dyn service::Fetch> = Arc::new(HttpFetch(UreqHttp::new()));
-    Ok(Deps {
-        rewriter: Arc::new(service::ModelRewriter::new(text.clone())),
-        text,
-        root: data.join(ID),
-        models,
-        microphone: Box::new(CpalMicrophone),
-        speaker: Box::new(CpalSpeaker),
-        engines: Box::new(WhisperEngines),
-        fetch,
-        outlet: Box::new(SystemOutlet::new()?),
-        clock,
-        random: Box::new(service::random_part),
-        glances: Box::new(notifier),
-        keep_awake: Box::new(SystemAwake::default()),
-        ducking,
-        call_mode: service::system_call_mode(),
-        sounder: Box::new(toolcrab_platform::SystemSounder(service::HEARD_SOUND)),
-        memory: toolcrab_platform::machine_facts().memory,
-        arbiter,
-    })
-}
-
-/// Builds the service's parts from what the app shares (`DictationFeature::deps`).
-type MakeDeps = dyn Fn(Notifier, Ducking, Arbiter, Option<TextService>) -> Result<Deps>;
 
 /// The microphone permission a start needs, and the request of the system's prompt (never a
 /// pane).
@@ -501,67 +438,30 @@ impl MicGate {
 
 pub struct DictationFeature {
     shared: Arc<Shared>,
-    notifier: Notifier,
-    /// Where a recording lowers other apps.
-    ducking: Ducking,
-    /// Where a recording stops other voices and the replay takes its turn.
-    arbiter: Arbiter,
-    /// The app's text model service, which the Text module starts, stops and configures.
-    text: Option<TextService>,
+    /// The app's dictation, which this module starts and stops.
+    service: DictationService,
     gate: MicGate,
     /// The microphone permission that explains a recording that did not open.
     explain: fn() -> Permission,
-    /// Builds the service's parts at each start.
-    deps: Box<MakeDeps>,
 }
 
-impl Default for DictationFeature {
-    fn default() -> Self {
+impl DictationFeature {
+    /// The module over `service`, the app's dictation, which it starts, stops and configures.
+    pub fn new(service: DictationService) -> Self {
         Self {
             shared: Arc::default(),
-            notifier: Notifier::default(),
-            ducking: Ducking::default(),
-            arbiter: Arbiter::default(),
-            text: None,
+            service,
             gate: MicGate {
                 permission: toolcrab_platform::microphone_gate,
                 request: toolcrab_platform::prompt_microphone,
             },
             explain: toolcrab_platform::microphone,
-            deps: Box::new(system_deps),
         }
     }
-}
 
-impl DictationFeature {
-    pub fn with_notifier(mut self, notifier: Notifier) -> Self {
-        self.notifier = notifier;
-        self
-    }
-
-    /// Shares `ducking` with the audio feature, which lowers other apps while it is held.
-    pub fn with_ducking(mut self, ducking: Ducking) -> Self {
-        self.ducking = ducking;
-        self
-    }
-
-    /// Shares `arbiter` with the other features that sound, so only one voice sounds at a time
-    /// and none while a dictation records.
-    pub fn with_arbiter(mut self, arbiter: Arbiter) -> Self {
-        self.arbiter = arbiter;
-        self
-    }
-
-    /// Uses `text`, the app's text model service, which the Text module starts, stops and
-    /// configures.
-    pub fn with_text(mut self, text: TextService) -> Self {
-        self.text = Some(text);
-        self
-    }
-
-    /// The text model service given by `with_text`.
-    pub fn text(&self) -> Option<&TextService> {
-        self.text.as_ref()
+    /// The service given to `new`.
+    pub fn service(&self) -> &DictationService {
+        &self.service
     }
 
     pub fn shared(&self) -> Arc<Shared> {
@@ -587,18 +487,12 @@ impl Feature for DictationFeature {
     }
 
     fn start(&mut self) -> Result<()> {
-        let deps = (self.deps)(
-            self.notifier.clone(),
-            self.ducking.clone(),
-            self.arbiter.clone(),
-            self.text.clone(),
-        )?;
         let settings = lock(&self.shared.settings).clone();
-        let handle = DictationHandle::start(deps, settings)?;
+        let handle = self.service.start(settings)?;
         let calls = match Calls::start() {
             Ok(calls) => calls,
             Err(error) => {
-                handle.shutdown();
+                self.service.stop();
                 return Err(error);
             }
         };
@@ -615,8 +509,8 @@ impl Feature for DictationFeature {
 
     fn stop(&mut self) {
         let running = lock(&self.shared.running).take();
-        if let Some(Running { handle, calls }) = running {
-            handle.shutdown();
+        if let Some(Running { calls, .. }) = running {
+            self.service.stop();
             drop(calls);
             self.shared.changed();
         }
@@ -1084,29 +978,41 @@ impl Feature for DictationFeature {
     }
 }
 
+/// A module over a service that never starts.
+#[cfg(test)]
+impl Default for DictationFeature {
+    fn default() -> Self {
+        let text =
+            service::TextService::new(Box::new(|| Err(std::io::Error::other("never started"))));
+        Self::new(DictationService::new(
+            text,
+            Box::new(|_| Err(anyhow!("never started"))),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod feature_tests {
     use super::*;
-    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use toolcrab_core::{CommandError, ErrorCode, Registry};
 
     use service::testing::{Rig, one, rig, saved, settings, wait_for};
 
-    fn feature(rig: &Rc<Rig>, permission: fn() -> Permission, request: fn() -> bool) -> Registry {
-        let rig = rig.clone();
+    /// The service over `rig`'s parts.
+    fn over(rig: &Arc<Rig>) -> DictationService {
+        let parts = rig.clone();
+        DictationService::new(rig.deps().text, Box::new(move |_| Ok(parts.deps())))
+    }
+
+    fn feature(rig: &Arc<Rig>, permission: fn() -> Permission, request: fn() -> bool) -> Registry {
         let feature = DictationFeature {
-            shared: Arc::default(),
-            notifier: Notifier::default(),
-            ducking: Ducking::default(),
-            arbiter: Arbiter::default(),
-            text: None,
             gate: MicGate {
                 permission,
                 request,
             },
             explain: permission,
-            deps: Box::new(move |_, _, _, _| Ok(rig.deps())),
+            ..DictationFeature::new(over(rig))
         };
         feature.shared.set_settings(settings());
         let mut registry = Registry::default();
@@ -1151,7 +1057,7 @@ mod feature_tests {
 
     #[test]
     fn a_dictation_through_the_commands_records_transcribes_and_reads_back() {
-        let rig = Rc::new(rig("feature-commands"));
+        let rig = Arc::new(rig("feature-commands"));
         rig.install();
         let mut registry = feature(&rig, granted, || false);
         let first = run(&mut registry, TOGGLE, json!({})).unwrap();
@@ -1235,7 +1141,7 @@ mod feature_tests {
     #[test]
     fn an_agents_stop_through_the_command_is_pinned_without_enter_and_the_users_is_not() {
         for agent in [false, true] {
-            let rig = Rc::new(rig(&format!("feature-agent-stop-{agent}")));
+            let rig = Arc::new(rig(&format!("feature-agent-stop-{agent}")));
             let mut registry = feature(&rig, granted, || false);
             let started = call(&mut registry, TOGGLE, json!({})).unwrap();
             let id = started["started"].as_str().unwrap().to_string();
@@ -1258,7 +1164,7 @@ mod feature_tests {
 
     #[test]
     fn edit_and_play_through_the_commands() {
-        let rig = Rc::new(rig("feature-edit-play"));
+        let rig = Arc::new(rig("feature-edit-play"));
         let id = "20261120T000000-0001";
         saved(&rig.store(), id, service::State::Done, Some(&one(1)));
         let mut registry = feature(&rig, granted, || false);
@@ -1297,7 +1203,7 @@ mod feature_tests {
 
     #[test]
     fn tags_through_the_commands_find_and_change_dictations() {
-        let rig = Rc::new(rig("feature-tags"));
+        let rig = Arc::new(rig("feature-tags"));
         let (a, b) = ("20261120T000000-0001", "20261121T000000-0002");
         for id in [a, b] {
             saved(&rig.store(), id, service::State::Done, Some(&one(1)));
@@ -1407,7 +1313,7 @@ mod feature_tests {
 
     #[test]
     fn text_actions_through_the_commands_run_undo_and_are_edited() {
-        let rig = Rc::new(rig("feature-actions"));
+        let rig = Arc::new(rig("feature-actions"));
         let id = "20261120T000000-0001";
         saved(&rig.store(), id, service::State::Done, None);
         let mut registry = feature(&rig, granted, || false);
@@ -1478,7 +1384,7 @@ mod feature_tests {
 
     #[test]
     fn the_translate_run_takes_its_language_through_the_command_and_refuses_an_unknown_one() {
-        let rig = Rc::new(rig("feature-translate"));
+        let rig = Arc::new(rig("feature-translate"));
         let id = "20261120T000000-0001";
         saved(&rig.store(), id, service::State::Done, None);
         *rig.rewrite.state.lock().unwrap() = service::RewriterState::Ready;
@@ -1519,7 +1425,7 @@ mod feature_tests {
 
     #[test]
     fn replacements_through_the_commands_are_listed_replaced_and_removed() {
-        let rig = Rc::new(rig("feature-replacements"));
+        let rig = Arc::new(rig("feature-replacements"));
         let mut registry = feature(&rig, granted, || false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
@@ -1577,7 +1483,7 @@ mod feature_tests {
 
     #[test]
     fn voice_phrases_through_the_commands_are_listed_added_refused_and_removed() {
-        let rig = Rc::new(rig("feature-voice-phrases"));
+        let rig = Arc::new(rig("feature-voice-phrases"));
         let mut registry = feature(&rig, granted, || false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
@@ -1642,7 +1548,7 @@ mod feature_tests {
 
     #[test]
     fn own_voice_commands_through_the_commands_are_listed_added_changed_refused_and_removed() {
-        let rig = Rc::new(rig("feature-voice-commands"));
+        let rig = Arc::new(rig("feature-voice-commands"));
         let mut registry = feature(&rig, granted, || false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
@@ -1776,7 +1682,7 @@ mod feature_tests {
 
     #[test]
     fn a_built_in_replacement_is_switched_through_the_command_and_listed() {
-        let rig = Rc::new(rig("feature-builtin"));
+        let rig = Arc::new(rig("feature-builtin"));
         let mut registry = feature(&rig, granted, || false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
@@ -1851,7 +1757,7 @@ mod feature_tests {
 
     #[test]
     fn an_answer_is_handed_out_once_and_unknown_calls_say_so() {
-        let rig = Rc::new(rig("feature-calls"));
+        let rig = Arc::new(rig("feature-calls"));
         let mut registry = feature(&rig, granted, || false);
         let first = run(&mut registry, MODEL_CANCEL, json!({})).unwrap();
         let number = first["call"].as_u64().unwrap();
@@ -1882,7 +1788,7 @@ mod feature_tests {
 
     #[test]
     fn the_text_model_commands_take_an_id_or_the_chosen_model() {
-        let rig = Rc::new(rig("feature-text-model"));
+        let rig = Arc::new(rig("feature-text-model"));
         let mut registry = feature(&rig, granted, || false);
         let unknown = run(&mut registry, TEXT_MODEL_DOWNLOAD, json!({ "id": "gpt" })).unwrap_err();
         assert!(
@@ -1925,7 +1831,7 @@ mod feature_tests {
 
     #[test]
     fn a_probe_through_the_commands_needs_the_microphone_like_a_start() {
-        let blocked_rig = Rc::new(rig("feature-probe-blocked"));
+        let blocked_rig = Arc::new(rig("feature-probe-blocked"));
         blocked_rig.install();
         let mut blocked = feature(
             &blocked_rig,
@@ -1935,7 +1841,7 @@ mod feature_tests {
         let error = run(&mut blocked, PROBE_START, json!({})).unwrap_err();
         assert_eq!(error.message, mic_refusal(MicAccess::Blocked).unwrap());
         blocked.sync(&|_| false);
-        let rig = Rc::new(rig("feature-probe"));
+        let rig = Arc::new(rig("feature-probe"));
         rig.install();
         let mut registry = feature(&rig, granted, || false);
         let started = call(&mut registry, PROBE_START, json!({})).unwrap();
@@ -1951,7 +1857,7 @@ mod feature_tests {
 
     #[test]
     fn a_start_without_microphone_access_is_refused_and_asks_only_when_it_can() {
-        let rig = Rc::new(rig("feature-mic"));
+        let rig = Arc::new(rig("feature-mic"));
         let mut asking = feature(
             &rig,
             || Permission::Missing { can_request: true },
@@ -1975,7 +1881,7 @@ mod feature_tests {
         let status = run(&mut asking, STATUS, json!({})).unwrap();
         assert_eq!(status["recording"], Value::Null, "nothing started");
         asking.sync(&|_| false);
-        let blocked_rig = Rc::new(service::testing::rig("feature-mic-blocked"));
+        let blocked_rig = Arc::new(service::testing::rig("feature-mic-blocked"));
         let mut blocked = feature(
             &blocked_rig,
             || Permission::Missing { can_request: false },
@@ -1985,7 +1891,7 @@ mod feature_tests {
         assert_eq!(error.message, mic_refusal(MicAccess::Blocked).unwrap());
         assert_eq!(REQUESTS.load(Ordering::SeqCst), 3, "no prompt when blocked");
         blocked.sync(&|_| false);
-        let granted_rig = Rc::new(service::testing::rig("feature-mic-now"));
+        let granted_rig = Arc::new(service::testing::rig("feature-mic-now"));
         let mut now = feature(
             &granted_rig,
             || Permission::Missing { can_request: true },
@@ -2000,56 +1906,37 @@ mod feature_tests {
     }
 
     #[test]
-    fn the_text_service_of_the_builder_reaches_the_parts_and_none_without_it() {
-        let text = TextService::new(Box::new(|| Err(std::io::Error::other("never started"))));
-        for given in [Some(text.clone()), None] {
-            let rig = Rc::new(rig("feature-text"));
-            let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-            let (rig2, seen2) = (rig.clone(), seen.clone());
-            let mut feature = DictationFeature {
-                gate: MicGate {
-                    permission: granted,
-                    request: || false,
-                },
-                explain: granted,
-                deps: Box::new(move |_, _, _, text| {
-                    seen2.borrow_mut().push(text);
-                    Ok(rig2.deps())
-                }),
-                ..DictationFeature::default()
-            };
-            if let Some(text) = &given {
-                feature = feature.with_text(text.clone());
-            }
-            let mut registry = Registry::default();
-            registry.register(Box::new(feature));
-            assert!(registry.sync(&|_| true).is_empty());
-            registry.sync(&|_| false);
-            let seen = seen.borrow();
-            assert_eq!(seen.len(), 1, "one start");
-            assert_eq!(seen[0].is_some(), given.is_some());
-            if let (Some(given), Some(passed)) = (&given, &seen[0]) {
-                assert!(given.same(passed), "the same service, not a copy");
-            }
-        }
+    fn the_module_starts_and_stops_the_service_it_was_given() {
+        let rig = Arc::new(rig("feature-service"));
+        let service = over(&rig);
+        let mut registry = Registry::default();
+        registry.register(Box::new(DictationFeature {
+            gate: MicGate {
+                permission: granted,
+                request: || false,
+            },
+            ..DictationFeature::new(service.clone())
+        }));
+        assert!(registry.sync(&|_| false).is_empty());
+        assert!(service.handle().is_none(), "off: nothing listens");
+        assert!(registry.sync(&|_| true).is_empty());
+        let started = call(&mut registry, START, json!({})).unwrap();
+        let handle = service.handle().expect("on");
+        assert_eq!(json!(handle.snapshot().recording), started["started"]);
+        registry.sync(&|_| false);
+        assert!(service.handle().is_none(), "off again for every holder");
     }
 
     #[test]
     fn the_shared_state_tells_the_ui_when_recording_starts_and_ends() {
-        let rig = Rc::new(rig("feature-mark"));
-        let rig2 = rig.clone();
+        let rig = Arc::new(rig("feature-mark"));
         let feature = DictationFeature {
-            shared: Arc::default(),
-            notifier: Notifier::default(),
-            ducking: Ducking::default(),
-            arbiter: Arbiter::default(),
-            text: None,
             gate: MicGate {
                 permission: granted,
                 request: || false,
             },
             explain: granted,
-            deps: Box::new(move |_, _, _, _| Ok(rig2.deps())),
+            ..DictationFeature::new(over(&rig))
         };
         let shared = feature.shared();
         let changes = Arc::new(AtomicUsize::new(0));
@@ -2078,7 +1965,7 @@ mod feature_tests {
 
     #[test]
     fn pause_and_resume_through_the_commands_show_in_the_status() {
-        let rig = Rc::new(rig("feature-pause"));
+        let rig = Arc::new(rig("feature-pause"));
         let mut registry = feature(&rig, granted, || false);
         for name in [PAUSE, RESUME] {
             let idle = call(&mut registry, name, json!({})).unwrap_err();
@@ -2120,7 +2007,7 @@ mod feature_tests {
 
     #[test]
     fn a_retry_without_an_id_queues_every_failure_of_this_run() {
-        let rig = Rc::new(rig("feature-retry-failed"));
+        let rig = Arc::new(rig("feature-retry-failed"));
         let mut registry = feature(&rig, granted, || false);
         assert_eq!(
             call(&mut registry, RETRY, json!({})).unwrap(),

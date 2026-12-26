@@ -1618,9 +1618,11 @@ pub fn mic_refusal(access: MicAccess) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::testing::{Rig, rig, saved, settings, wait_for};
     use crate::service::text_model::{TEXT_MODELS, text_model};
     use crate::service::{
-        Audio, Chunk, ModelKind, RewriteError, State, TextModelState, TextModels,
+        Audio, Chunk, DictationHandle, Keep, ModelKind, RewriteError, State, TextModelState,
+        TextModels,
     };
     use toolcrab_speech::LangCode;
 
@@ -2039,6 +2041,123 @@ mod tests {
         assert_eq!(got["text"], "the secret words");
         let missing = text(&snapshot, "nope").unwrap_err();
         assert!(missing.contains("nope") && missing.contains("dictation.list"));
+    }
+
+    /// The service over `rig`, once it loaded what is saved.
+    fn running(rig: &Rig) -> DictationHandle {
+        let handle = DictationHandle::start(rig.deps(), settings()).unwrap();
+        wait_for("the load", || handle.snapshot().loaded);
+        handle
+    }
+
+    #[test]
+    fn list_answers_from_the_running_services_snapshot() {
+        let rig = rig("commands-list");
+        let (edited, plain) = ("20261120T000000-0001", "20261121T000000-0002");
+        for id in [edited, plain] {
+            saved(&rig.store(), id, State::Done, None);
+        }
+        let handle = running(&rig);
+        handle.edit(edited, "Buy milk,\n  and bread.").unwrap();
+        let tag = handle.tag_add(edited, "Shop").unwrap();
+        let snapshot = handle.snapshot();
+        let find = |args: Value| list(&snapshot, &args).unwrap()["dictations"].clone();
+        let ids = |rows: Value| -> Vec<String> {
+            let rows = rows.as_array().unwrap().iter();
+            rows.map(|row| row["id"].as_str().unwrap().into()).collect()
+        };
+        assert_eq!(ids(find(json!({}))), [plain, edited], "the newest first");
+        let found = find(json!({ "query": "BREAD" }));
+        assert_eq!(ids(found.clone()), [edited]);
+        assert_eq!(found[0]["snippet"], "Buy milk,\n  and bread.");
+        assert_eq!(found[0]["tags"], json!(["Shop"]));
+        let edit = snapshot.dictations.iter().find(|d| d.id == edited);
+        let edited_at = edit.unwrap().edited_at.expect("edited");
+        assert_eq!(found[0]["edited_at_ms"], edited_at);
+        assert_eq!(
+            ids(find(json!({ "query": "kept" }))),
+            [plain],
+            "the text before the edit is not found"
+        );
+        assert_eq!(ids(find(json!({ "tag": tag.id }))), [edited]);
+        handle.shutdown();
+    }
+
+    #[test]
+    fn actions_answers_from_the_running_services_snapshot() {
+        let rig = rig("commands-actions");
+        rig.choose_text(ModelKind::Gemma4E2b, Keep::default());
+        let handle = running(&rig);
+        let own = handle.action_add("Shout", "Write it in capitals.").unwrap();
+        let ids = || -> Vec<String> {
+            let answer = actions(&handle.snapshot());
+            let list = answer["actions"].as_array().unwrap().iter();
+            list.map(|a| a["id"].as_str().unwrap().into()).collect()
+        };
+        assert_eq!(
+            ids(),
+            [
+                actions::CLEAN_UP,
+                actions::SUMMARIZE,
+                actions::TRANSLATE,
+                &own.id
+            ],
+            "the small model is not offered the prompt action"
+        );
+        let answer = actions(&handle.snapshot());
+        assert_eq!(answer["actions"][3], action_answer(&own));
+        assert_eq!(answer["rewriter"], "absent");
+        assert_eq!(answer["running"], Value::Null);
+        assert_eq!(answer["failure"], Value::Null);
+        rig.choose_text(ModelKind::Gemma4E4b, Keep::default());
+        wait_for("the larger model's offer", || {
+            ids().contains(&actions::AS_PROMPT.to_string())
+        });
+        handle.shutdown();
+    }
+
+    #[test]
+    fn status_answers_from_the_running_services_snapshot() {
+        let rig = rig("commands-status");
+        rig.install();
+        rig.install_text(ModelKind::Gemma4E4b);
+        let handle = running(&rig);
+        let now = || status(&handle.snapshot(), handle.elapsed(), handle.paused_for());
+        let idle = now();
+        assert_eq!(idle["loaded"], true);
+        assert_eq!(idle["dictations"], 0);
+        assert_eq!(idle["recording"], Value::Null);
+        assert_eq!(idle["recording_seconds"], Value::Null);
+        assert_eq!(
+            idle["model"],
+            json!({ "state": "ready", "id": settings().model })
+        );
+        let text = &idle["text_model"];
+        assert_eq!(text["chosen"], "gemma-4-e4b");
+        assert_eq!(text["advised"], "gemma-4-e4b");
+        let states = |answer: &Value, key: &str| -> Vec<Value> {
+            let models = answer["text_model"]["models"].as_array().unwrap().iter();
+            models.map(|model| model[key].clone()).collect()
+        };
+        assert_eq!(states(&idle, "state"), ["missing", "ready", "missing"]);
+        assert_eq!(states(&idle, "in_memory"), [false, false, false]);
+        assert_eq!(
+            text["models"][2]["bytes"],
+            text_model(ModelKind::Gemma4_12b).file.bytes
+        );
+        rig.load_text();
+        wait_for("the model in memory", || {
+            states(&now(), "in_memory") == [false, true, false]
+        });
+
+        let id = handle.start_recording().unwrap();
+        handle.pause().unwrap();
+        let paused = now();
+        assert_eq!(paused["recording"], json!(id));
+        assert_eq!(paused["recording_seconds"], 0);
+        assert_eq!(paused["paused"], true);
+        assert_eq!(paused["dictations"], 1);
+        handle.shutdown();
     }
 
     #[test]

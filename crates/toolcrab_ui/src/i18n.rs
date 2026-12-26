@@ -1661,11 +1661,13 @@ mod tests {
         while let Some(dir) = dirs.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let path = entry.unwrap().path();
-                if path.is_dir() {
+                let is_dir = path.is_dir();
+                if !is_scanned(&path, is_dir) {
+                    continue;
+                }
+                if is_dir {
                     dirs.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && path.file_name() != Some("tests.rs".as_ref())
-                {
+                } else {
                     let source = std::fs::read_to_string(&path).unwrap();
                     used.extend(keys_in(without_tests(&source)));
                 }
@@ -1708,6 +1710,36 @@ mod tests {
             unused.is_empty(),
             "in en.yml but never looked up: {unused:?}"
         );
+    }
+
+    /// Whether the scan reads file `path`, or enters it when `is_dir`: Rust files, but for those
+    /// of tests and of the harnesses (`testing`), which may use made-up keys.
+    fn is_scanned(path: &std::path::Path, is_dir: bool) -> bool {
+        let name = path.file_name().unwrap_or_default();
+        if is_dir {
+            return name != "testing";
+        }
+        path.extension().is_some_and(|ext| ext == "rs")
+            && name != "tests.rs"
+            && name != "testing.rs"
+    }
+
+    #[test]
+    fn the_files_of_tests_and_harnesses_are_left_out_of_the_scan() {
+        for (path, is_dir, want) in [
+            ("a_service/src/lib.rs", false, true),
+            ("a_service/src/tests.rs", false, false),
+            ("a_service/src/testing.rs", false, false),
+            ("a_service/src/testing", true, false),
+            ("a_service/src/read", true, true),
+            ("a_service/src/testing_tools.rs", false, true),
+            ("a_service/src/contests.rs", false, true),
+            ("testing/src/lib.rs", false, true),
+            ("a_service/src/phrases.tsv", false, false),
+            ("a_service/src/testing", false, false),
+        ] {
+            assert_eq!(is_scanned(path.as_ref(), is_dir), want, "{path} {is_dir}");
+        }
     }
 
     /// `source` up to its test module; tests may use made-up keys.

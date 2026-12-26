@@ -13,11 +13,6 @@ impl Rig {
     fn text_dir(&self) -> PathBuf {
         self.models().join(TEXT_DIR)
     }
-
-    fn install_text(&self, kind: ModelKind) {
-        let file = text_model(kind).file;
-        install_file(&self.text_dir(), file.file, file.bytes);
-    }
 }
 
 fn state(handle: &DictationHandle, kind: ModelKind) -> ModelState {

@@ -518,7 +518,9 @@ fn a_sample_never_claims_the_place_and_a_reading_before_or_after_it_does() {
 #[gpui::test]
 fn a_move_of_the_place_notifies_only_the_player(cx: &mut gpui::TestAppContext) {
     use std::sync::Arc;
-    let shared = Arc::new(crate::Shared::default());
+    let shared = Arc::new(crate::Shared::over(Arc::new(
+        crate::tests::ReadsSeven::default(),
+    )));
     let model = cx.update(|cx| ReadAloudModel::new(shared.clone(), cx));
     let place = cx.update(|cx| model.read(cx).place.clone());
     let heard: std::rc::Rc<RefCell<(u32, u32)>> = Default::default();
@@ -530,7 +532,7 @@ fn a_move_of_the_place_notifies_only_the_player(cx: &mut gpui::TestAppContext) {
         cx.observe(&place, move |_, _| moved.borrow_mut().1 += 1)
             .detach();
     });
-    *crate::lock(&shared.model) = Some(Arc::new(crate::tests::ReadsSeven::default()));
+    shared.run();
     shared.notify();
     cx.run_until_parked();
     assert_eq!(
@@ -546,8 +548,10 @@ fn a_move_of_the_place_notifies_only_the_player(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn the_bar_lays_out_the_whole_text_and_follows_the_marked_unit(cx: &mut gpui::TestAppContext) {
-    let shared = Arc::new(crate::Shared::default());
-    *crate::lock(&shared.model) = Some(Arc::new(crate::tests::ReadsSeven::default()));
+    let shared = Arc::new(crate::Shared::over(Arc::new(
+        crate::tests::ReadsSeven::default(),
+    )));
+    shared.run();
     *crate::lock(&shared.status) = Some(status(true, false));
     cx.update(|cx| {
         gpui_component::init(cx);
@@ -794,9 +798,9 @@ fn player_reading(
     let model = cx.update(|cx| {
         cx.set_global(test_host());
         cx.set_global(TestSettings(Settings::default()));
-        let shared = Arc::new(crate::Shared::default());
+        let shared = Arc::new(crate::Shared::over(reads.clone()));
         let model = ReadAloudModel::new(shared.clone(), cx);
-        *crate::lock(&shared.model) = Some(reads.clone());
+        shared.run();
         cx.set_global(SharedGlobal(shared));
         let place = model.read(cx).place.clone();
         let view = cx.new(|cx| PlayerView::new(model.clone(), place.clone(), cx));

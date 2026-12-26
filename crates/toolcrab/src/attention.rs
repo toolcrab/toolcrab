@@ -1624,8 +1624,8 @@ mod tests {
 
     #[test]
     fn a_dismissed_dictation_failure_comes_back_only_with_a_new_failure() {
-        use toolcrab_dictation::service::{Failure, Trouble, Why};
         use toolcrab_dictation::ui::contract::trouble_attention;
+        use toolcrab_dictation_service::{Failure, Trouble, Why};
         let failed = |at: &[u64]| {
             let troubles: Vec<Trouble> = at
                 .iter()

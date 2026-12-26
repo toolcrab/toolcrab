@@ -253,7 +253,7 @@ fn read_given_action(shared: Arc<Shared>) -> SelectionAction {
                 .is_some_and(|status| status.state == State::Ready)
         }),
         run: Rc::new(move |given, _| {
-            shared.read_text(given.text, given.blocks);
+            shared.service.read_text(given.text, given.blocks);
         }),
     }
 }
@@ -1548,10 +1548,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let model = Arc::new(crate::tests::ReadsSeven::default());
-        let shared = Arc::new(Shared {
-            model: std::sync::Mutex::new(Some(model.clone())),
-            ..Default::default()
-        });
+        let shared = Arc::new(Shared::over(model.clone()));
+        shared.run();
         shared.set_settings(ReadAloudSettings {
             speed_percent: 150,
             default_language: "de".into(),

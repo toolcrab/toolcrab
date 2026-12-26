@@ -689,13 +689,13 @@ mod tests {
     #[test]
     fn the_thread_follows_the_level_and_the_call_site_ends_the_first_line() {
         let full = Origin {
-            target: "toolcrab_dictation::service",
+            target: "toolcrab_dictation_service::worker",
             thread: Some("dictation"),
             site: Some(("worker.rs", 42)),
         };
         assert_eq!(
             line(0, Level::Error, &full, "failed\nbecause", "", &[]),
-            "1970-01-01T00:00:00Z ERROR [dictation] toolcrab_dictation::service: failed \
+            "1970-01-01T00:00:00Z ERROR [dictation] toolcrab_dictation_service::worker: failed \
              (worker.rs:42)\n    because\n"
         );
     }

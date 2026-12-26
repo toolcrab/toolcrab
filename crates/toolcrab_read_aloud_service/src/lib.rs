@@ -25,6 +25,8 @@ use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
 mod languages;
 mod read;
 mod samples;
+mod service;
+mod system;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
@@ -36,6 +38,8 @@ pub use read::{
     ReadPlace, Reading, Sampled, Sounds, Source, Sources, UnitText,
 };
 use read::{Job, silence};
+pub use service::{AsSet, Hooks, ReadAloudService, StartModel, Tell};
+pub use system::{start_system, this_tier};
 
 /// The name of the holder's unloading thread.
 const THREAD: &str = "toolcrab-voice-model";

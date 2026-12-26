@@ -1660,7 +1660,7 @@ pub(crate) mod tests {
                         Some(settings.model().id.into())
                     }
                     "dictation.audio_days" => {
-                        toolcrab_dictation::service::AudioDays::from_config(word)
+                        toolcrab_dictation_service::AudioDays::from_config(word)
                             .map(|days| days.as_config().into())
                     }
                     "dictation.prompt_days" => {

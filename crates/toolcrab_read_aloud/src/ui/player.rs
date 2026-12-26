@@ -211,7 +211,7 @@ impl Stay {
     }
 }
 
-/// The text and blocks that read `texts` again as they show (`Shared::read_text`): each
+/// The text and blocks that read `texts` again as they show (`ReadAloudService::read_text`): each
 /// paragraph a block of its own, with a list item's marker before its words.
 fn text_of(texts: &[UnitText]) -> (String, Vec<TextBlock>) {
     let flow = Flow::new(texts);
@@ -435,7 +435,7 @@ fn read_again(cx: &mut App) {
     };
     let (text, blocks) = text_of(&ended.texts);
     if let Some(shared) = cx.try_global::<SharedGlobal>() {
-        shared.0.read_text(text, blocks);
+        shared.0.service.read_text(text, blocks);
     }
 }
 

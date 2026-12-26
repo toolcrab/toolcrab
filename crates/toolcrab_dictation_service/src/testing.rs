@@ -702,8 +702,25 @@ impl Rig {
     }
 
     /// Chooses the text model and how long it stays, as the Text module does from its settings.
-    pub(crate) fn choose_text(&self, kind: ModelKind, keep: Keep) {
+    pub fn choose_text(&self, kind: ModelKind, keep: Keep) {
         self.text_service.configure(kind, keep);
+    }
+
+    /// Writes the text model's file as `install` writes a speech model's.
+    pub fn install_text(&self, kind: ModelKind) {
+        let file = crate::text_model::text_model(kind).file;
+        let dir = self.models().join(crate::text_model::TEXT_DIR);
+        install_file(&dir, file.file, file.bytes);
+    }
+
+    /// Brings the chosen text model, its file there, into memory as an answer does.
+    pub fn load_text(&self) {
+        let reply = toolcrab_llm::fake::Reply::text("fine");
+        self.text.engine().reply(reply);
+        let (options, go_on) = (toolcrab_llm::Options::default(), AtomicBool::new(false));
+        self.text
+            .run("sys", "user", &options, &mut |_| {}, &go_on)
+            .unwrap();
     }
 
     /// Records `samples` and stops; the id.

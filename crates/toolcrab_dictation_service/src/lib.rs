@@ -23,8 +23,10 @@ pub mod retention;
 pub mod review;
 pub mod rewrite;
 mod running;
+mod service;
 mod settings;
 pub mod store;
+mod system;
 pub mod tags;
 // Only the tests of this crate use all of it.
 #[cfg(any(test, feature = "test-support"))]
@@ -48,12 +50,14 @@ pub use retention::AudioDays;
 pub use review::{AfterStop, Review, ReviewFailure, ReviewHotkey, ReviewState};
 pub use rewrite::{ModelRewriter, NoRewriter, RewriteError, Rewriter, RewriterState};
 pub use running::{ActionFailure, PARTIAL_EVERY_MS, Running};
+pub use service::{DictationService, MakeDeps};
 pub use settings::{
     AUTO, DEFAULT_LANGUAGES, DEFAULT_PAUSE_REMINDER_MINUTES, DEFAULT_SAVED_NOTE_SECONDS,
     DictationSettings, ID, MAX_PAUSE_REMINDER_MINUTES, MAX_SAVED_NOTE_SECONDS,
     PAUSE_REMINDER_CHOICES, SAVED_NOTE_CHOICES,
 };
 pub use store::{SavedReplacements, Store};
+pub use system::system_deps;
 pub use tags::{NameError, Tag, TagUse};
 pub use text_model::Keep;
 pub use toolcrab_fetch::set::{DownloadFailure, FailureCause, Fetch, HttpFetch, ModelState};
@@ -926,7 +930,7 @@ fn next_reminder(since: u64, every: u64, now: u64) -> Option<u64> {
 
 struct Shared {
     snapshot: Mutex<Snapshot>,
-    on_change: Mutex<Option<OnChange>>,
+    on_change: Mutex<Vec<OnChange>>,
     meter: Mutex<Option<Meter>>,
     /// `None` while nothing records.
     timing: Mutex<Option<Timing>>,
@@ -953,7 +957,7 @@ impl Shared {
             *current = snapshot;
         }
         let on_change = lock(&self.on_change).clone();
-        if let Some(on_change) = on_change {
+        for on_change in on_change {
             on_change();
         }
     }
@@ -978,7 +982,7 @@ impl DictationHandle {
         let (calls, inbox) = mpsc::channel();
         let shared = Arc::new(Shared {
             snapshot: Mutex::default(),
-            on_change: Mutex::new(None),
+            on_change: Mutex::default(),
             meter: Mutex::new(None),
             timing: Mutex::new(None),
             position: Mutex::new(None),
@@ -1527,9 +1531,10 @@ impl DictationHandle {
         read(&lock(&self.shared.snapshot))
     }
 
-    /// Called on the controller thread after each change of the snapshot; keep it short.
+    /// Adds a callback, called on the controller thread after each change of the snapshot until
+    /// the shutdown; keep it short.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
-        *lock(&self.shared.on_change) = Some(Arc::new(callback));
+        lock(&self.shared.on_change).push(Arc::new(callback));
     }
 
     /// The microphone's level per frequency band, lowest first, in dB relative to a full-scale

@@ -14,37 +14,26 @@
 pub mod ui;
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, Ducking, MAX_DUCK_PERCENT, duck_level};
+use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, MAX_DUCK_PERCENT, duck_level};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
-use toolcrab_engine_kit::{Budget, Keep, WallClock};
-use toolcrab_fetch::UreqHttp;
-use toolcrab_fetch::set::{HttpFetch, ModelState};
-use toolcrab_platform::{
-    Capability, Pasteboard, PasteboardContent, PasteboardRead, Selected, SelectionEnd,
-    SelectionHold, TextBlock,
-};
-use toolcrab_speech::arbiter::Arbiter;
-use toolcrab_speech::cue::{Cue, play_cue};
-use toolcrab_speech::playback::Output;
-use toolcrab_speech::playback_cpal::CpalOutput;
-use toolcrab_tts::models::ModelSet;
+use toolcrab_engine_kit::Keep;
+use toolcrab_fetch::set::ModelState;
+use toolcrab_platform::{Capability, SelectionHold};
 use toolcrab_tts::voices::{self, Voice as TtsVoice};
-use toolcrab_tts::{ProcessEngine, Tier};
 use toolcrab_ui::key;
 
-pub use service::LANGUAGES;
 use service::{
-    Chosen, Control, ControlError, Deps, Found, MAX_READ_CHARS, Model, Moved, Outcome, PAUSE_LIMIT,
-    Publish, ReadError, ReadPlace, Reading, Reason, Sounds, Source, Sources, State, Status,
+    AsSet, Chosen, Control, ControlError, Hooks, MAX_READ_CHARS, Model, Moved, Outcome, Publish,
+    ReadAloudService, ReadError, ReadPlace, Reading, Reason, Source, State, Status, Tell, code_of,
+    language_of, sample, this_tier,
 };
-use service::{code_of, language_of, sample};
-pub use toolcrab_read_aloud_service as service;
+use toolcrab_read_aloud_service as service;
+pub use toolcrab_read_aloud_service::LANGUAGES;
 
 pub const ID: &str = "read_aloud";
 pub const STATUS: &str = "read_aloud.status";
@@ -62,10 +51,6 @@ pub const PREVIOUS: &str = "read_aloud.previous";
 pub const REPEAT: &str = "read_aloud.repeat";
 pub const SEEK: &str = "read_aloud.seek";
 pub const PLAY_SAMPLE: &str = "read_aloud.play_sample";
-/// How long a clipboard read may wait for the app that holds it (X11).
-const CLIPBOARD_WAIT: Duration = Duration::from_secs(2);
-/// The folder of the voice model's files in the app's `models` folder.
-const VOICE_DIR: &str = "voice";
 /// The `default_language` word for the app's language when the voices speak it, else English.
 pub const AUTO: &str = "auto";
 /// The reading speed's range, in percent of the voice's own pace (the player's 0.5x to 2x).
@@ -324,146 +309,15 @@ pub fn settings() -> Vec<SettingSpec> {
     specs
 }
 
-/// The quality tier of this computer: its GPU for the models and its memory; `None`: not
-/// offered here.
-fn this_tier() -> Option<Tier> {
-    let gpu = toolcrab_platform::capabilities().offers(Some(Capability::ModelGpu));
-    toolcrab_tts::tier(gpu, toolcrab_platform::machine_facts().memory)
-}
-
-/// The default output device. A cue opens it on a thread of its own, as the open may take a
-/// moment and a cue may be asked for on the main thread. A notice goes to `Tell`.
-struct SystemSounds(Arbiter, Tell);
-
-impl Sounds for SystemSounds {
-    fn notice(&self, error: &ReadError) {
-        (self.1)(error.clone());
-    }
-
-    fn output(&self) -> std::result::Result<Box<dyn Output>, String> {
-        CpalOutput::open()
-            .map(|output| Box::new(output) as Box<dyn Output>)
-            .map_err(|error| error.to_string())
-    }
-
-    fn cue(&self, cue: Cue) {
-        let arbiter = self.0.clone();
-        let spawned = std::thread::Builder::new()
-            .name("toolcrab-read-aloud-cue".into())
-            .spawn(move || {
-                let played = CpalOutput::open()
-                    .map_err(|error| error.to_string())
-                    .and_then(|output| {
-                        play_cue(&arbiter, Box::new(output), cue)
-                            .map(drop)
-                            .map_err(|refused| format!("{refused:?}"))
-                    });
-                if let Err(why) = played {
-                    log::info!("read aloud: the {cue:?} cue did not play: {why}");
-                }
-            });
-        if let Err(error) = spawned {
-            log::warn!("read aloud: no thread for the {cue:?} cue: {error}");
-        }
-    }
-}
-
-/// The system's clipboard, opened at the first read, and its selections.
-#[derive(Default)]
-struct SystemSources {
-    pasteboard: Mutex<Option<Box<dyn Pasteboard>>>,
-}
-
-impl Sources for SystemSources {
-    fn clipboard(&self) -> std::result::Result<Found, String> {
-        let mut slot = lock(&self.pasteboard);
-        let pasteboard = match slot.take() {
-            Some(pasteboard) => pasteboard,
-            None => toolcrab_platform::system_pasteboard().map_err(|e| format!("{e:#}"))?,
-        };
-        let read = pasteboard.read_within(CLIPBOARD_WAIT);
-        *slot = Some(pasteboard);
-        Ok(match read.map_err(|e| format!("{e:#}"))? {
-            PasteboardRead::Content {
-                content: PasteboardContent::Text(text),
-                ..
-            } => Found::Text(text, Vec::new()),
-            _ => Found::Nothing,
-        })
-    }
-
-    fn selection(&self) -> std::result::Result<Found, String> {
-        let source = toolcrab_platform::system_selection().map_err(|e| format!("{e:#}"))?;
-        let read = source
-            .read(SelectionEnd::default())
-            .map_err(|e| format!("{e:#}"))?;
-        Ok(match read {
-            Some(Selected::Text(read)) => Found::Text(read.text, read.blocks),
-            Some(Selected::CanCopy(_)) => Found::CopyOnly,
-            None => Found::Nothing,
-        })
-    }
-}
-
-/// Starts the real service: the set of this computer's tier in the app's `models` folder, the
-/// helper beside the app.
-fn start_system(
-    budget: Option<Arc<Budget>>,
-    arbiter: Arbiter,
-    ducking: Ducking,
-    keep: Keep,
-    publish: Publish,
-    tell: Tell,
-    moved: Moved,
-) -> Result<Arc<dyn Model>> {
-    let tier = this_tier().ok_or_else(|| anyhow!("Read aloud is not offered on this computer"))?;
-    let models = toolcrab_platform::app_dirs()?.data.join("models");
-    let deps = Deps {
-        dir: models.join(VOICE_DIR),
-        set: ModelSet::of(tier.quant),
-        fetch: Arc::new(HttpFetch(UreqHttp::new())),
-        engine: Box::new(move || {
-            toolcrab_platform::keep_out_of_backups(&models);
-            toolcrab_tts::helper_path().map(ProcessEngine::new)
-        }),
-        clock: Arc::new(WallClock),
-        budget,
-        steps: tier.steps,
-        max_chars: MAX_READ_CHARS,
-        sounds: Arc::new(SystemSounds(arbiter.clone(), tell)),
-        arbiter,
-        sources: Arc::new(SystemSources::default()),
-        pause_limit: PAUSE_LIMIT,
-        moved,
-        ducking,
-    };
-    Ok(service::start(deps, keep, publish)?)
-}
-
-/// Starts the service with what the app shares (`ReadAloudFeature::start_model`).
-type StartModel = dyn Fn(
-    Option<Arc<Budget>>,
-    Arbiter,
-    Ducking,
-    Keep,
-    Publish,
-    Tell,
-    Moved,
-) -> Result<Arc<dyn Model>>;
-
 /// Takes the hold that keeps other apps' selections readable (`ReadAloudFeature::hold_selections`).
 type HoldSelections = dyn Fn() -> Option<Box<dyn SelectionHold>>;
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
-/// Gets each refusal or failure of a reading the user is told of in a notice, from any thread.
-pub type Tell = Arc<dyn Fn(ReadError) + Send + Sync>;
-
-/// What the feature and its UI share: the settings, the running service and its last status.
-#[derive(Default)]
+/// What the feature and its UI share: the settings, the app's service and its last status.
 pub struct Shared {
-    settings: Mutex<ReadAloudSettings>,
-    model: Mutex<Option<Arc<dyn Model>>>,
+    settings: Arc<Mutex<ReadAloudSettings>>,
+    service: ReadAloudService,
     status: Mutex<Option<Status>>,
     on_change: Mutex<Option<OnChange>>,
     on_refused: Mutex<Option<Tell>>,
@@ -474,6 +328,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    fn new(service: ReadAloudService) -> Self {
+        Self {
+            settings: Arc::default(),
+            service,
+            status: Mutex::default(),
+            on_change: Mutex::default(),
+            on_refused: Mutex::default(),
+        }
+    }
+
     /// The service's last status; `None` while it does not run.
     pub fn status(&self) -> Option<Status> {
         lock(&self.status).clone()
@@ -487,8 +351,7 @@ impl Shared {
 
     /// Where the reading that runs is, for the user's player only; `None` while none runs.
     pub fn place(&self) -> Option<ReadPlace> {
-        let model = lock(&self.model).clone();
-        model?.place()
+        self.service.model()?.place()
     }
 
     fn notify(&self) {
@@ -508,8 +371,7 @@ impl Shared {
             *saved = settings;
             changed
         };
-        let model = lock(&self.model).clone();
-        if let Some(model) = model {
+        if let Some(model) = self.service.model() {
             model.set_keep(keep);
             model.set_duck(duck);
             if speed_changed {
@@ -534,31 +396,15 @@ impl Shared {
     /// A read refused before it was asked for, for `error`: the reading that runs stops and the
     /// user is told (its cue and notice); nothing while the service does not run.
     pub(crate) fn refuse(&self, error: ReadError) {
-        let model = lock(&self.model).clone();
-        if let Some(model) = model {
+        if let Some(model) = self.service.model() {
             model.refuse(error);
         }
     }
 
-    /// A reading of `source` as the saved settings say now.
-    fn reading(&self, source: Source) -> Reading {
-        let settings = lock(&self.settings);
-        Reading {
-            source,
-            speed: settings.speed(),
-            language: language_of(settings.language(&toolcrab_ui::i18n::locale())),
-            voices: settings.chosen_voices(),
-        }
-    }
-
-    /// Reads `text` and its `blocks` (as `SelectionRead::blocks`), handed over in the app, as a
-    /// read command reads a selection: it replaces the reading that runs, and a refusal is told
-    /// as `begin` tells it. The reading's number; `None` when refused or while the service does
-    /// not run.
-    pub(crate) fn read_text(&self, text: String, blocks: Vec<TextBlock>) -> Option<u64> {
-        let model = lock(&self.model).clone()?;
-        let reading = self.reading(Source::Given);
-        model.read_given(text, blocks, reading).ok()
+    /// `reading` with the settings as they are at each call.
+    fn as_set(&self) -> AsSet {
+        let settings = self.settings.clone();
+        Arc::new(move |source| reading(&lock(&settings), source))
     }
 
     fn publish(&self, status: Option<Status>) {
@@ -567,32 +413,21 @@ impl Shared {
     }
 }
 
+/// A reading of `source` as `settings` say, in the app's language now where they leave it open.
+fn reading(settings: &ReadAloudSettings, source: Source) -> Reading {
+    Reading {
+        source,
+        speed: settings.speed(),
+        language: language_of(settings.language(&toolcrab_ui::i18n::locale())),
+        voices: settings.chosen_voices(),
+    }
+}
+
 pub struct ReadAloudFeature {
     shared: Arc<Shared>,
-    /// The memory limit the voice model shares with the other models; none: no limit.
-    budget: Option<Arc<Budget>>,
-    /// The app's one arbiter: the speech never sounds over a recording or another voice.
-    arbiter: Arbiter,
-    /// Lowers other apps while a reading sounds.
-    ducking: Ducking,
-    start_model: Box<StartModel>,
     hold_selections: Box<HoldSelections>,
     /// Keeps other apps' selections readable while the feature runs.
     hold: Option<Box<dyn SelectionHold>>,
-}
-
-impl Default for ReadAloudFeature {
-    fn default() -> Self {
-        Self {
-            shared: Arc::default(),
-            budget: None,
-            arbiter: Arbiter::default(),
-            ducking: Ducking::default(),
-            start_model: Box::new(start_system),
-            hold_selections: Box::new(hold_system_selections),
-            hold: None,
-        }
-    }
 }
 
 /// The system's hold on selections (`SelectionSource::hold`).
@@ -603,23 +438,18 @@ fn hold_system_selections() -> Option<Box<dyn SelectionHold>> {
 }
 
 impl ReadAloudFeature {
-    /// Counts the voice model in `budget`, the memory limit the app's models share.
-    pub fn with_budget(mut self, budget: Arc<Budget>) -> Self {
-        self.budget = Some(budget);
-        self
+    /// The module over `service`, the app's Read aloud, which it starts, stops and configures.
+    pub fn new(service: ReadAloudService) -> Self {
+        Self {
+            shared: Arc::new(Shared::new(service)),
+            hold_selections: Box::new(hold_system_selections),
+            hold: None,
+        }
     }
 
-    /// Shares `arbiter` with the other features that sound, so only one voice sounds at a time
-    /// and none over a recording.
-    pub fn with_arbiter(mut self, arbiter: Arbiter) -> Self {
-        self.arbiter = arbiter;
-        self
-    }
-
-    /// Shares `ducking` with the audio feature, which lowers other apps while it is held.
-    pub fn with_ducking(mut self, ducking: Ducking) -> Self {
-        self.ducking = ducking;
-        self
+    /// The service given to `new`.
+    pub fn service(&self) -> &ReadAloudService {
+        &self.shared.service
     }
 
     pub fn shared(&self) -> Arc<Shared> {
@@ -814,22 +644,17 @@ impl Feature for ReadAloudFeature {
                 shared.notify();
             }
         });
-        let started = (self.start_model)(
-            self.budget.clone(),
-            self.arbiter.clone(),
-            self.ducking.clone(),
-            keep,
+        let hooks = Hooks {
             publish,
             tell,
             moved,
-        );
-        match started {
+        };
+        match self.shared.service.start(keep, self.shared.as_set(), hooks) {
             Ok(model) => {
                 {
                     // Under `settings`, so a change made meanwhile reaches the model after this.
                     let settings = lock(&self.shared.settings);
                     model.set_duck(settings.duck_level());
-                    *lock(&self.shared.model) = Some(model);
                 }
                 self.hold = (self.hold_selections)();
                 Ok(())
@@ -837,16 +662,14 @@ impl Feature for ReadAloudFeature {
             Err(error) => {
                 // The service may have published its start before the error.
                 self.shared.publish(None);
-                Err(error)
+                Err(error.into())
             }
         }
     }
 
     fn stop(&mut self) {
         self.hold = None;
-        let model = lock(&self.shared.model).take();
-        if let Some(model) = model {
-            model.stop();
+        if self.shared.service.stop() {
             self.shared.publish(None);
         }
     }
@@ -1025,7 +848,7 @@ impl Feature for ReadAloudFeature {
     }
 
     fn handle(&mut self, command: Command) -> Result<Value> {
-        let Some(model) = lock(&self.shared.model).clone() else {
+        let Some(model) = self.shared.service.model() else {
             bail!("Read aloud is not running");
         };
         // How long a reading runs follows the length of the user's text; a reading's no_room
@@ -1063,7 +886,7 @@ impl Feature for ReadAloudFeature {
                     READ_CLIPBOARD => Source::Clipboard,
                     _ => Source::Selection,
                 };
-                read(&*model, self.shared.reading(source))
+                read(&*model, reading(&lock(&self.shared.settings), source))
             }
             PLAY_SAMPLE => {
                 let Some(code) = command.args["language"].as_str().and_then(read_code) else {

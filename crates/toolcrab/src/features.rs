@@ -10,11 +10,16 @@ use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::selection::{PressEngine, SelectionHub};
 use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
+use toolcrab_dictation::DictationFeature;
+use toolcrab_dictation_service::DictationService;
 use toolcrab_engine_kit::{Budget, WallClock};
 use toolcrab_fetch::UreqHttp;
 use toolcrab_fetch::set::HttpFetch;
 use toolcrab_platform::Capability;
+use toolcrab_read_aloud::ReadAloudFeature;
+use toolcrab_read_aloud_service::ReadAloudService;
 use toolcrab_speech::arbiter::Arbiter;
+use toolcrab_text::TextFeature;
 use toolcrab_text_service::holder::Holder;
 use toolcrab_text_service::service::{Parts, TextService};
 use toolcrab_ui::feature::{HasUi, UiRegistry};
@@ -107,20 +112,72 @@ fn text_service(budget: Arc<Budget>) -> TextService {
     }))
 }
 
-/// The Text module and `dictation` over the app's one text model service, its model counted in
-/// `budget`.
-fn text_and_dictation(
-    budget: Arc<Budget>,
-    dictation: toolcrab_dictation::DictationFeature,
-) -> (
-    toolcrab_text::TextFeature,
-    toolcrab_dictation::DictationFeature,
-) {
-    let text = text_service(budget);
-    (
-        toolcrab_text::TextFeature::new(text.clone()),
-        dictation.with_text(text),
+/// The app's one dictation over `text`, its microphone and replay taking turns through `arbiter`.
+/// Cheap: its parts are made at its `start`.
+fn dictation_service(
+    notifier: Notifier,
+    ducking: Ducking,
+    arbiter: Arbiter,
+    text: TextService,
+) -> DictationService {
+    DictationService::new(
+        text,
+        Box::new(move |text| {
+            toolcrab_dictation_service::system_deps(
+                notifier.clone(),
+                ducking.clone(),
+                arbiter.clone(),
+                text,
+            )
+        }),
     )
+}
+
+/// The app's one Read aloud, its voice model counted in `budget`, its speech taking turns through
+/// `arbiter`. Cheap: its parts are made at its `start`.
+fn read_aloud_service(budget: Arc<Budget>, arbiter: Arbiter, ducking: Ducking) -> ReadAloudService {
+    ReadAloudService::new(Box::new(move |keep, hooks| {
+        toolcrab_read_aloud_service::start_system(
+            budget.clone(),
+            arbiter.clone(),
+            ducking.clone(),
+            keep,
+            hooks,
+        )
+    }))
+}
+
+/// The app's services, each built once; what uses one holds a clone. The module named after a
+/// service starts and stops it, so with that module off it does nothing for anyone.
+struct Services {
+    text: TextService,
+    dictation: DictationService,
+    read_aloud: ReadAloudService,
+}
+
+impl Services {
+    /// Over one memory budget and one arbiter: no voice sounds over a recording or another voice.
+    fn new(notifier: Notifier, ducking: Ducking) -> Self {
+        let arbiter = Arbiter::default();
+        let budget = Arc::new(Budget::new(memory_budget(
+            toolcrab_platform::machine_facts().memory,
+        )));
+        let text = text_service(budget.clone());
+        Self {
+            dictation: dictation_service(notifier, ducking.clone(), arbiter.clone(), text.clone()),
+            read_aloud: read_aloud_service(budget, arbiter, ducking),
+            text,
+        }
+    }
+
+    /// The modules that run the services.
+    fn modules(&self) -> (TextFeature, DictationFeature, ReadAloudFeature) {
+        (
+            TextFeature::new(self.text.clone()),
+            DictationFeature::new(self.dictation.clone()),
+            ReadAloudFeature::new(self.read_aloud.clone()),
+        )
+    }
 }
 
 /// The clipboard feature on the app's one hub of selections and one press engine, and clones
@@ -145,10 +202,6 @@ pub fn all_features() -> AppFeatures {
     let notifier = Notifier::default();
     let ducking = Ducking::default();
     let (clipboard, selection) = clipboard_on_selections(&notifier);
-    let arbiter = Arbiter::default();
-    let budget = Arc::new(Budget::new(memory_budget(
-        toolcrab_platform::machine_facts().memory,
-    )));
     let mut app = AppFeatures {
         features: Vec::new(),
         uis: UiRegistry::default(),
@@ -168,21 +221,10 @@ pub fn all_features() -> AppFeatures {
     app.add(toolcrab_monitor::MonitorFeature::default());
     app.add(toolcrab_processes::ProcessesFeature::default());
     app.add(toolcrab_homebrew::HomebrewFeature::default());
-    let (text, dictation) = text_and_dictation(
-        budget.clone(),
-        toolcrab_dictation::DictationFeature::default()
-            .with_notifier(notifier.clone())
-            .with_ducking(ducking.clone())
-            .with_arbiter(arbiter.clone()),
-    );
+    let (text, dictation, read_aloud) = Services::new(notifier.clone(), ducking).modules();
     app.add(text);
     app.add(dictation);
-    app.add(
-        toolcrab_read_aloud::ReadAloudFeature::default()
-            .with_budget(budget)
-            .with_arbiter(arbiter)
-            .with_ducking(ducking),
-    );
+    app.add(read_aloud);
     app.add(crate::agent_hub::AgentHubFeature);
     app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));
     app.add(toolcrab_media::MediaFeature::default());
@@ -349,7 +391,7 @@ pub fn start_features(cx: &mut App) {
             pill::set_on(false, cx);
         }
         toolcrab_platform::finish_selection_work(std::time::Duration::from_secs(1));
-        if !toolcrab_read_aloud::service::finish_stops(std::time::Duration::from_secs(2)) {
+        if !toolcrab_read_aloud_service::finish_stops(std::time::Duration::from_secs(2)) {
             log::warn!("read aloud: the speech helper may outlive the app");
         }
         // After the clipboard history stopped, so it does not record the release as a copy.
@@ -557,15 +599,28 @@ mod tests {
     }
 
     #[test]
-    fn the_text_module_and_dictation_hold_one_text_service() {
-        let budget = Arc::new(Budget::new(u64::MAX));
-        let (text, dictation) = text_and_dictation(
-            budget.clone(),
-            toolcrab_dictation::DictationFeature::default(),
-        );
-        let held = dictation.text().expect("dictation has the text service");
-        assert!(text.service().same(held));
-        assert!(!text_service(budget).same(held), "the check can fail");
+    fn every_user_of_a_service_holds_the_one_the_app_built() {
+        let services = Services::new(Notifier::default(), Ducking::default());
+        let (text, dictation, read_aloud) = services.modules();
+        assert!(text.service().same(&services.text));
+        assert!(dictation.service().text().same(&services.text));
+        assert!(dictation.service().same(&services.dictation));
+        assert!(read_aloud.service().same(&services.read_aloud));
+
+        let other = Services::new(Notifier::default(), Ducking::default());
+        assert!(!other.text.same(&services.text), "the checks can fail");
+        assert!(!other.dictation.same(&services.dictation));
+        assert!(!other.read_aloud.same(&services.read_aloud));
+    }
+
+    #[test]
+    fn a_built_service_gives_nothing_before_its_module_starts_it() {
+        let services = Services::new(Notifier::default(), Ducking::default());
+        let _modules = services.modules();
+        assert!(services.dictation.handle().is_none());
+        assert!(services.read_aloud.model().is_none());
+        let read = services.read_aloud.read_text("Words.".into(), Vec::new());
+        assert_eq!(read, None);
     }
 
     #[test]
