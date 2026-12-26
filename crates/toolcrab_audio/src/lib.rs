@@ -6834,6 +6834,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn nothing_polls_with_a_refusal_alone_or_a_retry_alone() {
+        let refused = refused_after("au-refused-idle", |setup| {
+            setup.handle.set_volume(MUSIC, 60).unwrap()
+        });
+        let mut retrying = setup("au-retry-idle");
+        started(&mut retrying);
+        retrying.handle.retry_refused_for(Duration::from_secs(30));
+        for (what, setup) in [("refused", refused), ("retrying", retrying)] {
+            // The delayed save of the changes gives a notice of its own.
+            std::thread::sleep(Duration::from_secs(1));
+            let notices = read_at_each_notice(&setup, "Music", |_| ());
+            let polled = notices.recv_timeout(Duration::from_millis(1500));
+            assert!(polled.is_err(), "{what}: woke up with nothing to try");
+        }
+    }
+
+    #[test]
     fn a_change_after_a_refusal_starts_its_tap_while_the_retry_still_waits() {
         let setup = refused_after("au-undone-changed", |setup| {
             setup.handle.set_volume(MUSIC, 60).unwrap()
